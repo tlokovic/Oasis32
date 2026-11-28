@@ -858,87 +858,403 @@ The VSYNC frame counter increments once per display frame (**60 Hz**, ~`16.67 ms
 
 ## 6. Resident BIOS Services Reference
 
-*TODO: Define the uniform per-syscall specification template used throughout Chapter 6: Service ID, Synopsis, Inputs, Outputs, Blocking/Non-Blocking behavior, Error Codes, and Behavioral Notes.*
+Every Resident BIOS service is invoked via `ecall` with the service ID in `a7`, inputs in `a0–a5`, and outputs in `a0` (plus `a1–a5` where noted). All services obey the `ILP32` register preservation rules (§4.1) and the signed `a0 >= 0` / `a0 < 0` return convention (§4.2), except the three infallible unsigned-counter services (`BIOS_TIME_US`, `BIOS_VIDEO_FRAME_COUNT`, `BIOS_VIDEO_WAIT_VSYNC`) and non-returning `BIOS_SYS_REBOOT`.
+
+Each service entry below uses a uniform format: **Service ID**, **Inputs**, **Outputs**, **Behavior** (Blocking / Non-Blocking), **Errors**, and **Notes**.
+
+---
 
 ### 6.1 System Control (`BIOS_BLK_SYS`, `0x00`–`0x0F`)
-*TODO: Full reference entries for:*
-- *`BIOS_SYS_VERSION` (`0x00`) — packed `(major << 16) | (minor << 8) | patch`.*
-- *`BIOS_SYS_REBOOT` (`0x01`) — full hardware reset (does not return).*
-- *`BIOS_SYS_SET_OS_ECALL_HANDLER` (`0x02`) — register/clear OS dispatcher (`0` or 2-byte-aligned address in User SRAM).*
+
+#### `BIOS_SYS_VERSION` (`0x00`)
+* **Inputs:** None.
+* **Outputs:** `a0` = packed 32-bit version `(major << 16) | (minor << 8) | patch` (e.g., `0x0000_0100` for `0.1.0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Extract fields with `major = (a0 >> 16) & 0xFF`, `minor = (a0 >> 8) & 0xFF`, `patch = a0 & 0xFF`.
+
+#### `BIOS_SYS_REBOOT` (`0x01`)
+* **Inputs:** None.
+* **Outputs:** Does not return.
+* **Behavior:** Immediate full hardware reset.
+* **Errors:** None.
+* **Notes:** Resets the entire machine as if the Reset button were pressed, restarting the boot sequence (§3.2). Programs may invoke this to exit cleanly (§3.4).
+
+#### `BIOS_SYS_SET_OS_ECALL_HANDLER` (`0x02`)
+* **Inputs:** `a0` = `fn_ptr` (handler entry address, or `0` to unregister).
+* **Outputs:** `a0` = `ERR_OK` (`0`) on success, or negative error code.
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `fn_ptr != 0` and either `(fn_ptr & 1) != 0` (not 2-byte aligned) or `fn_ptr` lies outside `[USER_RAM_BASE, USER_STACK_TOP - 2]`.
+* **Notes:** Registers or clears the Stage-2 OS dispatcher for all `ecall` invocations with unsigned `a7 >= OS_SVC_BASE` (`0x0100`). On `ERR_INVALID_ARG`, any previously installed handler remains active. See §4.4 for the full handler entry/return and re-entrancy contract.
+
+---
 
 ### 6.2 Serial Port (`BIOS_BLK_SERIAL`, `0x10`–`0x1F`)
-*TODO: Overview of the fixed 115,200 baud 8N1 serial port (no hardware flow control; 8-bit clean binary/text byte stream), followed by full reference entries for:*
-- *`BIOS_SERIAL_READ` (`0x10`) — blocking byte read (`0..255`).*
-- *`BIOS_SERIAL_TRY_READ` (`0x11`) — non-blocking byte read or `ERR_EMPTY`.*
-- *`BIOS_SERIAL_WRITE` (`0x12`) — blocking byte write.*
-- *`BIOS_SERIAL_TRY_WRITE` (`0x13`) — non-blocking byte write or `ERR_BUSY`.*
+
+Oasis32 exposes a single full-duplex serial console fixed at **115,200 baud, 8N1, no hardware flow control**. The channel is 8-bit clean—no character translation (such as `\n` → `\r\n`) or line buffering is performed by the BIOS, making it equally suitable for interactive terminals and raw binary protocols.
+
+#### `BIOS_SERIAL_READ` (`0x10`)
+* **Inputs:** None.
+* **Outputs:** `a0` = received byte (`0x00`–`0xFF`).
+* **Behavior:** **Blocking** — waits until at least one byte is available in the receive buffer.
+* **Errors:** None.
+* **Notes:** Upper bits `a0[31:8]` are guaranteed `0`.
+
+#### `BIOS_SERIAL_TRY_READ` (`0x11`)
+* **Inputs:** None.
+* **Outputs:** `a0` = received byte (`0x00`–`0xFF`) if available, or `ERR_EMPTY` (`-3`).
+* **Behavior:** **Non-blocking**.
+* **Errors:** `ERR_EMPTY` (`-3`) when no byte is currently buffered.
+* **Notes:** Suitable for cooperative polling loops.
+
+#### `BIOS_SERIAL_WRITE` (`0x12`)
+* **Inputs:** `a0` = byte to transmit (low 8 bits `a0 & 0xFF` sent).
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** **Blocking** — waits until transmit buffer space is available, then enqueues the byte.
+* **Errors:** None.
+* **Notes:** Returns as soon as the byte is accepted by the hardware transmit buffer (the byte may still be shifting out on the wire).
+
+#### `BIOS_SERIAL_TRY_WRITE` (`0x13`)
+* **Inputs:** `a0` = byte to transmit (low 8 bits `a0 & 0xFF` sent).
+* **Outputs:** `a0` = `ERR_OK` (`0`) if enqueued, or `ERR_BUSY` (`-4`).
+* **Behavior:** **Non-blocking**.
+* **Errors:** `ERR_BUSY` (`-4`) when the transmit buffer is currently full.
+* **Notes:** Caller may retry later without stalling other tasks.
+
+---
 
 ### 6.3 Video Services (`BIOS_BLK_VIDEO`, `0x20`–`0x2F`)
-*TODO: Full reference entries for:*
-- *`BIOS_VIDEO_FRAME_COUNT` (`0x20`) — monotonic 32-bit VSYNC frame counter.*
-- *`BIOS_VIDEO_WAIT_VSYNC` (`0x21`) — block until next VSYNC boundary, returning the new frame counter.*
-- *`BIOS_VIDEO_RESET_FONT` (`0x22`) — reload the default 2 KB CP437 8×8 font into `FONT_RAM`.*
+
+See Chapter 5 for the unified display architecture, Public Video RAM layout, and 60 Hz tear-free pacing patterns (§5.5).
+
+#### `BIOS_VIDEO_FRAME_COUNT` (`0x20`)
+* **Inputs:** None.
+* **Outputs:** `a0` = unsigned 32-bit monotonic VSYNC frame counter.
+* **Behavior:** Non-blocking.
+* **Errors:** None (infallible unsigned counter; exempt from `a0 < 0` convention, §4.2).
+* **Notes:** Increments by `1` at the start of every vertical blanking interval (60 Hz). Measure elapsed frames with unsigned subtraction (`now - prev`).
+
+#### `BIOS_VIDEO_WAIT_VSYNC` (`0x21`)
+* **Inputs:** None.
+* **Outputs:** `a0` = new unsigned 32-bit VSYNC frame counter.
+* **Behavior:** **Blocking** — waits until the VSYNC frame counter advances (start of the next VBLANK, at most ~`16.67 ms`).
+* **Errors:** None (infallible unsigned counter; exempt from `a0 < 0` convention, §4.2).
+* **Notes:** Use to pace animations at 60 Hz and to open a tear-free VBLANK window for updating `FRAMEBUF`, `TEXT_BUF`, `FONT_RAM`, or `SPRITE_PAT`.
+
+#### `BIOS_VIDEO_RESET_FONT` (`0x22`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking (fast 2 KB copy).
+* **Errors:** None.
+* **Notes:** Overwrites all `2,048` bytes of `FONT_RAM` (`VIDEO_FONT_RAM_BASE`) with the default IBM Code Page 437 8×8 font (§5.3), restoring glyph `0x00` to all zeros. Does not alter `TEXT_BUF`, `TEXT_ATTR`, or cursor state.
+
+---
 
 ### 6.4 Keyboard & Mouse Input (`BIOS_BLK_INPUT`, `0x30`–`0x3F`)
 
 #### 6.4.1 Keyboard Event Model, Modifiers & Typematic Repeat
-*TODO: Document the interrupt-buffered 32-entry keyboard event queue, the packed 32-bit `key_event` bit layout (`[7:0]` Oasis32 keycode, `[15:8]` `KEY_MOD_*` bitmask, `bit 16` `KEY_EVENT_DOWN_BIT`, `bit 17` `KEY_EVENT_REPEAT_BIT`), 6-key rollover state snapshots, modifier key press/release events (`0xE0`–`0xE7`), and timer-driven typematic repeat (boot default: `500 ms` delay, `50 ms` rate; `0` disables; flush cancels active repeat).*
+
+Keyboard input is captured asynchronously in the background into a **32-entry FIFO event queue**, so keystrokes are not lost during computation or other BIOS calls. If the queue fills before software reads it, the oldest or incoming overflow events are dropped until space is freed.
+
+Each dequeued event is a packed 32-bit `key_event` word (constants in `include/abi/devices.h` and `include/abi/keycodes.h`):
+
+| Bits | Constant (`devices.h`) | Meaning |
+|:---:|:---|:---|
+| `[7:0]` | `KEY_EVENT_CODE_MASK` (`0x00FF`) | Oasis32 keycode (`KEY_*`, Appendix A). Includes standalone press/release events for modifier keys (`0xE0`–`0xE7`). |
+| `[15:8]` | `KEY_EVENT_MOD_MASK` (`0xFF00`)<br>`KEY_EVENT_MOD_SHIFT` (`8`) | Modifier bitmask active at the time of the event (`(event >> 8) & 0xFF`):<br>`KEY_MOD_LCTRL` (`bit 0`), `KEY_MOD_LSHIFT` (`bit 1`), `KEY_MOD_LALT` (`bit 2`), `KEY_MOD_LGUI` (`bit 3`),<br>`KEY_MOD_RCTRL` (`bit 4`), `KEY_MOD_RSHIFT` (`bit 5`), `KEY_MOD_RALT` (`bit 6`), `KEY_MOD_RGUI` (`bit 7`). |
+| `16` | `KEY_EVENT_DOWN_BIT` (`1 << 16`) | `1` = key press (or repeat); `0` = key release. |
+| `17` | `KEY_EVENT_REPEAT_BIT` (`1 << 17`) | `1` = synthesized typematic repeat (always has `KEY_EVENT_DOWN_BIT = 1`); `0` = physical press/release. |
+| `[31:18]` | *(reserved)* | Always `0` (guaranteeing `key_event >= 0`). |
+
+* **6-Key Rollover State:** Independent of the event queue, the BIOS maintains the live set of up to `KEY_STATE_MAX_KEYS` (`6`) simultaneously held non-modifier keys plus the 8-bit modifier bitmask, queryable at any time via `BIOS_KEYBOARD_STATE`.
+* **Typematic Repeat:** When a non-modifier key is held down, the BIOS synthesizes repeat events (with both `KEY_EVENT_DOWN_BIT` and `KEY_EVENT_REPEAT_BIT` set) after an initial `delay_ms` (boot default: **`500 ms`**) and every `rate_ms` thereafter (boot default: **`50 ms`**). Setting either `delay_ms = 0` or `rate_ms = 0` disables repeat. Calling `BIOS_KEYBOARD_FLUSH` clears the queue and cancels any active repeat until a new key is pressed.
 
 #### 6.4.2 Keyboard Services
-*TODO: Full reference entries for:*
-- *`BIOS_KEYBOARD_READ` (`0x30`) — blocking event dequeue.*
-- *`BIOS_KEYBOARD_TRY_READ` (`0x31`) — non-blocking event dequeue or `ERR_EMPTY`.*
-- *`BIOS_KEYBOARD_FLUSH` (`0x32`) — clear queue and cancel active typematic repeat.*
-- *`BIOS_KEYBOARD_STATE` (`0x33`) — write up to 6 active keycodes (zero-padded to 8 bytes) into a User SRAM buffer, returning count in `a0` and modifiers in `a1`.*
-- *`BIOS_KEYBOARD_KEYCODE_TO_ASCII` (`0x34`) — Shift-aware US layout translation to printable ASCII (`0x20`–`0x7E`) or `0`.*
-- *`BIOS_KEYBOARD_SET_REPEAT` (`0x35`) — configure repeat delay and interval (`0..65535` ms).*
-- *`BIOS_KEYBOARD_GET_REPEAT` (`0x36`) — query current repeat delay and interval.*
+
+#### `BIOS_KEYBOARD_READ` (`0x30`)
+* **Inputs:** None.
+* **Outputs:** `a0` = packed `key_event` (`>= 0`; see §6.4.1).
+* **Behavior:** **Blocking** — waits until a keyboard event (physical or typematic repeat) is available.
+* **Errors:** None.
+
+#### `BIOS_KEYBOARD_TRY_READ` (`0x31`)
+* **Inputs:** None.
+* **Outputs:** `a0` = packed `key_event` (`>= 0`), or `ERR_EMPTY` (`-3`).
+* **Behavior:** **Non-blocking**.
+* **Errors:** `ERR_EMPTY` (`-3`) when the keyboard queue is empty and no repeat is due.
+
+#### `BIOS_KEYBOARD_FLUSH` (`0x32`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Discards all queued keyboard events and cancels any active typematic repeat. Does not clear the live held-key state reported by `BIOS_KEYBOARD_STATE`.
+
+#### `BIOS_KEYBOARD_STATE` (`0x33`)
+* **Inputs:** `a0` = `dst_ptr` (pointer to an 8-byte buffer in User SRAM, `KEY_STATE_BUF_SIZE = 8`).
+* **Outputs:** On success: `a0` = `count` (`0..6` active non-modifier keycodes), `a1` = current `KEY_MOD_*` bitmask (`0x00`–`0xFF`). On error: `a0` = `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `[dst_ptr, dst_ptr + 8)` extends outside User SRAM.
+* **Notes:** Writes `count` active keycodes to `dst_ptr[0..count-1]` and zero-pads `dst_ptr[count..7]`. Ideal for real-time games polling held movement/action keys.
+
+#### `BIOS_KEYBOARD_KEYCODE_TO_ASCII` (`0x34`)
+* **Inputs:** `a0` = Oasis32 keycode (`0x00`–`0xFF`), `a1` = modifier bitmask (`KEY_MOD_*`; only `KEY_MOD_LSHIFT | KEY_MOD_RSHIFT` affect translation).
+* **Outputs:** `a0` = printable US-layout ASCII character (`0x20`–`0x7E`), or `0` if the keycode has no printable ASCII representation (e.g., arrows, function keys, modifiers, Enter, Backspace, Escape).
+* **Behavior:** Non-blocking (pure lookup).
+* **Errors:** None.
+* **Notes:** See Appendix A for the complete unshifted/shifted mapping table.
+
+#### `BIOS_KEYBOARD_SET_REPEAT` (`0x35`)
+* **Inputs:** `a0` = `delay_ms` (`0..65535`), `a1` = `rate_ms` (`0..65535`).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `delay_ms > 65535` or `rate_ms > 65535`.
+* **Notes:** Setting either `delay_ms = 0` or `rate_ms = 0` disables typematic repeat. Boot default is `delay_ms = 500`, `rate_ms = 50`.
+
+#### `BIOS_KEYBOARD_GET_REPEAT` (`0x36`)
+* **Inputs:** None.
+* **Outputs:** `a0` = current `delay_ms` (`0..65535`), `a1` = current `rate_ms` (`0..65535`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
 
 #### 6.4.3 Mouse Event Model & Screen-Space Coordinates
-*TODO: Document BIOS-maintained screen-space mouse tracking (clamped to `0..639 × 0..479`, initialized to center `(320, 240)` at boot), the two separate 16-entry queues (motion/wheel vs. button transitions), the packed `btn_event` bit layout (`[7:0]` changed button mask, `[15:8]` new full button state, `bit 16` `MOUSE_EVENT_DOWN_BIT`), and captured `(x, y)` coordinates on button events.*
+
+The BIOS tracks mouse motion asynchronously in screen space, integrating relative deltas (and absolute reports) into a clamped cursor position `(x, y)` within `0..639 × 0..479`, initialized to screen center **`(320, 240)`** at boot.
+
+Events are buffered into two independent **16-entry FIFO queues**:
+1. **Position / Wheel Queue (`BIOS_MOUSE_POS_*`):** Records motion and scroll-wheel reports with the updated absolute `(x, y)` and signed relative `(dx, dy, dwheel)`.
+2. **Button Queue (`BIOS_MOUSE_BUTTON_*`):** Records individual button press/release transitions along with the exact `(x, y)` coordinates captured at the moment of the click.
+
+Each button transition is packed into a 32-bit `btn_event` word (constants in `include/abi/devices.h`):
+
+| Bits | Constant (`devices.h`) | Meaning |
+|:---:|:---|:---|
+| `[7:0]` | `MOUSE_EVENT_BTN_MASK` (`0x00FF`) | Single-bit mask of the button that changed (`MOUSE_BTN_LEFT` `1<<0`, `MOUSE_BTN_RIGHT` `1<<1`, `MOUSE_BTN_MIDDLE` `1<<2`, `MOUSE_BTN_SIDE1` `1<<3`, `MOUSE_BTN_SIDE2` `1<<4`). |
+| `[15:8]` | `MOUSE_EVENT_STATE_MASK` (`0xFF00`)<br>`MOUSE_EVENT_STATE_SHIFT` (`8`) | Full button bitmask immediately *after* this transition (`(btn_event >> 8) & 0xFF`). |
+| `16` | `MOUSE_EVENT_DOWN_BIT` (`1 << 16`) | `1` = button pressed; `0` = button released. |
+| `[31:17]` | *(reserved)* | Always `0` (guaranteeing `btn_event >= 0`). |
 
 #### 6.4.4 Mouse Services
-*TODO: Full reference entries for:*
-- *`BIOS_MOUSE_POS_READ` (`0x38`) / `BIOS_MOUSE_POS_TRY_READ` (`0x39`) — return `(x, y, dx, dy, dwheel)` in `a1–a5`.*
-- *`BIOS_MOUSE_POS_FLUSH` (`0x3A`) — clear motion queue.*
-- *`BIOS_MOUSE_BUTTON_READ` (`0x3B`) / `BIOS_MOUSE_BUTTON_TRY_READ` (`0x3C`) — return `(btn_event, x, y)` in `a0–a2`.*
-- *`BIOS_MOUSE_BUTTON_FLUSH` (`0x3D`) — clear button queue.*
-- *`BIOS_MOUSE_STATE` (`0x3E`) — live snapshot of `(buttons, x, y)`.*
-- *`BIOS_MOUSE_SET_POS` (`0x3F`) — warp mouse coordinates within `0..639 × 0..479`.*
+
+#### `BIOS_MOUSE_POS_READ` (`0x38`) / `BIOS_MOUSE_POS_TRY_READ` (`0x39`)
+* **Inputs:** None.
+* **Outputs:** On success: `a0` = `ERR_OK` (`0`), `a1` = `x` (`0..639`), `a2` = `y` (`0..479`), `a3` = signed `dx`, `a4` = signed `dy`, `a5` = signed `dwheel`. On empty (`TRY_READ` only): `a0` = `ERR_EMPTY` (`-3`).
+* **Behavior:** `BIOS_MOUSE_POS_READ` (`0x38`) is **blocking**; `BIOS_MOUSE_POS_TRY_READ` (`0x39`) is **non-blocking**.
+* **Errors:** `ERR_EMPTY` (`-3`) for `BIOS_MOUSE_POS_TRY_READ` when the motion queue is empty.
+
+#### `BIOS_MOUSE_POS_FLUSH` (`0x3A`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Discards all queued motion/wheel events without altering the current `(x, y)` position.
+
+#### `BIOS_MOUSE_BUTTON_READ` (`0x3B`) / `BIOS_MOUSE_BUTTON_TRY_READ` (`0x3C`)
+* **Inputs:** None.
+* **Outputs:** On success: `a0` = packed `btn_event` (`>= 0`; see §6.4.3), `a1` = `x` (`0..639`), `a2` = `y` (`0..479`) at the time of the transition. On empty (`TRY_READ` only): `a0` = `ERR_EMPTY` (`-3`).
+* **Behavior:** `BIOS_MOUSE_BUTTON_READ` (`0x3B`) is **blocking**; `BIOS_MOUSE_BUTTON_TRY_READ` (`0x3C`) is **non-blocking**.
+* **Errors:** `ERR_EMPTY` (`-3`) for `BIOS_MOUSE_BUTTON_TRY_READ` when the button queue is empty.
+
+#### `BIOS_MOUSE_BUTTON_FLUSH` (`0x3D`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Discards all queued button events without altering live button state.
+
+#### `BIOS_MOUSE_STATE` (`0x3E`)
+* **Inputs:** None.
+* **Outputs:** `a0` = current `MOUSE_BTN_*` bitmask (`>= 0`), `a1` = current `x` (`0..639`), `a2` = current `y` (`0..479`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Live snapshot; does not dequeue any motion or button events. Convenient for updating a Sprite 0 mouse cursor (§5.4.3) once per frame.
+
+#### `BIOS_MOUSE_SET_POS` (`0x3F`)
+* **Inputs:** `a0` = `x` (`0..639`), `a1` = `y` (`0..479`).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `x >= 640` or `y >= 480` (unsigned).
+* **Notes:** Warps the BIOS-tracked mouse coordinates to `(x, y)` without enqueueing a motion event.
+
+---
 
 ### 6.5 SD Card Block Storage (`BIOS_BLK_SD`, `0x40`–`0x4F`)
-*TODO: Document the raw 512-byte LBA block storage model, card-detect debouncing and hot-swap invalidation rules (removing a card clears `SD_STATUS_READY`, requiring `BIOS_SD_INIT` after reinsertion), User SRAM buffer validation (`[buf_ptr, buf_ptr + 512)`), and LBA bounds checking. Full reference entries for:*
-- *`BIOS_SD_STATUS` (`0x40`) — returns `SD_STATUS_PRESENT`, `SD_STATUS_READY`, `SD_STATUS_SDHC` bitmask.*
-- *`BIOS_SD_INIT` (`0x41`) — initialize/re-initialize inserted card.*
-- *`BIOS_SD_READ` (`0x42`) — synchronous 512-byte sector read.*
-- *`BIOS_SD_WRITE` (`0x43`) — synchronous 512-byte sector write.*
-- *`BIOS_SD_CAPACITY` (`0x44`) — return total 512-byte sector count in `a1`.*
+
+Oasis32 treats the SD card slot as a raw **512-byte Logical Block Address (LBA)** block device (`SD_SECTOR_SIZE = 512`), supporting both standard-capacity (`SDSC`) and high/extended-capacity (`SDHC`/`SDXC`) cards uniformly through 0-based LBA sector numbers.
+
+* **Card Detection, Debouncing & Hot-Swap Invalidation:** Card presence is mechanically debounced (~`50 ms`) and backed by a hardware removal latch. Removing a card—even briefly between polls—automatically clears `SD_STATUS_READY` and resets reported capacity to `0`. After inserting or swapping a card, software must call `BIOS_SD_INIT` before issuing reads, writes, or capacity queries.
+* **Buffer & LBA Bounds:** All 512-byte sector buffers (`buf_ptr`) must lie completely within User SRAM (`[USER_RAM_BASE, USER_STACK_TOP - 512]`, byte-aligned). Sector addresses must satisfy `lba < total_sectors` (when capacity is known).
+
+#### `BIOS_SD_STATUS` (`0x40`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `SD_STATUS_*` bitmask (`>= 0`):
+  * `SD_STATUS_PRESENT` (`1 << 0`): `1` if a card is physically seated (debounced).
+  * `SD_STATUS_READY` (`1 << 1`): `1` if the seated card has been initialized via `BIOS_SD_INIT` and has not been removed since.
+  * `SD_STATUS_SDHC` (`1 << 2`): `1` = SDHC/SDXC card, `0` = SDSC card (valid when `SD_STATUS_READY = 1`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+
+#### `BIOS_SD_INIT` (`0x41`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `ERR_OK` (`0`), `ERR_NO_DEVICE` (`-6`), or `ERR_IO` (`-5`).
+* **Behavior:** **Blocking** (synchronous card power-up and identification handshake; bounded timeout).
+* **Errors:**
+  * `ERR_NO_DEVICE` (`-6`): No card is seated.
+  * `ERR_IO` (`-5`): Card failed to respond or initialize.
+* **Notes:** Must succeed before `BIOS_SD_READ`, `BIOS_SD_WRITE`, or `BIOS_SD_CAPACITY` can be used (note that if a program was auto-booted from SD, the card is already initialized unless subsequently removed).
+
+#### `BIOS_SD_READ` (`0x42`)
+* **Inputs:** `a0` = `lba` (32-bit unsigned 0-based sector index), `a1` = `buf_ptr` (512-byte destination buffer in User SRAM).
+* **Outputs:** `a0` = `ERR_OK` (`0`) or negative error code.
+* **Behavior:** **Blocking** (synchronous 512-byte sector transfer; bounded timeout).
+* **Errors:**
+  * `ERR_NO_DEVICE` (`-6`): No card seated or card not initialized (`SD_STATUS_READY = 0`).
+  * `ERR_INVALID_ARG` (`-2`): `[buf_ptr, buf_ptr + 512)` extends outside User SRAM, or `lba >= total_sectors`.
+  * `ERR_IO` (`-5`): Card read failure or timeout.
+
+#### `BIOS_SD_WRITE` (`0x43`)
+* **Inputs:** `a0` = `lba` (32-bit unsigned 0-based sector index), `a1` = `buf_ptr` (512-byte source buffer in User SRAM).
+* **Outputs:** `a0` = `ERR_OK` (`0`) or negative error code.
+* **Behavior:** **Blocking** (synchronous 512-byte transfer plus flash-programming busy wait; bounded timeout).
+* **Errors:**
+  * `ERR_NO_DEVICE` (`-6`): No card seated or card not initialized (`SD_STATUS_READY = 0`).
+  * `ERR_INVALID_ARG` (`-2`): `[buf_ptr, buf_ptr + 512)` extends outside User SRAM, or `lba >= total_sectors`.
+  * `ERR_IO` (`-5`): Card write rejected, flash error, or programming timeout.
+
+#### `BIOS_SD_CAPACITY` (`0x44`)
+* **Inputs:** None.
+* **Outputs:** On success: `a0` = `ERR_OK` (`0`), `a1` = total number of 512-byte sectors (unsigned 32-bit). On error: `a0` = `ERR_NO_DEVICE` (`-6`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_NO_DEVICE` (`-6`) if no card is seated or `BIOS_SD_INIT` has not succeeded.
+
+---
 
 ### 6.6 Monotonic Microsecond Timer (`BIOS_BLK_TIME`, `0x50`–`0x5F`)
-*TODO: Document the 64-bit 1 MHz (1 µs) monotonic clock starting at power-up/reset, rollover-safe 32-bit/64-bit elapsed-time subtraction idioms, and the full reference entry for:*
-- *`BIOS_TIME_US` (`0x50`) — atomic 64-bit microsecond timestamp (`a0 = us_lo`, `a1 = us_hi`).*
+
+Oasis32 maintains a free-running **64-bit monotonic 1 MHz (1 µs resolution) clock** starting at `0` on power-on or hardware reset. A 64-bit microsecond counter does not wrap for over **584,000 years**; the low 32-bit word (`a0`) wraps every ~`71.58 minutes` (`2^32 µs`).
+
+* **Short-Interval Idiom (≤ 71 minutes):** Save `start = a0`, then test `(now_lo - start) >= duration_us` using **unsigned** comparison (`bltu`/`bgeu`). Unsigned 32-bit modular subtraction is completely immune to 32-bit wrap-around.
+* **Long-Interval Idiom (> 71 minutes):** Compare the full 64-bit `(a1:a0)` pair via 64-bit unsigned subtraction (`sub lo; sltu borrow; sub hi`).
+
+#### `BIOS_TIME_US` (`0x50`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `us_lo` (bits `[31:0]`), `a1` = `us_hi` (bits `[63:32]`) of the monotonic microsecond timestamp.
+* **Behavior:** Non-blocking (atomic 64-bit snapshot; never tears across a 32-bit rollover).
+* **Errors:** None (infallible unsigned counter; exempt from `a0 < 0` convention, §4.2).
+
+---
 
 ### 6.7 Piezo Audio (`BIOS_BLK_AUDIO`, `0x60`–`0x6F`)
-*TODO: Document square-wave tone generation, valid frequency range (`16..20,000` Hz; `0` = silence), and integer microsecond-period quantization at high frequencies. Full reference entry for:*
-- *`BIOS_AUDIO_TONE` (`0x60`) — set buzzer frequency or silence.*
+
+Oasis32 includes a single-channel piezo buzzer driven by a 50%-duty-cycle square wave with `1 µs` period resolution. The tone plays continuously in hardware until changed or silenced (`0`), incurring zero CPU overhead.
+
+* **Frequency Range & Quantization:** Valid frequencies are `AUDIO_FREQ_MIN = 16` Hz through `AUDIO_FREQ_MAX = 20,000` Hz (plus `AUDIO_FREQ_OFF = 0` to silence). Because the hardware period is quantized to integer microseconds (`period_us = floor(1,000,000 / freq_hz)`), actual output pitch is `1,000,000 / period_us` Hz—essentially exact across musical notes (e.g., `440 Hz` → `2,272 µs` ≈ `440.14 Hz`), with coarser steps near `20 kHz`.
+
+#### `BIOS_AUDIO_TONE` (`0x60`)
+* **Inputs:** `a0` = `freq_hz` (`0` = silence, or `16..20000` Hz).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `1 <= freq_hz <= 15` or `freq_hz > 20000` (leaves the previous tone unchanged).
+
+---
 
 ### 6.8 Status LEDs (`BIOS_BLK_LED`, `0x70`–`0x7F`)
-*TODO: Document the three logical status LEDs (`LED_RED = 0`, `LED_GREEN = 1`, `LED_BLUE = 2`) and full reference entries for:*
-- *`BIOS_LED_WRITE` (`0x70`) — set LED off (`0`) or on (nonzero).*
-- *`BIOS_LED_READ` (`0x71`) — query current LED state (`0` or `1`).*
+
+Oasis32 provides three discrete software-controllable status LEDs indexed `0..2` (`LED_COUNT = 3` in `include/abi/devices.h`): `LED_RED` (`0`), `LED_GREEN` (`1`), and `LED_BLUE` (`2`). All three start off (`0`) when a program is launched (§3.3).
+
+#### `BIOS_LED_WRITE` (`0x70`)
+* **Inputs:** `a0` = `idx` (`LED_RED = 0`, `LED_GREEN = 1`, `LED_BLUE = 2`), `a1` = `state` (`0` = off, any nonzero value = on).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `idx >= 3` (unsigned).
+
+#### `BIOS_LED_READ` (`0x71`)
+* **Inputs:** `a0` = `idx` (`0..2`).
+* **Outputs:** `a0` = `0` (off) or `1` (on), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `idx >= 3` (unsigned).
+
+---
 
 ### 6.9 Text Console & Hardware Cursor (`BIOS_BLK_TEXT`, `0x80`–`0x8F`)
-*TODO: Document the BIOS-managed 80×60 text console layered atop `TEXT_BUF` and `TEXT_ATTR`, including non-destructive hardware blinking cursor inversion (XOR-composed with `TEXT_ATTR_REVERSE`, never mutates `TEXT_BUF`/`TEXT_ATTR`/`FONT_RAM`), control character behavior (`\n` Unix newline, `\r` carriage return, `\b` cursor-left with reverse line wrap), automatic line wrapping and lockstep upward/downward scrolling of `TEXT_BUF` and `TEXT_ATTR`, current text attribute written by `PUTC`/`PUTS`, and interaction with direct writes to `TEXT_BUF`/`TEXT_ATTR`. Full reference entries for:*
-- *`BIOS_TEXT_CLEAR` (`0x80`)*
-- *`BIOS_TEXT_PUTC` (`0x81`)*
-- *`BIOS_TEXT_PUTS` (`0x82`)*
-- *`BIOS_TEXT_SET_CURSOR_POS` (`0x83`)*
-- *`BIOS_TEXT_GET_CURSOR_POS` (`0x84`)*
-- *`BIOS_TEXT_SET_CURSOR_STATE` (`0x85`)*
-- *`BIOS_TEXT_SCROLL_UP` (`0x86`)*
-- *`BIOS_TEXT_SCROLL_DOWN` (`0x87`)*
-- *`BIOS_TEXT_SET_ATTR` (`0x88`)*
-- *`BIOS_TEXT_GET_ATTR` (`0x89`)*
+
+`BIOS_BLK_TEXT` provides a ready-to-use 80×60 text console layered directly on top of `TEXT_BUF` and `TEXT_ATTR` (§5.3), together with a BIOS-managed **non-destructive hardware text cursor**:
+
+* **Non-Destructive Hardware Cursor:** Cursor coordinates (`col` `0..79`, `row` `0..59`), visibility, and blink half-period (in 60 Hz frames; `0` = solid, `1..255` = blinking, e.g., `30` = 0.5 s on / 0.5 s off) are managed by the BIOS and rendered by XOR-inverting (`^ 0xFF`) the active cell's 8×8 glyph before Layer 3 OR-compositing (§5.3). It never mutates `TEXT_BUF`, `TEXT_ATTR`, or `FONT_RAM`, and stays clearly visible over `TEXT_ATTR_REVERSE` cells because the two inversions cancel out via XOR.
+* **Control Characters (`BIOS_TEXT_PUTC` / `BIOS_TEXT_PUTS`):**
+  * `'\n'` (`0x0A`) — Unix newline: sets `col = 0`, increments `row`, and auto-scrolls up 1 line if `row` passes `59`.
+  * `'\r'` (`0x0D`) — Carriage return: sets `col = 0` without advancing `row`.
+  * `'\b'` (`0x08`) — Backspace (cursor left): moves `col` left by 1 (wrapping to `(79, row - 1)` when `col == 0` and `row > 0`; no-op at `(0, 0)`). Does **not** erase the cell; print `' '` + `'\b'` for destructive erase.
+  * All other bytes (`0x00`–`0xFF`, including CP437 glyphs `0x80`–`0xFF`) write the glyph to `TEXT_BUF` and the current text attribute (`BIOS_TEXT_SET_ATTR`) to `TEXT_ATTR`, then advance `col` (wrapping to `(0, row + 1)` and auto-scrolling at column `80`).
+* **Direct RAM Coexistence:** Because `BIOS_BLK_TEXT` operates directly on `TEXT_BUF` and `TEXT_ATTR`, programs may freely mix `BIOS_BLK_TEXT` calls with direct memory writes to `TEXT_BUF` and `TEXT_ATTR`.
+
+#### `BIOS_TEXT_CLEAR` (`0x80`)
+* **Inputs:** None.
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Zero-fills both `TEXT_BUF` and `TEXT_ATTR` (leaving `FRAMEBUF` untouched) and resets cursor coordinates to `(0, 0)`. Preserves cursor visibility, blink rate, and current text attribute.
+
+#### `BIOS_TEXT_PUTC` (`0x81`)
+* **Inputs:** `a0` = `ch` (low 8 bits `a0 & 0xFF`).
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Applies the control-character, attribute, wrapping, and auto-scroll rules summarized above.
+
+#### `BIOS_TEXT_PUTS` (`0x82`)
+* **Inputs:** `a0` = `cstr_ptr` (pointer to NUL-terminated string in User SRAM).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `cstr_ptr` is outside User SRAM or if the string reaches `USER_STACK_TOP` without a NUL terminator.
+* **Notes:** Prints each byte using `BIOS_TEXT_PUTC` semantics.
+
+#### `BIOS_TEXT_SET_CURSOR_POS` (`0x83`)
+* **Inputs:** `a0` = `col` (`0..79`), `a1` = `row` (`0..59`).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `col >= 80` or `row >= 60` (unsigned).
+* **Notes:** Preserves cursor visibility and blink rate.
+
+#### `BIOS_TEXT_GET_CURSOR_POS` (`0x84`)
+* **Inputs:** None.
+* **Outputs:** `a0` = current `col` (`0..79`), `a1` = current `row` (`0..59`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+
+#### `BIOS_TEXT_SET_CURSOR_STATE` (`0x85`)
+* **Inputs:** `a0` = `vis` (`0` = hidden, any nonzero value = visible), `a1` = `frames` (`0` = solid, `1..255` = blink half-period in 60 Hz frames).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `frames > 255` (unsigned).
+* **Notes:** Preserves cursor `(col, row)`.
+
+#### `BIOS_TEXT_SCROLL_UP` (`0x86`)
+* **Inputs:** `a0` = `lines` (unsigned row count).
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Shifts both `TEXT_BUF` and `TEXT_ATTR` up by `lines` rows in lockstep and zero-fills the vacated bottom rows. `lines == 0` is a no-op; `lines >= 60` zero-fills both buffers. Does **not** alter cursor coordinates or `FRAMEBUF`.
+
+#### `BIOS_TEXT_SCROLL_DOWN` (`0x87`)
+* **Inputs:** `a0` = `lines` (unsigned row count).
+* **Outputs:** `a0` = `ERR_OK` (`0`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
+* **Notes:** Shifts both `TEXT_BUF` and `TEXT_ATTR` down by `lines` rows in lockstep and zero-fills the vacated top rows. `lines == 0` is a no-op; `lines >= 60` zero-fills both buffers. Does **not** alter cursor coordinates or `FRAMEBUF`.
+
+#### `BIOS_TEXT_SET_ATTR` (`0x88`)
+* **Inputs:** `a0` = `attr` (`TEXT_ATTR_NORMAL = 0x00` or `TEXT_ATTR_REVERSE = 0x01`).
+* **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if any reserved bit in `a0[31:1]` is nonzero.
+* **Notes:** Sets the attribute byte written to `TEXT_ATTR` by subsequent `BIOS_TEXT_PUTC` / `BIOS_TEXT_PUTS` calls. Does not alter existing cells on screen.
+
+#### `BIOS_TEXT_GET_ATTR` (`0x89`)
+* **Inputs:** None.
+* **Outputs:** `a0` = current text attribute (`0` or `1`).
+* **Behavior:** Non-blocking.
+* **Errors:** None.
 
 ---
 
