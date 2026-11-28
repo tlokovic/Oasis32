@@ -117,7 +117,7 @@ With physical hardware integrity proven and frozen, the entire test harness is p
 
 ---
 
-## Phase 3 (IN PROGRESS): System ROM / BIOS & Bootloader
+## Phase 3 (COMPLETE): System ROM / BIOS & Bootloader
 
 With bare-metal peripheral control proven in Phase 2, Phase 3 builds the permanent, Flash-resident **Stage-1 System ROM (BIOS & Bootloader)** described in `docs/BootBehavior.md`. Rather than modifying `test_harness/asm/` (which remains preserved as a standalone Phase 2 reference), Phase 3 learns from it to establish a clean, modular multi-file architecture and the representational foundation that will support both BIOS and SD-card development.
 
@@ -182,7 +182,7 @@ Once all BIOS syscalls are validated via `hardware_demo.S`, update `bios/src/mai
 * Build a standalone Stage-2 bootable test disk under `disks/` (which may mirror `hardware_demo` or be a dedicated Stage-2 verification payload) linking strictly against `include/abi/` and `include/ld/sd_payload.ld.S`.
 * Verify the complete boot chain (via `1` serial-to-RAM boot, `2` serial-to-SD write + `ENTER` SD boot, and `3` built-in hardware demo) running on top of the resident Flash BIOS.
 
-### Phase 3 Deliverable: Oasis32 Programmer's Reference (`docs/ProgrammersReference.md`)
+### Phase 3 Deliverable (COMPLETE): Oasis32 Programmer's Reference (`docs/ProgrammersReference.md`)
 Drafted and evolved alongside Sub-Phases 3a–3d so it stays in exact lockstep with `include/abi/`, this manual serves as the authoritative, self-contained specification for programming Oasis32 (in the spirit of the *Commodore 64 Programmer's Reference Guide*).
 
 * **Core Boundary Principle:** Defines everything an Oasis32 programmer needs—and is allowed—to know. The underlying RP2350, Pico 2, Hazard3, CH9350, CP2102N, and SD SPI hardware are treated strictly as hidden implementation details. The manual must **never** reference overly permissive vendor hardware datasheets or "slice" the RP2350 datasheet; if a raw RP2350 register ever needs to be mentioned, that signals a missing or leaking BIOS abstraction.

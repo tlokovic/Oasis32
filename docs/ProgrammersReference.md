@@ -1457,10 +1457,117 @@ All keys in this table return `0` from `BIOS_KEYBOARD_KEYCODE_TO_ASCII`:
 | `0x5B` | `KEY_KP_3` | `3` | | `0x63` | `KEY_KP_DOT` | `.` |
 
 ### Appendix B: ASCII & Default CP437 Character Set Reference
-*TODO: Include a compact 7-bit ASCII table (`0x00–0x7F`, highlighting control codes handled by `BIOS_TEXT_PUTC`) plus a quick reference summary of the default IBM Code Page 437 high-byte glyphs (`0x80–0xFF`: box drawing, block shading, accented letters, math symbols) and the empty/transparent `0x00` glyph rule.*
+
+At boot (and after `BIOS_VIDEO_RESET_FONT`; §6.3), `FONT_RAM` contains the standard **IBM Code Page 437 (CP437)** 8×8 bitmap font.
+
+* **Empty / Transparent Glyphs:** `0x00` (NUL), `0x20` (Space), and `0xFF` (NBSP) are all-zero bitmaps (`0x00` across all 8 rows), so they are completely transparent over `FRAMEBUF` and behind-text sprites (unless inverted by `TEXT_ATTR_REVERSE` or the hardware cursor; §5.3).
+* **Control Characters in `BIOS_TEXT_PUTC` / `BIOS_TEXT_PUTS` (§6.9):** Only three codes have special cursor-control behavior—`0x08` (`\b` backspace/left), `0x0A` (`\n` Unix newline), and `0x0D` (`\r` carriage return). All other values (`0x00`–`0xFF`) are written directly to `TEXT_BUF`. To display the CP437 graphic glyphs at `0x08`, `0x0A`, or `0x0D`, write their byte values directly into `TEXT_BUF` (§5.3).
+
+#### 7-Bit ASCII Printable Table (`0x20`–`0x7E`)
+
+| Hex | +0 | +1 | +2 | +3 | +4 | +5 | +6 | +7 | +8 | +9 | +A | +B | +C | +D | +E | +F |
+|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **`0x20`** | `SP` | `!` | `"` | `#` | `$` | `%` | `&` | `'` | `(` | `)` | `*` | `+` | `,` | `-` | `.` | `/` |
+| **`0x30`** | `0` | `1` | `2` | `3` | `4` | `5` | `6` | `7` | `8` | `9` | `:` | `;` | `<` | `=` | `>` | `?` |
+| **`0x40`** | `@` | `A` | `B` | `C` | `D` | `E` | `F` | `G` | `H` | `I` | `J` | `K` | `L` | `M` | `N` | `O` |
+| **`0x50`** | `P` | `Q` | `R` | `S` | `T` | `U` | `V` | `W` | `X` | `Y` | `Z` | `[` | `\` | `]` | `^` | `_` |
+| **`0x60`** | `` ` `` | `a` | `b` | `c` | `d` | `e` | `f` | `g` | `h` | `i` | `j` | `k` | `l` | `m` | `n` | `o` |
+| **`0x70`** | `p` | `q` | `r` | `s` | `t` | `u` | `v` | `w` | `x` | `y` | `z` | `{` | `\|` | `}` | `~` | *(⌂)* |
+
+#### Low (`0x00`–`0x1F`) & High (`0x80`–`0xFF`) CP437 Glyph Groups
+
+| Code Range | Group & Notable Glyphs |
+|:---:|:---|
+| `0x00` | Empty / transparent (`0x00` all-zero bitmap). |
+| `0x01`–`0x1F` | CP437 symbols (smileys `0x01`–`0x02`, card suits `0x03`–`0x06`, bullets, musical notes `0x0D`–`0x0E`, arrows `0x18`–`0x1B`, triangles `0x10`–`0x11`/`0x1E`–`0x1F`). Note: `0x08` (`\b`), `0x0A` (`\n`), and `0x0D` (`\r`) act as control chars in `BIOS_TEXT_PUTC`. |
+| `0x7F` | House / DEL glyph (`⌂`). |
+| `0x80`–`0xAF` | Accented Latin characters, currency (`¢` `0x9B`, `£` `0x9C`, `¥` `0x9D`), fractions (`½` `0xAB`, `¼` `0xAC`), and guillemets (`«` `0xAE`, `»` `0xAF`). |
+| `0xB0`–`0xDF` | **Block shading & Box Drawing:** light/medium/dark shade (`0xB0` `░`, `0xB1` `▒`, `0xB2` `▓`), full/half blocks (`0xDB` `█`, `0xDC` `▄`, `0xDD` `▌`, `0xDE` `▐`, `0xDF` `▀`), single-line box (`0xB3` `│`, `0xC4` `─`, `0xDA` `┌`, `0xBF` `┐`, `0xC0` `└`, `0xD9` `┘`), double-line box (`0xBA` `║`, `0xCD` `═`, `0xC9` `╔`, `0xBB` `╗`, `0xC8` `╚`, `0xBC` `╝`), plus T-junctions and intersections. |
+| `0xE0`–`0xFE` | Greek letters and math/UI symbols (`α` `0xE0`, `β` `0xE1`, `π` `0xE3`, `Σ` `0xE4`, `µ` `0xE6`, `±` `0xF1`, `≥` `0xF2`, `≤` `0xF3`, `÷` `0xF6`, `°` `0xF8`, `·` `0xFA`, `√` `0xFB`, `²` `0xFD`, `■` `0xFE`). |
+| `0xFF` | Non-breaking space (all-zero blank bitmap). |
+
+---
 
 ### Appendix C: BIOS `ecall` Quick Reference Card
-*TODO: A single consolidated cheat-sheet table listing every BIOS service ID (`0x00`–`0x89`), symbolic name, input registers, output registers, blocking/non-blocking flag, and possible error codes for rapid lookup while coding in assembly.*
+
+All 44 Resident BIOS services defined in ABI `0.1.0` (`include/abi/bios_abi.h`). Any unassigned ID in `0x00`–`0xFF` (or `>= 0x0100` with no OS handler registered) returns `ERR_UNSUPPORTED` (`-1`). **NB** = Non-Blocking, **B** = Blocking.
+
+| `a7` | Service Constant | Inputs | Outputs | Mode | Possible Errors |
+|:---:|:---|:---|:---|:---:|:---|
+| `0x00` | `BIOS_SYS_VERSION` | — | `a0` = `(maj<<16)\|(min<<8)\|pat` | NB | — |
+| `0x01` | `BIOS_SYS_REBOOT` | — | *(does not return)* | — | — |
+| `0x02` | `BIOS_SYS_SET_OS_ECALL_HANDLER` | `a0` = `fn_ptr` (or `0`) | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x10` | `BIOS_SERIAL_READ` | — | `a0` = byte (`0..255`) | B | — |
+| `0x11` | `BIOS_SERIAL_TRY_READ` | — | `a0` = byte (`0..255`) | NB | `ERR_EMPTY` |
+| `0x12` | `BIOS_SERIAL_WRITE` | `a0` = byte | `a0` = `ERR_OK` | B | — |
+| `0x13` | `BIOS_SERIAL_TRY_WRITE` | `a0` = byte | `a0` = `ERR_OK` | NB | `ERR_BUSY` |
+| `0x20` | `BIOS_VIDEO_FRAME_COUNT` | — | `a0` = `uint32_t` frames | NB | *(infallible unsigned)* |
+| `0x21` | `BIOS_VIDEO_WAIT_VSYNC` | — | `a0` = `uint32_t` frames | B | *(infallible unsigned)* |
+| `0x22` | `BIOS_VIDEO_RESET_FONT` | — | `a0` = `ERR_OK` | NB | — |
+| `0x30` | `BIOS_KEYBOARD_READ` | — | `a0` = `key_event` | B | — |
+| `0x31` | `BIOS_KEYBOARD_TRY_READ` | — | `a0` = `key_event` | NB | `ERR_EMPTY` |
+| `0x32` | `BIOS_KEYBOARD_FLUSH` | — | `a0` = `ERR_OK` | NB | — |
+| `0x33` | `BIOS_KEYBOARD_STATE` | `a0` = `dst_ptr` (8 B) | `a0` = `count` (`0..6`), `a1` = `mods` | NB | `ERR_INVALID_ARG` |
+| `0x34` | `BIOS_KEYBOARD_KEYCODE_TO_ASCII` | `a0` = `keycode`, `a1` = `mods` | `a0` = ASCII (`0x20..0x7E`) or `0` | NB | — |
+| `0x35` | `BIOS_KEYBOARD_SET_REPEAT` | `a0` = `delay_ms`, `a1` = `rate_ms` | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x36` | `BIOS_KEYBOARD_GET_REPEAT` | — | `a0` = `delay_ms`, `a1` = `rate_ms` | NB | — |
+| `0x38` | `BIOS_MOUSE_POS_READ` | — | `a0`=`0`, `a1`=`x`, `a2`=`y`, `a3`=`dx`, `a4`=`dy`, `a5`=`dw` | B | — |
+| `0x39` | `BIOS_MOUSE_POS_TRY_READ` | — | same as `0x38` | NB | `ERR_EMPTY` |
+| `0x3A` | `BIOS_MOUSE_POS_FLUSH` | — | `a0` = `ERR_OK` | NB | — |
+| `0x3B` | `BIOS_MOUSE_BUTTON_READ` | — | `a0` = `btn_event`, `a1` = `x`, `a2` = `y` | B | — |
+| `0x3C` | `BIOS_MOUSE_BUTTON_TRY_READ` | — | same as `0x3B` | NB | `ERR_EMPTY` |
+| `0x3D` | `BIOS_MOUSE_BUTTON_FLUSH` | — | `a0` = `ERR_OK` | NB | — |
+| `0x3E` | `BIOS_MOUSE_STATE` | — | `a0` = `buttons`, `a1` = `x`, `a2` = `y` | NB | — |
+| `0x3F` | `BIOS_MOUSE_SET_POS` | `a0` = `x`, `a1` = `y` | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x40` | `BIOS_SD_STATUS` | — | `a0` = `SD_STATUS_*` mask | NB | — |
+| `0x41` | `BIOS_SD_INIT` | — | `a0` = `ERR_OK` | B | `ERR_NO_DEVICE`, `ERR_IO` |
+| `0x42` | `BIOS_SD_READ` | `a0` = `lba`, `a1` = `buf_ptr` | `a0` = `ERR_OK` | B | `ERR_NO_DEVICE`, `ERR_INVALID_ARG`, `ERR_IO` |
+| `0x43` | `BIOS_SD_WRITE` | `a0` = `lba`, `a1` = `buf_ptr` | `a0` = `ERR_OK` | B | `ERR_NO_DEVICE`, `ERR_INVALID_ARG`, `ERR_IO` |
+| `0x44` | `BIOS_SD_CAPACITY` | — | `a0` = `ERR_OK`, `a1` = `sectors` | NB | `ERR_NO_DEVICE` |
+| `0x50` | `BIOS_TIME_US` | — | `a0` = `us_lo`, `a1` = `us_hi` | NB | *(infallible unsigned)* |
+| `0x60` | `BIOS_AUDIO_TONE` | `a0` = `freq_hz` (`0`, `16..20000`) | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x70` | `BIOS_LED_WRITE` | `a0` = `idx` (`0..2`), `a1` = `state` | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x71` | `BIOS_LED_READ` | `a0` = `idx` (`0..2`) | `a0` = `0` or `1` | NB | `ERR_INVALID_ARG` |
+| `0x80` | `BIOS_TEXT_CLEAR` | — | `a0` = `ERR_OK` | NB | — |
+| `0x81` | `BIOS_TEXT_PUTC` | `a0` = `ch` | `a0` = `ERR_OK` | NB | — |
+| `0x82` | `BIOS_TEXT_PUTS` | `a0` = `cstr_ptr` | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x83` | `BIOS_TEXT_SET_CURSOR_POS` | `a0` = `col`, `a1` = `row` | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x84` | `BIOS_TEXT_GET_CURSOR_POS` | — | `a0` = `col`, `a1` = `row` | NB | — |
+| `0x85` | `BIOS_TEXT_SET_CURSOR_STATE` | `a0` = `vis`, `a1` = `frames` | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x86` | `BIOS_TEXT_SCROLL_UP` | `a0` = `lines` | `a0` = `ERR_OK` | NB | — |
+| `0x87` | `BIOS_TEXT_SCROLL_DOWN` | `a0` = `lines` | `a0` = `ERR_OK` | NB | — |
+| `0x88` | `BIOS_TEXT_SET_ATTR` | `a0` = `attr` (`0` or `1`) | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
+| `0x89` | `BIOS_TEXT_GET_ATTR` | — | `a0` = `attr` (`0` or `1`) | NB | — |
+
+---
 
 ### Appendix D: Public ABI Header (`include/abi/*.h`) Symbol Index
-*TODO: A compact index grouping all public `#define` constants by header file (`memory_map.h`, `boot_header.h`, `bios_abi.h`, `devices.h`, `keycodes.h`) so programmers know which header to `#include` for any constant.*
+
+All public headers live under `include/abi/` and contain pure `#define` integer expressions safe for both `.S` assembly and `.ld.S` linker scripts.
+
+* **`abi/memory_map.h`** — SRAM & Public Video RAM boundaries (§2.1–§2.3):
+  * `USER_RAM_BASE`, `USER_RAM_SIZE`, `USER_RAM_END`, `USER_STACK_TOP`
+  * `VIDEO_RAM_BASE`, `VIDEO_RAM_SIZE`, `VIDEO_RAM_END`
+  * `VIDEO_FRAMEBUF_BASE`, `VIDEO_FRAMEBUF_SIZE`, `VIDEO_FRAMEBUF_END`
+  * `VIDEO_FONT_RAM_BASE`, `VIDEO_FONT_RAM_SIZE`, `VIDEO_FONT_RAM_END`
+  * `VIDEO_TEXT_BUF_BASE`, `VIDEO_TEXT_BUF_SIZE`, `VIDEO_TEXT_BUF_END`
+  * `VIDEO_TEXT_ATTR_BASE`, `VIDEO_TEXT_ATTR_SIZE`, `VIDEO_TEXT_ATTR_END`
+  * `VIDEO_CTRL_BASE`, `VIDEO_CTRL_SIZE`, `VIDEO_CTRL_END`
+  * `VIDEO_SPRITE_OAM_BASE`, `VIDEO_SPRITE_OAM_SIZE`, `VIDEO_SPRITE_OAM_END`
+  * `VIDEO_SPRITE_PAT_BASE`, `VIDEO_SPRITE_PAT_SIZE`, `VIDEO_SPRITE_PAT_END`
+* **`abi/boot_header.h`** — `"OA32"` 32-byte Boot Image Header layout (§3.1):
+  * `BOOT_HEADER_MAGIC`, `BOOT_HEADER_SIZE`, `BOOT_HEADER_LBA0_PAYLOAD_MAX`
+  * `BOOT_HEADER_OFF_MAGIC`, `BOOT_HEADER_OFF_LOAD_ADDR`, `BOOT_HEADER_OFF_ENTRY_ADDR`, `BOOT_HEADER_OFF_PAYLOAD_SZ`, `BOOT_HEADER_OFF_CRC32`, `BOOT_HEADER_OFF_RESERVED`, `BOOT_HEADER_OFF_PAYLOAD`
+* **`abi/bios_abi.h`** — Service partitions, error codes & `ecall` IDs (§4, §6, Appendix C):
+  * Partitions: `BIOS_SVC_MIN`, `BIOS_SVC_MAX`, `OS_SVC_BASE`
+  * Errors: `ERR_OK`, `ERR_UNSUPPORTED`, `ERR_INVALID_ARG`, `ERR_EMPTY`, `ERR_BUSY`, `ERR_IO`, `ERR_NO_DEVICE`
+  * Blocks: `BIOS_BLK_SYS`, `BIOS_BLK_SERIAL`, `BIOS_BLK_VIDEO`, `BIOS_BLK_INPUT`, `BIOS_BLK_SD`, `BIOS_BLK_TIME`, `BIOS_BLK_AUDIO`, `BIOS_BLK_LED`, `BIOS_BLK_TEXT`
+  * Service IDs: all 44 `BIOS_*` constants listed in Appendix C
+* **`abi/devices.h`** — Device geometry, attributes, sprites, SD, audio, LED & HID event constants (§5, §6):
+  * Video & Text: `VIDEO_WIDTH`, `VIDEO_HEIGHT`, `VIDEO_STRIDE_BYTES`, `VIDEO_STRIDE_WORDS`, `VIDEO_REFRESH_HZ`, `VIDEO_TEXT_COLS`, `VIDEO_TEXT_ROWS`, `VIDEO_FONT_GLYPHS`, `VIDEO_FONT_GLYPH_HEIGHT`, `TEXT_ATTR_NORMAL`, `TEXT_ATTR_REVERSE`, `VIDEO_CTRL_FLAGS_OFF`, `VIDEO_CTRL_LATCH_OAM_BIT`
+  * Sprites: `SPRITE_OAM_COUNT`, `SPRITE_OAM_STRIDE`, `SPRITE_OAM_OFF_X`, `SPRITE_OAM_OFF_Y`, `SPRITE_OAM_OFF_PAT`, `SPRITE_OAM_OFF_FLAGS`, `SPRITE_FLAG_ENABLE`, `SPRITE_FLAG_HFLIP`, `SPRITE_FLAG_VFLIP`, `SPRITE_FLAG_BEHIND_TEXT`, `SPRITE_BLEND_SHIFT`, `SPRITE_BLEND_MASK`, `SPRITE_BLEND_OPAQUE`, `SPRITE_BLEND_OR`, `SPRITE_BLEND_XOR`, `SPRITE_PAT_COUNT`, `SPRITE_PAT_STRIDE`, `SPRITE_PAT_PIXEL_OFF`, `SPRITE_PAT_MASK_OFF`, `SPRITE_WIDTH`, `SPRITE_HEIGHT`
+  * SD Card: `SD_SECTOR_SIZE`, `SD_STATUS_PRESENT`, `SD_STATUS_READY`, `SD_STATUS_SDHC`
+  * Audio & LEDs: `AUDIO_FREQ_OFF`, `AUDIO_FREQ_MIN`, `AUDIO_FREQ_MAX`, `LED_RED`, `LED_GREEN`, `LED_BLUE`, `LED_COUNT`, `LED_BIT_RED`, `LED_BIT_GREEN`, `LED_BIT_BLUE`
+  * Keyboard & Mouse Events: `KEY_MOD_LCTRL`..`KEY_MOD_RGUI`, `KEY_EVENT_CODE_MASK`, `KEY_EVENT_MOD_SHIFT`, `KEY_EVENT_MOD_MASK`, `KEY_EVENT_DOWN_BIT`, `KEY_EVENT_REPEAT_BIT`, `KEY_STATE_MAX_KEYS`, `KEY_STATE_BUF_SIZE`, `MOUSE_BTN_LEFT`, `MOUSE_BTN_RIGHT`, `MOUSE_BTN_MIDDLE`, `MOUSE_BTN_SIDE1`, `MOUSE_BTN_SIDE2`, `MOUSE_EVENT_BTN_MASK`, `MOUSE_EVENT_STATE_SHIFT`, `MOUSE_EVENT_STATE_MASK`, `MOUSE_EVENT_DOWN_BIT`
+* **`abi/keycodes.h`** — All `KEY_*` constants (Appendix A).
+* **`include/ld/sd_payload.ld.S`** — Exported linker symbols (§2.4): `__payload_start`, `__payload_end`, `__payload_size`, `__bss_start`, `__bss_end`, `__stack_top`.
