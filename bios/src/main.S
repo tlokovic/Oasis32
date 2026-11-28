@@ -29,8 +29,8 @@
 #include "abi/keycodes.h"
 
 #define SPLASH_TIME_MINIMUM_US      3000000 /* Min 3 s on splash for DVI lock-on */
-#define BOOT_SPLASH_MSG_COL         1       /* X (col) of splash status message */
-#define BOOT_SPLASH_MSG_ROW         58      /* Y (row) of splash status message */
+#define BOOT_SPLASH_MSG_COL         2       /* X (col) of splash status message */
+#define BOOT_SPLASH_MSG_ROW         57      /* Y (row) of splash status message */
 
 /* ----------------------------------------------------------------------------
  * Hybrid Boot Menu Layout Parameters (80x60 text grid coordinates)
