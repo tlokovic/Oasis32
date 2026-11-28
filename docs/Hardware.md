@@ -38,6 +38,7 @@ This sock is built specifically around the Pico, and uses the following connecti
 
 | Pico  | DVI Sock |
 | ------------- | ------------- |
+| Pin 39 / VSYS 5V | 5V |
 | Pin 16 / GP12 | D0+ |
 | Pin 17 / GP13 | D0- |
 | Pin 18 / GND | GND |
@@ -49,8 +50,7 @@ This sock is built specifically around the Pico, and uses the following connecti
 | Pin 24 / GP18 | D1+ |
 | Pin 25 / GP19 | D1- |
 
-See [this Adafruit tutorial](https://learn.adafruit.com/adafruit-dvi-sock-for-pico) for details on how to drive the display
-from software. This can be driven with PIO or, on the Pico 2, with HSTX (High-Speed Serial Transmit).
+IMPORTANT: Though [this Adafruit tutorial](https://learn.adafruit.com/adafruit-dvi-sock-for-pico) claims that it's not necessary to connect 5V to the DVI sock, failing to do so reduces the reliability of DVI signal lock-on, and prevents it from working entirely on some older TVs.
 
 #### Programming notes (From AI, unverified)
 
