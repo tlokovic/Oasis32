@@ -123,7 +123,7 @@ When the boot menu is active, the System ROM copies the embedded 640×480 boot m
   * Initializes the SD card (if needed), reads LBA 0 and validates the `"OA32"` header, reads the payload bytes (starting at byte offset `32` of LBA 0, then continuing across LBA 1..N) into `load_addr`, verifies the payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`. If no disk is inserted or the header is invalid, prints an error to both `UART0` and DVI and halts.
 * **`Boot from serial` (RAM-Only):**
   * Prints `"Boot from serial: Transmit .oa32 file to boot from"` over `UART0`, then reads a raw binary `.oa32` disk image from `UART0` (reading the 32-byte header first to validate `magic` and bounds and learn `payload_size`, then streaming `payload_size` raw bytes directly into `load_addr` in User SRAM **without writing to the SD card**).
-  * Supports cancelling before the first byte arrives (`ESC` / `Ctrl-C`, which never collides with byte 0 `'O'` = `0x4F`) and a mid-transfer stall timeout if the host stops sending mid-image.
+  * Supports cancelling before the first byte arrives (`ESC`, which never collides with byte 0 `'O'` = `0x4F`) and a mid-transfer stall timeout if the host stops sending mid-image.
   * Verifies the received payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`.
   * Supports rapid host-to-target edit-assemble-test iteration with zero SD card swapping or wear.
 * **`Write disk from serial`:**
@@ -140,7 +140,7 @@ All errors encountered during bootup behaviors—including:
 * Errors while reading from serial (e.g., invalid `"OA32"` magic, `load_addr`/`entry_addr`/`payload_size` outside User SRAM, or a mid-transfer stall timeout), and
 * IEEE CRC-32 checksum mismatches while reading from either the SD card or serial
 
-must print a descriptive error message to **both `UART0` (serial) and the DVI text display**, and then **halt** (until Reset). Printing to both outputs ensures the fault is immediately visible whether the user is watching the DVI monitor or an attached serial console. *(By contrast, an explicit pre-transfer cancel via `ESC`/`Ctrl-C` on serial options `1` or `2` is not an error and returns to the boot menu.)*
+must print a descriptive error message to **both `UART0` (serial) and the DVI text display**, and then **halt** (until Reset). Printing to both outputs ensures the fault is immediately visible whether the user is watching the DVI monitor or an attached serial console. *(By contrast, an explicit pre-transfer cancel via `ESC` on the serial options is not an error and returns to the boot menu.)*
 
 ### 3.6 Bootable Disk Images / Stage-2 Payloads
 Any software written to an SD card—ranging from tiny standalone graphics demos and games to a full operating system kernel, filesystem, and interactive shell.

@@ -213,7 +213,7 @@ boot_menu_do_sd:
     j       boot_menu_draw
 
 boot_menu_do_serial_boot:
-    call    boot_from_serial            /* Returns only on ESC/Ctrl-C cancel */
+    call    boot_from_serial            /* Returns only on ESC cancel */
     j       boot_menu_draw
 
 boot_menu_do_write_sd:

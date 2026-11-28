@@ -20,7 +20,7 @@
  *   - boot_from_serial()  : Option 1 — receives a raw .oa32 image over UART0
  *                           into User SRAM, verifies CRC-32, and jumps to
  *                           entry_addr. Returns only if cancelled via
- *                           ESC/Ctrl-C before byte 0 arrives.
+ *                           ESC before byte 0 arrives.
  *   - boot_write_sd()     : Option 2 — receives a raw .oa32 image over UART0
  *                           into User SRAM staging buffer, validates header &
  *                           CRC-32, and writes raw sectors starting at LBA 0.
@@ -54,8 +54,7 @@
 /* Mid-transfer serial stall timeout (5 seconds in microseconds) */
 #define SERIAL_BYTE_TIMEOUT_US      5000000
 
-/* ASCII control characters for pre-transfer serial cancel */
-#define ASCII_CTRL_C                0x03
+/* ASCII control character for pre-transfer serial cancel */
 #define ASCII_ESC                   0x1B
 
 /* IEEE 802.3 CRC-32 reflected polynomial */
@@ -377,7 +376,7 @@ sd_load_crc_err:
  * boot_from_serial():
  *   Menu Option [1] — Raw binary serial-to-SRAM boot over UART0.
  *   Prints exact prompt over UART0 (and status on DVI), waits for byte 0
- *   (ESC/Ctrl-C cancels and returns to menu), validates 32-byte "OA32" header,
+ *   (ESC cancels and returns to menu), validates 32-byte "OA32" header,
  *   streams payload directly to load_addr, verifies CRC-32, and launches.
  * ---------------------------------------------------------------------------- */
 .global boot_from_serial
@@ -406,7 +405,7 @@ boot_from_serial:
     /* Drain any stale bytes from UART0 RX FIFO */
     call    boot_serial_drain_rx
 
-    /* Wait for byte 0 (supports ESC / Ctrl-C cancel before transfer begins) */
+    /* Wait for byte 0 (supports ESC cancel before transfer begins) */
     call    boot_serial_wait_first_byte
     bltz    a0, serial_boot_cancel
     sb      a0, 0(sp)
@@ -497,7 +496,7 @@ boot_write_sd:
     /* Drain any stale UART0 RX bytes */
     call    boot_serial_drain_rx
 
-    /* Wait for byte 0 (supports ESC / Ctrl-C cancel before transfer begins) */
+    /* Wait for byte 0 (supports ESC cancel before transfer begins) */
     call    boot_serial_wait_first_byte
     bltz    a0, write_sd_cancel
 
@@ -780,9 +779,8 @@ boot_serial_drain_rx:
 
 /* ----------------------------------------------------------------------------
  * boot_serial_wait_first_byte() -> a0 = byte (0..255) or -1 if cancelled
- *   Waits indefinitely for byte 0 over UART0. Cancels if ESC (0x1B) or
- *   Ctrl-C (0x03) arrives over UART0, OR if ESC / Ctrl-C is pressed on the
- *   local USB keyboard.
+ *   Waits indefinitely for byte 0 over UART0. Cancels if ESC (0x1B) arrives
+ *   over UART0, OR if ESC is pressed on the local USB keyboard.
  * ---------------------------------------------------------------------------- */
 .type boot_serial_wait_first_byte, @function
 boot_serial_wait_first_byte:
@@ -792,8 +790,6 @@ boot_serial_wait_first_byte:
     bltz    a0, 2f
 
     li      t0, ASCII_ESC
-    beq     a0, t0, 3f
-    li      t0, ASCII_CTRL_C
     beq     a0, t0, 3f
     ret                                 /* Got valid byte 0 in a0 */
 
@@ -809,13 +805,7 @@ boot_serial_wait_first_byte:
 
     andi    t1, a0, KEY_EVENT_CODE_MASK
     li      t0, KEY_ESC
-    beq     t1, t0, 3f
-
-    li      t0, KEY_C
     bne     t1, t0, 1b
-    srli    t2, a0, KEY_EVENT_MOD_SHIFT
-    andi    t2, t2, (KEY_MOD_LCTRL | KEY_MOD_RCTRL)
-    beqz    t2, 1b
 3:
     li      a0, -1
     ret
@@ -1152,13 +1142,13 @@ str_uart_boot_serial:
     .asciz  "\nBoot from serial: Transmit .oa32 file to boot from\n"
 
 str_dvi_boot_serial:
-    .asciz  "\n\n  Boot from serial: Transmit .oa32 file over UART0 (ESC/Ctrl-C to cancel)...\n"
+    .asciz  "\n\n  Boot from serial: Transmit .oa32 file over UART0 (ESC to cancel)...\n"
 
 str_uart_write_sd:
     .asciz  "\nWrite SD card from serial: Transmit .oa32 file to write\n"
 
 str_dvi_write_sd:
-    .asciz  "\n\n  Write SD card from serial: Transmit .oa32 file over UART0 (ESC/Ctrl-C to cancel)...\n"
+    .asciz  "\n\n  Write SD card from serial: Transmit .oa32 file over UART0 (ESC to cancel)...\n"
 
 str_msg_sd_boot:
     .asciz  "\n\n  Booting from SD Card...\n"
