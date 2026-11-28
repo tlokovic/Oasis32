@@ -70,7 +70,7 @@ Our permanent, bare-metal RISC-V assembly firmware stored in QSPI Flash and exec
 3. **Startup Splash, Auto-Boot & Interactive Boot Menu:**
    * Display a 640×480 startup splash bitmap (framed by a 5-pixel white outer border to ensure reliable DVI monitor/capture-card signal lock-on), play the startup tune, and hold for 3 seconds.
    * Immediately check for an inserted SD card (`GP6`) with a valid packed 32-byte `"OA32"` **Boot Image Header** at LBA 0; if present and valid, automatically attempt to boot from it.
-   * Otherwise (no disk inserted or invalid header), present an interactive boot menu on the 80×60 DVI text display (controlled via USB keyboard) with live SD card/header status polling, allowing the user to boot from an SD card (`ENTER`), boot a raw binary `.oa32` disk image streamed directly into SRAM over `UART0` (`1`), write a raw binary `.oa32` disk image received over `UART0` to an SD card (`2`), or run the built-in hardware demo (`3`).
+   * Otherwise (no disk inserted or invalid header), present a hybrid graphical/textual interactive boot menu on the 640×480 / 80×60 DVI display (controlled via USB keyboard `Up`/`Down` cursor keys and `Enter`), allowing the user to boot from an SD card (`Boot from disk`), boot a raw binary `.oa32` disk image streamed directly into SRAM over `UART0` (`Boot from serial`), write a raw binary `.oa32` disk image received over `UART0` to an SD card (`Write disk from serial`), or run the built-in hardware demo (`Hardware Demo`).
    * Perform the SD SPI initialization handshake, read and validate the packed 32-byte `"OA32"` **Boot Image Header**, copy the **Boot Payload** into User SRAM, verify its IEEE **CRC-32** checksum, synchronize the instruction stream (`fence.i`), and jump to the payload's entry point.
 
 ### 3.3 Stable ROM ABI (Application Binary Interface)
@@ -103,41 +103,34 @@ On power-up or reset, after completing hardware initialization (POST):
    * If no disk is inserted or if the header is invalid, the System ROM falls through to the interactive boot menu.
    * If an SD card read error or CRC-32 checksum mismatch occurs during the automatic boot attempt, the System ROM prints a descriptive error message to **both `UART0` (serial) and the DVI display**, then **halts**.
 
-#### Interactive Boot Menu & Live Disk Polling
-When the boot menu is active, the System ROM displays the ROM version banner and four options on the 80×60 DVI text console:
+#### Interactive Hybrid Graphical/Textual Boot Menu
+When the boot menu is active, the System ROM copies the embedded 640×480 boot menu background bitmap (`images/boot_menu_background.bmp`) into `FRAMEBUF`, hides the hardware cursor, and overlays the BIOS version (`Bios v<MAJOR>.<MINOR>.<PATCH>`) and four static menu items via `BIOS_BLK_TEXT`:
 
 ```text
-  [ENTER]  Boot from SD Card
-  [1]      Boot from disk image read from serial
-  [2]      Write disk image read from serial to SD Card
-  [3]      Run built-in hardware demo
+  Bios v0.1.0
+
+  Boot from disk
+  Boot from serial
+  Write disk from serial
+  Hardware Demo
 ```
 
-While waiting for keyboard input, the menu loop **frequently polls SD card presence (`GP6`)** and dynamically updates the menu display and option availability according to the current disk state:
-
-| Disk State | `[ENTER]` Boot from SD Card | `[2]` Write Disk Image from Serial | Polling & Re-Evaluation Behavior |
-|:---|:---|:---|:---|
-| **No disk inserted** | Shown with `[disabled, no disk inserted]`; **disabled** (key ignored) | Shown with `[disabled, no disk inserted]`; **disabled** (key ignored) | Polls `GP6` frequently. As soon as a card is inserted, initializes the card, validates LBA 0's `"OA32"` header, and redraws the menu into one of the two inserted states below. |
-| **Disk inserted, invalid header** | Shown with `[disabled, not a valid OA32 header]`; **disabled** (key ignored) | **Enabled** (no disabled suffix—allows writing a valid image onto a blank or non-OA32 card) | Polls `GP6` regularly, but **does not re-read LBA 0 while the card remains seated** (an invalid header will not change while sitting idle). Only updates if the disk is removed (or upon returning to the menu after option `2` writes a new image). |
-| **Disk inserted, valid `"OA32"` header** | **Enabled** (no disabled suffix) | **Enabled** (no disabled suffix) | Polls `GP6` regularly; if the disk is removed, immediately redraws the menu into the *No disk inserted* state. |
+* **Navigation & Highlighting:** The currently selected item (defaulting to `Boot from disk`) is highlighted using `TEXT_ATTR` reverse video starting 1 character to the left of the item text across a configurable highlight bar width. `Up` and `Down` cursor keys move the highlight with wrap-around; `Enter` clears both the background bitmap and text overlay and invokes the selected item.
+* **Static Items (No Live SD Polling):** All four menu items remain static and selectable regardless of whether an SD card is currently inserted or contains a valid `"OA32"` header. If the user selects an SD-dependent option when no valid disk is present, the loader reports a descriptive error message to both `UART0` and DVI and halts.
 
 #### Menu Options
-* **`ENTER` — Boot from SD Card:**
-  * Enabled only when a disk with a valid `"OA32"` header is inserted (otherwise disabled with `[disabled, no disk inserted]` or `[disabled, not a valid OA32 header]`).
-  * Reads the payload bytes from the SD card (starting at byte offset `32` of LBA 0, then continuing across LBA 1..N) into `load_addr`, verifies the payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`.
-* **`1` — Boot from Disk Image Read from Serial (RAM-Only):**
-  * Always enabled regardless of SD card state.
+* **`Boot from disk`:**
+  * Initializes the SD card (if needed), reads LBA 0 and validates the `"OA32"` header, reads the payload bytes (starting at byte offset `32` of LBA 0, then continuing across LBA 1..N) into `load_addr`, verifies the payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`. If no disk is inserted or the header is invalid, prints an error to both `UART0` and DVI and halts.
+* **`Boot from serial` (RAM-Only):**
   * Prints `"Boot from serial: Transmit .oa32 file to boot from"` over `UART0`, then reads a raw binary `.oa32` disk image from `UART0` (reading the 32-byte header first to validate `magic` and bounds and learn `payload_size`, then streaming `payload_size` raw bytes directly into `load_addr` in User SRAM **without writing to the SD card**).
   * Supports cancelling before the first byte arrives (`ESC` / `Ctrl-C`, which never collides with byte 0 `'O'` = `0x4F`) and a mid-transfer stall timeout if the host stops sending mid-image.
   * Verifies the received payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`.
   * Supports rapid host-to-target edit-assemble-test iteration with zero SD card swapping or wear.
-* **`2` — Write Disk Image Read from Serial to SD Card:**
-  * Enabled whenever an SD card is inserted, regardless of whether its current LBA 0 header is valid (disabled with `[disabled, no disk inserted]` when no card is present).
-  * Prints `"Write SD card from serial: Transmit .oa32 file to write"` over `UART0`, then reads the raw binary `.oa32` disk image from `UART0` into a **User SRAM staging buffer first**, validates the 32-byte `"OA32"` header and verifies `crc32`, and only then writes the raw image (header + payload, zero-padding the tail of the final 512-byte sector) to the SD card starting at LBA 0.
+* **`Write disk from serial`:**
+  * Prints `"Write SD card from serial: Transmit .oa32 file to write"` over `UART0`, then reads the raw binary `.oa32` disk image from `UART0` into a **User SRAM staging buffer first**, validates the 32-byte `"OA32"` header and verifies `crc32`, and only then initializes the SD card and writes the raw image (header + payload, zero-padding the tail of the final 512-byte sector) to the SD card starting at LBA 0.
   * *Why buffer in SRAM first?* `UART0` has no hardware flow control (`CTS`/`RTS`) and only a 32-byte RX FIFO, whereas an SD card flash write (`CMD24`) can stall for 10–250 ms. Buffering the complete image in User SRAM before touching the SD card completely eliminates UART FIFO overrun risk for all bootable images that fit in User SRAM.
-  * Once the write completes, returns to the boot menu (re-evaluating the card's header so `[ENTER]` becomes enabled for the newly written disk) or equivalently resets.
-* **`3` — Run Built-In Hardware Demo:**
-  * Always enabled regardless of SD card state.
+  * Once the write completes, returns to the boot menu (or halts with an error message on both `UART0` and DVI if no disk is inserted or an I/O error occurs).
+* **`Hardware Demo`:**
   * Launches the Flash-resident hardware demo (`hardware_demo`), which exercises all hardware subsystems (serial, timer, LEDs, piezo buzzer, keyboard/mouse, SD card, and DVI video) strictly through the public BIOS `ecall` ABI (`include/abi/`).
   * Provides rapid on-device diagnostics and regression testing of every BIOS subsystem without requiring an SD card or serial transfer—particularly useful during BIOS cleanups and refactorings. Runs until Reset.
 

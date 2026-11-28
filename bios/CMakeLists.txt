@@ -14,6 +14,8 @@ endif()
 
 set(_splash_bmp "${CMAKE_SOURCE_DIR}/images/splash.bmp")
 set(_splash_bin "${CMAKE_CURRENT_BINARY_DIR}/splash.bin")
+set(_boot_menu_bg_bmp "${CMAKE_SOURCE_DIR}/images/boot_menu_background.bmp")
+set(_boot_menu_bg_bin "${CMAKE_CURRENT_BINARY_DIR}/boot_menu_background.bin")
 set(_bmp_to_fb_script "${CMAKE_SOURCE_DIR}/cmake/bmp_to_fb.py")
 
 add_custom_command(
@@ -25,8 +27,22 @@ add_custom_command(
     VERBATIM
 )
 
+add_custom_command(
+    OUTPUT "${_boot_menu_bg_bin}"
+    COMMAND ${Python3_EXECUTABLE} "${_bmp_to_fb_script}" "${_boot_menu_bg_bmp}" "${_boot_menu_bg_bin}"
+    MAIN_DEPENDENCY "${_boot_menu_bg_bmp}"
+    DEPENDS "${_bmp_to_fb_script}"
+    COMMENT "Converting images/boot_menu_background.bmp to 640x480 1bpp framebuffer"
+    VERBATIM
+)
+
 set_source_files_properties(src/splash.S PROPERTIES
     OBJECT_DEPENDS "${_splash_bin}"
+    COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_BINARY_DIR}"
+)
+
+set_source_files_properties(src/boot_menu_background.S PROPERTIES
+    OBJECT_DEPENDS "${_boot_menu_bg_bin}"
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_BINARY_DIR}"
 )
 
@@ -46,6 +62,7 @@ oasis32_add_bios_executable(oasis32_bios
     src/abi_dispatch.S
     src/startup_tune.S
     src/splash.S
+    src/boot_menu_background.S
     src/bootloader.S
     src/hardware_demo.S
     src/main.S

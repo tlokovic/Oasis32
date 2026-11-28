@@ -1,21 +1,22 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Main Entry Point, Auto-Boot & Interactive Boot Menu
+ * Oasis32 Stage-1 BIOS — Main Entry Point, Auto-Boot & Hybrid Boot Menu
  * ============================================================================
  * Startup sequence (docs/BootBehavior.md §3.5):
  *   1. Display 640x480 splash bitmap with 5 px white border, play startup
  *      tune, hold 3 seconds, clear framebuffer.
  *   2. Attempt automatic SD boot (boot_auto_sd): if a card with a valid
  *      "OA32" header is seated, boot immediately; otherwise fall through to
- *      the interactive 80x60 DVI boot menu.
- *   3. In the boot menu, poll both keyboard (BIOS_KEYBOARD_TRY_READ) and SD
- *      card status (BIOS_SD_STATUS) continuously, dynamically updating
- *      disabled states for [ENTER] and [2] without re-reading LBA 0 while an
- *      invalid card stays seated:
- *        - ENTER : Boot from SD Card                  (valid OA32 disk only)
- *        - 1     : Boot disk image from serial        (always enabled)
- *        - 2     : Write disk image from serial to SD (any seated disk)
- *        - 3     : Run built-in hardware demo         (always enabled)
+ *      the interactive hybrid graphical/textual boot menu.
+ *   3. In the boot menu, draw `images/boot_menu_background.bmp` into
+ *      VIDEO_FRAMEBUF_BASE and overlay the BIOS version + four static items
+ *      with TEXT_ATTR reverse-video highlighting:
+ *        - Boot from disk
+ *        - Boot from serial
+ *        - Write disk from serial
+ *        - Hardware Demo
+ *      Up/Down cursor keys move the highlight (with wrap-around); Enter clears
+ *      both framebuffer and text overlay and invokes the selected item.
  *
  * Note: Because BIOS_TEXT_PUTS enforces User SRAM bounds on caller pointers,
  * Flash-resident BIOS strings are printed via a local BIOS_TEXT_PUTC loop.
@@ -29,9 +30,19 @@
 
 #define BOOT_SPLASH_WAIT_US         3000000 /* 3 s splash hold after tune */
 
-#define DISK_STATE_NONE             0
-#define DISK_STATE_INVALID          1
-#define DISK_STATE_VALID            2
+/* ----------------------------------------------------------------------------
+ * Hybrid Boot Menu Layout Parameters (80x60 text grid coordinates)
+ *   Tuned for the dark mid-lower-left region of images/boot_menu_background.bmp
+ *   (underneath the upper-left "Oasis32" logo, clear of the palm tree & sand).
+ *   Highlight bar begins at (BOOT_MENU_ITEM_COL - 1) and spans
+ *   BOOT_MENU_HILITE_WIDTH columns.
+ * ---------------------------------------------------------------------------- */
+#define BOOT_MENU_VER_COL           13       /* X (col) of "Bios vX.Y.Z" */
+#define BOOT_MENU_VER_ROW           14      /* Y (row) of "Bios vX.Y.Z" */
+#define BOOT_MENU_ITEM_COL          7       /* X (col) of first menu item text */
+#define BOOT_MENU_ITEM_ROW          38      /* Y (row) of first menu item */
+#define BOOT_MENU_HILITE_WIDTH      26      /* Highlight width in columns */
+#define BOOT_MENU_ITEM_COUNT        4
 
 .section .text, "ax"
 
@@ -67,15 +78,18 @@ bios_main:
 
     /* 2. Post-splash automatic SD boot attempt.
      *    If a valid OA32 disk is inserted, boot_auto_sd boots and never returns.
-     *    Otherwise it returns the initial menu disk state in a0 (NONE/INVALID). */
+     *    Otherwise fall through to the interactive boot menu. */
     call    boot_auto_sd
-    mv      s2, a0                      /* s2 = current DISK_STATE_* */
 
 boot_menu_draw:
-    /* Clear text overlay, hide cursor while drawing, flush stale key events */
+    /* Hide hardware cursor, reset text attribute, clear text, flush keys */
     li      a0, 0
     li      a1, 0
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
     ecall
 
     li      a7, BIOS_TEXT_CLEAR
@@ -84,8 +98,17 @@ boot_menu_draw:
     li      a7, BIOS_KEYBOARD_FLUSH
     ecall
 
-    /* Print banner + live BIOS_SYS_VERSION (vMAJ.MIN.PAT) */
-    la      a0, str_menu_top
+    /* Draw 640x480 boot menu background bitmap into VIDEO_FRAMEBUF_BASE */
+    la      a0, bios_boot_menu_bg_fb
+    call    boot_copy_framebuf
+
+    /* Draw "Bios v<MAJOR>.<MINOR>.<PATCH>" at (BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW) */
+    li      a0, BOOT_MENU_VER_COL
+    li      a1, BOOT_MENU_VER_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    la      a0, str_bios_ver_prefix
     call    boot_text_puts
 
     li      a7, BIOS_SYS_VERSION
@@ -111,79 +134,15 @@ boot_menu_draw:
     andi    a0, s0, 0xFF
     call    boot_text_print_u8_dec
 
-    /* Divider + Option [ENTER] */
-    la      a0, str_menu_div_enter
-    call    boot_text_puts
-
-    li      t0, DISK_STATE_NONE
-    beq     s2, t0, 1f
-    li      t0, DISK_STATE_INVALID
-    beq     s2, t0, 2f
-    j       3f
-1:
-    la      a0, str_dis_no_disk
-    call    boot_text_puts
-    j       3f
-2:
-    la      a0, str_dis_bad_hdr
-    call    boot_text_puts
-3:
-    /* Option [1] and Option [2] */
-    la      a0, str_menu_opt1_opt2
-    call    boot_text_puts
-
-    li      t0, DISK_STATE_NONE
-    bne     s2, t0, 4f
-    la      a0, str_dis_no_disk
-    call    boot_text_puts
-4:
-    /* Option [3] and prompt */
-    la      a0, str_menu_opt3_prompt
-    call    boot_text_puts
-
-    /* Show blinking cursor (30 frames = 0.5 s half-period) at prompt */
-    li      a0, 1
-    li      a1, 30
-    li      a7, BIOS_TEXT_SET_CURSOR_STATE
-    ecall
+    /* Default selection to item 0 ("Boot from disk") and draw all items */
+    li      s2, 0                       /* s2 = selected item index (0..3) */
+    mv      a0, s2
+    call    boot_menu_draw_items
 
 boot_menu_poll:
-    /* 1. Poll SD card presence (GP6) for live menu state updates */
-    li      a7, BIOS_SD_STATUS
+    /* Block for next keyboard event */
+    li      a7, BIOS_KEYBOARD_READ
     ecall
-    mv      t0, a0                      /* t0 = SD_STATUS_* bitmask */
-    andi    t1, t0, SD_STATUS_PRESENT
-
-    li      t2, DISK_STATE_NONE
-    beq     s2, t2, poll_sd_was_none
-
-    /* Card was previously inserted (INVALID or VALID) */
-    beqz    t1, poll_sd_removed         /* Card removed -> NONE + redraw */
-
-    /* If previously VALID, check whether a fast card swap cleared READY */
-    li      t2, DISK_STATE_VALID
-    bne     s2, t2, poll_keyboard       /* INVALID & still seated: do NOT re-read LBA 0 */
-    andi    t2, t0, SD_STATUS_READY
-    bnez    t2, poll_keyboard
-    j       poll_sd_reprobe
-
-poll_sd_was_none:
-    beqz    t1, poll_keyboard           /* Still no card */
-
-poll_sd_reprobe:
-    call    boot_probe_sd
-    mv      s2, a0
-    j       boot_menu_draw
-
-poll_sd_removed:
-    li      s2, DISK_STATE_NONE
-    j       boot_menu_draw
-
-poll_keyboard:
-    /* 2. Non-blocking keyboard poll */
-    li      a7, BIOS_KEYBOARD_TRY_READ
-    ecall
-    bltz    a0, boot_menu_poll
 
     /* Ignore key-up and typematic repeat events */
     li      t0, KEY_EVENT_DOWN_BIT
@@ -196,58 +155,164 @@ poll_keyboard:
 
     andi    t1, a0, KEY_EVENT_CODE_MASK
 
-    /* Option ENTER: Boot from SD Card (enabled only when DISK_STATE_VALID) */
+    /* Cursor Up: move selection up with wrap-around */
+    li      t0, KEY_UP
+    beq     t1, t0, boot_menu_move_up
+
+    /* Cursor Down: move selection down with wrap-around */
+    li      t0, KEY_DOWN
+    beq     t1, t0, boot_menu_move_down
+
+    /* Enter (main or keypad): invoke currently highlighted item */
     li      t0, KEY_ENTER
-    beq     t1, t0, boot_menu_try_sd
+    beq     t1, t0, boot_menu_select
     li      t0, KEY_KP_ENTER
-    beq     t1, t0, boot_menu_try_sd
-
-    /* Option 1: Boot from disk image over serial (always enabled) */
-    li      t0, KEY_1
-    beq     t1, t0, boot_menu_serial_boot
-    li      t0, KEY_KP_1
-    beq     t1, t0, boot_menu_serial_boot
-
-    /* Option 2: Write disk image from serial to SD (enabled when disk seated) */
-    li      t0, KEY_2
-    beq     t1, t0, boot_menu_try_write_sd
-    li      t0, KEY_KP_2
-    beq     t1, t0, boot_menu_try_write_sd
-
-    /* Option 3: Run built-in hardware demo (always enabled) */
-    li      t0, KEY_3
-    beq     t1, t0, boot_menu_run_demo
-    li      t0, KEY_KP_3
-    beq     t1, t0, boot_menu_run_demo
+    beq     t1, t0, boot_menu_select
 
     j       boot_menu_poll
 
-boot_menu_try_sd:
-    li      t0, DISK_STATE_VALID
-    bne     s2, t0, boot_menu_poll
+boot_menu_move_up:
+    addi    s2, s2, -1
+    bgez    s2, 1f
+    li      s2, BOOT_MENU_ITEM_COUNT - 1
+1:
+    mv      a0, s2
+    call    boot_menu_draw_items
+    j       boot_menu_poll
+
+boot_menu_move_down:
+    addi    s2, s2, 1
+    li      t0, BOOT_MENU_ITEM_COUNT
+    blt     s2, t0, 1f
+    li      s2, 0
+1:
+    mv      a0, s2
+    call    boot_menu_draw_items
+    j       boot_menu_poll
+
+boot_menu_select:
+    /* Clear background bitmap and text overlay before handing off */
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    li      a7, BIOS_TEXT_CLEAR
+    ecall
+
+    call    boot_clear_framebuf
+
+    beqz    s2, boot_menu_do_sd
+    li      t0, 1
+    beq     s2, t0, boot_menu_do_serial_boot
+    li      t0, 2
+    beq     s2, t0, boot_menu_do_write_sd
+    j       boot_menu_do_demo
+
+boot_menu_do_sd:
     call    boot_from_sd                /* Does not return */
     j       boot_menu_draw
 
-boot_menu_serial_boot:
+boot_menu_do_serial_boot:
     call    boot_from_serial            /* Returns only on ESC/Ctrl-C cancel */
     j       boot_menu_draw
 
-boot_menu_try_write_sd:
-    li      t0, DISK_STATE_NONE
-    beq     s2, t0, boot_menu_poll
+boot_menu_do_write_sd:
     call    boot_write_sd               /* Returns on cancel or write complete */
-    call    boot_probe_sd               /* Re-evaluate card header after write */
-    mv      s2, a0
     j       boot_menu_draw
 
-boot_menu_run_demo:
-    li      a7, BIOS_TEXT_CLEAR
-    ecall
+boot_menu_do_demo:
     call    hardware_demo
-    call    boot_probe_sd
-    mv      s2, a0
     j       boot_menu_draw
 .size bios_main, . - bios_main
+
+/* ----------------------------------------------------------------------------
+ * boot_menu_draw_items(a0 = selected_index [0..BOOT_MENU_ITEM_COUNT-1])
+ *   Draws all menu items stacked vertically starting at
+ *   (BOOT_MENU_ITEM_COL, BOOT_MENU_ITEM_ROW). The selected row is rendered
+ *   with TEXT_ATTR_REVERSE starting at (BOOT_MENU_ITEM_COL - 1) across
+ *   BOOT_MENU_HILITE_WIDTH columns; unselected rows are rendered with
+ *   TEXT_ATTR_NORMAL across the same span so moving the selection cleanly
+ *   clears the previous highlight. Restores TEXT_ATTR_NORMAL before returning.
+ * ---------------------------------------------------------------------------- */
+.type boot_menu_draw_items, @function
+boot_menu_draw_items:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+
+    mv      s0, a0                      /* s0 = selected_index */
+    li      s1, 0                       /* s1 = item index i = 0..3 */
+
+item_loop:
+    li      t0, BOOT_MENU_ITEM_COUNT
+    bge     s1, t0, items_done
+
+    /* Choose TEXT_ATTR_REVERSE if i == selected_index, else TEXT_ATTR_NORMAL */
+    li      a0, TEXT_ATTR_NORMAL
+    bne     s1, s0, 1f
+    li      a0, TEXT_ATTR_REVERSE
+1:
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    /* Position cursor 1 column left of item text on row (ITEM_ROW + i) */
+    li      a0, BOOT_MENU_ITEM_COL - 1
+    addi    a1, s1, BOOT_MENU_ITEM_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    /* Leading space (left margin of highlight bar) */
+    li      a0, ' '
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+
+    /* Look up item string pointer: boot_menu_item_table[i] */
+    la      t0, boot_menu_item_table
+    slli    t1, s1, 2
+    add     t0, t0, t1
+    lw      s2, 0(t0)                   /* s2 = char pointer */
+    li      s3, 1                       /* s3 = columns written so far */
+
+2:
+    lbu     a0, 0(s2)
+    beqz    a0, 3f
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+    addi    s2, s2, 1
+    addi    s3, s3, 1
+    j       2b
+
+3:
+    /* Right-pad with spaces up to BOOT_MENU_HILITE_WIDTH columns */
+    li      t0, BOOT_MENU_HILITE_WIDTH
+    bge     s3, t0, 4f
+    li      a0, ' '
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+    addi    s3, s3, 1
+    j       3b
+
+4:
+    addi    s1, s1, 1
+    j       item_loop
+
+items_done:
+    /* Restore normal text attribute */
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size boot_menu_draw_items, . - boot_menu_draw_items
 
 /* ----------------------------------------------------------------------------
  * boot_text_puts(a0 = NUL-terminated string pointer in Flash or RAM)
@@ -319,6 +384,24 @@ boot_text_print_u8_dec:
 .size boot_text_print_u8_dec, . - boot_text_print_u8_dec
 
 /* ----------------------------------------------------------------------------
+ * boot_copy_framebuf(a0 = 4-byte-aligned 38,400-byte 1 bpp bitmap pointer)
+ *   Copies a 640x480 1 bpp bitmap from XIP Flash into VIDEO_FRAMEBUF_BASE.
+ * ---------------------------------------------------------------------------- */
+.type boot_copy_framebuf, @function
+boot_copy_framebuf:
+    mv      t0, a0
+    li      t1, VIDEO_FRAMEBUF_BASE
+    li      t2, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+1:
+    lw      t3, 0(t0)
+    sw      t3, 0(t1)
+    addi    t0, t0, 4
+    addi    t1, t1, 4
+    bltu    t1, t2, 1b
+    ret
+.size boot_copy_framebuf, . - boot_copy_framebuf
+
+/* ----------------------------------------------------------------------------
  * boot_draw_splash():
  *   Copies the 38,400-byte (9,600-word) Flash-resident splash bitmap
  *   (`bios_splash_fb` from `bios/src/splash.S`) into VIDEO_FRAMEBUF_BASE,
@@ -331,16 +414,12 @@ boot_text_print_u8_dec:
 
 .type boot_draw_splash, @function
 boot_draw_splash:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
     /* 1. Copy 38,400-byte splash bitmap from XIP Flash to VIDEO_FRAMEBUF_BASE */
-    la      t0, bios_splash_fb
-    li      t1, VIDEO_FRAMEBUF_BASE
-    li      t2, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
-1:
-    lw      t3, 0(t0)
-    sw      t3, 0(t1)
-    addi    t0, t0, 4
-    addi    t1, t1, 4
-    bltu    t1, t2, 1b
+    la      a0, bios_splash_fb
+    call    boot_copy_framebuf
 
     /* 2. Top 5 rows (y = 0..4) and bottom 5 rows (y = 475..479): all white */
     li      t0, VIDEO_FRAMEBUF_BASE
@@ -367,6 +446,9 @@ boot_draw_splash:
     sb      t2, (VIDEO_STRIDE_BYTES - 1)(t0)
     addi    t0, t0, VIDEO_STRIDE_BYTES
     bltu    t0, t1, 3b
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
 .size boot_draw_splash, . - boot_draw_splash
 
@@ -387,20 +469,24 @@ boot_clear_framebuf:
 
 .section .rodata
 
-str_menu_top:
-    .asciz  "\n  ============================================================================\n    Oasis32 System ROM v"
+str_bios_ver_prefix:
+    .asciz  "Bios v"
 
-str_menu_div_enter:
-    .asciz  "\n  ============================================================================\n\n  [ENTER]  Boot from SD Card"
+str_menu_item_0:
+    .asciz  "Boot from disk"
 
-str_menu_opt1_opt2:
-    .asciz  "\n  [1]      Boot from disk image read from serial\n  [2]      Write disk image from serial to SD Card"
+str_menu_item_1:
+    .asciz  "Boot from serial"
 
-str_menu_opt3_prompt:
-    .asciz  "\n  [3]      Run built-in hardware demo\n\n  Select an option: "
+str_menu_item_2:
+    .asciz  "Write disk from serial"
 
-str_dis_no_disk:
-    .asciz  " [disabled, no disk inserted]"
+str_menu_item_3:
+    .asciz  "Hardware Demo"
 
-str_dis_bad_hdr:
-    .asciz  " [disabled, not a valid OA32 header]"
+.balign 4
+boot_menu_item_table:
+    .word   str_menu_item_0
+    .word   str_menu_item_1
+    .word   str_menu_item_2
+    .word   str_menu_item_3
