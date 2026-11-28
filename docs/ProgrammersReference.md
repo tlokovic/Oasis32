@@ -1261,23 +1261,200 @@ Oasis32 provides three discrete software-controllable status LEDs indexed `0..2`
 ## 7. Cross-Compiling & Deploying Disk Images
 
 ### 7.1 Toolchain & Required Flags
-*TODO: Specify the host RISC-V cross-toolchain (`riscv32-unknown-elf-gcc`, `objcopy`, `objdump`) and the exact bare-metal compile/link flags required for Oasis32 disk payloads (`-march=rv32imac_zifencei -mabi=ilp32 -nostdlib -nostartfiles -nodefaultlibs -Wl,--build-id=none`). Explain how to include `include/abi/*.h` and preprocess `include/ld/sd_payload.ld.S`.*
+
+Oasis32 programs are cross-compiled on a host computer using any standard bare-metal 32-bit RISC-V GNU toolchain (`riscv32-unknown-elf-gcc`, `objcopy`, `objdump`, or an equivalent `riscv32-*-elf-` prefix). Assembly source files should use the uppercase `.S` extension so `gcc` runs the C preprocessor before assembling, allowing direct `#include "abi/..."` of the public headers (§2.4).
+
+#### Required Compiler / Assembler Flags
+
+| Flag | Purpose |
+|:---|:---|
+| `-march=rv32imac_zifencei` | Targets Oasis32's declared standard unprivileged RISC-V ISA (§1.1). |
+| `-mabi=ilp32` | Selects the 32-bit integer calling convention (`ILP32`; §1.1, §4.1). |
+| `-I<repo>/include` | Adds the public ABI header directory (`abi/memory_map.h`, `bios_abi.h`, `devices.h`, `keycodes.h`, `boot_header.h`). |
+
+#### Required Linker Flags
+
+| Flag | Purpose |
+|:---|:---|
+| `-nostdlib -nostartfiles -nodefaultlibs` | Produces a pure bare-metal image with zero C runtime or third-party startup code. |
+| `-Wl,--build-id=none` | Suppresses ELF build-ID note sections so `.boot_header` and `.text` stay cleanly packed at their exact offsets. |
+| `-Wl,-T,<sd_payload.ld>` | Links against the preprocessed `include/ld/sd_payload.ld.S` script (§2.4). |
+
+Because `include/ld/sd_payload.ld.S` imports `abi/memory_map.h` and `abi/boot_header.h`, preprocess it into a `.ld` file with `gcc -E -P -x c` before passing it to the linker.
 
 ### 7.2 Building Disk Images (CMake & Manual CLI)
-*TODO: Document both workflows for producing a bootable `.oa32` disk image:*
-- *Using the project's `oasis32_add_disk_executable()` helper in `cmake/oasis32.cmake` (which automatically enforces the `oasis32_abi` boundary, preprocesses `sd_payload.ld.S`, emits `.elf`, `.dis`, `.map`, and `.oa32`, and patches the IEEE CRC-32 into the 32-byte header).*
-- *A standalone manual CLI sequence (`gcc -E -P -x c` to preprocess `sd_payload.ld.S`, `gcc` to assemble/link, `objcopy -Obinary` to emit `.oa32`, and patching the header's `crc32` field at offset `0x10`) for programmers building outside CMake.*
-*Briefly cross-reference §2.4 and §3.3 for `_start` entry placement and `.bss` zeroing requirements.*
+
+Remember two entry-point rules from §2.4 and §3.3 regardless of build method:
+1. Place `_start` in `.section .text.entry, "ax"` with `.global _start` so it lands at `USER_RAM_BASE` (`0x2000_0000`) and populates `entry_addr`.
+2. Zero `[__bss_start, __bss_end)` at the beginning of `_start` if your program uses `.bss` storage.
+
+#### Option A: Project CMake Helper (`oasis32_add_disk_executable`)
+
+For programs developed inside the Oasis32 repository (under `disks/`), `cmake/oasis32.cmake` provides a single-call helper:
+
+```cmake
+oasis32_add_disk_executable(my_app
+    my_app.S
+)
+```
+
+This helper automatically:
+* Links strictly against the `oasis32_abi` interface target (`include/` only).
+* Preprocesses `include/ld/sd_payload.ld.S` with header dependency tracking.
+* Compiles and links with the exact flags in §7.1, emitting `my_app.elf`, `my_app.map`, and `my_app.dis`.
+* Flattens the ELF via `objcopy -Obinary` into `my_app.oa32` and runs `cmake/patch_oa32_crc.py` to compute and stamp the IEEE 802.3 CRC-32 into header offset `0x10` (§3.1).
+* Creates a convenience `send_my_app` target to stream `my_app.oa32` over the serial port (§7.3).
+
+#### Option B: Standalone Manual CLI Workflow
+
+To build a bootable `.oa32` disk image outside CMake (replace `riscv32-unknown-elf-` with your toolchain prefix if different):
+
+```sh
+# 1. Preprocess the shared linker script
+riscv32-unknown-elf-gcc -E -P -x c -Iinclude \
+    include/ld/sd_payload.ld.S -o my_app.ld
+
+# 2. Assemble and link bare-metal ELF
+riscv32-unknown-elf-gcc -march=rv32imac_zifencei -mabi=ilp32 -Iinclude \
+    -nostdlib -nostartfiles -nodefaultlibs -Wl,--build-id=none \
+    -Wl,-T,my_app.ld -Wl,-Map=my_app.map \
+    my_app.S -o my_app.elf
+
+# 3. Flatten to raw binary (32-byte "OA32" header + payload)
+riscv32-unknown-elf-objcopy -Obinary my_app.elf my_app.oa32
+
+# 4. Compute and patch the IEEE 802.3 CRC-32 at header offset 0x10
+python3 cmake/patch_oa32_crc.py my_app.oa32
+```
+
+*(If writing your own CRC-32 patcher, compute standard IEEE 802.3 CRC-32—polynomial `0xEDB8_8320`, init `0xFFFF_FFFF`, final XOR `0xFFFF_FFFF`—over `my_app.oa32[32:]` and write the 32-bit little-endian result at byte offsets `0x10..0x13`.)*
 
 ### 7.3 Sending Disk Images Over Serial
-*TODO: Provide step-by-step host-side instructions for streaming a raw binary `.oa32` image to Oasis32 over the 115,200 baud 8N1 USB-C serial port (cross-referencing §3.2 for bootloader menu Options `1` and `2`, cancel/timeout rules, and CRC-32 verification). Include practical examples for common host environments (Tera Term `File → Send file...` with Binary mode enabled on Windows, RealTerm, PowerShell / Python `pyserial`, or macOS / Linux raw serial device writes) and troubleshooting tips (ensuring 115,200 8N1, no flow control / XON-XOFF disabled, raw binary mode with no LF→CRLF translation, and verifying transfer completion).*
+
+Once you have a CRC-stamped `.oa32` file, select **Boot from serial** (RAM-only test) or **Write disk from serial** (write to SD card) from the Oasis32 boot menu (§3.2). When prompted, transmit the raw binary file over the serial port at **115,200 baud, 8N1, no flow control**.
+
+#### Option A: Built-In Python Sender (`cmake/send_oa32.py`)
+
+If `pyserial` is installed (`python3 -m pip install pyserial`), you can stream images directly from CMake or the command line:
+
+```sh
+# Via CMake convenience target (builds + sends)
+cmake --build build --target send_my_app
+
+# Or directly via the script (auto-detects port, or pass --port / OASIS32_PORT)
+python3 cmake/send_oa32.py build/disks/my_app/my_app.oa32 --port COM3
+```
+
+#### Option B: Terminal Emulators & OS CLI
+
+* **Windows (Tera Term / RealTerm):** Open the Oasis32 serial port at `115200` baud, `8` data bits, `None` parity, `1` stop bit, and **Flow control: None**. Choose **File → Send file...**, enable **Binary**, and select your `.oa32` file.
+* **macOS / Linux:** Put the serial device into raw 115,200 8N1 mode and stream the file directly:
+  ```sh
+  stty -f /dev/cu.usbserial-XXXX 115200 cs8 -cstopb -parenb -ixon -ixoff -crtscts raw
+  cat my_app.oa32 > /dev/cu.usbserial-XXXX
+  ```
+  *(On Linux, use `stty -F /dev/ttyUSB0 ...` instead of `-f`.)*
+
+#### Troubleshooting Serial Transfers
+
+* **Disable all flow control (especially XON/XOFF):** Raw binary `.oa32` images freely contain `0x11` (XON) and `0x13` (XOFF) bytes; software flow control will stall or corrupt the transfer.
+* **Use raw binary mode only:** Do not use XMODEM/YMODEM wrappers, and ensure `LF` → `CRLF` newline translation is disabled.
+* **Port contention:** Close any open serial terminal before running `send_oa32.py` or `send_<target>`.
+* **Cancel vs. timeout:** Pressing **ESC** before byte 0 is transmitted cancels cleanly back to the boot menu; interrupting a transfer mid-image triggers an idle timeout halt (§3.2).
 
 ---
 
 ## Appendices
 
 ### Appendix A: Keyboard Keycodes & Modifier Reference
-*TODO: Provide a compact, self-contained table of all Oasis32 keycodes from `include/abi/keycodes.h` (Letters `0x04–0x1D`, Digits `0x1E–0x27`, Control/Punctuation `0x28–0x39`, Function Keys `0x3A–0x45`, Navigation `0x46–0x53`, Numeric Keypad `0x54–0x63`, Modifiers `0xE0–0xE7`), the `KEY_MOD_*` bitmask table, and the exact Unshifted/Shifted ASCII outputs of `BIOS_KEYBOARD_KEYCODE_TO_ASCII`.*
+
+All keycode constants below are defined in `include/abi/keycodes.h`, and all modifier constants (`KEY_MOD_*`) are defined in `include/abi/devices.h`.
+
+The **Unshifted** and **Shifted** columns list the exact printable ASCII byte (`0x20`–`0x7E`) returned by `BIOS_KEYBOARD_KEYCODE_TO_ASCII` (`0x34`; §6.4.2). A dash (`—`) indicates that the service returns `0` (non-printable). Only `KEY_MOD_LSHIFT | KEY_MOD_RSHIFT` affect translation (CapsLock and NumLock are not tracked by the BIOS, and numeric keypad keys return the same character regardless of Shift).
+
+#### Modifier Bitmask (`include/abi/devices.h`)
+
+| Bit | Mask | Constant | Key |
+|:---:|:---:|:---|:---|
+| `0` | `0x01` | `KEY_MOD_LCTRL` | Left Control |
+| `1` | `0x02` | `KEY_MOD_LSHIFT` | Left Shift |
+| `2` | `0x04` | `KEY_MOD_LALT` | Left Alt |
+| `3` | `0x08` | `KEY_MOD_LGUI` | Left GUI / Super |
+| `4` | `0x10` | `KEY_MOD_RCTRL` | Right Control |
+| `5` | `0x20` | `KEY_MOD_RSHIFT` | Right Shift |
+| `6` | `0x40` | `KEY_MOD_RALT` | Right Alt |
+| `7` | `0x80` | `KEY_MOD_RGUI` | Right GUI / Super |
+
+#### Letters (`0x04`–`0x1D`) & Top-Row Digits (`0x1E`–`0x27`)
+
+| Code | Constant | Unshifted | Shifted | | Code | Constant | Unshifted | Shifted |
+|:---:|:---|:---:|:---:|:---|:---:|:---|:---:|:---:|
+| `0x00` | `KEY_NONE` | — | — | | `0x14` | `KEY_Q` | `q` | `Q` |
+| `0x04` | `KEY_A` | `a` | `A` | | `0x15` | `KEY_R` | `r` | `R` |
+| `0x05` | `KEY_B` | `b` | `B` | | `0x16` | `KEY_S` | `s` | `S` |
+| `0x06` | `KEY_C` | `c` | `C` | | `0x17` | `KEY_T` | `t` | `T` |
+| `0x07` | `KEY_D` | `d` | `D` | | `0x18` | `KEY_U` | `u` | `U` |
+| `0x08` | `KEY_E` | `e` | `E` | | `0x19` | `KEY_V` | `v` | `V` |
+| `0x09` | `KEY_F` | `f` | `F` | | `0x1A` | `KEY_W` | `w` | `W` |
+| `0x0A` | `KEY_G` | `g` | `G` | | `0x1B` | `KEY_X` | `x` | `X` |
+| `0x0B` | `KEY_H` | `h` | `H` | | `0x1C` | `KEY_Y` | `y` | `Y` |
+| `0x0C` | `KEY_I` | `i` | `I` | | `0x1D` | `KEY_Z` | `z` | `Z` |
+| `0x0D` | `KEY_J` | `j` | `J` | | `0x1E` | `KEY_1` | `1` | `!` |
+| `0x0E` | `KEY_K` | `k` | `K` | | `0x1F` | `KEY_2` | `2` | `@` |
+| `0x0F` | `KEY_L` | `l` | `L` | | `0x20` | `KEY_3` | `3` | `#` |
+| `0x10` | `KEY_M` | `m` | `M` | | `0x21` | `KEY_4` | `4` | `$` |
+| `0x11` | `KEY_N` | `n` | `N` | | `0x22` | `KEY_5` | `5` | `%` |
+| `0x12` | `KEY_O` | `o` | `O` | | `0x23` | `KEY_6` | `6` | `^` |
+| `0x13` | `KEY_P` | `p` | `P` | | `0x24` | `KEY_7` | `7` | `&` |
+| | | | | | `0x25` | `KEY_8` | `8` | `*` |
+| | | | | | `0x26` | `KEY_9` | `9` | `(` |
+| | | | | | `0x27` | `KEY_0` | `0` | `)` |
+
+#### Control, Whitespace & Punctuation (`0x28`–`0x39`)
+
+| Code | Constant | Unshifted | Shifted | | Code | Constant | Unshifted | Shifted |
+|:---:|:---|:---:|:---:|:---|:---:|:---|:---:|:---:|
+| `0x28` | `KEY_ENTER` | — | — | | `0x31` | `KEY_BACKSLASH` | `\` | `\|` |
+| `0x29` | `KEY_ESC` | — | — | | `0x32` | `KEY_NONUS_HASH` | `#` | `~` |
+| `0x2A` | `KEY_BACKSPACE` | — | — | | `0x33` | `KEY_SEMICOLON` | `;` | `:` |
+| `0x2B` | `KEY_TAB` | — | — | | `0x34` | `KEY_APOSTROPHE` | `'` | `"` |
+| `0x2C` | `KEY_SPACE` | `' '` (`0x20`) | `' '` (`0x20`) | | `0x35` | `KEY_GRAVE` | `` ` `` | `~` |
+| `0x2D` | `KEY_MINUS` | `-` | `_` | | `0x36` | `KEY_COMMA` | `,` | `<` |
+| `0x2E` | `KEY_EQUAL` | `=` | `+` | | `0x37` | `KEY_DOT` | `.` | `>` |
+| `0x2F` | `KEY_LBRACKET` | `[` | `{` | | `0x38` | `KEY_SLASH` | `/` | `?` |
+| `0x30` | `KEY_RBRACKET` | `]` | `}` | | `0x39` | `KEY_CAPSLOCK` | — | — |
+
+#### Function (`0x3A`–`0x45`), Navigation (`0x46`–`0x53`) & Modifier (`0xE0`–`0xE7`) Keys
+
+All keys in this table return `0` from `BIOS_KEYBOARD_KEYCODE_TO_ASCII`:
+
+| Code | Constant | | Code | Constant | | Code | Constant |
+|:---:|:---|:---|:---:|:---|:---|:---:|:---|
+| `0x3A` | `KEY_F1` | | `0x46` | `KEY_PRINTSCREEN` | | `0x52` | `KEY_UP` |
+| `0x3B` | `KEY_F2` | | `0x47` | `KEY_SCROLLLOCK` | | `0x53` | `KEY_NUMLOCK` |
+| `0x3C` | `KEY_F3` | | `0x48` | `KEY_PAUSE` | | `0xE0` | `KEY_LCTRL` |
+| `0x3D` | `KEY_F4` | | `0x49` | `KEY_INSERT` | | `0xE1` | `KEY_LSHIFT` |
+| `0x3E` | `KEY_F5` | | `0x4A` | `KEY_HOME` | | `0xE2` | `KEY_LALT` |
+| `0x3F` | `KEY_F6` | | `0x4B` | `KEY_PAGEUP` | | `0xE3` | `KEY_LGUI` |
+| `0x40` | `KEY_F7` | | `0x4C` | `KEY_DELETE` | | `0xE4` | `KEY_RCTRL` |
+| `0x41` | `KEY_F8` | | `0x4D` | `KEY_END` | | `0xE5` | `KEY_RSHIFT` |
+| `0x42` | `KEY_F9` | | `0x4E` | `KEY_PAGEDOWN` | | `0xE6` | `KEY_RALT` |
+| `0x43` | `KEY_F10` | | `0x4F` | `KEY_RIGHT` | | `0xE7` | `KEY_RGUI` |
+| `0x44` | `KEY_F11` | | `0x50` | `KEY_LEFT` | | | |
+| `0x45` | `KEY_F12` | | `0x51` | `KEY_DOWN` | | | |
+
+#### Numeric Keypad (`0x54`–`0x63`)
+
+| Code | Constant | ASCII | | Code | Constant | ASCII |
+|:---:|:---|:---:|:---|:---:|:---|:---:|
+| `0x54` | `KEY_KP_DIVIDE` | `/` | | `0x5C` | `KEY_KP_4` | `4` |
+| `0x55` | `KEY_KP_MULTIPLY` | `*` | | `0x5D` | `KEY_KP_5` | `5` |
+| `0x56` | `KEY_KP_MINUS` | `-` | | `0x5E` | `KEY_KP_6` | `6` |
+| `0x57` | `KEY_KP_PLUS` | `+` | | `0x5F` | `KEY_KP_7` | `7` |
+| `0x58` | `KEY_KP_ENTER` | — | | `0x60` | `KEY_KP_8` | `8` |
+| `0x59` | `KEY_KP_1` | `1` | | `0x61` | `KEY_KP_9` | `9` |
+| `0x5A` | `KEY_KP_2` | `2` | | `0x62` | `KEY_KP_0` | `0` |
+| `0x5B` | `KEY_KP_3` | `3` | | `0x63` | `KEY_KP_DOT` | `.` |
 
 ### Appendix B: ASCII & Default CP437 Character Set Reference
 *TODO: Include a compact 7-bit ASCII table (`0x00–0x7F`, highlighting control codes handled by `BIOS_TEXT_PUTC`) plus a quick reference summary of the default IBM Code Page 437 high-byte glyphs (`0x80–0xFF`: box drawing, block shading, accented letters, math symbols) and the empty/transparent `0x00` glyph rule.*
