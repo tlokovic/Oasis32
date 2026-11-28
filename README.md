@@ -21,7 +21,7 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
 * **640×480 @ 60 Hz Monochrome HDMI Display**
   * Unified graphics and text overlay (no mode switching)
   * 640x480 1bpp monochrome memory-mapped framebuffer for bitmap graphics
-  * 80x60 memory-mapped character text buffer that overlays the bitmap graphics with bitwise `OR`, paired with an 80x60 per-cell attribute buffer supporting reverse video (`^ 0xFF`)
+  * 80x60 memory-mapped character text buffer that overlays the bitmap graphics with bitwise `OR`, paired with an 80x60 per-cell attribute buffer supporting reverse video
   * User-modifiable 256-glyph 8x8 memory-mapped font (IBM Code Page 437 character set)
   * Optional non-destructive hardware blinking text cursor (inverts the active 8x8 cell via XOR on-the-fly without modifying the text buffer, staying clearly visible over reversed cells)
   * Zero the text buffer for pure bitmap graphics, zero the framebuffer for pure text mode, or use both at the same time!
