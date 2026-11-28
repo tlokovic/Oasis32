@@ -1,8 +1,7 @@
 # Oasis32 — 32-bit RISC-V Retro-Inspired Computer
 
-<img src="images/assembled_left_side.jpg" width="48%"> <img src="images/assembled_right_side.jpg" width="48%">
-
-<img src="images/assembled_closeup_reset.jpg" width="48%"> <img src="images/assembled_closeup_power.jpg" width="48%">
+<img src="images/assembled_left_side.jpg" width="30%"> <img src="images/assembled_right_side.jpg" width="30%"> <img src="images/assembled_closeup_reset.jpg" width="30%">
+<img src="images/splash_screenshot.jpg" width="30%"> <img src="images/boot_menu_screenshot.jpg" width="30%"> <img src="images/hardware_demo_screenshot.jpg" width="30%">
 
 ## Overview
 
@@ -51,11 +50,3 @@ The goal is *not* to converge on mainstream standards like C, POSIX, UNIX, or FA
 *  For execution, interrupt, and `ecall` ABI design, see [Execution Model](docs/ExecutionModel.md).
 *  For the Core 1 Video Coprocessor, framebuffer, and text overlay design, see [Video Architecture](docs/VideoArchitecture.md).
 *  For the internal Flash and RAM layout, see [Memory Map](docs/MemoryMap.md).
-
-## Development Status
-
-Hardware has been designed, built, and tested with both
-[C++](test_harness/cpp) and [RISC-V Assembly](test_harness/asm) test
-harnesses. BIOS and ABI implementation are in progress.
-
-For more detailed roadmap and status, see [Roadmap](ROADMAP.md).
