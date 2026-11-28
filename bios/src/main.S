@@ -28,7 +28,9 @@
 #include "abi/devices.h"
 #include "abi/keycodes.h"
 
-#define BOOT_SPLASH_WAIT_US         3000000 /* 3 s splash hold after tune */
+#define SPLASH_TIME_MINIMUM_US      3000000 /* Min 3 s on splash for DVI lock-on */
+#define BOOT_SPLASH_MSG_COL         1       /* X (col) of splash status message */
+#define BOOT_SPLASH_MSG_ROW         58      /* Y (row) of splash status message */
 
 /* ----------------------------------------------------------------------------
  * Hybrid Boot Menu Layout Parameters (80x60 text grid coordinates)
@@ -49,10 +51,16 @@
 .global bios_main
 .type bios_main, @function
 bios_main:
-    /* 1. Startup splash: display embedded 640x480 bitmap, play tune, hold 3 s */
+    /* 1. Startup splash: display embedded 640x480 bitmap, record start time,
+     *    play startup tune, and overlap SD probing/auto-boot with the minimum
+     *    3 s DVI lock-on hold time (SPLASH_TIME_MINIMUM_US). */
     li      a0, 0
     li      a1, 0
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
     ecall
 
     li      a7, BIOS_TEXT_CLEAR
@@ -60,25 +68,19 @@ bios_main:
 
     call    boot_draw_splash
 
+    /* Record splash start timestamp before tune & SD probing */
+    li      a7, BIOS_TIME_US
+    ecall
+    mv      s0, a0                      /* s0 = splash_start_us */
+
     call    play_startup_tune
 
-    /* Hold splash for 3 seconds so displays/capture adapters lock cleanly */
-    li      a7, BIOS_TIME_US
-    ecall
-    mv      s0, a0                      /* s0 = start_us */
-    li      s1, BOOT_SPLASH_WAIT_US
-1:
-    li      a7, BIOS_TIME_US
-    ecall
-    sub     t0, a0, s0
-    bltu    t0, s1, 1b
-
-    /* Clear splash bitmap from framebuffer before auto-boot / boot menu */
-    call    boot_clear_framebuf
-
-    /* 2. Post-splash automatic SD boot attempt.
-     *    If a valid OA32 disk is inserted, boot_auto_sd boots and never returns.
-     *    Otherwise fall through to the interactive boot menu. */
+    /* 2. Splash-time SD probing & automatic boot attempt.
+     *    - Prints status on the splash screen at (BOOT_SPLASH_MSG_COL, ROW).
+     *    - Guarantees at least SPLASH_TIME_MINIMUM_US total time on splash
+     *      across all paths (boot menu, successful boot, or fatal error).
+     *    - Returns only when no bootable OA32 disk is present. */
+    mv      a0, s0
     call    boot_auto_sd
 
 boot_menu_draw:
@@ -192,14 +194,7 @@ boot_menu_move_down:
 
 boot_menu_select:
     /* Clear background bitmap and text overlay before handing off */
-    li      a0, TEXT_ATTR_NORMAL
-    li      a7, BIOS_TEXT_SET_ATTR
-    ecall
-
-    li      a7, BIOS_TEXT_CLEAR
-    ecall
-
-    call    boot_clear_framebuf
+    call    boot_clear_screen
 
     beqz    s2, boot_menu_do_sd
     li      t0, 1
@@ -466,6 +461,91 @@ boot_clear_framebuf:
     bltu    t0, t1, 1b
     ret
 .size boot_clear_framebuf, . - boot_clear_framebuf
+
+/* ----------------------------------------------------------------------------
+ * boot_clear_screen():
+ *   Resets text attribute to normal, clears TEXT_BUF/TEXT_ATTR (resetting
+ *   cursor to 0,0), and zero-fills VIDEO_FRAMEBUF_BASE.
+ * ---------------------------------------------------------------------------- */
+.global boot_clear_screen
+.type boot_clear_screen, @function
+boot_clear_screen:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    li      a7, BIOS_TEXT_CLEAR
+    ecall
+
+    call    boot_clear_framebuf
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size boot_clear_screen, . - boot_clear_screen
+
+/* ----------------------------------------------------------------------------
+ * boot_splash_print_msg(a0 = NUL-terminated string pointer in Flash or RAM)
+ *   Prints a status message onto the splash screen at
+ *   (BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW) in normal polarity.
+ * ---------------------------------------------------------------------------- */
+.global boot_splash_print_msg
+.type boot_splash_print_msg, @function
+boot_splash_print_msg:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    mv      s0, a0
+
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    li      a0, BOOT_SPLASH_MSG_COL
+    li      a1, BOOT_SPLASH_MSG_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    mv      a0, s0
+    call    boot_text_puts
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size boot_splash_print_msg, . - boot_splash_print_msg
+
+/* ----------------------------------------------------------------------------
+ * boot_splash_wait_min(a0 = splash_start_us)
+ *   Waits until at least SPLASH_TIME_MINIMUM_US microseconds have elapsed
+ *   since splash_start_us (unsigned wrap-safe 32-bit subtraction).
+ * ---------------------------------------------------------------------------- */
+.global boot_splash_wait_min
+.type boot_splash_wait_min, @function
+boot_splash_wait_min:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+
+    mv      s0, a0                      /* s0 = splash_start_us */
+    li      s1, SPLASH_TIME_MINIMUM_US
+1:
+    li      a7, BIOS_TIME_US
+    ecall
+    sub     t0, a0, s0
+    bltu    t0, s1, 1b
+
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size boot_splash_wait_min, . - boot_splash_wait_min
 
 .section .rodata
 

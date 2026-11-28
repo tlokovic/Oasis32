@@ -94,14 +94,15 @@ The image begins with a **packed 32-byte little-endian Boot Image Header**, foll
 ### 3.5 Startup Sequence, Boot Menu & Serial Transfer Workflow
 The startup splash and interactive boot menu render directly on the 640×480 / 80×60 DVI display using the resident `BIOS_BLK_TEXT` and `BIOS_BLK_INPUT` (CH9350 USB keyboard) services, while raw `.oa32` disk image transfers (`1` and `2`) stream over the debug serial port (`UART0`, 115,200 baud 8N1).
 
-#### Startup Splash & Automatic SD Boot
+#### Startup Splash, Overlapped SD Probing & Automatic Boot
 On power-up or reset, after completing hardware initialization (POST):
-1. **Splash Screen:** The System ROM copies the embedded 640×480 splash bitmap into `FRAMEBUF` with a 5-pixel white outer border `(0,0)–(639,479)` (critical for reliable DVI monitor and capture-card active-frame lock-on), plays the startup tune on the piezo buzzer, holds the splash for 3 seconds, and clears `FRAMEBUF`.
-2. **Automatic Boot Attempt:** Immediately after the splash screen, the System ROM checks SD card presence via `GP6` (`CD`).
-   * If a disk is inserted, it initializes the card over `SPI0`, reads LBA 0, and validates the 32-byte `"OA32"` Boot Image Header (`magic`, `load_addr`, `entry_addr`, and `payload_size` bounds within User SRAM).
-   * If the header is valid, the System ROM **immediately attempts to boot from the SD card** (copying the payload to `load_addr`, verifying `crc32`, executing `fence.i`, and jumping to `entry_addr`) without stopping at the menu.
-   * If no disk is inserted or if the header is invalid, the System ROM falls through to the interactive boot menu.
-   * If an SD card read error or CRC-32 checksum mismatch occurs during the automatic boot attempt, the System ROM prints a descriptive error message to **both `UART0` (serial) and the DVI display**, then **halts**.
+1. **Splash Screen & Minimum Hold Timer:** The System ROM copies the embedded 640×480 splash bitmap into `FRAMEBUF` with a 5-pixel white outer border `(0,0)–(639,479)` (critical for reliable DVI monitor and capture-card active-frame lock-on), records the splash start timestamp (`BIOS_TIME_US`), and plays the startup tune on the piezo buzzer. Across **all** exit paths (boot menu, successful auto-boot, and fatal errors), the System ROM guarantees at least `SPLASH_TIME_MINIMUM_US` (3 seconds) total elapsed time on the splash screen before clearing or transitioning.
+2. **Overlapped SD Probing & Status Feedback:** While the splash screen remains displayed, the System ROM checks SD card presence (`GP6`), initializes the card if seated, reads LBA 0, and overlays status text directly on the splash screen (at configurable coordinates, default `COL = 1, ROW = 58`):
+   * **No disk inserted:** Prints `"No disk detected, going to boot menu..."`, waits until `SPLASH_TIME_MINIMUM_US` has elapsed, clears the splash screen, and enters the interactive boot menu.
+   * **Disk inserted, no `"OA32"` magic:** Prints `"Non-bootable disk detected, going to boot menu..."`, waits until `SPLASH_TIME_MINIMUM_US` has elapsed, clears the splash screen, and enters the interactive boot menu.
+   * **Disk inserted with `"OA32"` magic:** Prints `"Booting from disk..."` and immediately validates the remaining header fields (`load_addr`, `entry_addr`, `payload_size`, SD capacity), copies the payload into User SRAM, and verifies its IEEE `crc32`:
+     * On success, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed on the splash screen, then performs a clean handoff (`fence.i`) and jumps to `entry_addr`.
+     * On an invalid header field, SD init/read error, or CRC-32 checksum mismatch, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed on the splash screen, then clears the splash screen, prints a descriptive error message to **both serial and the DVI display**, and **halts**.
 
 #### Interactive Hybrid Graphical/Textual Boot Menu
 When the boot menu is active, the System ROM copies the embedded 640×480 boot menu background bitmap (`images/boot_menu_background.bmp`) into `FRAMEBUF`, hides the hardware cursor, and overlays the BIOS version (`Bios v<MAJOR>.<MINOR>.<PATCH>`) and four static menu items via `BIOS_BLK_TEXT`:

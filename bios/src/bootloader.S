@@ -67,18 +67,29 @@
  * ============================================================================ */
 
 /* ----------------------------------------------------------------------------
- * boot_auto_sd() -> a0 = DISK_STATE_NONE (0) or DISK_STATE_INVALID (1)
- *   Called immediately after the startup splash screen.
- *   - No card present         -> returns DISK_STATE_NONE (enter menu)
- *   - Card present, valid hdr -> boots immediately (does not return)
- *   - Card present, bad hdr   -> returns DISK_STATE_INVALID (enter menu)
- *   - SD I/O or CRC-32 error  -> prints to UART0 + DVI and halts
+ * boot_auto_sd(a0 = splash_start_us):
+ *   Called while the startup splash screen is displayed. Overlaps SD card
+ *   probing, "OA32" header inspection, and payload loading with the minimum
+ *   splash hold time (SPLASH_TIME_MINIMUM_US):
+ *   - No card present          -> prints splash msg, waits min time, returns
+ *   - Card without "OA32" magic-> prints splash msg, waits min time, returns
+ *   - Card with "OA32" magic   -> prints "Booting from disk...", validates
+ *                                 header, loads payload, verifies CRC-32;
+ *                                 waits min splash time on BOTH success and
+ *                                 error paths (clearing splash before fatal
+ *                                 error halt).
+ *   - SD init / LBA 0 read err -> waits min splash time, clears splash, halts
  * ---------------------------------------------------------------------------- */
 .global boot_auto_sd
 .type boot_auto_sd, @function
 boot_auto_sd:
     addi    sp, sp, -16
     sw      ra, 12(sp)
+    sw      s7, 8(sp)
+    sw      s8, 4(sp)
+
+    li      s7, 1                       /* s7 = splash hold active */
+    mv      s8, a0                      /* s8 = splash_start_us */
 
     /* 1. Check SD card presence (GP6) */
     li      a7, BIOS_SD_STATUS
@@ -100,37 +111,76 @@ boot_auto_sd:
     ecall
     bltz    a0, auto_sd_read_err
 
-    /* 4. Validate packed 32-byte "OA32" header */
+    /* 4. Check "OA32" magic first: non-OA32 media goes to boot menu */
+    li      t0, USER_RAM_BASE
+    lw      t1, BOOT_HEADER_OFF_MAGIC(t0)
+    li      t2, BOOT_HEADER_MAGIC
+    bne     t1, t2, auto_non_bootable
+
+    /* 5. OA32 disk detected: inform user on splash screen and begin loading */
+    la      a0, str_splash_booting
+    call    boot_splash_print_msg
+
+    /* Validate remaining header fields (size, load range, entry alignment) */
     li      a0, USER_RAM_BASE
     call    boot_validate_header
-    bnez    a0, auto_invalid_hdr
+    bnez    a0, auto_bad_hdr
 
-    /* 5. Verify image fits within reported SD capacity (if non-zero) */
+    /* Verify image fits within reported SD capacity (if non-zero) */
     li      a0, USER_RAM_BASE
     call    boot_check_sd_capacity
-    bnez    a0, auto_invalid_hdr
+    bnez    a0, auto_cap_err
 
-    /* 6. Valid OA32 disk! Immediately load remaining payload and boot */
+    /* 6. Valid OA32 disk! Load remaining payload, verify CRC, wait min splash */
     j       boot_sd_load_from_lba0
 
 auto_no_disk:
-    li      a0, DISK_STATE_NONE
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
-    ret
+    la      a0, str_splash_no_disk
+    call    boot_splash_print_msg
+    mv      a0, s8
+    call    boot_splash_wait_min
+    j       auto_return_to_menu
 
-auto_invalid_hdr:
-    li      a0, DISK_STATE_INVALID
+auto_non_bootable:
+    la      a0, str_splash_non_bootable
+    call    boot_splash_print_msg
+    mv      a0, s8
+    call    boot_splash_wait_min
+
+auto_return_to_menu:
+    lw      s8, 4(sp)
+    lw      s7, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
 
 auto_sd_init_err:
+    mv      a0, s8
+    call    boot_splash_wait_min
+    call    boot_clear_screen
     la      a0, str_err_sd_init
     j       boot_fatal_error
 
 auto_sd_read_err:
+    mv      a0, s8
+    call    boot_splash_wait_min
+    call    boot_clear_screen
     la      a0, str_err_sd_read
+    j       boot_fatal_error
+
+auto_bad_hdr:
+    mv      s0, a0                      /* Save HDR_ERR_* across wait/clear */
+    mv      a0, s8
+    call    boot_splash_wait_min
+    call    boot_clear_screen
+    mv      a0, s0
+    j       boot_fatal_header_err
+
+auto_cap_err:
+    mv      a0, s8
+    call    boot_splash_wait_min
+    call    boot_clear_screen
+    la      a0, str_err_sd_capacity
     j       boot_fatal_error
 .size boot_auto_sd, . - boot_auto_sd
 
@@ -228,6 +278,7 @@ boot_from_sd:
     call    boot_check_sd_capacity
     bnez    a0, 5f
 
+    li      s7, 0                       /* Menu-initiated boot: no splash hold */
     j       boot_sd_load_from_lba0
 
 2:
@@ -358,17 +409,33 @@ sd_load_verify:
     call    boot_crc32
     bne     a0, s3, sd_load_crc_err
 
+    /* If booting from splash screen, ensure minimum splash hold elapsed */
+    beqz    s7, 1f
+    mv      a0, s8
+    call    boot_splash_wait_min
+1:
     /* Launch payload at entry_addr (s1) */
     mv      a0, s1
     j       boot_handoff_and_jump
 
 sd_load_read_err:
+    beqz    s7, 1f
+    mv      a0, s8
+    call    boot_splash_wait_min
+    call    boot_clear_screen
+1:
     la      a0, str_err_sd_read
     j       boot_fatal_error
 
 sd_load_crc_err:
-    mv      a1, a0                      /* a1 = computed CRC */
+    mv      s4, a0                      /* s4 = computed CRC */
+    beqz    s7, 1f
+    mv      a0, s8
+    call    boot_splash_wait_min
+    call    boot_clear_screen
+1:
     mv      a0, s3                      /* a0 = expected CRC */
+    mv      a1, s4                      /* a1 = computed CRC */
     j       boot_fatal_crc
 .size boot_sd_load_from_lba0, . - boot_sd_load_from_lba0
 
@@ -1137,6 +1204,15 @@ boot_halt_now:
  * Read-Only Strings
  * ============================================================================ */
 .section .rodata
+
+str_splash_no_disk:
+    .asciz  "No disk detected, going to boot menu..."
+
+str_splash_non_bootable:
+    .asciz  "Non-bootable disk detected, going to boot menu..."
+
+str_splash_booting:
+    .asciz  "Booting from disk..."
 
 str_uart_boot_serial:
     .asciz  "\nBoot from serial: Transmit .oa32 file now\n"
