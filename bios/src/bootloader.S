@@ -1139,16 +1139,16 @@ boot_halt_now:
 .section .rodata
 
 str_uart_boot_serial:
-    .asciz  "\nBoot from serial: Transmit .oa32 file to boot from\n"
+    .asciz  "\nBoot from serial: Transmit .oa32 file now\n"
 
 str_dvi_boot_serial:
-    .asciz  "\n\n  Boot from serial: Transmit .oa32 file over UART0 (ESC to cancel)...\n"
+    .asciz  "\n\n  Boot from serial: Transmit .oa32 file now (or ESC to cancel)...\n"
 
 str_uart_write_sd:
-    .asciz  "\nWrite SD card from serial: Transmit .oa32 file to write\n"
+    .asciz  "\nWrite SD card from serial: Transmit .oa32 file now\n"
 
 str_dvi_write_sd:
-    .asciz  "\n\n  Write SD card from serial: Transmit .oa32 file over UART0 (ESC to cancel)...\n"
+    .asciz  "\n\n  Write SD card from serial: Transmit .oa32 file now (or ESC to cancel)...\n"
 
 str_msg_sd_boot:
     .asciz  "\n\n  Booting from SD Card...\n"

@@ -63,7 +63,7 @@
 #define BIOS_SYS_SET_OS_ECALL_HANDLER   0x02
 
 /* ----------------------------------------------------------------------------
- * 0x10-0x1F: Serial Console Services (UART0, fixed 115200 8N1)
+ * 0x10-0x1F: Serial Console Services (fixed 115200 8N1)
  * ----------------------------------------------------------------------------
  *   BIOS_SERIAL_READ      ()         -> a0 = byte (0..255) [blocking]
  *   BIOS_SERIAL_TRY_READ  ()         -> a0 = byte (0..255) or ERR_EMPTY (-3)

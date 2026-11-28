@@ -1531,7 +1531,7 @@ demo_log_mouse_btn:
 str_splash_top:
     .asciz "\r\n========================================\r\n  Oasis32 System ROM (BIOS) v"
 str_splash_bot:
-    .asciz "\r\n  Hardware Demo (UART0 + TIMER0 + LEDs + Piezo + DVI/Text/16 Sprites + KBD/Mouse + SD)\r\n========================================\r\nReady. LEDs 1/s, DVI/Sprites, KBD/Mouse, SD 1/s -> serial; type to echo:\r\n"
+    .asciz "\r\n  Hardware Demo (Serial + TIMER0 + LEDs + Piezo + DVI/Text/16 Sprites + KBD/Mouse + SD)\r\n========================================\r\nReady. LEDs 1/s, DVI/Sprites, KBD/Mouse, SD 1/s -> serial; type to echo:\r\n"
 str_bounce_text:
     .asciz "Oasis32"
 
