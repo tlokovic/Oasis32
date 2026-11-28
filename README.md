@@ -5,7 +5,7 @@
 
 ## Overview
 
-**Oasis32** is a complete retro-inspired computer built around a Raspberry Pi Pico 2. It supports video, keyboard, mouse, removable SD card storage, serial I/O, and piezo audio, all accessible through memory-mapped interfaces with no complex protocols like USB. The result is a computer that can be programmed 100% from the ground up without third-party drivers, libraries, or SDKs, and can be understood top-to-bottom by a single person.
+**Oasis32** is a complete retro-inspired computer built around a Raspberry Pi Pico 2. It supports video, keyboard, mouse, removable SD card storage, serial I/O, and piezo audio, all accessible through memory-mapped interfaces with no complex protocols like USB. The BIOS and hardware interface have been implemented 100% from the ground up in RISC-V assembly without any third-party code (drivers, libraries, SDKs), and can be understood top-to-bottom by a single person.
 
 Oasis32 intentionally combines the simple architecture of a 1980s computer (single core, no threading, no memory protection) with modern affordances that make low-level assembly programming fun (32-bit RISC-V instruction set, 512KB of RAM, elegant syscall ABIs).
 
