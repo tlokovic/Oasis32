@@ -351,7 +351,7 @@ LBA N+1 .. end: [ Untouched by BIOS — free for program/OS data or filesystem  
 
 #### Header & Integrity Validation Rules
 
-Before transferring control (or writing to SD in Option `2`), the bootloader validates every field of the `"OA32"` header and verifies the payload checksum, rejecting the image (returning to the boot menu with an error message) if any check fails:
+Before transferring control (or writing to an SD card via **Write disk from serial**), the bootloader validates every field of the `"OA32"` header and verifies the payload checksum, halting with an error message (§3.2) if any check fails:
 
 1. **Magic Match:** `magic == BOOT_HEADER_MAGIC` (`0x3233_414F`).
 2. **Non-Empty Payload:** `payload_size > 0`.
@@ -363,7 +363,39 @@ Before transferring control (or writing to SD in Option `2`), the bootloader val
 *(Note: `.bss` is not represented in the `"OA32"` header; see §2.4 and §3.3.)*
 
 ### 3.2 Bootloader Interface & Startup Menu (User Guide)
-*TODO: Provide complete user documentation for operating the interactive startup bootloader over the serial console (connecting a host terminal at 115,200 baud, 8N1, no flow control). Document the power-up splash screen, exact menu layout, and step-by-step usage for all four options: `ENTER` (boot from SD card), `1` (boot a raw binary `.oa32` disk image directly into User SRAM without touching the SD card), `2` (receive a raw binary `.oa32` image into User SRAM, validate header and CRC-32, and write it raw to an SD card starting at LBA 0), and `3` (run the built-in hardware diagnostic demo). Document interactive prompts (`"Insert boot disk"` / `"Insert disk to write"`), raw binary framing rules (stops automatically after `32 + payload_size` bytes; `ESC` cancels before byte 0 `'O'` arrives; idle timeout aborts stalled transfers), error messages, and recovery back to the boot menu. (Note: verify final exact prompt wording once Sub-Phase 3c is implemented.)*
+
+#### Startup Sequence (Power-On / Reset)
+
+After power-on or reset, a brief splash screen displays a status message indicating what the system is about to do:
+
+* **Bootable disk inserted:** If an SD card with a valid `"OA32"` header at LBA 0 is present, the bootloader loads the payload into User SRAM, verifies its CRC-32 checksum, and launches the program automatically without stopping at the menu.
+* **No disk or non-bootable disk:** If no SD card is inserted, or if the inserted card does not begin with an `"OA32"` header, the system proceeds to the interactive boot menu.
+* **Boot error:** If an `"OA32"` disk has an invalid header, fails to read, or fails its CRC-32 check, the system clears the screen, displays an error message on both the display and the serial port, lights the red status LED, and halts until reset.
+
+#### Interactive Boot Menu
+
+When the system enters the boot menu, the display shows the BIOS version and four options:
+
+* **Boot from disk** — Loads, verifies, and launches the `"OA32"` image from the inserted SD card (useful if you insert a boot disk after reaching the menu).
+* **Boot from serial** — Receives a raw binary `.oa32` image over the serial port directly into User SRAM, verifies its header and CRC-32, and launches it immediately without touching the SD card. Useful for rapid edit-build-test iteration.
+* **Write disk from serial** — Receives a raw binary `.oa32` image over the serial port, validates its header and CRC-32, and writes it raw to the inserted SD card starting at LBA 0 (zero-padding the tail of the final 512-byte sector). Returns to the boot menu when the write succeeds.
+* **Hardware Demo** — Runs the built-in diagnostic demo exercising display, keyboard/mouse, serial, audio, LEDs, and SD card. Press escape or the hardware reset button to exit.
+
+Use the **Up** and **Down** arrow keys on the keyboard to move the highlight (wrapping around between top and bottom), and press **Enter** to launch the highlighted option.
+
+#### Sending a Disk Image Over Serial
+
+To use **Boot from serial** or **Write disk from serial**:
+
+1. Connect a host serial terminal at **115,200 baud, 8N1, no flow control**.
+2. Select **Boot from serial** or **Write disk from serial** from the boot menu. The system prompts you on both the display and the serial console to transmit the `.oa32` file.
+3. Send the `.oa32` file as a **raw binary stream** (no XMODEM/YMODEM or text encoding). The bootloader reads the 32-byte header to learn `payload_size` and stops automatically after `32 + payload_size` bytes have been received.
+4. **Cancelling:** Before the first byte is sent, press **ESC** (on either the Oasis32 keyboard or the host serial terminal) to cancel and return to the boot menu.
+5. **Stalled transfers:** Once transfer has begun, if the host stops sending before all bytes arrive, the bootloader times out and halts with an error.
+
+#### Error Handling & Recovery
+
+If any boot or disk-write operation fails—such as a missing disk, an invalid `"OA32"` header, an SD read/write failure, a serial transfer timeout, or a CRC-32 mismatch—the bootloader prints a descriptive error message to **both the display and the serial port**, turns on the red status LED, and halts. Press the **Reset** button to restart.
 
 ### 3.3 Guaranteed Machine State at Entry (`_start`)
 
@@ -612,27 +644,215 @@ Every classic microcomputer display configuration emerges naturally from this si
 * **Non-Destructive Text-over-Graphics Overlay:** Draw scenes or vector/pixel graphics into `FRAMEBUF` while writing HUDs, menus, or console output into `TEXT_BUF` / `TEXT_ATTR` (directly or via `BIOS_BLK_TEXT`; §6.9). Clearing, updating, or scrolling text never disturbs `FRAMEBUF`, behind-text sprites glide underneath text overlays, and in-front sprites (such as a pointer) float cleanly above everything.
 
 ### 5.2 Bitmap Framebuffer (`FRAMEBUF`)
-*TODO: Specify `VIDEO_FRAMEBUF_BASE` (`0x2007_2000`, `38,400` bytes): 640×480 @ 1 bpp, `80`-byte (`20`-word) scanline stride, exact byte/bit addressing formulas for pixel `(x, y)` (`byte = y * 80 + (x >> 3)`, `bit = x & 7`), **LSB-left pixel order** (bit 0 = leftmost pixel in each byte, bit 7 = rightmost), and polarity (`1` = white/lit, `0` = black/dark).*
+
+The bottom layer of the display pipeline (§5.1) is a linear **640×480 1-bit monochrome bitmap** (`38,400` bytes) stored in Public Video RAM with zero row padding.
+
+#### Geometry & Symbolic Constants
+
+| Property | Constant (`memory_map.h` / `devices.h`) | Value |
+|:---|:---|---:|
+| **Base Address** | `VIDEO_FRAMEBUF_BASE` | `0x2007_2000` |
+| **End Address (Incl.)** | `VIDEO_FRAMEBUF_END` | `0x2007_B5FF` |
+| **Total Size** | `VIDEO_FRAMEBUF_SIZE` | `38,400` B (`0x9600`) |
+| **Resolution** | `VIDEO_WIDTH` × `VIDEO_HEIGHT` | `640` × `480` px |
+| **Scanline Stride (Bytes)** | `VIDEO_STRIDE_BYTES` | `80` B (`640 / 8`) |
+| **Scanline Stride (Words)** | `VIDEO_STRIDE_WORDS` | `20` words (`640 / 32`) |
+
+#### Coordinate System, Polarity & LSB-Left Bit Order
+
+* **Origin & Orientation:** Coordinates `(x, y)` run left-to-right for `x ∈ [0, 639]` and top-to-bottom for `y ∈ [0, 479]`. Pixel `(0, 0)` is the top-left corner of the display and `(639, 479)` is the bottom-right corner.
+* **Pixel Polarity:** `1` = **white (lit)**, `0` = **black (dark)**.
+* **LSB-Left Bit Order:** Within every framebuffer byte, **bit `0` (`0x01`) is the leftmost pixel** and **bit `7` (`0x80`) is the rightmost pixel**:
+
+```text
+  Scanline y starts at: VIDEO_FRAMEBUF_BASE + y * 80   (80 bytes = 20 aligned 32-bit words)
+
+  Byte (x >> 3):   bit 0   bit 1   bit 2   bit 3   bit 4   bit 5   bit 6   bit 7
+                  ┌───────┬───────┬───────┬───────┬───────┬───────┬───────┬───────┐
+  Screen X:       │ 8c+0  │ 8c+1  │ 8c+2  │ 8c+3  │ 8c+4  │ 8c+5  │ 8c+6  │ 8c+7  │
+                  └───────┴───────┴───────┴───────┴───────┴───────┴───────┴───────┘
+                   leftmost                                              rightmost
+```
+
+Because Oasis32 is little-endian, LSB-left bit ordering extends seamlessly to **32-bit word accesses**: within any aligned 32-bit word at `VIDEO_FRAMEBUF_BASE + y * 80 + (x >> 5) * 4`, bit `0` is the leftmost pixel of the 32-pixel span (`x & ~31`) and bit `31` is the rightmost pixel (`(x & ~31) + 31`).
+
+#### Pixel Addressing Formulas
+
+For any pixel `(x, y)` with `0 <= x <= 639` and `0 <= y <= 479`:
+
+* **Byte-wise addressing:**
+  * `byte_offset = y * 80 + (x >> 3)` *(equivalent to `(y << 6) + (y << 4) + (x >> 3)` without multiplication)*
+  * `byte_addr   = VIDEO_FRAMEBUF_BASE + byte_offset`
+  * `bit_index   = x & 7`
+  * `bit_mask    = 1 << (x & 7)`
+* **Word-wise addressing (32 pixels per aligned `lw`/`sw`):**
+  * `word_offset = y * 80 + ((x >> 5) << 2)`
+  * `word_addr   = VIDEO_FRAMEBUF_BASE + word_offset`
+  * `bit_mask    = 1 << (x & 31)`
+
+Using the computed address and `bit_mask`, individual pixels are updated by standard read-modify-write operations:
+* **Plot white:** `mem |= bit_mask`
+* **Plot black:** `mem &= ~bit_mask`
+* **Invert (XOR):** `mem ^= bit_mask`
+
+#### Performance & Synchronization Notes
+
+* **Fast Bulk Clears & Fills:** Because `VIDEO_FRAMEBUF_BASE` is 8 KB-aligned and `VIDEO_FRAMEBUF_SIZE` (`38,400` bytes) is exactly `9,600` 32-bit words (`20` words × `480` scanlines), clearing (`0x0000_0000`), inverting (`^ 0xFFFF_FFFF`), or blitting full-screen bitmaps using 32-bit `lw`/`sw` loops is 4× faster than byte loops.
+* **Live Scanout & Tearing:** `FRAMEBUF` is scanned out live on every frame with no hardware double-buffering (§2.3). To prevent visible mid-frame tearing during animation or full-screen redraws, pace updates with `BIOS_VIDEO_WAIT_VSYNC` (§5.5).
 
 ### 5.3 Programmable Font (`FONT_RAM`), Text Overlay (`TEXT_BUF`) & Attributes (`TEXT_ATTR`)
-*TODO: Specify `VIDEO_FONT_RAM_BASE` (`0x2007_B600`, `2,048` bytes) in glyph-major order (`FONT_RAM[ch * 8 + row]`, row `0` = top, row `7` = bottom, LSB-left pixel order), `VIDEO_TEXT_BUF_BASE` (`0x2007_BE00`, `4,800` bytes) as an 80×60 cell grid (`TEXT_BUF[row * 80 + col]`), and `VIDEO_TEXT_ATTR_BASE` (`0x2007_D0C0`, `4,800` bytes) as an 80×60 per-cell attribute grid (`TEXT_ATTR[row * 80 + col]`, bit `0` = `TEXT_ATTR_REVERSE` `^ 0xFF`, bits `7:1` reserved `0`, XOR-composed with the hardware cursor). Document the default IBM Code Page 437 font, the transparent glyph `0x00` convention, runtime custom glyph / 8×8 tile redefinition, and restoring the default font via `BIOS_VIDEO_RESET_FONT`.*
+
+Layer 3 of the display pipeline (§5.1) renders an **80×60 grid of 8×8-pixel cells** (`80 × 8 = 640` px wide, `60 × 8 = 480` px tall) driven by three contiguous buffers in Public Video RAM: `FONT_RAM`, `TEXT_BUF`, and `TEXT_ATTR`.
+
+#### Region Summary & Symbolic Constants
+
+| Buffer | Symbolic Constants (`memory_map.h` / `devices.h`) | Address Range (Incl.) | Size | Geometry |
+|:---|:---|:---|---:|:---|
+| **`FONT_RAM`** | `VIDEO_FONT_RAM_BASE` .. `VIDEO_FONT_RAM_END`<br>`VIDEO_FONT_GLYPHS = 256`, `VIDEO_FONT_GLYPH_HEIGHT = 8` | `0x2007_B600`–`0x2007_BDFF` | `2,048` B (`0x0800`) | 256 glyphs × 8 B (glyph-major) |
+| **`TEXT_BUF`** | `VIDEO_TEXT_BUF_BASE` .. `VIDEO_TEXT_BUF_END`<br>`VIDEO_TEXT_COLS = 80`, `VIDEO_TEXT_ROWS = 60` | `0x2007_BE00`–`0x2007_D0BF` | `4,800` B (`0x12C0`) | 80 × 60 cells (1 B/cell) |
+| **`TEXT_ATTR`** | `VIDEO_TEXT_ATTR_BASE` .. `VIDEO_TEXT_ATTR_END`<br>`TEXT_ATTR_NORMAL = 0x00`, `TEXT_ATTR_REVERSE = 0x01` | `0x2007_D0C0`–`0x2007_E37F` | `4,800` B (`0x12C0`) | 80 × 60 cells (1 B/cell) |
+
+#### Programmable Font (`FONT_RAM`)
+
+`FONT_RAM` holds 256 programmable 8×8 monochrome glyphs in **glyph-major order**:
+
+* **Addressing:** Byte `row` (`0` = top scanline, `7` = bottom scanline) of glyph `ch` (`0x00`–`0xFF`) resides at:
+  * `addr = VIDEO_FONT_RAM_BASE + (ch << 3) + row`
+* **Bit Order & Polarity:** Uses the same **LSB-left** bit ordering as `FRAMEBUF` (§5.2): bit `0` (`0x01`) is the leftmost pixel of the 8-pixel glyph row and bit `7` (`0x80`) is the rightmost pixel (`1` = lit, `0` = transparent/unlit).
+* **Default CP437 Font & Transparent `0x00` Convention:** On boot (and after `BIOS_VIDEO_RESET_FONT`; §6.3), `FONT_RAM` is loaded with the standard **IBM Code Page 437 (CP437)** 8×8 character set (printable ASCII `0x20`–`0x7E`, box-drawing/block graphics, accented letters, and symbols). Glyph `0x00` (and space `0x20`) is all zeros (`0x00`), so zero-filled cells in `TEXT_BUF` are completely transparent over `FRAMEBUF` and behind-text sprites.
+* **Custom Glyphs & 8×8 Tile Maps:** Because `FONT_RAM` is ordinary read/write RAM, programs can overwrite any glyph at runtime to create custom icons, UI widgets, custom typefaces, or full-screen 8×8 tile maps—and restore the default CP437 font at any time via `BIOS_VIDEO_RESET_FONT` (`0x22`).
+
+#### Text Grid (`TEXT_BUF`) & Per-Cell Attributes (`TEXT_ATTR`)
+
+`TEXT_BUF` and `TEXT_ATTR` share the exact same **row-major 80×60** layout:
+
+* **Cell Addressing:** Character cell `(col, row)` (`0 <= col <= 79`, `0 <= row <= 59`) occupies screen pixels `x = col*8 .. col*8+7`, `y = row*8 .. row*8+7`, at offset:
+  * `cell_offset = row * 80 + col` *(equivalent to `(row << 6) + (row << 4) + col`)*
+  * `TEXT_BUF[cell_offset]` selects the glyph index (`0x00`–`0xFF`) fetched from `FONT_RAM`.
+  * `TEXT_ATTR[cell_offset]` controls per-cell rendering attributes:
+
+| Bit(s) | Constant (`devices.h`) | Meaning |
+|:---:|:---|:---|
+| `0` | `TEXT_ATTR_REVERSE` (`1 << 0`) | `0` (`TEXT_ATTR_NORMAL`) = normal polarity; `1` = invert the cell's 8×8 glyph (`^ 0xFF`) before OR-compositing. |
+| `7:1` | *(reserved)* | Reserved for future attributes; must be written as `0`. |
+
+#### Scanline Compositing & Hardware Cursor Interaction
+
+For each active scanline `y` (`0..479`) and character column `col` (`0..79`), Layer 3 evaluates:
+
+```text
+cell_idx  = (y >> 3) * 80 + col
+glyph_idx = TEXT_BUF[cell_idx]
+text_byte = FONT_RAM[(glyph_idx << 3) + (y & 7)]
+if (TEXT_ATTR[cell_idx] & TEXT_ATTR_REVERSE) text_byte ^= 0xFF
+if (hardware_cursor_visible_on_cell)         text_byte ^= 0xFF
+out_byte  = line_byte | text_byte
+```
+
+Key behavioral consequences:
+
+* **Non-Destructive Overlay:** Both `TEXT_ATTR_REVERSE` and the BIOS hardware cursor (§6.9) invert only `text_byte` *before* bitwise `OR`-compositing onto `line_byte` (`FRAMEBUF` + behind-text sprites). Reversed text and the cursor never invert underlying graphics, and clearing or scrolling text never disturbs `FRAMEBUF`.
+* **Blank Reversed Cells:** Setting `TEXT_ATTR_REVERSE` on a blank (`0x00` or `' '`) cell produces `0x00 ^ 0xFF = 0xFF` (a solid 8×8 white block), enabling highlighted menu bars, status ribbons, and padded reverse-video spans without touching `FONT_RAM`.
+* **Cursor Visibility Over Highlighted Text:** Because `TEXT_ATTR_REVERSE` and the hardware cursor compose via XOR (`^ 0xFF`), when the cursor is visible on a reversed cell the two inversions cancel out and the cell temporarily renders in normal polarity—keeping the cursor clearly visible over highlighted text.
+* **Direct RAM vs. `BIOS_BLK_TEXT`:** Programs may write `TEXT_BUF` and `TEXT_ATTR` directly or use the resident text console services (`BIOS_BLK_TEXT`; §6.9), which automatically update and scroll `TEXT_BUF` and `TEXT_ATTR` in lockstep.
 
 ### 5.4 Hardware Sprite Engine (`SPRITE_OAM`, `SPRITE_PAT`, `VIDEO_CTRL`)
 
+Oasis32 provides **16 simultaneous 16×16 masked hardware sprites** (`SPRITE_OAM`) backed by a bank of **111 reusable 16×16 patterns** (`SPRITE_PAT`) and a frame-latching control register (`VIDEO_CTRL`). Sprites support horizontal/vertical flipping, behind-text or in-front-of-text layering, three blend modes, and smooth signed off-screen clipping—with **zero per-scanline sprite limit**.
+
 #### 5.4.1 Sprite Pattern Format (`SPRITE_PAT`)
-*TODO: Document `VIDEO_SPRITE_PAT_BASE` (`0x2007_E440`, `7,104` bytes): 111 patterns × 64 bytes each, split into a 32-byte Pixel Plane (`+0x00`, 16 × `uint16_t`) and a 32-byte Mask Plane (`+0x20`, 16 × `uint16_t`), LSB-left bit order (`bit 0` = column 0, `bit 15` = column 15). Explain the 3 pixel states (Transparent, Opaque Black, Opaque White) and how to build crisp outlined cursors/sprites.*
+
+`SPRITE_PAT` spans `0x2007_E440`–`0x2007_FFFF` (`VIDEO_SPRITE_PAT_BASE`..`VIDEO_SPRITE_PAT_END`, `VIDEO_SPRITE_PAT_SIZE = 7,104` bytes) and holds `SPRITE_PAT_COUNT = 111` patterns (indices `0..110`) of `SPRITE_PAT_STRIDE = 64` bytes each.
+
+Each 16×16 (`SPRITE_WIDTH × SPRITE_HEIGHT`) pattern uses a **split 2-plane monochrome** layout:
+
+| Byte Offset | Constant (`devices.h`) | Size | Layout |
+|:---:|:---|---:|:---|
+| `+0x00`..`+0x1F` | `SPRITE_PAT_PIXEL_OFF` (`0x00`) | `32` B | **Pixel Plane:** 16 rows × little-endian `uint16_t` (row `0` = top, row `15` = bottom). |
+| `+0x20`..`+0x3F` | `SPRITE_PAT_MASK_OFF` (`0x20`) | `32` B | **Mask Plane:** 16 rows × little-endian `uint16_t` (row `0` = top, row `15` = bottom). |
+
+* **Addressing:** For pattern `p` (`0 <= p <= 110`) and row `r` (`0 <= r <= 15`):
+  * `pixel_row_addr = VIDEO_SPRITE_PAT_BASE + (p << 6) + (r << 1)`
+  * `mask_row_addr  = VIDEO_SPRITE_PAT_BASE + (p << 6) + 32 + (r << 1)`
+* **LSB-Left Bit Order:** Matching `FRAMEBUF` and `FONT_RAM`, within each 16-bit row word **bit `0` (`0x0001`) is the leftmost pixel** (`col = 0`) and **bit `15` (`0x8000`) is the rightmost pixel** (`col = 15`).
+* **Three Pixel States (Opaque Mode):** In `SPRITE_BLEND_OPAQUE` mode (`(bg & ~mask) | pixels`), the two planes give every sprite pixel three visual states:
+
+| `mask` bit | `pixel` bit | Rendered Result |
+|:---:|:---:|:---|
+| `0` | `0` | **Transparent** — underlying pixel (`bg`) shows through unchanged. |
+| `1` | `0` | **Opaque Black** — clears pixel to black regardless of background. |
+| `1` | `1` | **Opaque White** — sets pixel to white regardless of background. |
+
+*(In `SPRITE_BLEND_OPAQUE` mode, keep `pixel = 0` wherever `mask = 0` so transparent pixels do not light up the background. In `SPRITE_BLEND_OR` and `SPRITE_BLEND_XOR` modes, the mask plane is ignored and `pixels` is combined directly with the background.)*
+
+To build a crisp pointer or game sprite that remains legible over both black and white backgrounds, draw the interior in **Opaque White** (`mask = 1, pixel = 1`), surround it with a 1-pixel **Opaque Black** outline (`mask = 1, pixel = 0`), and leave all exterior pixels **Transparent** (`mask = 0, pixel = 0`).
 
 #### 5.4.2 OAM Slot Descriptor Format (`SPRITE_OAM`)
-*TODO: Document `VIDEO_SPRITE_OAM_BASE` (`0x2007_E3C0`, `128` bytes): 16 slots × 8 bytes each (`x`, `y`, `pattern`, `flags`, `reserved`). Specify signed clipping ranges (`x` in `-15..639`, `y` in `-15..479`), the atomic 32-bit `sw` update idiom for `[y:16 | x:16]`, pattern index range (`0..110`, out-of-range skipped), and every bit of `flags` (`ENABLE`, `HFLIP`, `VFLIP`, `BEHIND_TEXT`, and `BLEND` modes: Opaque `(bg & ~mask) | pixels`, OR `bg | pixels`, XOR `bg ^ pixels`).*
+
+`SPRITE_OAM` spans `0x2007_E3C0`–`0x2007_E43F` (`VIDEO_SPRITE_OAM_BASE`..`VIDEO_SPRITE_OAM_END`, `VIDEO_SPRITE_OAM_SIZE = 128` bytes) and holds `SPRITE_OAM_COUNT = 16` sprite slots (indices `0..15`) of `SPRITE_OAM_STRIDE = 8` bytes each. Slot `s` begins at `VIDEO_SPRITE_OAM_BASE + (s << 3)`.
+
+Each 8-byte little-endian descriptor has the following layout:
+
+| Offset | Constant (`devices.h`) | Size | Type | Field & Behavior |
+|:---:|:---|:---:|:---:|:---|
+| `+0x00` | `SPRITE_OAM_OFF_X` | 2 B | `int16_t` | Signed X coordinate. Visible range `-15..639` (smooth clipping on left/right edges; outside range is skipped). |
+| `+0x02` | `SPRITE_OAM_OFF_Y` | 2 B | `int16_t` | Signed Y coordinate. Visible range `-15..479` (smooth clipping on top/bottom edges; outside range is skipped). |
+| `+0x04` | `SPRITE_OAM_OFF_PAT` | 1 B | `uint8_t` | Pattern index (`0..110`) into `SPRITE_PAT`. Multiple slots may share one pattern; indices `>= 111` are skipped. |
+| `+0x05` | `SPRITE_OAM_OFF_FLAGS` | 1 B | `uint8_t` | Enable, flip, layer, and blend control bitmask (see table below). |
+| `+0x06` | *(reserved)* | 2 B | `uint16_t` | Reserved; write `0`. |
+
+* **Atomic `(x, y)` Update Idiom:** Because `x` (low 16 bits) and `y` (high 16 bits) share a single 4-byte-aligned 32-bit word `[y:16 | x:16]` at slot offset `+0x00`, software can pack `((y & 0xFFFF) << 16) | (x & 0xFFFF)` and write both coordinates atomically with one `sw` instruction—preventing torn diagonal jumps even when OAM frame latching is disabled (§5.4.4).
+
+#### Sprite `flags` Bitfield (`+0x05`)
+
+| Bit(s) | Constant (`devices.h`) | Meaning |
+|:---:|:---|:---|
+| `0` | `SPRITE_FLAG_ENABLE` (`1 << 0`) | `1` = sprite active/visible; `0` = disabled (boot default). |
+| `1` | `SPRITE_FLAG_HFLIP` (`1 << 1`) | `1` = mirror pattern horizontally (swap columns `0..15` ↔ `15..0`). |
+| `2` | `SPRITE_FLAG_VFLIP` (`1 << 2`) | `1` = mirror pattern vertically (swap rows `0..15` ↔ `15..0`). |
+| `3` | `SPRITE_FLAG_BEHIND_TEXT` (`1 << 3`) | `0` = Layer 4 (in front of text); `1` = Layer 2 (between `FRAMEBUF` and `TEXT_BUF`). |
+| `5:4` | `SPRITE_BLEND_MASK` (`3 << 4`) | Blend mode:<br>• `SPRITE_BLEND_OPAQUE` (`0 << 4`): `(bg & ~mask) \| pixels`<br>• `SPRITE_BLEND_OR` (`1 << 4`): `bg \| pixels`<br>• `SPRITE_BLEND_XOR` (`2 << 4`): `bg ^ pixels`<br>• `3 << 4`: reserved (do not use) |
+| `7:6` | *(reserved)* | Reserved; must be `0`. |
 
 #### 5.4.3 Priority Order & Mouse Cursor Convention
-*TODO: Explain the Slot 15 → Slot 0 draw order (lower slot index = higher visual priority) within each layer, and the convention of reserving Sprite 0 (`BEHIND_TEXT = 0`) for the floating hardware mouse cursor. Note that all 16 sprites may overlap on the same scanline with zero drop-out or flicker.*
+
+Sprites are split into two independent layers in the compositing pipeline (§5.1):
+
+* **Behind-Text Layer (`SPRITE_FLAG_BEHIND_TEXT = 1`):** Composited above `FRAMEBUF` and beneath `TEXT_BUF` / `TEXT_ATTR`.
+* **In-Front Layer (`SPRITE_FLAG_BEHIND_TEXT = 0`):** Composited last, above `FRAMEBUF`, behind-text sprites, and `TEXT_BUF` / `TEXT_ATTR`.
+
+Within each layer, enabled slots are drawn from **Slot 15 down to Slot 0**, so **lower slot index has higher visual priority** (Slot 0 overlays Slot 1, Slot 1 overlays Slot 2, and so on). All 16 sprites may overlap on the same scanline simultaneously with zero drop-out or flicker.
+
+**Mouse Cursor Convention:** By convention, **Sprite 0** with `SPRITE_FLAG_BEHIND_TEXT = 0` is reserved for the hardware mouse pointer (positioned using `BIOS_MOUSE_STATE` or `BIOS_MOUSE_POS_*`; §6.4.4). Because Slot 0 has the highest priority in the topmost layer, it automatically floats above all graphics, text, and other sprites.
 
 #### 5.4.4 Frame Latching vs. Dynamic Beam-Racing (`VIDEO_CTRL`)
-*TODO: Document `VIDEO_CTRL_BASE` (`0x2007_E380`, 64 bytes) and `VIDEO_CTRL_FLAGS_OFF` (`+0x00`), specifically `VIDEO_CTRL_LATCH_OAM_BIT` (`bit 0`): `1` (boot default) latches `SPRITE_OAM` once per frame during VBLANK for tear-free updates; `0` reads `SPRITE_OAM` live per scanline for raster/beam-racing effects.*
+
+`VIDEO_CTRL` spans `0x2007_E380`–`0x2007_E3BF` (`VIDEO_CTRL_BASE`..`VIDEO_CTRL_END`, `VIDEO_CTRL_SIZE = 64` bytes). In ABI `0.1.0`, only the 32-bit flags word at `VIDEO_CTRL_FLAGS_OFF` (`+0x00`) is defined (leave bytes `+0x01..+0x3F` zero):
+
+| Bit | Constant (`devices.h`) | Mode & Behavior |
+|:---:|:---|:---|
+| `0` | `VIDEO_CTRL_LATCH_OAM_BIT` (`1 << 0`) | **`1` (Boot Default — Frame-Latched):** `SPRITE_OAM` is snapshotted once per frame during VBLANK. Software can freely update all 16 OAM descriptors at any time without mid-frame tearing; updates become visible cleanly on the next frame.<br>**`0` (Live / Beam-Racing):** `SPRITE_OAM` is read live on every active scanline, enabling raster/beam-racing effects (use atomic 32-bit `sw` writes for `(x, y)` updates). |
+| `31:1` | *(reserved)* | Reserved; must be `0`. |
+
+*(Note: `VIDEO_CTRL_LATCH_OAM_BIT` latches only `SPRITE_OAM` descriptors, not `SPRITE_PAT` pixel/mask data. To animate a sprite cleanly without tearing, store multiple animation frames in separate `SPRITE_PAT` indices and switch the OAM `pattern` byte, or synchronize in-place `SPRITE_PAT` edits with `BIOS_VIDEO_WAIT_VSYNC`; §5.5.)*
 
 ### 5.5 VSYNC Synchronization & Video BIOS Services
-*TODO: Explain tear-free 60 Hz animation pacing using `BIOS_VIDEO_FRAME_COUNT` and `BIOS_VIDEO_WAIT_VSYNC`, and cross-reference §6.3 for exact syscall signatures.*
+
+While all pixel, text, and sprite buffers are accessed directly in Public Video RAM (§2.3), three Resident BIOS services in `BIOS_BLK_VIDEO` (`0x20`–`0x22`; full specifications in §6.3) provide 60 Hz frame synchronization and font restoration:
+
+| Service | ID (`a7`) | Behavior |
+|:---|:---:|:---|
+| **`BIOS_VIDEO_FRAME_COUNT`** | `0x20` | Non-blocking; returns the current monotonic unsigned 32-bit VSYNC frame counter in `a0`. |
+| **`BIOS_VIDEO_WAIT_VSYNC`** | `0x21` | Blocking; waits until the next vertical blanking (VSYNC) boundary and returns the new unsigned 32-bit frame counter in `a0`. |
+| **`BIOS_VIDEO_RESET_FONT`** | `0x22` | Reloads the default 2 KB IBM CP437 8×8 font into `FONT_RAM` (§5.3). |
+
+#### Tear-Free 60 Hz Pacing
+
+The VSYNC frame counter increments once per display frame (**60 Hz**, ~`16.67 ms` per frame) at the start of vertical blanking (VBLANK):
+
+* **Blocking Frame Loop:** Call `BIOS_VIDEO_WAIT_VSYNC` at the top (or bottom) of each game/animation iteration. Immediately after it returns, the display is in VBLANK—the ideal window to perform `FRAMEBUF` blits, `TEXT_BUF` updates, or in-place `FONT_RAM`/`SPRITE_PAT` edits without mid-frame tearing.
+* **Non-Blocking Polling & Frame-Drop Detection:** In cooperative event loops that must poll serial or input continuously without blocking for up to `16.67 ms`, sample `BIOS_VIDEO_FRAME_COUNT` and check whether `now - prev >= target_frames`. Comparing `now - prev` after `BIOS_VIDEO_WAIT_VSYNC` also reveals whether a render pass overran a single frame (`now - prev > 1`).
+* **Unsigned Rollover Safety:** Both `BIOS_VIDEO_FRAME_COUNT` and `BIOS_VIDEO_WAIT_VSYNC` are infallible unsigned 32-bit counters exempt from the signed `a0 < 0` error convention (§4.2). Never branch on `bltz a0`; always compute elapsed frames with unsigned subtraction (`now - prev`).
 
 ---
 
