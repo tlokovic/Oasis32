@@ -273,14 +273,14 @@ Public Video RAM is a contiguous **56 KB** (`57,344` bytes) read/write/execute m
 | **Programmable Font** | `VIDEO_FONT_RAM_BASE` .. `VIDEO_FONT_RAM_END`<br>`VIDEO_FONT_RAM_SIZE` | `0x2007_B600`–`0x2007_BDFF` | `2,048` | `0x0000_0800` | 512 B | 256 × 8-byte 8×8 glyphs (glyph-major, CP437 default). See §5.3. |
 | **Text Overlay Grid** | `VIDEO_TEXT_BUF_BASE` .. `VIDEO_TEXT_BUF_END`<br>`VIDEO_TEXT_BUF_SIZE` | `0x2007_BE00`–`0x2007_D0BF` | `4,800` | `0x0000_12C0` | 512 B | 80×60 character cell grid, OR-composited over `FRAMEBUF`. See §5.3, §6.9. |
 | **Text Attribute Grid** | `VIDEO_TEXT_ATTR_BASE` .. `VIDEO_TEXT_ATTR_END`<br>`VIDEO_TEXT_ATTR_SIZE` | `0x2007_D0C0`–`0x2007_E37F` | `4,800` | `0x0000_12C0` | 64 B | 80×60 per-cell attribute grid (bit `0` = reverse `^ 0xFF`, bits `7:1` = `0`). See §5.3, §6.9. |
-| **Video Control Block** | `VIDEO_CTRL_BASE` .. `VIDEO_CTRL_END`<br>`VIDEO_CTRL_SIZE` | `0x2007_E380`–`0x2007_E3BF` | `64` | `0x0000_0040` | 128 B | Display control flags (`LATCH_OAM` at `+0x00`; rest reserved). See §5.4.4. |
+| **Video Control Block** | `VIDEO_CTRL_BASE` .. `VIDEO_CTRL_END`<br>`VIDEO_CTRL_SIZE` | `0x2007_E380`–`0x2007_E3BF` | `64` | `0x0000_0040` | 128 B | Display control flags (`LATCH_OAM` & layer disables at `+0x00`; rest reserved). See §5.4.4. |
 | **Sprite OAM Table** | `VIDEO_SPRITE_OAM_BASE` .. `VIDEO_SPRITE_OAM_END`<br>`VIDEO_SPRITE_OAM_SIZE` | `0x2007_E3C0`–`0x2007_E43F` | `128` | `0x0000_0080` | 64 B | 16 hardware sprite descriptors (8 B each). See §5.4.2. |
 | **Sprite Pattern RAM** | `VIDEO_SPRITE_PAT_BASE` .. `VIDEO_SPRITE_PAT_END`<br>`VIDEO_SPRITE_PAT_SIZE` | `0x2007_E440`–`0x2007_FFFF` | `7,104` | `0x0000_1BC0` | 64 B | 111 masked 16×16 2-plane sprite patterns (64 B each). See §5.4.1. |
 
 #### Access Rules & Concurrency Notes
 * **Standard Read/Write/Execute RAM (Loader Trampoline Support):** All seven sub-regions support normal byte, halfword, and word loads and stores (subject to the natural alignment rules in §2.2) as well as instruction fetch (`R/W/X`). Programs may read back their own writes at any time, pass buffers or strings in Public Video RAM to BIOS data-pointer services (§4.1), and copy temporary loader trampolines (code, strings, staging buffers, and stack) into unused Video RAM (such as `SPRITE_PAT`) to overwrite 100% of User SRAM—executing `fence.i` after writing instructions before branching to them (§1.1). The display scanner is guaranteed to remain resilient to arbitrary or malformed bytes in any Video RAM sub-region: it may display visual garbage while non-video data is present, but will never trap, hang, or fail to recover once valid video data is restored.
 * **Live Scanout Visibility:** Writes to `FRAMEBUF`, `FONT_RAM`, `TEXT_BUF`, `TEXT_ATTR`, and `SPRITE_PAT` are observed directly by the display scanner on subsequent scanlines. For tear-free updates, synchronize writes with `BIOS_VIDEO_WAIT_VSYNC` (§5.5). By contrast, `SPRITE_OAM` is latched once per frame during VBLANK by default (`VIDEO_CTRL_LATCH_OAM_BIT = 1`; §5.4.4).
-* **Reserved `VIDEO_CTRL` Bytes:** Only `VIDEO_CTRL_FLAGS_OFF` (`+0x00`, bit 0) is defined in BIOS ABI `0.1.0`. Leave bytes `+0x01..+0x3F` untouched (or zero) for forward compatibility.
+* **Reserved `VIDEO_CTRL` Bytes:** Only bits `[4:0]` of `VIDEO_CTRL_FLAGS_OFF` (`+0x00`) are defined in BIOS ABI `0.1.0`. Leave bits `[31:5]` and bytes `+0x01..+0x3F` untouched (or zero) for forward compatibility.
 * **BIOS Coexistence:** `BIOS_BLK_TEXT` services (§6.9) operate directly on `TEXT_BUF` and `TEXT_ATTR`, and `BIOS_VIDEO_RESET_FONT` (§6.3) reloads `FONT_RAM`. Programs may freely mix direct writes to Video RAM with BIOS video/text calls.
 
 ### 2.4 Linking Against the Memory Map (`memory_map.h` & `sd_payload.ld.S`)
@@ -426,7 +426,7 @@ Before jumping to `entry_addr`, the bootloader resets all user-visible display, 
 | **Programmable Font (`FONT_RAM`)** | Default 256-glyph 8×8 IBM Code Page 437 font loaded (equivalent to `BIOS_VIDEO_RESET_FONT`). |
 | **Text Overlay (`TEXT_BUF`, `TEXT_ATTR`)** | Zero-filled (`0x00`; all 80×60 cells transparent and normal polarity). |
 | **Text Console Cursor & Attribute** | Positioned at `(col = 0, row = 0)`, hidden (`vis = 0`, `blink = 0`); current text attribute set to `TEXT_ATTR_NORMAL` (`0x00`). |
-| **Video Control (`VIDEO_CTRL`)** | `VIDEO_CTRL_FLAGS_OFF` (`+0x00`) = `VIDEO_CTRL_LATCH_OAM_BIT` (`0x01`, frame-latched OAM mode enabled); reserved bytes `+0x01..+0x3F` = `0x00`. |
+| **Video Control (`VIDEO_CTRL`)** | `VIDEO_CTRL_FLAGS_OFF` (`+0x00`) = `VIDEO_CTRL_LATCH_OAM_BIT` (`0x01`: frame-latched OAM enabled, all four display layers enabled); reserved bytes `+0x01..+0x3F` = `0x00`. |
 | **Hardware Sprites (`SPRITE_OAM`, `SPRITE_PAT`)** | Zero-filled (`0x00`; all 16 sprite slots disabled and all 111 patterns blank). |
 | **Keyboard** | Event queue flushed (empty); typematic repeat restored to boot defaults (`delay = 500 ms`, `rate = 50 ms`). Live state (`BIOS_KEYBOARD_STATE`) reflects keys physically held at entry. |
 | **Mouse** | Motion/wheel and button event queues flushed (empty); screen-space position centered at `(320, 240)`. Live button mask (`BIOS_MOUSE_STATE`) reflects buttons physically held at entry. |
@@ -824,16 +824,20 @@ Within each layer, enabled slots are drawn from **Slot 15 down to Slot 0**, so *
 
 **Mouse Cursor Convention:** By convention, **Sprite 0** with `SPRITE_FLAG_BEHIND_TEXT = 0` is reserved for the hardware mouse pointer (positioned using `BIOS_MOUSE_STATE` or `BIOS_MOUSE_POS_*`; §6.4.4). Because Slot 0 has the highest priority in the topmost layer, it automatically floats above all graphics, text, and other sprites.
 
-#### 5.4.4 Frame Latching vs. Dynamic Beam-Racing (`VIDEO_CTRL`)
+#### 5.4.4 Frame Latching, Per-Layer Disables & `VIDEO_CTRL`
 
-`VIDEO_CTRL` spans `0x2007_E380`–`0x2007_E3BF` (`VIDEO_CTRL_BASE`..`VIDEO_CTRL_END`, `VIDEO_CTRL_SIZE = 64` bytes). In ABI `0.1.0`, only the 32-bit flags word at `VIDEO_CTRL_FLAGS_OFF` (`+0x00`) is defined (leave bytes `+0x01..+0x3F` zero):
+`VIDEO_CTRL` spans `0x2007_E380`–`0x2007_E3BF` (`VIDEO_CTRL_BASE`..`VIDEO_CTRL_END`, `VIDEO_CTRL_SIZE = 64` bytes). The 32-bit flags word at `VIDEO_CTRL_FLAGS_OFF` (`+0x00`) is **latched once per frame during VBLANK** (leave bits `[31:5]` and bytes `+0x01..+0x3F` zero):
 
 | Bit | Constant (`devices.h`) | Mode & Behavior |
 |:---:|:---|:---|
 | `0` | `VIDEO_CTRL_LATCH_OAM_BIT` (`1 << 0`) | **`1` (Boot Default — Frame-Latched):** `SPRITE_OAM` is snapshotted once per frame during VBLANK. Software can freely update all 16 OAM descriptors at any time without mid-frame tearing; updates become visible cleanly on the next frame.<br>**`0` (Live / Beam-Racing):** `SPRITE_OAM` is read live on every active scanline, enabling raster/beam-racing effects (use atomic 32-bit `sw` writes for `(x, y)` updates). |
-| `31:1` | *(reserved)* | Reserved; must be `0`. |
+| `1` | `VIDEO_CTRL_DISABLE_BITMAP_BIT` (`1 << 1`) | **`0` (Boot Default):** Layer 1 (`FRAMEBUF`) enabled.<br>**`1`:** Disables Layer 1—the scanline base is zero-filled (solid black) without reading `FRAMEBUF`. |
+| `2` | `VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT` (`1 << 2`) | **`0` (Boot Default):** Layer 2 (behind-text sprites) enabled.<br>**`1`:** Disables Layer 2 (applies in both frame-latched and live OAM modes). |
+| `3` | `VIDEO_CTRL_DISABLE_TEXT_BIT` (`1 << 3`) | **`0` (Boot Default):** Layer 3 (`TEXT_BUF` / `FONT_RAM` / `TEXT_ATTR` + hardware text cursor) enabled.<br>**`1`:** Disables both Layer 3 text rendering and the hardware text cursor. |
+| `4` | `VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT` (`1 << 4`) | **`0` (Boot Default):** Layer 4 (in-front sprites) enabled.<br>**`1`:** Disables Layer 4 (applies in both frame-latched and live OAM modes). |
+| `31:5` | *(reserved)* | Reserved; must be `0`. |
 
-*(Note: `VIDEO_CTRL_LATCH_OAM_BIT` latches only `SPRITE_OAM` descriptors, not `SPRITE_PAT` pixel/mask data. To animate a sprite cleanly without tearing, store multiple animation frames in separate `SPRITE_PAT` indices and switch the OAM `pattern` byte, or synchronize in-place `SPRITE_PAT` edits with `BIOS_VIDEO_WAIT_VSYNC`; §5.5.)*
+*(Notes: All five flags take effect cleanly at the next VBLANK boundary without tearing or modifying the underlying Video RAM buffers—making it easy to blank or toggle individual layers, or to hide a layer while temporarily repurposing its Video RAM for a loader trampoline (§2.3). `VIDEO_CTRL_LATCH_OAM_BIT` latches only `SPRITE_OAM` descriptors, not `SPRITE_PAT` pixel/mask data; to animate a sprite cleanly without tearing, store multiple animation frames in separate `SPRITE_PAT` indices and switch the OAM `pattern` byte, or synchronize in-place `SPRITE_PAT` edits with `BIOS_VIDEO_WAIT_VSYNC` (§5.5).)*
 
 ### 5.5 VSYNC Synchronization & Video BIOS Services
 
@@ -1563,7 +1567,7 @@ All public headers live under `include/abi/` and contain pure `#define` integer 
   * Blocks: `BIOS_BLK_SYS`, `BIOS_BLK_SERIAL`, `BIOS_BLK_VIDEO`, `BIOS_BLK_INPUT`, `BIOS_BLK_SD`, `BIOS_BLK_TIME`, `BIOS_BLK_AUDIO`, `BIOS_BLK_LED`, `BIOS_BLK_TEXT`
   * Service IDs: all 44 `BIOS_*` constants listed in Appendix C
 * **`abi/devices.h`** — Device geometry, attributes, sprites, SD, audio, LED & HID event constants (§5, §6):
-  * Video & Text: `VIDEO_WIDTH`, `VIDEO_HEIGHT`, `VIDEO_STRIDE_BYTES`, `VIDEO_STRIDE_WORDS`, `VIDEO_REFRESH_HZ`, `VIDEO_TEXT_COLS`, `VIDEO_TEXT_ROWS`, `VIDEO_FONT_GLYPHS`, `VIDEO_FONT_GLYPH_HEIGHT`, `TEXT_ATTR_NORMAL`, `TEXT_ATTR_REVERSE`, `VIDEO_CTRL_FLAGS_OFF`, `VIDEO_CTRL_LATCH_OAM_BIT`
+  * Video & Text: `VIDEO_WIDTH`, `VIDEO_HEIGHT`, `VIDEO_STRIDE_BYTES`, `VIDEO_STRIDE_WORDS`, `VIDEO_REFRESH_HZ`, `VIDEO_TEXT_COLS`, `VIDEO_TEXT_ROWS`, `VIDEO_FONT_GLYPHS`, `VIDEO_FONT_GLYPH_HEIGHT`, `TEXT_ATTR_NORMAL`, `TEXT_ATTR_REVERSE`, `VIDEO_CTRL_FLAGS_OFF`, `VIDEO_CTRL_LATCH_OAM_BIT`, `VIDEO_CTRL_DISABLE_BITMAP_BIT`, `VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT`, `VIDEO_CTRL_DISABLE_TEXT_BIT`, `VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT`
   * Sprites: `SPRITE_OAM_COUNT`, `SPRITE_OAM_STRIDE`, `SPRITE_OAM_OFF_X`, `SPRITE_OAM_OFF_Y`, `SPRITE_OAM_OFF_PAT`, `SPRITE_OAM_OFF_FLAGS`, `SPRITE_FLAG_ENABLE`, `SPRITE_FLAG_HFLIP`, `SPRITE_FLAG_VFLIP`, `SPRITE_FLAG_BEHIND_TEXT`, `SPRITE_BLEND_SHIFT`, `SPRITE_BLEND_MASK`, `SPRITE_BLEND_OPAQUE`, `SPRITE_BLEND_OR`, `SPRITE_BLEND_XOR`, `SPRITE_PAT_COUNT`, `SPRITE_PAT_STRIDE`, `SPRITE_PAT_PIXEL_OFF`, `SPRITE_PAT_MASK_OFF`, `SPRITE_WIDTH`, `SPRITE_HEIGHT`
   * SD Card: `SD_SECTOR_SIZE`, `SD_STATUS_PRESENT`, `SD_STATUS_READY`, `SD_STATUS_SDHC`
   * Audio & LEDs: `AUDIO_FREQ_OFF`, `AUDIO_FREQ_MIN`, `AUDIO_FREQ_MAX`, `LED_RED`, `LED_GREEN`, `LED_BLUE`, `LED_COUNT`, `LED_BIT_RED`, `LED_BIT_GREEN`, `LED_BIT_BLUE`

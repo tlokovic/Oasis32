@@ -51,6 +51,7 @@
 #define CMD_CURSOR_PHASE_OFF        0x90    /* uint32_t blink phase (0=on, 1=off) */
 #define CMD_CURSOR_CNT_OFF          0x94    /* uint32_t blink frame counter */
 #define CMD_CURSOR_BG_OFF           0x98    /* uint8_t saved pre-text bg byte at cursor */
+#define CMD_VIDEO_CTRL_OFF          0x9C    /* uint32_t VBLANK-latched VIDEO_CTRL flags */
 #define CMD_LIST_TOTAL_WORDS        19      /* 76 bytes of Flash DMA cmd lists */
 #define SPR_LIST_END                0xFF    /* Sentinel terminating Bank 9 sprite lists */
 
@@ -324,12 +325,14 @@ core1_video_entry:
     sb      t0, CMD_BEHIND_LIST_OFF(s5)
     sb      t0, CMD_FRONT_LIST_OFF(s5)
 
-    /* Initialize Bank 9 latched hardware text cursor state (hidden) */
+    /* Initialize Bank 9 latched hardware text cursor & VIDEO_CTRL state */
     li      t0, -1
     sw      t0, CMD_CURSOR_ROW_OFF(s5)
     sw      zero, CMD_CURSOR_COL_OFF(s5)
     sw      zero, CMD_CURSOR_PHASE_OFF(s5)
     sw      zero, CMD_CURSOR_CNT_OFF(s5)
+    li      t0, VIDEO_CTRL_LATCH_OAM_BIT
+    sw      t0, CMD_VIDEO_CTRL_OFF(s5)
 
     /* Initialize steady-state scanline registers */
     li      s1, 0                       /* dma_pong_next = 0 (CH0 finishes first) */
@@ -416,17 +419,29 @@ wait_dma_ch:
     addi    a5, s2, -CFG_MODE_V_BLANK_END   /* a5 = active_y (0..479) */
     li      t3, VIDEO_STRIDE_BYTES          /* 80 bytes/row */
 
-    /* Layer 1: Copy 20 words from FRAMEBUF[y * 80] -> Bank 9 buffer s4 */
-    mul     a0, a5, t3
-    add     a0, s6, a0                      /* a0 = &FRAMEBUF[y * 80] */
+    /* Layer 1: Copy 20 words from FRAMEBUF[y * 80] -> Bank 9 buffer s4,
+     * or zero-fill when VIDEO_CTRL.DISABLE_BITMAP is latched. */
     mv      a3, s4                          /* a3 = dst Bank 9 buffer */
     addi    a4, s4, VIDEO_STRIDE_BYTES      /* a4 = dst end (+80) */
+    lw      t4, CMD_VIDEO_CTRL_OFF(s5)
+    andi    t4, t4, VIDEO_CTRL_DISABLE_BITMAP_BIT
+    bnez    t4, compose_fb_zero_loop
+
+    mul     a0, a5, t3
+    add     a0, s6, a0                      /* a0 = &FRAMEBUF[y * 80] */
 compose_fb_loop:
     lw      t4, 0(a0)
     sw      t4, 0(a3)
     addi    a0, a0, 4
     addi    a3, a3, 4
     bltu    a3, a4, compose_fb_loop
+    j       compose_fb_done
+
+compose_fb_zero_loop:
+    sw      zero, 0(a3)
+    addi    a3, a3, 4
+    bltu    a3, a4, compose_fb_zero_loop
+compose_fb_done:
 
     /* Layer 2: Behind-text sprites (BEHIND_TEXT = 1, Slot 15 -> Slot 0) */
     mv      a0, a5                          /* y */
@@ -435,10 +450,11 @@ compose_fb_loop:
     addi    a3, s5, CMD_BEHIND_LIST_OFF     /* Bank 9 enabled behind-text list */
     call    core1_draw_sprite_list
 
-    /* Layer 3: TEXT_BUF / FONT_RAM + TEXT_ATTR 4-column word-wise compositing:
-     *   out = bg | (glyph ^ attr_mask ^ cursor_mask)
-     * If the hardware cursor is active on this text row, snapshot its pre-text
-     * bg byte so Layer 3b can recomposite that single cell cleanly. */
+    /* Layer 3 & 3b: TEXT_BUF / FONT_RAM + TEXT_ATTR + hardware cursor.
+     * Skip both Layer 3 and Layer 3b when VIDEO_CTRL.DISABLE_TEXT is latched. */
+    lw      t4, CMD_VIDEO_CTRL_OFF(s5)
+    andi    t4, t4, VIDEO_CTRL_DISABLE_TEXT_BIT
+    bnez    t4, compose_cursor_done
     srli    t4, a5, 3                       /* text_row = y >> 3 (0..59) */
     lw      t1, CMD_CURSOR_ROW_OFF(s5)      /* latched cursor row or -1 */
     bne     t4, t1, 1f
@@ -654,9 +670,11 @@ cursor_latch_hidden:
     sw      zero, CMD_CURSOR_CNT_OFF(s5)
 
 cursor_latch_done:
+    /* Latch VIDEO_CTRL flags once per frame during VBLANK (LATCH_OAM + layer disables) */
     li      t0, VIDEO_CTRL_BASE
-    lw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
-    andi    t1, t1, VIDEO_CTRL_LATCH_OAM_BIT
+    lw      t6, VIDEO_CTRL_FLAGS_OFF(t0)
+    sw      t6, CMD_VIDEO_CTRL_OFF(s5)
+    andi    t1, t6, VIDEO_CTRL_LATCH_OAM_BIT
     beqz    t1, latch_live_mode
 
     /* Frame-latched mode: copy 32 words SPRITE_OAM -> Bank 9 mirror */
@@ -695,7 +713,7 @@ cursor_latch_done:
     li      t3, SPR_LIST_END
     sb      t3, 0(t0)
     sb      t3, 0(t1)
-    ret
+    j       latch_apply_sprite_disables
 
 latch_live_mode:
     /* Dynamic / beam-racing mode: read live SPRITE_OAM, scan all 16 slots */
@@ -713,6 +731,17 @@ latch_live_mode:
     li      t3, SPR_LIST_END
     sb      t3, 0(t0)
     sb      t3, 0(t1)
+
+latch_apply_sprite_disables:
+    /* Empty behind/front sprite lists when their VBLANK-latched disable bits are set */
+    andi    t0, t6, VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT
+    beqz    t0, 6f
+    sb      t3, CMD_BEHIND_LIST_OFF(s5)
+6:
+    andi    t0, t6, VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT
+    beqz    t0, 7f
+    sb      t3, CMD_FRONT_LIST_OFF(s5)
+7:
     ret
 .size core1_vblank_latch_oam, . - core1_vblank_latch_oam
 

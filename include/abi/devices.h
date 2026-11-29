@@ -34,8 +34,12 @@
 #define TEXT_ATTR_REVERSE           (1 << 0) /* 1 = invert 8x8 glyph (^ 0xFF) before OR */
 
 /* VIDEO_CTRL register offsets & bits (base = VIDEO_CTRL_BASE) */
-#define VIDEO_CTRL_FLAGS_OFF        0x00
-#define VIDEO_CTRL_LATCH_OAM_BIT    (1 << 0) /* 1 = frame-latched, 0 = live */
+#define VIDEO_CTRL_FLAGS_OFF                    0x00
+#define VIDEO_CTRL_LATCH_OAM_BIT                (1 << 0) /* 1 = frame-latched, 0 = live */
+#define VIDEO_CTRL_DISABLE_BITMAP_BIT           (1 << 1) /* 1 = disable Layer 1 (FRAMEBUF) */
+#define VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT   (1 << 2) /* 1 = disable Layer 2 (behind-text sprites) */
+#define VIDEO_CTRL_DISABLE_TEXT_BIT             (1 << 3) /* 1 = disable Layer 3 (TEXT_BUF/ATTR + cursor) */
+#define VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT    (1 << 4) /* 1 = disable Layer 4 (in-front sprites) */
 
 /* ----------------------------------------------------------------------------
  * Hardware Sprite Engine (16 OAM Slots, 111 Masked 16x16 Patterns)

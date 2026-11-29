@@ -20,7 +20,7 @@ The BIOS exposes one contiguous **56 KB** public video memory block at the top o
 | **`FONT_RAM`** | `0x2007_B600`–`0x2007_BDFF` | `256` glyphs × `8` B | 2,048 B | Programmable `8×8` character set in **glyph-major layout** (`FONT_RAM[char * 8 + row]`, row `0` = top, row `7` = bottom). |
 | **`TEXT_BUF`** | `0x2007_BE00`–`0x2007_D0BF` | `80×60` cells | 4,800 B | Character grid: 1 byte per `8×8`-pixel cell (`row * 80 + col`), indexing glyphs `0x00`–`0xFF` in `FONT_RAM`. |
 | **`TEXT_ATTR`** | `0x2007_D0C0`–`0x2007_E37F` | `80×60` cells | 4,800 B | Per-cell text attributes: 1 byte per cell (`row * 80 + col`); bit `0` = reverse (`^ 0xFF`), bits `7:1` reserved (`0`). |
-| **`VIDEO_CTRL`** | `0x2007_E380`–`0x2007_E3BF` | Control/status block | 64 B | Public video control registers (e.g., `LATCH_OAM` mode bit, future display flags). |
+| **`VIDEO_CTRL`** | `0x2007_E380`–`0x2007_E3BF` | Control/status block | 64 B | Public video control flags (`LATCH_OAM` + VBLANK-latched per-layer disable bits). |
 | **`SPRITE_OAM`** | `0x2007_E3C0`–`0x2007_E43F` | `16` slots × `8` B | 128 B | Active on-screen sprite descriptor table (Sprite 0 conventionally used as the mouse cursor). |
 | **`SPRITE_PAT`** | `0x2007_E440`–`0x2007_FFFF` | `111` patterns × `64` B | 7,104 B | Masked `16×16` 2-plane sprite pattern bank (supports multiple animation frames and shared patterns). |
 
@@ -119,10 +119,17 @@ Core 1 composites each active scanline into the Bank 9 line buffer in four deter
 
 Because **lower OAM index = higher visual priority**, **Sprite 0** (used by convention as the mouse cursor, with `BEHIND_TEXT = 0`) automatically floats above all graphics, all text, and all other sprites with zero special-case logic.
 
-### 5.4 `VIDEO_CTRL` Latching & Scanline Timing Budget
-* **`VIDEO_CTRL` (`0x2007_E380`) `LATCH_OAM` flag:**
-  * **`1` (default — Frame-Latched):** During VBLANK (~`180,000` idle cycles across 45 blanking lines), Core 1 copies `SPRITE_OAM` (128 B) into its private Bank 9 scratchpad and builds compact enabled-slot lists per layer, guaranteeing tear-free frames and zero AHB contention during active scanlines.
-  * **`0` (Dynamic / Beam-Racing):** Core 1 reads `SPRITE_OAM` live per scanline, unlocking classic raster sprite-multiplexing tricks while preserving atomic `(x, y)` updates via a single 32-bit store.
+### 5.4 `VIDEO_CTRL` Latching, Per-Layer Disables & Scanline Timing Budget
+* **`VIDEO_CTRL` (`0x2007_E380`, `VIDEO_CTRL_FLAGS_OFF = +0x00`)** is latched once per frame during VBLANK into Bank 9 (`CMD_VIDEO_CTRL_OFF`):
+  * **Bit `0` (`VIDEO_CTRL_LATCH_OAM_BIT`, boot default `1`):**
+    * **`1` (Frame-Latched):** During VBLANK (~`180,000` idle cycles across 45 blanking lines), Core 1 copies `SPRITE_OAM` (128 B) into its private Bank 9 scratchpad and builds compact enabled-slot lists per layer, guaranteeing tear-free frames and zero AHB contention during active scanlines.
+    * **`0` (Dynamic / Beam-Racing):** Core 1 reads `SPRITE_OAM` live per scanline, unlocking classic raster sprite-multiplexing tricks while preserving atomic `(x, y)` updates via a single 32-bit store.
+  * **Bits `4:1` (Active-High Per-Layer Disable Bits, boot default `0` = enabled):**
+    * **Bit `1` (`VIDEO_CTRL_DISABLE_BITMAP_BIT`):** When `1`, Core 1 zero-fills the 20-word Bank 9 scanline buffer instead of reading `FRAMEBUF` (Layer 1).
+    * **Bit `2` (`VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT`):** When `1`, Core 1 empties the Bank 9 behind-text sprite list at VBLANK, skipping Layer 2 in both latched and live OAM modes.
+    * **Bit `3` (`VIDEO_CTRL_DISABLE_TEXT_BIT`):** When `1`, Core 1 skips both Layer 3 (`TEXT_BUF`/`FONT_RAM`/`TEXT_ATTR`) and Layer 3b (hardware text cursor).
+    * **Bit `4` (`VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT`):** When `1`, Core 1 empties the Bank 9 in-front sprite list at VBLANK, skipping Layer 4 in both latched and live OAM modes.
+    * **Bits `31:5`:** Reserved (ignored by Core 1; any arbitrary bit pattern is safe per §6).
 * **Scanline Timing Budget (full 80-column reversed text + 16 simultaneous sprites):**
   1. `FRAMEBUF` 20-word copy + word-wise 4-column `TEXT_BUF` OR-compositing & SWAR `TEXT_ATTR` XOR inversion (`(attr & 0x01010101) * 0xFF`): **~`960` cycles** (+100 cycles over unattributed text).
   2. Per-active-sprite word-wise compositing (including 32-bit SWAR `HFLIP` when enabled): **~`65–100` cycles**.

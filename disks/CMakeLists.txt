@@ -2,3 +2,4 @@
 # All targets under disks/ link strictly against the public ABI (`oasis32_abi`).
 
 add_subdirectory(hello_world)
+add_subdirectory(churn_vram)
