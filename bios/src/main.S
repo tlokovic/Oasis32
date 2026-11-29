@@ -38,8 +38,8 @@
  *   Highlight bar begins at (BOOT_MENU_ITEM_COL - 1) and spans
  *   BOOT_MENU_HILITE_WIDTH columns.
  * ---------------------------------------------------------------------------- */
-#define BOOT_MENU_VER_COL           13       /* X (col) of "Bios vX.Y.Z" */
-#define BOOT_MENU_VER_ROW           14      /* Y (row) of "Bios vX.Y.Z" */
+#define BOOT_MENU_VER_COL           13       /* X (col) of "BIOS vX.Y.Z" */
+#define BOOT_MENU_VER_ROW           14      /* Y (row) of "BIOS vX.Y.Z" */
 #define BOOT_MENU_ITEM_COL          7       /* X (col) of first menu item text */
 #define BOOT_MENU_ITEM_ROW          38      /* Y (row) of first menu item */
 #define BOOT_MENU_HILITE_WIDTH      26      /* Highlight width in columns */
@@ -104,7 +104,7 @@ boot_menu_draw:
     la      a0, bios_boot_menu_bg_fb
     call    boot_copy_framebuf
 
-    /* Draw "Bios v<MAJOR>.<MINOR>.<PATCH>" at (BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW) */
+    /* Draw "BIOS v<MAJOR>.<MINOR>.<PATCH>" at (BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW) */
     li      a0, BOOT_MENU_VER_COL
     li      a1, BOOT_MENU_VER_ROW
     li      a7, BIOS_TEXT_SET_CURSOR_POS
@@ -552,7 +552,7 @@ boot_splash_wait_min:
 .section .rodata
 
 str_bios_ver_prefix:
-    .asciz  "Bios v"
+    .asciz  "BIOS v"
 
 str_menu_item_0:
     .asciz  "Boot from disk"

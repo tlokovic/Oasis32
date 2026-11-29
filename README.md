@@ -1,8 +1,8 @@
 # Oasis32 — 32-bit RISC-V Retro-Inspired Computer
 
-<img src="images/assembled_left_side.jpg" width="30%" title="Orbit32 build, left side"> <img src="images/assembled_right_side.jpg" width="30%" title="Orbit32 build, right side"> <img src="images/assembled_closeup_reset.jpg" width="30%" title="Orbit32 build, closeup">
-<img src="images/splash_screenshot.jpg" width="30%" title="Orbit32 BIOS boot splash screen"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Orbit32 BIOS boot menu"> <img src="images/multiboot_screenshot.jpg" width="30%" title="Orbit32 MultiBoot">
-<img src="images/hardware_demo_screenshot.jpg" width="30%" title="Orbit32 Hardware Demo"> <img src="images/video_disable_screenshot.jpg" width="30%" title="Video Layer Disabling Demo">
+<img src="images/assembled_left_side.jpg" width="30%" title="Oasis32 build, left side"> <img src="images/assembled_right_side.jpg" width="30%" title="Oasis32 build, right side"> <img src="images/assembled_closeup_reset.jpg" width="30%" title="Oasis32 build, closeup">
+<img src="images/splash_screenshot.jpg" width="30%" title="Oasis32 BIOS boot splash screen"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Oasis32 BIOS boot menu"> <img src="images/multiboot_screenshot.jpg" width="30%" title="Oasis32 MultiBoot">
+<img src="images/hardware_demo_screenshot.jpg" width="30%" title="Oasis32 Hardware Demo"> <img src="images/video_disable_screenshot.jpg" width="30%" title="Video Layer Disabling Demo">
 
 ## Overview
 
