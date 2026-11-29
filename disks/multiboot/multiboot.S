@@ -49,7 +49,7 @@
 #define SWCH_HDR_OFF_CUR_SLOT       0x08
 
 /* Hybrid menu layout (matches bios/src/main.S coordinates) */
-#define MB_MENU_VER_COL             13
+#define MB_MENU_VER_COL             12
 #define MB_MENU_VER_ROW             14
 #define MB_MENU_ITEM_COL            7
 #define MB_MENU_ITEM_ROW            38

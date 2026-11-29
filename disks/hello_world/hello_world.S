@@ -11,6 +11,9 @@
 #include "abi/memory_map.h"
 #include "abi/bios_abi.h"
 
+#define HELLO_COL               2
+#define HELLO_ROW               2
+
 .section .text.entry, "ax"
 .global _start
 
@@ -23,8 +26,13 @@ _start:
     addi    t0, t0, 4
     bltu    t0, t1, .Lclear_fb
 
-    /* Clear 80x60 text overlay and reset cursor to (0, 0) */
+    /* Clear 80x60 text overlay and position cursor at (HELLO_COL, HELLO_ROW) */
     li      a7, BIOS_TEXT_CLEAR
+    ecall
+
+    li      a0, HELLO_COL
+    li      a1, HELLO_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
     ecall
 
     /* Print "Hello world!\n" to the display */
