@@ -12,8 +12,8 @@
  *      VIDEO_FRAMEBUF_BASE and overlay the BIOS version + four static items
  *      with TEXT_ATTR reverse-video highlighting:
  *        - Boot from disk
- *        - Boot from serial
  *        - Write disk from serial
+ *        - Boot from serial
  *        - Hardware Demo
  *      Up/Down cursor keys move the highlight (with wrap-around); Enter clears
  *      both framebuffer and text overlay and invokes the selected item.
@@ -198,9 +198,9 @@ boot_menu_select:
 
     beqz    s2, boot_menu_do_sd
     li      t0, 1
-    beq     s2, t0, boot_menu_do_serial_boot
-    li      t0, 2
     beq     s2, t0, boot_menu_do_write_sd
+    li      t0, 2
+    beq     s2, t0, boot_menu_do_serial_boot
     j       boot_menu_do_demo
 
 boot_menu_do_sd:
@@ -556,10 +556,10 @@ str_menu_item_0:
     .asciz  "Boot from disk"
 
 str_menu_item_1:
-    .asciz  "Boot from serial"
+    .asciz  "Write disk from serial"
 
 str_menu_item_2:
-    .asciz  "Write disk from serial"
+    .asciz  "Boot from serial"
 
 str_menu_item_3:
     .asciz  "Hardware Demo"
