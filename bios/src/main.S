@@ -9,12 +9,11 @@
  *      "OA32" header is seated, boot immediately; otherwise fall through to
  *      the interactive hybrid graphical/textual boot menu.
  *   3. In the boot menu, draw `images/boot_menu_background.bmp` into
- *      VIDEO_FRAMEBUF_BASE and overlay the BIOS version + four static items
+ *      VIDEO_FRAMEBUF_BASE and overlay the BIOS version + three static items
  *      with TEXT_ATTR reverse-video highlighting:
  *        - Boot from disk
  *        - Write disk from serial
  *        - Boot from serial
- *        - Hardware Demo
  *      Up/Down cursor keys move the highlight (with wrap-around); Enter clears
  *      both framebuffer and text overlay and invokes the selected item.
  *
@@ -44,7 +43,7 @@
 #define BOOT_MENU_ITEM_COL          7       /* X (col) of first menu item text */
 #define BOOT_MENU_ITEM_ROW          38      /* Y (row) of first menu item */
 #define BOOT_MENU_HILITE_WIDTH      26      /* Highlight width in columns */
-#define BOOT_MENU_ITEM_COUNT        4
+#define BOOT_MENU_ITEM_COUNT        3
 
 .section .text, "ax"
 
@@ -199,9 +198,7 @@ boot_menu_select:
     beqz    s2, boot_menu_do_sd
     li      t0, 1
     beq     s2, t0, boot_menu_do_write_sd
-    li      t0, 2
-    beq     s2, t0, boot_menu_do_serial_boot
-    j       boot_menu_do_demo
+    j       boot_menu_do_serial_boot
 
 boot_menu_do_sd:
     call    boot_from_sd                /* Does not return */
@@ -213,10 +210,6 @@ boot_menu_do_serial_boot:
 
 boot_menu_do_write_sd:
     call    boot_write_sd               /* Returns on cancel or write complete */
-    j       boot_menu_draw
-
-boot_menu_do_demo:
-    call    hardware_demo
     j       boot_menu_draw
 .size bios_main, . - bios_main
 
@@ -561,12 +554,8 @@ str_menu_item_1:
 str_menu_item_2:
     .asciz  "Boot from serial"
 
-str_menu_item_3:
-    .asciz  "Hardware Demo"
-
 .balign 4
 boot_menu_item_table:
     .word   str_menu_item_0
     .word   str_menu_item_1
     .word   str_menu_item_2
-    .word   str_menu_item_3

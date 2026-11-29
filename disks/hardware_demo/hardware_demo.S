@@ -1,36 +1,30 @@
 /*
  * ============================================================================
- * Oasis32 Hardware Demo — ABI Validation Harness (Temporary BIOS Payload)
+ * Oasis32 Hardware Demo — Standalone Bootable Diagnostic Disk
  * ============================================================================
  * Reconstructs the Phase 2 test harness behaviors strictly through the public
  * Oasis32 BIOS ecall ABI (`include/abi/bios_abi.h`, `include/abi/devices.h`),
  * with ZERO direct hardware register access or `bios/internal/` includes.
  *
- * Currently exercises:
- *   - Serial Console (BIOS_SERIAL_TRY_READ, BIOS_SERIAL_WRITE): splash + echo
- *   - Monotonic Timer (BIOS_TIME_US): non-blocking cooperative scheduling
- *   - Status LEDs (BIOS_LED_WRITE): Red -> Green -> Blue cycle (1/s)
- *   - Piezo Audio (BIOS_AUDIO_TONE): 100 ms @ 1 kHz beep every 3 s
- *   - DVI Framebuffer (VIDEO_FRAMEBUF_BASE): 1 px border + 20x15 grid +
- *     bouncing 32x32 XOR box (~60 px/s) scanned out by Core 1
- *   - DVI Text Overlay (VIDEO_TEXT_BUF_BASE / VIDEO_TEXT_ATTR_BASE): bouncing
- *     "Oasis32" string over tiled CP437 glyphs, toggling all 80x60 TEXT_ATTR
- *     cells between normal and reverse (^ 0xFF) every 5 s for worst-case load
- *   - Hardware Sprites (SPRITE_OAM / SPRITE_PAT): all 16 16x16 'R' sprites
- *     starting at y=232 and bouncing in [4..460] at 1x/2x/4x speeds so all 16
- *     periodically reconverge on one scanline!
+ * Self-Detecting SD Card Safety:
+ *   Embeds a 12-byte magic signature ("OA32HWDEMO01") at fixed LBA 0 offset
+ *   0x24 (BOOT_HEADER_SIZE + 4). Whenever an SD card is initialized (at boot
+ *   or after a hot-swap), hardware_demo reads LBA 0 and checks this signature:
+ *     - Match:     READ/WRITE mode (rotating write/read/verify on LBA 1024..1039)
+ *     - No match:  READ-ONLY mode  (read-only verification on LBA 1024..1039)
  * ============================================================================
  */
 
 #include "abi/memory_map.h"
+#include "abi/boot_header.h"
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
 
 #define DEMO_LED_INTERVAL_US        1000000
-#define DEMO_PIEZO_PERIOD_US        3000000
+#define DEMO_PIEZO_PERIOD_US        10000000    /* 100 ms @ 1 kHz every 10 s */
 #define DEMO_PIEZO_DURATION_US      100000
-#define DEMO_PIEZO_FREQ_HZ          0 // 1000
+#define DEMO_PIEZO_FREQ_HZ          1000
 #define DEMO_VIDEO_STEP_US          16667   /* ~60 px/s (1 px per 60 Hz frame) */
 #define DEMO_TEXT_STEP_US           125000  /* 8 cells/s (64 px/s) */
 #define DEMO_ATTR_INTERVAL_US       5000000 /* Toggle all 80x60 TEXT_ATTR every 5 s */
@@ -55,8 +49,8 @@
 #define DEMO_SD_INTERVAL_US         1000000             /* 1 s SD test cadence */
 #define DEMO_SD_LBA_BASE            1024                /* Rotating test ring */
 #define DEMO_SD_LBA_COUNT           16
-#define DEMO_SD_WR_BUF              USER_RAM_BASE       /* 512 B write buffer */
-#define DEMO_SD_RD_BUF              (USER_RAM_BASE + SD_SECTOR_SIZE) /* 512 B verify buffer */
+#define DEMO_MAGIC_LBA0_OFF         (BOOT_HEADER_SIZE + 4) /* 0x24 in LBA 0 */
+#define DEMO_MAGIC_LEN              12                  /* "OA32HWDEMO01" */
 
 /* Local stack-frame slots for text, 16-sprite & SD state (16-byte-aligned 128 B) */
 #define STK_TEXT_NEXT_US            0
@@ -104,6 +98,35 @@
     .endr
     .hword _s_val
 .endm
+
+/* ============================================================================
+ * Stage-2 Entry Point (_start) + Fixed-Offset Self-Identification Signature
+ *   Uncompressed 4-byte `j` at offset +0x00 puts `demo_disk_magic` at exact
+ *   offset +0x04 in User SRAM (= offset 0x24 in LBA 0 of the .oa32 disk).
+ * ============================================================================ */
+.section .text.entry, "ax"
+.option push
+.option norvc
+.global _start
+.type _start, @function
+_start:
+    j       _start_init                     /* +0x00 (LBA 0 + 0x20): 4 B */
+demo_disk_magic:
+    .ascii  "OA32HWDEMO01"                  /* +0x04 (LBA 0 + 0x24): 12 B */
+.option pop
+
+_start_init:
+    /* Zero .bss [__bss_start, __bss_end) per ProgrammersReference.md §3.3 */
+    la      t0, __bss_start
+    la      t1, __bss_end
+1:
+    bgeu    t0, t1, 2f
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    j       1b
+2:
+    j       hardware_demo
+.size _start, . - _start
 
 .section .text, "ax"
 
@@ -1027,6 +1050,8 @@ demo_sd_poll:
     beqz    t1, sd_poll_done
     sw      zero, 0(s0)
     sw      zero, 4(s0)
+    la      t0, demo_sd_writable
+    sw      zero, 0(t0)
     la      a0, str_sd_removed
     call    demo_puts
     j       sd_poll_done
@@ -1085,9 +1110,46 @@ sd_poll_init_ok:
     call    demo_print_u32_dec
     la      a0, str_sd_mib
     call    demo_puts
-    j       sd_poll_done
+    j       sd_poll_probe_magic
 2:
     la      a0, str_crlf
+    call    demo_puts
+
+sd_poll_probe_magic:
+    /* Read LBA 0 and check for our embedded "OA32HWDEMO01" signature at +0x24.
+     * Only enable destructive write/read testing if this disk/slot belongs to
+     * hardware_demo; otherwise restrict to safe read-only testing. */
+    la      t0, demo_sd_writable
+    sw      zero, 0(t0)
+
+    li      a0, 0
+    la      a1, demo_sd_rd_buf
+    li      a7, BIOS_SD_READ
+    ecall
+    bltz    a0, sd_poll_mode_ro
+
+    la      t0, demo_sd_rd_buf
+    addi    t0, t0, DEMO_MAGIC_LBA0_OFF
+    la      t1, demo_disk_magic
+    li      t2, DEMO_MAGIC_LEN
+10:
+    lbu     t3, 0(t0)
+    lbu     t4, 0(t1)
+    bne     t3, t4, sd_poll_mode_ro
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    addi    t2, t2, -1
+    bnez    t2, 10b
+
+    li      t1, 1
+    la      t0, demo_sd_writable
+    sw      t1, 0(t0)
+    la      a0, str_sd_mode_rw
+    call    demo_puts
+    j       sd_poll_done
+
+sd_poll_mode_ro:
+    la      a0, str_sd_mode_ro
     call    demo_puts
     j       sd_poll_done
 
@@ -1103,8 +1165,13 @@ sd_poll_check_ready:
     lw      s2, 12(s0)                  /* s2 = lba */
     lw      s3, 16(s0)                  /* s3 = iter */
 
-    /* Fill 512-byte write pattern: byte[i] = (i ^ iter ^ lba) & 0xFF */
-    li      t0, DEMO_SD_WR_BUF
+    /* Branch on self-detected RW vs. RO mode */
+    la      t0, demo_sd_writable
+    lw      t0, 0(t0)
+    beqz    t0, sd_poll_ro_test
+
+    /* --- RW Mode: Fill 512-byte write pattern: byte[i] = (i ^ iter ^ lba) & 0xFF --- */
+    la      t0, demo_sd_wr_buf
     li      t1, 0
     li      t2, SD_SECTOR_SIZE
     xor     t3, s2, s3
@@ -1121,7 +1188,7 @@ sd_poll_check_ready:
     mv      s4, a0                      /* s4 = t_start */
 
     mv      a0, s2
-    li      a1, DEMO_SD_WR_BUF
+    la      a1, demo_sd_wr_buf
     li      a7, BIOS_SD_WRITE
     ecall
     bltz    a0, sd_poll_wr_fail
@@ -1132,16 +1199,16 @@ sd_poll_check_ready:
     li      t0, 1000
     divu    s4, s4, t0                  /* s4 = write_ms */
 
-    /* Read back into DEMO_SD_RD_BUF */
+    /* Read back into demo_sd_rd_buf */
     mv      a0, s2
-    li      a1, DEMO_SD_RD_BUF
+    la      a1, demo_sd_rd_buf
     li      a7, BIOS_SD_READ
     ecall
     bltz    a0, sd_poll_rd_fail
 
     /* Compare all 512 bytes */
-    li      t0, DEMO_SD_WR_BUF
-    li      t1, DEMO_SD_RD_BUF
+    la      t0, demo_sd_wr_buf
+    la      t1, demo_sd_rd_buf
     li      t2, SD_SECTOR_SIZE
     li      t5, 1                       /* pass = 1 */
 4:
@@ -1175,6 +1242,26 @@ sd_poll_check_ready:
     bnez    t5, 7f
     la      a0, str_sd_fail
 7:
+    call    demo_puts
+    j       sd_poll_advance
+
+    /* --- RO Mode: Non-destructive read-only sector check --- */
+sd_poll_ro_test:
+    mv      a0, s2
+    la      a1, demo_sd_rd_buf
+    li      a7, BIOS_SD_READ
+    ecall
+    bltz    a0, sd_poll_rd_fail
+
+    la      a0, str_sd_ro_lba
+    call    demo_puts
+    mv      a0, s2
+    call    demo_print_u32_dec
+    la      a0, str_sd_iter
+    call    demo_puts
+    mv      a0, s3
+    call    demo_print_u32_dec
+    la      a0, str_sd_ro_ok
     call    demo_puts
     j       sd_poll_advance
 
@@ -1630,3 +1717,21 @@ str_sd_wr_fail:
     .asciz "[SD] WRITE FAIL\r\n"
 str_sd_rd_fail:
     .asciz "[SD] READ FAIL\r\n"
+str_sd_mode_rw:
+    .asciz "[SD] Mode: READ/WRITE (hardware_demo disk detected)\r\n"
+str_sd_mode_ro:
+    .asciz "[SD] Mode: READ-ONLY (foreign disk)\r\n"
+str_sd_ro_lba:
+    .asciz "[SD] RO LBA="
+str_sd_ro_ok:
+    .asciz " READ OK\r\n"
+
+.section .bss, "aw", @nobits
+.balign 4
+
+demo_sd_writable:
+    .space  4
+demo_sd_wr_buf:
+    .space  SD_SECTOR_SIZE
+demo_sd_rd_buf:
+    .space  SD_SECTOR_SIZE

@@ -373,12 +373,11 @@ After power-on or reset, a brief splash screen displays a status message indicat
 
 #### Interactive Boot Menu
 
-When the system enters the boot menu, the display shows the BIOS version and four options:
+When the system enters the boot menu, the display shows the BIOS version and three options:
 
 * **Boot from disk** — Loads, verifies, and launches the `"OA32"` image from the inserted SD card (useful if you insert a boot disk after reaching the menu).
 * **Write disk from serial** — Receives a raw binary `.oa32` image over the serial port, validates its header and CRC-32, and writes it raw to the inserted SD card starting at LBA 0 (zero-padding the tail of the final 512-byte sector). Returns to the boot menu when the write succeeds.
 * **Boot from serial** — Receives a raw binary `.oa32` image over the serial port directly into User SRAM, verifies its header and CRC-32, and launches it immediately without touching the SD card. Useful for rapid edit-build-test iteration.
-* **Hardware Demo** — Runs the built-in diagnostic demo exercising display, keyboard/mouse, serial, audio, LEDs, and SD card. Press escape or the hardware reset button to exit.
 
 Use the **Up** and **Down** arrow keys on the keyboard to move the highlight (wrapping around between top and bottom), and press **Enter** to launch the highlighted option.
 

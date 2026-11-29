@@ -70,7 +70,7 @@ Our permanent, bare-metal RISC-V assembly firmware stored in QSPI Flash and exec
 3. **Startup Splash, Auto-Boot & Interactive Boot Menu:**
    * Display a 640×480 startup splash bitmap (framed by a 5-pixel white outer border to ensure reliable DVI monitor/capture-card signal lock-on), play the startup tune, and hold for 3 seconds.
    * Immediately check for an inserted SD card (`GP6`) with a valid packed 32-byte `"OA32"` **Boot Image Header** at LBA 0; if present and valid, automatically attempt to boot from it.
-   * Otherwise (no disk inserted or invalid header), present a hybrid graphical/textual interactive boot menu on the 640×480 / 80×60 DVI display (controlled via USB keyboard `Up`/`Down` cursor keys and `Enter`), allowing the user to boot from an SD card (`Boot from disk`), write a raw binary `.oa32` disk image received over `UART0` to an SD card (`Write disk from serial`), boot a raw binary `.oa32` disk image streamed directly into SRAM over `UART0` (`Boot from serial`), or run the built-in hardware demo (`Hardware Demo`).
+   * Otherwise (no disk inserted or invalid header), present a hybrid graphical/textual interactive boot menu on the 640×480 / 80×60 DVI display (controlled via USB keyboard `Up`/`Down` cursor keys and `Enter`), allowing the user to boot from an SD card (`Boot from disk`), write a raw binary `.oa32` disk image received over `UART0` to an SD card (`Write disk from serial`), or boot a raw binary `.oa32` disk image streamed directly into SRAM over `UART0` (`Boot from serial`).
    * Perform the SD SPI initialization handshake, read and validate the packed 32-byte `"OA32"` **Boot Image Header**, copy the **Boot Payload** into User SRAM, verify its IEEE **CRC-32** checksum, synchronize the instruction stream (`fence.i`), and jump to the payload's entry point.
 
 ### 3.3 Stable ROM ABI (Application Binary Interface)
@@ -105,7 +105,7 @@ On power-up or reset, after completing hardware initialization (POST):
      * On an invalid header field, SD init/read error, or CRC-32 checksum mismatch, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed on the splash screen, then clears the splash screen, prints a descriptive error message to **both serial and the DVI display**, and **halts**.
 
 #### Interactive Hybrid Graphical/Textual Boot Menu
-When the boot menu is active, the System ROM copies the embedded 640×480 boot menu background bitmap (`images/boot_menu_background.bmp`) into `FRAMEBUF`, hides the hardware cursor, and overlays the BIOS version (`Bios v<MAJOR>.<MINOR>.<PATCH>`) and four static menu items via `BIOS_BLK_TEXT`:
+When the boot menu is active, the System ROM copies the embedded 640×480 boot menu background bitmap (`images/boot_menu_background.bmp`) into `FRAMEBUF`, hides the hardware cursor, and overlays the BIOS version (`Bios v<MAJOR>.<MINOR>.<PATCH>`) and three static menu items via `BIOS_BLK_TEXT`:
 
 ```text
   Bios v0.1.0
@@ -113,11 +113,10 @@ When the boot menu is active, the System ROM copies the embedded 640×480 boot m
   Boot from disk
   Write disk from serial
   Boot from serial
-  Hardware Demo
 ```
 
 * **Navigation & Highlighting:** The currently selected item (defaulting to `Boot from disk`) is highlighted using `TEXT_ATTR` reverse video starting 1 character to the left of the item text across a configurable highlight bar width. `Up` and `Down` cursor keys move the highlight with wrap-around; `Enter` clears both the background bitmap and text overlay and invokes the selected item.
-* **Static Items (No Live SD Polling):** All four menu items remain static and selectable regardless of whether an SD card is currently inserted or contains a valid `"OA32"` header. If the user selects an SD-dependent option when no valid disk is present, the loader reports a descriptive error message to both `UART0` and DVI and halts.
+* **Static Items (No Live SD Polling):** All three menu items remain static and selectable regardless of whether an SD card is currently inserted or contains a valid `"OA32"` header. If the user selects an SD-dependent option when no valid disk is present, the loader reports a descriptive error message to both `UART0` and DVI and halts.
 
 #### Menu Options
 * **`Boot from disk`:**
@@ -131,9 +130,8 @@ When the boot menu is active, the System ROM copies the embedded 640×480 boot m
   * Supports cancelling before the first byte arrives (`ESC`, which never collides with byte 0 `'O'` = `0x4F`) and a mid-transfer stall timeout if the host stops sending mid-image.
   * Verifies the received payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`.
   * Supports rapid host-to-target edit-assemble-test iteration with zero SD card swapping or wear.
-* **`Hardware Demo`:**
-  * Launches the Flash-resident hardware demo (`hardware_demo`), which exercises all hardware subsystems (serial, timer, LEDs, piezo buzzer, keyboard/mouse, SD card, and DVI video) strictly through the public BIOS `ecall` ABI (`include/abi/`).
-  * Provides rapid on-device diagnostics and regression testing of every BIOS subsystem without requiring an SD card or serial transfer—particularly useful during BIOS cleanups and refactorings. Runs until Reset.
+
+*(Note: The hardware diagnostic demo now lives as a standalone Stage-2 bootable disk in `disks/hardware_demo`, where it can run safely sandboxed inside a MultiBoot slot and self-detects whether the inserted disk belongs to `hardware_demo` before issuing SD writes.)*
 
 #### Validation & Error Handling
 All errors encountered during bootup behaviors—including:

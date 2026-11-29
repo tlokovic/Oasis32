@@ -64,6 +64,5 @@ oasis32_add_bios_executable(oasis32_bios
     src/splash.S
     src/boot_menu_background.S
     src/bootloader.S
-    src/hardware_demo.S
     src/main.S
 )
