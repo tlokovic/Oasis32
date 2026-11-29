@@ -40,6 +40,7 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
   * **Piezo Buzzer** (PWM tone generation)
 * **Classic "Boot from Removable Disk" Vibe**
   * No built-in OS: insert an SD card containing a disk image to boot into demos, utilities, games, or a custom OS
+  * Optional **MultiBoot** disk manager (`disks/multiboot`) for treating a single large-capacity SD card as a collection of smaller, isolated virtual disks
 * **Disk-image-over-serial for rapid development**
   * Cross-assemble an Oasis32 disk image on a modern machine, then send it over USB serial to:
     * Boot directly from the received disk image; OR
