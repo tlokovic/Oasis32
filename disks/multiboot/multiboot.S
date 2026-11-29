@@ -303,7 +303,7 @@ mb_key_enter:
     j       mb_act_init_table
 
 /* ============================================================================
- * Menu Action 0: Boot Selected Slot (VRAM Trampoline + BIOS_SD_NARROW)
+ * Menu Action 0: Boot Active Slot (VRAM Trampoline + BIOS_SD_NARROW)
  * ============================================================================ */
 mb_act_boot_slot:
     call    mb_clear_screen
@@ -321,7 +321,7 @@ mb_act_boot_slot:
     call    mb_save_header
     bltz    a0, boot_slot_sd_err
 
-    /* Read first sector of selected slot to validate "OA32" header before
+    /* Read first sector of active slot to validate "OA32" header before
      * handing off to the VRAM trampoline (so invalid slots return to menu). */
     addi    s1, s0, 1
     slli    s1, s1, SWCH_SLOT_SHIFT     /* s1 = slot_base_lba = (slot + 1) << 20 */
@@ -358,7 +358,7 @@ boot_slot_hdr_err:
     j       mb_menu_draw
 
 /* ============================================================================
- * Menu Action 1: Write Selected Slot from Serial
+ * Menu Action 1: Write Active Slot from Serial
  * ============================================================================ */
 mb_act_write_slot:
     call    mb_clear_screen
@@ -480,7 +480,7 @@ write_slot_sd_err:
     j       mb_menu_draw
 
 /* ============================================================================
- * Menu Action 2: Rename Selected Slot
+ * Menu Action 2: Rename Active Slot
  * ============================================================================ */
 mb_act_rename_slot:
     call    mb_clear_screen
@@ -511,7 +511,7 @@ rename_sd_err:
     j       mb_menu_draw
 
 /* ============================================================================
- * Menu Action 3: Clear Selected Slot (with Y/N confirmation; no-op if unused)
+ * Menu Action 3: Clear Active Slot (with Y/N confirmation; no-op if unused)
  * ============================================================================ */
 mb_act_clear_slot:
     la      t0, mb_cur_slot
@@ -1513,15 +1513,15 @@ mb_menu_item_table:
     .word   str_item_5
 
 str_mb_version:         .asciz "MultiBoot v0.1.0"
-str_item_0:             .asciz "Boot selected slot"
-str_item_1:             .asciz "Write selected slot from serial"
-str_item_2:             .asciz "Rename selected slot"
-str_item_3:             .asciz "Clear selected slot"
+str_item_0:             .asciz "Boot active slot"
+str_item_1:             .asciz "Write active slot from serial"
+str_item_2:             .asciz "Rename active slot"
+str_item_3:             .asciz "Clear active slot"
 str_item_4:             .asciz "Boot from serial"
 str_item_5:             .asciz "Initialize switcher table"
 str_stat_cap:           .asciz "Capacity: "
 str_stat_mb:            .asciz " MB"
-str_stat_total:         .asciz "Total slots: "
+str_stat_total:         .asciz "Total 512MB slots: "
 str_stat_used:          .asciz "Used slots: "
 str_stat_free:          .asciz "Free slots: "
 str_slot_prefix:        .asciz "Active slot: "
@@ -1547,8 +1547,8 @@ str_err_no_sd:          .asciz "MultiBoot ERROR: No SD card detected or init fai
 str_err_card_small:     .asciz "MultiBoot ERROR: SD card too small (requires >= 1 GiB).\r\n"
 str_err_sd_read:        .asciz "MultiBoot ERROR: SD card read failed.\r\n"
 str_err_sd_write:       .asciz "MultiBoot ERROR: SD card write failed.\r\n"
-str_err_slot_unused:    .asciz "MultiBoot ERROR: Selected slot is unused.\r\n"
-str_err_not_oa32:       .asciz "MultiBoot ERROR: Selected slot does not contain a valid OA32 image.\r\n"
+str_err_slot_unused:    .asciz "MultiBoot ERROR: Active slot is unused.\r\n"
+str_err_not_oa32:       .asciz "MultiBoot ERROR: Active slot does not contain a valid OA32 image.\r\n"
 str_err_bad_header:     .asciz "MultiBoot ERROR: Invalid OA32 header.\r\n"
 str_err_ser_timeout:    .asciz "MultiBoot ERROR: Serial transfer timed out.\r\n"
 str_err_stage_full:     .asciz "MultiBoot ERROR: Image too large for serial staging buffer.\r\n"
