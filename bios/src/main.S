@@ -44,6 +44,7 @@
 #define BOOT_MENU_ITEM_ROW          38      /* Y (row) of first menu item */
 #define BOOT_MENU_HILITE_WIDTH      26      /* Highlight width in columns */
 #define BOOT_MENU_ITEM_COUNT        3
+#define BOOT_MENU_HINT_ROW          48      /* Y (row) of navigation hint */
 
 .section .text, "ax"
 
@@ -136,9 +137,17 @@ boot_menu_draw:
     call    boot_text_print_u8_dec
 
     /* Default selection to item 0 ("Boot from disk") and draw all items */
-    li      s2, 0                       /* s2 = selected item index (0..3) */
+    li      s2, 0                       /* s2 = selected item index (0..2) */
     mv      a0, s2
     call    boot_menu_draw_items
+
+    /* Draw navigation hint at (BOOT_MENU_ITEM_COL, BOOT_MENU_HINT_ROW) */
+    li      a0, BOOT_MENU_ITEM_COL
+    li      a1, BOOT_MENU_HINT_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_menu_nav_hint
+    call    boot_text_puts
 
 boot_menu_poll:
     /* Block for next keyboard event */
@@ -553,6 +562,9 @@ str_menu_item_1:
 
 str_menu_item_2:
     .asciz  "Boot from serial"
+
+str_menu_nav_hint:
+    .asciz  "Up/Down: Menu   Enter: Select"
 
 .balign 4
 boot_menu_item_table:
