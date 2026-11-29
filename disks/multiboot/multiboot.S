@@ -53,11 +53,11 @@
 #define MB_MENU_VER_ROW             14
 #define MB_CAPACITY_ROW             22
 #define MB_MENU_ITEM_COL            7
-#define MB_MENU_ITEM_ROW            38
+#define MB_MENU_ITEM_ROW            39
 #define MB_MENU_HILITE_WIDTH        33
 #define MB_MENU_ITEM_COUNT          6
 #define MB_SLOT_LINE_ROW            32
-#define MB_HINT_LINE_ROW            47
+#define MB_HINT_LINE_ROW            48
 
 /* Trampoline placement in VIDEO_SPRITE_PAT_BASE (0x2007E440..0x2007FFFF) */
 #define TRAMP_CODE_BASE             VIDEO_SPRITE_PAT_BASE
@@ -1011,7 +1011,8 @@ mb_clear_stat_row:
     ret
 .size mb_clear_stat_row, . - mb_clear_stat_row
 
-/* mb_draw_slot_line(): Renders "Active slot: <index> (<name>)" on MB_SLOT_LINE_ROW */
+/* mb_draw_slot_line(): Renders "Active slot: <index>" on MB_SLOT_LINE_ROW and
+ *   "Name: <name>" on MB_SLOT_LINE_ROW + 1. */
 .type mb_draw_slot_line, @function
 mb_draw_slot_line:
     addi    sp, sp, -16
@@ -1027,7 +1028,6 @@ mb_draw_slot_line:
     li      a1, MB_SLOT_LINE_ROW
     li      a7, BIOS_TEXT_SET_CURSOR_POS
     ecall
-
     li      s0, VIDEO_TEXT_COLS - MB_MENU_ITEM_COL
 1:
     beqz    s0, 2f
@@ -1037,6 +1037,21 @@ mb_draw_slot_line:
     addi    s0, s0, -1
     j       1b
 2:
+    /* Clear row MB_SLOT_LINE_ROW + 1 from col MB_MENU_ITEM_COL..79 */
+    li      a0, MB_MENU_ITEM_COL
+    li      a1, MB_SLOT_LINE_ROW + 1
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    li      s0, VIDEO_TEXT_COLS - MB_MENU_ITEM_COL
+3:
+    beqz    s0, 4f
+    li      a0, ' '
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+    addi    s0, s0, -1
+    j       3b
+4:
+    /* Row MB_SLOT_LINE_ROW: "Active slot: <index>" */
     li      a0, MB_MENU_ITEM_COL
     li      a1, MB_SLOT_LINE_ROW
     li      a7, BIOS_TEXT_SET_CURSOR_POS
@@ -1051,23 +1066,24 @@ mb_draw_slot_line:
     mv      a0, s0
     call    mb_text_print_u32_dec
 
-    la      a0, str_slot_lparen
+    /* Row MB_SLOT_LINE_ROW + 1: "Name: <name>" (or "<unused>") */
+    li      a0, MB_MENU_ITEM_COL
+    li      a1, MB_SLOT_LINE_ROW + 1
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    la      a0, str_name_prefix
     li      a7, BIOS_TEXT_PUTS
     ecall
 
-    /* Look up swch_names[s0 * 64]; print "<unused>" if empty */
     la      t0, swch_names
     slli    t1, s0, 6
     add     a0, t0, t1
     lbu     t2, 0(a0)
-    bnez    t2, 3f
+    bnez    t2, 5f
     la      a0, str_unused
-3:
+5:
     li      a7, BIOS_TEXT_PUTS
-    ecall
-
-    li      a0, ')'
-    li      a7, BIOS_TEXT_PUTC
     ecall
 
     lw      s0, 8(sp)
@@ -1525,6 +1541,7 @@ str_stat_total:         .asciz "Total 512MB slots: "
 str_stat_used:          .asciz "Used slots: "
 str_stat_free:          .asciz "Free slots: "
 str_slot_prefix:        .asciz "Active slot: "
+str_name_prefix:        .asciz "Name: "
 str_slot_lparen:        .asciz " ("
 str_unused:             .asciz "<unused>"
 str_nav_hint:           .asciz "Up/Down: Menu   PgUp/PgDn: Slot   Enter: Select"
