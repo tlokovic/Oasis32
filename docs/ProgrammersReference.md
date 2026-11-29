@@ -122,7 +122,7 @@ From a programmer's perspective, Oasis32 is a clean, self-contained microcompute
 | **Text Console** | Managed 80×60 cursor, character/string output with `\n`/`\r`/`\b`, per-cell reverse attributes, line wrap, auto-scroll, manual scroll, and non-destructive hardware blinking cursor. | `BIOS_BLK_TEXT` (`0x80`) |
 | **Keyboard** | Interrupt-buffered 32-event queue, hardware-independent keycodes, modifier tracking, 6-key state snapshot, US ASCII translation, configurable typematic repeat. | `BIOS_BLK_INPUT` (`0x30`–`0x36`) |
 | **Mouse** | Screen-space tracking (`0..639 × 0..479`), separate 16-event motion/wheel and button queues, live state snapshot, and coordinate warping. | `BIOS_BLK_INPUT` (`0x38`–`0x3F`) |
-| **Removable Storage** | Raw 512-byte LBA sector read/write, capacity query, and debounced hot-swap card detection. | `BIOS_BLK_SD` (`0x40`) |
+| **Removable Storage** | Raw 512-byte LBA sector read/write, capacity query, debounced hot-swap card detection, and monotonic LBA windowing. | `BIOS_BLK_SD` (`0x40`) |
 | **Serial Port** | Full-duplex 115,200 baud, 8N1 byte stream (no hardware flow control) for host terminal I/O and boot transfers. | `BIOS_BLK_SERIAL` (`0x10`) |
 | **System Timer** | Free-running 64-bit monotonic counter ticking at 1 MHz (1 µs resolution) since reset. | `BIOS_BLK_TIME` (`0x50`) |
 | **Audio** | Single-channel square-wave piezo buzzer (16–20,000 Hz, `0` = silent). | `BIOS_BLK_AUDIO` (`0x60`) |
@@ -552,7 +552,7 @@ Within the Resident BIOS range, service IDs are grouped into **16-ID subsystem b
 | `0x10`–`0x1F` | `BIOS_BLK_SERIAL` (`0x10`) | Serial Port | `0x10`–`0x13` | §6.2 |
 | `0x20`–`0x2F` | `BIOS_BLK_VIDEO` (`0x20`) | Video / VSYNC | `0x20`–`0x22` | §6.3 |
 | `0x30`–`0x3F` | `BIOS_BLK_INPUT` (`0x30`) | Keyboard & Mouse | `0x30`–`0x36`, `0x38`–`0x3F` | §6.4 |
-| `0x40`–`0x4F` | `BIOS_BLK_SD` (`0x40`) | SD Card Storage | `0x40`–`0x44` | §6.5 |
+| `0x40`–`0x4F` | `BIOS_BLK_SD` (`0x40`) | SD Card Storage | `0x40`–`0x45` | §6.5 |
 | `0x50`–`0x5F` | `BIOS_BLK_TIME` (`0x50`) | Monotonic Timer | `0x50` | §6.6 |
 | `0x60`–`0x6F` | `BIOS_BLK_AUDIO` (`0x60`) | Piezo Audio | `0x60` | §6.7 |
 | `0x70`–`0x7F` | `BIOS_BLK_LED` (`0x70`) | Status LEDs | `0x70`–`0x71` | §6.8 |
@@ -1085,8 +1085,9 @@ Each button transition is packed into a 32-bit `btn_event` word (constants in `i
 
 Oasis32 treats the SD card slot as a raw **512-byte Logical Block Address (LBA)** block device (`SD_SECTOR_SIZE = 512`), supporting both standard-capacity (`SDSC`) and high/extended-capacity (`SDHC`/`SDXC`) cards uniformly through 0-based LBA sector numbers.
 
-* **Card Detection, Debouncing & Hot-Swap Invalidation:** Card presence is mechanically debounced (~`50 ms`) and backed by a hardware removal latch. Removing a card—even briefly between polls—automatically clears `SD_STATUS_READY` and resets reported capacity to `0`. After inserting or swapping a card, software must call `BIOS_SD_INIT` before issuing reads, writes, or capacity queries.
-* **Buffer & LBA Bounds:** All 512-byte sector buffers (`buf_ptr`) must lie completely within Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE - 512]`, byte-aligned). Sector addresses must satisfy `lba < total_sectors` (when capacity is known).
+* **Card Detection, Debouncing & Hot-Swap Invalidation:** Card presence is mechanically debounced (~`50 ms`) and backed by a hardware removal latch. Removing a card—even briefly between polls—automatically clears `SD_STATUS_READY`, resets reported capacity to `0`, and resets any active LBA window (§`BIOS_SD_NARROW`) back to the full physical card. After inserting or swapping a card, software must call `BIOS_SD_INIT` before issuing reads, writes, capacity queries, or narrowing calls.
+* **Buffer & LBA Bounds:** All 512-byte sector buffers (`buf_ptr`) must lie completely within Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE - 512]`, byte-aligned). Sector addresses must satisfy `lba < visible_sectors` (the narrowed window size if `BIOS_SD_NARROW` has been applied, or total physical sectors otherwise).
+* **Monotonic LBA Windowing (`BIOS_SD_NARROW`):** A launcher or operating system can restrict the visible SD card to a contiguous sub-range of sectors via `BIOS_SD_NARROW` (`0x45`). Once narrowed, `BIOS_SD_CAPACITY` reports the window's sector count, and `BIOS_SD_READ`/`BIOS_SD_WRITE` transparently bounds-check and offset all LBAs relative to the window's base. Calling `BIOS_SD_INIT` while the same card remains physically seated preserves the active window; only a hardware reset or physical card removal restores full-card visibility.
 
 #### `BIOS_SD_STATUS` (`0x40`)
 * **Inputs:** None.
@@ -1126,9 +1127,18 @@ Oasis32 treats the SD card slot as a raw **512-byte Logical Block Address (LBA)*
 
 #### `BIOS_SD_CAPACITY` (`0x44`)
 * **Inputs:** None.
-* **Outputs:** On success: `a0` = `ERR_OK` (`0`), `a1` = total number of 512-byte sectors (unsigned 32-bit). On error: `a0` = `ERR_NO_DEVICE` (`-6`).
+* **Outputs:** On success: `a0` = `ERR_OK` (`0`), `a1` = visible number of 512-byte sectors (unsigned 32-bit; returns the narrowed `sector_count` when an LBA window is active, or full physical card capacity otherwise). On error: `a0` = `ERR_NO_DEVICE` (`-6`).
 * **Behavior:** Non-blocking.
 * **Errors:** `ERR_NO_DEVICE` (`-6`) if no card is seated or `BIOS_SD_INIT` has not succeeded.
+
+#### `BIOS_SD_NARROW` (`0x45`)
+* **Inputs:** `a0` = `offset_lba` (unsigned 32-bit sector offset relative to the current window), `a1` = `sector_count` (unsigned 32-bit new window size in sectors).
+* **Outputs:** `a0` = `ERR_OK` (`0`), `ERR_NO_DEVICE` (`-6`), or `ERR_INVALID_ARG` (`-2`).
+* **Behavior:** Non-blocking.
+* **Errors:**
+  * `ERR_NO_DEVICE` (`-6`): No card seated or card not initialized (`SD_STATUS_READY = 0`).
+  * `ERR_INVALID_ARG` (`-2`): `sector_count == 0`, `offset_lba >= current_limit`, or `sector_count > current_limit - offset_lba` (overflow-safe), where `current_limit` is the active window size (or physical card capacity if unnarrowed).
+* **Notes:** Monotonically narrows the visible SD LBA window relative to the currently active window (`base += offset_lba`, `limit = sector_count`). Subsequent calls narrow further relative to the active window—there is no BIOS service to widen or un-narrow. Calling `BIOS_SD_INIT` on an already-seated card preserves the active window; hardware reset or physical SD card removal automatically resets the window to the full physical card.
 
 ---
 
@@ -1493,7 +1503,7 @@ At boot (and after `BIOS_VIDEO_RESET_FONT`; §6.3), `FONT_RAM` contains the stan
 
 ### Appendix C: BIOS `ecall` Quick Reference Card
 
-All 44 Resident BIOS services defined in ABI `0.1.0` (`include/abi/bios_abi.h`). Any unassigned ID in `0x00`–`0xFF` (or `>= 0x0100` with no OS handler registered) returns `ERR_UNSUPPORTED` (`-1`). **NB** = Non-Blocking, **B** = Blocking.
+All 45 Resident BIOS services defined in ABI `0.1.0` (`include/abi/bios_abi.h`). Any unassigned ID in `0x00`–`0xFF` (or `>= 0x0100` with no OS handler registered) returns `ERR_UNSUPPORTED` (`-1`). **NB** = Non-Blocking, **B** = Blocking.
 
 | `a7` | Service Constant | Inputs | Outputs | Mode | Possible Errors |
 |:---:|:---|:---|:---|:---:|:---|
@@ -1527,6 +1537,7 @@ All 44 Resident BIOS services defined in ABI `0.1.0` (`include/abi/bios_abi.h`).
 | `0x42` | `BIOS_SD_READ` | `a0` = `lba`, `a1` = `buf_ptr` | `a0` = `ERR_OK` | B | `ERR_NO_DEVICE`, `ERR_INVALID_ARG`, `ERR_IO` |
 | `0x43` | `BIOS_SD_WRITE` | `a0` = `lba`, `a1` = `buf_ptr` | `a0` = `ERR_OK` | B | `ERR_NO_DEVICE`, `ERR_INVALID_ARG`, `ERR_IO` |
 | `0x44` | `BIOS_SD_CAPACITY` | — | `a0` = `ERR_OK`, `a1` = `sectors` | NB | `ERR_NO_DEVICE` |
+| `0x45` | `BIOS_SD_NARROW` | `a0` = `off_lba`, `a1` = `count` | `a0` = `ERR_OK` | NB | `ERR_NO_DEVICE`, `ERR_INVALID_ARG` |
 | `0x50` | `BIOS_TIME_US` | — | `a0` = `us_lo`, `a1` = `us_hi` | NB | *(infallible unsigned)* |
 | `0x60` | `BIOS_AUDIO_TONE` | `a0` = `freq_hz` (`0`, `16..20000`) | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
 | `0x70` | `BIOS_LED_WRITE` | `a0` = `idx` (`0..2`), `a1` = `state` | `a0` = `ERR_OK` | NB | `ERR_INVALID_ARG` |
@@ -1565,7 +1576,7 @@ All public headers live under `include/abi/` and contain pure `#define` integer 
   * Partitions: `BIOS_SVC_MIN`, `BIOS_SVC_MAX`, `OS_SVC_BASE`
   * Errors: `ERR_OK`, `ERR_UNSUPPORTED`, `ERR_INVALID_ARG`, `ERR_EMPTY`, `ERR_BUSY`, `ERR_IO`, `ERR_NO_DEVICE`
   * Blocks: `BIOS_BLK_SYS`, `BIOS_BLK_SERIAL`, `BIOS_BLK_VIDEO`, `BIOS_BLK_INPUT`, `BIOS_BLK_SD`, `BIOS_BLK_TIME`, `BIOS_BLK_AUDIO`, `BIOS_BLK_LED`, `BIOS_BLK_TEXT`
-  * Service IDs: all 44 `BIOS_*` constants listed in Appendix C
+  * Service IDs: all 45 `BIOS_*` constants listed in Appendix C
 * **`abi/devices.h`** — Device geometry, attributes, sprites, SD, audio, LED & HID event constants (§5, §6):
   * Video & Text: `VIDEO_WIDTH`, `VIDEO_HEIGHT`, `VIDEO_STRIDE_BYTES`, `VIDEO_STRIDE_WORDS`, `VIDEO_REFRESH_HZ`, `VIDEO_TEXT_COLS`, `VIDEO_TEXT_ROWS`, `VIDEO_FONT_GLYPHS`, `VIDEO_FONT_GLYPH_HEIGHT`, `TEXT_ATTR_NORMAL`, `TEXT_ATTR_REVERSE`, `VIDEO_CTRL_FLAGS_OFF`, `VIDEO_CTRL_LATCH_OAM_BIT`, `VIDEO_CTRL_DISABLE_BITMAP_BIT`, `VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT`, `VIDEO_CTRL_DISABLE_TEXT_BIT`, `VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT`
   * Sprites: `SPRITE_OAM_COUNT`, `SPRITE_OAM_STRIDE`, `SPRITE_OAM_OFF_X`, `SPRITE_OAM_OFF_Y`, `SPRITE_OAM_OFF_PAT`, `SPRITE_OAM_OFF_FLAGS`, `SPRITE_FLAG_ENABLE`, `SPRITE_FLAG_HFLIP`, `SPRITE_FLAG_VFLIP`, `SPRITE_FLAG_BEHIND_TEXT`, `SPRITE_BLEND_SHIFT`, `SPRITE_BLEND_MASK`, `SPRITE_BLEND_OPAQUE`, `SPRITE_BLEND_OR`, `SPRITE_BLEND_XOR`, `SPRITE_PAT_COUNT`, `SPRITE_PAT_STRIDE`, `SPRITE_PAT_PIXEL_OFF`, `SPRITE_PAT_MASK_OFF`, `SPRITE_WIDTH`, `SPRITE_HEIGHT`

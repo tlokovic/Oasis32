@@ -83,7 +83,7 @@ trap_sync_entry:
      *   0x10-0x13: Serial Console Services (UART0)
      *   0x20-0x22: Video / VSYNC Services (Core 1 Video Coprocessor)
      *   0x30-0x3F: Input Services (Keyboard & Mouse over UART1 CH9350)
-     *   0x40-0x44: Storage Services (SD Card over SPI0)
+     *   0x40-0x45: Storage Services (SD Card over SPI0)
      *   0x50:      Timer Services (TIMER0 1 us monotonic clock)
      *   0x60:      Audio Services (Piezo Buzzer)
      *   0x70-0x71: Status LED Services (Red/Green/Blue)
@@ -149,6 +149,8 @@ trap_sync_entry:
     beq     a7, t0, svc_sd_write
     li      t0, BIOS_SD_CAPACITY
     beq     a7, t0, svc_sd_capacity
+    li      t0, BIOS_SD_NARROW
+    beq     a7, t0, svc_sd_narrow
     li      t0, BIOS_TIME_US
     beq     a7, t0, svc_time_us
     li      t0, BIOS_AUDIO_TONE
@@ -300,6 +302,10 @@ svc_sd_write:
 
 svc_sd_capacity:
     call    sd_capacity
+    j       ecall_return
+
+svc_sd_narrow:
+    call    sd_narrow
     j       ecall_return
 
 svc_time_us:

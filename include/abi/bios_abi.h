@@ -142,12 +142,16 @@
  *   BIOS_SD_READ     (a0=lba, a1=buf_ptr) -> a0 = ERR_OK, ERR_NO_DEVICE, ERR_INVALID_ARG, or ERR_IO
  *   BIOS_SD_WRITE    (a0=lba, a1=buf_ptr) -> a0 = ERR_OK, ERR_NO_DEVICE, ERR_INVALID_ARG, or ERR_IO
  *   BIOS_SD_CAPACITY ()                   -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = total 512-byte sectors
+ *   BIOS_SD_NARROW   (a0=offset_lba, a1=sector_count)
+ *                                         -> a0 = ERR_OK, ERR_NO_DEVICE, or ERR_INVALID_ARG
+ *     Monotonically narrows visible SD LBA window relative to active window.
  */
 #define BIOS_SD_STATUS                  0x40
 #define BIOS_SD_INIT                    0x41
 #define BIOS_SD_READ                    0x42
 #define BIOS_SD_WRITE                   0x43
 #define BIOS_SD_CAPACITY                0x44
+#define BIOS_SD_NARROW                  0x45
 
 /* ----------------------------------------------------------------------------
  * 0x50-0x5F: Timer Services (1 MHz / 1 us monotonic clock)

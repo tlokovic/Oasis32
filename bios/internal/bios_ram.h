@@ -68,5 +68,7 @@
 #define BIOS_SD_CD_STABLE_ADDR      0x5010054C  /* uint32_t debounced CD (0/1) */
 #define BIOS_SD_CD_LAST_RAW_ADDR    0x50100550  /* uint32_t last raw CD (0/1) */
 #define BIOS_SD_CD_CHANGE_US_ADDR   0x50100554  /* uint32_t last raw CD edge us */
+#define BIOS_SD_LBA_BASE_ADDR       0x50100558  /* uint32_t narrowed LBA base (0 = unnarrowed) */
+#define BIOS_SD_LBA_LIMIT_ADDR      0x5010055C  /* uint32_t narrowed sector count (0 = full card) */
 
 #endif /* OASIS32_BIOS_RAM_H */
