@@ -306,16 +306,16 @@ mb_key_enter:
  * Menu Action 0: Boot Active Slot (VRAM Trampoline + BIOS_SD_NARROW)
  * ============================================================================ */
 mb_act_boot_slot:
-    call    mb_clear_screen
-
-    /* Require a non-empty slot name AND a valid "OA32" header */
+    /* If active slot is known unused (empty name), do nothing without leaving menu */
     la      t0, mb_cur_slot
     lw      s0, 0(t0)                   /* s0 = current_slot */
     la      t1, swch_names
     slli    t2, s0, 6
     add     t1, t1, t2
     lbu     t2, 0(t1)
-    beqz    t2, boot_slot_unused_err
+    beqz    t2, mb_menu_poll
+
+    call    mb_clear_screen
 
     /* Persist current_slot to LBA 2048 before booting */
     call    mb_save_header
@@ -341,11 +341,6 @@ mb_act_boot_slot:
     mv      a1, s1                      /* slot_base_lba */
     li      a2, SWCH_SLOT_SECTORS       /* 1 << 20 sectors */
     j       mb_launch_trampoline
-
-boot_slot_unused_err:
-    la      a0, str_err_slot_unused
-    call    mb_show_error_and_wait
-    j       mb_menu_draw
 
 boot_slot_sd_err:
     la      a0, str_err_sd_read
@@ -1564,7 +1559,6 @@ str_err_no_sd:          .asciz "MultiBoot ERROR: No SD card detected or init fai
 str_err_card_small:     .asciz "MultiBoot ERROR: SD card too small (requires >= 1 GiB).\r\n"
 str_err_sd_read:        .asciz "MultiBoot ERROR: SD card read failed.\r\n"
 str_err_sd_write:       .asciz "MultiBoot ERROR: SD card write failed.\r\n"
-str_err_slot_unused:    .asciz "MultiBoot ERROR: Active slot is unused.\r\n"
 str_err_not_oa32:       .asciz "MultiBoot ERROR: Active slot does not contain a valid OA32 image.\r\n"
 str_err_bad_header:     .asciz "MultiBoot ERROR: Invalid OA32 header.\r\n"
 str_err_ser_timeout:    .asciz "MultiBoot ERROR: Serial transfer timed out.\r\n"
