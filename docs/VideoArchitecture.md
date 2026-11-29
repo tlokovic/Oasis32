@@ -129,3 +129,13 @@ Because **lower OAM index = higher visual priority**, **Sprite 0** (used by conv
   3. **Worst Case (all 80 columns non-zero & reversed + all 16 sprites overlapping on one scanline, half `HFLIP`'d):**
      $$960 + (8 \times 65) + (8 \times 100) \approx 2{,}280\text{ cycles out of }\sim 2{,}720\text{ active-window cycles}$$
      Over `400` cycles of spare margin per scanline—zero per-scanline sprite limit or flicker at `126 MHz`.
+
+---
+
+## 6. Video Coprocessor Resilience Invariant
+
+Because the Oasis32 Programmer's Reference (`docs/ProgrammersReference.md §2.3`) permits Stage-2 operating systems and launchers to execute loader trampolines (code, strings, staging buffers, and temporary stack) inside Public Video RAM (`0x2007_2000`–`0x2007_FFFF`) while overwriting 100% of User SRAM, Core 1 **must remain completely resilient to arbitrary or malformed byte patterns in every Video RAM sub-region**—including `FRAMEBUF`, `FONT_RAM`, `TEXT_BUF`, `TEXT_ATTR`, `VIDEO_CTRL`, `SPRITE_OAM`, and `SPRITE_PAT` (as well as any future `VIDEO_CTRL` or `TEXT_ATTR` control bits):
+
+* **No Traps, Faults, or Out-of-Bounds Accesses:** Every value read from Public Video RAM must be treated as untrusted input. Core 1 must never dereference an unvalidated index or pointer derived from Video RAM (for example, `SPRITE_OAM.pattern >= SPRITE_PAT_COUNT` must be skipped rather than indexing past `0x2007_FFFF`; signed `x`/`y` coordinates must be bounds-clipped cleanly; reserved bits in `VIDEO_CTRL`, `TEXT_ATTR`, and `SPRITE_OAM.flags` must be masked or ignored).
+* **No Hangs or Timing Overruns:** Arbitrary/malformed contents (including worst-case all-1s or random fuzz across all 56 KB) must never cause an infinite loop, stall the VBLANK/scanline state machine, or overrun the scanline cycle budget and underrun the HSTX FIFO.
+* **Clean Recovery:** Core 1 may naturally display visual garbage while arbitrary non-video data occupies active Video RAM regions, but it must continue generating valid `640×480 @ 60 Hz` DVI sync/video timing continuously and recover cleanly on the next frame once valid video data is restored.

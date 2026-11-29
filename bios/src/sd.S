@@ -659,10 +659,10 @@ sd_read:
     andi    t2, t1, SD_STATUS_READY
     beqz    t2, sd_read_nodev
 
-    /* Validate [buf_ptr, buf_ptr + 512) inside User SRAM */
+    /* Validate [buf_ptr, buf_ptr + 512) inside Public RAM (User SRAM + Video RAM) */
     li      t0, USER_RAM_BASE
     bltu    s1, t0, sd_read_inval
-    li      t0, (USER_RAM_BASE + USER_RAM_SIZE - SD_SECTOR_SIZE)
+    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - SD_SECTOR_SIZE)
     bgtu    s1, t0, sd_read_inval
 
     /* Validate lba < sectors (when capacity is known) */
@@ -732,10 +732,10 @@ sd_write:
     andi    t2, t1, SD_STATUS_READY
     beqz    t2, sd_write_nodev
 
-    /* Validate [buf_ptr, buf_ptr + 512) inside User SRAM */
+    /* Validate [buf_ptr, buf_ptr + 512) inside Public RAM (User SRAM + Video RAM) */
     li      t0, USER_RAM_BASE
     bltu    s1, t0, sd_write_inval
-    li      t0, (USER_RAM_BASE + USER_RAM_SIZE - SD_SECTOR_SIZE)
+    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - SD_SECTOR_SIZE)
     bgtu    s1, t0, sd_write_inval
 
     /* Validate lba < sectors (when capacity is known) */

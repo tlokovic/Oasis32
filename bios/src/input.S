@@ -688,10 +688,10 @@ input_kbd_flush:
 .global input_kbd_state
 .type input_kbd_state, @function
 input_kbd_state:
-    /* Validate [dst_ptr, dst_ptr + KEY_STATE_BUF_SIZE) inside User SRAM */
+    /* Validate [dst_ptr, dst_ptr + KEY_STATE_BUF_SIZE) inside Public RAM (User SRAM + Video RAM) */
     li      t0, USER_RAM_BASE
     bltu    a0, t0, 2f
-    li      t0, (USER_RAM_BASE + USER_RAM_SIZE - KEY_STATE_BUF_SIZE)
+    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - KEY_STATE_BUF_SIZE)
     bgtu    a0, t0, 2f
     mv      t5, a0                          /* t5 = dst_ptr */
 

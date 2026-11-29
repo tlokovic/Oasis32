@@ -183,7 +183,7 @@
  *     advancing/wrapping and auto-scrolling up past row 59. Control chars:
  *     '\n' (Unix newline: col=0, row++), '\r' (col=0), '\b' (left).
  *   BIOS_TEXT_PUTS             (a0=cstr_ptr)       -> a0 = ERR_OK or ERR_INVALID_ARG
- *     Prints NUL-terminated string via PUTC semantics (cstr_ptr in User SRAM).
+ *     Prints NUL-terminated string via PUTC semantics (cstr_ptr in Public RAM).
  *   BIOS_TEXT_SET_CURSOR_POS   (a0=col, a1=row)    -> a0 = ERR_OK or ERR_INVALID_ARG
  *     Sets cursor position (col in 0..79, row in 0..59).
  *   BIOS_TEXT_GET_CURSOR_POS   ()                  -> a0 = col (0..79), a1 = row (0..59)

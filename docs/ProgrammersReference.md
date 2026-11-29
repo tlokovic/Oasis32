@@ -72,7 +72,7 @@ Oasis32 presents a **single-core, single-threaded, 32-bit little-endian RISC-V**
 | **`M`** | Hardware integer multiplication and division (`mul`, `mulh*`, `div`, `divu`, `rem`, `remu`). |
 | **`A`** | Standard atomic memory operations (`lr.w`, `sc.w`, `amo*`). |
 | **`C`** | 16-bit compressed instructions for compact code density; instruction addresses are 2-byte aligned. |
-| **`Zifencei`** | Instruction-fetch synchronization (`fence.i`). Required after writing or loading machine code into User SRAM (e.g., by an OS program loader or self-hosted assembler) before jumping to it. |
+| **`Zifencei`** | Instruction-fetch synchronization (`fence.i`). Required after writing or loading machine code into Public RAM (User SRAM or Public Video RAM, e.g., by an OS program loader, loader trampoline, or self-hosted assembler) before jumping to it. |
 
 #### Excluded Instructions & Timing Guidance
 * **Strictly Unprivileged:** `Zicsr` (CSR access instructions), privileged instructions (such as `mret` and `wfi`), floating-point extensions (`F`/`D`), and all vendor-specific extensions are **excluded** from the Oasis32 ISA contract. Oasis32 disk builds targeting `-march=rv32imac_zifencei` enforce this boundary automatically at assemble time.
@@ -137,7 +137,7 @@ In the tradition of classic microcomputers, Oasis32 executes loaded programs dir
 
 #### Permitted Operations
 Oasis32 software is free to:
-* Execute any standard **`RV32IMAC_Zifencei`** instruction located within **User SRAM** (§2.2).
+* Execute any standard **`RV32IMAC_Zifencei`** instruction located within **User SRAM** or **Public Video RAM** (§2; executing `fence.i` after writing machine code before jumping to it).
 * Read and write anywhere in **User SRAM** and **Public Video RAM** (§2).
 * Invoke Resident BIOS services (`a7 = 0x0000`–`0x00FF`) and OS extensions (`a7 >= 0x0100`) using `ecall`.
 * Register a custom `ecall` dispatcher inside User SRAM via `BIOS_SYS_SET_OS_ECALL_HANDLER` (`0x02`).
@@ -146,8 +146,7 @@ Oasis32 software is free to:
 Oasis32 software must **never**:
 * **Execute Excluded Instructions:** Do not execute any instruction outside `RV32IMAC_Zifencei` (§1.1). Trap vectors, interrupt masks, and system status registers belong exclusively to the System ROM.
 * **Access Reserved or Unmapped Addresses:** Do not read, write, or branch to any address outside User SRAM and Public Video RAM (§2.1). Never hardcode System ROM addresses or attempt direct memory-mapped peripheral I/O.
-* **Execute Code from Video RAM:** Treat Public Video RAM as data-only.
-* **Pass Out-of-Range Pointers to BIOS Services:** Any non-null buffer, string, or callback pointer passed to a BIOS `ecall` must lie completely within User SRAM (BIOS services validate pointer bounds and reject out-of-range addresses with `ERR_INVALID_ARG`).
+* **Pass Out-of-Range Pointers to BIOS Services:** Data pointers (buffers and strings) passed to BIOS `ecall` services must lie completely within the 512 KB Public RAM window `[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)` (`0x2000_0000`–`0x2007_FFFF`), while `"OA32"` boot headers (§3.1) and `BIOS_SYS_SET_OS_ECALL_HANDLER` (`0x02`, §4.4) remain scoped to User SRAM (`[USER_RAM_BASE, USER_STACK_TOP)`). BIOS services validate pointer bounds and reject out-of-range addresses with `ERR_INVALID_ARG`.
 
 #### Why These Boundaries Matter
 Violating these rules results in undefined behavior: modifying system state can stall background keyboard/mouse input, corrupt display scanout, or crash the machine outright. Conversely, software that strictly honors these rules is guaranteed to remain portable across future System ROM updates—including any future revision that enables hardware-enforced privilege or memory protection.
@@ -170,7 +169,7 @@ If Oasis32 software triggers a synchronous processor exception other than `ecall
 | Field | Debugging Meaning |
 |:---|:---|
 | **`mcause`** | RISC-V synchronous exception code (e.g., `0x2` = illegal instruction, `0x4`/`0x6` = misaligned load/store, `0x5`/`0x7` = load/store access fault). |
-| **`mepc`** | Address of the faulting instruction in User SRAM (match against your `.dis` disassembly listing). |
+| **`mepc`** | Address of the faulting instruction in Public RAM (match against your `.dis` disassembly listing). |
 | **`mtval`** | Trap-specific value (typically the faulting memory address or offending instruction encoding, or `0` if unavailable). |
 
 ---
@@ -185,7 +184,7 @@ Oasis32 exposes a single contiguous **512 KB** (`524,288` bytes) public RAM wind
 0xFFFF_FFFF ┌──────────────────────────────────────────────────────────────┐
             │  Reserved / Off-Limits                                       │
 0x2008_0000 ╞══════════════════════════════════════════════════════════════╡
-            │  Public Video Memory Block — 56 KB (57,344 B), R/W Data      │
+            │  Public Video Memory Block — 56 KB (57,344 B), R/W/X         │
             │    0x2007_E440–0x2007_FFFF   SPRITE_PAT  (7,104 B)           │
             │    0x2007_E3C0–0x2007_E43F   SPRITE_OAM    (128 B)           │
             │    0x2007_E380–0x2007_E3BF   VIDEO_CTRL     (64 B)           │
@@ -211,7 +210,7 @@ Oasis32 exposes a single contiguous **512 KB** (`524,288` bytes) public RAM wind
 |:---|:---|:---|---:|---:|:---|
 | **Reserved (Low)** | — | `0x0000_0000`–`0x1FFF_FFFF` | — | — | **Prohibited** |
 | **User SRAM** | `USER_RAM_BASE` .. `USER_RAM_END` | `0x2000_0000`–`0x2007_1FFF` | `466,944` | `0x0007_2000` | Read / Write / Execute |
-| **Public Video RAM** | `VIDEO_RAM_BASE` .. `VIDEO_RAM_END` | `0x2007_2000`–`0x2007_FFFF` | `57,344` | `0x0000_E000` | Read / Write (Data Only) |
+| **Public Video RAM** | `VIDEO_RAM_BASE` .. `VIDEO_RAM_END` | `0x2007_2000`–`0x2007_FFFF` | `57,344` | `0x0000_E000` | Read / Write / Execute |
 | **Reserved (High)** | — | `0x2008_0000`–`0xFFFF_FFFF` | — | — | **Prohibited** |
 
 All symbolic memory-map constants are defined in `include/abi/memory_map.h`. Software should reference these constants rather than hardcoding raw addresses.
@@ -249,7 +248,7 @@ Programs linked with the standard Oasis32 linker script (§2.4) organize User SR
 0x2000_0000  ── USER_RAM_BASE ──────────────────────
 ```
 
-Programs are not forced to use a heap or even start at `0x2000_0000`—an OS loader or multi-stage program may partition User SRAM however it wishes, provided all loaded code, data, and BIOS pointer arguments stay within `[USER_RAM_BASE, USER_STACK_TOP)` and `fence.i` is executed after writing new machine code before jumping to it (§1.1).
+Programs are not forced to use a heap or even start at `0x2000_0000`—an OS loader or multi-stage program may partition User SRAM however it wishes, and may even copy a temporary loader trampoline (code, strings, staging buffers, and stack) into unused Public Video RAM (§2.3) in order to overwrite 100% of User SRAM, provided all code, data, and BIOS data pointers stay within the 512 KB Public RAM window `[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)` and `fence.i` is executed after writing new machine code before jumping to it (§1.1).
 
 #### Alignment Requirements
 * **Data Accesses:** Halfword (`lh`/`lhu`/`sh`) accesses must be 2-byte aligned and word (`lw`/`sw`/`amo*`) accesses must be 4-byte aligned. Misaligned loads or stores raise a synchronous trap (`mcause = 0x4` or `0x6`; §1.4).
@@ -262,11 +261,11 @@ Because Oasis32 has no virtual memory or hardware guard pages, stack bounds are 
 
 * **Stack Overflow (`sp` grows downward into `.bss`/heap/code):** Silently corrupts static variables, heap allocations, or program instructions. A hardware access fault (`mcause = 0x5`/`0x7`) only triggers if `sp` under-runs past `0x2000_0000` into the low reserved region.
 * **Stack Underflow (`sp` pops above `USER_STACK_TOP`):** Because `VIDEO_RAM_BASE` begins immediately at `0x2007_2000`, writing above `USER_STACK_TOP` silently overwrites the top of `FRAMEBUF`—often appearing as stray lit pixels along the top-left scanlines of the display.
-* **`ecall` Stack Usage:** Background interrupts never touch the user stack (§1.4), but synchronous `ecall` invocations temporarily use a small frame on the caller's stack (§4.1). Ensure `sp` points into valid User SRAM with adequate headroom before executing `ecall`.
+* **`ecall` Stack Usage:** Background interrupts never touch the user stack (§1.4), but synchronous `ecall` invocations temporarily use a small frame on the caller's stack (§4.1). Ensure `sp` points into valid Public RAM (normally User SRAM, or Public Video RAM during a loader trampoline) with adequate headroom before executing `ecall`.
 
 ### 2.3 Public Video Memory Block (`VIDEO_RAM_BASE`–`VIDEO_RAM_END`)
 
-Public Video RAM is a contiguous **56 KB** (`57,344` bytes) read/write, data-only memory block spanning `0x2007_2000`–`0x2007_FFFF` (`VIDEO_RAM_BASE`..`VIDEO_RAM_END`, size `VIDEO_RAM_SIZE = 0x0000_E000`). It is partitioned with zero interior padding into seven fixed buffers continuously scanned out at 60 Hz by the display subsystem.
+Public Video RAM is a contiguous **56 KB** (`57,344` bytes) read/write/execute memory block spanning `0x2007_2000`–`0x2007_FFFF` (`VIDEO_RAM_BASE`..`VIDEO_RAM_END`, size `VIDEO_RAM_SIZE = 0x0000_E000`). It is partitioned with zero interior padding into seven fixed buffers continuously scanned out at 60 Hz by the display subsystem.
 
 | Sub-Region | Symbolic Constants (`memory_map.h`) | Address Range (Incl.) | Size (Bytes) | Size (Hex) | Alignment | Role & Spec |
 |:---|:---|:---|---:|---:|:---:|:---|
@@ -279,7 +278,7 @@ Public Video RAM is a contiguous **56 KB** (`57,344` bytes) read/write, data-onl
 | **Sprite Pattern RAM** | `VIDEO_SPRITE_PAT_BASE` .. `VIDEO_SPRITE_PAT_END`<br>`VIDEO_SPRITE_PAT_SIZE` | `0x2007_E440`–`0x2007_FFFF` | `7,104` | `0x0000_1BC0` | 64 B | 111 masked 16×16 2-plane sprite patterns (64 B each). See §5.4.1. |
 
 #### Access Rules & Concurrency Notes
-* **Standard Read/Write Data RAM:** All seven sub-regions support normal byte, halfword, and word loads and stores (subject to the natural alignment rules in §2.2). Programs may read back their own writes at any time. Public Video RAM is strictly data-only—never branch to or execute instructions from it (§1.3).
+* **Standard Read/Write/Execute RAM (Loader Trampoline Support):** All seven sub-regions support normal byte, halfword, and word loads and stores (subject to the natural alignment rules in §2.2) as well as instruction fetch (`R/W/X`). Programs may read back their own writes at any time, pass buffers or strings in Public Video RAM to BIOS data-pointer services (§4.1), and copy temporary loader trampolines (code, strings, staging buffers, and stack) into unused Video RAM (such as `SPRITE_PAT`) to overwrite 100% of User SRAM—executing `fence.i` after writing instructions before branching to them (§1.1). The display scanner is guaranteed to remain resilient to arbitrary or malformed bytes in any Video RAM sub-region: it may display visual garbage while non-video data is present, but will never trap, hang, or fail to recover once valid video data is restored.
 * **Live Scanout Visibility:** Writes to `FRAMEBUF`, `FONT_RAM`, `TEXT_BUF`, `TEXT_ATTR`, and `SPRITE_PAT` are observed directly by the display scanner on subsequent scanlines. For tear-free updates, synchronize writes with `BIOS_VIDEO_WAIT_VSYNC` (§5.5). By contrast, `SPRITE_OAM` is latched once per frame during VBLANK by default (`VIDEO_CTRL_LATCH_OAM_BIT = 1`; §5.4.4).
 * **Reserved `VIDEO_CTRL` Bytes:** Only `VIDEO_CTRL_FLAGS_OFF` (`+0x00`, bit 0) is defined in BIOS ABI `0.1.0`. Leave bytes `+0x01..+0x3F` untouched (or zero) for forward compatibility.
 * **BIOS Coexistence:** `BIOS_BLK_TEXT` services (§6.9) operate directly on `TEXT_BUF` and `TEXT_ATTR`, and `BIOS_VIDEO_RESET_FONT` (§6.3) reloads `FONT_RAM`. Programs may freely mix direct writes to Video RAM with BIOS video/text calls.
@@ -309,7 +308,7 @@ Oasis32 provides a shared linker script template, `include/ld/sd_payload.ld.S`, 
 | `__bss_end` | End of `.bss` (4-byte aligned) | Exclusive end of `.bss`; also the natural base for an upward-growing heap. |
 | `__stack_top` | `USER_STACK_TOP` (`0x2007_2000`) | Top of the user stack (16-byte aligned). |
 
-Programs with specialized layouts are free to use a custom linker script instead of `sd_payload.ld.S`. Any image booted directly by the BIOS must satisfy User SRAM bounds (§2.2) and the `"OA32"` header format (§3.1); executables loaded later by an OS—or stored on non-bootable disks—may use any format the OS defines, provided they execute within User SRAM (§2.2). For the exact preprocessing, CMake, and CLI commands used to build `.oa32` images, see §7.1–§7.2.
+Programs with specialized layouts are free to use a custom linker script instead of `sd_payload.ld.S`. Any image booted directly by the BIOS must satisfy User SRAM bounds (§2.2) and the `"OA32"` header format (§3.1); executables loaded later by an OS—or stored on non-bootable disks—may use any format the OS defines, provided they execute within Public RAM (§2). For the exact preprocessing, CMake, and CLI commands used to build `.oa32` images, see §7.1–§7.2.
 
 ---
 
@@ -496,8 +495,8 @@ Before executing `ecall`, load the service ID into `a7` and any required argumen
 
 #### Stack, Pointer & Concurrency Rules
 
-* **Caller Stack Headroom & Alignment:** While background hardware interrupts never touch the user stack (§1.4), synchronous `ecall` invocations temporarily allocate a small trap frame and service locals on the **caller's stack**. Before executing `ecall`, `sp` must point inside User SRAM, be **16-byte aligned** per `ILP32` (§2.2), and have at least **128 bytes** of free headroom below it (more if invoking nested OS extensions; §4.4).
-* **Pointer Arguments:** Every non-null buffer, string, or callback pointer passed to a BIOS service must lie completely within User SRAM (`[USER_RAM_BASE, USER_STACK_TOP)`). Out-of-range pointers are rejected with `ERR_INVALID_ARG` (`-2`).
+* **Caller Stack Headroom & Alignment:** While background hardware interrupts never touch the user stack (§1.4), synchronous `ecall` invocations temporarily allocate a small trap frame and service locals on the **caller's stack**. Before executing `ecall`, `sp` must point inside Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`—normally User SRAM, or Public Video RAM during a loader trampoline), be **16-byte aligned** per `ILP32` (§2.2), and have at least **128 bytes** of free headroom below it (more if invoking nested OS extensions; §4.4).
+* **Pointer Arguments:** Every non-null data pointer (buffer or string) passed to a BIOS service (`BIOS_KEYBOARD_STATE`, `BIOS_SD_READ`, `BIOS_SD_WRITE`, `BIOS_TEXT_PUTS`) must lie completely within the 512 KB Public RAM window `[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)` (`0x2000_0000`–`0x2007_FFFF`). By contrast, callback pointers passed to `BIOS_SYS_SET_OS_ECALL_HANDLER` (`0x02`, §4.4) remain scoped to User SRAM (`[USER_RAM_BASE, USER_STACK_TOP)`). Out-of-range pointers are rejected with `ERR_INVALID_ARG` (`-2`).
 * **Live Background I/O:** Display refresh and background keyboard/mouse event capture remain continuously active during every BIOS call—including blocking waits (`BIOS_KEYBOARD_READ`, `BIOS_SERIAL_READ`, `BIOS_VIDEO_WAIT_VSYNC`) and longer block operations (`BIOS_SD_READ`, `BIOS_SD_WRITE`). Software will not drop display frames or buffered input events while inside an `ecall`.
 
 ### 4.2 Return Values & Standardized Error Codes
@@ -517,7 +516,7 @@ Because every valid data byte (`0..255`), count, coordinate, status bitmask, and
 |:---|---:|:---|
 | **`ERR_OK`** | `0` | Success (generic return for services that produce no scalar value in `a0`). |
 | **`ERR_UNSUPPORTED`** | `-1` | Unknown or unimplemented service ID in `a7` (including any `a7 >= 0x0100` when no OS `ecall` handler is registered; §4.4). |
-| **`ERR_INVALID_ARG`** | `-2` | Invalid argument: out-of-range parameter (e.g., invalid LED index, cursor coordinate, mouse coordinate, frequency, or LBA), misaligned address, or a pointer/buffer that extends outside User SRAM (`[USER_RAM_BASE, USER_STACK_TOP)`). |
+| **`ERR_INVALID_ARG`** | `-2` | Invalid argument: out-of-range parameter (e.g., invalid LED index, cursor coordinate, mouse coordinate, frequency, or LBA), misaligned address, a data pointer/buffer extending outside Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`), or an OS `ecall` handler outside User SRAM (`[USER_RAM_BASE, USER_STACK_TOP)`). |
 | **`ERR_EMPTY`** | `-3` | Non-blocking read found no data or event available (`BIOS_SERIAL_TRY_READ`, `BIOS_KEYBOARD_TRY_READ`, `BIOS_MOUSE_POS_TRY_READ`, `BIOS_MOUSE_BUTTON_TRY_READ`). |
 | **`ERR_BUSY`** | `-4` | Non-blocking write could not proceed immediately because the hardware buffer is full (`BIOS_SERIAL_TRY_WRITE`). |
 | **`ERR_IO`** | `-5` | Hardware or peripheral I/O failure (e.g., SD card initialization, CRC, or block transfer timeout error). |
@@ -991,10 +990,10 @@ Each dequeued event is a packed 32-bit `key_event` word (constants in `include/a
 * **Notes:** Discards all queued keyboard events and cancels any active typematic repeat. Does not clear the live held-key state reported by `BIOS_KEYBOARD_STATE`.
 
 #### `BIOS_KEYBOARD_STATE` (`0x33`)
-* **Inputs:** `a0` = `dst_ptr` (pointer to an 8-byte buffer in User SRAM, `KEY_STATE_BUF_SIZE = 8`).
+* **Inputs:** `a0` = `dst_ptr` (pointer to an 8-byte buffer in Public RAM, `KEY_STATE_BUF_SIZE = 8`).
 * **Outputs:** On success: `a0` = `count` (`0..6` active non-modifier keycodes), `a1` = current `KEY_MOD_*` bitmask (`0x00`–`0xFF`). On error: `a0` = `ERR_INVALID_ARG` (`-2`).
 * **Behavior:** Non-blocking.
-* **Errors:** `ERR_INVALID_ARG` (`-2`) if `[dst_ptr, dst_ptr + 8)` extends outside User SRAM.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `[dst_ptr, dst_ptr + 8)` extends outside Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`).
 * **Notes:** Writes `count` active keycodes to `dst_ptr[0..count-1]` and zero-pads `dst_ptr[count..7]`. Ideal for real-time games polling held movement/action keys.
 
 #### `BIOS_KEYBOARD_KEYCODE_TO_ASCII` (`0x34`)
@@ -1083,7 +1082,7 @@ Each button transition is packed into a 32-bit `btn_event` word (constants in `i
 Oasis32 treats the SD card slot as a raw **512-byte Logical Block Address (LBA)** block device (`SD_SECTOR_SIZE = 512`), supporting both standard-capacity (`SDSC`) and high/extended-capacity (`SDHC`/`SDXC`) cards uniformly through 0-based LBA sector numbers.
 
 * **Card Detection, Debouncing & Hot-Swap Invalidation:** Card presence is mechanically debounced (~`50 ms`) and backed by a hardware removal latch. Removing a card—even briefly between polls—automatically clears `SD_STATUS_READY` and resets reported capacity to `0`. After inserting or swapping a card, software must call `BIOS_SD_INIT` before issuing reads, writes, or capacity queries.
-* **Buffer & LBA Bounds:** All 512-byte sector buffers (`buf_ptr`) must lie completely within User SRAM (`[USER_RAM_BASE, USER_STACK_TOP - 512]`, byte-aligned). Sector addresses must satisfy `lba < total_sectors` (when capacity is known).
+* **Buffer & LBA Bounds:** All 512-byte sector buffers (`buf_ptr`) must lie completely within Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE - 512]`, byte-aligned). Sector addresses must satisfy `lba < total_sectors` (when capacity is known).
 
 #### `BIOS_SD_STATUS` (`0x40`)
 * **Inputs:** None.
@@ -1104,21 +1103,21 @@ Oasis32 treats the SD card slot as a raw **512-byte Logical Block Address (LBA)*
 * **Notes:** Must succeed before `BIOS_SD_READ`, `BIOS_SD_WRITE`, or `BIOS_SD_CAPACITY` can be used (note that if a program was auto-booted from SD, the card is already initialized unless subsequently removed).
 
 #### `BIOS_SD_READ` (`0x42`)
-* **Inputs:** `a0` = `lba` (32-bit unsigned 0-based sector index), `a1` = `buf_ptr` (512-byte destination buffer in User SRAM).
+* **Inputs:** `a0` = `lba` (32-bit unsigned 0-based sector index), `a1` = `buf_ptr` (512-byte destination buffer in Public RAM).
 * **Outputs:** `a0` = `ERR_OK` (`0`) or negative error code.
 * **Behavior:** **Blocking** (synchronous 512-byte sector transfer; bounded timeout).
 * **Errors:**
   * `ERR_NO_DEVICE` (`-6`): No card seated or card not initialized (`SD_STATUS_READY = 0`).
-  * `ERR_INVALID_ARG` (`-2`): `[buf_ptr, buf_ptr + 512)` extends outside User SRAM, or `lba >= total_sectors`.
+  * `ERR_INVALID_ARG` (`-2`): `[buf_ptr, buf_ptr + 512)` extends outside Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`), or `lba >= total_sectors`.
   * `ERR_IO` (`-5`): Card read failure or timeout.
 
 #### `BIOS_SD_WRITE` (`0x43`)
-* **Inputs:** `a0` = `lba` (32-bit unsigned 0-based sector index), `a1` = `buf_ptr` (512-byte source buffer in User SRAM).
+* **Inputs:** `a0` = `lba` (32-bit unsigned 0-based sector index), `a1` = `buf_ptr` (512-byte source buffer in Public RAM).
 * **Outputs:** `a0` = `ERR_OK` (`0`) or negative error code.
 * **Behavior:** **Blocking** (synchronous 512-byte transfer plus flash-programming busy wait; bounded timeout).
 * **Errors:**
   * `ERR_NO_DEVICE` (`-6`): No card seated or card not initialized (`SD_STATUS_READY = 0`).
-  * `ERR_INVALID_ARG` (`-2`): `[buf_ptr, buf_ptr + 512)` extends outside User SRAM, or `lba >= total_sectors`.
+  * `ERR_INVALID_ARG` (`-2`): `[buf_ptr, buf_ptr + 512)` extends outside Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`), or `lba >= total_sectors`.
   * `ERR_IO` (`-5`): Card write rejected, flash error, or programming timeout.
 
 #### `BIOS_SD_CAPACITY` (`0x44`)
@@ -1203,10 +1202,10 @@ Oasis32 provides three discrete software-controllable status LEDs indexed `0..2`
 * **Notes:** Applies the control-character, attribute, wrapping, and auto-scroll rules summarized above.
 
 #### `BIOS_TEXT_PUTS` (`0x82`)
-* **Inputs:** `a0` = `cstr_ptr` (pointer to NUL-terminated string in User SRAM).
+* **Inputs:** `a0` = `cstr_ptr` (pointer to NUL-terminated string in Public RAM).
 * **Outputs:** `a0` = `ERR_OK` (`0`), or `ERR_INVALID_ARG` (`-2`).
 * **Behavior:** Non-blocking.
-* **Errors:** `ERR_INVALID_ARG` (`-2`) if `cstr_ptr` is outside User SRAM or if the string reaches `USER_STACK_TOP` without a NUL terminator.
+* **Errors:** `ERR_INVALID_ARG` (`-2`) if `cstr_ptr` is outside Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`) or if the string reaches `VIDEO_RAM_BASE + VIDEO_RAM_SIZE` (`0x2008_0000`) without a NUL terminator.
 * **Notes:** Prints each byte using `BIOS_TEXT_PUTC` semantics.
 
 #### `BIOS_TEXT_SET_CURSOR_POS` (`0x83`)

@@ -347,14 +347,15 @@ putc_commit:
 
 /* ----------------------------------------------------------------------------
  * text_puts(a0 = cstr_ptr) -> a0 = ERR_OK or ERR_INVALID_ARG
- *   Prints NUL-terminated string in User SRAM via text_putc semantics.
+ *   Prints NUL-terminated string in Public RAM (User SRAM + Video RAM) via
+ *   text_putc semantics.
  * ---------------------------------------------------------------------------- */
 .global text_puts
 .type text_puts, @function
 text_puts:
     li      t0, USER_RAM_BASE
     bltu    a0, t0, puts_invalid_early
-    li      t0, (USER_RAM_BASE + USER_RAM_SIZE)
+    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE)
     bgeu    a0, t0, puts_invalid_early
 
     addi    sp, sp, -16
@@ -363,7 +364,7 @@ text_puts:
     sw      s1, 4(sp)
 
     mv      s0, a0                          /* s0 = current char ptr */
-    li      s1, (USER_RAM_BASE + USER_RAM_SIZE)
+    li      s1, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE)
 1:
     bgeu    s0, s1, puts_invalid
     lbu     a0, 0(s0)
