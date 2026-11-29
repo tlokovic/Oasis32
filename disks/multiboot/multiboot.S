@@ -51,12 +51,12 @@
 /* Hybrid menu layout (matches bios/src/main.S coordinates) */
 #define MB_MENU_VER_COL             12
 #define MB_MENU_VER_ROW             14
-#define MB_CAPACITY_ROW             20
+#define MB_CAPACITY_ROW             22
 #define MB_MENU_ITEM_COL            7
 #define MB_MENU_ITEM_ROW            38
 #define MB_MENU_HILITE_WIDTH        33
 #define MB_MENU_ITEM_COUNT          6
-#define MB_SLOT_LINE_ROW            30
+#define MB_SLOT_LINE_ROW            32
 #define MB_HINT_LINE_ROW            47
 
 /* Trampoline placement in VIDEO_SPRITE_PAT_BASE (0x2007E440..0x2007FFFF) */
@@ -511,29 +511,68 @@ rename_sd_err:
     j       mb_menu_draw
 
 /* ============================================================================
- * Menu Action 3: Clear Selected Slot (sets name to "")
+ * Menu Action 3: Clear Selected Slot (with Y/N confirmation; no-op if unused)
  * ============================================================================ */
 mb_act_clear_slot:
     la      t0, mb_cur_slot
     lw      s0, 0(t0)                   /* s0 = slot index */
     la      t1, swch_names
+    slli    t2, s0, 6
+    add     s1, t1, t2                  /* s1 = &swch_names[s0] */
+    lbu     t2, 0(s1)
+    beqz    t2, mb_menu_poll            /* Unused slot -> do nothing */
+
+    call    mb_clear_screen
+
+    la      a0, str_clear_hdr
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    mv      a0, s0
+    call    mb_text_print_u32_dec
+    la      a0, str_slot_lparen
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    mv      a0, s1
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    la      a0, str_clear_confirm
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    li      a7, BIOS_KEYBOARD_FLUSH
+    ecall
+2:
+    li      a7, BIOS_KEYBOARD_READ
+    ecall
+    li      t0, KEY_EVENT_DOWN_BIT
+    and     t0, a0, t0
+    beqz    t0, 2b
+    li      t0, KEY_EVENT_REPEAT_BIT
+    and     t0, a0, t0
+    bnez    t0, 2b
+
+    andi    t0, a0, KEY_EVENT_CODE_MASK
+    li      t1, KEY_Y
+    bne     t0, t1, mb_menu_draw
+
+    /* Confirmed: zero 64-byte slot name and persist its sector */
+    la      t1, swch_names
     slli    t2, s0, 6                   /* slot * 64 */
     add     t1, t1, t2
     addi    t2, t1, SWCH_NAME_STRIDE
-1:
+3:
     sw      zero, 0(t1)
     addi    t1, t1, 4
-    bltu    t1, t2, 1b
+    bltu    t1, t2, 3b
 
     mv      a0, s0
     call    mb_save_name_sector
     bltz    a0, clear_sd_err
-    call    mb_draw_stats
-    call    mb_draw_slot_line
-    j       mb_menu_poll
+    j       mb_menu_draw
 
 clear_sd_err:
-    call    mb_clear_screen
     la      a0, str_err_sd_write
     call    mb_show_error_and_wait
     j       mb_menu_draw
@@ -1495,6 +1534,8 @@ str_uart_write_slot:    .asciz "Write slot from serial: Transmit .oa32 file to w
 str_msg_writing_slot:   .asciz "CRC-32 verified. Writing slot to SD card...\r\n"
 str_msg_write_ok:       .asciz "Slot write complete.\r\n\n"
 str_rename_hdr:         .asciz "Rename Slot "
+str_clear_hdr:          .asciz "Clear Slot "
+str_clear_confirm:      .asciz ")\n\nAre you sure? Press Y to confirm, any other key to cancel.\n"
 str_nl2:                .asciz "\n\n"
 str_enter_name:         .asciz "Enter slot name (1-63 chars, Enter to save)"
 str_esc_cancel_hint:    .asciz ", ESC to cancel"
