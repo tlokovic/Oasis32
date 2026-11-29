@@ -51,6 +51,7 @@
 /* Hybrid menu layout (matches bios/src/main.S coordinates) */
 #define MB_MENU_VER_COL             12
 #define MB_MENU_VER_ROW             14
+#define MB_CAPACITY_ROW             20
 #define MB_MENU_ITEM_COL            7
 #define MB_MENU_ITEM_ROW            38
 #define MB_MENU_HILITE_WIDTH        33
@@ -100,6 +101,9 @@ _start:
     li      a7, BIOS_SD_CAPACITY
     ecall
     bltz    a0, mb_fatal_no_sd
+
+    la      t0, mb_total_sectors
+    sw      a1, 0(t0)
 
     srli    t0, a1, SWCH_SLOT_SHIFT     /* total 512 MiB regions */
     li      t1, 2
@@ -186,7 +190,8 @@ mb_menu_draw:
     li      a7, BIOS_TEXT_PUTS
     ecall
 
-    /* Draw menu items, active slot line, and navigation hint */
+    /* Draw capacity/slot stats, menu items, active slot line, and nav hint */
+    call    mb_draw_stats
     la      t0, mb_menu_sel
     lw      a0, 0(t0)
     call    mb_draw_menu_items
@@ -523,6 +528,7 @@ mb_act_clear_slot:
     mv      a0, s0
     call    mb_save_name_sector
     bltz    a0, clear_sd_err
+    call    mb_draw_stats
     call    mb_draw_slot_line
     j       mb_menu_poll
 
@@ -845,7 +851,128 @@ mb_draw_menu_items:
     ret
 .size mb_draw_menu_items, . - mb_draw_menu_items
 
-/* mb_draw_slot_line(): Renders "Slot <index>: <name>" on MB_SLOT_LINE_ROW */
+/* mb_draw_stats(): Draws Capacity / Total / Used / Free slots at MB_CAPACITY_ROW */
+.type mb_draw_stats, @function
+mb_draw_stats:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    /* Count used slots (non-empty name in swch_names[0..mb_slot_count-1]) */
+    la      t0, mb_slot_count
+    lw      s0, 0(t0)                   /* s0 = total_slots */
+    li      s1, 0                       /* s1 = used_slots */
+    li      t1, 0                       /* i = 0 */
+    la      t2, swch_names
+1:
+    bgeu    t1, s0, 2f
+    lbu     t3, 0(t2)
+    beqz    t3, 3f
+    addi    s1, s1, 1
+3:
+    addi    t2, t2, SWCH_NAME_STRIDE
+    addi    t1, t1, 1
+    j       1b
+2:
+    sub     s2, s0, s1                  /* s2 = free_slots */
+
+    /* Row MB_CAPACITY_ROW + 0: "Capacity: <MB> MB" */
+    li      a0, MB_CAPACITY_ROW
+    call    mb_clear_stat_row
+    li      a0, MB_MENU_ITEM_COL
+    li      a1, MB_CAPACITY_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_stat_cap
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    la      t0, mb_total_sectors
+    lw      a0, 0(t0)
+    srli    a0, a0, 11                  /* sectors / 2048 = MiB */
+    call    mb_text_print_u32_dec
+    la      a0, str_stat_mb
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    /* Row MB_CAPACITY_ROW + 1: "Total slots: <total>" */
+    li      a0, MB_CAPACITY_ROW + 1
+    call    mb_clear_stat_row
+    li      a0, MB_MENU_ITEM_COL
+    li      a1, MB_CAPACITY_ROW + 1
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_stat_total
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    mv      a0, s0
+    call    mb_text_print_u32_dec
+
+    /* Row MB_CAPACITY_ROW + 2: "Used slots: <used>" */
+    li      a0, MB_CAPACITY_ROW + 2
+    call    mb_clear_stat_row
+    li      a0, MB_MENU_ITEM_COL
+    li      a1, MB_CAPACITY_ROW + 2
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_stat_used
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    mv      a0, s1
+    call    mb_text_print_u32_dec
+
+    /* Row MB_CAPACITY_ROW + 3: "Free slots: <free>" */
+    li      a0, MB_CAPACITY_ROW + 3
+    call    mb_clear_stat_row
+    li      a0, MB_MENU_ITEM_COL
+    li      a1, MB_CAPACITY_ROW + 3
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_stat_free
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    mv      a0, s2
+    call    mb_text_print_u32_dec
+
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size mb_draw_stats, . - mb_draw_stats
+
+/* mb_clear_stat_row(a0 = row): Clears 32 columns starting at MB_MENU_ITEM_COL */
+.type mb_clear_stat_row, @function
+mb_clear_stat_row:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    mv      a1, a0
+    li      a0, MB_MENU_ITEM_COL
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    li      s0, 32
+1:
+    beqz    s0, 2f
+    li      a0, ' '
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+    addi    s0, s0, -1
+    j       1b
+2:
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size mb_clear_stat_row, . - mb_clear_stat_row
+
+/* mb_draw_slot_line(): Renders "Active slot: <index> (<name>)" on MB_SLOT_LINE_ROW */
 .type mb_draw_slot_line, @function
 mb_draw_slot_line:
     addi    sp, sp, -16
@@ -885,7 +1012,7 @@ mb_draw_slot_line:
     mv      a0, s0
     call    mb_text_print_u32_dec
 
-    la      a0, str_slot_colon
+    la      a0, str_slot_lparen
     li      a7, BIOS_TEXT_PUTS
     ecall
 
@@ -898,6 +1025,10 @@ mb_draw_slot_line:
     la      a0, str_unused
 3:
     li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    li      a0, ')'
+    li      a7, BIOS_TEXT_PUTC
     ecall
 
     lw      s0, 8(sp)
@@ -1349,8 +1480,13 @@ str_item_2:             .asciz "Rename selected slot"
 str_item_3:             .asciz "Clear selected slot"
 str_item_4:             .asciz "Boot from serial"
 str_item_5:             .asciz "Initialize switcher table"
-str_slot_prefix:        .asciz "Slot "
-str_slot_colon:         .asciz ": "
+str_stat_cap:           .asciz "Capacity: "
+str_stat_mb:            .asciz " MB"
+str_stat_total:         .asciz "Total slots: "
+str_stat_used:          .asciz "Used slots: "
+str_stat_free:          .asciz "Free slots: "
+str_slot_prefix:        .asciz "Active slot: "
+str_slot_lparen:        .asciz " ("
 str_unused:             .asciz "<unused>"
 str_nav_hint:           .asciz "Up/Down: Menu   PgUp/PgDn: Slot   Enter: Select"
 
@@ -1385,6 +1521,7 @@ str_press_reboot:       .asciz "\nPress any key to reboot...\n"
 .section .bss, "aw", @nobits
 .balign 4
 
+mb_total_sectors:       .space 4
 mb_slot_count:          .space 4
 mb_cur_slot:            .space 4
 mb_menu_sel:            .space 4
