@@ -4,3 +4,4 @@
 add_subdirectory(hello_world)
 add_subdirectory(churn_vram)
 add_subdirectory(video_disable)
+add_subdirectory(multiboot)
