@@ -54,3 +54,11 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
 *  For execution, interrupt, and `ecall` ABI design, see [Execution Model](docs/ExecutionModel.md).
 *  For the Core 1 Video Coprocessor, framebuffer, and text overlay design, see [Video Architecture](docs/VideoArchitecture.md).
 *  For the internal Flash and RAM layout, see [Memory Map](docs/MemoryMap.md).
+
+## Demo Programs
+* **[disks/multiboot](disks/multiboot):** A disk manager that treats a single large-capacity SD card as a collection of smaller, isolated 512 MiB virtual disk slots.
+* **[disks/hello_world](disks/hello_world):** A minimal starter `.oa32` payload that clears the screenand prints `"Hello world!"` via the BIOS text console syscalls.
+* **[disks/paint_demo](disks/paint_demo):** An interactive monochrome bitmap paint program demonstrating the use of keyboard, mouse, sprites, and bitmap graphics.
+* **[disks/hardware_demo](disks/hardware_demo):** A full-system diagnostic and regression demo exercising every BIOS subsystem concurrently—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
+* **[disks/video_disable](disks/video_disable):** An interactive test for per-layer video disabling.
+* **[disks/churn_vram](disks/churn_vram):** **⚠️ WARNING — PHOTOSENSITIVITY / RAPID FLICKERING PATTERN:** Continually writes pseudorandom values to every byte of Video RAM as a fuzz test to confirm that the video coprocessor is resilient to arbitrary/malformed data. Expected behavior is rapid white noise and intense, unpleasant flickering with no hanging or video signal loss.
