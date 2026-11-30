@@ -82,7 +82,7 @@ Oasis32/
 ```
 
 ## Documentation
-* **User documentation (for building code that will run on Oasis32)**
+* **User documentation (for code that will run on Oasis32)**
   * [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write software for Oasis32.
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
