@@ -105,7 +105,7 @@ On power-up or reset, after completing hardware initialization (POST):
      * On an invalid header field, SD init/read error, or CRC-32 checksum mismatch, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed on the splash screen, then clears the splash screen, prints a descriptive error message to **both serial and the DVI display**, and **halts**.
 
 #### Interactive Hybrid Graphical/Textual Boot Menu
-When the boot menu is active, the System ROM copies the embedded 640×480 boot menu background bitmap (`images/boot_menu_background.bmp`) into `FRAMEBUF`, hides the hardware cursor, and overlays the BIOS version (`Bios v<MAJOR>.<MINOR>.<PATCH>`) and three static menu items via `BIOS_BLK_TEXT`:
+When the boot menu is active, the System ROM copies the embedded 640×480 boot menu background bitmap (`internal/bios/assets/boot_menu_background.bmp`) into `FRAMEBUF`, hides the hardware cursor, and overlays the BIOS version (`Bios v<MAJOR>.<MINOR>.<PATCH>`) and three static menu items via `BIOS_BLK_TEXT`:
 
 ```text
   Bios v0.1.0
@@ -168,7 +168,8 @@ To enforce the boundary between the Flash-resident System ROM and SD-card-reside
 Oasis32/
 ├── cmake/
 │   └── oasis32.cmake            # Shared bare-metal & .ld.S preprocessing helpers
-├── include/                     # PUBLIC ABI (visible to both bios/ and disks/)
+├── docs/                        # Public user documentation (Programmer's Reference)
+├── include/                     # PUBLIC ABI (visible to both internal/bios/ and disks/)
 │   ├── abi/
 │   │   ├── memory_map.h         # Flash/SRAM regions, BIOS vs. User SRAM boundary
 │   │   ├── boot_header.h        # LBA 0 Boot Image Header magic, offsets, flags
@@ -176,37 +177,40 @@ Oasis32/
 │   │   └── devices.h            # Public device constants (display geometry, HID, LEDs)
 │   └── ld/
 │       └── sd_payload.ld.S      # Shared linker script template for SD payloads
-├── bios/                        # Stage-1 System ROM (Flash-resident)
-│   ├── CMakeLists.txt
-│   ├── internal/                # PRIVATE TO BIOS (never exposed to disks/)
-│   │   ├── hw/                  # RP2350 silicon register maps & Oasis32 pin wiring
-│   │   ├── bios_ram.h           # Private BIOS SRAM buffers, driver state, DMA blocks
-│   │   ├── bios_flash.h         # PICOBIN IMAGE_DEF & internal ROM layout
-│   │   └── bios_config.h        # Clock/PLL tuning, UART divisors, DMA channel map
-│   ├── ld/
-│   │   └── bios.ld.S            # BIOS linker script template
-│   └── src/                     # Modular BIOS .S source files
-└── disks/                       # Stage-2 Bootable SD-Card Payloads
-    └── ...
+├── disks/                       # Stage-2 Bootable SD-Card Payloads
+│   └── ...
+└── internal/                    # Private hardware & Stage-1 BIOS implementation
+    ├── docs/                    # Internal hardware & BIOS architecture docs
+    └── bios/                    # Stage-1 System ROM (Flash-resident)
+        ├── CMakeLists.txt
+        ├── assets/              # Embedded 1 bpp boot bitmaps (splash, menu background)
+        ├── include/             # PRIVATE TO BIOS (never exposed to disks/)
+        │   ├── hw/              # RP2350 silicon register maps & Oasis32 pin wiring
+        │   ├── bios_ram.h       # Private BIOS SRAM buffers, driver state, DMA blocks
+        │   ├── bios_flash.h     # PICOBIN IMAGE_DEF & internal ROM layout
+        │   └── bios_config.h    # Clock/PLL tuning, UART divisors, DMA channel map
+        ├── ld/
+        │   └── bios.ld.S        # BIOS linker script template
+        └── src/                 # Modular BIOS .S source files
 ```
 
 ### 5.2 Visibility Boundaries
 
 * **Public ABI (`include/`):** Holds only the stable binary contract shared between Stage 1 (BIOS) and Stage 2 (SD payloads)—memory map boundaries, LBA 0 boot header layout, BIOS ABI entry points/service IDs, public device constants, and the shared SD payload linker template. Changes here are treated as breaking contracts.
-* **BIOS Private (`bios/internal/`):** Holds all RP2350 silicon register definitions, Oasis32 board pin wiring (`hw/`), internal BIOS SRAM layouts, PICOBIN metadata, clock/PLL tuning, and DMA channel assignments. Keeping these strictly private ensures SD-card software hews exclusively to the published BIOS ABI and allows BIOS internals to be refactored without breaking existing boot disks.
+* **BIOS Private (`internal/bios/include/`):** Holds all RP2350 silicon register definitions, Oasis32 board pin wiring (`hw/`), internal BIOS SRAM layouts, PICOBIN metadata, clock/PLL tuning, and DMA channel assignments. Keeping these strictly private ensures SD-card software hews exclusively to the published BIOS ABI and allows BIOS internals to be refactored without breaking existing boot disks.
 
 ### 5.3 Single Source of Truth Across Assembly & Linker Scripts
 
 To avoid duplicating addresses or sizes between assembly sources and linker scripts:
 
 * **Pure `#define` Headers (`.h`):** Shared constant headers contain only `#define` integer/hex expressions and `/* ... */` comments—no GAS `.equ` directives, no C types, and no integer suffixes like `U`/`UL` (which GNU `ld` rejects). Assembly-only helpers (such as GAS `.macro` wrappers) live in separate `.inc` files or are guarded with `#ifdef __ASSEMBLER__`.
-* **Preprocessed Linker Scripts (`.ld.S`):** Both `bios/ld/bios.ld.S` and `include/ld/sd_payload.ld.S` are C-preprocessed into `.ld` files in the build directory at build time using the existing RISC-V toolchain (`riscv32-unknown-elf-gcc -E -P -x c`) with `-MD -MF` dependency files (`DEPFILE`) so edits to any included `.h` file automatically trigger re-preprocessing and relinking.
+* **Preprocessed Linker Scripts (`.ld.S`):** Both `internal/bios/ld/bios.ld.S` and `include/ld/sd_payload.ld.S` are C-preprocessed into `.ld` files in the build directory at build time using the existing RISC-V toolchain (`riscv32-unknown-elf-gcc -E -P -x c`) with `-MD -MF` dependency files (`DEPFILE`) so edits to any included `.h` file automatically trigger re-preprocessing and relinking.
 
 ### 5.4 Build-Time Enforcement (`cmake/oasis32.cmake`)
 
 A shared CMake helper module enforces the architectural boundary mechanically:
 
 * Exposes `include/abi/` via a header-only `INTERFACE` target (`oasis32_abi`).
-* Grants `bios/` access to both `oasis32_abi` and its own `PRIVATE` `bios/internal/` include path.
+* Grants `internal/bios/` access to both `oasis32_abi` and its own `PRIVATE` `internal/bios/include/` include path.
 * Grants `disks/` targets access **only** to `oasis32_abi` and the shared preprocessed `sd_payload.ld`, so any accidental attempt by SD-card code to include a BIOS-private or raw hardware header fails at build time.
 

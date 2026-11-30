@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Text Console & Hardware Cursor (BIOS_BLK_TEXT, 0x80)
+ * Oasis32 Stage-1 BIOS â€” Text Console & Hardware Cursor (BIOS_BLK_TEXT, 0x80)
  * ============================================================================
  * Manages the 80x60 TEXT_BUF (0x2007BE00, 4,800 B), the parallel 80x60
  * TEXT_ATTR attribute buffer (0x2007D0C0, 4,800 B, bit 0 = reverse ^ 0xFF),
@@ -31,7 +31,7 @@
  *
  * References:
  *   - include/abi/bios_abi.h (BIOS_BLK_TEXT 0x80-0x89)
- *   - docs/VideoArchitecture.md §2-§3
+ *   - internal/docs/VideoArchitecture.md Â§2-Â§3
  * ============================================================================
  */
 

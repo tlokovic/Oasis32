@@ -8,7 +8,7 @@
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * Reference: docs/BootBehavior.md §3.4
+ * Reference: docs/ProgrammersReference.md §3.1, internal/docs/BootBehavior.md §3.4
  * ============================================================================
  */
 

@@ -2,7 +2,7 @@
  * ============================================================================
  * Oasis32 MultiBoot — Embedded Menu Background Bitmap (640x480 1 bpp)
  * ============================================================================
- * Reuses images/boot_menu_background.bmp converted to 38,400-byte raw 1 bpp
+ * Reuses internal/bios/assets/boot_menu_background.bmp converted to 38,400-byte raw 1 bpp
  * framebuffer format by cmake/bmp_to_fb.py.
  * ============================================================================
  */

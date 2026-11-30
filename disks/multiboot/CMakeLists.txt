@@ -2,7 +2,7 @@ if (NOT Python3_EXECUTABLE)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
 endif()
 
-set(_boot_menu_bg_bmp "${CMAKE_SOURCE_DIR}/images/boot_menu_background.bmp")
+set(_boot_menu_bg_bmp "${CMAKE_SOURCE_DIR}/internal/bios/assets/boot_menu_background.bmp")
 set(_boot_menu_bg_bin "${CMAKE_CURRENT_BINARY_DIR}/boot_menu_background.bin")
 set(_bmp_to_fb_script "${CMAKE_SOURCE_DIR}/cmake/bmp_to_fb.py")
 
@@ -11,7 +11,7 @@ add_custom_command(
     COMMAND ${Python3_EXECUTABLE} "${_bmp_to_fb_script}" "${_boot_menu_bg_bmp}" "${_boot_menu_bg_bin}"
     MAIN_DEPENDENCY "${_boot_menu_bg_bmp}"
     DEPENDS "${_bmp_to_fb_script}"
-    COMMENT "Converting images/boot_menu_background.bmp for MultiBoot"
+    COMMENT "Converting internal/bios/assets/boot_menu_background.bmp for MultiBoot"
     VERBATIM
 )
 

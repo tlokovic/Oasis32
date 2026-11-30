@@ -1,15 +1,15 @@
 /*
  * ============================================================================
- * Oasis32 BIOS Private — XIP Flash Layout & PICOBIN IMAGE_DEF Constants
+ * Oasis32 BIOS Private â€” XIP Flash Layout & PICOBIN IMAGE_DEF Constants
  * ============================================================================
- * PRIVATE TO bios/ — NEVER exposed to disks/ or docs/ProgrammersReference.md.
+ * PRIVATE TO internal/bios/ â€” NEVER exposed to disks/ or docs/ProgrammersReference.md.
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
  * Reference:
- *   - rp2350-datasheet.pdf §5.9.5 (PICOBIN IMAGE_DEF), p. 390
- *   - riscv-privileged.pdf §3.1.7 (mtvec Vectored Mode), p. 45
- *   - docs/MemoryMap.md §4
+ *   - rp2350-datasheet.pdf Â§5.9.5 (PICOBIN IMAGE_DEF), p. 390
+ *   - riscv-privileged.pdf Â§3.1.7 (mtvec Vectored Mode), p. 45
+ *   - internal/docs/MemoryMap.md Â§4
  * ============================================================================
  */
 
@@ -30,7 +30,7 @@
 #define PICOBIN_NEXT_BLOCK_SELF     0x00000000
 #define PICOBIN_MARKER_END          0xAB123579
 
-/* Vectored mtvec alignment & mode bit (riscv-privileged.pdf §3.1.7, p. 45) */
+/* Vectored mtvec alignment & mode bit (riscv-privileged.pdf Â§3.1.7, p. 45) */
 #define BIOS_MTVEC_ALIGN            256
 #define BIOS_MTVEC_MODE_VECTORED    1
 

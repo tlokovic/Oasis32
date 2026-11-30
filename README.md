@@ -47,13 +47,32 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
     * Boot directly from the received disk image; OR
     * Write the received disk image to an SD card for future use
   
+## Project Structure
+
+Everything outside `internal/` is the public programmer-facing side of Oasis32; everything inside `internal/` is "behind the curtain" (RP2350 hardware details and the Flash-resident BIOS implementation):
+
+```text
+Oasis32/
+├── cmake/                  # Host-side CMake build helpers & Python image/upload utilities
+├── docs/                   # Public user documentation (Programmer's Reference)
+├── include/                # Public ABI contract shared by the BIOS and disks
+│   ├── abi/                #   Memory map, ecall IDs, device constants, keycodes, boot header
+│   └── ld/                 #   Shared linker script template
+├── disks/                  # Standalone bootable disk programs (.oa32)
+├── images/                 # Documentation photos, screenshots, and hardware diagrams
+└── internal/               # Behind the curtain: RP2350 hardware & BIOS internals
+    ├── docs/               #   Hardware, boot, execution model, video & memory architecture
+    └── bios/               #   Flash-resident Stage-1 System ROM (assets/, include/, ld/, src/)
+```
+
 ## Documentation
-*  For a comprehensive programmer's reference, see [Programmer's Reference](docs/ProgrammersReference.md).
-*  For hardware details, see [Hardware](docs/Hardware.md).
-*  For boot behavior, see [Booting Behavior](docs/BootBehavior.md).
-*  For execution, interrupt, and `ecall` ABI design, see [Execution Model](docs/ExecutionModel.md).
-*  For the Core 1 Video Coprocessor, framebuffer, and text overlay design, see [Video Architecture](docs/VideoArchitecture.md).
-*  For the internal Flash and RAM layout, see [Memory Map](docs/MemoryMap.md).
+* **Public Programmer's Reference:** [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write Stage-2 software for Oasis32.
+* **Internal System & Hardware Architecture (`internal/docs/`):**
+  * [Hardware](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
+  * [Booting Behavior](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
+  * [Execution Model](internal/docs/ExecutionModel.md) — single-core M-mode model, interrupts, and `ecall` ABI dispatch.
+  * [Video Architecture](internal/docs/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
+  * [Memory Map](internal/docs/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
 
 ## Demo Programs
 

@@ -15,7 +15,7 @@
  *   - `.text`/`.rodata`/`.data`/`.bss` are linked directly at USER_RAM_BASE
  *     (0x20000000), so all runtime addresses and objdump listings match 1:1.
  *
- * Reference: docs/MemoryMap.md §2.1, docs/BootBehavior.md §3.4 & §5.3
+ * Reference: docs/ProgrammersReference.md §2–§3, internal/docs/MemoryMap.md §2.1, internal/docs/BootBehavior.md §3.4 & §5.3
  * ============================================================================
  */
 

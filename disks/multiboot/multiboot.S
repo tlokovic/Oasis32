@@ -48,7 +48,7 @@
 #define SWCH_HDR_OFF_VERSION        0x04
 #define SWCH_HDR_OFF_CUR_SLOT       0x08
 
-/* Hybrid menu layout (matches bios/src/main.S coordinates) */
+/* Hybrid menu layout (matches internal/bios/src/main.S coordinates) */
 #define MB_MENU_VER_COL             12
 #define MB_MENU_VER_ROW             14
 #define MB_CAPACITY_ROW             22

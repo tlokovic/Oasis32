@@ -4,7 +4,7 @@
  * ============================================================================
  * Exercises all Oasis32 hardware peripherals concurrently strictly through the
  * public Oasis32 BIOS ecall ABI (`include/abi/bios_abi.h`, `include/abi/devices.h`),
- * with ZERO direct hardware register access or `bios/internal/` includes.
+ * with ZERO direct hardware register access or `internal/` includes.
  *
  * Self-Detecting SD Card Safety:
  *   Embeds a 12-byte magic signature ("OA32HWDEMO01") at fixed LBA 0 offset

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert a 640x480 1-bit uncompressed BMP into an Oasis32 raw framebuffer.
 
-Oasis32 FRAMEBUF format (docs/VideoArchitecture.md, include/abi/memory_map.h):
+Oasis32 FRAMEBUF format (internal/docs/VideoArchitecture.md, include/abi/memory_map.h):
   - Resolution : 640 x 480 pixels (1 bpp, 80 bytes/row, 38,400 bytes total)
   - Row order  : Top-down (y = 0 at offset 0, y = 479 at offset 38,320)
   - Bit order  : LSB-left (bit 0 = leftmost pixel x = 0, bit 7 = x = 7)

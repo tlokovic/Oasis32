@@ -1,14 +1,14 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Main Entry Point, Auto-Boot & Hybrid Boot Menu
+ * Oasis32 Stage-1 BIOS â€” Main Entry Point, Auto-Boot & Hybrid Boot Menu
  * ============================================================================
- * Startup sequence (docs/BootBehavior.md §3.5):
+ * Startup sequence (internal/docs/BootBehavior.md Â§3.5):
  *   1. Display 640x480 splash bitmap with 5 px white border, play startup
  *      tune, hold 3 seconds, clear framebuffer.
  *   2. Attempt automatic SD boot (boot_auto_sd): if a card with a valid
  *      "OA32" header is seated, boot immediately; otherwise fall through to
  *      the interactive hybrid graphical/textual boot menu.
- *   3. In the boot menu, draw `images/boot_menu_background.bmp` into
+ *   3. In the boot menu, draw `internal/bios/assets/boot_menu_background.bmp` into
  *      VIDEO_FRAMEBUF_BASE and overlay the BIOS version + three static items
  *      with TEXT_ATTR reverse-video highlighting:
  *        - Boot from disk
@@ -33,7 +33,7 @@
 
 /* ----------------------------------------------------------------------------
  * Hybrid Boot Menu Layout Parameters (80x60 text grid coordinates)
- *   Tuned for the dark mid-lower-left region of images/boot_menu_background.bmp
+ *   Tuned for the dark mid-lower-left region of internal/bios/assets/boot_menu_background.bmp
  *   (underneath the upper-left "Oasis32" logo, clear of the palm tree & sand).
  *   Highlight bar begins at (BOOT_MENU_ITEM_COL - 1) and spans
  *   BOOT_MENU_HILITE_WIDTH columns.
@@ -401,7 +401,7 @@ boot_copy_framebuf:
 /* ----------------------------------------------------------------------------
  * boot_draw_splash():
  *   Copies the 38,400-byte (9,600-word) Flash-resident splash bitmap
- *   (`bios_splash_fb` from `bios/src/splash.S`) into VIDEO_FRAMEBUF_BASE,
+ *   (`bios_splash_fb` from `internal/bios/src/splash.S`) into VIDEO_FRAMEBUF_BASE,
  *   then overlays a 5-pixel white outer border (0,0)-(639,479) to aid
  *   DVI monitor/capture-card active-frame lock-on after reset.
  * ---------------------------------------------------------------------------- */

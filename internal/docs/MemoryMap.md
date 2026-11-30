@@ -1,7 +1,7 @@
 # Oasis32 — Internal System Memory Map
 
 > [!NOTE]
-> This is an **inward-facing architectural reference** covering both the public Oasis32 ABI regions (`include/abi/memory_map.h`) and BIOS-private RP2350 silicon internals (`bios/internal/bios_ram.h`, `bios/internal/bios_flash.h`). The user-facing `docs/ProgrammersReference.md` will expose only the public User SRAM and Video Buffer contracts.
+> This is an **inward-facing architectural reference** covering both the public Oasis32 ABI regions (`include/abi/memory_map.h`) and BIOS-private RP2350 silicon internals (`internal/bios/include/bios_ram.h`, `internal/bios/include/bios_flash.h`). The user-facing `docs/ProgrammersReference.md` will expose only the public User SRAM and Video Buffer contracts.
 
 ---
 
@@ -78,7 +78,7 @@ The RP2350 decodes top-level bus destinations on `addr[31:28]` across its AHB5 c
 
 ---
 
-### 2.2 BIOS-Private State in USB DPRAM (`0x5010_0000`–`0x5010_0FFF`, `bios/internal/bios_ram.h`)
+### 2.2 BIOS-Private State in USB DPRAM (`0x5010_0000`–`0x5010_0FFF`, `internal/bios/include/bios_ram.h`)
 
 Because Oasis32 uses the CH9350 ASIC for keyboard/mouse and CP2102N for serial, the RP2350's on-chip USB controller remains disabled and its **4,096-byte dual-port SRAM (`USBCTRL_DPRAM_BASE = 0x5010_0000`)** is available as general-purpose data RAM (`rp2350-datasheet.pdf §12.7.1.1.3, pp. 1058–1059`).
 
@@ -97,7 +97,7 @@ Because Oasis32 uses the CH9350 ASIC for keyboard/mouse and CP2102N for serial, 
 
 ---
 
-### 2.3 Scratchpad SRAM — Banks 8 & 9 (`bios/internal/bios_ram.h`)
+### 2.3 Scratchpad SRAM — Banks 8 & 9 (`internal/bios/include/bios_ram.h`)
 
 Unlike Main SRAM Banks 0–7 (which are 4-way word-striped across AHB masters), **Banks 8 and 9 are non-striped 4 KB SRAM blocks** (`rp2350-datasheet.pdf §4.2, p. 312`), giving each core contention-free private access:
 
@@ -132,7 +132,7 @@ Unlike a 6502 (where hardware forces IRQs onto the single `$0100–$01FF` stack)
 
 ## 4. XIP Flash Layout (`0x1000_0000`–`0x103F_FFFF`, 4 MB)
 
-The Stage-1 System ROM executes directly from external QSPI Flash via the 16 KB 2-way XIP cache (`rp2350-datasheet.pdf §2.2.2, p. 26`), controlled by `bios/ld/bios.ld.S` and `bios/internal/bios_flash.h`:
+The Stage-1 System ROM executes directly from external QSPI Flash via the 16 KB 2-way XIP cache (`rp2350-datasheet.pdf §2.2.2, p. 26`), controlled by `internal/bios/ld/bios.ld.S` and `internal/bios/include/bios_flash.h`:
 
 | Offset from `0x1000_0000` | Contents | Architectural Constraint |
 |:---|:---|:---|
@@ -147,4 +147,4 @@ The Stage-1 System ROM executes directly from external QSPI Flash via the 16 KB 
 * **Total On-Chip RAM Used:** `524 KB` (`536,576` B) = `512 KB` Main SRAM + `8 KB` Scratchpad SRAM + `4 KB` USB DPRAM.
 * **Main SRAM (512 KB — 100% Public / User-Facing):** `456 KB` contiguous User SRAM + `56 KB` Public Video Memory (`FRAMEBUF`, `FONT_RAM`, `TEXT_BUF`, `TEXT_ATTR`, `VIDEO_CTRL`, `SPRITE_OAM`, `SPRITE_PAT`). Zero BIOS-private data lives in Main SRAM.
 * **Strictly BIOS-Private (`12 KB` total):** `8 KB` Scratchpad SRAM (Banks 8–9 stacks & Core 1 scanline buffers) + `4 KB` USB DPRAM (`0x5010_0000`–`0x5010_0FFF`, all BIOS driver state & buffers).
-* **Single Source of Truth:** All public constants live in `include/abi/memory_map.h` (consumed by both `bios/` and `disks/` via preprocessed `.ld.S` scripts); all private offsets live in `bios/internal/bios_ram.h` and `bios/internal/bios_flash.h`.
+* **Single Source of Truth:** All public constants live in `include/abi/memory_map.h` (consumed by both `internal/bios/` and `disks/` via preprocessed `.ld.S` scripts); all private offsets live in `internal/bios/include/bios_ram.h` and `internal/bios/include/bios_flash.h`.

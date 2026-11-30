@@ -8,7 +8,7 @@
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * Reference: docs/VideoArchitecture.md, docs/BootBehavior.md
+ * Reference: docs/ProgrammersReference.md §5–§6, internal/docs/VideoArchitecture.md
  * ============================================================================
  */
 

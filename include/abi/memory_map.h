@@ -8,7 +8,7 @@
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *       No GAS .equ directives, no C types, and no U/UL integer suffixes.
  *
- * Reference: docs/MemoryMap.md §2.1, docs/VideoArchitecture.md §2
+ * Reference: docs/ProgrammersReference.md §2, internal/docs/MemoryMap.md §2.1
  * ============================================================================
  */
 

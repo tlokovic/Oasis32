@@ -26,7 +26,7 @@ endif()
 set(PICO_BOARD pico2 CACHE STRING "Board type")
 
 # Pull in Raspberry Pi Pico SDK (must be before project)
-include(pico_sdk_import.cmake)
+include(cmake/pico_sdk_import.cmake)
 
 project(Pico2DesertIsland C CXX ASM)
 
@@ -36,5 +36,5 @@ pico_sdk_init()
 # Oasis32 shared ABI target & bare-metal build helpers
 include(cmake/oasis32.cmake)
 
-add_subdirectory(bios)
+add_subdirectory(internal/bios)
 add_subdirectory(disks)

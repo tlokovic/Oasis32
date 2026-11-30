@@ -11,7 +11,7 @@
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * Reference: docs/ExecutionModel.md §5
+ * Reference: docs/ProgrammersReference.md §4 & §6, internal/docs/ExecutionModel.md §5
  * ============================================================================
  */
 

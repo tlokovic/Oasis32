@@ -1,11 +1,11 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Vectored mtvec Trap Table & ecall ABI Dispatcher
+ * Oasis32 Stage-1 BIOS â€” Vectored mtvec Trap Table & ecall ABI Dispatcher
  * ============================================================================
  * Installs the RP2350 Hazard3 Vectored Mode (MODE=1) trap table in .text.mtvec
- * (256-byte aligned inside the first 4 KB of Flash, bios/ld/bios.ld.S).
+ * (256-byte aligned inside the first 4 KB of Flash, internal/bios/ld/bios.ld.S).
  *
- * Trap Routing (docs/ExecutionModel.md §3 & §5):
+ * Trap Routing (internal/docs/ExecutionModel.md Â§3 & Â§5):
  *   - BASE + 0x00 (Sync exceptions):
  *       * mcause == 11 (M-mode ecall) -> Resident BIOS ABI Dispatcher
  *         - Saves ra, mepc+4, mstatus on caller's stack (16-byte aligned)
@@ -17,8 +17,8 @@
  *       * Core 0 peripheral IRQs (IRQ 34 / UART1_IRQ; swaps sp <-> mscratch)
  *
  * References:
- *   - riscv-privileged.pdf §3.1.6-§3.1.12 (mstatus, mtvec, mepc, mcause)
- *   - docs/ExecutionModel.md §3, §5
+ *   - riscv-privileged.pdf Â§3.1.6-Â§3.1.12 (mstatus, mtvec, mepc, mcause)
+ *   - internal/docs/ExecutionModel.md Â§3, Â§5
  * ============================================================================
  */
 

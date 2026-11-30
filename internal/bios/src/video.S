@@ -1,11 +1,11 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Core 1 Video Coprocessor (HSTX 640x480 @ 60 Hz 1 bpp)
+ * Oasis32 Stage-1 BIOS â€” Core 1 Video Coprocessor (HSTX 640x480 @ 60 Hz 1 bpp)
  * ============================================================================
  * Launches RP2350 Core 1 as Oasis32's dedicated, hidden Video Coprocessor:
  *   - Core 0 (`video_init`): clears public FRAMEBUF (0x20072000, 38,400 B),
  *     wakes Core 1 via the Boot ROM SIO FIFO handshake (rp2350-datasheet.pdf
- *     §5.3, pp. 345-347), and waits for Core 1's ready acknowledgement.
+ *     Â§5.3, pp. 345-347), and waits for Core 1's ready acknowledgement.
  *   - Core 1 (`core1_video_entry`): owns Scratchpad Bank 9 (0x20081000-1FFF),
  *     HSTX (GP12-GP19), and ping-pong DMA channels 0 & 1 (DREQ_HSTX = 52).
  *     Streams 640x480 @ 60 Hz DVI by copying each active scanline from
@@ -25,10 +25,10 @@
  *     VIDEO_CTRL.LATCH_OAM (bit 0) is set, or live beam-racing when clear.
  *
  * Primary References:
- *   - docs/VideoArchitecture.md §2, §4
- *   - docs/MemoryMap.md §2.1-§2.3
- *   - rp2350-datasheet.pdf §3.1.4 (SIO FIFO), §3.8.6.3 (h3.unblock),
- *     §5.3 (Launching Core 1), §12.6.10 (DMA), §12.11.7 (HSTX)
+ *   - internal/docs/VideoArchitecture.md Â§2, Â§4
+ *   - internal/docs/MemoryMap.md Â§2.1-Â§2.3
+ *   - rp2350-datasheet.pdf Â§3.1.4 (SIO FIFO), Â§3.8.6.3 (h3.unblock),
+ *     Â§5.3 (Launching Core 1), Â§12.6.10 (DMA), Â§12.11.7 (HSTX)
  * ============================================================================
  */
 
@@ -61,7 +61,7 @@
 /* Pad clear/set masks for GP12-GP19 DVI pins */
 #define PADS_ISO_OD_MASK            (PADS_ISO_BIT | PADS_OD_BIT)
 
-/* Hazard3 Xh3power event signal hint (rp2350-datasheet.pdf §3.8.6.3.2, p. 270) */
+/* Hazard3 Xh3power event signal hint (rp2350-datasheet.pdf Â§3.8.6.3.2, p. 270) */
 .macro h3_unblock
     slt     x0, x0, x1
 .endm
@@ -110,7 +110,7 @@ video_init:
     sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
 
     /* 2. Build 6-word Core 1 launch sequence in stack/rodata-free registers.
-     *    We store the 6 words on Core 0's stack at 0(sp)..20(sp) — Wait:
+     *    We store the 6 words on Core 0's stack at 0(sp)..20(sp) â€” Wait:
      *    our frame has 0(sp)..11(sp) free, so expand? Better: use a small
      *    indexed table in .rodata! (All 6 words are link-time constants.) */
     li      s0, SIO_BASE
@@ -411,7 +411,7 @@ wait_dma_ch:
     li      s3, 1                       /* vactive_cmdlist_posted = 1 */
 
     /* Compose active scanline y = (v_scanline - 45) into Bank 9 buffer s4
-     * in 4 deterministic layers (docs/VideoArchitecture.md §5.3):
+     * in 4 deterministic layers (internal/docs/VideoArchitecture.md Â§5.3):
      *   1. FRAMEBUF (20 words = 80 bytes)
      *   2. Behind-text sprites (BEHIND_TEXT = 1, Slot 15 -> Slot 0)
      *   3. TEXT_BUF / FONT_RAM (OR-composited across 80 columns)
@@ -963,7 +963,7 @@ core1_trap_halt:
 .section .rodata, "a"
 .p2align 2
 
-/* Boot ROM Core 1 launch sequence (rp2350-datasheet.pdf §5.3, p. 347) */
+/* Boot ROM Core 1 launch sequence (rp2350-datasheet.pdf Â§5.3, p. 347) */
 core1_launch_seq:
     .word   0
     .word   0

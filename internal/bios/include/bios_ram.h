@@ -1,8 +1,8 @@
 /*
  * ============================================================================
- * Oasis32 BIOS Private — Scratchpad SRAM & USB DPRAM Layout
+ * Oasis32 BIOS Private â€” Scratchpad SRAM & USB DPRAM Layout
  * ============================================================================
- * PRIVATE TO bios/ — NEVER exposed to disks/ or docs/ProgrammersReference.md.
+ * PRIVATE TO internal/bios/ â€” NEVER exposed to disks/ or docs/ProgrammersReference.md.
  *
  * All BIOS-private stacks, scanline buffers, and driver state live strictly in
  * Scratchpad Banks 8-9 (8 KB) and USB DPRAM (4 KB), leaving 100% of Main SRAM
@@ -10,7 +10,7 @@
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * Reference: docs/MemoryMap.md §2.2-§2.3
+ * Reference: internal/docs/MemoryMap.md Â§2.2-Â§2.3
  * ============================================================================
  */
 

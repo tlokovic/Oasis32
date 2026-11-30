@@ -9,7 +9,7 @@
 #   4. `oasis32_add_disk_executable(...)` for Stage-2 SD payloads (strictly
 #      isolated to `oasis32_abi` and `include/ld/sd_payload.ld.S`).
 #
-# Reference: docs/BootBehavior.md §5.3-§5.4
+# Reference: internal/docs/BootBehavior.md §5.3-§5.4
 # =============================================================================
 
 include_guard(GLOBAL)
@@ -90,9 +90,9 @@ function(oasis32_add_bios_executable TARGET_NAME)
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _bios_ld
-        TEMPLATE     "${CMAKE_SOURCE_DIR}/bios/ld/bios.ld.S"
+        TEMPLATE     "${CMAKE_SOURCE_DIR}/internal/bios/ld/bios.ld.S"
         OUTPUT_NAME  "${TARGET_NAME}.ld"
-        INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/bios/internal"
+        INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/internal/bios/include"
     )
 
     add_executable(${TARGET_NAME} ${_sources} "${_bios_ld}")
@@ -100,7 +100,7 @@ function(oasis32_add_bios_executable TARGET_NAME)
     # BIOS sees both the public ABI and its own PRIVATE internal hardware maps.
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi)
     target_include_directories(${TARGET_NAME} PRIVATE
-        "${CMAKE_SOURCE_DIR}/bios/internal"
+        "${CMAKE_SOURCE_DIR}/internal/bios/include"
     )
 
     set_target_properties(${TARGET_NAME} PROPERTIES
@@ -152,7 +152,7 @@ function(oasis32_add_disk_executable TARGET_NAME)
 
     add_executable(${TARGET_NAME} ${_sources} "${_disk_ld}")
 
-    # STRICT BOUNDARY: Disks link ONLY against oasis32_abi (never bios/internal).
+    # STRICT BOUNDARY: Disks link ONLY against oasis32_abi (never internal/bios/include).
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi)
 
     set_target_properties(${TARGET_NAME} PROPERTIES

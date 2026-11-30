@@ -1,8 +1,8 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 System ROM (BIOS) — Preprocessed Linker Script Template
+ * Oasis32 Stage-1 System ROM (BIOS) â€” Preprocessed Linker Script Template
  * ============================================================================
- * Preprocessed at build time via `gcc -E -P -x c` using bios/internal/ headers.
+ * Preprocessed at build time via `gcc -E -P -x c` using internal/bios/include/ headers.
  *
  * Key invariants enforced here:
  *   1. .text.boot sits at 0x10000000 (lowest flash address, default entry).
@@ -11,7 +11,7 @@
  *   4. ZERO BIOS sections are placed in Main SRAM (0x20000000-0x2007FFFF);
  *      all private BIOS RAM lives in Scratchpad Banks 8-9 and USB DPRAM.
  *
- * Reference: docs/MemoryMap.md §4, docs/ExecutionModel.md §3
+ * Reference: internal/docs/MemoryMap.md Â§4, internal/docs/ExecutionModel.md Â§3
  * ============================================================================
  */
 
