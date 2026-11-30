@@ -56,6 +56,9 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
 *  For the internal Flash and RAM layout, see [Memory Map](docs/MemoryMap.md).
 
 ## Demo Programs
+
+Oasis32 comes with a collection of disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial. In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card. (Or, within MultiBoot, `Write active slot from serial`.)
+
 * **[disks/multiboot](disks/multiboot):** A disk manager that treats a single large-capacity SD card as a collection of smaller, isolated 512 MiB virtual disk slots.
 * **[disks/hello_world](disks/hello_world):** A minimal starter `.oa32` payload that clears the screenand prints `"Hello world!"` via the BIOS text console syscalls.
 * **[disks/paint_demo](disks/paint_demo):** An interactive monochrome bitmap paint program demonstrating the use of keyboard, mouse, sprites, and bitmap graphics.
