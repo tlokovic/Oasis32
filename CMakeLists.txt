@@ -1,37 +1,11 @@
-# Generated Cmake Pico project file
+cmake_minimum_required(VERSION 3.20)
 
-cmake_minimum_required(VERSION 3.13)
-
-set(CMAKE_C_STANDARD 11)
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-# Initialise pico_sdk from installed location
-# (note this can come from environment, CMake cache etc)
-
-# == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
-if(WIN32)
-    set(USERHOME $ENV{USERPROFILE})
-else()
-    set(USERHOME $ENV{HOME})
+# Default to Oasis32's bare-metal RISC-V toolchain unless overridden on CLI/kit.
+if (NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+    set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/riscv32_toolchain.cmake")
 endif()
-set(sdkVersion 2.3.1)
-set(toolchainVersion RISCV_PICO_2_3_1_0)
-set(picotoolVersion 2.3.1)
-set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
-if (EXISTS ${picoVscode})
-    include(${picoVscode})
-endif()
-# ====================================================================================
-set(PICO_BOARD pico2 CACHE STRING "Board type")
 
-# Pull in Raspberry Pi Pico SDK (must be before project)
-include(cmake/pico_sdk_import.cmake)
-
-project(Pico2DesertIsland C CXX ASM)
-
-# Initialise the Raspberry Pi Pico SDK
-pico_sdk_init()
+project(Oasis32 LANGUAGES C ASM)
 
 # Oasis32 shared ABI target & bare-metal build helpers
 include(cmake/oasis32.cmake)

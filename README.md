@@ -46,7 +46,23 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
   * Cross-assemble an Oasis32 disk image on a modern machine, then send it over USB serial to:
     * Boot directly from the received disk image; OR
     * Write the received disk image to an SD card for future use
-  
+
+## Requirements
+
+### Hardware
+For components and details on the physical build, see [`internal/docs/Hardware.md`](internal/docs/Hardware.md).
+
+### Host-Side Software
+Currently all Oasis32 programs are cross-compiled from a modern host. You will need:
+
+* **RISC-V 32-bit GCC Toolchain** (`riscv32-pico-elf-gcc` or `riscv32-unknown-elf-gcc`, plus `objcopy` and `objdump`; Hazard3 RP2350 support is required to build the BIOS)
+* **CMake** (3.20+) and **Ninja**
+* **`picotool`** (for converting `oasis32_bios.elf` into a flashable `.uf2` image)
+* **Python 3** (used by build scripts in `cmake/` for bitmap conversion, `.oa32` CRC-32 stamping, and serial uploading)
+* **`pyserial`** (required for the `send_*` serial upload targets; install with `pip install pyserial`)
+
+The easiest way to get the compiler, CMake, Ninja, and `picotool` is to install the **Raspberry Pi Pico extension** in VS Code or Antigravity IDE—it installs those tools automatically under `~/.pico-sdk/`, where `cmake/riscv32_toolchain.cmake` and `cmake/oasis32.cmake` pick them up automatically. Because Oasis32 is baremetal RISC-V assembly, it does not actually link to the Pico SDK libraries, it just uses the toolchain.
+
 ## Project Structure
 
 Everything outside `internal/` is the public programmer-facing side of Oasis32; everything inside `internal/` is "behind the curtain" (RP2350 hardware details and the Flash-resident BIOS implementation):

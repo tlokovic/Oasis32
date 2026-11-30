@@ -1,15 +1,6 @@
 [
     {
-        "name": "Pico",
-        "compilers": {
-            "C": "${command:raspberry-pi-pico.getCompilerPath}",
-            "CXX": "${command:raspberry-pi-pico.getCxxCompilerPath}"
-        },
-        "environmentVariables": {
-            "PATH": "${command:raspberry-pi-pico.getEnvPath};${env:PATH}"
-        },
-        "cmakeSettings": {
-            "Python3_EXECUTABLE": "${command:raspberry-pi-pico.getPythonPath}"
-        }
+        "name": "Oasis32 RISC-V",
+        "toolchainFile": "${workspaceFolder}/cmake/riscv32_toolchain.cmake"
     }
 ]
