@@ -68,8 +68,8 @@ Stage-2 code does **not** need any special interrupt-safety boilerplate—it sim
 2. **Isolated IRQ Stack via `mscratch`:** Core 0's BIOS permanently stores the top of its dedicated IRQ stack in `mscratch` (`riscv-privileged.pdf §3.1.10, p. 52`), backed by non-striped Scratchpad SRAM Bank 8 (`0x2008_0000`–`0x2008_0FFF`, `rp2350-datasheet.pdf §4.2, p. 312`; Bank 9 is reserved for Core 1's Video Coprocessor stack). On IRQ entry, the handler executes `csrrw sp, mscratch, sp` to switch onto its private stack, and swaps back before `mret`. Because hardware interrupts never touch the user's `sp`, user code never has to reserve extra stack headroom for BIOS ISRs.
 
 ### 4.3 Event Delivery to User Code
-* **Phase 3 (Primary Model — BIOS-Buffered Polling):** BIOS ISRs service real-time hardware (DVI DMA scanlines, VSYNC frame counter, and any interrupt-buffered I/O), while user software polls events cleanly through BIOS `ecall` services (e.g., `WAIT_VSYNC`, `KEY_POLL`, `MOUSE_POLL`, `TIME_US`, `SERIAL_GETC`).
-* **Phase 4+ (Optional Extension — BIOS-Managed Hooks):** If future OS or game software needs asynchronous notification (such as a VSYNC or timer tick callback), the BIOS can expose registration calls (e.g., `SET_VSYNC_HOOK`) where the BIOS retains ownership of `mtvec`, services hardware first, and invokes the registered user callback safely.
+* **Primary Model (BIOS-Buffered Polling):** BIOS ISRs service real-time hardware (DVI DMA scanlines, VSYNC frame counter, and interrupt-buffered I/O), while user software polls events cleanly through BIOS `ecall` services (e.g., `BIOS_VIDEO_WAIT_VSYNC`, `BIOS_KEYBOARD_TRY_READ`, `BIOS_MOUSE_POS_TRY_READ`, `BIOS_TIME_US`, `BIOS_SERIAL_TRY_READ`).
+* **Optional Future Extension (BIOS-Managed Hooks):** If future OS or game software needs asynchronous notification (such as a VSYNC or timer tick callback), the BIOS can expose registration calls (e.g., `SET_VSYNC_HOOK`) where the BIOS retains ownership of `mtvec`, services hardware first, and invokes the registered user callback safely.
 
 ---
 

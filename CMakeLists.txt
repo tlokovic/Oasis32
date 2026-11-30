@@ -36,7 +36,5 @@ pico_sdk_init()
 # Oasis32 shared ABI target & bare-metal build helpers
 include(cmake/oasis32.cmake)
 
-add_subdirectory(test_harness/cpp)
-add_subdirectory(test_harness/asm)
 add_subdirectory(bios)
 add_subdirectory(disks)

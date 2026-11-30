@@ -190,8 +190,6 @@ Oasis32/
     └── ...
 ```
 
-*(Note: `test_harness/` from Phases 1–2 is preserved unmodified as a standalone hardware-verification reference.)*
-
 ### 5.2 Visibility Boundaries
 
 * **Public ABI (`include/`):** Holds only the stable binary contract shared between Stage 1 (BIOS) and Stage 2 (SD payloads)—memory map boundaries, LBA 0 boot header layout, BIOS ABI entry points/service IDs, public device constants, and the shared SD payload linker template. Changes here are treated as breaking contracts.

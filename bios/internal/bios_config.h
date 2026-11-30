@@ -6,7 +6,7 @@
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * All divisors verified against 12 MHz XOSC -> 126.000 MHz PLL_SYS in Phase 2.
+ * All divisors are derived for 12 MHz XOSC -> 126.000 MHz PLL_SYS.
  * ============================================================================
  */
 

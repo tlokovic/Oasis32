@@ -6,7 +6,7 @@
  * Boot ROM entry). .picobin_block sits immediately after, well inside the
  * Boot ROM's 4 KB scan window (rp2350-datasheet.pdf §5.9.5, p. 390).
  *
- * Unlike Phase 2, zero BIOS state lives in Main SRAM (0x20000000-0x2007FFFF):
+ * Zero BIOS state lives in Main SRAM (0x20000000-0x2007FFFF):
  *   - Core 0 boot/IRQ stack lives in Scratchpad Bank 8 (__core0_stack_top)
  *   - BIOS driver state lives in the 4 KB USB DPRAM (0x50100000-0x50100FFF)
  * ============================================================================

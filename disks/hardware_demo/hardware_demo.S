@@ -2,8 +2,8 @@
  * ============================================================================
  * Oasis32 Hardware Demo — Standalone Bootable Diagnostic Disk
  * ============================================================================
- * Reconstructs the Phase 2 test harness behaviors strictly through the public
- * Oasis32 BIOS ecall ABI (`include/abi/bios_abi.h`, `include/abi/devices.h`),
+ * Exercises all Oasis32 hardware peripherals concurrently strictly through the
+ * public Oasis32 BIOS ecall ABI (`include/abi/bios_abi.h`, `include/abi/devices.h`),
  * with ZERO direct hardware register access or `bios/internal/` includes.
  *
  * Self-Detecting SD Card Safety:

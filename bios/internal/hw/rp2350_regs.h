@@ -24,7 +24,7 @@
 #define ATOMIC_CLR                  0x3000
 
 /* ----------------------------------------------------------------------------
- * Peripheral Base Addresses (validated on RP2350 silicon in Phase 2)
+ * RP2350 Peripheral Base Addresses
  * ---------------------------------------------------------------------------- */
 #define CLOCKS_BASE                 0x40010000  /* §8.1.7, p. 481 */
 #define PSM_BASE                    0x40018000  /* §7.4.4, p. 455 */

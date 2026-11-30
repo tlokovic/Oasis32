@@ -14,7 +14,7 @@
  *     line buffer to HSTX_FIFO. Increments BIOS_VSYNC_COUNT_ADDR once per
  *     frame at the start of VBLANK.
  *
- * Scope (Phase 3b — Full Video Coprocessor: Bitmap + Text/Attr + Sprites):
+ * Video Coprocessor Capabilities (Bitmap + Text/Attr + Sprites):
  *   - 4-layer scanline compositing in Bank 9 ping-pong line buffers:
  *       1. FRAMEBUF (640x480 1 bpp)
  *       2. Behind-text sprites (BEHIND_TEXT=1, OAM Slot 15 -> Slot 0)
