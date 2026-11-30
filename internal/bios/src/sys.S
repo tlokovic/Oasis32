@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS â€” System Control Services (BIOS_BLK_SYS, 0x00-0x0F)
+ * Oasis32 BIOS — System Control Services (BIOS_BLK_SYS, 0x00-0x0F)
  * ============================================================================
  * Exposes:
  *   - sys_version              ()          -> a0 = (major<<16)|(minor<<8)|patch
@@ -8,9 +8,9 @@
  *   - sys_set_os_ecall_handler (a0=fn_ptr) -> a0 = ERR_OK or ERR_INVALID_ARG
  *
  * References:
- *   - rp2350-datasheet.pdf Â§7.4.4 (PSM_WDSEL, pp. 455-458)
- *   - rp2350-datasheet.pdf Â§12.9.6 (WATCHDOG_CTRL.TRIGGER, pp. 1107-1108)
- *   - internal/docs/ExecutionModel.md Â§5.2 (OS ecall extension hook)
+ *   - rp2350-datasheet.pdf §7.4.4 (PSM_WDSEL, pp. 455-458)
+ *   - rp2350-datasheet.pdf §12.9.6 (WATCHDOG_CTRL.TRIGGER, pp. 1107-1108)
+ *   - internal/docs/ExecutionModel.md §5.2 (OS ecall extension hook)
  * ============================================================================
  */
 

@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS â€” Default 8x8 CP437 Bitmap Font & RAM Loader
+ * Oasis32 BIOS — Default 8x8 CP437 Bitmap Font & RAM Loader
  * ============================================================================
  * Public-domain IBM Code Page 437 (256 glyphs x 8 bytes = 2,048 bytes) stored
  * in XIP Flash (.rodata) in glyph-major order: font[char * 8 + row].
@@ -9,12 +9,12 @@
  *   Each `font_row "..###..."` row is written visually LEFT-TO-RIGHT using
  *   `#` (lit pixel) and `.` (dark pixel). At assemble time, the `font_row`
  *   macro iterates left-to-right via GAS `.irpc`, mapping character 0 to
- *   bit 0 (LSB) and character 7 to bit 7 (MSB) â€” Oasis32 native HSTX
- *   LSB-left pixel order â€” so Core 1 scanline compositing is a single
+ *   bit 0 (LSB) and character 7 to bit 7 (MSB) — Oasis32 native HSTX
+ *   LSB-left pixel order — so Core 1 scanline compositing is a single
  *   zero-overhead bitwise OR with FRAMEBUF.
  *
  * References:
- *   - internal/docs/VideoArchitecture.md Â§2-Â§3
+ *   - internal/docs/VideoArchitecture.md §2-§3
  *   - include/abi/memory_map.h (VIDEO_FONT_RAM_BASE = 0x2007B600, 2,048 B)
  * ============================================================================
  */

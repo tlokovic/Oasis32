@@ -2,7 +2,7 @@
  * ============================================================================
  * Oasis32 MultiBoot — Multi-Slot SD Disk Switcher (disks/multiboot)
  * ============================================================================
- * Standalone Stage-2 bootable disk launcher that partitions a single SD card
+ * Standalone bootable disk launcher that partitions a single SD card
  * into up to 512 fixed-size 512 MiB (1 << 20 = 1,048,576 sectors) virtual disk
  * slots, each hosting an independent "OA32" image.
  *

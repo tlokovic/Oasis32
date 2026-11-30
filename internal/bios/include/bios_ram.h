@@ -1,8 +1,8 @@
 /*
  * ============================================================================
- * Oasis32 BIOS Private â€” Scratchpad SRAM & USB DPRAM Layout
+ * Oasis32 BIOS Private — Scratchpad SRAM & USB DPRAM Layout
  * ============================================================================
- * PRIVATE TO internal/bios/ â€” NEVER exposed to disks/ or docs/ProgrammersReference.md.
+ * PRIVATE TO internal/bios/ — NEVER exposed to disks/ or docs/ProgrammersReference.md.
  *
  * All BIOS-private stacks, scanline buffers, and driver state live strictly in
  * Scratchpad Banks 8-9 (8 KB) and USB DPRAM (4 KB), leaving 100% of Main SRAM
@@ -10,7 +10,7 @@
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * Reference: internal/docs/MemoryMap.md Â§2.2-Â§2.3
+ * Reference: internal/docs/MemoryMap.md §2.2-§2.3
  * ============================================================================
  */
 
@@ -22,7 +22,7 @@
  *   - 0x20080000-0x20080BFF (3 KB): Core 0 foreground BIOS/boot-menu stack
  *   - 0x20080C00-0x20080FFF (1 KB): Core 0 private IRQ stack (mscratch)
  * Keeping these disjoint ensures Core 0 IRQs never clobber foreground BIOS
- * frames (e.g. hardware_demo / boot menu) before a Stage-2 payload runs.
+ * frames (e.g. hardware_demo / boot menu) before a disk image runs.
  * ---------------------------------------------------------------------------- */
 #define BIOS_SCRATCH8_BASE          0x20080000
 #define BIOS_SCRATCH8_SIZE          0x00001000

@@ -521,7 +521,7 @@ Because every valid data byte (`0..255`), count, coordinate, status bitmask, and
 | **`ERR_IO`** | `-5` | Hardware or peripheral I/O failure (e.g., SD card initialization, CRC, or block transfer timeout error). |
 | **`ERR_NO_DEVICE`** | `-6` | Removable device not present or not yet initialized (e.g., no SD card inserted, or `BIOS_SD_INIT` has not succeeded since insertion). |
 
-*(Note: `ERR_EMPTY` and `ERR_BUSY` represent normal non-blocking polling outcomes rather than fatal faults. Stage-2 operating systems registering custom syscalls at `a7 >= 0x0100` are encouraged—though not required—to follow the same `a0 >= 0` / `a0 < 0` convention.)*
+*(Note: `ERR_EMPTY` and `ERR_BUSY` represent normal non-blocking polling outcomes rather than fatal faults. Operating systems registering custom syscalls at `a7 >= 0x0100` are encouraged—though not required—to follow the same `a0 >= 0` / `a0 < 0` convention.)*
 
 #### Exceptions to the Signed Return Convention
 
@@ -887,7 +887,7 @@ Each service entry below uses a uniform format: **Service ID**, **Inputs**, **Ou
 * **Outputs:** `a0` = `ERR_OK` (`0`) on success, or negative error code.
 * **Behavior:** Non-blocking.
 * **Errors:** `ERR_INVALID_ARG` (`-2`) if `fn_ptr != 0` and either `(fn_ptr & 1) != 0` (not 2-byte aligned) or `fn_ptr` lies outside `[USER_RAM_BASE, USER_STACK_TOP - 2]`.
-* **Notes:** Registers or clears the Stage-2 OS dispatcher for all `ecall` invocations with unsigned `a7 >= OS_SVC_BASE` (`0x0100`). On `ERR_INVALID_ARG`, any previously installed handler remains active. See §4.4 for the full handler entry/return and re-entrancy contract.
+* **Notes:** Registers or clears the OS syscall dispatcher for all `ecall` invocations with unsigned `a7 >= OS_SVC_BASE` (`0x0100`). On `ERR_INVALID_ARG`, any previously installed handler remains active. See §4.4 for the full handler entry/return and re-entrancy contract.
 
 ---
 

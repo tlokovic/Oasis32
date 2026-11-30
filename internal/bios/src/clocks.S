@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Clock Tree & PLL_SYS Bring-Up (126.000 MHz)
+ * Oasis32 BIOS — Clock Tree & PLL_SYS Bring-Up (126.000 MHz)
  * ============================================================================
  * Switches from boot ROSC -> 12 MHz XOSC -> 126.000 MHz PLL_SYS and routes
  * clk_sys, clk_peri, and clk_hstx to 126.000 MHz (exact 25.2 MHz DVI pixel

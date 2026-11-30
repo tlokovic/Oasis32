@@ -5,8 +5,8 @@
 #   1. `oasis32_abi` (INTERFACE target) exposing ONLY `include/` (public ABI).
 #   2. `oasis32_preprocess_ld(...)` to preprocess `.ld.S` templates into `.ld`
 #      scripts using `gcc -E -P -x c` with Ninja-compatible `DEPFILE` tracking.
-#   3. `oasis32_add_bios_executable(...)` for Stage-1 BIOS (XIP Flash + UF2).
-#   4. `oasis32_add_disk_executable(...)` for Stage-2 SD payloads (strictly
+#   3. `oasis32_add_bios_executable(...)` for the Flash-resident BIOS (XIP + UF2).
+#   4. `oasis32_add_disk_executable(...)` for bootable disk images (strictly
 #      isolated to `oasis32_abi` and `include/ld/sd_payload.ld.S`).
 #
 # Reference: internal/docs/BootBehavior.md §5.3-§5.4
@@ -81,7 +81,7 @@ function(oasis32_preprocess_ld)
 endfunction()
 
 # -----------------------------------------------------------------------------
-# 3. Stage-1 BIOS Executable Helper (Flash-resident, private HW access)
+# 3. BIOS Executable Helper (Flash-resident, private HW access)
 # -----------------------------------------------------------------------------
 # Usage:
 #   oasis32_add_bios_executable(<target> <src1.S> [<src2.S> ...])
@@ -136,7 +136,7 @@ function(oasis32_add_bios_executable TARGET_NAME)
 endfunction()
 
 # -----------------------------------------------------------------------------
-# 4. Stage-2 SD Disk Payload Helper (Strictly Isolated to Public ABI)
+# 4. Bootable Disk Image Helper (Strictly Isolated to Public ABI)
 # -----------------------------------------------------------------------------
 # Usage:
 #   oasis32_add_disk_executable(<target> <src1.S> [<src2.S> ...])

@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Debug Serial Driver (PL011 UART0 @ 115200 8N1)
+ * Oasis32 BIOS — Debug Serial Driver (PL011 UART0 @ 115200 8N1)
  * ============================================================================
  * Exposes the four fundamental byte primitives matching BIOS_SERIAL_* ABI:
  *   - uart0_read      ()        -> a0 = byte (0..255)  [blocking]

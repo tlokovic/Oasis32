@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Status LED Driver (SIO GP26=Red, GP27=Green, GP28=Blue)
+ * Oasis32 BIOS — Status LED Driver (SIO GP26=Red, GP27=Green, GP28=Blue)
  * ============================================================================
  * Exposes the two LED primitives matching BIOS_LED_* ABI:
  *   - led_write (a0=idx, a1=state) -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)

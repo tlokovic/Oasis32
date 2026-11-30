@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-2 Disk Example — Hello World (Display)
+ * Oasis32 Disk Example — Hello World (Display)
  * ============================================================================
  * Minimal bootable .oa32 payload that clears the bitmap framebuffer and text
  * overlay, prints "Hello world!\n" to the 80x60 DVI display via the resident

@@ -1,8 +1,8 @@
 /*
  * ============================================================================
- * Oasis32 BIOS Private â€” Clock, Baud, SPI, PWM & DMA Configuration
+ * Oasis32 BIOS Private — Clock, Baud, SPI, PWM & DMA Configuration
  * ============================================================================
- * PRIVATE TO internal/bios/ â€” NEVER exposed to disks/ or docs/ProgrammersReference.md.
+ * PRIVATE TO internal/bios/ — NEVER exposed to disks/ or docs/ProgrammersReference.md.
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *

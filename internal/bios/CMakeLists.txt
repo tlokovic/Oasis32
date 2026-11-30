@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.13)
 
 # =============================================================================
-# Oasis32 Stage-1 System ROM / BIOS (XIP Flash-Resident)
+# Oasis32 Flash-resident BIOS (XIP Flash-Resident)
 # =============================================================================
 # Built via oasis32_add_bios_executable (cmake/oasis32.cmake):
 #   - Zero linked Pico SDK, C runtime, or third-party libraries

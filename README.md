@@ -78,7 +78,7 @@ Oasis32/
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
 └── internal/               # Behind the curtain: RP2350 hardware & BIOS internals
     ├── docs/               #   Hardware, boot, execution model, video & memory architecture
-    └── bios/               #   Flash-resident Stage-1 System ROM (assets/, include/, ld/, src/)
+    └── bios/               #   Flash-resident BIOS (assets/, include/, ld/, src/)
 ```
 
 ## Documentation

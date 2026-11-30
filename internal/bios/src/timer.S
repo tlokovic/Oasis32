@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Monotonic Microsecond Timer Driver (TICKS + TIMER0)
+ * Oasis32 BIOS — Monotonic Microsecond Timer Driver (TICKS + TIMER0)
  * ============================================================================
  * Configures TICKS to divide 12 MHz clk_ref by 12 -> 1 MHz (1 us) TIMER0 tick,
  * and exposes an atomic, re-entrant 64-bit microsecond read matching

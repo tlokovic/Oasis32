@@ -55,7 +55,7 @@
  *   BIOS_SYS_VERSION              ()           -> a0 = (maj<<16)|(min<<8)|pat
  *   BIOS_SYS_REBOOT               ()           -> does not return (full reset)
  *   BIOS_SYS_SET_OS_ECALL_HANDLER (a0=fn_ptr)  -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
- *     Registers (or clears with 0) the Stage-2 OS dispatcher for a7 >= 0x0100.
+ *     Registers (or clears with 0) the OS syscall dispatcher for a7 >= 0x0100.
  *     Non-zero fn_ptr must be 2-byte aligned inside User SRAM.
  */
 #define BIOS_SYS_VERSION                0x00

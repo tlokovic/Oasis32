@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-2 Disk — Video RAM Fuzz / Stress Test (churn_vram)
+ * Oasis32 Disk — Video RAM Fuzz / Stress Test (churn_vram)
  * ============================================================================
  * Standalone bootable .oa32 payload that continuously floods every byte of
  * Public Video RAM (VIDEO_RAM_BASE..VIDEO_RAM_END: FRAMEBUF, FONT_RAM,

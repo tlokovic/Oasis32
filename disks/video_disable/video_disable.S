@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-2 Disk — Per-Layer Video Disable Test (video_disable)
+ * Oasis32 Disk — Per-Layer Video Disable Test (video_disable)
  * ============================================================================
  * Interactive test disk for VIDEO_CTRL_FLAGS_OFF per-layer disable bits:
  *   - Layer 1 (Bitmap):       Outer screen border + central 256x160 checkerboard

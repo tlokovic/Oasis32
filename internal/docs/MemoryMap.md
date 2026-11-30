@@ -11,9 +11,9 @@ The RP2350 decodes top-level bus destinations on `addr[31:28]` across its AHB5 c
 
 | Physical Range | Size | Subsystem | Visibility | Role in Oasis32 | Datasheet Citation |
 |:---|:---:|:---|:---:|:---|:---|
-| `0x0000_0000`–`0x0000_7FFF` | 32 KB | Silicon Boot ROM | Private | Stage-0 mask ROM (`BOOTSEL` / `PICOBIN` loader). | `rp2350-datasheet.pdf §2.2.1, p. 26` |
-| `0x1000_0000`–`0x103F_FFFF` | 4 MB* | XIP Cached Flash | Private | Stage-1 System ROM / BIOS (Execute-In-Place). | `rp2350-datasheet.pdf §2.2.2, p. 26` |
-| `0x2000_0000`–`0x2007_1FFF` | 456 KB | Main SRAM (Banks 0–7) | **Public** | Contiguous **User SRAM** (Stage-2 code, data, stack). | `rp2350-datasheet.pdf §4.2, p. 312` |
+| `0x0000_0000`–`0x0000_7FFF` | 32 KB | Silicon Boot ROM | Private | RP2350 mask Boot ROM (`BOOTSEL` / `PICOBIN` loader). | `rp2350-datasheet.pdf §2.2.1, p. 26` |
+| `0x1000_0000`–`0x103F_FFFF` | 4 MB* | XIP Cached Flash | Private | Flash-resident BIOS (Execute-In-Place). | `rp2350-datasheet.pdf §2.2.2, p. 26` |
+| `0x2000_0000`–`0x2007_1FFF` | 456 KB | Main SRAM (Banks 0–7) | **Public** | Contiguous **User SRAM** (user code, data, stack). | `rp2350-datasheet.pdf §4.2, p. 312` |
 | `0x2007_2000`–`0x2007_FFFF` | 56 KB | Main SRAM (Bank 7) | **Public** | **Video Memory** (`FRAMEBUF`, `FONT_RAM`, `TEXT_BUF`, `TEXT_ATTR`, `VIDEO_CTRL`, `SPRITE_OAM`, `SPRITE_PAT`). | `rp2350-datasheet.pdf §4.2, p. 312` |
 | `0x2008_0000`–`0x2008_0FFF` | 4 KB | Scratchpad Bank 8 | Private | **Core 0 BIOS IRQ stack** (`mscratch`) & boot stack. | `rp2350-datasheet.pdf §4.2, p. 312` |
 | `0x2008_1000`–`0x2008_1FFF` | 4 KB | Scratchpad Bank 9 | Private | **Core 1 Video Coprocessor** ping-pong lines & stack. | `rp2350-datasheet.pdf §4.2, p. 312` |
@@ -52,7 +52,7 @@ The RP2350 decodes top-level bus destinations on `addr[31:28]` across its AHB5 c
             │  User SRAM — PUBLIC ABI (456 KB = 466,944 bytes = 0x72000)   │
             │  Contiguous, 4-way word-striped Main SRAM (Banks 0–7)        │
             │                                                              │
-            │   • Stage-2 payload .text / .rodata / .data / .bss           │
+            │   • Disk image .text / .rodata / .data / .bss                │
             │   • Dynamic heap (grows upward)                              │
             │   • User stack (starts at 0x2007_2000, grows downward)       │
             │   • (Temporarily used by BIOS Option 2 serial-to-SD buffer)  │
@@ -103,7 +103,7 @@ Unlike Main SRAM Banks 0–7 (which are 4-way word-striped across AHB masters), 
 
 | Bank | Address Range | Size | Owner & Contents |
 |:---|:---|---:|:---|
-| **Bank 8** | `0x2008_0000`–`0x2008_0FFF` | 4,096 B | **Core 0 BIOS IRQ Stack (`mscratch` = `0x2008_1000` ↓).** Also serves as Core 0's boot/menu stack prior to transferring control to a Stage-2 payload. |
+| **Bank 8** | `0x2008_0000`–`0x2008_0FFF` | 4,096 B | **Core 0 BIOS IRQ Stack (`mscratch` = `0x2008_1000` ↓).** Also serves as Core 0's boot/menu stack prior to transferring control to a disk image. |
 | **Bank 9** | `0x2008_1000`–`0x2008_109F` | 160 B | **Core 1 Ping-Pong Scanline Buffers:** Buffer A (`0x2008_1000`–`0x2008_104F`, 80 B) and Buffer B (`0x2008_1050`–`0x2008_109F`, 80 B). |
 | **Bank 9** | `0x2008_10A0`–`0x2008_11FF` | 352 B | **Core 1 HSTX DMA Command Lists** (vertical/horizontal blanking & sync command words) and Core 1 local driver state. |
 | **Bank 9** | `0x2008_1200`–`0x2008_127F` | 128 B | **Core 1 Latched OAM Copy:** Frame-latched mirror of `SPRITE_OAM` copied during VBLANK when `VIDEO_CTRL.LATCH_OAM = 1`. |
@@ -125,19 +125,19 @@ Unlike a 6502 (where hardware forces IRQs onto the single `$0100–$01FF` stack)
 * **Why three stacks?**
   1. **Core 1 Stack** is physically mandatory because Core 1 executes concurrently with Core 0.
   2. **Core 0 BIOS IRQ Stack (`mscratch`)** swaps in via `csrrw sp, mscratch, sp` (1 cycle on entry/exit, `riscv-privileged.pdf §3.1.10, p. 52`), keeping the ~72-byte RISC-V IRQ save frame off the user's stack, protecting BIOS from user stack bugs, and doubling as the Core 0 boot stack so Boot Menu Option 2 can freely stage incoming images across all 456 KB of User SRAM.
-* **Adequacy:** Both BIOS stacks (4 KB and 3.5 KB) provide **~8×–30× headroom** over worst-case call depth; the User Stack shares up to 456 KB with the Stage-2 payload.
+* **Adequacy:** Both BIOS stacks (4 KB and 3.5 KB) provide **~8×–30× headroom** over worst-case call depth; the User Stack shares up to 456 KB with the disk image.
 * **No Hardware Guard Pages in M-Mode:** Because Oasis32 runs in M-mode without an MMU or active PMP guard regions, stack overflows and most underflows **silently corrupt adjacent memory** rather than raising a hardware fault (just as on classic 8-bit machines). During BIOS bring-up/debugging, optional software **stack canaries** (pre-filling Banks 8–9 with a sentinel word like `0xDEADBEEF`) can be used to verify high-water marks.
 
 ---
 
 ## 4. XIP Flash Layout (`0x1000_0000`–`0x103F_FFFF`, 4 MB)
 
-The Stage-1 System ROM executes directly from external QSPI Flash via the 16 KB 2-way XIP cache (`rp2350-datasheet.pdf §2.2.2, p. 26`), controlled by `internal/bios/ld/bios.ld.S` and `internal/bios/include/bios_flash.h`:
+The Flash-resident BIOS executes directly from external QSPI Flash via the 16 KB 2-way XIP cache (`rp2350-datasheet.pdf §2.2.2, p. 26`), controlled by `internal/bios/ld/bios.ld.S` and `internal/bios/include/bios_flash.h`:
 
 | Offset from `0x1000_0000` | Contents | Architectural Constraint |
 |:---|:---|:---|
 | `0x0000`–`0x0FFF` (first 4 KB) | Reset entry (`_start`), `PICOBIN` `IMAGE_DEF` metadata block, and **Vectored `mtvec` table** | RP2350 Silicon Boot ROM scans the first 4 KB of Flash for a valid `IMAGE_DEF` (`rp2350-datasheet.pdf §5.9.5, p. 363`). Vectored `mtvec` base must be 256-byte aligned (`riscv-privileged.pdf §3.1.7, p. 45`). |
-| Following `.text` | Core 0 BIOS bring-up, `ecall` ABI dispatcher, peripheral drivers, interactive boot menu / raw serial loader, SD bootloader, and Core 1 Video Coprocessor code | Pure XIP code; never referenced by hardcoded address from Stage-2 payloads (all calls go through `ecall`). |
+| Following `.text` | Core 0 BIOS bring-up, `ecall` ABI dispatcher, peripheral drivers, interactive boot menu / raw serial loader, SD bootloader, and Core 1 Video Coprocessor code | Pure XIP code; never referenced by hardcoded address from disk images (all calls go through `ecall`). |
 | Following `.rodata` | Boot splash / menu strings, `ecall` dispatch jump table, and default 2 KB `8×8` boot font (copied to `FONT_RAM` at startup) | Immutable read-only data in Flash. |
 
 ---

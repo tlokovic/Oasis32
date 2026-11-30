@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Public ABI — Shared Stage-2 SD Payload Linker Script Template
+ * Oasis32 Public ABI — Shared Disk Image Linker Script Template
  * ============================================================================
  * Preprocessed at build time via `gcc -E -P -x c` with include/ on the
  * include path so User SRAM bounds and "OA32" header constants come strictly
@@ -45,7 +45,7 @@ SECTIONS
         LONG(0);                                /* +0x1C: reserved[8..11]     */
     } > BOOT_HDR
 
-    /* Stage-2 payload (emitted at file offset 32, executed at USER_RAM_BASE) */
+    /* Disk payload (emitted at file offset 32, executed at USER_RAM_BASE) */
     .text :
     {
         __payload_start = .;

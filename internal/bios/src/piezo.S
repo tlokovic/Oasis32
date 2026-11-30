@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Piezo Buzzer Driver (PWM Slice 3, Channel A on GP22)
+ * Oasis32 BIOS — Piezo Buzzer Driver (PWM Slice 3, Channel A on GP22)
  * ============================================================================
  * Configures PWM3 with DIV = 126.0 (126 MHz / 126 = 1 MHz counter tick) and
  * exposes piezo_tone(freq_hz) matching BIOS_AUDIO_TONE (0x60):

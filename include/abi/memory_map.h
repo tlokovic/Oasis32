@@ -18,7 +18,7 @@
 /* ----------------------------------------------------------------------------
  * Contiguous User SRAM (456 KB = 466,944 bytes)
  * ----------------------------------------------------------------------------
- * Stage-2 payloads are loaded and executed inside this window.
+ * User programs (disk images) are loaded and executed inside this window.
  * USER_STACK_TOP is 16-byte aligned per the RISC-V ILP32 psABI and grows
  * downward into User SRAM.
  */
@@ -30,7 +30,7 @@
 /* ----------------------------------------------------------------------------
  * Public Video Memory Block (56 KB = 57,344 bytes: 0x20072000 - 0x2007FFFF)
  * ----------------------------------------------------------------------------
- * Directly readable/writable by Stage-2 software; continuously scanned and
+ * Directly readable/writable by user programs; continuously scanned and
  * composited by the Video Coprocessor (no mode switching).
  */
 #define VIDEO_RAM_BASE          0x20072000

@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — SD Card Block Driver (PL022 SPI0 + GP6 Card Detect)
+ * Oasis32 BIOS — SD Card Block Driver (PL022 SPI0 + GP6 Card Detect)
  * ============================================================================
  * Synchronous 512-byte LBA block driver with bounded TIMER0 timeouts.
  * All SPI0 / GPIO / SD protocol details remain private to the BIOS.

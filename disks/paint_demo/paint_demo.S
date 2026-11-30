@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-2 Disk Demo — Simple Paint Program (paint_demo)
+ * Oasis32 Disk Demo — Simple Paint Program (paint_demo)
  * ============================================================================
  * Interactive monochrome bitmap paint program using strictly the public
  * Oasis32 BIOS ABI (`include/abi/`):
@@ -62,7 +62,7 @@
 .endm
 
 /* ============================================================================
- * Stage-2 Entry Point (_start)
+ * Disk Entry Point (_start)
  * ============================================================================
  * Main-loop callee-saved register assignments:
  *   s0 = cur_x       (0..639)

@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Keyboard & Mouse Driver (CH9350 over UART1, State 2)
+ * Oasis32 BIOS — Keyboard & Mouse Driver (CH9350 over UART1, State 2)
  * ============================================================================
  * Interrupt-driven driver (Core 0 Xh3irq IRQ 34 / UART1_IRQ) that parses
  * CH9350 State 2 0x57 0xAB frames (CH9350DS.PDF §7.2.3.3, pp. 9-11), strips

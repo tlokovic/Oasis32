@@ -2,7 +2,7 @@
 
 ## 1. Philosophy: A Dedicated "Video Chip" with No Mode Switching
 
-Classic 8-bit microcomputers (like the Commodore 64's VIC-II or the Atari 800's ANTIC) paired the main CPU with a dedicated video processor that scanned RAM and generated the display signal autonomously. **Oasis32** recreates this architecture in silicon by dedicating **RP2350 Core 1** (`rp2350-datasheet.pdf §3.8, p. 227`) exclusively to the Stage-1 System ROM as a permanent, Flash-resident **Video Coprocessor (PPU / CRTC)**.
+Classic 8-bit microcomputers (like the Commodore 64's VIC-II or the Atari 800's ANTIC) paired the main CPU with a dedicated video processor that scanned RAM and generated the display signal autonomously. **Oasis32** recreates this architecture in silicon by dedicating **RP2350 Core 1** (`rp2350-datasheet.pdf §3.8, p. 227`) exclusively to the Flash-resident BIOS as a permanent, Flash-resident **Video Coprocessor (PPU / CRTC)**.
 
 * **Invisible to Oasis32 Software:** To software running on Core 0 (and in `docs/ProgrammersReference.md`), Oasis32 remains a strictly **single-core** computer. Core 1 is treated as hidden display hardware—never exposed as a second general-purpose CPU.
 * **Zero Core 0 Overhead:** Because Core 1 owns `HSTX` (`rp2350-datasheet.pdf §12.11, pp. 1114–1122`) and its DMA scanline interrupts, Core 0 spends **0% of its cycles** on display refresh and never takes 31.75 µs scanline interrupts.
@@ -25,7 +25,7 @@ The BIOS exposes one contiguous **56 KB** public video memory block at the top o
 | **`SPRITE_PAT`** | `0x2007_E440`–`0x2007_FFFF` | `111` patterns × `64` B | 7,104 B | Masked `16×16` 2-plane sprite pattern bank (supports multiple animation frames and shared patterns). |
 
 * **Total Video Footprint:** `38,400 + 2,048 + 4,800 + 4,800 + 64 + 128 + 7,104 = 57,344` bytes (**exactly 56 KB**, leaving 456 KB of contiguous User SRAM).
-* **Default Boot Font & Custom Tiles:** On power-up, the BIOS initializes `FONT_RAM` from a default 8×8 font stored in Flash, with **glyph `0x00` defined as all zeros (empty/transparent)**, and zeroes `TEXT_BUF`, `TEXT_ATTR`, and `SPRITE_OAM` so all text cells start empty/normal and all sprites start disabled. Because `FONT_RAM` lives in SRAM, Stage-2 software can overwrite any glyph at runtime to create custom symbols, box-drawing characters, or 8×8 graphic tiles.
+* **Default Boot Font & Custom Tiles:** On power-up, the BIOS initializes `FONT_RAM` from a default 8×8 font stored in Flash, with **glyph `0x00` defined as all zeros (empty/transparent)**, and zeroes `TEXT_BUF`, `TEXT_ATTR`, and `SPRITE_OAM` so all text cells start empty/normal and all sprites start disabled. Because `FONT_RAM` lives in SRAM, user programs can overwrite any glyph at runtime to create custom symbols, box-drawing characters, or 8×8 graphic tiles.
 
 ---
 
@@ -82,7 +82,7 @@ This single rule naturally covers every display use case without any mode-switch
         (FRAMEBUF | FONT_RAM[TEXT_BUF])                                into HSTX FIFO ──▶ DVI
 ```
 
-* **Core 1 Launch:** During Stage-1 hardware bring-up, Core 0 wakes Core 1 via the SIO inter-core FIFO mailbox handshake (`rp2350-datasheet.pdf §3.1.4, p. 46`; `§5.3, p. 331`), giving it its own private stack in non-striped Scratchpad SRAM Bank 9 (`0x2008_1000`–`0x2008_1FFF`, `rp2350-datasheet.pdf §4.2, p. 312`).
+* **Core 1 Launch:** During BIOS hardware bring-up, Core 0 wakes Core 1 via the SIO inter-core FIFO mailbox handshake (`rp2350-datasheet.pdf §3.1.4, p. 46`; `§5.3, p. 331`), giving it its own private stack in non-striped Scratchpad SRAM Bank 9 (`0x2008_1000`–`0x2008_1FFF`, `rp2350-datasheet.pdf §4.2, p. 312`).
 * **Bus Contention:** The RP2350 AHB5 crossbar (`rp2350-datasheet.pdf §2.1, p. 23`) allows up to 6 simultaneous 32-bit transfers across the 4-way striped SRAM banks (`0x2000_0000`–`0x2007_FFFF`), and `BUSCTRL_BUS_PRIORITY` (`§2.1.1, p. 23`) can prioritize DMA/Core 1 if needed so Core 0 never stalls video output.
 * **VSYNC Synchronization:** Once per frame at the start of vertical blanking, Core 1 increments a shared monotonic 32-bit `vsync_count` word in BIOS SRAM. Core 0 reads this counter (via BIOS ABI `WAIT_VSYNC` / frame-counter service) for tear-free animation and 60 Hz pacing.
 
@@ -141,7 +141,7 @@ Because **lower OAM index = higher visual priority**, **Sprite 0** (used by conv
 
 ## 6. Video Coprocessor Resilience Invariant
 
-Because the Oasis32 Programmer's Reference (`docs/ProgrammersReference.md §2.3`) permits Stage-2 operating systems and launchers to execute loader trampolines (code, strings, staging buffers, and temporary stack) inside Public Video RAM (`0x2007_2000`–`0x2007_FFFF`) while overwriting 100% of User SRAM, Core 1 **must remain completely resilient to arbitrary or malformed byte patterns in every Video RAM sub-region**—including `FRAMEBUF`, `FONT_RAM`, `TEXT_BUF`, `TEXT_ATTR`, `VIDEO_CTRL`, `SPRITE_OAM`, and `SPRITE_PAT` (as well as any future `VIDEO_CTRL` or `TEXT_ATTR` control bits):
+Because the Oasis32 Programmer's Reference (`docs/ProgrammersReference.md §2.3`) permits operating systems and launchers to execute loader trampolines (code, strings, staging buffers, and temporary stack) inside Public Video RAM (`0x2007_2000`–`0x2007_FFFF`) while overwriting 100% of User SRAM, Core 1 **must remain completely resilient to arbitrary or malformed byte patterns in every Video RAM sub-region**—including `FRAMEBUF`, `FONT_RAM`, `TEXT_BUF`, `TEXT_ATTR`, `VIDEO_CTRL`, `SPRITE_OAM`, and `SPRITE_PAT` (as well as any future `VIDEO_CTRL` or `TEXT_ATTR` control bits):
 
 * **No Traps, Faults, or Out-of-Bounds Accesses:** Every value read from Public Video RAM must be treated as untrusted input. Core 1 must never dereference an unvalidated index or pointer derived from Video RAM (for example, `SPRITE_OAM.pattern >= SPRITE_PAT_COUNT` must be skipped rather than indexing past `0x2007_FFFF`; signed `x`/`y` coordinates must be bounds-clipped cleanly; reserved bits in `VIDEO_CTRL`, `TEXT_ATTR`, and `SPRITE_OAM.flags` must be masked or ignored).
 * **No Hangs or Timing Overruns:** Arbitrary/malformed contents (including worst-case all-1s or random fuzz across all 56 KB) must never cause an infinite loop, stall the VBLANK/scanline state machine, or overrun the scanline cycle budget and underrun the HSTX FIFO.

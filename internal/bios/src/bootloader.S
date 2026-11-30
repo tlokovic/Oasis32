@@ -1,9 +1,9 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS â€” Bootloader (SD Auto-Boot, SD Boot & Serial Loaders)
+ * Oasis32 BIOS — Bootloader (SD Auto-Boot, SD Boot & Serial Loaders)
  * ============================================================================
- * Implements the Stage-1 boot and disk-writing workflows defined in
- * internal/docs/BootBehavior.md Â§3.4â€“Â§3.5 strictly through the public BIOS ABI:
+ * Implements the BIOS boot and disk-writing workflows defined in
+ * internal/docs/BootBehavior.md §3.4–§3.5 strictly through the public BIOS ABI:
  *
  *   - boot_auto_sd()      : Post-splash automatic SD boot attempt. Returns
  *                           initial menu disk state (DISK_STATE_NONE or
@@ -17,11 +17,11 @@
  *   - boot_from_sd()      : Boots the currently seated valid "OA32" SD card.
  *                           Does not return (jumps to entry_addr or halts on
  *                           SD/CRC error).
- *   - boot_from_serial()  : Option 1 â€” receives a raw .oa32 image over UART0
+ *   - boot_from_serial()  : Option 1 — receives a raw .oa32 image over UART0
  *                           into User SRAM, verifies CRC-32, and jumps to
  *                           entry_addr. Returns only if cancelled via
  *                           ESC before byte 0 arrives.
- *   - boot_write_sd()     : Option 2 â€” receives a raw .oa32 image over UART0
+ *   - boot_write_sd()     : Option 2 — receives a raw .oa32 image over UART0
  *                           into User SRAM staging buffer, validates header &
  *                           CRC-32, and writes raw sectors starting at LBA 0.
  *                           Returns on cancel or after successful write (halts
@@ -237,7 +237,7 @@ probe_ret:
 
 /* ----------------------------------------------------------------------------
  * boot_from_sd():
- *   Menu Option [ENTER] â€” Re-reads LBA 0, validates header, loads payload into
+ *   Menu Option [ENTER] — Re-reads LBA 0, validates header, loads payload into
  *   User SRAM, verifies IEEE CRC-32, executes clean handoff + fence.i, and
  *   jumps to entry_addr. On any error, prints to UART0 + DVI and halts.
  * ---------------------------------------------------------------------------- */
@@ -441,7 +441,7 @@ sd_load_crc_err:
 
 /* ----------------------------------------------------------------------------
  * boot_from_serial():
- *   Menu Option [1] â€” Raw binary serial-to-SRAM boot over UART0.
+ *   Menu Option [1] — Raw binary serial-to-SRAM boot over UART0.
  *   Prints exact prompt over UART0 (and status on DVI), waits for byte 0
  *   (ESC cancels and returns to menu), validates 32-byte "OA32" header,
  *   streams payload directly to load_addr, verifies CRC-32, and launches.
@@ -461,7 +461,7 @@ boot_from_serial:
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
     ecall
 
-    /* Print exact UART0 prompt required by internal/docs/BootBehavior.md Â§3.5 */
+    /* Print exact UART0 prompt required by internal/docs/BootBehavior.md §3.5 */
     la      a0, str_uart_boot_serial
     call    boot_serial_puts
 
@@ -531,7 +531,7 @@ serial_boot_crc_err:
 
 /* ----------------------------------------------------------------------------
  * boot_write_sd():
- *   Menu Option [2] â€” Raw binary serial-to-SD writer over UART0.
+ *   Menu Option [2] — Raw binary serial-to-SD writer over UART0.
  *   Buffers complete .oa32 image (header + payload) in User SRAM starting at
  *   USER_RAM_BASE, validates header & CRC-32, zero-pads final 512-byte sector,
  *   and writes sectors 0..N-1 to the SD card.
@@ -552,7 +552,7 @@ boot_write_sd:
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
     ecall
 
-    /* Print exact UART0 prompt required by internal/docs/BootBehavior.md Â§3.5 */
+    /* Print exact UART0 prompt required by internal/docs/BootBehavior.md §3.5 */
     la      a0, str_uart_write_sd
     call    boot_serial_puts
 
@@ -933,7 +933,7 @@ boot_serial_read_buf:
 /* ----------------------------------------------------------------------------
  * boot_handoff_and_jump(a0 = entry_addr):
  *   Performs the clean peripheral handoff guaranteed by ProgrammersReference
- *   Â§3.3, executes fence.i, initializes sp = USER_STACK_TOP, and jumps to
+ *   §3.3, executes fence.i, initializes sp = USER_STACK_TOP, and jumps to
  *   entry_addr. Never returns.
  * ---------------------------------------------------------------------------- */
 .type boot_handoff_and_jump, @function

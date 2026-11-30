@@ -1,8 +1,8 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS â€” Main Entry Point, Auto-Boot & Hybrid Boot Menu
+ * Oasis32 BIOS — Main Entry Point, Auto-Boot & Hybrid Boot Menu
  * ============================================================================
- * Startup sequence (internal/docs/BootBehavior.md Â§3.5):
+ * Startup sequence (internal/docs/BootBehavior.md §3.5):
  *   1. Display 640x480 splash bitmap with 5 px white border, play startup
  *      tune, hold 3 seconds, clear framebuffer.
  *   2. Attempt automatic SD boot (boot_auto_sd): if a card with a valid

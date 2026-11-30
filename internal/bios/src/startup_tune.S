@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Startup Chime & Blocking Note Player
+ * Oasis32 BIOS — Startup Chime & Blocking Note Player
  * ============================================================================
  * Plays a short retro-computer startup chime via the public BIOS ecall ABI
  * (BIOS_AUDIO_TONE and BIOS_TIME_US).

@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Stage-1 BIOS — Reset Entry, PICOBIN IMAGE_DEF & Early Bring-Up
+ * Oasis32 BIOS — Reset Entry, PICOBIN IMAGE_DEF & Early Bring-Up
  * ============================================================================
  * .text.boot sits at 0x10000000 (lowest Flash address; default RP2350 RISC-V
  * Boot ROM entry). .picobin_block sits immediately after, well inside the
