@@ -109,6 +109,7 @@
  * Mouse (screen-space 0..639 x 0..479, boot default 320x240):
  *   BIOS_MOUSE_POS_READ        ()           -> a0 = 0, a1 = x, a2 = y,
  *                                              a3 = dx, a4 = dy, a5 = dwheel [blocking]
+ *     (dx > 0 right, dy > 0 down, dwheel > 0 wheel up; sign-extended -128..+127)
  *   BIOS_MOUSE_POS_TRY_READ    ()           -> same, or a0 = ERR_EMPTY (-3)
  *   BIOS_MOUSE_POS_FLUSH       ()           -> a0 = ERR_OK (0)
  *   BIOS_MOUSE_BUTTON_READ     ()           -> a0 = btn_event, a1 = x, a2 = y [blocking]

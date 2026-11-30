@@ -1043,6 +1043,7 @@ Each button transition is packed into a 32-bit `btn_event` word (constants in `i
 * **Outputs:** On success: `a0` = `ERR_OK` (`0`), `a1` = `x` (`0..639`), `a2` = `y` (`0..479`), `a3` = signed `dx`, `a4` = signed `dy`, `a5` = signed `dwheel`. On empty (`TRY_READ` only): `a0` = `ERR_EMPTY` (`-3`).
 * **Behavior:** `BIOS_MOUSE_POS_READ` (`0x38`) is **blocking**; `BIOS_MOUSE_POS_TRY_READ` (`0x39`) is **non-blocking**.
 * **Errors:** `ERR_EMPTY` (`-3`) for `BIOS_MOUSE_POS_TRY_READ` when the motion queue is empty.
+* **Notes:** `dx`, `dy`, and `dwheel` are sign-extended 32-bit integers (`-128..+127`) with screen-space polarity: `dx > 0` is right (`< 0` left), `dy > 0` is down (`< 0` up), and `dwheel > 0` is wheel up / away from the user (`< 0` wheel down / toward the user).
 
 #### `BIOS_MOUSE_POS_FLUSH` (`0x3A`)
 * **Inputs:** None.
