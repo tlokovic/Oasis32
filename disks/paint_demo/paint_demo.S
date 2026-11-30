@@ -21,6 +21,7 @@
 #include "abi/memory_map.h"
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
+#include "abi/keycodes.h"
 
 #define BRUSH_COUNT             8
 #define BRUSH_DEFAULT           3           /* Middle-sized 7x7 brush */
@@ -29,8 +30,21 @@
 #define TOOL_PENCIL             0
 #define TOOL_ERASER             1
 
-#define LABEL_COL               2
+/* Configurable HUD & Help Screen positions (80x60 text grid) */
+#define TITLE_COL               31          /* Centered "Oasis32 Paint demo" (18 chars) */
+#define TITLE_ROW               2
+
+#define LABEL_COL               2           /* Active tool ("Pencil" / "Eraser") */
 #define LABEL_ROW               58
+
+#define HELP_HINT_COL           68          /* Bottom-right "F1 for help" (10 chars) */
+#define HELP_HINT_ROW           58
+
+#define HELP_TEXT_COL           2           /* Multiline help screen origin */
+#define HELP_TEXT_ROW           2
+
+#define VIDEO_CTRL_NORMAL       VIDEO_CTRL_LATCH_OAM_BIT
+#define VIDEO_CTRL_HELP_ONLY    (VIDEO_CTRL_LATCH_OAM_BIT | VIDEO_CTRL_DISABLE_BITMAP_BIT | VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT | VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT)
 
 /* Assemble-time 16-pixel ASCII-art brush row encoder (char 0 -> bit 0 LSB):
  *   '#' = set bit (1)
@@ -82,7 +96,7 @@ _start:
 
     /* 3. Enable all display layers with VBLANK-latched OAM */
     li      t0, VIDEO_CTRL_BASE
-    li      t1, VIDEO_CTRL_LATCH_OAM_BIT
+    li      t1, VIDEO_CTRL_NORMAL
     sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
 
     /* 4. Load 8 centered circular brush patterns into SPRITE_PAT[0..7].
@@ -90,7 +104,7 @@ _start:
      *    the same 16-row circle bitmap. */
     call    init_brush_patterns
 
-    /* 5. Clear text overlay, hide blinking hardware cursor, draw initial mode */
+    /* 5. Clear text overlay and hide blinking hardware cursor */
     li      a7, BIOS_TEXT_CLEAR
     ecall
 
@@ -99,7 +113,9 @@ _start:
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
     ecall
 
-    /* 6. Flush stale mouse events and query initial screen-space position */
+    /* 6. Flush stale input events and query initial screen-space position */
+    li      a7, BIOS_KEYBOARD_FLUSH
+    ecall
     li      a7, BIOS_MOUSE_POS_FLUSH
     ecall
     li      a7, BIOS_MOUSE_BUTTON_FLUSH
@@ -116,7 +132,7 @@ _start:
     mv      s6, s1
 
     mv      a0, s3
-    call    draw_tool_label
+    call    draw_normal_overlay
 
     mv      a0, s0
     mv      a1, s1
@@ -127,7 +143,54 @@ _start:
  * Main 60 Hz Interactive Paint Loop
  * ============================================================================ */
 main_loop:
-    /* 1. Drain all queued mouse position & scroll-wheel events */
+    /* 1. Drain all queued keyboard events (ESC = reboot, F1 = help, BS = clear) */
+.Lpoll_kbd:
+    li      a7, BIOS_KEYBOARD_TRY_READ
+    ecall
+    bltz    a0, .Lpoll_pos
+
+    /* Process only fresh key presses (ignore releases and typematic repeats) */
+    li      t0, KEY_EVENT_DOWN_BIT
+    and     t0, a0, t0
+    beqz    t0, .Lpoll_kbd
+    li      t0, KEY_EVENT_REPEAT_BIT
+    and     t0, a0, t0
+    bnez    t0, .Lpoll_kbd
+
+    andi    t1, a0, KEY_EVENT_CODE_MASK     /* keycode */
+    li      t2, KEY_ESC
+    bne     t1, t2, .Lkbd_check_clear
+    li      a7, BIOS_SYS_REBOOT
+    ecall
+
+.Lkbd_check_clear:
+    li      t2, KEY_BACKSPACE
+    bne     t1, t2, .Lkbd_check_help
+    li      t0, VIDEO_FRAMEBUF_BASE
+    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+1:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 1b
+    j       .Lpoll_kbd
+
+.Lkbd_check_help:
+    li      t2, KEY_F1
+    bne     t1, t2, .Lpoll_kbd
+
+    /* Show help screen, then refresh mouse position with stroke inactive */
+    mv      a0, s3
+    call    show_help_screen
+    li      a7, BIOS_MOUSE_STATE
+    ecall
+    mv      s0, a1
+    mv      s1, a2
+    li      s4, 0
+    mv      s5, s0
+    mv      s6, s1
+    j       .Lframe_sync
+
+    /* 2. Drain all queued mouse position & scroll-wheel events */
 .Lpoll_pos:
     li      a7, BIOS_MOUSE_POS_TRY_READ
     ecall
@@ -270,6 +333,154 @@ draw_tool_label:
     addi    sp, sp, 16
     ret
 .size draw_tool_label, . - draw_tool_label
+
+/* ============================================================================
+ * draw_normal_overlay(a0 = tool_mode)
+ *   Draws the title, active tool label, and bottom-right help hint.
+ * ============================================================================ */
+.type draw_normal_overlay, @function
+draw_normal_overlay:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    mv      s0, a0
+
+    li      a0, TITLE_COL
+    li      a1, TITLE_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_title
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    li      a0, HELP_HINT_COL
+    li      a1, HELP_HINT_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_help_hint
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    mv      a0, s0
+    call    draw_tool_label
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size draw_normal_overlay, . - draw_normal_overlay
+
+/* ============================================================================
+ * draw_multiline_at(a0 = start_col, a1 = start_row, a2 = cstr_ptr)
+ *   Prints a NUL-terminated multiline string starting at (start_col, start_row)
+ *   with every '\n' advancing to (start_col, cur_row + 1).
+ * ============================================================================ */
+.type draw_multiline_at, @function
+draw_multiline_at:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+    sw      s2, 0(sp)
+
+    mv      s0, a0                          /* start_col */
+    mv      s1, a1                          /* cur_row */
+    mv      s2, a2                          /* src ptr */
+
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+.Lml_loop:
+    lbu     a0, 0(s2)
+    beqz    a0, .Lml_done
+    addi    s2, s2, 1
+
+    li      t0, '\n'
+    bne     a0, t0, .Lml_putc
+    addi    s1, s1, 1
+    mv      a0, s0
+    mv      a1, s1
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    j       .Lml_loop
+
+.Lml_putc:
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+    j       .Lml_loop
+
+.Lml_done:
+    lw      s2, 0(sp)
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size draw_multiline_at, . - draw_multiline_at
+
+/* ============================================================================
+ * show_help_screen(a0 = tool_mode)
+ *   Disables bitmap and sprite layers, clears text, renders str_help_screen at
+ *   (HELP_TEXT_COL, HELP_TEXT_ROW), waits for ESC, and restores the paint view.
+ * ============================================================================ */
+.type show_help_screen, @function
+show_help_screen:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    mv      s0, a0                          /* preserve tool_mode */
+
+    /* Disable bitmap and sprite layers (keep text layer enabled) */
+    li      t0, VIDEO_CTRL_BASE
+    li      t1, VIDEO_CTRL_HELP_ONLY
+    sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
+
+    li      a7, BIOS_TEXT_CLEAR
+    ecall
+
+    li      a0, HELP_TEXT_COL
+    li      a1, HELP_TEXT_ROW
+    la      a2, str_help_screen
+    call    draw_multiline_at
+
+    /* Block until ESC is pressed */
+.Lhelp_wait:
+    li      a7, BIOS_KEYBOARD_READ
+    ecall
+    li      t0, KEY_EVENT_DOWN_BIT
+    and     t0, a0, t0
+    beqz    t0, .Lhelp_wait
+    li      t0, KEY_EVENT_REPEAT_BIT
+    and     t0, a0, t0
+    bnez    t0, .Lhelp_wait
+    andi    t1, a0, KEY_EVENT_CODE_MASK
+    li      t2, KEY_ESC
+    bne     t1, t2, .Lhelp_wait
+
+    /* Restore text overlay and re-enable bitmap + sprites */
+    li      a7, BIOS_TEXT_CLEAR
+    ecall
+
+    li      t0, VIDEO_CTRL_BASE
+    li      t1, VIDEO_CTRL_NORMAL
+    sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
+
+    mv      a0, s0
+    call    draw_normal_overlay
+
+    /* Discard any mouse/keyboard events queued while viewing help */
+    li      a7, BIOS_MOUSE_POS_FLUSH
+    ecall
+    li      a7, BIOS_MOUSE_BUTTON_FLUSH
+    ecall
+    li      a7, BIOS_KEYBOARD_FLUSH
+    ecall
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size show_help_screen, . - show_help_screen
 
 /* ============================================================================
  * update_cursor_sprite(a0 = cur_x, a1 = cur_y, a2 = brush_idx)
@@ -503,10 +714,27 @@ draw_brush_line:
  * ============================================================================ */
 .section .rodata
 
+str_title:
+    .asciz  "Oasis32 Paint demo"
+str_help_hint:
+    .asciz  "F1 for help"
 str_pencil:
     .asciz  "Pencil"
 str_eraser:
     .asciz  "Eraser"
+
+str_help_screen:
+    .ascii  "Oasis32 Paint demo\n"
+    .ascii  "\n\n"
+    .ascii  "Left click: Draw with current tool\n\n"
+    .ascii  "Right click: Toggle tool (Pencil/Eraser)\n\n"
+    .ascii  "Scroll up: Increase brush size\n\n"
+    .ascii  "Scroll down: Decrease brush size\n\n"
+    .ascii  "Backspace: Clear drawing\n\n"
+    .ascii  "F1: This help screen\n\n"
+    .ascii  "ESC: Quit\n\n"
+    .ascii  "\n\n"
+    .asciz  "(ESC to leave this help screen)"
 
 .balign 4
 brush_bitmaps:
