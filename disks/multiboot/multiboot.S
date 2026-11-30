@@ -435,8 +435,9 @@ mb_act_write_slot:
     la      a0, str_msg_write_ok
     call    mb_dual_puts
 
-    /* Prompt for a non-empty slot name (1..63 chars; required before saving) */
+    /* Prompt for a non-empty slot name (1..63 chars; pre-fill previous name) */
     li      a0, 0                       /* allow_cancel = 0 */
+    li      a1, 1                       /* prefill_existing = 1 */
     call    mb_prompt_slot_name
 
     /* Save updated name sector & current_slot header to SD */
@@ -491,6 +492,7 @@ mb_act_rename_slot:
     ecall
 
     li      a0, 1                       /* allow_cancel = 1 (ESC cancels) */
+    li      a1, 0                       /* prefill_existing = 0 */
     call    mb_prompt_slot_name
     bnez    a0, mb_menu_draw            /* Cancelled */
 
@@ -1088,8 +1090,12 @@ mb_draw_slot_line:
 .size mb_draw_slot_line, . - mb_draw_slot_line
 
 /* ----------------------------------------------------------------------------
- * mb_prompt_slot_name(a0 = allow_cancel) -> a0 = 0 saved, 1 cancelled
+ * mb_prompt_slot_name(a0 = allow_cancel, a1 = prefill_existing)
+ *   -> a0 = 0 saved, 1 cancelled
  *   Interactive line editor requiring a non-empty name (1..63 printable chars).
+ *   When prefill_existing != 0 and swch_names[mb_cur_slot] is non-empty,
+ *   pre-fills the edit buffer and display with the existing name so Enter
+ *   keeps it or Backspace edits it.
  *   Writes NUL-terminated name into swch_names[mb_cur_slot].
  * ---------------------------------------------------------------------------- */
 .type mb_prompt_slot_name, @function
@@ -1102,6 +1108,7 @@ mb_prompt_slot_name:
     sw      s3, 12(sp)
 
     mv      s0, a0                      /* s0 = allow_cancel */
+    mv      s3, a1                      /* s3 = prefill_existing */
     la      s1, swch_name_edit_buf      /* s1 = 64-byte temp edit buffer */
     li      s2, 0                       /* s2 = current length (0..63) */
 
@@ -1116,6 +1123,27 @@ mb_prompt_slot_name:
     la      a0, str_name_prompt
     li      a7, BIOS_TEXT_PUTS
     ecall
+
+    /* Optionally pre-fill edit buffer & display with existing slot name */
+    beqz    s3, prefill_done
+    la      t0, mb_cur_slot
+    lw      t0, 0(t0)
+    la      s3, swch_names
+    slli    t0, t0, 6
+    add     s3, s3, t0                  /* s3 = &swch_names[mb_cur_slot] */
+prefill_loop:
+    li      t0, SWCH_NAME_MAX_LEN
+    bgeu    s2, t0, prefill_done
+    add     t0, s3, s2
+    lbu     a0, 0(t0)
+    beqz    a0, prefill_done
+    add     t0, s1, s2
+    sb      a0, 0(t0)
+    addi    s2, s2, 1
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+    j       prefill_loop
+prefill_done:
 
     /* Enable blinking hardware cursor */
     li      a0, 1
