@@ -82,13 +82,14 @@ Oasis32/
 ```
 
 ## Documentation
-* **Public Programmer's Reference:** [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write Stage-2 software for Oasis32.
-* **Internal System & Hardware Architecture (`internal/docs/`):**
-  * [Hardware](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
-  * [Booting Behavior](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
-  * [Execution Model](internal/docs/ExecutionModel.md) — single-core M-mode model, interrupts, and `ecall` ABI dispatch.
-  * [Video Architecture](internal/docs/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
-  * [Memory Map](internal/docs/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
+* **User documentation (for building code that will run on Oasis32)**
+  * [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write software for Oasis32.
+* **Internal documentation (for working on the hardware or BIOS)**
+  * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
+  * [internal/docs/BootBehavior.md](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
+  * [internal/docs/ExecutionModel.md](internal/docs/ExecutionModel.md) — single-core M-mode model, interrupts, and `ecall` ABI dispatch.
+  * [internal/docs/VideoArchitecture.md](internal/docs/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
+  * [internal/docs/MemoryMap.md](internal/docs/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
 
 ## Demo Programs
 
