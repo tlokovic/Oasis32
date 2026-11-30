@@ -14,8 +14,8 @@
 * If illustrating an algorithm or protocol flow without an explicit request for code, use concise conceptual descriptions or high-level pseudocode rather than full implementation code.
 
 ## Working on User Code (`disks/`)
-* **Authoritative Documentation:** `README.md`, `docs/ProgrammersReference.md`, `include/abi/` (and `include/ld/sd_payload.ld.S`), `../pico2_bookshelf/riscv-unprivileged`, and `../pico2_bookshelf/riscv-abi` (quick reference: `../pico2_bookshelf/atlas/RISCV_ILP32_ABI.md`).
-* **Strict ABI Boundary:** Never rely on `bios/internal/`, direct MMIO, privileged CSRs, or RP2350-specific details in `disks/`.
+* **Authoritative Documentation:** `README.md`, `docs/ProgrammersReference.md`, `include/abi/`, `include/ld/sd_payload.ld.S`, `../pico2_bookshelf/riscv-unprivileged`, and `../pico2_bookshelf/riscv-abi` (quick reference: `../pico2_bookshelf/atlas/RISCV_ILP32_ABI.md`).
+* **Strict ABI Boundary:** When working in `disks/`, never rely on `bios/internal/`, direct MMIO, privileged CSRs, or RP2350-specific details.
 * **Public Docs First:** Always consult `docs/ProgrammersReference.md` and `include/abi/` first; in theory, internal documentation should be unnecessary for user-code implementation. You may "look under the covers" in `bios/` or internal `docs/` if something is ambiguous or behaves unexpectedly—and whenever you have to peek, explicitly tell the user what was missing or unclear.
 * **Report Gaps & Leaks:** Call out any conflict between the documentation and reality, and call out any internal detail that turned out to be necessary for writing user code (which may indicate a documentation gap or conceptual leak).
 
