@@ -53,7 +53,7 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
 For components and details on the physical build, see [`internal/docs/Hardware.md`](internal/docs/Hardware.md).
 
 ### Host-Side Software
-Currently all Oasis32 programs are cross-assembled from a modern host. You will need:
+Currently all Oasis32 programs (and the BIOS itself) are cross-assembled from a modern host. You will need:
 
 * **RISC-V 32-bit GCC Toolchain** (`riscv32-pico-elf-gcc` or `riscv32-unknown-elf-gcc`, plus `objcopy` and `objdump`; Hazard3 RP2350 support is required to build the BIOS)
 * **CMake** (3.20+) and **Ninja**
