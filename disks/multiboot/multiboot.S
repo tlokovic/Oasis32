@@ -448,6 +448,10 @@ mb_act_write_slot:
 
     call    mb_save_header
     bltz    a0, write_slot_sd_err
+
+    /* Select "Boot active slot" (item 0) when returning to the menu */
+    la      t0, mb_menu_sel
+    sw      zero, 0(t0)
     j       mb_menu_draw
 
 write_slot_timeout:
