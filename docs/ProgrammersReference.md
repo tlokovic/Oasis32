@@ -35,8 +35,8 @@ Internal System ROM implementation details, physical board wiring, and underlyin
 
 This manual is self-contained for all Oasis32-specific behavior—including memory layouts, display formats, keycodes, character sets, and BIOS services. For underlying RISC-V instruction encodings and standard calling conventions, it defers **only** to two standard specifications:
 
-1. **The RISC-V Instruction Set Manual, Volume I: Unprivileged Architecture** — scoped strictly to Oasis32's declared ISA string, **`RV32IMAC_Zifencei`** (see §1.1 for the extension breakdown and exclusions).
-2. **The RISC-V ELF psABI Specification (`ILP32`)** — standard ABI register names, caller-saved vs. callee-saved rules, 16-byte stack alignment, and 32-bit integer/pointer widths.
+1. **The RISC-V Instruction Set Manual, Volume I: Unprivileged Architecture** ([PDF](https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf) | [Web](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html)) — scoped strictly to Oasis32's declared ISA string, **`RV32IMAC_Zifencei`** (see §1.1 for the extension breakdown and exclusions).
+2. **The RISC-V ELF psABI Specification (`ILP32`)** ([PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)) — standard ABI register names, caller-saved vs. callee-saved rules, 16-byte stack alignment, and 32-bit integer/pointer widths.
 
 ### Document Conventions
 
