@@ -19,7 +19,7 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
 * **Bare-Metal 32-Bit RISC-V Architecture**
   * Single-core Hazard3 RISC-V (RV32IMAC) processor running at 126 MHz
   * 456 KB of contiguous User SRAM plus 56 KB of directly accessible video RAM.
-* **640×480 @ 60 Hz Monochrome HDMI Display**
+* **Feature-Rich 640×480 @ 60 Hz Monochrome HDMI Display**
   * Unified graphics and text overlay (no mode switching)
   * 640x480 1bpp monochrome memory-mapped framebuffer for bitmap graphics
   * 80x60 memory-mapped character text buffer that overlays the bitmap graphics with bitwise `OR`, paired with an 80x60 per-cell attribute buffer supporting reverse video
@@ -29,6 +29,8 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
   * 16 16x16 hardware sprites, assignable to 111 memory-mapped animation/tile patterns, each with its own opacity mask
   * Sprites support horizontal and vertical flipping, three blending modes (opaque, bitwise OR, bitwise XOR), and can render above or below the text layer
   * Sprite zero conventionally used as a customizable hardware mouse cursor
+  * Dynamic disabling of individual graphics layers (bitmap, low sprites, text, high sprites)
+  * Video RAM of unused layers can be reused for non-graphics purposes, including execution of instructions
   * A second Hazard3 core acts as a dedicated video coprocessor driving all of the above with zero CPU overhead and no required synchronization on the main core.
 * **Peripheral Access Through Stable `ecall` Syscall ABI**
   * Custom flash-resident BIOS isolates hardware details behind RISC-V `ecall` syscalls
