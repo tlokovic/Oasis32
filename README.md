@@ -8,7 +8,7 @@
 
 **Oasis32** is a complete retro-inspired computer built around the Raspberry Pi Pico 2. It supports video, keyboard, mouse, removable SD card storage, serial I/O, and piezo audio, all accessible through memory-mapped interfaces with no complex protocols like USB. The BIOS and hardware interface have been implemented 100% from the ground up in RISC-V assembly without any third-party code (drivers, libraries, or SDKs), and can be understood top-to-bottom by a single person.
 
-Oasis32 intentionally combines the simple architecture of a 1980s computer (single core, no threading, no memory protection) with modern affordances that make low-level assembly programming fun (32-bit RISC-V instruction set, 512KB of RAM, elegant syscall ABIs).
+Oasis32 intentionally combines the simple architecture of a 1980s computer (single core, no threading, no memory protection) with modern affordances that make low-level assembly programming less restrictive (32-bit RISC-V instruction set, 512KB of RAM, elegant syscall ABIs).
 
 The goal is *not* to converge on mainstream standards like C, POSIX, UNIX, or FAT32. Instead, Oasis32 is a foundation for exploring a from-scratch homebrew software stack, including custom BIOS, OS, filesystem, tools, languages, and applications. It supports cross-assembling from modern hosts, but the long-term aspiration is a self-hosted machine that can be programmed entirely on its own.
 
@@ -53,7 +53,7 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
 For components and details on the physical build, see [`internal/docs/Hardware.md`](internal/docs/Hardware.md).
 
 ### Host-Side Software
-Currently all Oasis32 programs are cross-compiled from a modern host. You will need:
+Currently all Oasis32 programs (and the BIOS itself) are cross-assembled from a modern host. You will need:
 
 * **RISC-V 32-bit GCC Toolchain** (`riscv32-pico-elf-gcc` or `riscv32-unknown-elf-gcc`, plus `objcopy` and `objdump`; Hazard3 RP2350 support is required to build the BIOS)
 * **CMake** (3.20+) and **Ninja**
@@ -82,7 +82,7 @@ Oasis32/
 ```
 
 ## Documentation
-* **User documentation (for code that will run on Oasis32)**
+* **User documentation (for code that runs on Oasis32)**
   * [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write software for Oasis32.
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
@@ -97,7 +97,7 @@ Oasis32 comes with a collection of disk images that demonstrate the system's fea
 
 * **[disks/multiboot](disks/multiboot):** A disk manager that treats a single large-capacity SD card as a collection of smaller, isolated 512 MiB virtual disk slots.
 * **[disks/hello_world](disks/hello_world):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
-* **[disks/paint_demo](disks/paint_demo):** An interactive monochrome bitmap paint program demonstrating the use of keyboard, mouse, sprites, and bitmap graphics.
-* **[disks/hardware_demo](disks/hardware_demo):** A full-system diagnostic and regression demo exercising every BIOS subsystem concurrently—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
+* **[disks/paint_demo](disks/paint_demo):** An interactive paint program demonstrating the use of keyboard, mouse, sprites, and bitmap graphics.
+* **[disks/hardware_demo](disks/hardware_demo):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
 * **[disks/video_disable](disks/video_disable):** An interactive demonstration of per-layer video disabling.
 * **[disks/churn_vram](disks/churn_vram):** **⚠️ WARNING — PHOTOSENSITIVITY / RAPID FLICKERING PATTERN ⚠️:** Continually writes pseudorandom values to every byte of Video RAM as a fuzz test to confirm that the video coprocessor is resilient to arbitrary/malformed data. Expected behavior is rapid white noise and intense, unpleasant flickering with no hanging or video signal loss.
