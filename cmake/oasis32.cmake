@@ -14,13 +14,17 @@
 
 include_guard(GLOBAL)
 
+# Anchor all Oasis32 SDK/ABI/script paths to this file's repository root so
+# out-of-tree disk repositories can `include(.../Oasis32/cmake/oasis32.cmake)`.
+get_filename_component(OASIS32_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
 # -----------------------------------------------------------------------------
 # 1. Public ABI Header-Only Interface Target
 # -----------------------------------------------------------------------------
 if (NOT TARGET oasis32_abi)
     add_library(oasis32_abi INTERFACE)
     target_include_directories(oasis32_abi INTERFACE
-        "${CMAKE_SOURCE_DIR}/include"
+        "${OASIS32_ROOT}/include"
     )
 endif()
 
@@ -90,9 +94,9 @@ function(oasis32_add_bios_executable TARGET_NAME)
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _bios_ld
-        TEMPLATE     "${CMAKE_SOURCE_DIR}/internal/bios/ld/bios.ld.S"
+        TEMPLATE     "${OASIS32_ROOT}/internal/bios/ld/bios.ld.S"
         OUTPUT_NAME  "${TARGET_NAME}.ld"
-        INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/internal/bios/include"
+        INCLUDE_DIRS "${OASIS32_ROOT}/include" "${OASIS32_ROOT}/internal/bios/include"
     )
 
     add_executable(${TARGET_NAME} ${_sources} "${_bios_ld}")
@@ -100,7 +104,7 @@ function(oasis32_add_bios_executable TARGET_NAME)
     # BIOS sees both the public ABI and its own PRIVATE internal hardware maps.
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi)
     target_include_directories(${TARGET_NAME} PRIVATE
-        "${CMAKE_SOURCE_DIR}/internal/bios/include"
+        "${OASIS32_ROOT}/internal/bios/include"
     )
 
     set_target_properties(${TARGET_NAME} PROPERTIES
@@ -145,9 +149,9 @@ function(oasis32_add_disk_executable TARGET_NAME)
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _disk_ld
-        TEMPLATE     "${CMAKE_SOURCE_DIR}/include/ld/sd_payload.ld.S"
+        TEMPLATE     "${OASIS32_ROOT}/include/ld/sd_payload.ld.S"
         OUTPUT_NAME  "${TARGET_NAME}.ld"
-        INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/include"
+        INCLUDE_DIRS "${OASIS32_ROOT}/include"
     )
 
     add_executable(${TARGET_NAME} ${_sources} "${_disk_ld}")
@@ -181,8 +185,8 @@ function(oasis32_add_disk_executable TARGET_NAME)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
     endif()
 
-    set(_patch_crc_script "${CMAKE_SOURCE_DIR}/cmake/patch_oa32_crc.py")
-    set(_send_oa32_script "${CMAKE_SOURCE_DIR}/cmake/send_oa32.py")
+    set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
+    set(_send_oa32_script "${OASIS32_ROOT}/cmake/send_oa32.py")
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
         COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
