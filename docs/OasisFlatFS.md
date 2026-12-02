@@ -334,19 +334,22 @@ All library functions return a signed 32-bit status in `a0`: `a0 >= 0` signals s
 
 `OAFLAT` is initially provided as a **reusable linkable RISC-V library** (rather than resident OS `ecall`s) so that `OasisDOS`, standalone `"OA32"` tools, and future `"OADX"` programs can all share the exact same implementation without requiring a resident OS.
 
-### Spec & Public Headers
+### Spec, Headers & Build Scaffolding
 - [x] Define the RISC-V `ILP32` library function API, context structures, error codes, and calling conventions (§10):
   - [x] Disk operations (`oaflat_disk_open`, `oaflat_disk_format`, `oaflat_disk_get_info`, `oaflat_disk_set_boot_entry`, `oaflat_disk_set_label`, `oaflat_disk_stat_space`)
   - [x] File lifecycle & ordering (`oaflat_file_create`, `oaflat_file_create_at`, `oaflat_file_open_by_name`, `oaflat_file_open_by_index`, `oaflat_file_delete`, `oaflat_file_rename`, `oaflat_file_move`, `oaflat_file_swap`)
   - [x] File metadata & attributes (`oaflat_file_stat`, `oaflat_file_get_meta`, `oaflat_file_set_attr`)
   - [x] File data I/O (`oaflat_file_read`, `oaflat_file_write`, `oaflat_file_truncate`)
-- [ ] Define pure-`#define` `OAFLAT` layout constants header (superblock/entry offsets, flags, FourCCs, handle sizes, error codes) usable from both `.S` and `.ld.S` files.
+- [x] Define pure-`#define` public (`lib/oaflat/include/oaflat.h`) and private (`lib/oaflat/src/oaflat_internal.h`) headers cleanly separated from `include/abi/`.
+- [x] Add the reusable `oasis32_oaflat` CMake static library target (`lib/oaflat/CMakeLists.txt`, wired via `lib/CMakeLists.txt` and root `CMakeLists.txt`) with compiling `.S` stubs (`oaflat_disk.S`, `oaflat_file.S`, `oaflat_io.S`).
 
-### Reusable RISC-V Library & Build Integration
-- [ ] Implement the `OAFLAT` RISC-V assembly library targeting `RV32IMAC_Zifencei` and the Oasis32 BIOS SD ABI (`BIOS_SD_*`).
-- [ ] Add a reusable CMake library target (e.g., `oasis32_oaflat`) and include path so any target under `disks/` can link against `OAFLAT` cleanly.
-- [ ] Keep `OAFLAT` headers cleanly separated from the BIOS ROM contract (`include/abi/`).
+### Library Implementation (`lib/oaflat/src/`)
+- [ ] Design and implement shared internal helpers (1-sector write-through cache read/flush/invalidate, ASCII filename/label validation, directory-entry load/invariant-check/store, and 4 KB stack-based active-extent scan & sort).
+- [ ] Implement disk operations in `lib/oaflat/src/oaflat_disk.S` (`open`, `format`, `get_info`, `set_boot_entry`, `set_label`, `stat_space`).
+- [ ] Implement file lifecycle, ordering, and metadata operations in `lib/oaflat/src/oaflat_file.S` (`create`, `create_at`, `open_by_name`, `open_by_index`, `delete`, `rename`, `move`, `swap`, `stat`, `get_meta`, `set_attr`).
+- [ ] Implement byte-range file data I/O in `lib/oaflat/src/oaflat_io.S` (`read`, `write` with zero-fill growth up to `sector_count * 512`, `truncate`).
 
-### Verification & First Consumers
-- [ ] Update `disks/hardware_demo` (or add a dedicated `OAFLAT` test disk) to exercise format, create, read, overwrite, grow, delete, and free-space reuse on real SD hardware.
-- [ ] Build `disks/oasis32_dos` on top of the `OAFLAT` library.
+### Verification, Consumers & Future Extensions
+- [ ] Update `disks/hardware_demo` (or add a dedicated `OAFLAT` test disk) to exercise format, create/create_at, open/iterate, read, overwrite, zero-fill grow, truncate, rename, move/swap, delete, `boot_entry` sync, and free-space reuse on real SD hardware.
+- [ ] Build `disks/oasis32_dos` on top of `oasis32_oaflat`.
+- [ ] *(Future v2)* Add caller-supplied 4 KB work-buffer variants for extent-scanning calls, `oaflat_file_resize` (adjacent-gap extension / copy-on-write relocation), and `oaflat_disk_compact`.
