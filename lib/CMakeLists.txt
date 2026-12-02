@@ -1,4 +1,4 @@
 # Oasis32 Reusable User-Space Libraries
 # Built strictly against the public ABI (`oasis32_abi`) and RV32IMAC_Zifencei.
 
-add_subdirectory(oaflat)
+add_subdirectory(oafs)
