@@ -74,4 +74,10 @@
 #define OAFS_FILE_OFF_CUR_LBA       0x04
 #define OAFS_FILE_OFF_CURSOR        0x08
 
+/* ----------------------------------------------------------------------------
+ * Internal String Validation Modes (`_oafs_validate_copy_str`)
+ * ---------------------------------------------------------------------------- */
+#define OAFS_STR_MODE_LABEL         0   /* 0..31 printable ASCII; '/' and NULL allowed */
+#define OAFS_STR_MODE_NAME          1   /* 1..47 printable ASCII; '/' and NULL forbidden */
+
 #endif /* OASIS32_LIB_OAFS_INTERNAL_H */

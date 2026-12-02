@@ -6,6 +6,7 @@
 # =============================================================================
 
 add_library(oasis32_oafs STATIC
+    src/oafs_internal.S
     src/oafs_disk.S
     src/oafs_file.S
     src/oafs_dir.S
