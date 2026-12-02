@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * OasisFS (`OAFS`) Directory Operations (Stubs)
+ * OasisFS (`OAFS`) Directory Navigation & Entry Manipulation (Stubs)
  * ============================================================================
  * Reference: docs/OasisFS.md §9.5
  * ============================================================================
@@ -12,15 +12,29 @@
 
 .section .text
 
-.global oafs_dir_open_entry
-.type   oafs_dir_open_entry, @function
-oafs_dir_open_entry:
+/* ----------------------------------------------------------------------------
+ * Directory Navigation
+ * ---------------------------------------------------------------------------- */
+
+.global oafs_dir_rewind
+.type   oafs_dir_rewind, @function
+oafs_dir_rewind:
     li      a0, ERR_UNSUPPORTED
     ret
 
-.global oafs_dir_read_next
-.type   oafs_dir_read_next, @function
-oafs_dir_read_next:
+.global oafs_dir_read
+.type   oafs_dir_read, @function
+oafs_dir_read:
+    li      a0, ERR_UNSUPPORTED
+    ret
+
+/* ----------------------------------------------------------------------------
+ * Directory Entry Manipulation
+ * ---------------------------------------------------------------------------- */
+
+.global oafs_dir_open
+.type   oafs_dir_open, @function
+oafs_dir_open:
     li      a0, ERR_UNSUPPORTED
     ret
 

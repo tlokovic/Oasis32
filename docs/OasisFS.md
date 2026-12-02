@@ -277,8 +277,8 @@ All functions return a signed 32-bit status in `a0` (`a0 >= 0` on success, `a0 <
 
 | Function | Inputs (`a0`–`a2`) | Outputs (`a0`–`a4`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
-| **`oafs_disk_open`** | `a0 = disk` | `a0 = ERR_OK` or `< 0` | Reads and validates `LBA 2048` against `BIOS_SD_CAPACITY`; initializes `disk` (`cached_lba = OAFS_NO_CACHED_LBA`). |
-| **`oafs_disk_format`** | `a0 = disk`<br>`a1 = total_sectors` (`0` = card capacity)<br>`a2 = label_cstr` (`0` = empty) | `a0 = ERR_OK` or `< 0` | Writes an empty root directory block at `LBA 2049`, writes a fresh v1 superblock at `LBA 2048` (`free_list_lba = 0`, `first_unchained_lba = 2050`), and leaves `disk` open. |
+| **`oafs_disk_open`** | `a0 = disk` | `a0 = ERR_OK` or `< 0` | Reads and validates `LBA 2048` against `BIOS_SD_CAPACITY`; initializes the caller's in-memory `disk` context (`cached_lba = OAFS_NO_CACHED_LBA`). |
+| **`oafs_disk_format`** | `a0 = disk`<br>`a1 = total_sectors` (`0` = card capacity)<br>`a2 = label_cstr` (`0` = empty) | `a0 = ERR_OK` or `< 0` | Writes an empty root directory block at `LBA 2049`, writes a fresh v1 superblock at `LBA 2048` (`free_list_lba = 0`, `first_unchained_lba = 2050`), and initializes the caller's in-memory `disk` context. |
 | **`oafs_disk_get_info`** | `a0 = disk`<br>`a1 = label_buf` (`32` B, or `0` to skip) | `a0 = ERR_OK` or `< 0`<br>`a1 = total_sectors`<br>`a2 = root_dir_lba`<br>`a3 = free_list_lba`<br>`a4 = first_unchained_lba` | Zero-I/O accessor returning metadata from `disk->superblock`; if `label_buf != 0`, copies the 32-byte NUL-terminated `volume_label` directly from `disk->superblock`. |
 | **`oafs_disk_set_label`** | `a0 = disk`<br>`a1 = label_cstr` (`0` = clear) | `a0 = ERR_OK` or `< 0` | Validates `label_cstr` (0–31 printable ASCII chars) and updates `volume_label` in `LBA 2048` (zero-padded). |
 | **`oafs_disk_stat_space`** | `a0 = disk` | `a0 = ERR_OK` or `< 0`<br>`a1 = total_free_blocks`<br>`a2 = unchained_blocks`<br>`a3 = free_list_blocks` | Walks `free_list_lba` to count recycled blocks, adds `total_sectors - first_unchained_lba`, and returns the breakdown. |
@@ -296,18 +296,26 @@ All functions return a signed 32-bit status in `a0` (`a0 >= 0` on success, `a0 <
 | **`oafs_file_stat`** | `a0 = file` | `a0 = ERR_OK` or `< 0`<br>`a1 = size_bytes`<br>`a2 = block_count` | Walks forward from `file->cur_lba` to the tail block (without modifying `file->cursor` or `file->cur_lba`) and computes total logical size (`tail.file_offset + tail.bytes_used`) and block count (`tail.file_offset / 496 + 1`). |
 | **`oafs_file_truncate`** | `a0 = file` | `a0 = ERR_OK` or `< 0` | Truncates the file at `file->cursor`: sets `cur_block.bytes_used = cursor - cur_block.file_offset`, detaches `cur_block.next_lba` (if non-zero), sets `cur_block.next_lba = 0`, and splices the detached chain onto `free_list_lba`. |
 
-#### Directory Operations (`oafs_dir.S`)
+#### Directory Navigation (`oafs_dir.S`)
 
-All directory functions operate on an `oafs_file` opened on the target directory (root or subdirectory), layering directly on the `oafs_file` stream primitives.
+Tombstones (`OAFS_FLAG_USED = 0`) are an internal implementation detail hidden from callers. Callers iterate a directory via a simple forward loop (`oafs_dir_rewind` followed by repeated `oafs_dir_read` calls) without needing to call `oafs_file_seek` directly on the directory handle.
 
-| Function | Inputs (`a0`–`a4`) | Outputs (`a0`–`a3`) | Behavior & Errors |
+| Function | Inputs (`a0`–`a1`) | Outputs (`a0`–`a3`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
-| **`oafs_dir_open_entry`** | `a0 = dir_file`<br>`a1 = out_file`<br>`a2 = name_cstr` | `a0 = ERR_OK` or `< 0`<br>`a1 = flags`<br>`a2 = file_type` | Scans `dir_file` from offset `0` for active entry `name_cstr`, validates invariants, and opens `out_file` at its `head_lba` (works for both files and subdirectories). |
-| **`oafs_dir_read_next`** | `a0 = dir_file`<br>`a1 = name_buf` (`48` B, or `0` to skip) | `a0 = ERR_OK` or `< 0`<br>`a1 = head_lba`<br>`a2 = flags`<br>`a3 = file_type` | Starting from `dir_file->cursor` (callers seek to `0` to begin iteration), reads 64-byte entries until the next active (`USED`) entry, advancing `dir_file->cursor` past it. Returns `OAFS_ERR_NOT_FOUND` at EOF. |
-| **`oafs_dir_create`** | `a0 = dir_file`<br>`a1 = out_file` (or `0` to skip)<br>`a2 = name_cstr`<br>`a3 = flags` (`0` or `OAFS_FLAG_DIR`)<br>`a4 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Validates `name_cstr` and `flags` (forces `OAFS_FLAG_USED`). Scans `dir_file` for uniqueness (`OAFS_ERR_EXISTS`) and first tombstone slot. Allocates one empty head block, writes the 64-byte entry (reusing tombstone or appending at EOF), and populates `out_file` if non-null. |
-| **`oafs_dir_delete`** | `a0 = dir_file`<br>`a1 = name_cstr` | `a0 = ERR_OK` or `< 0` | Finds active entry `name_cstr`. If `OAFS_FLAG_DIR` is set, verifies the target directory has zero active entries (`OAFS_ERR_NOT_EMPTY`). Zeroes the 64-byte slot (`USED = 0`) and splices the target's block chain onto `free_list_lba`. |
-| **`oafs_dir_rename`** | `a0 = dir_file`<br>`a1 = old_name_cstr`<br>`a2 = new_name_cstr` | `a0 = ERR_OK` or `< 0` | Validates `new_name_cstr`, verifies uniqueness in `dir_file` (`OAFS_ERR_EXISTS`; same name is a no-op), and updates `name` in the entry. |
-| **`oafs_dir_set_type`** | `a0 = dir_file`<br>`a1 = name_cstr`<br>`a2 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Updates the advisory `file_type` FourCC on active entry `name_cstr`. |
+| **`oafs_dir_rewind`** | `a0 = dir_file` | `a0 = ERR_OK` or `< 0` | Resets `dir_file` to offset `0` (`oafs_file_seek(dir_file, 0, OAFS_SEEK_SET)`) so iteration starts from the beginning of the directory. |
+| **`oafs_dir_read`** | `a0 = dir_file`<br>`a1 = name_buf` (`48` B, or `0` to skip) | `a0 = ERR_OK` or `< 0`<br>`a1 = head_lba`<br>`a2 = flags`<br>`a3 = file_type` | Starting from `dir_file->cursor`, reads 64-byte entries while skipping tombstones until the next active (`USED`) entry, advancing `dir_file->cursor` past it. Returns `OAFS_ERR_NOT_FOUND` at EOF. |
+
+#### Directory Entry Manipulation (`oafs_dir.S`)
+
+All manipulation functions operate on an `oafs_file` opened on the target directory (root or subdirectory). Each function **rewinds `dir_file` to offset `0` before scanning and rewinds `dir_file` to offset `0` before returning**—so callers never see intermediate cursor states and can immediately invoke another manipulation call (no-op rewind) or restart iteration cleanly. Callers wishing to mutate a directory while iterating it can keep a second 12-byte `oafs_file` handle on the same directory.
+
+| Function | Inputs (`a0`–`a4`) | Outputs (`a0`–`a2`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oafs_dir_open`** | `a0 = dir_file`<br>`a1 = out_file`<br>`a2 = name_cstr` | `a0 = ERR_OK` or `< 0`<br>`a1 = flags`<br>`a2 = file_type` | Rewinds `dir_file`, scans for active entry `name_cstr`, validates invariants, opens `out_file` at its `head_lba` (works for both files and subdirectories), and rewinds `dir_file`. |
+| **`oafs_dir_create`** | `a0 = dir_file`<br>`a1 = out_file` (or `0` to skip)<br>`a2 = name_cstr`<br>`a3 = flags` (`0` or `OAFS_FLAG_DIR`)<br>`a4 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Validates `name_cstr` and `flags` (forces `OAFS_FLAG_USED`). Rewinds `dir_file`, scans for uniqueness (`OAFS_ERR_EXISTS`) and first tombstone slot, allocates one empty head block, writes the 64-byte entry (reusing tombstone or appending at EOF), populates `out_file` if non-null, and rewinds `dir_file`. |
+| **`oafs_dir_delete`** | `a0 = dir_file`<br>`a1 = name_cstr` | `a0 = ERR_OK` or `< 0` | Rewinds `dir_file` and finds active entry `name_cstr`. If `OAFS_FLAG_DIR` is set, verifies the target directory has zero active entries (`OAFS_ERR_NOT_EMPTY`). Zeroes the 64-byte slot (`USED = 0`), splices the target's block chain onto `free_list_lba`, and rewinds `dir_file`. |
+| **`oafs_dir_rename`** | `a0 = dir_file`<br>`a1 = old_name_cstr`<br>`a2 = new_name_cstr` | `a0 = ERR_OK` or `< 0` | Validates `new_name_cstr`, rewinds `dir_file`, verifies uniqueness (`OAFS_ERR_EXISTS`; same name is a no-op), updates `name` in the entry, and rewinds `dir_file`. |
+| **`oafs_dir_set_type`** | `a0 = dir_file`<br>`a1 = name_cstr`<br>`a2 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Rewinds `dir_file`, locates active entry `name_cstr`, updates its advisory `file_type` FourCC, and rewinds `dir_file`. |
 
 ---
 
@@ -324,7 +332,7 @@ All directory functions operate on an `oafs_file` opened on the target directory
 - [ ] Design and implement shared internal helpers (1-sector write-through cache read/flush/invalidate, superblock sync, single-block alloc & chain-free splice, ASCII name/label validation).
 - [ ] Implement volume operations in `lib/oafs/src/oafs_disk.S` (`open`, `format`, `get_info`, `set_label`, `stat_space`).
 - [ ] Implement block-chained file stream operations in `lib/oafs/src/oafs_file.S` (`open_root`, `open_lba`, `read`, `write`, `seek`, `tell`, `stat`, `truncate`).
-- [ ] Implement directory operations in `lib/oafs/src/oafs_dir.S` (`open_entry`, `read_next`, `create`, `delete`, `rename`, `set_type`).
+- [ ] Implement directory navigation & entry manipulation in `lib/oafs/src/oafs_dir.S` (`rewind`, `read`, `open`, `create`, `delete`, `rename`, `set_type`).
 
 ### Verification & Consumers
 - [ ] Add a dedicated `disks/oafs_test` test disk to exercise format, file create/write/read/seek (including past-EOF clamping), multi-block growth, truncate + free-list reuse, subdirectories, non-empty directory delete rejection, rename, and tombstone reuse on real SD hardware.
