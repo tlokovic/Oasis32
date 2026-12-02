@@ -80,7 +80,7 @@
 #define OAFS_LOG_IO                 3   /* Sector cache HIT/MISS, flush, super flush */
 
 #ifndef OAFS_DEFAULT_LOG_LEVEL
-#define OAFS_DEFAULT_LOG_LEVEL      OAFS_LOG_IO
+#define OAFS_DEFAULT_LOG_LEVEL      OAFS_LOG_ERROR
 #endif
 
 #endif /* OASIS32_LIB_OAFS_H */
