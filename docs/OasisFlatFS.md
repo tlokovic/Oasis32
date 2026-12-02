@@ -215,3 +215,27 @@ Because `OAFLAT` has no journal, writers should order sector writes so that a po
 | `OAFLAT_ENTRY_SIZE` | `64` | Size of one directory entry in bytes (`8` per sector) |
 | `OAFLAT_NAME_MAX_LEN` | `39` | Maximum filename length excluding NUL terminator (`char[40]`) |
 | `OAFLAT_NO_BOOT_ENTRY` | `0xFFFF_FFFF` | Sentinel disabling auto-boot |
+
+---
+
+## 10. Implementation Roadmap
+
+`OAFLAT` is initially provided as a **reusable linkable RISC-V library** (rather than resident OS `ecall`s) so that `OasisDOS`, standalone `"OA32"` tools, and future `"OADX"` programs can all share the exact same implementation without requiring a resident OS.
+
+### Spec & Public Headers
+- [ ] Define pure-`#define` `OAFLAT` layout constants header (superblock/entry offsets, flags, FourCCs, error codes) usable from both `.S` and `.ld.S` files.
+- [ ] Define the RISC-V `ILP32` library function API and calling conventions (caller-supplied buffers, register contracts, return codes):
+  - [ ] Volume validation (`oaflat_mount` / `oaflat_validate_superblock`) and formatting (`oaflat_format`)
+  - [ ] Directory lookup & iteration (`oaflat_find`, `oaflat_read_entry`, `oaflat_write_entry`, `oaflat_list`)
+  - [ ] Free-space extent discovery (`oaflat_find_free_extent`)
+  - [ ] File operations (`oaflat_read_file`, `oaflat_create_file`, `oaflat_write_file`, `oaflat_delete_file`, `oaflat_rename_file`)
+  - [ ] Optional volume compaction (`oaflat_compact`)
+
+### Reusable RISC-V Library & Build Integration
+- [ ] Implement the `OAFLAT` RISC-V assembly library targeting `RV32IMAC_Zifencei` and the Oasis32 BIOS SD ABI (`BIOS_SD_*`).
+- [ ] Add a reusable CMake library target (e.g., `oasis32_oaflat`) and include path so any target under `disks/` can link against `OAFLAT` cleanly.
+- [ ] Keep `OAFLAT` headers cleanly separated from the BIOS ROM contract (`include/abi/`).
+
+### Verification & First Consumers
+- [ ] Update `disks/hardware_demo` (or add a dedicated `OAFLAT` test disk) to exercise format, create, read, overwrite, grow, delete, and free-space reuse on real SD hardware.
+- [ ] Build `disks/oasis32_dos` on top of the `OAFLAT` library.
