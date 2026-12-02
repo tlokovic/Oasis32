@@ -41,14 +41,14 @@
     sw      a0, 8(sp)
     sw      a1, 4(sp)
     li      a0, \level
-    la      a1, 9001f
+    la      a1, .Loafs_log_str_\@
     call    _oafs_log0
     lw      a1, 4(sp)
     lw      a0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
     .pushsection .rodata
-9001:
+.Loafs_log_str_\@:
     .asciz  \msg
     .popsection
 .endm
@@ -61,7 +61,7 @@
     sw      a2, 16(sp)
     sw      \reg1, 8(sp)
     li      a0, \level
-    la      a1, 9001f
+    la      a1, .Loafs_log_str_\@
     lw      a2, 8(sp)
     call    _oafs_log1
     lw      a2, 16(sp)
@@ -70,7 +70,7 @@
     lw      ra, 28(sp)
     addi    sp, sp, 32
     .pushsection .rodata
-9001:
+.Loafs_log_str_\@:
     .asciz  \msg
     .popsection
 .endm
@@ -85,7 +85,7 @@
     sw      \reg1, 4(sp)
     sw      \reg2, 8(sp)
     li      a0, \level
-    la      a1, 9001f
+    la      a1, .Loafs_log_str_\@
     lw      a2, 4(sp)
     lw      a3, 8(sp)
     call    _oafs_log2
@@ -96,7 +96,7 @@
     lw      ra, 28(sp)
     addi    sp, sp, 32
     .pushsection .rodata
-9001:
+.Loafs_log_str_\@:
     .asciz  \msg
     .popsection
 .endm
