@@ -247,6 +247,12 @@ A thin, directory-agnostic stream cursor into any chained file or directory.
 * On the tail block (`next_lba == 0`): `block.file_offset <= cursor <= block.file_offset + block.bytes_used` (allowing `cursor == block.file_offset + 496` only at EOF on an exact block boundary).
 * Whenever a read or write finishes at `block.file_offset + 496` and `next_lba != 0`, `cur_lba` advances immediately to `next_lba` so every valid cursor position maps to a unique `cur_lba`.
 
+**Aliasing & Handle Invalidation (Multiple Readers OR Single Writer):**
+* Any number of `oafs_file` handles may concurrently perform read-only operations (`read`, `seek`, `tell`, `stat`, `dir_rewind`, `dir_read`, `dir_open`) on the same file or directory.
+* Any mutating operation (`oafs_file_write`, `oafs_file_truncate`, `oafs_dir_create`, `oafs_dir_delete`, `oafs_dir_rename`, `oafs_dir_set_type`) **invalidates all other `oafs_file` handles** open on that same file or directory.
+* `oafs_dir_delete` additionally **invalidates all `oafs_file` handles** open on the deleted file or subdirectory (its blocks are returned to `free_list_lba`).
+* Using an invalidated handle results in undefined behavior (or `OAFS_ERR_CORRUPT`); callers must re-open or discard it.
+
 ### 9.3 Error Codes
 
 All functions return a signed 32-bit status in `a0` (`a0 >= 0` on success, `a0 < 0` on error), reusing BIOS error codes (`include/abi/bios_abi.h`) and placing `OAFS`-specific errors starting at `-16`:
@@ -309,7 +315,7 @@ Tombstones (`OAFS_FLAG_USED = 0`) are an internal implementation detail hidden f
 
 #### Directory Entry Manipulation (`oafs_dir.S`)
 
-All manipulation functions operate on an initialized `oafs_file` opened on the target directory (root or subdirectory). Each function **rewinds `dir_file` to offset `0` before scanning and rewinds `dir_file` to offset `0` before returning**—so callers never see intermediate cursor states and can immediately invoke another manipulation call (no-op rewind) or restart iteration cleanly. Callers wishing to mutate a directory while iterating it can keep a second 12-byte `oafs_file` handle on the same directory.
+All manipulation functions operate on an initialized `oafs_file` opened on the target directory (root or subdirectory). Each function **rewinds `dir_file` to offset `0` before scanning and rewinds `dir_file` to offset `0` before returning**—so callers never see intermediate cursor states and can immediately invoke another manipulation call (no-op rewind) or restart iteration cleanly. Per the aliasing rules in §9.2, mutating calls (`create`, `delete`, `rename`, `set_type`) invalidate any other `oafs_file` handles open on that directory, and `delete` also invalidates all handles open on the deleted entry.
 
 | Function | Arguments (`a0`–`a4`) | Returns (`a0`–`a2`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
