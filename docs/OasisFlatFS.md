@@ -218,18 +218,129 @@ Because `OAFLAT` has no journal, writers should order sector writes so that a po
 
 ---
 
-## 10. Implementation Roadmap
+## 10. RISC-V Library API
+
+The `OAFLAT` library is **stateless** (zero library-owned `.bss` or global state) and **write-through** (no dirty buffering, so neither `unmount` nor `close` is required). Callers own `BIOS_SD_INIT` and hot-swap recovery; `OAFLAT` operates on an already-initialized card and propagates `ERR_NO_DEVICE` / `ERR_IO` if media is removed or fails.
+
+Instead of hidden internal state, callers allocate two lightweight, 4-byte-aligned context structures in Public RAM (stack or `.bss`): `oaflat_disk` and `oaflat_file`.
+
+### 10.1 `oaflat_disk` (`528` Bytes, 4-Byte Aligned)
+
+Populated by `oaflat_disk_open` after reading and validating the superblock at `LBA 2048`. Holds the volume's runtime metadata and a single-sector **write-through** cache (`sector_buf`) shared across directory and file operations.
+
+| Byte Offset | Size | Type | Field | Description |
+| :---: | :---: | :---: | :--- | :--- |
+| `0x00` | 4 B | `uint32_t` | `total_sectors` | Total 512-byte sectors governed by this volume (from superblock, validated `<= BIOS_SD_CAPACITY`). |
+| `0x04` | 4 B | `uint32_t` | `boot_entry` | Cached superblock `boot_entry` (`0..511`, or `0xFFFF_FFFF` = `OAFLAT_NO_BOOT_ENTRY`). Kept in sync on disk mutations. |
+| `0x08` | 4 B | `uint32_t` | `cached_lba` | LBA currently loaded in `sector_buf`, or `0xFFFF_FFFF` (`OAFLAT_NO_CACHED_LBA`) if the cache is empty/invalid. |
+| `0x0C` | 4 B | `uint32_t` | `reserved` | Reserved (`0`); aligns `sector_buf` to `+0x10` and pads total size to a 16-byte multiple (`528` B) for `ILP32` stack allocation. |
+| `0x10` | 512 B | `uint8_t[512]` | `sector_buf` | Single-sector write-through cache / scratch buffer (`SD_SECTOR_SIZE`). Always clean on return from every API call. |
+
+**Cache Invariants:**
+* `sector_buf` is strictly **write-through**: every mutating call flushes modified sectors synchronously to the SD card before returning, so evicting `sector_buf` never requires writeback.
+* Any failed `BIOS_SD_READ` or `BIOS_SD_WRITE` must reset `cached_lba = 0xFFFF_FFFF`.
+* Any direct full-sector write that bypasses `sector_buf` must invalidate `cached_lba` if the written LBA matches `cached_lba`.
+
+### 10.2 `oaflat_file` (`24` Bytes, 4-Byte Aligned)
+
+Populated by `oaflat_file_open` (by filename or directory index) and passed to `oaflat_file_read` / `oaflat_file_write`. Caches the file's directory slot and contiguous extent bounds so byte-range I/O translates to sector LBAs in $O(1)$ time.
+
+| Byte Offset | Size | Type | Field | Description |
+| :---: | :---: | :---: | :--- | :--- |
+| `0x00` | 4 B | `oaflat_disk *` | `disk` | Pointer to the owning `oaflat_disk` context (must remain valid for the lifetime of this `oaflat_file`). |
+| `0x04` | 4 B | `uint32_t` | `entry_index` | Directory slot index (`0..511`). |
+| `0x08` | 4 B | `uint32_t` | `flags` | Cached directory entry `flags` bitmask (`OAFLAT_FLAG_*`). |
+| `0x0C` | 4 B | `uint32_t` | `start_lba` | Starting LBA of the file's contiguous data extent (`0` if `sector_count == 0`). |
+| `0x10` | 4 B | `uint32_t` | `sector_count` | Allocated capacity in 512-byte sectors (capped at `<= 0x007F_FFFF` so `sector_count * 512` never overflows `uint32_t`). |
+| `0x14` | 4 B | `uint32_t` | `size_bytes` | Current logical file length in bytes (`0 <= size_bytes <= sector_count * 512`). Updated in-place on write/truncate. |
+
+**Lifetime & Growth Semantics (v1):**
+* **No `close` required:** Because `oaflat_disk` is write-through and there is no global open-file table, an `oaflat_file` can simply be discarded when no longer needed.
+* **Staleness Contract:** An `oaflat_file` becomes stale if the volume is compacted, or if its entry is deleted, moved, or resized through a different `oaflat_file` instance.
+* **Fixed-Capacity Writes (v1):** `sector_count` is chosen when a file is created. `oaflat_file_write` may write at any byte range `[offset, offset + len)` within `sector_count * 512`—automatically zero-filling any gap `[size_bytes, offset)` when `offset > size_bytes` and updating `size_bytes` on disk and in the handle after data sectors are flushed. Writes exceeding `sector_count * 512` fail in v1 (extent extension/relocation may be added in a future revision).
+
+### 10.3 Error Codes
+
+All library functions return a signed 32-bit status in `a0`: `a0 >= 0` signals success (either `ERR_OK = 0`, an entry index, or a byte count), and `a0 < 0` signals an error.
+
+`OAFLAT` reuses the resident BIOS error codes (`include/abi/bios_abi.h`) directly for device and argument errors, and places filesystem-specific errors starting at `-16` (leaving `-7..-15` reserved for future BIOS error codes):
+
+| Constant | Value | Meaning |
+| :--- | :---: | :--- |
+| `ERR_OK` | `0` | Success (from `bios_abi.h`). |
+| `ERR_INVALID_ARG` | `-2` | Invalid pointer/alignment, slot index `>= 512`, malformed filename/label, reserved flag bits set, `sector_count > 0x007F_FFFF`, or `len > 0x7FFF_FFFF` (from `bios_abi.h`). |
+| `ERR_IO` | `-5` | Underlying `BIOS_SD_READ` / `BIOS_SD_WRITE` failure (from `bios_abi.h`). |
+| `ERR_NO_DEVICE` | `-6` | No SD card seated or card not initialized; caller must run `BIOS_SD_INIT` (from `bios_abi.h`). |
+| `OAFLAT_ERR_NOT_OAFLAT` | `-16` | Superblock at `LBA 2048` failed magic, version, capacity, or `boot_entry` validation. |
+| `OAFLAT_ERR_NOT_FOUND` | `-17` | No active directory entry matches the requested filename, slot index, or iteration scan. |
+| `OAFLAT_ERR_EXISTS` | `-18` | An active entry with the requested filename already exists, or the target directory slot is already occupied. |
+| `OAFLAT_ERR_DIR_FULL` | `-19` | All `512` directory entries are in use. |
+| `OAFLAT_ERR_NO_SPACE` | `-20` | No single contiguous free extent of `sector_count` sectors is available in the data area. |
+| `OAFLAT_ERR_CAPACITY` | `-21` | Write or truncate target exceeds the file's allocated `sector_count * 512` capacity. |
+| `OAFLAT_ERR_READONLY` | `-22` | Attempted write, truncate, or delete on a file with `OAFLAT_FLAG_READONLY` set. |
+| `OAFLAT_ERR_CORRUPT` | `-23` | On-disk directory entry violates structural invariants (out-of-bounds extent or `size_bytes > sector_count * 512`). |
+
+### 10.4 Calling Convention & Encapsulation
+
+* **ABI:** Standard RISC-V `ILP32` (`a0`–`a6` inputs, `a0` primary return / status, secondary outputs in `a1`–`a4` where noted; `s0`–`s11`, `sp`, `gp`, `tp` preserved; `sp` 16-byte aligned).
+* **Opaque Contexts:** Callers should treat `oaflat_disk` and `oaflat_file` as opaque blobs (allocating `OAFLAT_DISK_SIZE = 528` B and `OAFLAT_FILE_SIZE = 24` B, 4-byte aligned) and use the accessor functions below rather than reading or mutating fields directly.
+* **Stack Headroom:** Most functions use a small stack frame (`<= 128` B). Functions that scan and sort active extents (`oaflat_disk_stat_space`, `oaflat_file_create`, `oaflat_file_create_at`) temporarily allocate `4,096` bytes on the caller's stack for up to `512` `(start_lba, end_lba)` pairs (~`4.5 KB` total stack headroom required).
+
+### 10.5 Core Library Functions
+
+#### Volume & Disk Operations
+
+| Function | Inputs (`a0`–`a2`) | Outputs (`a0`–`a4`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oaflat_disk_open`** | `a0 = disk` | `a0 = ERR_OK` or `< 0` | Reads and validates `LBA 2048` against `BIOS_SD_CAPACITY`; initializes `disk` (`cached_lba = OAFLAT_NO_CACHED_LBA`). Errors: `ERR_NO_DEVICE`, `ERR_IO`, `ERR_INVALID_ARG`, `OAFLAT_ERR_NOT_OAFLAT`. |
+| **`oaflat_disk_format`** | `a0 = disk`<br>`a1 = total_sectors` (`0` = card capacity)<br>`a2 = label_cstr` (`0` = empty) | `a0 = ERR_OK` or `< 0` | Writes a fresh v1 superblock (`LBA 2048`, `boot_entry = OAFLAT_NO_BOOT_ENTRY`), zeroes all 64 directory sectors (`LBA 2049..2112`), and initializes `disk` as open. Errors: `ERR_NO_DEVICE`, `ERR_IO`, `ERR_INVALID_ARG`. |
+| **`oaflat_disk_get_info`** | `a0 = disk`<br>`a1 = label_buf` (32 B, or `0` to skip) | `a0 = ERR_OK` or `< 0`<br>`a1 = total_sectors`<br>`a2 = boot_entry` | Returns volume metadata without exposing `oaflat_disk` internals. If `label_buf == 0`, performs zero disk I/O; otherwise reads `LBA 2048` and copies the 32-byte NUL-terminated `volume_label`. |
+| **`oaflat_disk_set_boot_entry`** | `a0 = disk`<br>`a1 = entry_index` (`0..511` or `OAFLAT_NO_BOOT_ENTRY`) | `a0 = ERR_OK` or `< 0` | If `entry_index < 512`, verifies the slot is active (`OAFLAT_ERR_NOT_FOUND` if unused). Updates `boot_entry` in `LBA 2048` and in `disk`. |
+| **`oaflat_disk_set_label`** | `a0 = disk`<br>`a1 = label_cstr` (`0` = clear) | `a0 = ERR_OK` or `< 0` | Validates `label_cstr` (0–31 printable ASCII chars) and updates `volume_label` in `LBA 2048` (zero-padded). |
+| **`oaflat_disk_stat_space`** | `a0 = disk` | `a0 = ERR_OK` or `< 0`<br>`a1 = free_sectors`<br>`a2 = largest_free_extent`<br>`a3 = used_sectors`<br>`a4 = active_file_count` | Scans all 512 directory entries (using 4 KB stack workspace) and reports total free data sectors, largest single contiguous free gap, used data sectors, and active file count (`0..512`). |
+
+#### File Lifecycle & Directory Ordering
+
+| Function | Inputs (`a0`–`a6`) | Outputs (`a0`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oaflat_file_create`** | `a0 = disk`<br>`a1 = file`<br>`a2 = name_cstr`<br>`a3 = sector_count`<br>`a4 = flags` (`EXEC`/`READONLY`)<br>`a5 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Validates `name_cstr`, `flags` (rejects reserved bits; forces `OAFLAT_FLAG_USED`), and `sector_count <= 0x007F_FFFF`. Scans directory for name uniqueness (`OAFLAT_ERR_EXISTS`), first free slot (`OAFLAT_ERR_DIR_FULL`), and a contiguous free extent of `sector_count` sectors (`OAFLAT_ERR_NO_SPACE`, using 4 KB stack workspace). Writes entry (`size_bytes = 0`) and populates `file`. |
+| **`oaflat_file_create_at`** | `a0 = disk`<br>`a1 = file`<br>`a2 = entry_index` (`0..511`)<br>`a3 = name_cstr`<br>`a4 = sector_count`<br>`a5 = flags` (`EXEC`/`READONLY`)<br>`a6 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Same as `oaflat_file_create`, but places the new file in the caller-specified `entry_index` (`0..511`). Fails with `OAFLAT_ERR_EXISTS` if `entry_index` is already occupied or `name_cstr` already exists. |
+| **`oaflat_file_open_by_name`** | `a0 = disk`<br>`a1 = file`<br>`a2 = name_cstr` | `a0 = ERR_OK` or `< 0` | Searches active entries for exact case-sensitive `name_cstr`, validates entry invariants (`OAFLAT_ERR_CORRUPT`), and populates `file`. Returns `OAFLAT_ERR_NOT_FOUND` if absent. |
+| **`oaflat_file_open_by_index`** | `a0 = disk`<br>`a1 = file`<br>`a2 = entry_index` (`0..511`) | `a0 = ERR_OK` or `< 0` | Reads directory slot `entry_index` (reusing `disk->sector_buf` across slots in the same sector), checks `OAFLAT_FLAG_USED`, validates invariants (`OAFLAT_ERR_CORRUPT`), and populates `file`. Returns `OAFLAT_ERR_NOT_FOUND` for valid but unused slots—allowing callers to iterate `0..511` to discover either active or free slots. |
+| **`oaflat_file_delete`** | `a0 = file` | `a0 = ERR_OK` or `< 0` | Fails with `OAFLAT_ERR_READONLY` if `OAFLAT_FLAG_READONLY` is set. Zeroes the 64-byte entry on disk and, if `disk->boot_entry == file->entry_index`, resets `boot_entry = OAFLAT_NO_BOOT_ENTRY` in `LBA 2048` and `disk`. Invalidates `file`. |
+| **`oaflat_file_rename`** | `a0 = file`<br>`a1 = new_name_cstr` | `a0 = ERR_OK` or `< 0` | Validates `new_name_cstr`, verifies uniqueness across all 512 slots (`OAFLAT_ERR_EXISTS`; renaming to the current name is a no-op), and updates the directory entry on disk. |
+| **`oaflat_file_move`** | `a0 = file`<br>`a1 = target_index` (`0..511`) | `a0 = ERR_OK` or `< 0` | Moves the file to an unoccupied `target_index` (`OAFLAT_ERR_EXISTS` if occupied; `target_index == entry_index` is a no-op) in crash-safe order: write target sector → update `boot_entry` if affected → clear old slot last. Updates `file->entry_index`. |
+| **`oaflat_file_swap`** | `a0 = file_a`<br>`a1 = file_b` | `a0 = ERR_OK` or `< 0` | Swaps the directory slots of two open files on the same `oaflat_disk` (`ERR_INVALID_ARG` if `file_a->disk != file_b->disk`; same slot is a no-op). Updates `boot_entry` if either slot is the boot target, and updates both `entry_index` fields in place. *(Atomic in 1 sector write when both slots share a directory sector; across two sectors, power loss between writes can leave one entry duplicated and the other missing.)* |
+
+#### File Metadata & Attributes
+
+| Function | Inputs (`a0`–`a2`) | Outputs (`a0`–`a4`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oaflat_file_stat`** | `a0 = file` | `a0 = ERR_OK`<br>`a1 = size_bytes`<br>`a2 = sector_count`<br>`a3 = flags`<br>`a4 = entry_index` | Zero-I/O accessor returning the file's cached geometry, flags, and directory index from `file`. |
+| **`oaflat_file_get_meta`** | `a0 = file`<br>`a1 = name_buf` (40 B, or `0` to skip) | `a0 = ERR_OK` or `< 0`<br>`a1 = file_type` | Reads the file's directory sector (hitting `disk->sector_buf` when cached), returns `file_type` in `a1`, and copies the NUL-terminated `name` into `name_buf` if non-null. |
+| **`oaflat_file_set_attr`** | `a0 = file`<br>`a1 = flags` (`EXEC`/`READONLY`)<br>`a2 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Updates advisory `flags` (rejects reserved bits; preserves `OAFLAT_FLAG_USED`) and `file_type` in the directory sector and updates `file->flags`. Permitted even when `OAFLAT_FLAG_READONLY` is set (so write-protection can be cleared). |
+
+#### File Data I/O
+
+| Function | Inputs (`a0`–`a3`) | Outputs (`a0`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oaflat_file_read`** | `a0 = file`<br>`a1 = offset`<br>`a2 = dst_ptr`<br>`a3 = len` | `a0 = bytes_read` (`>= 0`) or `< 0` | Reads up to `len` bytes (`len <= 0x7FFF_FFFF`) starting at `offset` into `dst_ptr`, clamped at `file->size_bytes` (returns `0` if `offset >= size_bytes`). Uses `disk->sector_buf` for partial sectors. |
+| **`oaflat_file_write`** | `a0 = file`<br>`a1 = offset`<br>`a2 = src_ptr`<br>`a3 = len` | `a0 = bytes_written` (`== len`) or `< 0` | Fails with `OAFLAT_ERR_READONLY` if read-only, or `OAFLAT_ERR_CAPACITY` if `offset + len` overflows `uint32_t` or exceeds `sector_count * 512`. Zero-fills `[size_bytes, offset)` if `offset > size_bytes`, writes `[offset, offset + len)` synchronously (write-through), and if `offset + len > size_bytes`, updates `size_bytes` on disk **last** and in `file`. |
+| **`oaflat_file_truncate`** | `a0 = file`<br>`a1 = new_size` | `a0 = ERR_OK` or `< 0` | Fails with `OAFLAT_ERR_READONLY` if read-only, or `OAFLAT_ERR_CAPACITY` if `new_size > sector_count * 512`. If `new_size > size_bytes`, zero-fills `[size_bytes, new_size)` first. Updates `size_bytes` on disk and in `file`. |
+
+---
+
+## 11. Implementation Roadmap
 
 `OAFLAT` is initially provided as a **reusable linkable RISC-V library** (rather than resident OS `ecall`s) so that `OasisDOS`, standalone `"OA32"` tools, and future `"OADX"` programs can all share the exact same implementation without requiring a resident OS.
 
 ### Spec & Public Headers
-- [ ] Define pure-`#define` `OAFLAT` layout constants header (superblock/entry offsets, flags, FourCCs, error codes) usable from both `.S` and `.ld.S` files.
-- [ ] Define the RISC-V `ILP32` library function API and calling conventions (caller-supplied buffers, register contracts, return codes):
-  - [ ] Volume validation (`oaflat_mount` / `oaflat_validate_superblock`) and formatting (`oaflat_format`)
-  - [ ] Directory lookup & iteration (`oaflat_find`, `oaflat_read_entry`, `oaflat_write_entry`, `oaflat_list`)
-  - [ ] Free-space extent discovery (`oaflat_find_free_extent`)
-  - [ ] File operations (`oaflat_read_file`, `oaflat_create_file`, `oaflat_write_file`, `oaflat_delete_file`, `oaflat_rename_file`)
-  - [ ] Optional volume compaction (`oaflat_compact`)
+- [x] Define the RISC-V `ILP32` library function API, context structures, error codes, and calling conventions (§10):
+  - [x] Disk operations (`oaflat_disk_open`, `oaflat_disk_format`, `oaflat_disk_get_info`, `oaflat_disk_set_boot_entry`, `oaflat_disk_set_label`, `oaflat_disk_stat_space`)
+  - [x] File lifecycle & ordering (`oaflat_file_create`, `oaflat_file_create_at`, `oaflat_file_open_by_name`, `oaflat_file_open_by_index`, `oaflat_file_delete`, `oaflat_file_rename`, `oaflat_file_move`, `oaflat_file_swap`)
+  - [x] File metadata & attributes (`oaflat_file_stat`, `oaflat_file_get_meta`, `oaflat_file_set_attr`)
+  - [x] File data I/O (`oaflat_file_read`, `oaflat_file_write`, `oaflat_file_truncate`)
+- [ ] Define pure-`#define` `OAFLAT` layout constants header (superblock/entry offsets, flags, FourCCs, handle sizes, error codes) usable from both `.S` and `.ld.S` files.
 
 ### Reusable RISC-V Library & Build Integration
 - [ ] Implement the `OAFLAT` RISC-V assembly library targeting `RV32IMAC_Zifencei` and the Oasis32 BIOS SD ABI (`BIOS_SD_*`).

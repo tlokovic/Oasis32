@@ -11,4 +11,5 @@ project(Oasis32 LANGUAGES C ASM)
 include(cmake/oasis32.cmake)
 
 add_subdirectory(internal/bios)
+add_subdirectory(lib)
 add_subdirectory(disks)
