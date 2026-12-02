@@ -350,6 +350,6 @@ All library functions return a signed 32-bit status in `a0`: `a0 >= 0` signals s
 - [ ] Implement byte-range file data I/O in `lib/oaflat/src/oaflat_io.S` (`read`, `write` with zero-fill growth up to `sector_count * 512`, `truncate`).
 
 ### Verification, Consumers & Future Extensions
-- [ ] Update `disks/hardware_demo` (or add a dedicated `OAFLAT` test disk) to exercise format, create/create_at, open/iterate, read, overwrite, zero-fill grow, truncate, rename, move/swap, delete, `boot_entry` sync, and free-space reuse on real SD hardware.
+- [ ] Add a dedicated `disks/oaflat_test` test disk to exercise format, create/create_at, open/iterate, read, overwrite, zero-fill grow, truncate, rename, move/swap, delete, `boot_entry` sync, and free-space reuse on real SD hardware. On startup it says "WARNING: insert a disk that can be completely formatted as part of this test" or similar.
 - [ ] Build `disks/oasis32_dos` on top of `oasis32_oaflat`.
 - [ ] *(Future v2)* Add caller-supplied 4 KB work-buffer variants for extent-scanning calls, `oaflat_file_resize` (adjacent-gap extension / copy-on-write relocation), and `oaflat_disk_compact`.
