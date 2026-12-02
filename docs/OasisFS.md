@@ -212,7 +212,7 @@ Used when deleting a file/directory or detaching trailing blocks during `truncat
 
 ## 9. RISC-V Library API
 
-The `OasisFS` library is **write-through** (every mutating call flushes modified sectors synchronously before returning, so neither `unmount` nor `close` is required) and has **no filesystem global state**—the only library-owned static storage is a single 4-byte `.data` word holding the active serial debug log level (which is removed completely when compiled with `OAFS_DISABLE_LOGGING`). Callers own `BIOS_SD_INIT` and hot-swap recovery.
+`OasisFS` is provided as a reusable linkable RISC-V static library (`oasis32_oafs`, public header `lib/oafs/include/oafs.h`, verified on hardware by `disks/oafs_test`). The library is **write-through** (every mutating call flushes modified sectors synchronously before returning, so neither `unmount` nor `close` is required) and has **no filesystem global state**—the only library-owned static storage is a single 4-byte `.data` word holding the active serial debug log level (which is removed completely when compiled with `OAFS_DISABLE_LOGGING`). Callers own `BIOS_SD_INIT` and hot-swap recovery.
 
 Callers allocate two lightweight, 4-byte-aligned opaque context structures in Public RAM (stack or `.bss`): `oafs_disk` and `oafs_file`.
 
@@ -339,24 +339,3 @@ Serial debug logging (`BIOS_SERIAL_WRITE`) is a library-wide facility stored in 
 | Function | Arguments (`a0`) | Returns (`a0`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
 | **`oafs_set_log_level`** | `a0 = level` (`0..3`) | `a0 = ERR_OK` or `ERR_INVALID_ARG` | Sets the library-wide serial debug log verbosity (`OAFS_LOG_NONE`..`OAFS_LOG_IO`). When `OAFS_DISABLE_LOGGING` is defined, validates `level` and acts as a no-op. |
-
----
-
-## 10. Implementation Roadmap
-
-`OasisFS` is provided as a reusable linkable RISC-V static library (`oasis32_oafs`) so `OasisDOS`, standalone `"OA32"` tools, and future programs can share one implementation without requiring a resident OS.
-
-### Spec, Headers & Build Scaffolding
-- [x] Define the on-disk format, invariants, and RISC-V `ILP32` library API (§1–§9).
-- [x] Define pure-`#define` public (`lib/oafs/include/oafs.h`) and private (`lib/oafs/src/oafs_internal.h`) headers cleanly separated from `include/abi/`.
-- [x] Add the reusable `oasis32_oafs` CMake static library target (`lib/oafs/CMakeLists.txt`, wired via `lib/CMakeLists.txt`) with compiling `.S` stubs (`oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`).
-
-### Library Implementation (`lib/oafs/src/`)
-- [ ] Design and implement shared internal helpers (1-sector write-through cache read/flush/invalidate, superblock sync, single-block alloc & chain-free splice, ASCII name/label validation).
-- [ ] Implement volume operations in `lib/oafs/src/oafs_disk.S` (`open`, `format`, `get_info`, `set_label`, `stat_space`).
-- [ ] Implement block-chained file stream operations in `lib/oafs/src/oafs_file.S` (`open_root`, `open_lba`, `read`, `write`, `seek`, `tell`, `stat`, `truncate`).
-- [ ] Implement directory navigation & entry manipulation in `lib/oafs/src/oafs_dir.S` (`rewind`, `read`, `open`, `create`, `delete`, `rename`, `set_type`).
-
-### Verification & Consumers
-- [ ] Add a dedicated `disks/oafs_test` test disk to exercise format, file create/write/read/seek (including past-EOF clamping), multi-block growth, truncate + free-list reuse, subdirectories, non-empty directory delete rejection, rename, and tombstone reuse on real SD hardware.
-- [ ] Build `disks/oasis32_dos` on top of `oasis32_oafs`.
