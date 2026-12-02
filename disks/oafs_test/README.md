@@ -22,7 +22,7 @@ Because `oafs_test` formats and overwrites `LBA 2048+`, it **refuses to run unle
 
 ## 2. Harness, Reporting & Diagnostics
 
-* **Dual Output:** Every phase and assertion prints concise `[PASS]` / `[FAIL]` lines to both the 80×60 text console (`BIOS_TEXT_PUTS`) and the 115200 8N1 serial console (`BIOS_SERIAL_WRITE`), so results are visible on screen and capturable on the host.
+* **Dual Output:** Every phase and assertion prints concise `[PASS]` / `[FAIL]` lines to both the 80×60 text console (`BIOS_TEXT_PUTS`) and the serial console (`BIOS_SERIAL_WRITE`), so results are visible on screen and capturable on the host.
 * **Status LEDs:**
   * **Blue:** Test suite running.
   * **Green:** All phases passed.
