@@ -49,7 +49,7 @@
     addi    sp, sp, 16
     .pushsection .rodata
 .Loafs_log_str_\@:
-    .asciz  \msg
+    .asciz  "\msg"
     .popsection
 .endm
 
@@ -71,7 +71,7 @@
     addi    sp, sp, 32
     .pushsection .rodata
 .Loafs_log_str_\@:
-    .asciz  \msg
+    .asciz  "\msg"
     .popsection
 .endm
 
@@ -97,7 +97,7 @@
     addi    sp, sp, 32
     .pushsection .rodata
 .Loafs_log_str_\@:
-    .asciz  \msg
+    .asciz  "\msg"
     .popsection
 .endm
 
