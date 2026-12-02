@@ -146,7 +146,7 @@ Operating systems layered on `OAFLAT` may define additional FourCC tags for thei
 
 A well-formed OAFLAT volume satisfies all of the following invariants:
 
-1. **Unused Entries:** Any entry with `(flags & OAFLAT_FLAG_USED) == 0` is ignored by readers and extent scanners; writers should zero all 64 bytes when deleting an entry.
+1. **Unused & Sparse Entries:** Active (`OAFLAT_FLAG_USED = 1`) and unused (`OAFLAT_FLAG_USED = 0`) entries may be freely interspersed across slots `0..511`—entries are not required to be packed at the front, so deletions never shift other entry indices or `boot_entry`. Whenever `(flags & OAFLAT_FLAG_USED) == 0`, readers and extent scanners must ignore all remaining bytes of the 64-byte entry and must **not** reject a volume for non-zero residual data in unused slots. Zeroing all 64 bytes on delete is recommended writer hygiene, not a strict format requirement.
 2. **Extent Bounds:** Every active entry with `sector_count > 0` must satisfy:
    * `start_lba >= OAFLAT_DATA_LBA` (`2113`)
    * `start_lba + sector_count <= total_sectors` (without 32-bit unsigned overflow)
