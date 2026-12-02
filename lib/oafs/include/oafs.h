@@ -67,4 +67,20 @@
 #define OAFS_ERR_CLAMPED            (-21)
 #define OAFS_ERR_CORRUPT            (-22)
 
+/* ----------------------------------------------------------------------------
+ * Serial Debug Logging Levels (see `oafs_set_log_level`)
+ * ----------------------------------------------------------------------------
+ * Logging is compiled in by default so flipping `OAFS_DEFAULT_LOG_LEVEL`
+ * never shifts binary layout. Define `OAFS_DISABLE_LOGGING` at compile time
+ * to strip all logging code, strings, and the 4-byte `.data` level word.
+ * ---------------------------------------------------------------------------- */
+#define OAFS_LOG_NONE               0   /* Silent */
+#define OAFS_LOG_ERROR              1   /* Invariant violations, I/O & alloc errors */
+#define OAFS_LOG_OPS                2   /* High-level ops & block alloc/free events */
+#define OAFS_LOG_IO                 3   /* Sector cache HIT/MISS, flush, super flush */
+
+#ifndef OAFS_DEFAULT_LOG_LEVEL
+#define OAFS_DEFAULT_LOG_LEVEL      OAFS_LOG_IO
+#endif
+
 #endif /* OASIS32_LIB_OAFS_H */

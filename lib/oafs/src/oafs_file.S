@@ -27,6 +27,7 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "oafs_internal.h"
+#include "oafs_log.inc"
 
 .section .text
 
@@ -112,6 +113,7 @@ oafs_file_open_lba:
     j       .Lfol_done
 
 .Lfol_corrupt:
+    OAFS_LOG1 OAFS_LOG_ERROR, "file_open_lba CORRUPT lba=", s2
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfol_done:
@@ -361,6 +363,9 @@ oafs_file_read:
     j       .Lfr_done
 
 .Lfr_corrupt:
+    lw      t0, OAFS_FILE_OFF_CUR_LBA(s0)
+    lw      t1, OAFS_FILE_OFF_CURSOR(s0)
+    OAFS_LOG2 OAFS_LOG_ERROR, "file_read CORRUPT lba/cur=", t0, t1
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfr_done:
@@ -477,6 +482,7 @@ oafs_file_write:
     call    _oafs_alloc_block
     bltz    a0, .Lfw_done
     mv      s6, a1                              /* s6 = new_lba */
+    OAFS_LOG2 OAFS_LOG_OPS, "file_write append old/new=", s5, s6
 
     /* Initialize and flush `new_lba` BEFORE linking `old_tail.next_lba` */
     addi    a0, s1, OAFS_DISK_OFF_SECTOR_BUF
@@ -567,6 +573,9 @@ oafs_file_write:
     j       .Lfw_done
 
 .Lfw_corrupt:
+    lw      t0, OAFS_FILE_OFF_CUR_LBA(s0)
+    lw      t1, OAFS_FILE_OFF_CURSOR(s0)
+    OAFS_LOG2 OAFS_LOG_ERROR, "file_write CORRUPT lba/cur=", t0, t1
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfw_done:
@@ -789,6 +798,7 @@ oafs_file_seek:
     sw      s2, OAFS_FILE_OFF_CURSOR(s0)
     mv      a1, s2                              /* a1 = new_cursor */
     beqz    s6, .Lfk_ok
+    OAFS_LOG2 OAFS_LOG_OPS, "file_seek CLAMPED lba/cur=", s4, s2
     li      a0, OAFS_ERR_CLAMPED
     j       .Lfk_done
 
@@ -797,6 +807,7 @@ oafs_file_seek:
     j       .Lfk_done
 
 .Lfk_corrupt:
+    OAFS_LOG2 OAFS_LOG_ERROR, "file_seek CORRUPT lba/tgt=", s4, s2
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfk_done:
@@ -879,6 +890,7 @@ oafs_file_truncate:
     beq     t4, t1, .Lftr_ok
 
 .Lftr_detach:
+    OAFS_LOG2 OAFS_LOG_OPS, "file_truncate lba/used=", s2, t4
     /* Detach tail on disk BEFORE returning detached chain to free_list_lba */
     sw      t4, OAFS_BLK_OFF_BYTES_USED(a1)
     sw      zero, OAFS_BLK_OFF_NEXT_LBA(a1)
@@ -900,6 +912,8 @@ oafs_file_truncate:
     j       .Lftr_done
 
 .Lftr_corrupt:
+    lw      t0, OAFS_FILE_OFF_CURSOR(s0)
+    OAFS_LOG2 OAFS_LOG_ERROR, "file_truncate CORRUPT lba/cur=", s2, t0
     li      a0, OAFS_ERR_CORRUPT
 
 .Lftr_done:

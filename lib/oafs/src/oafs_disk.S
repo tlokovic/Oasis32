@@ -21,6 +21,7 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "oafs_internal.h"
+#include "oafs_log.inc"
 
 .section .text
 
@@ -103,10 +104,16 @@ oafs_disk_open:
     sw      zero, OAFS_DISK_OFF_RESERVED(s0)
     sw      zero, (OAFS_DISK_OFF_RESERVED + 4)(s0)
     sw      zero, (OAFS_DISK_OFF_RESERVED + 8)(s0)
+    lw      t0, OAFS_SUPER_OFF_ROOT_DIR_LBA(s0)
+    lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
+    OAFS_LOG2 OAFS_LOG_OPS, "disk_open OK root/unchained=", t0, t1
     li      a0, ERR_OK
     j       .Ldo_done
 
 .Ldo_not_oafs:
+    lw      t0, OAFS_SUPER_OFF_MAGIC(s0)
+    lw      t1, OAFS_SUPER_OFF_VERSION(s0)
+    OAFS_LOG2 OAFS_LOG_ERROR, "disk_open NOT_OAFS magic/ver=", t0, t1
     li      a0, OAFS_ERR_NOT_OAFS
 
 .Ldo_done:
@@ -218,6 +225,7 @@ oafs_disk_format:
     sw      zero, (OAFS_DISK_OFF_RESERVED + 8)(s0)
 
     /* Flush superblock to LBA 2048 last (commits the volume) */
+    OAFS_LOG1 OAFS_LOG_OPS, "disk_format total_sectors=", s1
     mv      a0, s0
     call    _oafs_super_flush
     j       .Ldf_done
@@ -438,6 +446,7 @@ oafs_disk_stat_space:
     j       .Ldss_done
 
 .Ldss_corrupt:
+    OAFS_LOG1 OAFS_LOG_ERROR, "disk_stat_space CORRUPT lba=", s1
     li      a0, OAFS_ERR_CORRUPT
 
 .Ldss_done:

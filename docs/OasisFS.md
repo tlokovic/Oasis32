@@ -212,7 +212,7 @@ Used when deleting a file/directory or detaching trailing blocks during `truncat
 
 ## 9. RISC-V Library API
 
-The `OasisFS` library is **stateless** (zero library-owned `.bss` or global state) and **write-through** (every mutating call flushes modified sectors synchronously before returning, so neither `unmount` nor `close` is required). Callers own `BIOS_SD_INIT` and hot-swap recovery.
+The `OasisFS` library is **write-through** (every mutating call flushes modified sectors synchronously before returning, so neither `unmount` nor `close` is required) and has **no filesystem global state**—the only library-owned static storage is a single 4-byte `.data` word holding the active serial debug log level (which is removed completely when compiled with `OAFS_DISABLE_LOGGING`). Callers own `BIOS_SD_INIT` and hot-swap recovery.
 
 Callers allocate two lightweight, 4-byte-aligned opaque context structures in Public RAM (stack or `.bss`): `oafs_disk` and `oafs_file`.
 
@@ -324,6 +324,21 @@ All manipulation functions operate on an initialized `oafs_file` opened on the t
 | **`oafs_dir_delete`** | `a0 = dir_file`<br>`a1 = name_cstr` | `a0 = ERR_OK` or `< 0` | Rewinds `dir_file` and finds active entry `name_cstr`. If `OAFS_FLAG_DIR` is set, verifies the target directory has zero active entries (`OAFS_ERR_NOT_EMPTY`). Zeroes the 64-byte slot (`USED = 0`), splices the target's block chain onto `free_list_lba`, and rewinds `dir_file`. |
 | **`oafs_dir_rename`** | `a0 = dir_file`<br>`a1 = old_name_cstr`<br>`a2 = new_name_cstr` | `a0 = ERR_OK` or `< 0` | Validates `new_name_cstr`, rewinds `dir_file`, verifies uniqueness (`OAFS_ERR_EXISTS`; same name is a no-op), updates `name` in the entry, and rewinds `dir_file`. |
 | **`oafs_dir_set_type`** | `a0 = dir_file`<br>`a1 = name_cstr`<br>`a2 = file_type` (FourCC) | `a0 = ERR_OK` or `< 0` | Rewinds `dir_file`, locates active entry `name_cstr`, updates its advisory `file_type` FourCC, and rewinds `dir_file`. |
+
+#### Debug Logging (`oafs_log.S`)
+
+Serial debug logging (`BIOS_SERIAL_WRITE`) is a library-wide facility stored in a single 4-byte `.data` word initialized to `OAFS_DEFAULT_LOG_LEVEL` (default `OAFS_LOG_NONE = 0`). Logging is compiled in by default so changing `OAFS_DEFAULT_LOG_LEVEL` at build time acts as a master switch without altering binary layout; define `OAFS_DISABLE_LOGGING` to strip all logging code, strings, and `.data` storage.
+
+| Level | Constant | Emitted Events |
+| :---: | :--- | :--- |
+| `0` | `OAFS_LOG_NONE` | Silent. |
+| `1` | `OAFS_LOG_ERROR` | Invariant violations (`OAFS_ERR_CORRUPT`), `OAFS_ERR_NOT_OAFS`, `OAFS_ERR_NO_SPACE`, and SD I/O errors. |
+| `2` | `OAFS_LOG_OPS` | Block allocation/freeing, volume open/format, file append/truncate/seek-clamp, and directory create/delete. |
+| `3` | `OAFS_LOG_IO` | Every sector cache read (`HIT`/`MISS`), sector cache flush, and superblock flush. |
+
+| Function | Arguments (`a0`) | Returns (`a0`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oafs_set_log_level`** | `a0 = level` (`0..3`) | `a0 = ERR_OK` or `ERR_INVALID_ARG` | Sets the library-wide serial debug log verbosity (`OAFS_LOG_NONE`..`OAFS_LOG_IO`). When `OAFS_DISABLE_LOGGING` is defined, validates `level` and acts as a no-op. |
 
 ---
 

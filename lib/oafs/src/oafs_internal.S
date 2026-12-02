@@ -19,6 +19,7 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "oafs_internal.h"
+#include "oafs_log.inc"
 
 .section .text
 
@@ -59,6 +60,7 @@ _oafs_cache_read:
     mv      s0, a0
     mv      s1, a1
 
+    OAFS_LOG1 OAFS_LOG_IO, "cache_read MISS lba=", s1
     mv      a0, s1                              /* a0 = lba */
     addi    a1, s0, OAFS_DISK_OFF_SECTOR_BUF    /* a1 = &disk->sector_buf */
     li      a7, BIOS_SD_READ
@@ -70,6 +72,7 @@ _oafs_cache_read:
     j       .Lcr_done
 
 .Lcr_err:
+    OAFS_LOG2 OAFS_LOG_ERROR, "cache_read ERR lba/err=", s1, a0
     /* Invalidate cache tag so stale/partial buffer data is never reused */
     li      t0, OAFS_NO_CACHED_LBA
     sw      t0, OAFS_DISK_OFF_CACHED_LBA(s0)
@@ -82,6 +85,7 @@ _oafs_cache_read:
     ret
 
 .Lcr_hit:
+    OAFS_LOG1 OAFS_LOG_IO, "cache_read HIT lba=", a1
     addi    a1, a0, OAFS_DISK_OFF_SECTOR_BUF
     li      a0, ERR_OK
     ret
@@ -112,6 +116,7 @@ _oafs_cache_flush:
     mv      s0, a0
     mv      s1, a1
 
+    OAFS_LOG1 OAFS_LOG_IO, "cache_flush lba=", s1
     mv      a0, s1                              /* a0 = lba */
     addi    a1, s0, OAFS_DISK_OFF_SECTOR_BUF    /* a1 = &disk->sector_buf */
     li      a7, BIOS_SD_WRITE
@@ -122,6 +127,7 @@ _oafs_cache_flush:
     j       .Lcf_done
 
 .Lcf_err:
+    OAFS_LOG2 OAFS_LOG_ERROR, "cache_flush ERR lba/err=", s1, a0
     li      t0, OAFS_NO_CACHED_LBA
     sw      t0, OAFS_DISK_OFF_CACHED_LBA(s0)
 
@@ -148,11 +154,17 @@ _oafs_cache_flush:
 .global _oafs_super_flush
 .type   _oafs_super_flush, @function
 _oafs_super_flush:
+    lw      t0, OAFS_SUPER_OFF_FREE_LIST_LBA(a0)
+    lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(a0)
+    OAFS_LOG2 OAFS_LOG_IO, "super_flush free/unchained=", t0, t1
     /* `superblock` sits at offset 0x000 of `disk`, so `a0` is `buf_ptr` */
     mv      a1, a0
     li      a0, OAFS_SUPER_LBA
     li      a7, BIOS_SD_WRITE
     ecall
+    bgez    a0, .Lsf_ret
+    OAFS_LOG1 OAFS_LOG_ERROR, "super_flush ERR=", a0
+.Lsf_ret:
     ret
 
 
@@ -234,6 +246,8 @@ _oafs_read_block:
     j       .Lrb_done
 
 .Lrb_corrupt:
+    lw      t0, OAFS_DISK_OFF_CACHED_LBA(s0)
+    OAFS_LOG2 OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", t0, t3
     li      a0, OAFS_ERR_CORRUPT
 
 .Lrb_done:
@@ -243,6 +257,7 @@ _oafs_read_block:
     ret
 
 .Lrb_corrupt_early:
+    OAFS_LOG1 OAFS_LOG_ERROR, "read_block OOB lba=", a1
     li      a0, OAFS_ERR_CORRUPT
     ret
 
@@ -313,6 +328,7 @@ _oafs_alloc_block:
     bltz    a0, .Lab_done
 
 .Lab_update_free_head:
+    OAFS_LOG2 OAFS_LOG_OPS, "alloc_block free lba/next=", s1, s2
     sw      s2, OAFS_SUPER_OFF_FREE_LIST_LBA(s0)
     mv      a0, s0
     call    _oafs_super_flush
@@ -329,6 +345,7 @@ _oafs_alloc_block:
     bgeu    s1, t0, .Lab_no_space
 
     addi    s2, s1, 1
+    OAFS_LOG2 OAFS_LOG_OPS, "alloc_block frontier lba/next=", s1, s2
     sw      s2, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
     mv      a0, s0
     call    _oafs_super_flush
@@ -344,10 +361,12 @@ _oafs_alloc_block:
     j       .Lab_done
 
 .Lab_no_space:
+    OAFS_LOG0 OAFS_LOG_ERROR, "alloc_block NO_SPACE"
     li      a0, OAFS_ERR_NO_SPACE
     j       .Lab_done
 
 .Lab_corrupt:
+    OAFS_LOG1 OAFS_LOG_ERROR, "alloc_block CORRUPT lba=", s1
     li      a0, OAFS_ERR_CORRUPT
 
 .Lab_done:
@@ -421,6 +440,7 @@ _oafs_free_chain:
     j       .Lfc_walk
 
 .Lfc_found_tail:
+    OAFS_LOG2 OAFS_LOG_OPS, "free_chain head/tail=", s1, s2
     /* Link tail T -> old_free (s4) while T is already resident in sector_buf */
     lw      s4, OAFS_SUPER_OFF_FREE_LIST_LBA(s0)
     sw      s4, OAFS_BLK_OFF_NEXT_LBA(a1)
@@ -478,6 +498,7 @@ _oafs_free_chain:
     j       .Lfc_done
 
 .Lfc_corrupt:
+    OAFS_LOG2 OAFS_LOG_ERROR, "free_chain CORRUPT head/cur=", s1, s2
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfc_done:

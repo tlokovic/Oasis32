@@ -34,6 +34,7 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "oafs_internal.h"
+#include "oafs_log.inc"
 
 .section .text
 
@@ -518,6 +519,7 @@ oafs_dir_create:
     sw      zero, OAFS_FILE_OFF_CURSOR(s1)
 
 .Ldc_ok:
+    OAFS_LOG2 OAFS_LOG_OPS, "dir_create OK head/slot=", s7, s6
     li      s8, ERR_OK
     j       .Ldc_rewind_exit
 
@@ -652,6 +654,7 @@ oafs_dir_delete:
     bne     a0, t0, .Ldd_sub_err                /* propagate I/O or corrupt error */
 
 .Ldd_clear_slot:
+    OAFS_LOG2 OAFS_LOG_OPS, "dir_delete head/slot=", s3, s2
     /* Mark directory slot unused (zero all 64 B) BEFORE freeing target chain */
     mv      a0, s0
     mv      a1, s2
