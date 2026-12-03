@@ -140,6 +140,7 @@ oafs_test_main:
     call    test_phase4_subdirs
     call    test_phase5_no_space
     call    test_phase6_invalid_args
+    call    test_phase7_path
 
     /* All phases passed! */
     la      a0, str_all_passed
@@ -1712,6 +1713,7 @@ test_puthex32:
  * test_pass
  *   Prints "[PASS] <label>\n" where `a0` = label string.
  * ---------------------------------------------------------------------------- */
+.global test_pass
 test_pass:
     addi    sp, sp, -16
     sw      ra, 12(sp)
@@ -1736,6 +1738,7 @@ test_pass:
  *   Prints "[FAIL] <label> got=0x... exp=0x...\n", lights Red LED, and halts.
  *   a0 = label string, a1 = actual value, a2 = expected value
  * ---------------------------------------------------------------------------- */
+.global test_fail
 test_fail:
     mv      s0, a0
     mv      s1, a1
@@ -1839,6 +1842,7 @@ test_streq:
  *   Asserts NUL-terminated strings `a0` (actual) and `a1` (expected) match.
  *   On mismatch, halts via `test_fail(a2, actual_byte, expected_byte)`.
  * ---------------------------------------------------------------------------- */
+.global test_assert_streq
 test_assert_streq:
 .Ltase_loop:
     lbu     t0, 0(a0)
@@ -2320,6 +2324,7 @@ str_p6_log_range:       .asciz "P6 set_log_level(4)"
 .section .bss
 
 .balign 4
+.global disk_a
 disk_a:
     .space  OAFS_DISK_SIZE
 .balign 4
