@@ -109,10 +109,11 @@ Row 59  └───────────────────────
 ```
 
 ### 5.1 UI Features & Controls
-* **Scrollable Console Pane (Rows `0..56`):** Displays command output and `"OAEX"` program console output, backed by a **200-line** resident scrollback buffer (`200 × 80 = 16,000` bytes for text characters).
+* **Scrollable Console Pane (Rows `0..56`):** Displays command output and `"OAEX"` program console output, backed by a **200-line ring buffer of pre-wrapped 80-column visual rows** (`200 × 80 = 16,000` bytes; character data only—`TEXT_ATTR` is not retained in scrollback, avoiding bulk memory shifts as lines scroll).
   * **Scroll-Pinning Behavior:** If the viewport is already at the bottom, new output follows the tail naturally. If the user has scrolled up into history, `dos_console_puts` appends to the buffer **without** snapping the viewport back to the bottom. Executing a new command always snaps the console viewport to the bottom.
-* **Separator Bar (Row `57`):** A horizontal line rendered in text characters with a centered title/status label (e.g., `"Oasis DOS v1.0"`).
-* **Command Prompt Pane (Rows `58..59`):** A dedicated 2-row input area for entering commands with a blinking edit cursor (always **insert** semantics) and command history.
+* **Separator Bar (Row `57`):** A horizontal divider filled with a configurable CP437 character (initially `0xB1`, medium shade `▒`) and a centered title/status label (e.g., `"Oasis DOS v1.0"`).
+* **Command Prompt Pane (Rows `58..59`):** A dedicated 2-row input area for entering commands (up to **127 characters** + NUL = `128` bytes) with a blinking edit cursor (always **insert** semantics) and a **16-entry** command history buffer (`16 × 128 = 2,048` bytes).
+  * **History Draft Preservation:** Pressing `Up` preserves the current in-progress command line (empty or partially typed); pressing `Down` past the newest history entry restores that saved draft.
   * **Type-Ahead While `"OAEX"` Runs:** The command prompt stays active for typing and editing while an `"OAEX"` program is running, but `Enter` is disabled until the running program finishes. *(Future syscalls may allow `"OAEX"` programs to consume lines entered via the prompt pane.)*
 * **Mouse Cursor (Planned):** Optional pointer tracking and scroll-wheel support managed by `OasisDOS` while the UI is active.
 
@@ -121,7 +122,11 @@ Row 59  └───────────────────────
 | Key | Action |
 | :--- | :--- |
 | **`Left` / `Right`** | Move the blinking edit cursor through the current command (insert mode). |
-| **`Up` / `Down`** | Navigate command history. |
+| **`Home` / `End`** | Jump the edit cursor to the start / end of the current command. |
+| **`Backspace`** | Delete the character immediately to the left of the cursor. |
+| **`Delete`** | Delete the character under the cursor. |
+| **`Esc`** | Clear the current command line. |
+| **`Up` / `Down`** | Navigate the 16-entry command history (preserving/restoring the in-progress draft). |
 | **`Page Up` / `Page Down`** | Scroll the console pane half a page at a time (`28` rows). |
 | **`Ctrl+Up` / `Ctrl+Down`** | Scroll the console pane one line at a time. |
 | **`Enter`** | Execute the current command and snap console scroll to the bottom *(disabled while an `"OAEX"` program is running)*. |
@@ -169,8 +174,8 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
 
 ### Implementation Milestones
 
-1. **Milestone 1 — GUI Proof of Concept:**
-   * Render the `80×60` split-pane UI on startup, allocate the 200-line console scrollback buffer and command history buffer, and implement all interactive GUI behaviors (insert-mode cursor editing, command history, half-page and single-line console scrolling, scroll-pinning).
+1. **Milestone 1 — GUI Proof of Concept (`disks/oasis32_dos/`, bare-metal RISC-V assembly):**
+   * Render the `80×60` split-pane UI on startup, allocate the 200-row visual scrollback ring buffer and 16-entry command history buffer, and implement all interactive GUI behaviors (insert-mode cursor editing, `Backspace`/`Delete`/`Home`/`End`/`Esc`, command history with draft preservation, half-page and single-line console scrolling, scroll-pinning).
    * No command dispatch, filesystem, launching, or OS syscalls yet: entering a command prints `> <cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow.
 2. **Milestone 2 — Filesystem MVP:**
    * Implement resident built-in commands: `format`, `cd`, `ls`, `mkdir`, `rmdir`, `rm`, and `pwd` (and/or display CWD in the prompt/separator bar).
