@@ -15,8 +15,12 @@
 
 /* ============================================================================
  * Public: dos_ui_render_sep()
- *   Renders row 57 in normal polarity filled with `dos_sep_fill_char`
- *   (default CP437 0xB1) and centered `dos_sep_title_ptr`. Leaf function.
+ *   Renders row 57 in reverse video (`TEXT_ATTR_REVERSE`) filled with spaces:
+ *     - Right-aligned `dos_sep_title_ptr` ending at column 78 (inclusive).
+ *     - Left-aligned `dos_sep_cwd_ptr` starting at column 1; if longer than
+ *       the available width (`title_start_col - 1 - DOS_SEP_GAP_COLS`),
+ *       truncated on the left with `"..."` so the tail of CWD stays visible.
+ *   Leaf function.
  * ============================================================================ */
 .global dos_ui_render_sep
 .type   dos_ui_render_sep, @function
@@ -25,45 +29,97 @@ dos_ui_render_sep:
     lw      t0, 0(t0)
     beqz    t0, .Lsep_done
 
-    /* 1. Fill row 57 with dos_sep_fill_char */
+    /* 1. Fill row 57 TEXT_BUF with spaces (0x20) and TEXT_ATTR with REVERSE */
     li      t0, VIDEO_TEXT_BUF_BASE + (DOS_SEP_ROW * DOS_COLS)
-    addi    t1, t0, DOS_COLS
-    la      t2, dos_sep_fill_char
-    lbu     t2, 0(t2)
+    li      t1, VIDEO_TEXT_ATTR_BASE + (DOS_SEP_ROW * DOS_COLS)
+    addi    t2, t0, DOS_COLS
+    la      t3, dos_sep_fill_char
+    lbu     t3, 0(t3)
+    li      t4, TEXT_ATTR_REVERSE
 .Lsep_fill:
-    sb      t2, 0(t0)
+    sb      t3, 0(t0)
+    sb      t4, 0(t1)
     addi    t0, t0, 1
-    bltu    t0, t1, .Lsep_fill
+    addi    t1, t1, 1
+    bltu    t0, t2, .Lsep_fill
 
-    /* 2. Measure title string length (clamped to DOS_COLS = 80) */
+    /* 2. Measure title string length (clamped to DOS_SEP_TITLE_END_COL + 1) */
+    li      t6, DOS_SEP_TITLE_END_COL + 1       /* default title_start_col = 79 */
     la      t3, dos_sep_title_ptr
     lw      t3, 0(t3)
-    beqz    t3, .Lsep_done
+    beqz    t3, .Lsep_draw_cwd
     mv      t4, t3
     li      t5, 0
-    li      t6, DOS_COLS
-.Lsep_strlen:
+.Lsep_title_len:
     bgeu    t5, t6, .Lsep_draw_title
     lbu     a0, 0(t4)
     beqz    a0, .Lsep_draw_title
     addi    t4, t4, 1
     addi    t5, t5, 1
-    j       .Lsep_strlen
+    j       .Lsep_title_len
 
-    /* 3. Center title on row 57: start_col = (80 - len) >> 1 */
+    /* 3. Draw title right-aligned ending at column 78: start = 79 - len */
 .Lsep_draw_title:
-    beqz    t5, .Lsep_done
-    sub     t6, t6, t5
-    srli    t6, t6, 1
+    beqz    t5, .Lsep_draw_cwd
+    sub     t6, t6, t5                          /* t6 = title_start_col */
     li      t0, VIDEO_TEXT_BUF_BASE + (DOS_SEP_ROW * DOS_COLS)
     add     t0, t0, t6
-.Lsep_copy:
+.Lsep_title_copy:
     lbu     a0, 0(t3)
     sb      a0, 0(t0)
     addi    t3, t3, 1
     addi    t0, t0, 1
     addi    t5, t5, -1
-    bnez    t5, .Lsep_copy
+    bnez    t5, .Lsep_title_copy
+
+    /* 4. Draw CWD starting at col 1, left-truncated with "..." if too long */
+.Lsep_draw_cwd:
+    /* max_cwd_width = title_start_col - DOS_SEP_CWD_COL - DOS_SEP_GAP_COLS */
+    addi    t6, t6, -(DOS_SEP_CWD_COL + DOS_SEP_GAP_COLS)
+    blez    t6, .Lsep_done
+
+    la      t3, dos_sep_cwd_ptr
+    lw      t3, 0(t3)
+    beqz    t3, .Lsep_done
+
+    /* Measure full cwd_len */
+    mv      t4, t3
+    li      t5, 0
+.Lsep_cwd_len:
+    lbu     a0, 0(t4)
+    beqz    a0, .Lsep_cwd_check
+    addi    t4, t4, 1
+    addi    t5, t5, 1
+    j       .Lsep_cwd_len
+
+.Lsep_cwd_check:
+    beqz    t5, .Lsep_done
+    li      t0, VIDEO_TEXT_BUF_BASE + (DOS_SEP_ROW * DOS_COLS) + DOS_SEP_CWD_COL
+    bleu    t5, t6, .Lsep_cwd_copy              /* fits verbatim */
+
+    /* Truncate on the left: write "..." if max_cwd_width >= 3 */
+    li      a0, 3
+    bltu    t6, a0, .Lsep_cwd_tail_only
+    li      a1, 0x2E                            /* '.' */
+    sb      a1, 0(t0)
+    sb      a1, 1(t0)
+    sb      a1, 2(t0)
+    addi    t0, t0, 3
+    addi    t6, t6, -3                          /* tail_len = max_cwd_width - 3 */
+
+.Lsep_cwd_tail_only:
+    sub     a0, t5, t6                          /* skip = cwd_len - tail_len */
+    add     t3, t3, a0                          /* src = cwd + skip */
+    mv      t5, t6                              /* count = tail_len */
+
+.Lsep_cwd_copy:
+    beqz    t5, .Lsep_done
+    lbu     a0, 0(t3)
+    sb      a0, 0(t0)
+    addi    t3, t3, 1
+    addi    t0, t0, 1
+    addi    t5, t5, -1
+    j       .Lsep_cwd_copy
 
 .Lsep_done:
     ret
@@ -306,7 +362,9 @@ dos_poll_ui:
  * ============================================================================ */
 .section .rodata
 str_default_sep_title:
-    .asciz  " Oasis32 DOS v1.0 "
+    .asciz  "Oasis32 DOS v1.0"
+str_placeholder_cwd:
+    .asciz  "/placeholder/directory/that/is/too/long/to/fit/on/the/screen/so/it/must/be/truncated"
 
 .section .data
 .balign 4
@@ -319,6 +377,9 @@ dos_enter_enabled:
 .global dos_sep_title_ptr
 dos_sep_title_ptr:
     .word   str_default_sep_title
+.global dos_sep_cwd_ptr
+dos_sep_cwd_ptr:
+    .word   str_placeholder_cwd
 .global dos_sep_fill_char
 dos_sep_fill_char:
     .word   DOS_SEP_FILL_CHAR

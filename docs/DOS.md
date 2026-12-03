@@ -103,7 +103,7 @@ Row 00  ┌───────────────────────
         │    • Scrollable independently without losing sight of the prompt     │
         │                                                                      │
 Row 56  ├──────────────────────────────────────────────────────────────────────┤
-Row 57  │───────────────────────── Oasis32 DOS v1.0 ───────────────────────────│
+Row 57  │ /placeholder/directory                              Oasis32 DOS v1.0 │
 Row 58  │> command prompt pane (2 rows: rows 58..59)                           │
 Row 59  └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -111,7 +111,9 @@ Row 59  └───────────────────────
 ### 5.1 UI Features & Controls
 * **Scrollable Console Pane (Rows `0..56`):** Displays command output and `"OAEX"` program console output, backed by a **200-line ring buffer of pre-wrapped 80-column visual rows** (`200 × 80 = 16,000` bytes; character data only—`TEXT_ATTR` is not retained in scrollback, avoiding bulk memory shifts as lines scroll).
   * **Scroll-Pinning Behavior:** If the viewport is already at the bottom, new output follows the tail naturally. If the user has scrolled up into history, `dos_console_puts` appends to the buffer **without** snapping the viewport back to the bottom. Executing a non-empty command always snaps the console viewport to the bottom.
-* **Separator Bar (Row `57`):** A normal-polarity horizontal divider filled with a configurable CP437 character (initially `0xB1`, medium shade `▒`) and a centered title/status label (e.g., `" Oasis32 DOS v1.0 "`).
+* **Separator Bar (Row `57`):** A full-width **reverse-video** (`TEXT_ATTR_REVERSE`) status/divider bar filled with spaces (`0x20`):
+  * **Left side (starting at column `1`):** Current working directory (CWD). If the CWD is too long to fit with a gap before the title, it is truncated **on the left** with an ellipsis (`"..."`) so the trailing directory path remains visible.
+  * **Right side (ending at column `78`):** System title/version label (e.g., `"Oasis32 DOS v1.0"`), leaving a 1-column margin on both edges (columns `0` and `79`).
 * **Command Prompt Pane (Rows `58..59`):** A dedicated 2-row input area with a configurable prompt prefix string (default `"> "`, may be empty) for entering commands (up to **127 characters** + NUL = `128` bytes), with a blinking edit cursor (always **insert** semantics) and a **16-entry** command history buffer (`16 × 128 = 2,048` bytes).
   * **History Draft Preservation:** Pressing `Up` preserves the current in-progress command line (empty or partially typed); pressing `Down` past the newest history entry restores that saved draft.
   * **Type-Ahead While `"OAEX"` Runs:** The command prompt stays active for typing and editing while an `"OAEX"` program is running, but `Enter` is disabled until the running program finishes. *(Future syscalls may allow `"OAEX"` programs to consume lines entered via the prompt pane.)*
@@ -178,7 +180,8 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
    * Render the `80×60` split-pane UI on startup, allocate the 200-row visual scrollback ring buffer and 16-entry command history buffer, and implement all interactive GUI behaviors (configurable prompt prefix, insert-mode cursor editing, `Backspace`/`Delete`/`Home`/`End`/`Esc`, command history with draft preservation, half-page and single-line console scrolling, scroll-pinning).
    * No command dispatch, filesystem, launching, or OS syscalls yet: entering a non-empty command prints `<prompt><cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow (empty `Enter` is a no-op).
 - [ ] **Milestone 2 — Filesystem MVP:**
-   * Implement resident built-in commands: `format`, `cd`, `ls`, `mkdir`, `rmdir`, `rm`, and `pwd` (and/or display CWD in the prompt/separator bar).
+   * Display the current working directory (CWD) in the reverse-video row-57 separator bar (left-aligned at column `1`, left-truncated with `"..."` when too long, opposite the right-aligned `"Oasis32 DOS v1.0"` title ending at column `78`).
+   * Implement resident built-in commands: `format`, `cd`, `ls`, `mkdir`, `rmdir`, `rm`, and `pwd`.
    * Establish current-working-directory state and absolute/relative path resolution on top of `oasis32_oafs`.
 - [ ] **Milestone 3 — Serial Transfer (`OAXF`):**
    * Implement `dl` and `ul` built-in commands (named from the **Oasis32 point of view**) over `OAXF` (`docs/SerialTransfer.md`):

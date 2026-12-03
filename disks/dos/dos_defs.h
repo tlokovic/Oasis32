@@ -56,7 +56,10 @@
 /* ----------------------------------------------------------------------------
  * UI Visual Defaults
  * ---------------------------------------------------------------------------- */
-#define DOS_SEP_FILL_CHAR           0xB1                /* CP437 medium shade */
+#define DOS_SEP_FILL_CHAR           0x20                /* ASCII space (reverse video) */
+#define DOS_SEP_CWD_COL             1                   /* CWD starts at col 1 */
+#define DOS_SEP_TITLE_END_COL       78                  /* Title ends at col 78 (incl.) */
+#define DOS_SEP_GAP_COLS            2                   /* Min spaces between CWD & title */
 #define DOS_CURSOR_BLINK_FRAMES     30                  /* 0.5 s @ 60 Hz */
 
 /* ----------------------------------------------------------------------------
