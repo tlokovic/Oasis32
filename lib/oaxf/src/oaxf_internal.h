@@ -31,7 +31,6 @@
 
 /* Retry & timeout defaults (microseconds for BIOS_TIME_US) */
 #define OAXF_MAX_RETRIES            5
-#define OAXF_READY_INTERVAL_US      1000000     /* 1 s between initial READY pings */
 #define OAXF_BYTE_TIMEOUT_US        2000000     /* 2 s inter-byte receive timeout */
 #define OAXF_CTRL_TIMEOUT_US        5000000     /* 5 s sender control-byte timeout */
 #define OAXF_DRAIN_IDLE_US          50000       /* 50 ms idle drain before RETRY */

@@ -6,6 +6,7 @@
 # =============================================================================
 
 add_library(oasis32_oaxf STATIC
+    src/oaxf_internal.S
     src/oaxf_recv.S
     src/oaxf_send.S
 )
