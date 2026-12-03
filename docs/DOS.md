@@ -1,8 +1,8 @@
-# OasisDOS Architecture & Design Specification (Draft)
+# Oasis32 DOS Architecture & Design Specification (Draft)
 
 **Single-Tasking / Cooperative Resident Operating System for Oasis32**
 
-`OasisDOS` is the resident operating system and disk shell for Oasis32, layered directly on top of the Oasis32 BIOS ABI (`docs/ProgrammersReference.md`) and the `OasisFS` (`OAFS`) filesystem (`docs/Filesystem.md`, library `oasis32_oafs`).
+`Oasis32 DOS` is the resident operating system and disk shell for Oasis32, layered directly on top of the Oasis32 BIOS ABI (`docs/ProgrammersReference.md`) and the `OasisFS` (`OAFS`) filesystem (`docs/Filesystem.md`, library `oasis32_oafs`).
 
 > [!NOTE]
 > **Status:** Early architecture draft. Exact binary headers, syscall numbers, and memory boundaries are provisional until frozen for v0.1.
@@ -11,11 +11,11 @@
 
 ## 1. Design Philosophy
 
-`OasisDOS` is designed as a clean, transparent, 1980s-style single-user microcomputer OS (in the spirit of CP/M, MS-DOS, and Project Oberon) built for top-to-bottom comprehension and self-hosted development (editing, assembling, compiling, and testing directly on Oasis32):
+`Oasis32 DOS` is designed as a clean, transparent, 1980s-style single-user microcomputer OS (in the spirit of CP/M, MS-DOS, and Project Oberon) built for top-to-bottom comprehension and self-hosted development (editing, assembling, compiling, and testing directly on Oasis32):
 
-* **No MMU, No Preemption:** `OasisDOS` runs single-threaded in Oasis32's flat 456 KB User SRAM, using BIOS-buffered polling for interactive I/O.
-* **Resides in `LBA 0..2047`:** Distributed as a standard bootable `"OA32"` image (`oasis32_dos.oa32`) installed into the 1 MiB reserved boot region of an `OasisFS`-formatted SD card. Upgrading `OasisDOS` via the BIOS serial writer overwrites only `LBA 0..N` (`N < 2048`) and preserves all user files in `LBA 2048+`.
-* **Unsandboxed Volume Access:** Programs launched under `OasisDOS` have full access to the SD card and follow standard `OasisFS` volume conventions (reading and writing named files and subdirectories rather than raw hardcoded LBAs).
+* **No MMU, No Preemption:** `Oasis32 DOS` runs single-threaded in Oasis32's flat 456 KB User SRAM, using BIOS-buffered polling for interactive I/O.
+* **Resides in `LBA 0..2047`:** Distributed as a standard bootable `"OA32"` image (`dos.oa32`, built from `disks/dos/`) installed into the 1 MiB reserved boot region of an `OasisFS`-formatted SD card. Upgrading `Oasis32 DOS` via the BIOS serial writer overwrites only `LBA 0..N` (`N < 2048`) and preserves all user files in `LBA 2048+`.
+* **Unsandboxed Volume Access:** Programs launched under `Oasis32 DOS` have full access to the SD card and follow standard `OasisFS` volume conventions (reading and writing named files and subdirectories rather than raw hardcoded LBAs).
 * **Multiple Executable Policies:** Supports both bare-metal take-over images (`"OA32"`) and resident-OS-hosted returning executables (`"OAEX"`, *Oasis Executable*), with a clean path to relocatable executables later.
 * **Small Resident Footprint + Transient Built-In Commands:** Keeps only the core kernel, `OasisFS` driver, and essential commands resident in reserved RAM, while optionally smuggling less-frequently-used built-in utilities in the unused tail of the `LBA 0..2047` boot region and loading them transiently on demand.
 
@@ -23,7 +23,7 @@
 
 ## 2. User SRAM Memory Map
 
-`OasisDOS` reserves a fixed window at the **bottom** of User SRAM (`USER_RAM_BASE = 0x2000_0000`) for its resident code, data, `oafs_disk` context (`1,040` B), and private OS stack. OS-governed programs (`"OAEX"`) load immediately above that window and keep the standard downward-growing user stack at `USER_STACK_TOP` (`0x2007_2000`).
+`Oasis32 DOS` reserves a fixed window at the **bottom** of User SRAM (`USER_RAM_BASE = 0x2000_0000`) for its resident code, data, `oafs_disk` context (`1,040` B), and private OS stack. OS-governed programs (`"OAEX"`) load immediately above that window and keep the standard downward-growing user stack at `USER_STACK_TOP` (`0x2007_2000`).
 
 ```text
 0x2007_2000  ── USER_STACK_TOP (= VIDEO_RAM_BASE) ─────────────────────
@@ -33,34 +33,34 @@
              │                                                         │
              │  Loaded "OAEX" Program (.text, .rodata, .data, .bss)    │
 0x2001_0000  ── OAEX_RAM_BASE (provisional: 64 KB OS reservation) ─────
-             │  OasisDOS Resident Region (64 KB, 0x2000_0000–0x2000_FFFF)
-             │    • OasisDOS kernel, core shell, `oasis32_oafs`        │
+             │  Oasis32 DOS Resident Region (64 KB, 0x2000_0000–0x2000_FFFF)
+             │    • Oasis32 DOS kernel, core shell, `oasis32_oafs`     │
              │    • Resident `oafs_disk` context (1,040 B) & OS state  │
-             │    • OasisDOS private stack                             │
+             │    • Oasis32 DOS private stack                          │
 0x2000_0000  ── USER_RAM_BASE ─────────────────────────────────────────
 ```
 
 | Region | Address Range (Incl.) | Size | Owner |
 | :--- | :--- | ---: | :--- |
-| **OasisDOS Resident RAM** | `0x2000_0000`–`0x2000_FFFF` *(provisional)* | `64 KB` | `OasisDOS` kernel, core commands, `oafs_disk`, OS stack |
+| **Oasis32 DOS Resident RAM** | `0x2000_0000`–`0x2000_FFFF` *(provisional)* | `64 KB` | `Oasis32 DOS` kernel, core commands, `oafs_disk`, OS stack |
 | **Transient Program Area (`OAEX`)** | `0x2001_0000`–`0x2007_1FFF` *(provisional)* | `392 KB` | Loaded `"OAEX"` executable (or transient built-in command), heap, and user stack |
 | **Public Video RAM** | `0x2007_2000`–`0x2007_FFFF` | `56 KB` | Shared display memory (usable by active program; also VRAM trampoline space for `"OA32"` launch) |
 
 > [!TIP]
-> **Sizing Note:** Because `OasisFS` only requires a `1,040`-byte `oafs_disk` context (two 512-byte sector buffers) rather than a large RAM directory table, `OasisDOS`'s resident footprint can stay very compact. A `64 KB` reservation (`OAEX_RAM_BASE = 0x2001_0000`) leaves `392 KB` for user programs—and could even shrink to `32 KB` (`0x2000_8000`) if transient built-in commands keep the resident core small.
+> **Sizing Note:** Because `OasisFS` only requires a `1,040`-byte `oafs_disk` context (two 512-byte sector buffers) rather than a large RAM directory table, `Oasis32 DOS`'s resident footprint can stay very compact. A `64 KB` reservation (`OAEX_RAM_BASE = 0x2001_0000`) leaves `392 KB` for user programs—and could even shrink to `32 KB` (`0x2000_8000`) if transient built-in commands keep the resident core small.
 
 ---
 
 ## 3. Resident vs. Transient ("Smuggled") Built-In Commands
 
-Because `LBA 0..2047` reserves a full **1 MiB** for the boot region while the resident `OasisDOS` kernel occupies only tens of kilobytes, `OasisDOS` can stay feature-rich without bloating its resident RAM reservation:
+Because `LBA 0..2047` reserves a full **1 MiB** for the boot region while the resident `Oasis32 DOS` kernel occupies only tens of kilobytes, `Oasis32 DOS` can stay feature-rich without bloating its resident RAM reservation:
 
-* **Resident Core Commands:** A small set of fast, always-needed operations (e.g., `cd`, `ls`, basic navigation/launch) live directly inside the resident `OasisDOS` region (`0x2000_0000`–`OAEX_RAM_BASE - 1`).
+* **Resident Core Commands:** A small set of fast, always-needed operations (e.g., `cd`, `ls`, basic navigation/launch) live directly inside the resident `Oasis32 DOS` region (`0x2000_0000`–`OAEX_RAM_BASE - 1`).
 * **Transient Built-In Commands (Smuggled in `LBA 0..2047`):** Less-frequently-used OS utilities (e.g., `format`, `copy`, `stat`, serial uploader, hex dump, disk checker) can be packaged in the boot region *outside* the BIOS-loaded `"OA32"` payload size—so the BIOS only loads the small resident kernel at boot.
-* **On-Demand Execution:** When a transient built-in command is invoked, `OasisDOS` reads it from the boot region into the Transient Program Area (`OAEX_RAM_BASE`, using the same launch path as a regular `"OAEX"` executable), runs it, and discards it on return.
+* **On-Demand Execution:** When a transient built-in command is invoked, `Oasis32 DOS` reads it from the boot region into the Transient Program Area (`OAEX_RAM_BASE`, using the same launch path as a regular `"OAEX"` executable), runs it, and discards it on return.
 * **Benefits:**
-  * Maximizes free RAM for user `"OAEX"` programs that coexist with `OasisDOS`. *(For `"OA32"` launches, the OS vacates User SRAM completely regardless.)*
-  * Built-in utilities remain available even on a freshly formatted or empty `OasisFS` volume, without cluttering the user's filesystem, and upgrade atomically with `OasisDOS`.
+  * Maximizes free RAM for user `"OAEX"` programs that coexist with `Oasis32 DOS`. *(For `"OA32"` launches, the OS vacates User SRAM completely regardless.)*
+  * Built-in utilities remain available even on a freshly formatted or empty `OasisFS` volume, without cluttering the user's filesystem, and upgrade atomically with `Oasis32 DOS`.
 
 *(Exact boot-region bundle layout and build packaging details are TBD.)*
 
@@ -68,32 +68,32 @@ Because `LBA 0..2047` reserves a full **1 MiB** for the boot region while the re
 
 ## 4. Executable Formats & Launch Policies
 
-`OasisDOS` is opinionated about file extensions: it selects the launch policy from the filename extension (`.oa32` vs. `.oaex`, rejecting subdirectories with `OAFS_FLAG_DIR`) and verifies the matching in-file magic header at offset `0` before loading. `OasisDOS` leaves the advisory `OasisFS` `file_type` field set to `0`.
+`Oasis32 DOS` is opinionated about file extensions: it selects the launch policy from the filename extension (`.oa32` vs. `.oaex`, rejecting subdirectories with `OAFS_FLAG_DIR`) and verifies the matching in-file magic header at offset `0` before loading. `Oasis32 DOS` leaves the advisory `OasisFS` `file_type` field set to `0`.
 
 | Extension / Magic | Policy | Memory Access | Exit Behavior |
 | :---: | :--- | :--- | :--- |
 | **`.oa32`** (`"OA32"`, `0x3233_414F`) | **Trampoline & Vacate** (bare-metal take-over) | Full `456 KB` User SRAM (`0x2000_0000`–`0x2007_1FFF`) | Never returns; must reboot (`BIOS_SYS_REBOOT` or Reset). |
-| **`.oaex`** (`"OAEX"`, `0x5845_414F`) | **Resident Launch** (OS-hosted executable) | Transient Program Area (`OAEX_RAM_BASE`–`0x2007_1FFF`); must not overwrite `OasisDOS` | Returns cleanly to `OasisDOS` via `ret` (returning an exit code in `a0`) or a future `OS_EXIT` `ecall`. |
+| **`.oaex`** (`"OAEX"`, `0x5845_414F`) | **Resident Launch** (OS-hosted executable) | Transient Program Area (`OAEX_RAM_BASE`–`0x2007_1FFF`); must not overwrite `Oasis32 DOS` | Returns cleanly to `Oasis32 DOS` via `ret` (returning an exit code in `a0`) or a future `OS_EXIT` `ecall`. |
 | *(Future)* | **Relocatable / Coexisting** | OS-allocated slab in User SRAM | Cooperative multitasking / `OS_YIELD` / `OS_EXIT`. |
 
 ### 4.1 Launching `"OA32"` (Trampoline & Vacate)
 
 1. Read and validate the 32-byte `"OA32"` header at offset `0` of the file against User SRAM bounds and the file's length (`oafs_file_stat`).
 2. Copy a small position-independent loader trampoline into `VIDEO_SPRITE_PAT_BASE` (`0x2007_E440`), passing it the file's `head_lba` and header metadata.
-3. The trampoline walks the `OasisFS` block chain (`next_lba`, copying 496-byte payloads via `BIOS_SD_READ`) directly into User SRAM (overwriting `OasisDOS`), verifies the CRC-32, performs a clean peripheral handoff (`ProgrammersReference.md §3.3`), executes `fence.i`, sets `sp = USER_STACK_TOP`, and jumps to `entry_addr`.
+3. The trampoline walks the `OasisFS` block chain (`next_lba`, copying 496-byte payloads via `BIOS_SD_READ`) directly into User SRAM (overwriting `Oasis32 DOS`), verifies the CRC-32, performs a clean peripheral handoff (`ProgrammersReference.md §3.3`), executes `fence.i`, sets `sp = USER_STACK_TOP`, and jumps to `entry_addr`.
 
 ### 4.2 Launching `"OAEX"` (Resident-OS Executable)
 
 1. Validate the `"OAEX"` header (format TBD: magic `"OAEX"`, load address `>= OAEX_RAM_BASE`, entry address, payload size, `.bss` size, CRC-32, flags).
 2. Read the payload through `oafs_file_read` into `[load_addr, load_addr + payload_size)` (strictly above `OAEX_RAM_BASE`), zero its `.bss` (or delegate to `_start`), and execute `fence.i`.
-3. Save `OasisDOS`'s own callee-saved registers and OS stack pointer (`sp`), switch `sp = USER_STACK_TOP`, and `jalr` (call) the program's `entry_addr`.
-4. When the program executes `ret`, `OasisDOS` restores its own stack and callee-saved state, inspects the return code in `a0`, and resumes `OasisDOS`—no reset required.
+3. Save `Oasis32 DOS`'s own callee-saved registers and OS stack pointer (`sp`), switch `sp = USER_STACK_TOP`, and `jalr` (call) the program's `entry_addr`.
+4. When the program executes `ret`, `Oasis32 DOS` restores its own stack and callee-saved state, inspects the return code in `a0`, and resumes `Oasis32 DOS`—no reset required.
 
 ---
 
 ## 5. Split-Pane Shell UI & Cooperative Concurrency
 
-When `OasisDOS` starts, it takes over the `80×60` text display and partitions it into two panes separated by a single status/divider row:
+When `Oasis32 DOS` starts, it takes over the `80×60` text display and partitions it into two panes separated by a single status/divider row:
 
 ```text
 Row 00  ┌──────────────────────────────────────────────────────────────────────┐
@@ -103,19 +103,19 @@ Row 00  ┌───────────────────────
         │    • Scrollable independently without losing sight of the prompt     │
         │                                                                      │
 Row 56  ├──────────────────────────────────────────────────────────────────────┤
-Row 57  │────────────────────────── Oasis DOS v1.0 ────────────────────────────│
+Row 57  │───────────────────────── Oasis32 DOS v1.0 ───────────────────────────│
 Row 58  │> command prompt pane (2 rows: rows 58..59)                           │
 Row 59  └──────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 5.1 UI Features & Controls
 * **Scrollable Console Pane (Rows `0..56`):** Displays command output and `"OAEX"` program console output, backed by a **200-line ring buffer of pre-wrapped 80-column visual rows** (`200 × 80 = 16,000` bytes; character data only—`TEXT_ATTR` is not retained in scrollback, avoiding bulk memory shifts as lines scroll).
-  * **Scroll-Pinning Behavior:** If the viewport is already at the bottom, new output follows the tail naturally. If the user has scrolled up into history, `dos_console_puts` appends to the buffer **without** snapping the viewport back to the bottom. Executing a new command always snaps the console viewport to the bottom.
-* **Separator Bar (Row `57`):** A horizontal divider filled with a configurable CP437 character (initially `0xB1`, medium shade `▒`) and a centered title/status label (e.g., `"Oasis DOS v1.0"`).
-* **Command Prompt Pane (Rows `58..59`):** A dedicated 2-row input area for entering commands (up to **127 characters** + NUL = `128` bytes) with a blinking edit cursor (always **insert** semantics) and a **16-entry** command history buffer (`16 × 128 = 2,048` bytes).
+  * **Scroll-Pinning Behavior:** If the viewport is already at the bottom, new output follows the tail naturally. If the user has scrolled up into history, `dos_console_puts` appends to the buffer **without** snapping the viewport back to the bottom. Executing a non-empty command always snaps the console viewport to the bottom.
+* **Separator Bar (Row `57`):** A normal-polarity horizontal divider filled with a configurable CP437 character (initially `0xB1`, medium shade `▒`) and a centered title/status label (e.g., `" Oasis32 DOS v1.0 "`).
+* **Command Prompt Pane (Rows `58..59`):** A dedicated 2-row input area with a configurable prompt prefix string (default `"> "`, may be empty) for entering commands (up to **127 characters** + NUL = `128` bytes), with a blinking edit cursor (always **insert** semantics) and a **16-entry** command history buffer (`16 × 128 = 2,048` bytes).
   * **History Draft Preservation:** Pressing `Up` preserves the current in-progress command line (empty or partially typed); pressing `Down` past the newest history entry restores that saved draft.
   * **Type-Ahead While `"OAEX"` Runs:** The command prompt stays active for typing and editing while an `"OAEX"` program is running, but `Enter` is disabled until the running program finishes. *(Future syscalls may allow `"OAEX"` programs to consume lines entered via the prompt pane.)*
-* **Mouse Cursor (Planned):** Optional pointer tracking and scroll-wheel support managed by `OasisDOS` while the UI is active.
+* **Mouse Cursor (Planned):** Optional pointer tracking and scroll-wheel support managed by `Oasis32 DOS` while the UI is active.
 
 #### Keyboard Controls (DOS UI Active)
 
@@ -129,28 +129,28 @@ Row 59  └───────────────────────
 | **`Up` / `Down`** | Navigate the 16-entry command history (preserving/restoring the in-progress draft). |
 | **`Page Up` / `Page Down`** | Scroll the console pane half a page at a time (`28` rows). |
 | **`Ctrl+Up` / `Ctrl+Down`** | Scroll the console pane one line at a time. |
-| **`Enter`** | Execute the current command and snap console scroll to the bottom *(disabled while an `"OAEX"` program is running)*. |
+| **`Enter`** | Execute the current non-empty command and snap console scroll to the bottom; no-op on an empty line *(disabled while an `"OAEX"` program is running)*. |
 
 ### 5.2 Behavioral Coexistence & Cooperative Servicing
-While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAEX"` executable coexists with `OasisDOS` both **spatially** (above `OAEX_RAM_BASE`) and, by default, **behaviorally** (with the DOS UI still active):
+While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAEX"` executable coexists with `Oasis32 DOS` both **spatially** (above `OAEX_RAM_BASE`) and, by default, **behaviorally** (with the DOS UI still active):
 
-* **Cooperative Model (No Preemption):** Because the BIOS owns all hardware interrupts and buffers device events without userspace IRQ callbacks, `OasisDOS` services its UI cooperatively via a single internal polling pass (`dos_poll_ui`). There is no async preemption, no reentrancy hazard, and no locking required on DOS UI or scrollback state.
-* **Automatic + Explicit Servicing:** `OasisDOS` runs its UI polling pass automatically inside DOS syscalls (such as `dos_console_puts` or future blocking input/file calls). Compute-heavy `"OAEX"` programs that go long stretches without calling other DOS syscalls can call `dos_yield` periodically to keep scrolling and pointer tracking responsive.
+* **Cooperative Model (No Preemption):** Because the BIOS owns all hardware interrupts and buffers device events without userspace IRQ callbacks, `Oasis32 DOS` services its UI cooperatively via a single internal polling pass (`dos_poll_ui`). There is no async preemption, no reentrancy hazard, and no locking required on DOS UI or scrollback state.
+* **Automatic + Explicit Servicing:** `Oasis32 DOS` runs its UI polling pass automatically inside DOS syscalls (such as `dos_console_puts` or future blocking input/file calls). Compute-heavy `"OAEX"` programs that go long stretches without calling other DOS syscalls can call `dos_yield` periodically to keep scrolling and pointer tracking responsive.
 * **Display & Input Ownership Boundary:**
-  * **DOS UI Enabled (Default):** `OasisDOS` owns `TEXT_BUF`, `TEXT_ATTR`, and BIOS input polling. `"OAEX"` programs write output through DOS console syscalls rather than modifying text VRAM or draining BIOS input queues directly.
-  * **DOS UI Disabled (Full-Screen Mode):** An `"OAEX"` program that wants direct control of Video RAM (graphics, sprites, custom text layouts) or raw BIOS keyboard/mouse queues calls `dos_set_gui_enabled(0)`. When the program re-enables the UI—or returns to `OasisDOS`—the OS automatically restores and redraws the split-pane UI from its resident scrollback and prompt state.
+  * **DOS UI Enabled (Default):** `Oasis32 DOS` owns `TEXT_BUF`, `TEXT_ATTR`, and BIOS input polling. `"OAEX"` programs write output through DOS console syscalls rather than modifying text VRAM or draining BIOS input queues directly.
+  * **DOS UI Disabled (Full-Screen Mode):** An `"OAEX"` program that wants direct control of Video RAM (graphics, sprites, custom text layouts) or raw BIOS keyboard/mouse queues calls `dos_set_gui_enabled(0)`. When the program re-enables the UI—or returns to `Oasis32 DOS`—the OS automatically restores and redraws the split-pane UI from its resident scrollback and prompt state.
 
 ---
 
 ## 6. Resident OS Syscall Interface (`a7 >= 0x0100`, Draft)
 
-`OasisDOS` registers its syscall dispatcher with the BIOS via `BIOS_SYS_SET_OS_ECALL_HANDLER` (`include/abi/bios_abi.h`), handling `ecall` service IDs in the OS extension range (`a7 >= 0x0100`). Calls follow the standard Oasis32 `ecall` calling convention (`a0`–`a5` arguments, signed return code in `a0`, callee-saved registers preserved). Exact service ID numbers are TBD.
+`Oasis32 DOS` registers its syscall dispatcher with the BIOS via `BIOS_SYS_SET_OS_ECALL_HANDLER` (`include/abi/bios_abi.h`), handling `ecall` service IDs in the OS extension range (`a7 >= 0x0100`). Calls follow the standard Oasis32 `ecall` calling convention (`a0`–`a5` arguments, signed return code in `a0`, callee-saved registers preserved). Shared public DOS ABI headers (syscall IDs, `"OAEX"` header format, and `OAEX_RAM_BASE`) will live under `lib/dos/`. Exact service ID numbers are TBD.
 
 | Syscall (Provisional) | Arguments | Return (`a0`) | Behavior |
 | :--- | :--- | :--- | :--- |
 | **`dos_yield`** | *(none)* | `ERR_OK` (`0`) | Runs one cooperative UI servicing pass (drains buffered UI input, updates scrollback viewport and mouse cursor if UI is enabled). No-op when the DOS UI is disabled. |
 | **`dos_console_puts`** | `a0 = cstr_ptr` | `ERR_OK` or `ERR_INVALID_ARG` | Appends a NUL-terminated string to the 200-line scrollback buffer (updating visible rows `0..56` when UI is enabled without snapping back to the bottom if scrolled up) and services pending UI events. |
-| **`dos_set_gui_enabled`** | `a0 = enabled` (`0` = off, nonzero = on) | `ERR_OK` (`0`) | Disables or enables the `OasisDOS` split-pane UI. Disabling hands display/input ownership to the active `"OAEX"` program; enabling redraws the split-pane UI from resident state. |
+| **`dos_set_gui_enabled`** | `a0 = enabled` (`0` = off, nonzero = on) | `ERR_OK` (`0`) | Disables or enables the `Oasis32 DOS` split-pane UI. Disabling hands display/input ownership to the active `"OAEX"` program; enabling redraws the split-pane UI from resident state. |
 
 *(Future expansion: `dos_console_putc`, line/key input syscalls, `OasisFS` file-handle services, and `dos_exit`.)*
 
@@ -160,9 +160,9 @@ While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAE
 
 On power-on or reset (booted by the BIOS from `LBA 0`):
 
-1. `OasisDOS` initializes the SD card (`BIOS_SD_INIT`) and opens the `OasisFS` volume via `oafs_disk_open` (`LBA 2048`).
-   * If no valid `"OAFS"` superblock is present (`OAFS_ERR_NOT_OAFS`), `OasisDOS` offers to format the disk via `oafs_disk_format` (an $O(1)$ write of `LBA 2048` and `LBA 2049` that leaves `LBA 0..2047` untouched).
-2. `OasisDOS` registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`), opens the root directory (`oafs_file_open_root`), initializes the split-pane UI, and enters its interactive command loop.
+1. `Oasis32 DOS` initializes the SD card (`BIOS_SD_INIT`) and opens the `OasisFS` volume via `oafs_disk_open` (`LBA 2048`).
+   * If no valid `"OAFS"` superblock is present (`OAFS_ERR_NOT_OAFS`), `Oasis32 DOS` offers to format the disk via `oafs_disk_format` (an $O(1)$ write of `LBA 2048` and `LBA 2049` that leaves `LBA 0..2047` untouched).
+2. `Oasis32 DOS` registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`), opens the root directory (`oafs_file_open_root`), initializes the split-pane UI, and enters its interactive command loop.
 
 ---
 
@@ -174,9 +174,9 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
 
 ### Implementation Milestones
 
-1. **Milestone 1 — GUI Proof of Concept (`disks/oasis32_dos/`, bare-metal RISC-V assembly):**
-   * Render the `80×60` split-pane UI on startup, allocate the 200-row visual scrollback ring buffer and 16-entry command history buffer, and implement all interactive GUI behaviors (insert-mode cursor editing, `Backspace`/`Delete`/`Home`/`End`/`Esc`, command history with draft preservation, half-page and single-line console scrolling, scroll-pinning).
-   * No command dispatch, filesystem, launching, or OS syscalls yet: entering a command prints `> <cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow.
+1. **Milestone 1 — GUI Proof of Concept (`disks/dos/`, bare-metal RISC-V assembly):**
+   * Render the `80×60` split-pane UI on startup, allocate the 200-row visual scrollback ring buffer and 16-entry command history buffer, and implement all interactive GUI behaviors (configurable prompt prefix, insert-mode cursor editing, `Backspace`/`Delete`/`Home`/`End`/`Esc`, command history with draft preservation, half-page and single-line console scrolling, scroll-pinning).
+   * No command dispatch, filesystem, launching, or OS syscalls yet: entering a non-empty command prints `<prompt><cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow (empty `Enter` is a no-op).
 2. **Milestone 2 — Filesystem MVP:**
    * Implement resident built-in commands: `format`, `cd`, `ls`, `mkdir`, `rmdir`, `rm`, and `pwd` (and/or display CWD in the prompt/separator bar).
    * Establish current-working-directory state and absolute/relative path resolution on top of `oasis32_oafs`.
@@ -188,7 +188,7 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
    * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) requiring the `.oa32` extension (no search path or tab completion yet) and verify the `"OA32"` in-file magic header.
    * Launch `"OA32"` executables via the VRAM trampoline in take-over-the-machine mode (§4.1). Requires no OS syscalls.
 5. **Milestone 5 — `"OAEX"` Launching & Resident OS Syscalls:**
-   * Finalize the `"OAEX"` binary header format and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
+   * Finalize the `"OAEX"` binary header format, publish shared OS ABI definitions under `lib/dos/`, and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
    * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`) and `.oaex` resident launch/return (§4.2).
 
 ### Post-MVP Enhancements
