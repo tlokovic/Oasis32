@@ -68,12 +68,12 @@ Because `LBA 0..2047` reserves a full **1 MiB** for the boot region while the re
 
 ## 4. Executable Formats & Launch Policies
 
-`OasisDOS` inspects an `OasisFS` directory entry's `file_type` FourCC (verified against the file's in-file magic header; entries with `OAFS_FLAG_DIR` are subdirectories, not executables) to select how to launch an executable:
+`OasisDOS` is opinionated about file extensions: it selects the launch policy from the filename extension (`.oa32` vs. `.oaex`, rejecting subdirectories with `OAFS_FLAG_DIR`) and verifies the matching in-file magic header at offset `0` before loading. `OasisDOS` leaves the advisory `OasisFS` `file_type` field set to `0`.
 
-| `file_type` FourCC | Policy | Memory Access | Exit Behavior |
+| Extension / Magic | Policy | Memory Access | Exit Behavior |
 | :---: | :--- | :--- | :--- |
-| **`"OA32"`** (`0x3233_414F`) | **Trampoline & Vacate** (bare-metal take-over) | Full `456 KB` User SRAM (`0x2000_0000`–`0x2007_1FFF`) | Never returns; must reboot (`BIOS_SYS_REBOOT` or Reset). |
-| **`"OAEX"`** (`0x5845_414F`) | **Resident Launch** (OS-hosted executable) | Transient Program Area (`OAEX_RAM_BASE`–`0x2007_1FFF`); must not overwrite `OasisDOS` | Returns cleanly to `OasisDOS` via `ret` (returning an exit code in `a0`) or a future `OS_EXIT` `ecall`. |
+| **`.oa32`** (`"OA32"`, `0x3233_414F`) | **Trampoline & Vacate** (bare-metal take-over) | Full `456 KB` User SRAM (`0x2000_0000`–`0x2007_1FFF`) | Never returns; must reboot (`BIOS_SYS_REBOOT` or Reset). |
+| **`.oaex`** (`"OAEX"`, `0x5845_414F`) | **Resident Launch** (OS-hosted executable) | Transient Program Area (`OAEX_RAM_BASE`–`0x2007_1FFF`); must not overwrite `OasisDOS` | Returns cleanly to `OasisDOS` via `ret` (returning an exit code in `a0`) or a future `OS_EXIT` `ecall`. |
 | *(Future)* | **Relocatable / Coexisting** | OS-allocated slab in User SRAM | Cooperative multitasking / `OS_YIELD` / `OS_EXIT`. |
 
 ### 4.1 Launching `"OA32"` (Trampoline & Vacate)
@@ -177,16 +177,16 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
    * Establish current-working-directory state and absolute/relative path resolution on top of `oasis32_oafs`.
 3. **Milestone 3 — Serial Transfer (`OAXF`):**
    * Implement `dl` and `ul` built-in commands (named from the **Oasis32 point of view**) over `OAXF` (`docs/SerialTransfer.md`):
-     * `dl <fourcc> <filename>`: Receive a file from the host (`Host → Oasis32`, paired with `oaxf_send.py` on the host) and store it with the explicit 4-character `file_type` FourCC (`argv1`) and destination path (`argv2`).
+     * `dl <filename>`: Receive a file from the host (`Host → Oasis32`, paired with `oaxf_send.py` on the host) and store it in `OasisFS` (`file_type = 0`).
      * `ul <filename>`: Send a file from `OasisFS` to the host (`Oasis32 → Host`).
 4. **Milestone 4 — `"OA32"` Launching:**
-   * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) with the exact filename/extension required (no search path or tab completion yet).
+   * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) requiring the `.oa32` extension (no search path or tab completion yet) and verify the `"OA32"` in-file magic header.
    * Launch `"OA32"` executables via the VRAM trampoline in take-over-the-machine mode (§4.1). Requires no OS syscalls.
 5. **Milestone 5 — `"OAEX"` Launching & Resident OS Syscalls:**
    * Finalize the `"OAEX"` binary header format and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
-   * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`) and `"OAEX"` resident launch/return (§4.2).
+   * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`) and `.oaex` resident launch/return (§4.2).
 
 ### Post-MVP Enhancements
 - [ ] **Transient ("Smuggled") Built-In Commands:** Move cold built-ins (`format`, `dl`, `ul`, etc.) out of resident RAM into `LBA 0..2047` using the `"OAEX"` loader (§3).
-- [ ] **Shell Ergonomics:** `file_type` auto-detection for `dl`, executable search path (`/bin`), tab completion, and mouse cursor / scroll-wheel support.
+- [ ] **Shell Ergonomics:** Executable search path (`/bin`), tab completion, and mouse cursor / scroll-wheel support.
 - [ ] **Expanded OS `ecall` ABI:** `dos_console_putc`, prompt/line input syscalls for `"OAEX"` programs, `OasisFS` file-handle services, and `dos_exit`.
