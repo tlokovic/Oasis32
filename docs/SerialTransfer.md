@@ -228,7 +228,7 @@ All library functions return a signed 32-bit status in `a0` (`a0 >= 0` on succes
 Because `OAXF` is used directly by developers and OasisDOS users—not just by CMake build targets—the host-side Python CLI utilities will live in a top-level **`tools/`** directory (separate from CMake-internal build scripts in `cmake/`):
 
 * **`tools/oaxf_detect.py`** *(shared port-detection helper)*: Provides the common Oasis32 USB-serial port detection logic (CP2102N VID/PID, `$OASIS32_PORT`, or explicit `--port`) as an importable Python module for `oaxf_send.py`, `oaxf_recv.py`, and future host tools. When run directly (`__main__`), prints the detected serial port.
-* **`tools/oaxf_send.py`:** Takes a local file path, locates the Oasis32 serial port via `oasis_detect.py`, and transmits the file to Oasis32 over `OAXF` (`--chunk-size`, `--baud`, etc.). Also callable from CMake `send_*` targets once the BIOS speaks `OAXF`.
-* **`tools/oaxf_recv.py`:** Takes an output file path, locates the Oasis32 serial port via `oasis_detect.py`, and receives a file sent from Oasis32 over `OAXF`, writing the exact received payload to disk.
+* **`tools/oaxf_send.py`:** Takes a local file path, locates the Oasis32 serial port via `oaxf_detect.py`, and transmits the file to Oasis32 over `OAXF` (`--chunk-size`, `--baud`, etc.). Also callable from CMake `send_*` targets once the BIOS speaks `OAXF`.
+* **`tools/oaxf_recv.py`:** Takes an output file path, locates the Oasis32 serial port via `oaxf_detect.py`, and receives a file sent from Oasis32 over `OAXF`, writing the exact received payload to disk.
 
 Both tools require Python 3 and `pyserial`.
