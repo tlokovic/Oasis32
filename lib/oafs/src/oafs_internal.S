@@ -12,7 +12,7 @@
  *     (preserve s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls).
  *   - Zero library-owned global/.bss state.
  *
- * Reference: docs/OasisFS.md §4-§7, §9.1-§9.2
+ * Reference: docs/Filesystem.md §4-§7, §9.1-§9.2
  * ============================================================================
  */
 

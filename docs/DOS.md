@@ -2,7 +2,7 @@
 
 **Single-Tasking / Cooperative Resident Operating System for Oasis32**
 
-`OasisDOS` is the resident operating system and disk shell for Oasis32, layered directly on top of the Oasis32 BIOS ABI (`docs/ProgrammersReference.md`) and the `OasisFS` (`OAFS`) filesystem (`docs/OasisFS.md`, library `oasis32_oafs`).
+`OasisDOS` is the resident operating system and disk shell for Oasis32, layered directly on top of the Oasis32 BIOS ABI (`docs/ProgrammersReference.md`) and the `OasisFS` (`OAFS`) filesystem (`docs/Filesystem.md`, library `oasis32_oafs`).
 
 > [!NOTE]
 > **Status:** Early architecture draft. Exact binary headers, syscall numbers, memory boundaries, and user interface style (command line, interactive browser, etc.) are provisional until frozen for v0.1.
@@ -104,7 +104,7 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
 ## 6. Artifacts & Roadmap
 
 ### Completed Foundations
-- [x] **`docs/OasisFS.md`:** `OasisFS` (`OAFS`) v1 on-disk format and library specification.
+- [x] **`docs/Filesystem.md`:** `OasisFS` (`OAFS`) v1 on-disk format and library specification.
 - [x] **`lib/oafs/` (`oasis32_oafs`):** Reusable RISC-V `OasisFS` static library, hardware-verified by `disks/oafs_test`.
 
 ### Upcoming `OasisDOS` Work

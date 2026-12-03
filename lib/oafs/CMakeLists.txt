@@ -2,7 +2,7 @@
 # Oasis32 OasisFS Filesystem Library (`oasis32_oafs`)
 # =============================================================================
 # Reusable bare-metal RISC-V static library implementing the OasisFS v1 API
-# (docs/OasisFS.md §9) on top of the Oasis32 BIOS SD ABI (`BIOS_SD_*`).
+# (docs/Filesystem.md §9) on top of the Oasis32 BIOS SD ABI (`BIOS_SD_*`).
 # =============================================================================
 
 add_library(oasis32_oafs STATIC

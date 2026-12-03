@@ -14,13 +14,13 @@
  *
  * Calling Convention (RISC-V ILP32):
  *   - Validates caller `disk` / `file` pointers (non-NULL, 4-byte aligned).
- *   - Maintains the Canonical Cursor Invariant (docs/OasisFS.md §9.2):
+ *   - Maintains the Canonical Cursor Invariant (docs/Filesystem.md §9.2):
  *       * Non-tail block (`next_lba != 0`): `file_offset <= cursor < file_offset + 496`
  *       * Tail block (`next_lba == 0`):     `file_offset <= cursor <= file_offset + bytes_used`
  *   - Preserves s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls.
  *   - Zero library-owned global/.bss state.
  *
- * Reference: docs/OasisFS.md §5, §7.4, §9.2, §9.5
+ * Reference: docs/Filesystem.md §5, §7.4, §9.2, §9.5
  * ============================================================================
  */
 
@@ -396,7 +396,7 @@ oafs_file_read:
  * overwriting existing bytes and allocating/chaining new blocks as needed.
  * Every modified block is flushed synchronously (write-through).
  *
- * Crash-safe append order (docs/OasisFS.md §7.4):
+ * Crash-safe append order (docs/Filesystem.md §7.4):
  *   1. Allocate `new_lba` via `_oafs_alloc_block`.
  *   2. Initialize and flush `new_lba` (`prev_lba = old_tail`, `next_lba = 0`,
  *      `file_offset = old_off + 496`, `bytes_used = 0`).
@@ -606,7 +606,7 @@ oafs_file_write:
  * Moves `file->cursor` relative to start (`OAFS_SEEK_SET = 0`), current
  * position (`OAFS_SEEK_CUR = 1`), or EOF (`OAFS_SEEK_END = 2`).
  *
- * Soft-fail clamping (docs/OasisFS.md §9.5):
+ * Soft-fail clamping (docs/Filesystem.md §9.5):
  *   - If the requested position is `< 0`, clamps to `0` and returns
  *     `OAFS_ERR_CLAMPED` with `a1 = 0`.
  *   - If the requested position is `> EOF`, clamps to `EOF` and returns

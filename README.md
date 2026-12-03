@@ -88,6 +88,9 @@ Oasis32/
   * [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write software for Oasis32. This also includes, by reference:
     * **The RISC-V Instruction Set Manual, Volume I, Unprivileged Architecture:** [PDF](https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf) | [Web](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html)
     * **The RISC-V ELF psABI Specification (ILP32):** [PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
+  * [docs/Filesystem.md](docs/Filesystem.md) — OasisFS (`OAFS`) block-chained hierarchical filesystem specification and RISC-V library API (`lib/oafs`).
+  * [docs/DOS.md](docs/DOS.md) — OasisDOS resident operating system architecture, memory map, and `"OAEX"` executable design (draft).
+  * [docs/SerialTransfer.md](docs/SerialTransfer.md) — Oasis32 Serial Transfer Protocol (`OAXF`) specification for symmetric host ↔ Oasis32 file transfers.
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
   * [internal/docs/BootBehavior.md](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.

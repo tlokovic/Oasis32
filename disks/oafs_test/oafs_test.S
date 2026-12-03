@@ -17,7 +17,7 @@
  *   - Enables `OAFS_LOG_ERROR` by default so unexpected internal errors dump
  *     diagnostics to serial automatically.
  *
- * Reference: disks/oafs_test/README.md, docs/OasisFS.md
+ * Reference: disks/oafs_test/README.md, docs/Filesystem.md
  * ============================================================================
  */
 

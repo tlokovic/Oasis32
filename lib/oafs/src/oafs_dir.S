@@ -27,7 +27,7 @@
  *   - Preserves s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls.
  *   - Zero library-owned global/.bss state.
  *
- * Reference: docs/OasisFS.md §6, §7.4, §9.2, §9.5
+ * Reference: docs/Filesystem.md §6, §7.4, §9.2, §9.5
  * ============================================================================
  */
 
@@ -345,7 +345,7 @@ oafs_dir_open:
 /* ----------------------------------------------------------------------------
  * oafs_dir_create
  *
- * Creates a new file or subdirectory in `dir_file` (docs/OasisFS.md §7.4):
+ * Creates a new file or subdirectory in `dir_file` (docs/Filesystem.md §7.4):
  *   1. Validates `dir_file`, `out_file` (if non-NULL), `flags`, and `name_cstr`.
  *   2. Rewinds `dir_file` and scans all entries to verify name uniqueness
  *      (`OAFS_ERR_EXISTS`) and locate the first tombstone slot (if any).
@@ -572,7 +572,7 @@ oafs_dir_create:
 /* ----------------------------------------------------------------------------
  * oafs_dir_delete
  *
- * Deletes active entry `name_cstr` from `dir_file` (docs/OasisFS.md §7.4):
+ * Deletes active entry `name_cstr` from `dir_file` (docs/Filesystem.md §7.4):
  *   1. Rewinds `dir_file` and locates `name_cstr`.
  *   2. If `OAFS_FLAG_DIR` is set, opens a temporary handle on the subdirectory
  *      and verifies it has zero active entries (`OAFS_ERR_NOT_EMPTY`).

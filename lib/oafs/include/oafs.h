@@ -13,7 +13,7 @@
  *   - Errors : Reuses ERR_OK (0), ERR_INVALID_ARG (-2), ERR_IO (-5),
  *              ERR_NO_DEVICE (-6) from abi/bios_abi.h, plus OAFS_ERR_* below.
  *
- * Reference: docs/OasisFS.md §9
+ * Reference: docs/Filesystem.md §9
  * ============================================================================
  */
 

@@ -17,7 +17,7 @@
  *     `s0-s11` (the caller macro saves/restores `a0-a3` and `ra`), making log
  *     sites completely transparent to surrounding assembly.
  *
- * Reference: docs/OasisFS.md §9.5
+ * Reference: docs/Filesystem.md §9.5
  * ============================================================================
  */
 

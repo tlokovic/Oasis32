@@ -4,7 +4,7 @@
  * ============================================================================
  * Internal to lib/oafs/src/ only. Not exposed to library consumers.
  *
- * Reference: docs/OasisFS.md §3-§6, §8, §9.1-§9.2
+ * Reference: docs/Filesystem.md §3-§6, §8, §9.1-§9.2
  * ============================================================================
  */
 

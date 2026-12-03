@@ -14,7 +14,7 @@
  *   - Preserves s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls.
  *   - Zero library-owned global/.bss state.
  *
- * Reference: docs/OasisFS.md §4, §7.1, §9.1, §9.5
+ * Reference: docs/Filesystem.md §4, §7.1, §9.1, §9.5
  * ============================================================================
  */
 
@@ -131,7 +131,7 @@ oafs_disk_open:
 /* ----------------------------------------------------------------------------
  * oafs_disk_format
  *
- * Performs an O(1) OasisFS v1 format (docs/OasisFS.md §7.1):
+ * Performs an O(1) OasisFS v1 format (docs/Filesystem.md §7.1):
  *   1. Validates `disk`, `label_cstr`, and `total_sectors` against card size.
  *   2. Writes a single empty root directory block at LBA 2049 (`OAFS_DATA_LBA`).
  *   3. Writes a fresh v1 superblock at LBA 2048 (`root_dir_lba = 2049`,
