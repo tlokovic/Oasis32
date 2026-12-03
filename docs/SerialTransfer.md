@@ -28,8 +28,8 @@ This document specifies **`OAXF`**, a minimal, symmetric, stop-and-wait serial t
 
 * **Endianness:** All multi-byte integers (`uint16_t`, `uint32_t`) are **little-endian**.
 * **Roles:**
-  * **Sender:** Transmits the Start Packet followed by zero or more Data Packets.
-  * **Receiver:** Drives pacing by replying with a single control byte (`READY`, `RETRY`, or `CANCEL`) before the Start Packet and after every received packet.
+  * **Sender:** Initiates the transfer by transmitting the Start Packet, followed by zero or more Data Packets.
+  * **Receiver:** Listens for the Start Packet (blocking indefinitely until the first byte arrives) and drives pacing by replying with a single control byte (`READY`, `RETRY`, or `CANCEL`) after every received packet.
 
 ---
 
@@ -39,7 +39,7 @@ Every receiver response is a single byte:
 
 | Name | Byte Value | ASCII | Meaning |
 | :--- | :---: | :---: | :--- |
-| **`OAXF_CTRL_READY`** | `0x06` | `ACK` | Ready to receive the Start Packet, ready for the next Data Packet, or (after the final Data Packet) transfer complete. |
+| **`OAXF_CTRL_READY`** | `0x06` | `ACK` | Start Packet accepted / ready for the next Data Packet, or (after the final Data Packet) transfer complete. |
 | **`OAXF_CTRL_RETRY`** | `0x15` | `NAK` | Packet failed validation (magic, `seq`, `len`, or `crc16`); sender must retransmit the same packet. |
 | **`OAXF_CTRL_CANCEL`** | `0x18` | `CAN` | Abort transfer immediately. Valid after the Start Packet **or** after any Data Packet (e.g., out of disk space, SD I/O error, bounds failure, or user abort). |
 
@@ -79,7 +79,7 @@ Carries one chunk of payload bytes:
 ```text
   Receiver                                          Sender
   ────────                                          ──────
-     │ ─────── READY (0x06) ─────────────────────────► │  (Receiver is listening)
+     │         (listening; blocks for byte 0)          │
      │ ◄────── Start Packet (12 B) ─────────────────── │  magic="OAXF", total_size, flags, crc16
      │         [validate magic/crc/flags/capacity]     │
      │ ─────── READY / RETRY / CANCEL ───────────────► │  (if total_size == 0 & READY -> DONE)
@@ -96,9 +96,9 @@ Carries one chunk of payload bytes:
 
 ### Step-by-Step Rules
 
-1. **Initial Handshake:**
-   * When the Receiver is ready to accept a transfer, it transmits `OAXF_CTRL_READY` (`0x06`) (optionally repeating every ~1 second until the first byte of the Start Packet arrives).
-   * The Sender waits for `OAXF_CTRL_READY`, then sends the 12-byte **Start Packet**.
+1. **Sender-Initiated Start:**
+   * The Receiver starts first and blocks indefinitely waiting for the first byte of the 12-byte **Start Packet**.
+   * The Sender initiates the transfer by immediately transmitting the 12-byte **Start Packet** and waiting for a control byte.
 2. **Start Packet Validation:**
    * The Receiver checks `magic == 0x4658_414F`, `flags == 0`, and `crc16`.
    * On CRC/framing error, the Receiver replies `OAXF_CTRL_RETRY` (`0x15`) and waits for a retransmitted Start Packet.
@@ -210,7 +210,7 @@ All library functions return a signed 32-bit status in `a0` (`a0 >= 0` on succes
 
 | Function | Arguments (`a0`–`a2`) | Returns (`a0`–`a1`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
-| **`oaxf_recv_begin`** | `a0 = sess` *(out)* | `a0 = ERR_OK` or `< 0`<br>`a1 = total_size` | Sends initial `READY` (`0x06`), receives and validates the 12-byte Start Packet (issuing `RETRY` up to `5` times on bad magic/CRC), and **initializes** `sess` in `AWAIT_READY` state—holding the sender paused so the caller can inspect `total_size` before accepting (`oaxf_recv_chunk`) or rejecting (`oaxf_recv_cancel`). |
+| **`oaxf_recv_begin`** | `a0 = sess` *(out)* | `a0 = ERR_OK` or `< 0`<br>`a1 = total_size` | Blocks indefinitely waiting for the first byte of the 12-byte Start Packet, receives and validates the Start Packet (issuing `RETRY` up to `5` times on bad magic/CRC), and **initializes** `sess` in `AWAIT_READY` state—holding the sender paused so the caller can inspect `total_size` before accepting (`oaxf_recv_chunk`) or rejecting (`oaxf_recv_cancel`). |
 | **`oaxf_recv_chunk`** | `a0 = sess`<br>`a1 = dst_buf`<br>`a2 = max_len` (`>= 512` recommended) | `a0 = chunk_len` (`>= 0`) or `< 0` | Transmits `READY` (`0x06`) to acknowledge the prior Start Packet or Data Packet. If `remaining == 0`, marks `sess` as `DONE` and returns `0` (transfer complete). Otherwise receives and validates the next Data Packet into `dst_buf` (issuing `RETRY` up to `5` times on bad `seq`/`crc16`), updates `remaining`/`seq`, leaves `sess` in `AWAIT_READY` (pausing the sender while the caller commits the chunk), and returns `chunk_len` (`1..512`). Fails with `OAXF_ERR_PROTOCOL` if `len > max_len`. |
 | **`oaxf_recv_cancel`** | `a0 = sess` | `a0 = ERR_OK` or `< 0` | Transmits `CANCEL` (`0x18`) to abort the transfer immediately and marks `sess` as `ABORTED`. Valid immediately after `oaxf_recv_begin` or after any `oaxf_recv_chunk` (including the final chunk, before the final `READY` is sent). |
 
@@ -218,7 +218,7 @@ All library functions return a signed 32-bit status in `a0` (`a0 >= 0` on succes
 
 | Function | Arguments (`a0`–`a2`) | Returns (`a0`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
-| **`oaxf_send_begin`** | `a0 = sess` *(out)*<br>`a1 = total_size` | `a0 = ERR_OK` or `< 0` | Waits for the receiver's initial `READY` (`0x06`), transmits the 12-byte Start Packet (`"OAXF"`, `total_size`, `flags = 0`, `crc16`), and waits for `READY` (retransmitting up to `5` times on `RETRY`, or returning `OAXF_ERR_CANCELLED` on `CANCEL`). **Initializes** `sess` (`DONE` immediately if `total_size == 0`, otherwise `ACTIVE`). |
+| **`oaxf_send_begin`** | `a0 = sess` *(out)*<br>`a1 = total_size` | `a0 = ERR_OK` or `< 0` | Immediately transmits the 12-byte Start Packet (`"OAXF"`, `total_size`, `flags = 0`, `crc16`) and waits for `READY` (retransmitting up to `5` times on `RETRY`, or returning `OAXF_ERR_CANCELLED` on `CANCEL`). **Initializes** `sess` (`DONE` immediately if `total_size == 0`, otherwise `ACTIVE`). |
 | **`oaxf_send_chunk`** | `a0 = sess`<br>`a1 = src_buf`<br>`a2 = len` (`1..512`, `<= remaining`) | `a0 = ERR_OK` or `< 0` | Transmits one Data Packet (`seq`, `len`, `src_buf[0..len-1]`, `crc16`) and waits for the receiver's control byte (retransmitting up to `5` times on `RETRY`, or returning `OAXF_ERR_CANCELLED` on `CANCEL`). On `READY`, increments `seq`, decrements `remaining`, and marks `sess` as `DONE` once `remaining == 0`. |
 
 ---
