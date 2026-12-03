@@ -158,13 +158,40 @@ While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAE
 
 ---
 
-## 7. Startup Flow
+## 7. Startup Flow, Disk Lifecycle & CWD Ownership
 
-On power-on or reset (booted by the BIOS from `LBA 0`):
+### 7.1 Startup Flow
 
-1. `Oasis32 DOS` initializes the SD card (`BIOS_SD_INIT`) and opens the `OasisFS` volume via `oafs_disk_open` (`LBA 2048`).
-   * If no valid `"OAFS"` superblock is present (`OAFS_ERR_NOT_OAFS`), `Oasis32 DOS` offers to format the disk via `oafs_disk_format` (an $O(1)$ write of `LBA 2048` and `LBA 2049` that leaves `LBA 0..2047` untouched).
-2. `Oasis32 DOS` registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`), opens the root directory (`oafs_file_open_root`), initializes the split-pane UI, and enters its interactive command loop.
+On power-on or reset (booted from SD `LBA 0` or loaded over serial without a card inserted):
+
+1. `Oasis32 DOS` initializes the split-pane UI and registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`, Milestone 5).
+2. `Oasis32 DOS` probes `BIOS_SD_STATUS` and performs an initial mount pass (§7.2):
+   * If a valid `OasisFS` volume is present at `LBA 2048`, CWD starts at `"/"`.
+   * If no card is inserted (e.g., Boot from serial) or the card is unformatted (`OAFS_ERR_NOT_OAFS`), the shell starts cleanly with `<no disk>` or `<unformatted>` in the separator bar (ready for card insertion or `format`).
+3. `Oasis32 DOS` enters its interactive 60 Hz command loop.
+
+### 7.2 Disk State Machine & Hot-Swap Behavior
+
+Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (`0x40`) provides a non-blocking hardware removal latch (`SD_STATUS_READY` clears automatically on any card pull—even a rapid A→B swap), `Oasis32 DOS` tracks disk state proactively:
+
+| State | Separator Bar (Col `1`) | Condition / Behavior |
+| :--- | :--- | :--- |
+| **`DISK_NONE`** | `<no disk>` | `SD_STATUS_PRESENT == 0`. Unmounted; CWD cleared. |
+| **`DISK_MOUNTED`** | Live CWD (e.g., `/`, `/docs`) | `BIOS_SD_INIT` + `oafs_disk_open` succeeded. Starts at `"/"` on every fresh mount. |
+| **`DISK_UNFORMATTED`** | `<unformatted>` | `BIOS_SD_INIT` succeeded; `oafs_disk_open` returned `OAFS_ERR_NOT_OAFS`. Ready for `format`. |
+| **`DISK_ERROR`** | `<disk error>` | `BIOS_SD_INIT` or `oafs_disk_open` failed with `ERR_IO` / `OAFS_ERR_CORRUPT`. Does not spam-retry every frame; resets on card removal (`PRESENT == 0`) or explicit command. |
+
+*(While an `"OAEX"` program is running, if a card is removed and re-inserted before the program exits, DOS displays `<unmounted>` until control returns to the shell.)*
+
+### 7.3 `BIOS_SD_INIT` & CWD Ownership Rules
+
+* **Idle at the DOS Prompt:** `Oasis32 DOS` owns `BIOS_SD_INIT` and `oafs_disk`. The shell's 60 Hz idle loop polls `BIOS_SD_STATUS`: pulling a card immediately invalidates `oafs_disk`, resets CWD to `"/"`, and displays `<no disk>`; inserting a card automatically runs `BIOS_SD_INIT` + `oafs_disk_open` and mounts it at `"/"` (or `<unformatted>`). Every filesystem command also validates disk state before executing.
+* **While an `"OAEX"` Program Runs (GUI Enabled or Disabled):**
+  * `Oasis32 DOS` **never** calls `BIOS_SD_INIT` inside `dos_yield`, `dos_console_puts`, or `dos_set_gui_enabled`—preventing unexpected blocking stalls and ensuring DOS never clears the BIOS removal latch (`SD_STATUS_READY`) out from under an `"OAEX"` program holding its own `oafs_disk`.
+  * When the DOS GUI is enabled, `dos_poll_ui` may still check non-blocking `BIOS_SD_STATUS`: if `SD_STATUS_READY == 0`, DOS marks itself unmounted, resets its CWD to `"/"`, and updates the separator bar to `<no disk>` / `<unmounted>`. *(Thus a physical card removal is the only event that can change DOS's CWD during a DOS syscall while an `"OAEX"` program runs.)*
+* **On Return (`ret`) from an `"OAEX"` Program:**
+  * `Oasis32 DOS` **always re-syncs its disk state**—even if `SD_STATUS_READY` stayed `1`—because an unsandboxed `"OAEX"` program may have mutated the volume (invalidating DOS's cached superblock/sector in `oafs_disk`) or deleted DOS's CWD.
+  * DOS checks `BIOS_SD_STATUS`, runs `BIOS_SD_INIT` if `PRESENT && !READY`, re-opens `oafs_disk` via `oafs_disk_open`, verifies its saved CWD still exists as a directory (falling back to `"/"` if not or if the card was removed during execution), and redraws the separator bar.
 
 ---
 
@@ -173,6 +200,7 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
 ### Completed Foundations
 - [x] **`docs/Filesystem.md`:** `OasisFS` (`OAFS`) v1 on-disk format and library specification.
 - [x] **`lib/oafs/` (`oasis32_oafs`):** Reusable RISC-V `OasisFS` static library, hardware-verified by `disks/oafs_test`.
+- [x] **`docs/Paths.md` & `lib/path/` (`oasis32_path`):** Reusable POSIX-style path validation, normalization, resolution, and component iteration library, hardware-verified by `disks/oafs_test` (Phase 7).
 
 ### Implementation Milestones
 
