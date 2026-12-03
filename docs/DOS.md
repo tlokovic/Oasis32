@@ -167,8 +167,26 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
 - [x] **`docs/Filesystem.md`:** `OasisFS` (`OAFS`) v1 on-disk format and library specification.
 - [x] **`lib/oafs/` (`oasis32_oafs`):** Reusable RISC-V `OasisFS` static library, hardware-verified by `disks/oafs_test`.
 
-### Upcoming `OasisDOS` Work
-- [ ] **Finalize `OasisDOS` UI & `"OAEX"` Binary Format:** Decide on the shell/browser interface, `"OAEX"` header layout, and boot-region packaging for transient built-in commands.
-- [ ] **Host Build Integration (`cmake/`):** Add a CMake helper and linker script for building `"OAEX"` executables targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable` (`"OA32"`).
-- [ ] **`disks/oasis32_dos/`:** Implement the bootable `oasis32_dos.oa32` system image on top of `oasis32_oafs` with `"OA32"` / `"OAEX"` loaders and transient built-in utilities.
-- [ ] **Phase 2 — Resident OS `ecall` ABI (`a7 >= 0x0100`):** Register `OasisDOS` via `BIOS_SYS_SET_OS_ECALL_HANDLER` so `"OAEX"` programs can call `OS_*` filesystem/exit services without statically linking `oasis32_oafs` into every binary.
+### Implementation Milestones
+
+1. **Milestone 1 — GUI Proof of Concept:**
+   * Render the `80×60` split-pane UI on startup, allocate the 200-line console scrollback buffer and command history buffer, and implement all interactive GUI behaviors (insert-mode cursor editing, command history, half-page and single-line console scrolling, scroll-pinning).
+   * No command dispatch, filesystem, launching, or OS syscalls yet: entering a command prints `> <cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow.
+2. **Milestone 2 — Filesystem MVP:**
+   * Implement resident built-in commands: `format`, `cd`, `ls`, `mkdir`, `rmdir`, `rm`, and `pwd` (and/or display CWD in the prompt/separator bar).
+   * Establish current-working-directory state and absolute/relative path resolution on top of `oasis32_oafs`.
+3. **Milestone 3 — Serial Transfer (`OAXF`):**
+   * Implement `dl` and `ul` built-in commands (named from the **Oasis32 point of view**) over `OAXF` (`docs/SerialTransfer.md`):
+     * `dl <fourcc> <filename>`: Receive a file from the host (`Host → Oasis32`, paired with `oaxf_send.py` on the host) and store it with the explicit 4-character `file_type` FourCC (`argv1`) and destination path (`argv2`).
+     * `ul <filename>`: Send a file from `OasisFS` to the host (`Oasis32 → Host`).
+4. **Milestone 4 — `"OA32"` Launching:**
+   * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) with the exact filename/extension required (no search path or tab completion yet).
+   * Launch `"OA32"` executables via the VRAM trampoline in take-over-the-machine mode (§4.1). Requires no OS syscalls.
+5. **Milestone 5 — `"OAEX"` Launching & Resident OS Syscalls:**
+   * Finalize the `"OAEX"` binary header format and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
+   * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`) and `"OAEX"` resident launch/return (§4.2).
+
+### Post-MVP Enhancements
+- [ ] **Transient ("Smuggled") Built-In Commands:** Move cold built-ins (`format`, `dl`, `ul`, etc.) out of resident RAM into `LBA 0..2047` using the `"OAEX"` loader (§3).
+- [ ] **Shell Ergonomics:** `file_type` auto-detection for `dl`, executable search path (`/bin`), tab completion, and mouse cursor / scroll-wheel support.
+- [ ] **Expanded OS `ecall` ABI:** `dos_console_putc`, prompt/line input syscalls for `"OAEX"` programs, `OasisFS` file-handle services, and `dos_exit`.
