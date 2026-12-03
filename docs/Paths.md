@@ -21,7 +21,7 @@ This document defines the canonical path syntax, normalization and resolution se
 `oasis32_path` is a small, self-contained string library designed to pair cleanly with `OasisFS` (`docs/Filesystem.md`) without coupling path manipulation to disk I/O:
 
 * **Pure String Logic (Zero Disk Coupling):** `OasisFS` (`lib/oafs/`) operates on block chains and single-directory lookups (`oafs_dir_open`, `oafs_dir_create`, `oafs_dir_delete`) and does not store `.` or `..` entries on disk. Keeping path syntax, normalization, and resolution in `lib/path/` allows both `Oasis32 DOS` and future `"OAEX"` programs to manipulate paths without linking `oasis32_oafs`.
-* **Zero Heap Allocation & Zero Global State:** All functions operate strictly on caller-supplied buffers with small fixed stack frames (`<= 128` B) and no static `.data` or `.bss` state, making the library completely re-entrant and safe to call from any context.
+* **Zero Heap Allocation & Zero Global State:** All functions operate strictly on caller-supplied buffers with small fixed stack frames (`<= 320` B) and no static `.data` or `.bss` state, making the library completely re-entrant and safe to call from any context.
 * **Canonical Single-Pass Traversal:** Normalized absolute paths have no redundant slashes, no `.` or `..` segments, and no trailing slash (except `"/"` itself), enabling single-pass directory traversal via `path_next_component` without allocating intermediate path copies.
 * **In-Place Friendly:** `path_normalize` supports aliasing `src == dst` so callers can normalize a path buffer in place.
 
@@ -150,7 +150,7 @@ Because `OasisFS` looks up one directory level at a time (`oafs_dir_open`, `oafs
 
 ## 8. RISC-V Library API (`lib/path/`)
 
-`oasis32_path` is provided as a reusable linkable RISC-V static library (`lib/path/`, public header `lib/path/include/path.h`). It links strictly against `oasis32_abi`, has **zero global state** (no `.data` or `.bss`), and uses only small stack frames (`<= 128` B).
+`oasis32_path` is provided as a reusable linkable RISC-V static library (`lib/path/`, public header `lib/path/include/path.h`). It links strictly against `oasis32_abi`, has **zero global state** (no `.data` or `.bss`), and uses only small stack frames (`<= 320` B).
 
 ### 8.1 Error Codes
 
@@ -178,3 +178,77 @@ All status-returning functions return a signed 32-bit integer in `a0` (`a0 >= 0`
 | **`path_normalize`** | `a0 = src_cstr`<br>`a1 = dst_buf`<br>`a2 = dst_size` | `a0 = out_len` (`>= 0`) or `< 0` | Validates `src_cstr` and writes its canonical normalized form (§4) into `dst_buf` (NUL-terminated). Supports `src_cstr == dst_buf` in place. Returns `ERR_INVALID_ARG` or `PATH_ERR_TOO_LONG` if the result does not fit in `min(dst_size, PATH_BUF_SIZE)`. |
 | **`path_resolve`** | `a0 = base_abs_cstr`<br>`a1 = path_cstr`<br>`a2 = dst_buf`<br>`a3 = dst_size` | `a0 = out_len` (`>= 0`) or `< 0` | Validates `base_abs_cstr` (must be absolute) and `path_cstr` (relative or absolute), resolves `path_cstr` relative to `base_abs_cstr` (§5), and writes the normalized absolute path into `dst_buf` (NUL-terminated). Returns `ERR_INVALID_ARG` or `PATH_ERR_TOO_LONG`. |
 | **`path_next_component`** | `a0 = cursor_ptr`<br>`a1 = name_dst`<br>`a2 = name_dst_size` | `a0 = next_cursor` (`> 0`, `0`, or `< 0`)<br>`a1 = comp_len` (`>= 0`) | Skips leading `/` at `cursor_ptr` and copies the next `/`-delimited component into `name_dst` (NUL-terminated). Returns `a0 = next_cursor` pointing to the remainder of the path, or `a0 = 0` when no further components follow (including when `cursor_ptr` is `"/"` or `""`, in which case `a1 = 0` and `name_dst[0] = 0`). Returns `ERR_INVALID_ARG` (null pointers / `name_dst_size == 0`) or `PATH_ERR_TOO_LONG` (component `>= name_dst_size` or `> 47`). |
+
+---
+
+## Appendix A: Planned Test Suite (`disks/oafs_test`)
+
+*(Temporary planning appendix for hardware verification; `oasis32_path` tests are co-located in `disks/oafs_test` to avoid maintaining separate SD test cards.)*
+
+### A.1 `path_is_absolute`
+* Returns `1` for `"/"` and `"/a/b"`.
+* Returns `0` for `"a"`, `"."`, `".."`, `""`, and `NULL` (`0`).
+
+### A.2 `path_validate`
+* **Valid absolute (`ERR_OK`, `a1 = 1`):** `"/"`, `"/a/b"`, `"///a//b/"`, `"/."`, `"/.."`, and a path containing a component of exactly `47` bytes (`PATH_COMPONENT_MAX`).
+* **Valid relative (`ERR_OK`, `a1 = 0`):** `"a"`, `"."`, `".."`, `"a/b/c"`, `"../a/."`, and printable boundary characters (`' '` `0x20`, `'~'` `0x7E`, `'\\'` `0x5C`).
+* **Invalid arguments (`ERR_INVALID_ARG`):** `NULL` (`0`), `""`, control characters (`0x01`, `0x1F`, `\t`, `\n`, `0x7F`), and high-bit bytes (`0x80`, `0xFF`).
+* **Overlong components (`PATH_ERR_TOO_LONG`):** `48`-byte component at root (`"/<48 chars>"`), relative (`"<48 chars>"`), and nested (`"/a/<48 chars>/b"`).
+
+### A.3 `path_normalize`
+* **Absolute canonicalization:**
+  * `"/"` → `"/"`, `"///"` → `"/"`, `"/."` → `"/"`, `"/.."` → `"/"`.
+  * `"/a/b/../c/./"` → `"/a/c"`.
+  * `"/a/../../b"` → `"/b"` and `"/a/b/../../.."` → `"/"` (root clamping).
+* **Relative canonicalization:**
+  * `"."` → `"."`, `"./."` → `"."`, `"a/.."` → `"."`, `"./a/.."` → `"."`.
+  * `"a//b/"` → `"a/b"`.
+  * `"../a/b/.."` → `"../a"`, `"a/../../b"` → `"../b"`, `"../../a/../b"` → `"../../b"`.
+  * `".."` → `".."`, `"../.."` → `"../.."`.
+* **Dot-prefixed filenames (must not be misparsed as `.` or `..`):**
+  * `"/..."` → `"/..."`, `"/.hidden"` → `"/.hidden"`, `"/..foo"` → `"/..foo"`, `"/a./b.."` → `"/a./b.."`.
+* **In-place aliasing (`src == dst`):**
+  * `"/a/b/../c/"` → `"/a/c"`, `"a/../../b"` → `"../b"`, `"./."` → `"."`.
+* **Buffer & error bounds:**
+  * `dst == NULL` or `dst_size == 0` → `ERR_INVALID_ARG`.
+  * Exact-fit `dst_size == out_len + 1` succeeds; `dst_size == out_len` returns `PATH_ERR_TOO_LONG`.
+  * Normalized output exceeding `PATH_MAX` (`255`) returns `PATH_ERR_TOO_LONG` even when `dst_size > 256`.
+  * Invalid `src` propagates `ERR_INVALID_ARG` or `PATH_ERR_TOO_LONG`.
+
+### A.4 `path_resolve`
+* **Relative against non-root base:**
+  * `("/usr/bin", "ls")` → `"/usr/bin/ls"`.
+  * `("/usr/bin", "../lib/oafs")` → `"/usr/lib/oafs"`.
+  * `("/usr/bin", "../../../..")` → `"/"`.
+  * `("/usr/bin", ".")` → `"/usr/bin"`.
+* **Relative against root base:**
+  * `("/", ".")` → `"/"`, `("/", "..")` → `"/"`, `("/", "docs/DOS.md")` → `"/docs/DOS.md"`.
+* **Unnormalized absolute base:**
+  * `("/a//b/./", "../c")` → `"/a/c"`.
+* **Absolute target ignores `base_abs`:**
+  * `("/usr/bin", "/etc/config")` → `"/etc/config"`.
+  * `("/usr/bin", "/a/../b/")` → `"/b"`.
+* **Error cases:**
+  * Relative `base_abs` (e.g., `"usr/bin"`) → `ERR_INVALID_ARG`.
+  * `NULL` or empty `base_abs`, `path`, or `dst`, or `dst_size == 0` → `ERR_INVALID_ARG`.
+  * Combined result exceeding `dst_size - 1` or `PATH_MAX` (`255`) → `PATH_ERR_TOO_LONG` (including the case where intermediate unnormalized length exceeds `255` only if it overflows `dst`, vs. a combined path whose normalized result fits within `255`).
+  * Overlong component (`48` bytes) in either `base_abs` or `path` → `PATH_ERR_TOO_LONG`.
+
+### A.5 `path_next_component`
+* **Multi-component path `"/a/b/c"`:**
+  * Step 1: `name = "a"`, `a1 = 1`, `a0 != 0`.
+  * Step 2: `name = "b"`, `a1 = 1`, `a0 != 0`.
+  * Step 3: `name = "c"`, `a1 = 1`, `a0 == 0` (final component).
+* **Single-component path `"/foo"`:** `name = "foo"`, `a1 = 3`, `a0 == 0`.
+* **Root `"/"` and empty `""`:** `a0 == 0`, `a1 == 0`, `name_dst[0] == 0`.
+* **Redundant & trailing slashes `"//a///b//"`:** Step 1 `"a"` (`a0 != 0`), Step 2 `"b"` (`a0 == 0`).
+* **Length & error bounds:**
+  * Exact `47`-byte component with `name_dst_size = 48` succeeds; with `name_dst_size = 47` returns `PATH_ERR_TOO_LONG`.
+  * `48`-byte component returns `PATH_ERR_TOO_LONG`.
+  * `NULL` `cursor` or `name_dst`, or `name_dst_size == 0` → `ERR_INVALID_ARG`.
+
+### A.6 End-to-End `oasis32_path` + `oasis32_oafs` Integration
+* Using the single-pass traversal pattern (§6) on a live `OasisFS` volume:
+  * Resolve `"/p1/p2/file.txt"` and create nested directories and a file at the final component (`next_cursor == 0`).
+  * Resolve a relative path with `..` (e.g., base `"/p1/p2"`, path `"../p2/./file.txt"`), traverse via `path_next_component` + `oafs_dir_open`, and verify file contents.
+  * Clean up via `path_resolve` + single-pass traversal + `oafs_dir_delete`.
