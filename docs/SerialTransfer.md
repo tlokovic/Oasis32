@@ -231,4 +231,4 @@ Because `OAXF` is used directly by developers and OasisDOS users—not just by C
 * **`tools/oaxf_send.py`:** Takes a local file path, locates the Oasis32 serial port via `oaxf_detect.py`, and transmits the file to Oasis32 over `OAXF` (`--chunk-size`, `--baud`, etc.). Also callable from CMake `send_*` targets once the BIOS speaks `OAXF`.
 * **`tools/oaxf_recv.py`:** Takes an output file path, locates the Oasis32 serial port via `oaxf_detect.py`, and receives a file sent from Oasis32 over `OAXF`, writing the exact received payload to disk.
 
-Both tools require Python 3 and `pyserial`.
+All three tools require Python 3 and `pyserial`.
