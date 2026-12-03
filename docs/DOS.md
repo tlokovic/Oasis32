@@ -5,7 +5,7 @@
 `OasisDOS` is the resident operating system and disk shell for Oasis32, layered directly on top of the Oasis32 BIOS ABI (`docs/ProgrammersReference.md`) and the `OasisFS` (`OAFS`) filesystem (`docs/Filesystem.md`, library `oasis32_oafs`).
 
 > [!NOTE]
-> **Status:** Early architecture draft. Exact binary headers, syscall numbers, memory boundaries, and user interface style (command line, interactive browser, etc.) are provisional until frozen for v0.1.
+> **Status:** Early architecture draft. Exact binary headers, syscall numbers, and memory boundaries are provisional until frozen for v0.1.
 
 ---
 
@@ -91,17 +91,77 @@ Because `LBA 0..2047` reserves a full **1 MiB** for the boot region while the re
 
 ---
 
-## 5. Startup Flow
+## 5. Split-Pane Shell UI & Cooperative Concurrency
+
+When `OasisDOS` starts, it takes over the `80×60` text display and partitions it into two panes separated by a single status/divider row:
+
+```text
+Row 00  ┌──────────────────────────────────────────────────────────────────────┐
+        │                                                                      │
+        │  Console Output Pane (57 rows: rows 0..56)                           │
+        │    • Scrollable `stdout`-style output backed by a scrollback buffer  │
+        │    • Scrollable independently without losing sight of the prompt     │
+        │                                                                      │
+Row 56  ├──────────────────────────────────────────────────────────────────────┤
+Row 57  │────────────────────────── Oasis DOS v1.0 ────────────────────────────│
+Row 58  │> command prompt pane (2 rows: rows 58..59)                           │
+Row 59  └──────────────────────────────────────────────────────────────────────┘
+```
+
+### 5.1 UI Features & Controls
+* **Scrollable Console Pane (Rows `0..56`):** Displays command output and `"OAEX"` program console output, backed by a **200-line** resident scrollback buffer (`200 × 80 = 16,000` bytes for text characters).
+  * **Scroll-Pinning Behavior:** If the viewport is already at the bottom, new output follows the tail naturally. If the user has scrolled up into history, `dos_console_puts` appends to the buffer **without** snapping the viewport back to the bottom. Executing a new command always snaps the console viewport to the bottom.
+* **Separator Bar (Row `57`):** A horizontal line rendered in text characters with a centered title/status label (e.g., `"Oasis DOS v1.0"`).
+* **Command Prompt Pane (Rows `58..59`):** A dedicated 2-row input area for entering commands with a blinking edit cursor (always **insert** semantics) and command history.
+  * **Type-Ahead While `"OAEX"` Runs:** The command prompt stays active for typing and editing while an `"OAEX"` program is running, but `Enter` is disabled until the running program finishes. *(Future syscalls may allow `"OAEX"` programs to consume lines entered via the prompt pane.)*
+* **Mouse Cursor (Planned):** Optional pointer tracking and scroll-wheel support managed by `OasisDOS` while the UI is active.
+
+#### Keyboard Controls (DOS UI Active)
+
+| Key | Action |
+| :--- | :--- |
+| **`Left` / `Right`** | Move the blinking edit cursor through the current command (insert mode). |
+| **`Up` / `Down`** | Navigate command history. |
+| **`Page Up` / `Page Down`** | Scroll the console pane half a page at a time (`28` rows). |
+| **`Ctrl+Up` / `Ctrl+Down`** | Scroll the console pane one line at a time. |
+| **`Enter`** | Execute the current command and snap console scroll to the bottom *(disabled while an `"OAEX"` program is running)*. |
+
+### 5.2 Behavioral Coexistence & Cooperative Servicing
+While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAEX"` executable coexists with `OasisDOS` both **spatially** (above `OAEX_RAM_BASE`) and, by default, **behaviorally** (with the DOS UI still active):
+
+* **Cooperative Model (No Preemption):** Because the BIOS owns all hardware interrupts and buffers device events without userspace IRQ callbacks, `OasisDOS` services its UI cooperatively via a single internal polling pass (`dos_poll_ui`). There is no async preemption, no reentrancy hazard, and no locking required on DOS UI or scrollback state.
+* **Automatic + Explicit Servicing:** `OasisDOS` runs its UI polling pass automatically inside DOS syscalls (such as `dos_console_puts` or future blocking input/file calls). Compute-heavy `"OAEX"` programs that go long stretches without calling other DOS syscalls can call `dos_yield` periodically to keep scrolling and pointer tracking responsive.
+* **Display & Input Ownership Boundary:**
+  * **DOS UI Enabled (Default):** `OasisDOS` owns `TEXT_BUF`, `TEXT_ATTR`, and BIOS input polling. `"OAEX"` programs write output through DOS console syscalls rather than modifying text VRAM or draining BIOS input queues directly.
+  * **DOS UI Disabled (Full-Screen Mode):** An `"OAEX"` program that wants direct control of Video RAM (graphics, sprites, custom text layouts) or raw BIOS keyboard/mouse queues calls `dos_set_gui_enabled(0)`. When the program re-enables the UI—or returns to `OasisDOS`—the OS automatically restores and redraws the split-pane UI from its resident scrollback and prompt state.
+
+---
+
+## 6. Resident OS Syscall Interface (`a7 >= 0x0100`, Draft)
+
+`OasisDOS` registers its syscall dispatcher with the BIOS via `BIOS_SYS_SET_OS_ECALL_HANDLER` (`include/abi/bios_abi.h`), handling `ecall` service IDs in the OS extension range (`a7 >= 0x0100`). Calls follow the standard Oasis32 `ecall` calling convention (`a0`–`a5` arguments, signed return code in `a0`, callee-saved registers preserved). Exact service ID numbers are TBD.
+
+| Syscall (Provisional) | Arguments | Return (`a0`) | Behavior |
+| :--- | :--- | :--- | :--- |
+| **`dos_yield`** | *(none)* | `ERR_OK` (`0`) | Runs one cooperative UI servicing pass (drains buffered UI input, updates scrollback viewport and mouse cursor if UI is enabled). No-op when the DOS UI is disabled. |
+| **`dos_console_puts`** | `a0 = cstr_ptr` | `ERR_OK` or `ERR_INVALID_ARG` | Appends a NUL-terminated string to the 200-line scrollback buffer (updating visible rows `0..56` when UI is enabled without snapping back to the bottom if scrolled up) and services pending UI events. |
+| **`dos_set_gui_enabled`** | `a0 = enabled` (`0` = off, nonzero = on) | `ERR_OK` (`0`) | Disables or enables the `OasisDOS` split-pane UI. Disabling hands display/input ownership to the active `"OAEX"` program; enabling redraws the split-pane UI from resident state. |
+
+*(Future expansion: `dos_console_putc`, line/key input syscalls, `OasisFS` file-handle services, and `dos_exit`.)*
+
+---
+
+## 7. Startup Flow
 
 On power-on or reset (booted by the BIOS from `LBA 0`):
 
 1. `OasisDOS` initializes the SD card (`BIOS_SD_INIT`) and opens the `OasisFS` volume via `oafs_disk_open` (`LBA 2048`).
    * If no valid `"OAFS"` superblock is present (`OAFS_ERR_NOT_OAFS`), `OasisDOS` offers to format the disk via `oafs_disk_format` (an $O(1)$ write of `LBA 2048` and `LBA 2049` that leaves `LBA 0..2047` untouched).
-2. `OasisDOS` opens the root directory (`oafs_file_open_root`) and enters its interactive shell / interface *(exact UI style TBD—command line, interactive browser, or hybrid)*.
+2. `OasisDOS` registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`), opens the root directory (`oafs_file_open_root`), initializes the split-pane UI, and enters its interactive command loop.
 
 ---
 
-## 6. Artifacts & Roadmap
+## 8. Artifacts & Roadmap
 
 ### Completed Foundations
 - [x] **`docs/Filesystem.md`:** `OasisFS` (`OAFS`) v1 on-disk format and library specification.
