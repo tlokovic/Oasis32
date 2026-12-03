@@ -331,6 +331,18 @@ dos_poll_ui:
     j       .Lpoll_loop
 
 .Lkey_enter:
+    /* Response-input mode: latch response (even if empty) and snap scroll */
+    la      t0, dos_resp_mode
+    lw      t0, 0(t0)
+    beqz    t0, .Lkey_enter_shell
+    la      t0, dos_resp_pending_ready
+    lw      t0, 0(t0)
+    bnez    t0, .Lpoll_loop
+    call    dos_prompt_latch_response
+    call    dos_console_scroll_bottom
+    j       .Lpoll_loop
+
+.Lkey_enter_shell:
     la      t0, dos_enter_enabled
     lw      t0, 0(t0)
     beqz    t0, .Lpoll_loop
@@ -363,8 +375,8 @@ dos_poll_ui:
 .section .rodata
 str_default_sep_title:
     .asciz  "Oasis32 DOS v1.0"
-str_placeholder_cwd:
-    .asciz  "/placeholder/directory/that/is/too/long/to/fit/on/the/screen/so/it/must/be/truncated"
+str_init_cwd:
+    .asciz  "<no disk>"
 
 .section .data
 .balign 4
@@ -379,7 +391,7 @@ dos_sep_title_ptr:
     .word   str_default_sep_title
 .global dos_sep_cwd_ptr
 dos_sep_cwd_ptr:
-    .word   str_placeholder_cwd
+    .word   str_init_cwd
 .global dos_sep_fill_char
 dos_sep_fill_char:
     .word   DOS_SEP_FILL_CHAR

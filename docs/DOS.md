@@ -214,10 +214,10 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
 - [x] **Milestone 1 — GUI Proof of Concept (`disks/dos/`, bare-metal RISC-V assembly):**
    * Render the `80×60` split-pane UI on startup, allocate the 200-row visual scrollback ring buffer and 16-entry command history buffer, and implement all interactive GUI behaviors (configurable prompt prefix, insert-mode cursor editing, `Backspace`/`Delete`/`Home`/`End`/`Esc`, command history with draft preservation, half-page and single-line console scrolling, scroll-pinning).
    * No command dispatch, filesystem, launching, or OS syscalls yet: entering a non-empty command prints `<prompt><cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow (empty `Enter` is a no-op).
-- [ ] **Milestone 2a — String & Command-Line Tokenization Library (`lib/strings/`, `oasis32_strings`):**
+- [x] **Milestone 2a — String & Command-Line Tokenization Library (`lib/strings/`, `oasis32_strings`):**
    * Implement `lib/strings/` (documented in `lib/strings/include/strings.h`, no separate spec doc) with streaming command-line tokenization (`str_tokenize_next`, supporting double quotes `"..."`, backslash escaping `\"`/`\\`/`\ `, empty quoted tokens `""`, and unclosed-quote error reporting), `str_len`, `str_eq`, `str_copy`, `str_toupper`, `str_tolower`, and `str_u32_to_dec`.
    * Add unit tests for `oasis32_strings` to `disks/oafs_test`.
-- [ ] **Milestone 2b — Filesystem MVP, Disk Lifecycle & Built-In Commands (`disks/dos/`):**
+- [x] **Milestone 2b — Filesystem MVP, Disk Lifecycle & Built-In Commands (`disks/dos/`):**
    * Display live CWD (or `<no disk>` / `<unformatted>` / `<disk error>`) in the reverse-video row-57 separator bar using the §7.2–§7.3 disk state machine and 60 Hz `BIOS_SD_STATUS` polling.
    * Implement the internal prompt response-input mechanism (§5.1: save/restore type-ahead, custom prompt prefix, 1-line pending latch, empty `Enter` allowed, no shell history pollution) as the shared foundation for Milestone 5's `dos_*_response` syscalls.
    * Implement resident built-in commands:
@@ -227,7 +227,9 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
      * `mkdir <path>`: Create a single subdirectory.
      * `rmdir <path>`: Remove an empty subdirectory (rejecting regular files).
      * `rm <path>`: Remove a regular file (rejecting directories).
+     * `cat <path>`: Print the contents of a regular file to the console.
      * `format [-f] [-label <name>]`: Format the `OasisFS` volume (`LBA 2048+`). Prompts interactively for the volume label when `-label` is omitted, and requires case-insensitive `"yes"` confirmation when `-f` is omitted.
+     * `unformat [-f]`: Zeroes `LBA 0..2048` (both the boot region and the `OasisFS` superblock), returning the card to `<unformatted>`. Requires case-insensitive `"yes"` confirmation when `-f` is omitted.
      * `cls`: Clear the console scrollback buffer and screen.
      * `df`: Print volume label and total/used/free space statistics.
      * `help`: Print a summary of built-in commands (exercising scrollback).

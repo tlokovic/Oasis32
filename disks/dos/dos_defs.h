@@ -63,6 +63,21 @@
 #define DOS_CURSOR_BLINK_FRAMES     30                  /* 0.5 s @ 60 Hz */
 
 /* ----------------------------------------------------------------------------
+ * Disk Lifecycle States (docs/DOS.md §7.2)
+ * ---------------------------------------------------------------------------- */
+#define DOS_DISK_NONE               0   /* No SD card seated (<no disk>) */
+#define DOS_DISK_MOUNTED            1   /* Valid OasisFS mounted (live CWD) */
+#define DOS_DISK_UNFORMATTED        2   /* Card ready, no OAFS (<unformatted>) */
+#define DOS_DISK_ERROR              3   /* Init/open I/O error (<disk error>) */
+#define DOS_DISK_UNMOUNTED          4   /* Swapped while OAEX ran (<unmounted>) */
+
+/* ----------------------------------------------------------------------------
+ * Command Line Tokenization Limits
+ * ---------------------------------------------------------------------------- */
+#define DOS_MAX_ARGS                8
+#define DOS_ARG_BUF_SIZE            128
+
+/* ----------------------------------------------------------------------------
  * Keyboard Modifier Masks
  * ---------------------------------------------------------------------------- */
 #define DOS_MOD_CTRL_MASK           (KEY_MOD_LCTRL | KEY_MOD_RCTRL)

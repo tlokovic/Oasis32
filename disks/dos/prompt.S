@@ -465,6 +465,10 @@ dos_prompt_hist_up:
     addi    sp, sp, -16
     sw      ra, 12(sp)
 
+    la      t0, dos_resp_mode
+    lw      t0, 0(t0)
+    bnez    t0, .Lhup_done              /* disabled in response-input mode */
+
     la      t0, dos_hist_count
     lw      t1, 0(t0)
     beqz    t1, .Lhup_done
@@ -505,6 +509,10 @@ dos_prompt_hist_up:
 dos_prompt_hist_down:
     addi    sp, sp, -16
     sw      ra, 12(sp)
+
+    la      t0, dos_resp_mode
+    lw      t0, 0(t0)
+    bnez    t0, .Lhdown_done            /* disabled in response-input mode */
 
     la      t0, dos_hist_pos
     lw      t1, 0(t0)
@@ -636,6 +644,234 @@ dos_prompt_take_cmd:
     ret
 
 /* ============================================================================
+ * Public: dos_set_response_enabled(a0 = enabled, a1 = prompt_cstr) -> ERR_OK
+ *   Enables or disables interactive response-input mode (`docs/DOS.md §5.1`):
+ *     - Enabling saves the user's in-progress shell type-ahead line & prompt
+ *       prefix, optionally sets a custom prompt prefix (`a1 != 0`), clears
+ *       the edit pane, and enables Enter (with empty Enter allowed & no
+ *       shell history pollution).
+ *     - Disabling restores the saved prompt prefix & type-ahead line.
+ * ============================================================================ */
+.global dos_set_response_enabled
+.type   dos_set_response_enabled, @function
+dos_set_response_enabled:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    mv      s0, a1
+
+    beqz    a0, .Lsre_disable
+
+    /* Enable response-input mode */
+    la      t0, dos_resp_mode
+    lw      t1, 0(t0)
+    bnez    t1, .Lsre_set_pfx           /* already in response mode */
+
+    /* Save current shell type-ahead state */
+    la      t2, dos_prompt_prefix_ptr
+    lw      t2, 0(t2)
+    la      t3, dos_resp_saved_prefix_ptr
+    sw      t2, 0(t3)
+
+    la      a0, dos_resp_saved_cmd_buf
+    la      a1, dos_cmd_buf
+    call    dos_strcpy_len
+
+    la      t2, dos_cmd_len
+    lw      t2, 0(t2)
+    la      t3, dos_resp_saved_cmd_len
+    sw      t2, 0(t3)
+
+    la      t2, dos_cmd_cursor
+    lw      t2, 0(t2)
+    la      t3, dos_resp_saved_cmd_cursor
+    sw      t2, 0(t3)
+
+    la      t2, dos_hist_pos
+    lw      t2, 0(t2)
+    la      t3, dos_resp_saved_hist_pos
+    sw      t2, 0(t3)
+
+    li      t1, 1
+    la      t0, dos_resp_mode
+    sw      t1, 0(t0)
+    la      t0, dos_resp_pending_ready
+    sw      zero, 0(t0)
+
+.Lsre_set_pfx:
+    beqz    s0, .Lsre_clear_edit
+    mv      a0, s0
+    call    dos_prompt_set_prefix
+
+.Lsre_clear_edit:
+    li      t0, 1
+    la      t1, dos_enter_enabled
+    sw      t0, 0(t1)
+    call    dos_prompt_clear
+    li      a0, ERR_OK
+    j       .Lsre_ret
+
+.Lsre_disable:
+    la      t0, dos_resp_mode
+    lw      t1, 0(t0)
+    beqz    t1, .Lsre_ok
+
+    sw      zero, 0(t0)
+    la      t0, dos_resp_pending_ready
+    sw      zero, 0(t0)
+
+    /* Restore saved shell prompt prefix and type-ahead line */
+    la      t0, dos_resp_saved_prefix_ptr
+    lw      a0, 0(t0)
+    call    dos_prompt_set_prefix
+
+    la      a0, dos_cmd_buf
+    la      a1, dos_resp_saved_cmd_buf
+    call    dos_strcpy_len
+
+    la      t0, dos_resp_saved_cmd_len
+    lw      t0, 0(t0)
+    la      t1, dos_cmd_len
+    sw      t0, 0(t1)
+
+    la      t0, dos_resp_saved_cmd_cursor
+    lw      t0, 0(t0)
+    la      t1, dos_cmd_cursor
+    sw      t0, 0(t1)
+
+    la      t0, dos_resp_saved_hist_pos
+    lw      t0, 0(t0)
+    la      t1, dos_hist_pos
+    sw      t0, 0(t1)
+
+    call    dos_prompt_render
+
+.Lsre_ok:
+    li      a0, ERR_OK
+
+.Lsre_ret:
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Internal: dos_prompt_latch_response()
+ *   Called by `dos_poll_ui` when Enter is pressed in response-input mode.
+ *   Latches `dos_cmd_buf` (even if empty!) into the 1-line pending buffer
+ *   without pushing to shell history, and clears the edit pane.
+ * ============================================================================ */
+.global dos_prompt_latch_response
+.type   dos_prompt_latch_response, @function
+dos_prompt_latch_response:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    la      t0, dos_resp_pending_ready
+    lw      t1, 0(t0)
+    bnez    t1, .Llatch_done            /* already latched; wait for consumer */
+
+    la      a0, dos_resp_pending_buf
+    la      a1, dos_cmd_buf
+    call    dos_strcpy_len
+    la      t0, dos_resp_pending_len
+    sw      a0, 0(t0)
+    li      t1, 1
+    la      t0, dos_resp_pending_ready
+    sw      t1, 0(t0)
+
+    call    dos_prompt_clear
+
+.Llatch_done:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Public: dos_try_read_response(a0 = dst_buf, a1 = dst_size)
+ *         -> a0 = len (>= 0), ERR_EMPTY (-3), or ERR_INVALID_ARG (-2)
+ *   Non-blocking: services UI once, then consumes the pending response if one
+ *   is latched.
+ * ============================================================================ */
+.global dos_try_read_response
+.type   dos_try_read_response, @function
+dos_try_read_response:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+
+    beqz    a0, .Ltrr_invalid
+    beqz    a1, .Ltrr_invalid
+    la      t0, dos_resp_mode
+    lw      t0, 0(t0)
+    beqz    t0, .Ltrr_invalid
+
+    mv      s0, a0
+    mv      s1, a1
+
+    li      a0, 0
+    call    dos_poll_ui
+
+    la      t0, dos_resp_pending_ready
+    lw      t1, 0(t0)
+    beqz    t1, .Ltrr_empty
+
+    sw      zero, 0(t0)                 /* consume latch */
+
+    mv      a0, s0
+    la      a1, dos_resp_pending_buf
+    mv      a2, s1
+    call    str_copy
+    j       .Ltrr_ret
+
+.Ltrr_empty:
+    li      a0, ERR_EMPTY
+    j       .Ltrr_ret
+
+.Ltrr_invalid:
+    li      a0, ERR_INVALID_ARG
+
+.Ltrr_ret:
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Public: dos_read_response(a0 = dst_buf, a1 = dst_size) -> a0 = len or < 0
+ *   Blocking: paces at 60 Hz VSYNC while polling UI until a response is
+ *   submitted via Enter.
+ * ============================================================================ */
+.global dos_read_response
+.type   dos_read_response, @function
+dos_read_response:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+    mv      s0, a0
+    mv      s1, a1
+
+.Lrr_loop:
+    mv      a0, s0
+    mv      a1, s1
+    call    dos_try_read_response
+    li      t0, ERR_EMPTY
+    bne     a0, t0, .Lrr_done
+    li      a7, BIOS_VIDEO_WAIT_VSYNC
+    ecall
+    j       .Lrr_loop
+
+.Lrr_done:
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
  * Read-Only Defaults & State
  * ============================================================================ */
 .section .rodata
@@ -658,9 +894,29 @@ dos_hist_head:
     .word   0
 dos_hist_pos:
     .word   0
+.global dos_resp_mode
+dos_resp_mode:
+    .word   0
+dos_resp_saved_prefix_ptr:
+    .word   0
+dos_resp_saved_cmd_len:
+    .word   0
+dos_resp_saved_cmd_cursor:
+    .word   0
+dos_resp_saved_hist_pos:
+    .word   0
+.global dos_resp_pending_ready
+dos_resp_pending_ready:
+    .word   0
+dos_resp_pending_len:
+    .word   0
 dos_cmd_buf:
     .space  DOS_CMD_BUF_SIZE
 dos_draft_buf:
+    .space  DOS_CMD_BUF_SIZE
+dos_resp_saved_cmd_buf:
+    .space  DOS_CMD_BUF_SIZE
+dos_resp_pending_buf:
     .space  DOS_CMD_BUF_SIZE
 dos_hist_buf:
     .space  DOS_HIST_SIZE

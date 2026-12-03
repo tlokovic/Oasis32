@@ -3,6 +3,9 @@ oasis32_add_disk_executable(dos
     console.S
     prompt.S
     ui.S
+    disk.S
+    cmd.S
 )
 
 target_include_directories(dos PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(dos PRIVATE oasis32_oafs oasis32_path oasis32_strings)
