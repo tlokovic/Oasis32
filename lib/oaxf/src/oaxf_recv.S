@@ -44,6 +44,23 @@
 .global oaxf_recv_begin
 .type   oaxf_recv_begin, @function
 oaxf_recv_begin:
+    li      t2, 0                               /* blocking = 0 (wait forever) */
+    j       _oaxf_recv_begin_common
+
+/* ----------------------------------------------------------------------------
+ * oaxf_recv_try_begin
+ *   Non-blocking variant of `oaxf_recv_begin`: polls `BIOS_SERIAL_TRY_READ`
+ *   once for byte 0 of the Start Packet. If no byte is buffered, returns
+ *   `ERR_EMPTY` (-3) immediately without blocking so callers can cooperatively
+ *   poll keyboard/UI cancel input. Once byte 0 arrives, completes the full
+ *   Start Packet handshake identically to `oaxf_recv_begin`.
+ * ---------------------------------------------------------------------------- */
+.global oaxf_recv_try_begin
+.type   oaxf_recv_try_begin, @function
+oaxf_recv_try_begin:
+    li      t2, 1                               /* non-blocking byte-0 probe */
+
+_oaxf_recv_begin_common:
     beqz    a0, .Lrb_invalid
     andi    t0, a0, 3
     bnez    t0, .Lrb_invalid
@@ -63,10 +80,18 @@ oaxf_recv_begin:
     mv      s1, zero                            /* s1 = retry_count */
 
 .Lrb_wait_start:
-    /* First attempt blocks indefinitely for byte 0; retries use 2 s timeout */
+    /* First attempt: blocking or non-blocking probe; retries use 2 s timeout */
     bnez    s1, .Lrb_retry_byte0
+    bnez    t2, .Lrb_try_byte0
     li      a7, BIOS_SERIAL_READ
     ecall
+    sb      a0, 0(sp)
+    j       .Lrb_read_rest
+
+.Lrb_try_byte0:
+    li      a7, BIOS_SERIAL_TRY_READ
+    ecall
+    bltz    a0, .Lrb_done                       /* ERR_EMPTY -> return immediately */
     sb      a0, 0(sp)
     j       .Lrb_read_rest
 

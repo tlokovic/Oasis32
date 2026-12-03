@@ -12,6 +12,7 @@
 
 #include "dos_defs.h"
 #include "oafs.h"
+#include "oaxf.h"
 #include "path.h"
 #include "strings.h"
 
@@ -1080,6 +1081,409 @@ cmd_cat:
     ret
 
 /* ============================================================================
+ * Internal Helper: dos_print_oaxf_err(a0 = err_code)
+ *   Prints a human-readable error message for OAXF transfer error codes.
+ * ============================================================================ */
+dos_print_oaxf_err:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    li      t0, OAXF_ERR_TIMEOUT
+    beq     a0, t0, .Lpoe_timeout
+    li      t0, OAXF_ERR_CANCELLED
+    beq     a0, t0, .Lpoe_cancel
+    li      t0, OAXF_ERR_RETRIES
+    beq     a0, t0, .Lpoe_retries
+    li      t0, OAXF_ERR_PROTOCOL
+    beq     a0, t0, .Lpoe_proto
+    call    dos_print_err
+    j       .Lpoe_ret
+
+.Lpoe_timeout:
+    la      a0, str_oaxf_timeout
+    j       .Lpoe_puts
+.Lpoe_cancel:
+    la      a0, str_oaxf_cancelled
+    j       .Lpoe_puts
+.Lpoe_retries:
+    la      a0, str_oaxf_retries
+    j       .Lpoe_puts
+.Lpoe_proto:
+    la      a0, str_oaxf_proto
+.Lpoe_puts:
+    call    dos_console_puts
+
+.Lpoe_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Built-In: dl <path>  (Host -> Oasis32 over OAXF)
+ *   Validates destination path/parent upfront, polls both `oaxf_recv_try_begin`
+ *   and `dos_try_read_response` (allowing "cancel" before transfer starts),
+ *   pre-checks free disk space against `total_size`, and writes received chunks
+ *   to `OasisFS` (`file_type = 0`).
+ * ============================================================================ */
+cmd_dl:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)                  /* existed (0/1) */
+    sw      s1, 20(sp)                  /* existing_blocks */
+    sw      s2, 16(sp)                  /* total_size */
+    sw      s3, 12(sp)                  /* chunk_len / blocks_needed */
+
+    li      t0, 2
+    beq     a0, t0, .Ldl_check_disk
+    la      a0, str_usage_dl
+    call    dos_console_puts
+    j       .Ldl_ret
+
+.Ldl_check_disk:
+    call    dos_disk_ensure_mounted
+    bltz    a0, .Ldl_ret
+
+    li      a0, 1
+    call    dos_argv_ptr
+    mv      a1, a0
+    la      a0, dos_cwd_buf
+    la      a2, cmd_path_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Ldl_oafs_err
+
+    la      a0, cmd_path_buf
+    la      a1, cmd_dir_file
+    la      a2, cmd_name_buf
+    call    dos_fs_walk_to_parent
+    bltz    a0, .Ldl_oafs_err
+
+    /* Check whether destination already exists */
+    li      s0, 0                       /* existed = 0 */
+    li      s1, 0                       /* existing_blocks = 0 */
+    la      a0, cmd_dir_file
+    la      a1, cmd_file
+    la      a2, cmd_name_buf
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Ldl_prompt
+    bltz    a0, .Ldl_oafs_err
+
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Ldl_is_dir
+
+    /* Regular file already exists: record block count and warn user */
+    li      s0, 1
+    la      a0, cmd_file
+    call    oafs_file_stat
+    bltz    a0, .Ldl_oafs_err
+    mv      s1, a2                      /* existing_blocks */
+
+    la      a0, str_dl_exists1
+    call    dos_console_puts
+    la      a0, cmd_path_buf
+    call    dos_console_puts
+    la      a0, str_dl_exists2
+    call    dos_console_puts
+
+.Ldl_prompt:
+    la      a0, str_dl_ready1
+    call    dos_console_puts
+    la      a0, cmd_path_buf
+    call    dos_console_puts
+    la      a0, str_dl_ready2
+    call    dos_console_puts
+
+    /* Enable cooperative cancel prompt while waiting for Start Packet */
+    li      a0, 1
+    la      a1, str_pfx_dl
+    call    dos_set_response_enabled
+
+.Ldl_wait_loop:
+    la      a0, cmd_oaxf_sess
+    call    oaxf_recv_try_begin
+    beqz    a0, .Ldl_got_start
+    li      t0, ERR_EMPTY
+    bne     a0, t0, .Ldl_wait_oaxf_err
+
+    la      a0, cmd_resp_buf
+    li      a1, DOS_CMD_BUF_SIZE
+    call    dos_try_read_response
+    bltz    a0, .Ldl_wait_loop
+
+    la      a0, cmd_resp_buf
+    call    str_tolower
+    la      a0, cmd_resp_buf
+    la      a1, str_cancel
+    call    str_eq
+    beqz    a0, .Ldl_wait_loop
+
+    /* User entered "cancel" */
+    li      a0, 0
+    li      a1, 0
+    call    dos_set_response_enabled
+    la      a0, str_dl_cancelled
+    call    dos_console_puts
+    j       .Ldl_ret
+
+.Ldl_wait_oaxf_err:
+    mv      s3, a0
+    li      a0, 0
+    li      a1, 0
+    call    dos_set_response_enabled
+    mv      a0, s3
+    call    dos_print_oaxf_err
+    j       .Ldl_ret
+
+.Ldl_got_start:
+    mv      s2, a1                      /* s2 = total_size */
+    li      a0, 0
+    li      a1, 0
+    call    dos_set_response_enabled
+
+    /* Pre-check disk space: blocks_needed = (total_size == 0) ? 1 : ceil(total_size / 496) */
+    bnez    s2, 1f
+    li      s3, 1
+    j       2f
+1:
+    addi    t0, s2, 495
+    li      t1, 496
+    divu    s3, t0, t1                  /* s3 = blocks_needed */
+2:
+    la      a0, dos_oafs_disk
+    call    oafs_disk_stat_space
+    bltz    a0, .Ldl_cancel_oafs
+    add     t0, a1, s1                  /* available = total_free + existing_blocks */
+    bleu    s3, t0, .Ldl_prep_file
+
+    /* Insufficient disk space -> cancel OAXF transfer immediately */
+    mv      s1, t0                      /* save available */
+    la      a0, cmd_oaxf_sess
+    call    oaxf_recv_cancel
+    la      a0, str_dl_nospace1
+    call    dos_console_puts
+    mv      a0, s3
+    call    dos_print_u32
+    la      a0, str_dl_nospace2
+    call    dos_console_puts
+    mv      a0, s1
+    call    dos_print_u32
+    la      a0, str_dl_nospace3
+    call    dos_console_puts
+    j       .Ldl_ret
+
+.Ldl_prep_file:
+    beqz    s0, .Ldl_create_new
+    /* Overwrite existing file: seek(0) + truncate() */
+    la      a0, cmd_file
+    li      a1, 0
+    li      a2, OAFS_SEEK_SET
+    call    oafs_file_seek
+    bltz    a0, .Ldl_cancel_oafs
+    la      a0, cmd_file
+    call    oafs_file_truncate
+    bltz    a0, .Ldl_cancel_oafs
+    j       .Ldl_chunk_loop
+
+.Ldl_create_new:
+    la      a0, cmd_dir_file
+    la      a1, cmd_file
+    la      a2, cmd_name_buf
+    li      a3, 0
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    bltz    a0, .Ldl_cancel_oafs
+
+.Ldl_chunk_loop:
+    la      a0, cmd_oaxf_sess
+    la      a1, cmd_io_buf
+    li      a2, OAXF_MAX_CHUNK
+    call    oaxf_recv_chunk
+    beqz    a0, .Ldl_done_ok
+    bltz    a0, .Ldl_chunk_oaxf_err
+
+    mv      s3, a0                      /* chunk_len */
+    la      a0, cmd_file
+    la      a1, cmd_io_buf
+    mv      a2, s3
+    call    oafs_file_write
+    bltz    a0, .Ldl_write_err
+
+    li      a0, 0
+    call    dos_poll_ui
+    j       .Ldl_chunk_loop
+
+.Ldl_done_ok:
+    la      a0, str_dl_ok1
+    call    dos_console_puts
+    mv      a0, s2
+    call    dos_print_u32
+    la      a0, str_bytes_nl
+    call    dos_console_puts
+    j       .Ldl_ret
+
+.Ldl_chunk_oaxf_err:
+    mv      s3, a0
+    bnez    s0, 3f
+    la      a0, cmd_dir_file
+    la      a1, cmd_name_buf
+    call    oafs_dir_delete             /* remove partial newly-created file */
+3:
+    mv      a0, s3
+    call    dos_print_oaxf_err
+    j       .Ldl_ret
+
+.Ldl_write_err:
+    mv      s3, a0
+    la      a0, cmd_oaxf_sess
+    call    oaxf_recv_cancel
+    bnez    s0, 4f
+    la      a0, cmd_dir_file
+    la      a1, cmd_name_buf
+    call    oafs_dir_delete
+4:
+    mv      a0, s3
+    call    dos_print_err
+    j       .Ldl_ret
+
+.Ldl_cancel_oafs:
+    mv      s3, a0
+    la      a0, cmd_oaxf_sess
+    call    oaxf_recv_cancel
+    mv      a0, s3
+    call    dos_print_err
+    j       .Ldl_ret
+
+.Ldl_is_dir:
+    la      a0, str_err_is_dir
+    call    dos_console_puts
+    j       .Ldl_ret
+
+.Ldl_oafs_err:
+    call    dos_print_err
+
+.Ldl_ret:
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+
+/* ============================================================================
+ * Built-In: ul <path>  (Oasis32 -> Host over OAXF)
+ *   Opens a regular file from `OasisFS` and transmits it to the host (start
+ *   `tools/oaxf_recv.py` on the host first).
+ * ============================================================================ */
+cmd_ul:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)                  /* total_size */
+    sw      s1, 20(sp)                  /* remaining */
+    sw      s2, 16(sp)                  /* chunk_len */
+
+    li      t0, 2
+    beq     a0, t0, .Lul_check_disk
+    la      a0, str_usage_ul
+    call    dos_console_puts
+    j       .Lul_ret
+
+.Lul_check_disk:
+    call    dos_disk_ensure_mounted
+    bltz    a0, .Lul_ret
+
+    li      a0, 1
+    call    dos_argv_ptr
+    mv      a1, a0
+    la      a0, dos_cwd_buf
+    la      a2, cmd_path_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lul_oafs_err
+
+    la      a0, cmd_path_buf
+    la      a1, cmd_file
+    call    dos_fs_open_path
+    bltz    a0, .Lul_oafs_err
+
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lul_is_dir
+
+    la      a0, cmd_file
+    call    oafs_file_stat
+    bltz    a0, .Lul_oafs_err
+    mv      s0, a1                      /* total_size */
+    mv      s1, a1                      /* remaining */
+
+    la      a0, str_ul_sending1
+    call    dos_console_puts
+    mv      a0, s0
+    call    dos_print_u32
+    la      a0, str_ul_sending2
+    call    dos_console_puts
+
+    la      a0, cmd_oaxf_sess
+    mv      a1, s0
+    call    oaxf_send_begin
+    bltz    a0, .Lul_oaxf_err
+
+.Lul_loop:
+    beqz    s1, .Lul_ok
+    li      a2, OAXF_MAX_CHUNK
+    bleu    a2, s1, 1f
+    mv      a2, s1
+1:
+    la      a0, cmd_file
+    la      a1, cmd_io_buf
+    call    oafs_file_read
+    blez    a0, .Lul_read_err
+    mv      s2, a0
+
+    la      a0, cmd_oaxf_sess
+    la      a1, cmd_io_buf
+    mv      a2, s2
+    call    oaxf_send_chunk
+    bltz    a0, .Lul_oaxf_err
+
+    sub     s1, s1, s2
+    li      a0, 0
+    call    dos_poll_ui
+    j       .Lul_loop
+
+.Lul_ok:
+    la      a0, str_ul_ok1
+    call    dos_console_puts
+    mv      a0, s0
+    call    dos_print_u32
+    la      a0, str_bytes_nl
+    call    dos_console_puts
+    j       .Lul_ret
+
+.Lul_read_err:
+    bnez    a0, .Lul_oafs_err
+    li      a0, ERR_IO
+.Lul_oafs_err:
+    call    dos_print_err
+    j       .Lul_ret
+
+.Lul_oaxf_err:
+    call    dos_print_oaxf_err
+    j       .Lul_ret
+
+.Lul_is_dir:
+    la      a0, str_err_is_dir
+    call    dos_console_puts
+
+.Lul_ret:
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+
+/* ============================================================================
  * Read-Only Command Table, Strings & Help Text
  * ============================================================================ */
 .section .rodata
@@ -1094,6 +1498,8 @@ str_cmd_mkdir:          .asciz "mkdir"
 str_cmd_rmdir:          .asciz "rmdir"
 str_cmd_rm:             .asciz "rm"
 str_cmd_cat:            .asciz "cat"
+str_cmd_dl:             .asciz "dl"
+str_cmd_ul:             .asciz "ul"
 str_cmd_format:         .asciz "format"
 str_cmd_unformat:       .asciz "unformat"
 
@@ -1109,6 +1515,8 @@ tbl_builtins:
     .word   str_cmd_rmdir,    cmd_rmdir
     .word   str_cmd_rm,       cmd_rm
     .word   str_cmd_cat,      cmd_cat
+    .word   str_cmd_dl,       cmd_dl
+    .word   str_cmd_ul,       cmd_ul
     .word   str_cmd_format,   cmd_format
     .word   str_cmd_unformat, cmd_unformat
     .word   0, 0
@@ -1117,8 +1525,10 @@ str_dot:                .asciz "."
 str_flag_f:             .asciz "-f"
 str_flag_label:         .asciz "-label"
 str_yes:                .asciz "yes"
+str_cancel:             .asciz "cancel"
 str_pfx_label:          .asciz "Label: "
 str_pfx_confirm:        .asciz "Confirm: "
+str_pfx_dl:             .asciz "dl> "
 
 str_unknown_cmd:        .asciz "Unknown command: "
 str_err_too_many_args:  .asciz "Error: too many arguments (max 8).\n"
@@ -1148,8 +1558,29 @@ str_usage_mkdir:        .asciz "Usage: mkdir <path>\n"
 str_usage_rmdir:        .asciz "Usage: rmdir <path>\n"
 str_usage_rm:           .asciz "Usage: rm <path>\n"
 str_usage_cat:          .asciz "Usage: cat <path>\n"
+str_usage_dl:           .asciz "Usage: dl <path>\n"
+str_usage_ul:           .asciz "Usage: ul <path>\n"
 str_usage_format:       .asciz "Usage: format [-f] [-label <name>]\n"
 str_usage_unformat:     .asciz "Usage: unformat [-f]\n"
+
+str_oaxf_timeout:       .asciz "Serial transfer timed out.\n"
+str_oaxf_cancelled:     .asciz "Serial transfer cancelled by host.\n"
+str_oaxf_retries:       .asciz "Serial transfer failed (too many retries).\n"
+str_oaxf_proto:         .asciz "Serial transfer protocol error.\n"
+
+str_dl_exists1:         .asciz "Note: '"
+str_dl_exists2:         .asciz "' exists and will be overwritten.\n"
+str_dl_ready1:          .asciz "Ready to receive '"
+str_dl_ready2:          .asciz "' from serial OAXF...\nStart transmitting now, or enter 'cancel' to cancel.\n"
+str_dl_cancelled:       .asciz "Download cancelled.\n"
+str_dl_nospace1:        .asciz "Disk full (need "
+str_dl_nospace2:        .asciz " blocks, "
+str_dl_nospace3:        .asciz " available).\n"
+str_dl_ok1:             .asciz "Received "
+str_ul_sending1:        .asciz "Sending "
+str_ul_sending2:        .asciz " bytes over serial OAXF...\n"
+str_ul_ok1:             .asciz "Sent "
+str_bytes_nl:           .asciz " bytes.\n"
 
 str_df_label:           .asciz "Volume label: "
 str_df_none:            .asciz "(none)"
@@ -1178,6 +1609,8 @@ str_help_text:
     .ascii "  rmdir <path>              Remove an empty subdirectory\n"
     .ascii "  rm <path>                 Delete a regular file\n"
     .ascii "  cat <path>                Print contents of a regular file\n"
+    .ascii "  dl <path>                 Receive file from host over serial OAXF\n"
+    .ascii "  ul <path>                 Send file to host over serial OAXF\n"
     .ascii "  format [-f] [-label <l>]  Format OasisFS volume (preserves LBA 0..2047)\n"
     .ascii "  unformat [-f]             Zero LBA 0..2048 (boot region + superblock)\n"
     .ascii "  df                        Display volume label and disk space stats\n"
@@ -1219,3 +1652,6 @@ cmd_dir_file:
 .balign 4
 cmd_file:
     .space  OAFS_FILE_SIZE
+.balign 4
+cmd_oaxf_sess:
+    .space  OAXF_SESSION_SIZE

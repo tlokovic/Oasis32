@@ -233,7 +233,7 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
      * `cls`: Clear the console scrollback buffer and screen.
      * `df`: Print volume label and total/used/free space statistics.
      * `help`: Print a summary of built-in commands (exercising scrollback).
-- [ ] **Milestone 3 — Serial Transfer (`OAXF`):**
+- [x] **Milestone 3 — Serial Transfer (`OAXF`):**
    * Implement `dl` and `ul` built-in commands (named from the **Oasis32 point of view**) over `OAXF` (`docs/SerialTransfer.md`):
      * `dl <filename>`: Receive a file from the host (`Host → Oasis32`, paired with `oaxf_send.py` on the host) and store it in `OasisFS` (`file_type = 0`).
      * `ul <filename>`: Send a file from `OasisFS` to the host (`Oasis32 → Host`).
