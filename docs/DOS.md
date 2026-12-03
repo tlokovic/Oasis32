@@ -116,7 +116,11 @@ Row 59  └───────────────────────
   * **Right side (ending at column `78`):** System title/version label (e.g., `"Oasis32 DOS v1.0"`), leaving a 1-column margin on both edges (columns `0` and `79`).
 * **Command Prompt Pane (Rows `58..59`):** A dedicated 2-row input area with a configurable prompt prefix string (default `"> "`, may be empty) for entering commands (up to **127 characters** + NUL = `128` bytes), with a blinking edit cursor (always **insert** semantics) and a **16-entry** command history buffer (`16 × 128 = 2,048` bytes).
   * **History Draft Preservation:** Pressing `Up` preserves the current in-progress command line (empty or partially typed); pressing `Down` past the newest history entry restores that saved draft.
-  * **Type-Ahead While `"OAEX"` Runs:** The command prompt stays active for typing and editing while an `"OAEX"` program is running, but `Enter` is disabled until the running program finishes. *(Future syscalls may allow `"OAEX"` programs to consume lines entered via the prompt pane.)*
+  * **Type-Ahead & Program Response Input:** While a program is running, the command prompt stays active for typing and editing the next DOS command, with `Enter` disabled by default. A running program (whether a resident built-in like `format` or an `"OAEX"` executable via §6 syscalls) can opt in to **response input mode**:
+    1. Enabling response input with an optional custom prompt prefix (e.g., `"Label: "`, `"Confirm: "`) saves the user's in-progress shell type-ahead line, clears the prompt pane, and enables `Enter`.
+    2. While enabled, empty `Enter` is allowed (returning `""`, length `0`), `Up`/`Down` history browsing is disabled, and submitted responses are **not** added to DOS's 16-entry shell history.
+    3. A 1-line pending latch buffers a submitted response if the user presses `Enter` before the program calls read/try-read (pausing `Enter` until the pending response is consumed).
+    4. Disabling response input (or exiting the program) restores the shell's original prompt prefix and saved type-ahead line.
 * **Mouse Cursor (Planned):** Optional pointer tracking and scroll-wheel support managed by `Oasis32 DOS` while the UI is active.
 
 #### Keyboard Controls (DOS UI Active)
@@ -153,8 +157,11 @@ While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAE
 | **`dos_yield`** | *(none)* | `ERR_OK` (`0`) | Runs one cooperative UI servicing pass (drains buffered UI input, updates scrollback viewport and mouse cursor if UI is enabled). No-op when the DOS UI is disabled. |
 | **`dos_console_puts`** | `a0 = cstr_ptr` | `ERR_OK` or `ERR_INVALID_ARG` | Appends a NUL-terminated string to the 200-line scrollback buffer (updating visible rows `0..56` when UI is enabled without snapping back to the bottom if scrolled up) and services pending UI events. |
 | **`dos_set_gui_enabled`** | `a0 = enabled` (`0` = off, nonzero = on) | `ERR_OK` (`0`) | Disables or enables the `Oasis32 DOS` split-pane UI. Disabling hands display/input ownership to the active `"OAEX"` program; enabling redraws the split-pane UI from resident state. |
+| **`dos_set_response_enabled`** | `a0 = enabled` (`0` = off, nonzero = on)<br>`a1 = prompt_cstr` (`0` = keep default) | `ERR_OK` or `ERR_INVALID_ARG` | Enables or disables interactive response input in the command pane (§5.1). Enabling saves the user's shell type-ahead line, sets the optional custom prompt prefix, and enables `Enter`; disabling restores the shell prompt and saved type-ahead line. |
+| **`dos_read_response`** | `a0 = dst_buf`<br>`a1 = dst_size` | `a0 = len` (`>= 0`) or `< 0` | Blocking: services UI until the user submits a response (allowing empty `Enter`, `len = 0`), copies the NUL-terminated string into `dst_buf`, and clears the pending latch. Requires response input to be enabled. |
+| **`dos_try_read_response`** | `a0 = dst_buf`<br>`a1 = dst_size` | `a0 = len` (`>= 0`), `ERR_EMPTY`, or `< 0` | Non-blocking: services UI once; if a pending response is latched, copies it into `dst_buf` and returns its length (`>= 0`), otherwise returns `ERR_EMPTY`. |
 
-*(Future expansion: `dos_console_putc`, line/key input syscalls, `OasisFS` file-handle services, and `dos_exit`.)*
+*(Built-in commands such as `format` call the same internal response-input functions directly before the `ecall` dispatcher is exposed in Milestone 5. Future expansion: `dos_console_putc`, `OasisFS` file-handle services, `dos_get_cwd`/`dos_set_cwd`, and `dos_exit`.)*
 
 ---
 
@@ -207,10 +214,23 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
 - [x] **Milestone 1 — GUI Proof of Concept (`disks/dos/`, bare-metal RISC-V assembly):**
    * Render the `80×60` split-pane UI on startup, allocate the 200-row visual scrollback ring buffer and 16-entry command history buffer, and implement all interactive GUI behaviors (configurable prompt prefix, insert-mode cursor editing, `Backspace`/`Delete`/`Home`/`End`/`Esc`, command history with draft preservation, half-page and single-line console scrolling, scroll-pinning).
    * No command dispatch, filesystem, launching, or OS syscalls yet: entering a non-empty command prints `<prompt><cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow (empty `Enter` is a no-op).
-- [ ] **Milestone 2 — Filesystem MVP:**
-   * Display the current working directory (CWD) in the reverse-video row-57 separator bar (left-aligned at column `1`, left-truncated with `"..."` when too long, opposite the right-aligned `"Oasis32 DOS v1.0"` title ending at column `78`).
-   * Implement resident built-in commands: `format`, `cd`, `ls`, `mkdir`, `rmdir`, `rm`, and `pwd`.
-   * Establish current-working-directory state and absolute/relative path resolution on top of `oasis32_oafs`.
+- [ ] **Milestone 2a — String & Command-Line Tokenization Library (`lib/strings/`, `oasis32_strings`):**
+   * Implement `lib/strings/` (documented in `lib/strings/include/strings.h`, no separate spec doc) with streaming command-line tokenization (`str_tokenize_next`, supporting double quotes `"..."`, backslash escaping `\"`/`\\`/`\ `, empty quoted tokens `""`, and unclosed-quote error reporting), `str_len`, `str_eq`, `str_copy`, `str_toupper`, `str_tolower`, and `str_u32_to_dec`.
+   * Add unit tests for `oasis32_strings` to `disks/oafs_test`.
+- [ ] **Milestone 2b — Filesystem MVP, Disk Lifecycle & Built-In Commands (`disks/dos/`):**
+   * Display live CWD (or `<no disk>` / `<unformatted>` / `<disk error>`) in the reverse-video row-57 separator bar using the §7.2–§7.3 disk state machine and 60 Hz `BIOS_SD_STATUS` polling.
+   * Implement the internal prompt response-input mechanism (§5.1: save/restore type-ahead, custom prompt prefix, 1-line pending latch, empty `Enter` allowed, no shell history pollution) as the shared foundation for Milestone 5's `dos_*_response` syscalls.
+   * Implement resident built-in commands:
+     * `pwd`: Print current CWD (or disk status if unmounted).
+     * `cd <path>`: Change CWD (no argument prints usage).
+     * `ls [path]`: List directory entries, or print the single file's line when given a regular file.
+     * `mkdir <path>`: Create a single subdirectory.
+     * `rmdir <path>`: Remove an empty subdirectory (rejecting regular files).
+     * `rm <path>`: Remove a regular file (rejecting directories).
+     * `format [-f] [-label <name>]`: Format the `OasisFS` volume (`LBA 2048+`). Prompts interactively for the volume label when `-label` is omitted, and requires case-insensitive `"yes"` confirmation when `-f` is omitted.
+     * `cls`: Clear the console scrollback buffer and screen.
+     * `df`: Print volume label and total/used/free space statistics.
+     * `help`: Print a summary of built-in commands (exercising scrollback).
 - [ ] **Milestone 3 — Serial Transfer (`OAXF`):**
    * Implement `dl` and `ul` built-in commands (named from the **Oasis32 point of view**) over `OAXF` (`docs/SerialTransfer.md`):
      * `dl <filename>`: Receive a file from the host (`Host → Oasis32`, paired with `oaxf_send.py` on the host) and store it in `OasisFS` (`file_type = 0`).
