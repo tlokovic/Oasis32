@@ -159,3 +159,64 @@ return crc
 | `OAXF_CTRL_CANCEL` | `0x18` | Abort transfer immediately |
 | `OAXF_CRC16_POLY` | `0x1021` | `CRC-16/CCITT-FALSE` polynomial |
 | `OAXF_CRC16_INIT` | `0xFFFF` | `CRC-16/CCITT-FALSE` initial value |
+
+---
+
+## 8. RISC-V Client Library API (`lib/oaxf`)
+
+`OAXF` is provided as a reusable, stateless user-space RISC-V static library (`oasis32_oaxf`, public header `lib/oaxf/include/oaxf.h`) layered directly on `BIOS_SERIAL_TRY_READ`, `BIOS_SERIAL_WRITE`, and `BIOS_TIME_US`.
+
+Rather than inverting control flow with callbacks, the library exposes a **turn-based blocking API** driven by a tiny caller-allocated `oaxf_session` context:
+* **On receive (`recv_begin` → loop `recv_chunk`):** Each call leaves the sender paused awaiting `READY` while the caller processes the Start Packet or writes the received chunk to RAM, SD, or `oafs_file_write`. The next `oaxf_recv_chunk` automatically transmits `READY` before receiving the next chunk (or transmits the final `READY` and returns `0` once `remaining == 0`). If a bounds check or disk write fails—even on the very last chunk—the caller calls `oaxf_recv_cancel` instead, transmitting `CANCEL`.
+* **On send (`send_begin` → loop `send_chunk`):** The caller pushes `1..512`-byte chunks until `total_size` bytes have been acknowledged.
+
+### 8.1 `oaxf_session` (`16` Bytes, 4-Byte Aligned)
+
+Caller-allocated opaque transfer state in Public RAM (stack or `.bss`).
+
+| Byte Offset | Size | Type | Field | Description |
+| :---: | :---: | :---: | :--- | :--- |
+| `0x00` | 4 B | `uint32_t` | `total_size` | Declared total payload length in bytes. |
+| `0x04` | 4 B | `uint32_t` | `remaining` | Payload bytes remaining to send or receive. |
+| `0x08` | 2 B | `uint16_t` | `seq` | Next expected (recv) or outgoing (send) 0-based chunk sequence number (mod `65536`). |
+| `0x0A` | 1 B | `uint8_t` | `dir` | Transfer direction (`0` = receive, `1` = send). |
+| `0x0B` | 1 B | `uint8_t` | `state` | Internal protocol state (`ACTIVE`, `AWAIT_READY`, `DONE`, `ABORTED`). |
+| `0x0C` | 4 B | `uint32_t` | `reserved` | Reserved (`0`); pads total size to a 16-byte multiple (`16` B). |
+
+### 8.2 Error Codes
+
+All library functions return a signed 32-bit status in `a0` (`a0 >= 0` on success, `a0 < 0` on error), reusing BIOS error codes (`include/abi/bios_abi.h`) and placing `OAXF`-specific errors starting at `-16`:
+
+| Constant | Value | Meaning |
+| :--- | :---: | :--- |
+| `ERR_OK` | `0` | Success (from `bios_abi.h`). |
+| `ERR_INVALID_ARG` | `-2` | NULL/unaligned `sess`, NULL buffer, invalid chunk `len` (`0`, `> 512`, or `> remaining`), or wrong session direction/state (from `bios_abi.h`). |
+| `OAXF_ERR_TIMEOUT` | `-16` | Peer stopped responding before the handshake, packet, or control timeout elapsed. |
+| `OAXF_ERR_CANCELLED` | `-17` | Peer aborted the transfer by sending `OAXF_CTRL_CANCEL` (`0x18`). |
+| `OAXF_ERR_RETRIES` | `-18` | Exceeded maximum consecutive `OAXF_CTRL_RETRY` attempts (`5`) on the same packet. |
+| `OAXF_ERR_PROTOCOL` | `-19` | Received an unexpected/invalid control byte or malformed packet exceeding buffer bounds (`len > max_len`). |
+
+### 8.3 Calling Convention & Encapsulation
+
+* **ABI:** Standard RISC-V `ILP32` (`a0`–`a2` arguments, `a0` primary status/count, secondary outputs in `a1` where noted; `s0`–`s11`, `sp`, `gp`, `tp` preserved; `sp` 16-byte aligned).
+* **Opaque Context:** Callers allocate `OAXF_SESSION_SIZE = 16` B (4-byte aligned) and access it only through the API below.
+* **Stateless:** Zero library-owned global/`.bss` state.
+
+### 8.4 Core Library Functions
+
+> **Handle Preconditions:** All `sess` arguments must already be initialized unless tagged **`*(out)*`**. For `*(out)*` handles, the caller supplies uninitialized storage (`OAFS`-style: `OAXF_SESSION_SIZE = 16` B, 4-byte aligned) that the function initializes on `ERR_OK` (contents are undefined on error).
+
+#### Receiving (`Host → Oasis32` or Peer → Oasis32)
+
+| Function | Arguments (`a0`–`a2`) | Returns (`a0`–`a1`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oaxf_recv_begin`** | `a0 = sess` *(out)* | `a0 = ERR_OK` or `< 0`<br>`a1 = total_size` | Sends initial `READY` (`0x06`), receives and validates the 12-byte Start Packet (issuing `RETRY` up to `5` times on bad magic/CRC), and **initializes** `sess` in `AWAIT_READY` state—holding the sender paused so the caller can inspect `total_size` before accepting (`oaxf_recv_chunk`) or rejecting (`oaxf_recv_cancel`). |
+| **`oaxf_recv_chunk`** | `a0 = sess`<br>`a1 = dst_buf`<br>`a2 = max_len` (`>= 512` recommended) | `a0 = chunk_len` (`>= 0`) or `< 0` | Transmits `READY` (`0x06`) to acknowledge the prior Start Packet or Data Packet. If `remaining == 0`, marks `sess` as `DONE` and returns `0` (transfer complete). Otherwise receives and validates the next Data Packet into `dst_buf` (issuing `RETRY` up to `5` times on bad `seq`/`crc16`), updates `remaining`/`seq`, leaves `sess` in `AWAIT_READY` (pausing the sender while the caller commits the chunk), and returns `chunk_len` (`1..512`). Fails with `OAXF_ERR_PROTOCOL` if `len > max_len`. |
+| **`oaxf_recv_cancel`** | `a0 = sess` | `a0 = ERR_OK` or `< 0` | Transmits `CANCEL` (`0x18`) to abort the transfer immediately and marks `sess` as `ABORTED`. Valid immediately after `oaxf_recv_begin` or after any `oaxf_recv_chunk` (including the final chunk, before the final `READY` is sent). |
+
+#### Sending (`Oasis32 → Host` or Oasis32 → Peer)
+
+| Function | Arguments (`a0`–`a2`) | Returns (`a0`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`oaxf_send_begin`** | `a0 = sess` *(out)*<br>`a1 = total_size` | `a0 = ERR_OK` or `< 0` | Waits for the receiver's initial `READY` (`0x06`), transmits the 12-byte Start Packet (`"OAXF"`, `total_size`, `flags = 0`, `crc16`), and waits for `READY` (retransmitting up to `5` times on `RETRY`, or returning `OAXF_ERR_CANCELLED` on `CANCEL`). **Initializes** `sess` (`DONE` immediately if `total_size == 0`, otherwise `ACTIVE`). |
+| **`oaxf_send_chunk`** | `a0 = sess`<br>`a1 = src_buf`<br>`a2 = len` (`1..512`, `<= remaining`) | `a0 = ERR_OK` or `< 0` | Transmits one Data Packet (`seq`, `len`, `src_buf[0..len-1]`, `crc16`) and waits for the receiver's control byte (retransmitting up to `5` times on `RETRY`, or returning `OAXF_ERR_CANCELLED` on `CANCEL`). On `READY`, increments `seq`, decrements `remaining`, and marks `sess` as `DONE` once `remaining == 0`. |

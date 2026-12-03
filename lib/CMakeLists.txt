@@ -2,3 +2,4 @@
 # Built strictly against the public ABI (`oasis32_abi`) and RV32IMAC_Zifencei.
 
 add_subdirectory(oafs)
+add_subdirectory(oaxf)
