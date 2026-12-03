@@ -174,20 +174,20 @@ On power-on or reset (booted by the BIOS from `LBA 0`):
 
 ### Implementation Milestones
 
-1. **Milestone 1 — GUI Proof of Concept (`disks/dos/`, bare-metal RISC-V assembly):**
+- [x] **Milestone 1 — GUI Proof of Concept (`disks/dos/`, bare-metal RISC-V assembly):**
    * Render the `80×60` split-pane UI on startup, allocate the 200-row visual scrollback ring buffer and 16-entry command history buffer, and implement all interactive GUI behaviors (configurable prompt prefix, insert-mode cursor editing, `Backspace`/`Delete`/`Home`/`End`/`Esc`, command history with draft preservation, half-page and single-line console scrolling, scroll-pinning).
    * No command dispatch, filesystem, launching, or OS syscalls yet: entering a non-empty command prints `<prompt><cmd>\n` followed by a random number of lines of random printable characters to validate the interactive workflow (empty `Enter` is a no-op).
-2. **Milestone 2 — Filesystem MVP:**
+- [ ] **Milestone 2 — Filesystem MVP:**
    * Implement resident built-in commands: `format`, `cd`, `ls`, `mkdir`, `rmdir`, `rm`, and `pwd` (and/or display CWD in the prompt/separator bar).
    * Establish current-working-directory state and absolute/relative path resolution on top of `oasis32_oafs`.
-3. **Milestone 3 — Serial Transfer (`OAXF`):**
+- [ ] **Milestone 3 — Serial Transfer (`OAXF`):**
    * Implement `dl` and `ul` built-in commands (named from the **Oasis32 point of view**) over `OAXF` (`docs/SerialTransfer.md`):
      * `dl <filename>`: Receive a file from the host (`Host → Oasis32`, paired with `oaxf_send.py` on the host) and store it in `OasisFS` (`file_type = 0`).
      * `ul <filename>`: Send a file from `OasisFS` to the host (`Oasis32 → Host`).
-4. **Milestone 4 — `"OA32"` Launching:**
+- [ ] **Milestone 4 — `"OA32"` Launching:**
    * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) requiring the `.oa32` extension (no search path or tab completion yet) and verify the `"OA32"` in-file magic header.
    * Launch `"OA32"` executables via the VRAM trampoline in take-over-the-machine mode (§4.1). Requires no OS syscalls.
-5. **Milestone 5 — `"OAEX"` Launching & Resident OS Syscalls:**
+- [ ] **Milestone 5 — `"OAEX"` Launching & Resident OS Syscalls:**
    * Finalize the `"OAEX"` binary header format, publish shared OS ABI definitions under `lib/dos/`, and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
    * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`) and `.oaex` resident launch/return (§4.2).
 
