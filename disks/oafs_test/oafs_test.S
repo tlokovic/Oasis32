@@ -141,6 +141,7 @@ oafs_test_main:
     call    test_phase5_no_space
     call    test_phase6_invalid_args
     call    test_phase7_path
+    call    test_phase8_strings
 
     /* All phases passed! */
     la      a0, str_all_passed

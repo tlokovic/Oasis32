@@ -1,0 +1,558 @@
+/*
+ * ============================================================================
+ * Oasis32 String Library (`oasis32_strings`) — Phase 8 Test Suite (`oafs_test`)
+ * ============================================================================
+ * Unit tests for all functions in `lib/strings/`:
+ *   - str_len, str_eq, str_copy
+ *   - str_toupper, str_tolower
+ *   - str_u32_to_dec
+ *   - str_tokenize_next (double quotes, backslash escapes, empty quotes, errors)
+ * ============================================================================
+ */
+
+#include "abi/bios_abi.h"
+#include "strings.h"
+
+.macro SASSERT_EQ got, exp, lbl
+    beq     \got, \exp, 1f
+    mv      t5, \got
+    mv      t6, \exp
+    la      a0, \lbl
+    mv      a1, t5
+    mv      a2, t6
+    j       test_fail
+1:
+.endm
+
+.macro SASSERT_EQ_IMM got, imm, lbl
+    mv      t5, \got
+    li      t6, \imm
+    beq     t5, t6, 1f
+    la      a0, \lbl
+    mv      a1, t5
+    mv      a2, t6
+    j       test_fail
+1:
+.endm
+
+.macro SASSERT_NEZ val, lbl
+    bnez    \val, 1f
+    la      a0, \lbl
+    li      a1, 0
+    li      a2, 1
+    j       test_fail
+1:
+.endm
+
+.section .text
+
+.global test_phase8_strings
+.type   test_phase8_strings, @function
+test_phase8_strings:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+
+    /* ------------------------------------------------------------------------
+     * 8.1 — str_len
+     * ------------------------------------------------------------------------ */
+    li      a0, 0
+    call    str_len
+    SASSERT_EQ_IMM a0, 0, str_s8_len_null
+
+    la      a0, str_s_empty
+    call    str_len
+    SASSERT_EQ_IMM a0, 0, str_s8_len_empty
+
+    la      a0, str_s_hello
+    call    str_len
+    SASSERT_EQ_IMM a0, 5, str_s8_len_hello
+
+    /* ------------------------------------------------------------------------
+     * 8.2 — str_eq
+     * ------------------------------------------------------------------------ */
+    la      a0, str_s_abc
+    la      a1, str_s_abc2
+    call    str_eq
+    SASSERT_EQ_IMM a0, 1, str_s8_eq_same
+
+    la      a0, str_s_abc
+    la      a1, str_s_abd
+    call    str_eq
+    SASSERT_EQ_IMM a0, 0, str_s8_eq_diff
+
+    la      a0, str_s_abc
+    la      a1, str_s_ab
+    call    str_eq
+    SASSERT_EQ_IMM a0, 0, str_s8_eq_prefix
+
+    la      a0, str_s_empty
+    la      a1, str_s_empty2
+    call    str_eq
+    SASSERT_EQ_IMM a0, 1, str_s8_eq_empty
+
+    li      a0, 0
+    li      a1, 0
+    call    str_eq
+    SASSERT_EQ_IMM a0, 1, str_s8_eq_null2
+
+    li      a0, 0
+    la      a1, str_s_empty
+    call    str_eq
+    SASSERT_EQ_IMM a0, 0, str_s8_eq_null_l
+
+    la      a0, str_s_empty
+    li      a1, 0
+    call    str_eq
+    SASSERT_EQ_IMM a0, 0, str_s8_eq_null_r
+
+    /* ------------------------------------------------------------------------
+     * 8.3 — str_copy
+     * ------------------------------------------------------------------------ */
+    la      a0, stest_buf
+    la      a1, str_s_hello
+    li      a2, 6                       /* exact fit for "hello\0" */
+    call    str_copy
+    SASSERT_EQ_IMM a0, 5, str_s8_cp_exact
+    la      a0, stest_buf
+    la      a1, str_s_hello
+    la      a2, str_s8_cp_exact_str
+    call    test_assert_streq
+
+    la      a0, stest_buf
+    la      a1, str_s_hello
+    li      a2, 5                       /* off-by-one -> STR_ERR_TOO_LONG */
+    call    str_copy
+    SASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_cp_long
+    la      t0, stest_buf
+    lbu     t0, 4(t0)                   /* must still NUL-terminate */
+    SASSERT_EQ_IMM t0, 0, str_s8_cp_long_nul
+
+    li      a0, 0
+    la      a1, str_s_hello
+    li      a2, 16
+    call    str_copy
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_cp_null_d
+
+    la      a0, stest_buf
+    li      a1, 0
+    li      a2, 16
+    call    str_copy
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_cp_null_s
+
+    la      a0, stest_buf
+    la      a1, str_s_hello
+    li      a2, 0
+    call    str_copy
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_cp_zero
+
+    /* ------------------------------------------------------------------------
+     * 8.4 — str_toupper / str_tolower
+     * ------------------------------------------------------------------------ */
+    li      a0, 0
+    call    str_toupper
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_up_null
+
+    li      a0, 0
+    call    str_tolower
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_lo_null
+
+    la      a0, stest_buf
+    la      a1, str_s_mixed
+    li      a2, 64
+    call    str_copy
+    SASSERT_EQ_IMM a0, 11, str_s8_case_cp
+
+    la      a0, stest_buf
+    call    str_toupper
+    SASSERT_EQ_IMM a0, ERR_OK, str_s8_up_rc
+    la      a0, stest_buf
+    la      a1, str_s_upper
+    la      a2, str_s8_up_str
+    call    test_assert_streq
+
+    la      a0, stest_buf
+    call    str_tolower
+    SASSERT_EQ_IMM a0, ERR_OK, str_s8_lo_rc
+    la      a0, stest_buf
+    la      a1, str_s_lower
+    la      a2, str_s8_lo_str
+    call    test_assert_streq
+
+    /* ------------------------------------------------------------------------
+     * 8.5 — str_u32_to_dec
+     * ------------------------------------------------------------------------ */
+    li      a0, 0
+    la      a1, stest_buf
+    li      a2, 16
+    call    str_u32_to_dec
+    SASSERT_EQ_IMM a0, 1, str_s8_dec0_len
+    la      a0, stest_buf
+    la      a1, str_s_dec0
+    la      a2, str_s8_dec0_str
+    call    test_assert_streq
+
+    li      a0, 42
+    la      a1, stest_buf
+    li      a2, 16
+    call    str_u32_to_dec
+    SASSERT_EQ_IMM a0, 2, str_s8_dec42_len
+    la      a0, stest_buf
+    la      a1, str_s_dec42
+    la      a2, str_s8_dec42_str
+    call    test_assert_streq
+
+    li      a0, 0xFFFFFFFF              /* 4294967295 (10 digits) */
+    la      a1, stest_buf
+    li      a2, 11                      /* exact fit */
+    call    str_u32_to_dec
+    SASSERT_EQ_IMM a0, 10, str_s8_decmax_len
+    la      a0, stest_buf
+    la      a1, str_s_decmax
+    la      a2, str_s8_decmax_str
+    call    test_assert_streq
+
+    li      a0, 0xFFFFFFFF
+    la      a1, stest_buf
+    li      a2, 10                      /* off-by-one -> STR_ERR_TOO_LONG */
+    call    str_u32_to_dec
+    SASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_dec_long
+
+    li      a0, 7
+    li      a1, 0
+    li      a2, 16
+    call    str_u32_to_dec
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_dec_null
+
+    li      a0, 7
+    la      a1, stest_buf
+    li      a2, 0
+    call    str_u32_to_dec
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_dec_zero
+
+    /* ------------------------------------------------------------------------
+     * 8.6 — str_tokenize_next
+     * ------------------------------------------------------------------------ */
+    /* Empty & whitespace-only -> ERR_EMPTY */
+    la      a0, str_s_empty
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, ERR_EMPTY, str_s8_tok_empty
+
+    la      a0, str_s_ws_only
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, ERR_EMPTY, str_s8_tok_ws
+
+    /* Multi-token with spaces & tabs: "  ls   -l\t/docs  " */
+    la      a0, str_s_tok_basic
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_b1_cur
+    SASSERT_EQ_IMM a1, 2, str_s8_tok_b1_len
+    mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_exp_ls
+    la      a2, str_s8_tok_b1_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_b2_cur
+    SASSERT_EQ_IMM a1, 2, str_s8_tok_b2_len
+    mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_exp_dashl
+    la      a2, str_s8_tok_b2_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, 0, str_s8_tok_b3_cur
+    SASSERT_EQ_IMM a1, 5, str_s8_tok_b3_len
+    la      a0, stest_buf
+    la      a1, str_s_exp_docs
+    la      a2, str_s8_tok_b3_str
+    call    test_assert_streq
+
+    /* Double-quoted argument: format -label "My Oasis Disk" */
+    la      a0, str_s_tok_quoted
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_q1_cur
+    mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_exp_format
+    la      a2, str_s8_tok_q1_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_q2_cur
+    mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_exp_label
+    la      a2, str_s8_tok_q2_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, 0, str_s8_tok_q3_cur
+    SASSERT_EQ_IMM a1, 13, str_s8_tok_q3_len
+    la      a0, stest_buf
+    la      a1, str_s_exp_mydisk
+    la      a2, str_s8_tok_q3_str
+    call    test_assert_streq
+
+    /* Empty quoted token: '"" foo ""' -> "", "foo", "" */
+    la      a0, str_s_tok_emptyq
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_eq1_cur
+    SASSERT_EQ_IMM a1, 0, str_s8_tok_eq1_len
+    mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_empty
+    la      a2, str_s8_tok_eq1_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_eq2_cur
+    SASSERT_EQ_IMM a1, 3, str_s8_tok_eq2_len
+    mv      s0, a0
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, 0, str_s8_tok_eq3_cur
+    SASSERT_EQ_IMM a1, 0, str_s8_tok_eq3_len
+    la      a0, stest_buf
+    la      a1, str_s_empty
+    la      a2, str_s8_tok_eq3_str
+    call    test_assert_streq
+
+    /* Backslash escapes & adjacent quotes: a\ b "c\"d\\e" foo"bar baz" */
+    la      a0, str_s_tok_esc
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_e1_cur
+    mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_exp_a_sp_b
+    la      a2, str_s8_tok_e1_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_NEZ a0, str_s8_tok_e2_cur
+    mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_exp_cde
+    la      a2, str_s8_tok_e2_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, 0, str_s8_tok_e3_cur
+    la      a0, stest_buf
+    la      a1, str_s_exp_foobar
+    la      a2, str_s8_tok_e3_str
+    call    test_assert_streq
+
+    /* Error cases: unclosed quote, trailing escape, too long, invalid args */
+    la      a0, str_s_tok_unclosed
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, STR_ERR_UNCLOSED_QUOTE, str_s8_tok_uncl
+
+    la      a0, str_s_tok_trail1
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, STR_ERR_TRAILING_ESC, str_s8_tok_tr1
+
+    la      a0, str_s_tok_trail2
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, STR_ERR_TRAILING_ESC, str_s8_tok_tr2
+
+    la      a0, str_s_hello
+    la      a1, stest_buf
+    li      a2, 5                       /* "hello" needs 6 */
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_tok_long
+
+    li      a0, 0
+    la      a1, stest_buf
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_tok_nullc
+
+    la      a0, str_s_hello
+    li      a1, 0
+    li      a2, 64
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_tok_nullb
+
+    la      a0, str_s_hello
+    la      a1, stest_buf
+    li      a2, 0
+    call    str_tokenize_next
+    SASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_tok_zero
+
+    la      a0, str_pass_p8
+    call    test_pass
+
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+
+/* ============================================================================
+ * Read-Only Test Data & Labels
+ * ============================================================================ */
+.section .rodata
+
+str_pass_p8:            .asciz "Phase 8: oasis32_strings unit tests"
+
+str_s_empty:            .asciz ""
+str_s_empty2:           .asciz ""
+str_s_hello:            .asciz "hello"
+str_s_abc:              .asciz "abc"
+str_s_abc2:             .asciz "abc"
+str_s_abd:              .asciz "abd"
+str_s_ab:               .asciz "ab"
+str_s_mixed:            .asciz "Yes_123!@zA"
+str_s_upper:            .asciz "YES_123!@ZA"
+str_s_lower:            .asciz "yes_123!@za"
+str_s_dec0:             .asciz "0"
+str_s_dec42:            .asciz "42"
+str_s_decmax:           .asciz "4294967295"
+
+str_s_ws_only:          .asciz "   \t  "
+str_s_tok_basic:        .asciz "  ls   -l\t/docs  "
+str_s_exp_ls:           .asciz "ls"
+str_s_exp_dashl:        .asciz "-l"
+str_s_exp_docs:         .asciz "/docs"
+
+str_s_tok_quoted:       .asciz "format -label \"My Oasis Disk\""
+str_s_exp_format:       .asciz "format"
+str_s_exp_label:        .asciz "-label"
+str_s_exp_mydisk:       .asciz "My Oasis Disk"
+
+str_s_tok_emptyq:       .asciz "\"\" foo \"\""
+
+str_s_tok_esc:          .asciz "a\\ b \"c\\\"d\\\\e\" foo\"bar baz\""
+str_s_exp_a_sp_b:       .asciz "a b"
+str_s_exp_cde:          .asciz "c\"d\\e"
+str_s_exp_foobar:       .asciz "foobar baz"
+
+str_s_tok_unclosed:     .asciz "\"unclosed"
+str_s_tok_trail1:       .asciz "abc\\"
+str_s_tok_trail2:       .asciz "\"abc\\"
+
+/* --- Assertion Labels --- */
+str_s8_len_null:        .asciz "P8 str_len(NULL)"
+str_s8_len_empty:       .asciz "P8 str_len('')"
+str_s8_len_hello:       .asciz "P8 str_len('hello')"
+str_s8_eq_same:         .asciz "P8 str_eq same"
+str_s8_eq_diff:         .asciz "P8 str_eq diff"
+str_s8_eq_prefix:       .asciz "P8 str_eq prefix"
+str_s8_eq_empty:        .asciz "P8 str_eq empty"
+str_s8_eq_null2:        .asciz "P8 str_eq(NULL,NULL)"
+str_s8_eq_null_l:       .asciz "P8 str_eq(NULL,'')"
+str_s8_eq_null_r:       .asciz "P8 str_eq('',NULL)"
+str_s8_cp_exact:        .asciz "P8 str_copy exact"
+str_s8_cp_exact_str:    .asciz "P8 str_copy exact str"
+str_s8_cp_long:         .asciz "P8 str_copy too long"
+str_s8_cp_long_nul:     .asciz "P8 str_copy long nul"
+str_s8_cp_null_d:       .asciz "P8 str_copy dst=NULL"
+str_s8_cp_null_s:       .asciz "P8 str_copy src=NULL"
+str_s8_cp_zero:         .asciz "P8 str_copy size=0"
+str_s8_up_null:         .asciz "P8 str_toupper(NULL)"
+str_s8_lo_null:         .asciz "P8 str_tolower(NULL)"
+str_s8_case_cp:         .asciz "P8 case copy"
+str_s8_up_rc:           .asciz "P8 str_toupper rc"
+str_s8_up_str:          .asciz "P8 str_toupper str"
+str_s8_lo_rc:           .asciz "P8 str_tolower rc"
+str_s8_lo_str:          .asciz "P8 str_tolower str"
+str_s8_dec0_len:        .asciz "P8 dec(0) len"
+str_s8_dec0_str:        .asciz "P8 dec(0) str"
+str_s8_dec42_len:       .asciz "P8 dec(42) len"
+str_s8_dec42_str:       .asciz "P8 dec(42) str"
+str_s8_decmax_len:      .asciz "P8 dec(UINT32_MAX) len"
+str_s8_decmax_str:      .asciz "P8 dec(UINT32_MAX) str"
+str_s8_dec_long:        .asciz "P8 dec too long"
+str_s8_dec_null:        .asciz "P8 dec dst=NULL"
+str_s8_dec_zero:        .asciz "P8 dec size=0"
+str_s8_tok_empty:       .asciz "P8 tok empty"
+str_s8_tok_ws:          .asciz "P8 tok ws only"
+str_s8_tok_b1_cur:      .asciz "P8 tok basic 1 cur"
+str_s8_tok_b1_len:      .asciz "P8 tok basic 1 len"
+str_s8_tok_b1_str:      .asciz "P8 tok basic 1 str"
+str_s8_tok_b2_cur:      .asciz "P8 tok basic 2 cur"
+str_s8_tok_b2_len:      .asciz "P8 tok basic 2 len"
+str_s8_tok_b2_str:      .asciz "P8 tok basic 2 str"
+str_s8_tok_b3_cur:      .asciz "P8 tok basic 3 cur"
+str_s8_tok_b3_len:      .asciz "P8 tok basic 3 len"
+str_s8_tok_b3_str:      .asciz "P8 tok basic 3 str"
+str_s8_tok_q1_cur:      .asciz "P8 tok quoted 1 cur"
+str_s8_tok_q1_str:      .asciz "P8 tok quoted 1 str"
+str_s8_tok_q2_cur:      .asciz "P8 tok quoted 2 cur"
+str_s8_tok_q2_str:      .asciz "P8 tok quoted 2 str"
+str_s8_tok_q3_cur:      .asciz "P8 tok quoted 3 cur"
+str_s8_tok_q3_len:      .asciz "P8 tok quoted 3 len"
+str_s8_tok_q3_str:      .asciz "P8 tok quoted 3 str"
+str_s8_tok_eq1_cur:     .asciz "P8 tok emptyq 1 cur"
+str_s8_tok_eq1_len:     .asciz "P8 tok emptyq 1 len"
+str_s8_tok_eq1_str:     .asciz "P8 tok emptyq 1 str"
+str_s8_tok_eq2_cur:     .asciz "P8 tok emptyq 2 cur"
+str_s8_tok_eq2_len:     .asciz "P8 tok emptyq 2 len"
+str_s8_tok_eq3_cur:     .asciz "P8 tok emptyq 3 cur"
+str_s8_tok_eq3_len:     .asciz "P8 tok emptyq 3 len"
+str_s8_tok_eq3_str:     .asciz "P8 tok emptyq 3 str"
+str_s8_tok_e1_cur:      .asciz "P8 tok esc 1 cur"
+str_s8_tok_e1_str:      .asciz "P8 tok esc 1 str"
+str_s8_tok_e2_cur:      .asciz "P8 tok esc 2 cur"
+str_s8_tok_e2_str:      .asciz "P8 tok esc 2 str"
+str_s8_tok_e3_cur:      .asciz "P8 tok esc 3 cur"
+str_s8_tok_e3_str:      .asciz "P8 tok esc 3 str"
+str_s8_tok_uncl:        .asciz "P8 tok unclosed quote"
+str_s8_tok_tr1:         .asciz "P8 tok trailing esc 1"
+str_s8_tok_tr2:         .asciz "P8 tok trailing esc 2"
+str_s8_tok_long:        .asciz "P8 tok too long"
+str_s8_tok_nullc:       .asciz "P8 tok cursor=NULL"
+str_s8_tok_nullb:       .asciz "P8 tok buf=NULL"
+str_s8_tok_zero:        .asciz "P8 tok size=0"
+
+/* ============================================================================
+ * BSS Buffer
+ * ============================================================================ */
+.section .bss
+.balign 4
+stest_buf:
+    .space  64

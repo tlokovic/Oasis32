@@ -4,3 +4,4 @@
 add_subdirectory(oafs)
 add_subdirectory(oaxf)
 add_subdirectory(path)
+add_subdirectory(strings)
