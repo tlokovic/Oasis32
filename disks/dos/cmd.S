@@ -66,6 +66,8 @@ dos_print_err:
     beq     a0, t0, .Lpe_not_empty
     li      t0, OAFS_ERR_CORRUPT
     beq     a0, t0, .Lpe_corrupt
+    li      t0, OAFS_ERR_READ_ONLY
+    beq     a0, t0, .Lpe_read_only
     li      t0, ERR_NO_DEVICE
     beq     a0, t0, .Lpe_no_dev
     li      t0, ERR_IO
@@ -89,6 +91,9 @@ dos_print_err:
     j       .Lpe_print
 .Lpe_corrupt:
     la      a0, str_err_corrupt
+    j       .Lpe_print
+.Lpe_read_only:
+    la      a0, str_err_read_only
     j       .Lpe_print
 .Lpe_no_dev:
     la      a0, str_err_no_dev
@@ -276,8 +281,7 @@ cmd_df:
     la      a1, cmd_label_buf
     call    oafs_disk_get_info
     bltz    a0, .Ldf_err
-    li      t0, 2049                    /* OAFS_DATA_LBA */
-    sub     s0, a1, t0                  /* s0 = total data blocks */
+    addi    s0, a1, -1                  /* s0 = total data blocks (sector_count - 1) */
 
     la      a0, dos_oafs_disk
     call    oafs_disk_stat_space
@@ -816,7 +820,7 @@ cmd_format:
     call    dos_console_puts
     j       .Lfmt_ret
 
-    /* 5. Initialize SD if needed and format OasisFS volume at LBA 2048+ */
+    /* 5. Initialize SD if needed and format OasisFS volume at LBA 65536+ */
 .Lfmt_do_format:
     li      a7, BIOS_SD_STATUS
     ecall
@@ -830,11 +834,12 @@ cmd_format:
 
 .Lfmt_call_oafs:
     la      a0, dos_oafs_disk
-    li      a1, 0                       /* full card capacity */
-    la      a2, cmd_label_buf
-    lbu     t0, 0(a2)
+    li      a1, DOS_USER_FS_SUPER_LBA
+    li      a2, 0                       /* remainder of card */
+    la      a3, cmd_label_buf
+    lbu     t0, 0(a3)
     bnez    t0, 1f
-    li      a2, 0                       /* empty label */
+    li      a3, 0                       /* empty label */
 1:
     call    oafs_disk_format
     bltz    a0, .Lfmt_err
@@ -866,15 +871,13 @@ cmd_format:
 
 /* ============================================================================
  * Built-In: unformat [-f]
- *   Zeroes LBA 0..2048 inclusive (boot region + OasisFS superblock) and
- *   transitions the disk state to `<unformatted>`.
+ *   Zeroes the key header/superblock sectors (LBA 0, LBA 128, and LBA 65536)
+ *   and transitions the disk state to `<unformatted>`.
  * ============================================================================ */
 cmd_unformat:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)                  /* force flag (0/1) */
-    sw      s1, 20(sp)                  /* current LBA */
-    sw      s2, 16(sp)                  /* limit (2049) */
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)                   /* force flag (0/1) */
 
     li      s0, 0
     li      t0, 1
@@ -961,18 +964,24 @@ cmd_unformat:
     la      a0, str_unf_progress
     call    dos_console_puts
 
-    /* Write zeroes to LBA 0..2048 inclusive */
-    li      s1, 0
-    li      s2, 2049                    /* exclusive end -> writes 0..2048 */
-.Lunf_write_loop:
-    bgeu    s1, s2, .Lunf_done
-    mv      a0, s1
+    /* Zero key header/superblock sectors: LBA 0, LBA 128, and LBA 65536 */
+    li      a0, 0
     la      a1, cmd_io_buf
     li      a7, BIOS_SD_WRITE
     ecall
     bltz    a0, .Lunf_err
-    addi    s1, s1, 1
-    j       .Lunf_write_loop
+
+    li      a0, DOS_RECOVERY_FS_SUPER_LBA
+    la      a1, cmd_io_buf
+    li      a7, BIOS_SD_WRITE
+    ecall
+    bltz    a0, .Lunf_err
+
+    li      a0, DOS_USER_FS_SUPER_LBA
+    la      a1, cmd_io_buf
+    li      a7, BIOS_SD_WRITE
+    ecall
+    bltz    a0, .Lunf_err
 
 .Lunf_done:
     call    dos_cwd_reset_root
@@ -991,11 +1000,9 @@ cmd_unformat:
     call    dos_print_err
 
 .Lunf_ret:
-    lw      s2, 16(sp)
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
 
 /* ============================================================================
@@ -1548,6 +1555,7 @@ str_err_exists:         .asciz "Already exists.\n"
 str_err_no_space:       .asciz "Disk full.\n"
 str_err_not_empty:      .asciz "Directory not empty.\n"
 str_err_corrupt:        .asciz "Filesystem corrupt.\n"
+str_err_read_only:      .asciz "Volume is read-only.\n"
 str_err_no_dev:         .asciz "No disk inserted.\n"
 str_err_io:             .asciz "Disk I/O error.\n"
 str_err_too_long:       .asciz "Path or name too long.\n"
@@ -1602,9 +1610,9 @@ str_fmt_warn:           .asciz "WARNING: This will erase all OasisFS files on th
 str_fmt_cancelled:      .asciz "Format cancelled.\n"
 str_fmt_ok:             .asciz "Format complete.\n"
 
-str_unf_warn:           .asciz "WARNING: This will zero LBA 0..2048 (boot image AND OasisFS superblock)!\nType 'yes' to confirm:\n"
+str_unf_warn:           .asciz "WARNING: This will zero LBA 0, 128, and 65536 (boot header & superblocks)!\nType 'yes' to confirm:\n"
 str_unf_cancelled:      .asciz "Unformat cancelled.\n"
-str_unf_progress:       .asciz "Zeroing LBA 0..2048...\n"
+str_unf_progress:       .asciz "Zeroing LBA 0, 128, and 65536...\n"
 str_unf_ok:             .asciz "Unformat complete.\n"
 
 str_help_text:
@@ -1618,8 +1626,8 @@ str_help_text:
     .ascii "  cat <path>                Print contents of a regular file\n"
     .ascii "  dl <path>                 Receive file from host over serial OAXF\n"
     .ascii "  ul <path>                 Send file to host over serial OAXF\n"
-    .ascii "  format [-f] [-label <l>]  Format OasisFS volume (preserves LBA 0..2047)\n"
-    .ascii "  unformat [-f]             Zero LBA 0..2048 (boot region + superblock)\n"
+    .ascii "  format [-f] [-label <l>]  Format OasisFS volume (preserves LBA 0..65535)\n"
+    .ascii "  unformat [-f]             Zero boot header & superblocks (0, 128, 65536)\n"
     .ascii "  df                        Display volume label and disk space stats\n"
     .ascii "  cls                       Clear console screen and scrollback\n"
     .ascii "  help                      Show this command summary\n"

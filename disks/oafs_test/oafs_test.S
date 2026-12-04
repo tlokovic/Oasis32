@@ -31,6 +31,7 @@
 #define OAFS_TEST_SUPER_LBA     2048
 #define OAFS_TEST_ROOT_LBA      2049
 #define OAFS_TEST_FIRST_FREE    2050
+#define OAFS_TEST_VOL2_LBA      2064
 #define OAFS_TEST_BLOCK_DATA    496
 #define OAFS_TEST_DIR_ENTRY_SZ  64
 #define OAFS_TEST_TAG_BASE      0xCAFE0000
@@ -142,6 +143,7 @@ oafs_test_main:
     call    test_phase6_invalid_args
     call    test_phase7_path
     call    test_phase8_strings
+    call    test_phase9_multi_vol_ro
 
     /* All phases passed! */
     la      a0, str_all_passed
@@ -250,18 +252,21 @@ test_phase1_volume:
     ASSERT_EQ_IMM a0, ERR_OK, str_p1_1_wr2049
 
     la      a0, disk_a
+    li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
     ASSERT_EQ_IMM a0, OAFS_ERR_NOT_OAFS, str_p1_1_open_unfmt
 
-    /* 1.2 Format (full capacity) & metadata inspection */
+    /* 1.2 Format (remainder of card) & metadata inspection */
     li      a7, BIOS_SD_CAPACITY
     ecall
     ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_cap
-    mv      s0, a1                              /* s0 = card_capacity */
+    li      t0, OAFS_TEST_SUPER_LBA
+    sub     s0, a1, t0                          /* s0 = expected sector_count */
 
     la      a0, disk_a
-    li      a1, 0                               /* 0 = full card capacity */
-    la      a2, str_vol_label_1
+    li      a1, OAFS_TEST_SUPER_LBA
+    li      a2, 0                               /* 0 = remainder of card */
+    la      a3, str_vol_label_1
     call    oafs_disk_format
     ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_fmt
 
@@ -277,14 +282,14 @@ test_phase1_volume:
     ASSERT_EQ_IMM a2, OAFS_TEST_ROOT_LBA, str_p1_2_info_root
     ASSERT_EQ_IMM a3, 0, str_p1_2_info_free
     ASSERT_EQ_IMM a4, OAFS_TEST_FIRST_FREE, str_p1_2_info_unch
+    ASSERT_EQ_IMM a5, 0, str_p1_2_info_flags
 
     la      a0, label_buf
     la      a1, str_vol_label_1
     la      a2, str_p1_2_info_lbl
     call    test_assert_streq
 
-    li      t0, OAFS_TEST_FIRST_FREE
-    sub     s1, s0, t0                          /* s1 = card_capacity - 2050 */
+    addi    s1, s0, -2                          /* s1 = sector_count - 2 */
 
     la      a0, disk_a
     call    oafs_disk_stat_space
@@ -299,6 +304,7 @@ test_phase1_volume:
     call    test_memzero
 
     la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
     ASSERT_EQ_IMM a0, ERR_OK, str_p1_3_open
 
@@ -314,6 +320,7 @@ test_phase1_volume:
     ASSERT_EQ_IMM a2, OAFS_TEST_ROOT_LBA, str_p1_3_info_root
     ASSERT_EQ_IMM a3, 0, str_p1_3_info_free
     ASSERT_EQ_IMM a4, OAFS_TEST_FIRST_FREE, str_p1_3_info_unch
+    ASSERT_EQ_IMM a5, 0, str_p1_3_info_flags
 
     la      a0, label_buf
     la      a1, str_vol_label_1
@@ -361,6 +368,7 @@ test_phase1_volume:
     call    test_memzero
 
     la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
     ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_reopen
 
@@ -1185,10 +1193,11 @@ test_phase5_no_space:
     addi    sp, sp, -16
     sw      ra, 12(sp)
 
-    /* 5.1 Re-format with total_sectors = 2055 (root dir + 5 allocatable blocks) */
+    /* 5.1 Re-format with sector_count = 7 (super + root dir + 5 allocatable blocks) */
     la      a0, disk_a
-    li      a1, 2055
-    la      a2, str_vol_tiny
+    li      a1, OAFS_TEST_SUPER_LBA
+    li      a2, 7
+    la      a3, str_vol_tiny
     call    oafs_disk_format
     ASSERT_EQ_IMM a0, ERR_OK, str_p5_1_fmt
 
@@ -1293,28 +1302,67 @@ test_phase6_invalid_args:
     addi    sp, sp, -16
     sw      ra, 12(sp)
 
-    /* --- oafs_disk_* NULL & unaligned (+1) pointers --- */
+    /* --- oafs_disk_* NULL, unaligned (+1), & invalid super_lba/flags --- */
     li      a0, 0
+    li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
     ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_null
 
     la      a0, disk_b
     addi    a0, a0, 1
+    li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
     ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_unal
 
-    li      a0, 0
+    la      a0, disk_b
     li      a1, 0
+    call    oafs_disk_open
+    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_lba0
+
+    li      a0, 0
+    li      a1, OAFS_TEST_SUPER_LBA
     li      a2, 0
+    li      a3, 0
     call    oafs_disk_format
     ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_null
 
     la      a0, disk_b
     addi    a0, a0, 1
-    li      a1, 0
+    li      a1, OAFS_TEST_SUPER_LBA
     li      a2, 0
+    li      a3, 0
     call    oafs_disk_format
     ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_unal
+
+    la      a0, disk_b
+    li      a1, 0
+    li      a2, 4
+    li      a3, 0
+    call    oafs_disk_format
+    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_lba0
+
+    la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
+    li      a2, 1
+    li      a3, 0
+    call    oafs_disk_format
+    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_cnt1
+
+    li      a0, 0
+    li      a1, 0
+    call    oafs_disk_set_flags
+    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_null
+
+    la      a0, disk_a
+    addi    a0, a0, 1
+    li      a1, 0
+    call    oafs_disk_set_flags
+    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_unal
+
+    la      a0, disk_a
+    li      a1, 0x02                            /* reserved superblock flag */
+    call    oafs_disk_set_flags
+    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_rsvd
 
     li      a0, 0
     li      a1, 0
@@ -1616,6 +1664,283 @@ test_phase6_invalid_args:
     ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_log_range
 
     la      a0, str_pass_p6
+    call    test_pass
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+
+/* ============================================================================
+ * Phase 9 — Position-Agnostic Multi-Volume, Switching, Bounds & Read-Only
+ * ============================================================================ */
+test_phase9_multi_vol_ro:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    /* 9.1 Format two disjoint volumes on the same SD card:
+     *   Vol 1: super_lba = 2048, sector_count = 8 ("VOL_ONE") -> 6 free blocks
+     *   Vol 2: super_lba = 2064, sector_count = 6 ("VOL_TWO") -> 4 free blocks
+     */
+    la      a0, disk_a
+    li      a1, OAFS_TEST_SUPER_LBA
+    li      a2, 8
+    la      a3, str_vol_one
+    call    oafs_disk_format
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_fmt1
+
+    la      a0, disk_a
+    la      a1, root_file
+    call    oafs_file_open_root
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_root1
+
+    la      a0, root_file
+    la      a1, file_a
+    la      a2, str_v1_txt
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    call    oafs_dir_create
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_cr_v1
+
+    la      a0, file_a
+    la      a1, str_v1_data
+    li      a2, 15                              /* "hello from vol1" */
+    call    oafs_file_write
+    ASSERT_EQ_IMM a0, 15, str_p9_1_wr_v1
+
+    /* Format Vol 2 using disk_b (simultaneous second context) */
+    la      a0, disk_b
+    li      a1, OAFS_TEST_VOL2_LBA
+    li      a2, 6
+    la      a3, str_vol_two
+    call    oafs_disk_format
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_fmt2
+
+    la      a0, disk_b
+    la      a1, label_buf
+    call    oafs_disk_get_info
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_info2_rc
+    ASSERT_EQ_IMM a1, 6, str_p9_1_info2_cnt
+    ASSERT_EQ_IMM a2, (OAFS_TEST_VOL2_LBA + 1), str_p9_1_info2_root
+    ASSERT_EQ_IMM a5, 0, str_p9_1_info2_flg
+
+    /* 9.2 Enforce per-volume sector_count bounds on Vol 2 (4 data blocks) */
+    la      a0, disk_b
+    la      a1, root_file
+    call    oafs_file_open_root
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_root2
+
+    la      a0, root_file
+    la      a1, file_b
+    la      a2, str_v2_txt
+    li      a3, 0
+    li      a4, OAFS_TYPE_BIN
+    call    oafs_dir_create
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_cr_v2
+
+    /* Fill all 4 data blocks (1984 B) -> 0 free, next byte -> NO_SPACE */
+    la      a0, file_b
+    la      a1, io_buf
+    li      a2, (4 * OAFS_TEST_BLOCK_DATA)
+    call    oafs_file_write
+    ASSERT_EQ_IMM a0, (4 * OAFS_TEST_BLOCK_DATA), str_p9_2_wr_full
+
+    la      a0, disk_b
+    call    oafs_disk_stat_space
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_stat
+    ASSERT_EQ_IMM a1, 0, str_p9_2_free0
+
+    la      a0, file_b
+    la      a1, io_buf
+    li      a2, 1
+    call    oafs_file_write
+    ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p9_2_nospc
+
+    /* 9.3 Switch a single `oafs_disk` (`disk_a`) back and forth between volumes */
+    la      a0, disk_a
+    li      a1, OAFS_TEST_VOL2_LBA
+    call    oafs_disk_open
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_sw_v2
+
+    la      a0, disk_a
+    la      a1, label_buf
+    call    oafs_disk_get_info
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_info
+    ASSERT_EQ_IMM a1, 6, str_p9_3_v2_cnt
+    la      a0, label_buf
+    la      a1, str_vol_two
+    la      a2, str_p9_3_v2_lbl
+    call    test_assert_streq
+
+    la      a0, disk_a
+    la      a1, root_file
+    call    oafs_file_open_root
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_root
+
+    /* v1.txt must not exist on Vol 2; v2.txt must exist with size 1984 */
+    la      a0, root_file
+    la      a1, file_a
+    la      a2, str_v1_txt
+    call    oafs_dir_open
+    ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p9_3_v2_nov1
+
+    la      a0, root_file
+    la      a1, file_a
+    la      a2, str_v2_txt
+    call    oafs_dir_open
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_open
+    la      a0, file_a
+    call    oafs_file_stat
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_stat
+    ASSERT_EQ_IMM a1, (4 * OAFS_TEST_BLOCK_DATA), str_p9_3_v2_sz
+
+    /* Switch `disk_a` back to Vol 1 and verify v1.txt is intact */
+    la      a0, disk_a
+    li      a1, OAFS_TEST_SUPER_LBA
+    call    oafs_disk_open
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_sw_v1
+
+    la      a0, disk_a
+    la      a1, label_buf
+    call    oafs_disk_get_info
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_info
+    ASSERT_EQ_IMM a1, 8, str_p9_3_v1_cnt
+    la      a0, label_buf
+    la      a1, str_vol_one
+    la      a2, str_p9_3_v1_lbl
+    call    test_assert_streq
+
+    la      a0, disk_a
+    la      a1, root_file
+    call    oafs_file_open_root
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_root
+
+    la      a0, root_file
+    la      a1, file_a
+    la      a2, str_v1_txt
+    call    oafs_dir_open
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_open
+
+    la      a0, io_buf
+    li      a1, 32
+    call    test_memzero
+
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 15
+    call    oafs_file_read
+    ASSERT_EQ_IMM a0, 15, str_p9_3_v1_rd
+    la      a0, io_buf
+    la      a1, str_v1_data
+    la      a2, str_p9_3_v1_cmp
+    call    test_assert_streq
+
+    /* 9.4 Seal Vol 1 read-only (`oafs_disk_set_flags`) & reject all mutations */
+    la      a0, disk_a
+    li      a1, OAFS_SUPER_FLAG_READONLY
+    call    oafs_disk_set_flags
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_seal
+
+    la      a0, disk_a
+    li      a1, 0
+    call    oafs_disk_get_info
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_flg_rc
+    ASSERT_EQ_IMM a5, OAFS_SUPER_FLAG_READONLY, str_p9_4_flg_val
+
+    /* Re-open Vol 1 into fresh `disk_b` to verify persistence */
+    la      a0, disk_b
+    li      a1, OAFS_DISK_SIZE
+    call    test_memzero
+
+    la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
+    call    oafs_disk_open
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_reopen
+
+    la      a0, disk_b
+    li      a1, 0
+    call    oafs_disk_get_info
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_reflg_rc
+    ASSERT_EQ_IMM a5, OAFS_SUPER_FLAG_READONLY, str_p9_4_reflg_val
+
+    /* Reads still succeed on read-only volume */
+    la      a0, disk_b
+    la      a1, root_file
+    call    oafs_file_open_root
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_ro_root
+
+    la      a0, root_file
+    la      a1, file_a
+    la      a2, str_v1_txt
+    call    oafs_dir_open
+    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_ro_open
+
+    la      a0, io_buf
+    li      a1, 32
+    call    test_memzero
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 15
+    call    oafs_file_read
+    ASSERT_EQ_IMM a0, 15, str_p9_4_ro_rd
+    la      a0, io_buf
+    la      a1, str_v1_data
+    la      a2, str_p9_4_ro_cmp
+    call    test_assert_streq
+
+    /* Every mutating API must fail immediately with OAFS_ERR_READ_ONLY */
+    la      a0, disk_b
+    la      a1, str_vol_label_2
+    call    oafs_disk_set_label
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_lbl
+
+    la      a0, disk_b
+    li      a1, 0
+    call    oafs_disk_set_flags
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_flg
+
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 1
+    call    oafs_file_write
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_wr
+
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 0
+    call    oafs_file_write
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_wr0
+
+    la      a0, file_a
+    call    oafs_file_truncate
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_trunc
+
+    la      a0, root_file
+    li      a1, 0
+    la      a2, str_v2_txt
+    li      a3, 0
+    li      a4, 0
+    call    oafs_dir_create
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_cr
+
+    la      a0, root_file
+    la      a1, str_v1_txt
+    call    oafs_dir_delete
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_del
+
+    la      a0, root_file
+    la      a1, str_v1_txt
+    la      a2, str_v2_txt
+    call    oafs_dir_rename
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_ren
+
+    la      a0, root_file
+    la      a1, str_v1_txt
+    li      a2, OAFS_TYPE_BIN
+    call    oafs_dir_set_type
+    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_type
+
+    la      a0, str_pass_p9
     call    test_pass
 
     lw      ra, 12(sp)
@@ -1961,6 +2286,8 @@ str_pass_p5:
     .asciz  "Phase 5: Bounded tiny-volume OAFS_ERR_NO_SPACE & recovery"
 str_pass_p6:
     .asciz  "Phase 6: Negative argument validation sweep"
+str_pass_p9:
+    .asciz  "Phase 9: Multi-volume, switching, bounds & read-only"
 
 /* --- Test Data Tables --- */
 .balign 2
@@ -1991,6 +2318,16 @@ str_vol_label_2:
     .asciz  "RENAMED_VOL"
 str_vol_tiny:
     .asciz  "TINY"
+str_vol_one:
+    .asciz  "VOL_ONE"
+str_vol_two:
+    .asciz  "VOL_TWO"
+str_v1_txt:
+    .asciz  "v1.txt"
+str_v2_txt:
+    .asciz  "v2.txt"
+str_v1_data:
+    .asciz  "hello from vol1"
 str_lbl_bad_ctrl:
     .byte   0x01, 'B', 'A', 'D', 0
 str_lbl_bad_hi:
@@ -2064,6 +2401,7 @@ str_p1_2_info_total:    .asciz "P1.2 get_info total_sectors"
 str_p1_2_info_root:     .asciz "P1.2 get_info root_dir_lba"
 str_p1_2_info_free:     .asciz "P1.2 get_info free_list_lba"
 str_p1_2_info_unch:     .asciz "P1.2 get_info first_unchained"
+str_p1_2_info_flags:    .asciz "P1.2 get_info flags"
 str_p1_2_info_lbl:      .asciz "P1.2 get_info label"
 str_p1_2_stat_rc:       .asciz "P1.2 stat_space rc"
 str_p1_2_stat_tot:      .asciz "P1.2 stat_space total_free"
@@ -2075,6 +2413,7 @@ str_p1_3_info_total:    .asciz "P1.3 disk_b total_sectors"
 str_p1_3_info_root:     .asciz "P1.3 disk_b root_dir_lba"
 str_p1_3_info_free:     .asciz "P1.3 disk_b free_list_lba"
 str_p1_3_info_unch:     .asciz "P1.3 disk_b first_unchained"
+str_p1_3_info_flags:    .asciz "P1.3 disk_b flags"
 str_p1_3_info_lbl:      .asciz "P1.3 disk_b label"
 str_p1_4_bad_ctrl:      .asciz "P1.4 set_label ctrl char"
 str_p1_4_bad_hi:        .asciz "P1.4 set_label non-ASCII"
@@ -2265,8 +2604,14 @@ str_p5_6_tot0:          .asciz "P5.6 total_free == 0"
 /* --- Phase 6 Assertion Labels --- */
 str_p6_disk_open_null:  .asciz "P6 disk_open(NULL)"
 str_p6_disk_open_unal:  .asciz "P6 disk_open(+1)"
+str_p6_disk_open_lba0:  .asciz "P6 disk_open(lba=0)"
 str_p6_disk_fmt_null:   .asciz "P6 disk_format(NULL)"
 str_p6_disk_fmt_unal:   .asciz "P6 disk_format(+1)"
+str_p6_disk_fmt_lba0:   .asciz "P6 disk_format(lba=0)"
+str_p6_disk_fmt_cnt1:   .asciz "P6 disk_format(cnt=1)"
+str_p6_disk_flg_null:   .asciz "P6 disk_set_flags(NULL)"
+str_p6_disk_flg_unal:   .asciz "P6 disk_set_flags(+1)"
+str_p6_disk_flg_rsvd:   .asciz "P6 disk_set_flags(rsvd)"
 str_p6_disk_info_null:  .asciz "P6 disk_get_info(NULL)"
 str_p6_disk_info_unal:  .asciz "P6 disk_get_info(+1)"
 str_p6_disk_lbl_null:   .asciz "P6 disk_set_label(NULL)"
@@ -2317,6 +2662,59 @@ str_p6_write_neglen:    .asciz "P6 file_write(len<0)"
 str_p6_write_nullbuf:   .asciz "P6 file_write(buf=NULL)"
 str_p6_create_rsvd:     .asciz "P6 dir_create(rsvd flag)"
 str_p6_log_range:       .asciz "P6 set_log_level(4)"
+
+/* --- Phase 9 Assertion Labels --- */
+str_p9_1_fmt1:          .asciz "P9.1 format vol1"
+str_p9_1_root1:         .asciz "P9.1 open_root vol1"
+str_p9_1_cr_v1:         .asciz "P9.1 create v1.txt"
+str_p9_1_wr_v1:         .asciz "P9.1 write v1.txt"
+str_p9_1_fmt2:          .asciz "P9.1 format vol2"
+str_p9_1_info2_rc:      .asciz "P9.1 vol2 get_info rc"
+str_p9_1_info2_cnt:     .asciz "P9.1 vol2 sector_count"
+str_p9_1_info2_root:    .asciz "P9.1 vol2 root_dir_lba"
+str_p9_1_info2_flg:     .asciz "P9.1 vol2 flags"
+str_p9_2_root2:         .asciz "P9.2 open_root vol2"
+str_p9_2_cr_v2:         .asciz "P9.2 create v2.txt"
+str_p9_2_wr_full:       .asciz "P9.2 fill vol2"
+str_p9_2_stat:          .asciz "P9.2 vol2 stat_space"
+str_p9_2_free0:         .asciz "P9.2 vol2 0 free"
+str_p9_2_nospc:         .asciz "P9.2 vol2 NO_SPACE"
+str_p9_3_sw_v2:         .asciz "P9.3 switch disk_a->vol2"
+str_p9_3_v2_info:       .asciz "P9.3 vol2 info"
+str_p9_3_v2_cnt:        .asciz "P9.3 vol2 sector_count"
+str_p9_3_v2_lbl:        .asciz "P9.3 vol2 label"
+str_p9_3_v2_root:       .asciz "P9.3 vol2 root"
+str_p9_3_v2_nov1:       .asciz "P9.3 v1.txt absent on vol2"
+str_p9_3_v2_open:       .asciz "P9.3 open v2.txt"
+str_p9_3_v2_stat:       .asciz "P9.3 stat v2.txt"
+str_p9_3_v2_sz:         .asciz "P9.3 v2.txt size"
+str_p9_3_sw_v1:         .asciz "P9.3 switch disk_a->vol1"
+str_p9_3_v1_info:       .asciz "P9.3 vol1 info"
+str_p9_3_v1_cnt:        .asciz "P9.3 vol1 sector_count"
+str_p9_3_v1_lbl:        .asciz "P9.3 vol1 label"
+str_p9_3_v1_root:       .asciz "P9.3 vol1 root"
+str_p9_3_v1_open:       .asciz "P9.3 open v1.txt"
+str_p9_3_v1_rd:         .asciz "P9.3 read v1.txt"
+str_p9_3_v1_cmp:        .asciz "P9.3 verify v1.txt"
+str_p9_4_seal:          .asciz "P9.4 set_flags READONLY"
+str_p9_4_flg_rc:        .asciz "P9.4 get_info rc"
+str_p9_4_flg_val:       .asciz "P9.4 flags == READONLY"
+str_p9_4_reopen:        .asciz "P9.4 reopen vol1"
+str_p9_4_reflg_rc:      .asciz "P9.4 reopen get_info rc"
+str_p9_4_reflg_val:     .asciz "P9.4 reopen flags == RO"
+str_p9_4_ro_root:       .asciz "P9.4 RO open_root"
+str_p9_4_ro_open:       .asciz "P9.4 RO dir_open"
+str_p9_4_ro_rd:         .asciz "P9.4 RO file_read"
+str_p9_4_ro_cmp:        .asciz "P9.4 RO verify data"
+str_p9_4_ro_lbl:        .asciz "P9.4 RO set_label"
+str_p9_4_ro_flg:        .asciz "P9.4 RO set_flags"
+str_p9_4_ro_wr:         .asciz "P9.4 RO file_write"
+str_p9_4_ro_wr0:        .asciz "P9.4 RO file_write(0)"
+str_p9_4_ro_trunc:      .asciz "P9.4 RO file_truncate"
+str_p9_4_ro_cr:         .asciz "P9.4 RO dir_create"
+str_p9_4_ro_del:        .asciz "P9.4 RO dir_delete"
+str_p9_4_ro_ren:        .asciz "P9.4 RO dir_rename"
+str_p9_4_ro_type:       .asciz "P9.4 RO dir_set_type"
 
 
 /* ============================================================================

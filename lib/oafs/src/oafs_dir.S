@@ -384,6 +384,11 @@ oafs_dir_create:
     andi    t0, a3, ~OAFS_FLAG_CREATE_MASK
     bnez    t0, .Ldc_invalid_early
 
+    /* Reject mutations on read-only volumes */
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Ldc_read_only
+
     /* Stack layout (112 B, 16-byte aligned):
      *   0..63  : 64-byte entry_buf
      *   64..103: saved s0-s8, ra
@@ -564,6 +569,10 @@ oafs_dir_create:
     addi    sp, sp, 112
     ret
 
+.Ldc_read_only:
+    li      a0, OAFS_ERR_READ_ONLY
+    ret
+
 .Ldc_invalid_early:
     li      a0, ERR_INVALID_ARG
     ret
@@ -597,6 +606,11 @@ oafs_dir_delete:
     beqz    t1, .Ldd_invalid_early
     andi    t0, t1, 3
     bnez    t0, .Ldd_invalid_early
+
+    /* Reject mutations on read-only volumes */
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Ldd_read_only
 
     /* Stack layout (112 B, 16-byte aligned):
      *   0..63  : 64-byte entry_buf
@@ -710,6 +724,10 @@ oafs_dir_delete:
     addi    sp, sp, 112
     ret
 
+.Ldd_read_only:
+    li      a0, OAFS_ERR_READ_ONLY
+    ret
+
 .Ldd_invalid_early:
     li      a0, ERR_INVALID_ARG
     ret
@@ -741,6 +759,11 @@ oafs_dir_rename:
     beqz    t1, .Ldrn_invalid_early
     andi    t0, t1, 3
     bnez    t0, .Ldrn_invalid_early
+
+    /* Reject mutations on read-only volumes */
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Ldrn_read_only
 
     /* Stack layout (112 B, 16-byte aligned):
      *   0..63  : 64-byte entry_buf (also reused as 48-byte new_name buffer)
@@ -891,6 +914,10 @@ oafs_dir_rename:
     addi    sp, sp, 112
     ret
 
+.Ldrn_read_only:
+    li      a0, OAFS_ERR_READ_ONLY
+    ret
+
 .Ldrn_invalid_early:
     li      a0, ERR_INVALID_ARG
     ret
@@ -920,6 +947,11 @@ oafs_dir_set_type:
     beqz    t1, .Ldst_invalid_early
     andi    t0, t1, 3
     bnez    t0, .Ldst_invalid_early
+
+    /* Reject mutations on read-only volumes */
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Ldst_read_only
 
     /* Stack layout (96 B, 16-byte aligned):
      *   0..63 : 64-byte entry_buf
@@ -988,6 +1020,10 @@ oafs_dir_set_type:
     lw      s0, 88(sp)
     lw      ra, 92(sp)
     addi    sp, sp, 96
+    ret
+
+.Ldst_read_only:
+    li      a0, OAFS_ERR_READ_ONLY
     ret
 
 .Ldst_invalid_early:

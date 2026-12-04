@@ -163,7 +163,7 @@ oafs_file_tell:
  *
  * Walks forward from `file->cur_lba` to the tail block (without modifying
  * `file->cursor` or `file->cur_lba`) and computes total logical file length
- * and total block count. Caps hops at `first_unchained_lba - 2049` to guard
+ * and total block count. Caps hops at `first_unchained_lba - data_lba` to guard
  * against corrupt cycles.
  *
  * Arguments:
@@ -197,7 +197,7 @@ oafs_file_stat:
 
     /* Cycle guard: remaining hops <= total chained blocks */
     lw      s2, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
     bltu    s2, t0, .Lfst_corrupt
     sub     s2, s2, t0                          /* s2 = hop_budget */
 
@@ -293,7 +293,7 @@ oafs_file_read:
 
     /* Cycle guard for multi-block traversal */
     lw      s5, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s1)
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s1)
     bltu    s5, t0, .Lfr_corrupt
     sub     s5, s5, t0                          /* s5 = hop_budget */
 
@@ -424,8 +424,13 @@ oafs_file_write:
     bnez    t0, .Lfw_invalid
 
     bltz    a2, .Lfw_invalid                    /* len > 0x7FFF_FFFF */
-    beqz    a2, .Lfw_zero
+    beqz    a2, .Lfw_check_ro_zero
     beqz    a1, .Lfw_invalid                    /* NULL src_ptr with len > 0 */
+
+    /* Reject mutations on read-only volumes */
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Lfw_read_only
 
     /* Reject writes that would wrap the 32-bit unsigned cursor */
     lw      t2, OAFS_FILE_OFF_CURSOR(a0)
@@ -591,8 +596,16 @@ oafs_file_write:
     addi    sp, sp, 48
     ret
 
+.Lfw_check_ro_zero:
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Lfw_read_only
 .Lfw_zero:
     li      a0, 0
+    ret
+
+.Lfw_read_only:
+    li      a0, OAFS_ERR_READ_ONLY
     ret
 
 .Lfw_invalid:
@@ -656,9 +669,9 @@ oafs_file_seek:
     mv      s6, zero                            /* s6 = clamped flag (0/1) */
     mv      s7, zero                            /* s7 = force_eof flag (0/1) */
 
-    /* Cycle guard: hop budget = first_unchained_lba - OAFS_DATA_LBA */
+    /* Cycle guard: hop budget = first_unchained_lba - data_lba */
     lw      s5, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s1)
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s1)
     bltu    s5, t0, .Lfk_corrupt
     sub     s5, s5, t0                          /* s5 = hop_budget */
 
@@ -694,7 +707,7 @@ oafs_file_seek:
 
     /* Reset hop budget for subsequent backward walk if needed */
     lw      s5, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s1)
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s1)
     sub     s5, s5, t0
 
     bgtz    s2, .Lfk_end_clamp_eof              /* offset > 0 -> clamp to EOF */
@@ -855,6 +868,11 @@ oafs_file_truncate:
     andi    t0, t1, 3
     bnez    t0, .Lftr_invalid
 
+    /* Reject mutations on read-only volumes */
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Lftr_read_only
+
     addi    sp, sp, -32
     sw      ra, 28(sp)
     sw      s0, 24(sp)
@@ -923,6 +941,10 @@ oafs_file_truncate:
     lw      s0, 24(sp)
     lw      ra, 28(sp)
     addi    sp, sp, 32
+    ret
+
+.Lftr_read_only:
+    li      a0, OAFS_ERR_READ_ONLY
     ret
 
 .Lftr_invalid:

@@ -80,7 +80,8 @@ dos_disk_set_state:
 /* ============================================================================
  * Public: dos_disk_mount_now() -> a0 = ERR_OK or < 0
  *   Probes BIOS SD status, initializes card if needed, opens `OasisFS` at
- *   LBA 2048 into `dos_oafs_disk`, resets CWD to "/", and updates state/UI.
+ *   `DOS_USER_FS_SUPER_LBA` (65536) into `dos_oafs_disk`, resets CWD to "/",
+ *   and updates state/UI.
  * ============================================================================ */
 .global dos_disk_mount_now
 .type   dos_disk_mount_now, @function
@@ -116,6 +117,7 @@ dos_disk_mount_now:
 
 .Ldmn_open:
     la      a0, dos_oafs_disk
+    li      a1, DOS_USER_FS_SUPER_LBA
     call    oafs_disk_open
     mv      s0, a0
     beqz    s0, .Ldmn_ok

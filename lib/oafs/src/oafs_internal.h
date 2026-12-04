@@ -16,21 +16,19 @@
 /* ----------------------------------------------------------------------------
  * On-Disk Layout Constants
  * ---------------------------------------------------------------------------- */
-#define OAFS_SUPER_LBA              2048
 #define OAFS_MAGIC                  0x5346414F  /* "OAFS" (little-endian) */
 #define OAFS_VERSION                1
-#define OAFS_DATA_LBA               2049
 #define OAFS_BLOCK_HEADER_SIZE      16
 #define OAFS_BLOCK_DATA_SIZE        496
 #define OAFS_ENTRY_SIZE             64
 
 /* ----------------------------------------------------------------------------
- * Superblock Field Offsets (LBA 2048, 512 bytes)
+ * Superblock Field Offsets (at `disk->super_lba`, 512 bytes)
  * ---------------------------------------------------------------------------- */
 #define OAFS_SUPER_OFF_MAGIC                0x00
 #define OAFS_SUPER_OFF_VERSION              0x04
 #define OAFS_SUPER_OFF_FLAGS                0x08
-#define OAFS_SUPER_OFF_TOTAL_SECTORS        0x0C
+#define OAFS_SUPER_OFF_SECTOR_COUNT         0x0C
 #define OAFS_SUPER_OFF_ROOT_DIR_LBA         0x10
 #define OAFS_SUPER_OFF_FREE_LIST_LBA        0x14
 #define OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA  0x18
@@ -38,7 +36,7 @@
 #define OAFS_SUPER_OFF_RESERVED             0x3C
 
 /* ----------------------------------------------------------------------------
- * Chained Block Header Offsets (LBA 2049+, 512 bytes)
+ * Chained Block Header Offsets (at `disk->data_lba`+, 512 bytes)
  * ---------------------------------------------------------------------------- */
 #define OAFS_BLK_OFF_PREV_LBA       0x00
 #define OAFS_BLK_OFF_NEXT_LBA       0x04
@@ -64,7 +62,9 @@
 #define OAFS_DISK_OFF_SUPERBLOCK            0x000
 #define OAFS_DISK_OFF_SECTOR_BUF            0x200
 #define OAFS_DISK_OFF_CACHED_LBA            0x400
-#define OAFS_DISK_OFF_RESERVED              0x404
+#define OAFS_DISK_OFF_SUPER_LBA             0x404
+#define OAFS_DISK_OFF_DATA_LBA              0x408
+#define OAFS_DISK_OFF_RESERVED              0x40C
 #define OAFS_NO_CACHED_LBA                  0xFFFFFFFF
 
 /* ----------------------------------------------------------------------------

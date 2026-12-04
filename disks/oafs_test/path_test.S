@@ -623,10 +623,11 @@ test_phase7_path:
     /* ------------------------------------------------------------------------
      * A.6 — End-to-End oasis32_path + oasis32_oafs Integration
      * ------------------------------------------------------------------------ */
-    /* Format disk_a (full card capacity) so we have ample free blocks */
+    /* Format disk_a (super_lba = 2048, remainder of card) so we have ample free blocks */
     la      a0, disk_a
-    li      a1, 0
+    li      a1, 2048
     li      a2, 0
+    li      a3, 0
     call    oafs_disk_format
     PASSERT_EQ_IMM a0, ERR_OK, str_a6_format
 

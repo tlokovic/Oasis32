@@ -35,7 +35,7 @@
  *   - Slow path: reads `lba` via BIOS_SD_READ into `disk->sector_buf`. On
  *     error, invalidates `disk->cached_lba` (`OAFS_NO_CACHED_LBA`).
  *
- * Note: Never call this with `lba == OAFS_SUPER_LBA` (2048); the superblock
+ * Note: Never call this with `lba == disk->super_lba`; the superblock
  * lives in its own disjoint buffer at `disk + OAFS_DISK_OFF_SUPERBLOCK`.
  *
  * Arguments:
@@ -143,7 +143,7 @@ _oafs_cache_flush:
  * _oafs_super_flush
  *
  * Writes the resident 512-byte superblock (`disk + OAFS_DISK_OFF_SUPERBLOCK`,
- * offset 0x000) synchronously to `OAFS_SUPER_LBA` (2048). Never touches
+ * offset 0x000) synchronously to `disk->super_lba`. Never touches
  * `sector_buf` or `cached_lba`.
  *
  * Arguments:
@@ -159,7 +159,7 @@ _oafs_super_flush:
     OAFS_LOG2 OAFS_LOG_IO, "super_flush free/unchained=", t0, t1
     /* `superblock` sits at offset 0x000 of `disk`, so `a0` is `buf_ptr` */
     mv      a1, a0
-    li      a0, OAFS_SUPER_LBA
+    lw      a0, OAFS_DISK_OFF_SUPER_LBA(a1)
     li      a7, BIOS_SD_WRITE
     ecall
     bgez    a0, .Lsf_ret
@@ -177,7 +177,7 @@ _oafs_super_flush:
  *
  * Reads an active file or directory block into `disk->sector_buf` and verifies
  * all OasisFS §5 active-block invariants:
- *   1. `OAFS_DATA_LBA <= lba < first_unchained_lba`
+ *   1. `data_lba <= lba < first_unchained_lba`
  *   2. `prev_lba == 0` (then `file_offset == 0`) OR `prev_lba` in valid range
  *   3. `bytes_used <= 496`
  *   4. If `next_lba != 0`: `next_lba` in valid range AND `bytes_used == 496`
@@ -197,7 +197,7 @@ _oafs_super_flush:
 .type   _oafs_read_block, @function
 _oafs_read_block:
     /* Check LBA bounds before issuing any disk I/O */
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(a0)
     bltu    a1, t0, .Lrb_corrupt_early
     lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(a0)
     bgeu    a1, t1, .Lrb_corrupt_early
@@ -216,7 +216,7 @@ _oafs_read_block:
     lw      t2, OAFS_BLK_OFF_FILE_OFFSET(a1)    /* t2 = file_offset */
     lw      t3, OAFS_BLK_OFF_BYTES_USED(a1)     /* t3 = bytes_used */
 
-    li      t4, OAFS_DATA_LBA                   /* t4 = 2049 */
+    lw      t4, OAFS_DISK_OFF_DATA_LBA(s0)      /* t4 = data_lba */
     lw      t5, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
     li      t6, OAFS_BLOCK_DATA_SIZE            /* t6 = 496 */
 
@@ -269,7 +269,7 @@ _oafs_read_block:
  *   1. If `free_list_lba != 0`: pops the head block `B`, clears `B.next_lba`'s
  *      `prev_lba = 0` (if non-zero), updates `superblock.free_list_lba`, and
  *      flushes the superblock.
- *   2. Else if `first_unchained_lba < total_sectors`: claims `B =
+ *   2. Else if `first_unchained_lba < super_lba + sector_count`: claims `B =
  *      first_unchained_lba`, increments `first_unchained_lba`, and flushes the
  *      superblock.
  *   3. Else returns `OAFS_ERR_NO_SPACE`.
@@ -297,7 +297,7 @@ _oafs_alloc_block:
     beqz    s1, .Lab_unchained
 
     /* --- Path 1: Pop head block `s1` from `free_list_lba` --- */
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
     bltu    s1, t0, .Lab_corrupt
     lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
     bgeu    s1, t1, .Lab_corrupt
@@ -311,7 +311,7 @@ _oafs_alloc_block:
     beqz    s2, .Lab_update_free_head
 
     /* Validate N and clear N.prev_lba = 0 so N becomes a clean list head */
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
     bltu    s2, t0, .Lab_corrupt
     lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
     bgeu    s2, t1, .Lab_corrupt
@@ -341,7 +341,9 @@ _oafs_alloc_block:
     /* --- Path 2: Claim next sector from the unchained frontier --- */
 .Lab_unchained:
     lw      s1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
-    lw      t0, OAFS_SUPER_OFF_TOTAL_SECTORS(s0)
+    lw      t0, OAFS_DISK_OFF_SUPER_LBA(s0)
+    lw      t1, OAFS_SUPER_OFF_SECTOR_COUNT(s0)
+    add     t0, t0, t1                          /* t0 = end_lba */
     bgeu    s1, t0, .Lab_no_space
 
     addi    s2, s1, 1
@@ -384,7 +386,7 @@ _oafs_alloc_block:
  * Splices an entire block chain starting at `head_lba` onto the front of
  * `superblock.free_list_lba` (OasisFS §7.3):
  *   1. Walks from `head_lba` to tail `T` (`T.next_lba == 0`), capping hops at
- *      `first_unchained_lba - OAFS_DATA_LBA` to guard against corrupt cycles.
+ *      `first_unchained_lba - data_lba` to guard against corrupt cycles.
  *   2. Sets `T.next_lba = old_free` (and `T.prev_lba = 0` if `head_lba == T`),
  *      then flushes `T`.
  *   3. If `old_free != 0`, sets `old_free.prev_lba = T` and flushes `old_free`.
@@ -416,13 +418,13 @@ _oafs_free_chain:
 
     /* Cycle guard: chain cannot exceed total chained blocks on volume */
     lw      s3, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
     bltu    s3, t0, .Lfc_corrupt
     sub     s3, s3, t0                          /* s3 = remaining hop budget */
 
 .Lfc_walk:
     beqz    s3, .Lfc_corrupt                    /* cycle detected */
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
     bltu    s2, t0, .Lfc_corrupt
     lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
     bgeu    s2, t1, .Lfc_corrupt
@@ -455,7 +457,7 @@ _oafs_free_chain:
 
     /* Back-link old_free.prev_lba = T if free list was non-empty */
     beqz    s4, .Lfc_fix_head
-    li      t0, OAFS_DATA_LBA
+    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
     bltu    s4, t0, .Lfc_corrupt
     lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
     bgeu    s4, t1, .Lfc_corrupt

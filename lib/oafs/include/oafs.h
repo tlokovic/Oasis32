@@ -42,6 +42,12 @@
 #define OAFS_SEEK_END               2
 
 /* ----------------------------------------------------------------------------
+ * Superblock Volume Flags Bitmask
+ * ---------------------------------------------------------------------------- */
+#define OAFS_SUPER_FLAG_READONLY    (1 << 0)
+#define OAFS_SUPER_FLAG_VALID_MASK  (OAFS_SUPER_FLAG_READONLY)
+
+/* ----------------------------------------------------------------------------
  * Directory Entry Flags Bitmask
  * ---------------------------------------------------------------------------- */
 #define OAFS_FLAG_USED              (1 << 0)
@@ -66,6 +72,7 @@
 #define OAFS_ERR_NOT_EMPTY          (-20)
 #define OAFS_ERR_CLAMPED            (-21)
 #define OAFS_ERR_CORRUPT            (-22)
+#define OAFS_ERR_READ_ONLY          (-23)
 
 /* ----------------------------------------------------------------------------
  * Serial Debug Logging Levels (see `oafs_set_log_level`)
