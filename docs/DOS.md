@@ -237,7 +237,7 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
    * Implement `dl` and `ul` built-in commands (named from the **Oasis32 point of view**) over `OAXF` (`docs/SerialTransfer.md`):
      * `dl <filename>`: Receive a file from the host (`Host → Oasis32`, paired with `oaxf_send.py` on the host) and store it in `OasisFS` (`file_type = 0`).
      * `ul <filename>`: Send a file from `OasisFS` to the host (`Oasis32 → Host`).
-- [ ] **Milestone 4 — `"OA32"` Launching:**
+- [x] **Milestone 4 — `"OA32"` Launching:**
    * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) requiring the `.oa32` extension (no search path or tab completion yet) and verify the `"OA32"` in-file magic header.
    * Launch `"OA32"` executables via the VRAM trampoline in take-over-the-machine mode (§4.1). Requires no OS syscalls.
 - [ ] **Milestone 5 — `"OAEX"` Launching & Resident OS Syscalls:**

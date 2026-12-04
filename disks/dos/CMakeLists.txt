@@ -5,6 +5,7 @@ oasis32_add_disk_executable(dos
     ui.S
     disk.S
     cmd.S
+    launch.S
 )
 
 target_include_directories(dos PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

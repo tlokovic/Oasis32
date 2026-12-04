@@ -50,6 +50,8 @@ dos_print_u32:
  * Internal Helper: dos_print_err(a0 = err_code)
  *   Prints a human-readable error message for BIOS / OAFS / Path error codes.
  * ============================================================================ */
+.global dos_print_err
+.type   dos_print_err, @function
 dos_print_err:
     addi    sp, sp, -16
     sw      ra, 12(sp)
@@ -194,6 +196,11 @@ dos_cmd_exec:
     j       .Lexec_ret
 
 .Ldisp_unknown:
+    /* Not a built-in: try launching as an explicit .oa32 executable path */
+    la      a0, dos_argv_buf
+    call    dos_try_launch_oa32
+    bnez    a0, .Lexec_ret
+
     la      a0, str_unknown_cmd
     call    dos_console_puts
     la      a0, dos_argv_buf
