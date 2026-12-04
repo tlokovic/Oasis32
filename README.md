@@ -1,7 +1,7 @@
 # Oasis32 — 32-bit RISC-V Retro-Inspired Computer
 
 <img src="images/assembled_left_side.jpg" width="30%" title="Oasis32 build, left side"> <img src="images/assembled_right_side.jpg" width="30%" title="Oasis32 build, right side"> <img src="images/assembled_closeup_reset.jpg" width="30%" title="Oasis32 build, closeup">
-<img src="images/splash_screenshot.jpg" width="30%" title="Oasis32 BIOS boot splash screen"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Oasis32 BIOS boot menu">
+<img src="images/splash_screenshot.jpg" width="30%" title="Oasis32 BIOS boot splash screen"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Oasis32 BIOS boot menu"> <img src="images/oasis_dos_screenshot.jpg" width="30%" title="Oasis32 DOS help screen">
 <img src="images/hardware_demo_screenshot.jpg" width="30%" title="Oasis32 Hardware Demo"> <img src="images/video_disable_screenshot.jpg" width="30%" title="Video Layer Disabling Demo"> <img src="images/paint_demo_screenshot.jpg" width="30%" title="Paint Demo">
 
 ## Overview
