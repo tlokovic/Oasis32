@@ -343,6 +343,7 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
    * Use **no filename extension** on Oasis32 for `"OAEX"` executables (relying on the in-file `"OAEX"` magic header at offset `0` to verify file type) and implement fixed executable `PATH` resolution (§4.2):
      * Bare command names (no `/`) search **built-ins → `CWD` → `/bin` → `/dos/bin`** (silently skipping missing `/bin` or `/dos/bin` directories); any `/` in `argv[0]` disables built-in and `PATH` lookup and resolves strictly as a path.
      * Resolution stops at the first matching entry and reports an error if it is a directory or not a valid `"OAEX"` executable; unmounted disks fail immediately on non-built-in commands; `argv[0]` is passed verbatim as typed.
+   * Build an `"OAEX"` variant of `paint_demo` (sharing as much code as practical with the bootable `"OA32"` `paint_demo` target via conditional assembly or a thin entry/exit wrapper): disable the DOS UI via `DOS_SET_GUI_ENABLED(0)` on entry, initialize/clean up display/sprite state as needed, and return cleanly to DOS (`ret`, `a0 = 0`) on exit so DOS restores the split-pane UI. Package it into the recovery volume as `/dos/bin/paint` to exercise both `"OAEX"` launching and `PATH` resolution end-to-end.
 
 ### Post-MVP Enhancements
 - [ ] **Externalized `/dos/bin` Utilities:** Move cold built-in commands (`dl`, `ul`, `df`, etc.) out of resident RAM into extensionless `"OAEX"` binaries under `/dos/bin`, packaged in the recovery volume and deployed by `install` (§3).
