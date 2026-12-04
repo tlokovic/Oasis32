@@ -63,6 +63,7 @@ oasis32_add_bios_executable(oasis32_bios
     src/startup_tune.S
     src/splash.S
     src/boot_menu_background.S
+    src/oaxf_rx.S
     src/bootloader.S
     src/main.S
 )

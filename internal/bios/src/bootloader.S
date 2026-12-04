@@ -441,31 +441,31 @@ sd_load_crc_err:
 
 /* ----------------------------------------------------------------------------
  * boot_from_serial():
- *   Menu Option [1] — Raw binary serial-to-SRAM boot over UART0.
- *   Prints exact prompt over UART0 (and status on DVI), waits for byte 0
- *   (ESC cancels and returns to menu), validates 32-byte "OA32" header,
- *   streams payload directly to load_addr, verifies CRC-32, and launches.
+ *   Menu Option [1] — OAXF v1 serial-to-SRAM boot over UART0.
+ *   Prints prompt over UART0 (and status on DVI), waits for byte 0 (ESC
+ *   cancels and returns to menu), receives full .oa32 image via OAXF into
+ *   USER_RAM_BASE, validates 32-byte "OA32" header & total_size, moves
+ *   payload to load_addr, verifies CRC-32, and launches.
  * ---------------------------------------------------------------------------- */
 .global boot_from_serial
 .type boot_from_serial, @function
 boot_from_serial:
-    addi    sp, sp, -48
-    sw      ra, 44(sp)
-    sw      s0, 40(sp)
-    sw      s1, 36(sp)
-    sw      s2, 32(sp)
-    /* 0(sp)..31(sp) = 32-byte header buffer on Bank 8 BIOS stack */
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
 
     li      a0, 0
     li      a1, 0
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
     ecall
 
-    /* Print exact UART0 prompt required by internal/docs/BootBehavior.md §3.5 */
+    /* Print UART0 prompt and mirror status on DVI display */
     la      a0, str_uart_boot_serial
     call    boot_serial_puts
 
-    /* Mirror clear status on DVI display */
     la      a0, str_dvi_boot_serial
     call    boot_dvi_puts
 
@@ -475,29 +475,35 @@ boot_from_serial:
     /* Wait for byte 0 (supports ESC cancel before transfer begins) */
     call    boot_serial_wait_first_byte
     bltz    a0, serial_boot_cancel
-    sb      a0, 0(sp)
 
-    /* Read remaining 31 header bytes with idle timeout */
-    addi    a0, sp, 1
-    li      a1, BOOT_HEADER_SIZE - 1
-    call    boot_serial_read_buf
-    bnez    a0, serial_boot_timeout
+    /* Receive complete .oa32 image via OAXF v1 into USER_RAM_BASE */
+    mv      a2, a0                      /* first_byte */
+    li      a0, USER_RAM_BASE
+    li      a1, USER_RAM_SIZE
+    call    boot_oaxf_recv_to_ram
+    bltz    a0, boot_fatal_oaxf_err
+    mv      s4, a0                      /* s4 = received total_size */
 
-    /* Validate 32-byte "OA32" header */
-    mv      a0, sp
+    /* Validate 32-byte "OA32" header at USER_RAM_BASE */
+    li      a0, USER_RAM_BASE
     call    boot_validate_header
     bnez    a0, boot_fatal_header_err
 
-    lw      s0, BOOT_HEADER_OFF_LOAD_ADDR(sp)
-    lw      s1, BOOT_HEADER_OFF_ENTRY_ADDR(sp)
-    lw      s2, BOOT_HEADER_OFF_PAYLOAD_SZ(sp)
-    lw      s3, BOOT_HEADER_OFF_CRC32(sp)
+    li      t0, USER_RAM_BASE
+    lw      s0, BOOT_HEADER_OFF_LOAD_ADDR(t0)
+    lw      s1, BOOT_HEADER_OFF_ENTRY_ADDR(t0)
+    lw      s2, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+    lw      s3, BOOT_HEADER_OFF_CRC32(t0)
 
-    /* Stream payload_size raw bytes directly into load_addr */
-    mv      a0, s0
-    mv      a1, s2
-    call    boot_serial_read_buf
-    bnez    a0, serial_boot_timeout
+    /* Ensure OAXF total_size matches 32 + payload_size */
+    addi    t1, s2, BOOT_HEADER_SIZE
+    bne     s4, t1, serial_boot_size_mismatch
+
+    /* Move payload from USER_RAM_BASE + 32 -> load_addr (overlap-safe) */
+    li      a0, USER_RAM_BASE + BOOT_HEADER_SIZE
+    mv      a1, s0
+    mv      a2, s2
+    call    boot_memmove
 
     /* Verify IEEE CRC-32 */
     mv      a0, s0
@@ -512,15 +518,16 @@ boot_from_serial:
 serial_boot_cancel:
     la      a0, str_msg_cancelled
     call    boot_serial_puts
-    lw      s2, 32(sp)
-    lw      s1, 36(sp)
-    lw      s0, 40(sp)
-    lw      ra, 44(sp)
-    addi    sp, sp, 48
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
     ret
 
-serial_boot_timeout:
-    la      a0, str_err_serial_timeout
+serial_boot_size_mismatch:
+    la      a0, str_err_oaxf_size_mismatch
     j       boot_fatal_error
 
 serial_boot_crc_err:
@@ -531,10 +538,10 @@ serial_boot_crc_err:
 
 /* ----------------------------------------------------------------------------
  * boot_write_sd():
- *   Menu Option [2] — Raw binary serial-to-SD writer over UART0.
- *   Buffers complete .oa32 image (header + payload) in User SRAM starting at
- *   USER_RAM_BASE, validates header & CRC-32, zero-pads final 512-byte sector,
- *   and writes sectors 0..N-1 to the SD card.
+ *   Menu Option [2] — OAXF v1 serial-to-SD writer over UART0.
+ *   Receives complete .oa32 image (header + payload) into User SRAM starting
+ *   at USER_RAM_BASE via OAXF, validates header, total_size & CRC-32,
+ *   zero-pads final 512-byte sector, and writes sectors 0..N-1 to the SD card.
  *   Returns to menu on cancel or after successful write; halts on any error.
  * ---------------------------------------------------------------------------- */
 .global boot_write_sd
@@ -552,11 +559,10 @@ boot_write_sd:
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
     ecall
 
-    /* Print exact UART0 prompt required by internal/docs/BootBehavior.md §3.5 */
+    /* Print UART0 prompt and mirror status on DVI display */
     la      a0, str_uart_write_sd
     call    boot_serial_puts
 
-    /* Mirror clear status on DVI display */
     la      a0, str_dvi_write_sd
     call    boot_dvi_puts
 
@@ -567,14 +573,14 @@ boot_write_sd:
     call    boot_serial_wait_first_byte
     bltz    a0, write_sd_cancel
 
+    /* Receive complete .oa32 image via OAXF v1 into USER_RAM_BASE */
     li      s0, USER_RAM_BASE           /* s0 = staging base (header at +0) */
-    sb      a0, 0(s0)
-
-    /* Read remaining 31 header bytes into USER_RAM_BASE + 1..31 */
-    addi    a0, s0, 1
-    li      a1, BOOT_HEADER_SIZE - 1
-    call    boot_serial_read_buf
-    bnez    a0, write_sd_timeout
+    mv      a2, a0                      /* first_byte */
+    mv      a0, s0
+    li      a1, USER_RAM_SIZE
+    call    boot_oaxf_recv_to_ram
+    bltz    a0, boot_fatal_oaxf_err
+    mv      s3, a0                      /* s3 = received total_size */
 
     /* Validate 32-byte "OA32" header */
     mv      a0, s0
@@ -584,15 +590,9 @@ boot_write_sd:
     lw      s1, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
     lw      s2, BOOT_HEADER_OFF_CRC32(s0)
 
-    /* Ensure 32 + payload_size fits in User SRAM staging buffer */
-    li      t0, USER_RAM_SIZE - BOOT_HEADER_SIZE
-    bgtu    s1, t0, write_sd_too_large
-
-    /* Stream payload_size raw bytes into USER_RAM_BASE + 32 */
-    addi    a0, s0, BOOT_HEADER_SIZE
-    mv      a1, s1
-    call    boot_serial_read_buf
-    bnez    a0, write_sd_timeout
+    /* Ensure OAXF total_size matches 32 + payload_size */
+    addi    t0, s1, BOOT_HEADER_SIZE
+    bne     s3, t0, write_sd_size_mismatch
 
     /* Verify IEEE CRC-32 over received payload before touching SD card */
     addi    a0, s0, BOOT_HEADER_SIZE
@@ -659,12 +659,8 @@ write_sd_ret:
     addi    sp, sp, 32
     ret
 
-write_sd_timeout:
-    la      a0, str_err_serial_timeout
-    j       boot_fatal_error
-
-write_sd_too_large:
-    la      a0, str_err_hdr_load_range
+write_sd_size_mismatch:
+    la      a0, str_err_oaxf_size_mismatch
     j       boot_fatal_error
 
 write_sd_crc_err:
@@ -1124,6 +1120,23 @@ boot_dual_put_hex32:
     ret
 .size boot_dual_put_hex32, . - boot_dual_put_hex32
 
+/* boot_fatal_oaxf_err(a0 = BOOT_OAXF_ERR_*): selects message and halts */
+.type boot_fatal_oaxf_err, @function
+boot_fatal_oaxf_err:
+    li      t0, -1                      /* BOOT_OAXF_ERR_TIMEOUT */
+    beq     a0, t0, 1f
+    li      t0, -2                      /* BOOT_OAXF_ERR_RETRIES */
+    beq     a0, t0, 2f
+    la      a0, str_err_hdr_load_range  /* BOOT_OAXF_ERR_TOO_LARGE */
+    j       boot_fatal_error
+1:
+    la      a0, str_err_serial_timeout
+    j       boot_fatal_error
+2:
+    la      a0, str_err_oaxf_retries
+    j       boot_fatal_error
+.size boot_fatal_oaxf_err, . - boot_fatal_oaxf_err
+
 /* boot_fatal_header_err(a0 = HDR_ERR_*): selects message and halts */
 .type boot_fatal_header_err, @function
 boot_fatal_header_err:
@@ -1215,16 +1228,16 @@ str_splash_booting:
     .asciz  "Booting from disk..."
 
 str_uart_boot_serial:
-    .asciz  "\nBoot from serial: Transmit .oa32 file now\n"
+    .asciz  "\nBoot from serial (OAXF): Transmit .oa32 file now\n"
 
 str_dvi_boot_serial:
-    .asciz  "\n\n  Boot from serial: Transmit .oa32 file now (or ESC to cancel)...\n"
+    .asciz  "\n\n  Boot from serial (OAXF): Transmit .oa32 file now (or ESC to cancel)...\n"
 
 str_uart_write_sd:
-    .asciz  "\nWrite SD card from serial: Transmit .oa32 file now\n"
+    .asciz  "\nWrite SD card from serial (OAXF): Transmit .oa32 file now\n"
 
 str_dvi_write_sd:
-    .asciz  "\n\n  Write SD card from serial: Transmit .oa32 file now (or ESC to cancel)...\n"
+    .asciz  "\n\n  Write SD card from serial (OAXF): Transmit .oa32 file now (or ESC to cancel)...\n"
 
 str_msg_sd_boot:
     .asciz  "\n\n  Booting from SD Card...\n"
@@ -1258,6 +1271,12 @@ str_err_sd_capacity:
 
 str_err_serial_timeout:
     .asciz  "Serial transfer timed out."
+
+str_err_oaxf_retries:
+    .asciz  "Serial OAXF transfer failed (too many retries)."
+
+str_err_oaxf_size_mismatch:
+    .asciz  "OAXF transfer size does not match OA32 header payload_size."
 
 str_err_hdr_magic:
     .asciz  "Invalid OA32 header magic."

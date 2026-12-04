@@ -186,7 +186,7 @@ function(oasis32_add_disk_executable TARGET_NAME)
     endif()
 
     set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
-    set(_send_oa32_script "${OASIS32_ROOT}/cmake/send_oa32.py")
+    set(_send_oa32_script "${OASIS32_ROOT}/tools/oaxf_send.py")
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
         COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis

@@ -376,8 +376,8 @@ After power-on or reset, a brief splash screen displays a status message indicat
 When the system enters the boot menu, the display shows the BIOS version and three options:
 
 * **Boot from disk** — Loads, verifies, and launches the `"OA32"` image from the inserted SD card (useful if you insert a boot disk after reaching the menu).
-* **Write disk from serial** — Receives a raw binary `.oa32` image over the serial port, validates its header and CRC-32, and writes it raw to the inserted SD card starting at LBA 0 (zero-padding the tail of the final 512-byte sector). Returns to the boot menu when the write succeeds.
-* **Boot from serial** — Receives a raw binary `.oa32` image over the serial port directly into User SRAM, verifies its header and CRC-32, and launches it immediately without touching the SD card. Useful for rapid edit-build-test iteration.
+* **Write disk from serial** — Receives a `.oa32` image over the serial port via **OAXF v1** (`tools/oaxf_send.py`), validates its header and CRC-32, and writes it raw to the inserted SD card starting at LBA 0 (zero-padding the tail of the final 512-byte sector). Returns to the boot menu when the write succeeds.
+* **Boot from serial** — Receives a `.oa32` image over the serial port via **OAXF v1** (`tools/oaxf_send.py`) directly into User SRAM, verifies its header and CRC-32, and launches it immediately without touching the SD card. Useful for rapid edit-build-test iteration.
 
 Use the **Up** and **Down** arrow keys on the keyboard to move the highlight (wrapping around between top and bottom), and press **Enter** to launch the highlighted option.
 
@@ -385,11 +385,11 @@ Use the **Up** and **Down** arrow keys on the keyboard to move the highlight (wr
 
 To use **Boot from serial** or **Write disk from serial**:
 
-1. Connect a host serial terminal at **115,200 baud, 8N1, no flow control**.
-2. Select **Boot from serial** or **Write disk from serial** from the boot menu. The system prompts you on both the display and the serial console to transmit the `.oa32` file.
-3. Send the `.oa32` file as a **raw binary stream** (no XMODEM/YMODEM or text encoding). The bootloader reads the 32-byte header to learn `payload_size` and stops automatically after `32 + payload_size` bytes have been received.
+1. Connect a host serial port at **115,200 baud, 8N1, no flow control**.
+2. Select **Boot from serial** or **Write disk from serial** from the boot menu. The system prompts you on both the display and the serial console to transmit the `.oa32` file via OAXF.
+3. Send the `.oa32` file using **`tools/oaxf_send.py <image.oa32>`** (or the CMake `send_<target>` target, which invokes `tools/oaxf_send.py` automatically). OAXF v1 frames the image in CRC-16-checked chunks with automatic retry and flow control (`docs/SerialTransfer.md`).
 4. **Cancelling:** Before the first byte is sent, press **ESC** (on either the Oasis32 keyboard or the host serial terminal) to cancel and return to the boot menu.
-5. **Stalled transfers:** Once transfer has begun, if the host stops sending before all bytes arrive, the bootloader times out and halts with an error.
+5. **Stalled transfers:** Once transfer has begun, if the host stops sending before all bytes arrive or exceeds the retry limit, the bootloader transmits `CANCEL` (`0x18`) and halts with an error.
 
 #### Error Handling & Recovery
 
