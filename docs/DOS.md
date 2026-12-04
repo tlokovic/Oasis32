@@ -303,3 +303,61 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
 - [ ] **Transient ("Smuggled") Built-In Commands:** Move cold built-ins (`format`, `dl`, `ul`, etc.) out of resident RAM into `LBA 0..2047` using the `"OAEX"` loader (§3).
 - [ ] **Shell Ergonomics:** Executable search path (`/bin`), tab completion, and mouse cursor / scroll-wheel support.
 - [ ] **Expanded OS `ecall` ABI:** `dos_console_putc`, prompt/line input syscalls for `"OAEX"` programs, `OasisFS` file-handle services, and `dos_exit`.
+
+---
+
+## 9. Revised Bundling Plan (Embedded Mini-`OAFS`)
+
+> [!NOTE]
+> **Supersedes §3 (`"OABU"` v1):** Rather than introducing a second on-disk mini-filesystem format (`"OABU"`), Milestone 5 should store the boot-region bundle as a standard miniature **`OasisFS` (`OAFS` v1)** volume immediately following the resident `"OA32"` image inside `LBA 0..2047`, reusing `lib/oafs` directly. Once adopted, §3 and Milestone 5 above should be updated to match this design.
+
+### 9.1 On-Disk Layout
+
+```text
+LBA 0 .. N-1     : Resident Oasis32 DOS ("OA32" header + resident payload, zero-padded to 512 B)
+LBA N            : Mini-OAFS Superblock ("OAFS" v1, root_dir_lba = N+1, free_list_lba = 0,
+                   first_unchained_lba = M+1, total_sectors = M+1)
+LBA N+1 .. M     : Standard OAFS chained blocks (root directory + optional subdirs + bundled files)
+LBA M+1 .. 2047  : Unused reserved boot space (M < 2048)
+LBA 2048         : Main user OasisFS Superblock ("OAFS") — untouched!
+```
+
+* **Locating `LBA N`:** Computed at runtime as `bundle_super_lba = (32 + __payload_size + 511) >> 9` (unchanged from §3.1).
+* **Why a superblock at `LBA N`:**
+  * Provides `"OAFS"` magic + version validation for graceful degradation when booted via **Boot from serial** with no matching SD card seated (a raw chained block has no magic number).
+  * Supplies `first_unchained_lba` and `total_sectors` for standard `lib/oafs` LBA bounds validation and cycle-guard hop budgets.
+  * Guarantees no collision with the OAFS null-LBA sentinel `0` (`LBA 0` holds the `"OA32"` header, so `N >= 1` and `data_lba = N + 1 >= 2`).
+* **Absolute SD LBAs (zero translation):** Because `cmake/pack_boot_bundle.py` runs as a `POST_BUILD` step on `dos.oa32`, it knows `N` at build time and stamps real absolute SD LBAs into the mini-superblock, block headers (`prev_lba`, `next_lba`), and directory entries (`head_lba`).
+* **BIOS streaming loader unchanged:** `boot_write_sd` and `boot_from_serial` (§3.2) treat trailing sectors in `LBA N..M` as opaque data and require no changes for this revision.
+
+### 9.2 Required Changes to `lib/oafs` (and `docs/Filesystem.md`)
+
+`oafs_disk` (`1,040` B = `0x410`) already has 12 bytes of reserved padding at `0x404..0x40F` (`OAFS_DISK_OFF_RESERVED`), so these changes preserve `OAFS_DISK_SIZE` and keep full ABI compatibility with existing callers:
+
+1. **Store per-context bounds in `oafs_disk` (`lib/oafs/src/oafs_internal.h`):**
+   * `0x404`: `super_lba` (`2048` for a standard volume; `N` for the boot bundle).
+   * `0x408`: `data_lba` (`super_lba + 1`, stored directly so hot block loops avoid extra arithmetic).
+   * `0x40C`: reserved (`0`).
+2. **Add `oafs_disk_open_at(a0 = disk, a1 = super_lba, a2 = max_sectors)` (`oafs_disk.S` & `docs/Filesystem.md`):**
+   * Validates `super_lba >= 1` (ensuring `data_lba >= 2`).
+   * Queries `BIOS_SD_CAPACITY` and computes `limit = (max_sectors == 0) ? card_sectors : min(max_sectors, card_sectors)`.
+   * Reads `super_lba` into `disk->superblock` and validates `magic == "OAFS"`, `version == 1`, `total_sectors > data_lba`, `total_sectors <= limit`, `first_unchained_lba` in `[data_lba + 1, total_sectors]`, `root_dir_lba` in `[data_lba, first_unchained_lba)`, and `free_list_lba == 0` or in `[data_lba, first_unchained_lba)`.
+   * Records `super_lba` and `data_lba` in `oafs_disk` and initializes `cached_lba = OAFS_NO_CACHED_LBA`.
+   * Keep `oafs_disk_open(disk)` as a thin wrapper calling `oafs_disk_open_at(disk, OAFS_SUPER_LBA, 0)`.
+3. **Replace hardcoded `OAFS_SUPER_LBA` / `OAFS_DATA_LBA` with `disk->super_lba` / `disk->data_lba`:**
+   * `lib/oafs/src/oafs_disk.S`: `oafs_disk_open` (delegate to `oafs_disk_open_at`) and `oafs_disk_stat_space` (use `disk->data_lba`).
+   * `lib/oafs/src/oafs_internal.S`: `_oafs_super_flush` (use `disk->super_lba`); `_oafs_read_block`, `_oafs_alloc_block`, and `_oafs_free_chain` (use `disk->data_lba`).
+   * `lib/oafs/src/oafs_file.S`: `oafs_file_stat`, `oafs_file_read`, and `oafs_file_seek` (use `disk->data_lba` for the cycle-guard hop budget `first_unchained_lba - data_lba`).
+   * `lib/oafs/src/oafs_dir.S`: **No changes required** (layers purely on `oafs_file_*` and `_oafs_*`).
+4. **Isolation without library-wide read-only plumbing:**
+   * No read-only flag is wired through `lib/oafs`; `Oasis32 DOS` is trusted not to invoke mutating `oafs_*` calls on the boot bundle.
+   * Spatial isolation is still strictly enforced by `oafs_disk_open_at` + `_oafs_read_block`: bundle chains are bounded to `[N + 1, 2048)` and main-volume chains to `[2049, card_capacity)`, so the two regions can never intermingle.
+5. **Tests:** Add `oafs_disk_open_at` coverage (alternate `super_lba`, `max_sectors` cap enforcement, out-of-bounds link rejection) to `disks/oafs_test`.
+
+### 9.3 DOS Runtime Strategy (`disks/dos/bundle.S`)
+
+* **Reuse `dos_oafs_disk` (0 bytes extra RAM):** Because DOS holds no persistent `oafs_file` handles across commands (CWD is stored as a path string `dos_cwd_buf`) and `oafs_disk` is strictly write-through, bundle helpers temporarily reinitialize `dos_oafs_disk` in place via `oafs_disk_open_at(&dos_oafs_disk, bundle_super_lba, OAFS_SUPER_LBA)`.
+* **Mandatory restore-on-exit invariant:** Because read-only enforcement is omitted, leaving `dos_oafs_disk` pointed at `LBA N` would cause subsequent main-FS commands to operate on (and potentially mutate) the boot bundle. Every bundle wrapper **must** have a single exit path that checks `if (dos_disk_state == DOS_DISK_MOUNTED)` and calls `oafs_disk_open(&dos_oafs_disk)` to reload `LBA 2048`—without calling `dos_disk_mount_now()`, so `dos_cwd_buf` is preserved. When `dos_disk_state == DOS_DISK_UNFORMATTED`, no restore is needed and the bundle remains fully accessible.
+* **Startup ordering:** Run `dos_disk_init` *before* printing `banner.txt` from the boot bundle so `BIOS_SD_INIT` has already run and `SD_STATUS_READY` indicates whether `LBA N` can be read.
+* **Host packager (`cmake/pack_boot_bundle.py`):** Pads `dos.oa32` to `LBA N`, writes the mini-`OAFS` v1 superblock at `LBA N`, writes the chained root directory (`64`-byte `OAFS` entries) starting at `LBA N+1` followed by chained file blocks (`16` B header + `496` B payload), sets `free_list_lba = 0` and `first_unchained_lba = total_sectors = M + 1`, and asserts `M < 2048`.
+* **Future note:** If DOS later exposes persistent `oafs_file` handles to `"OAEX"` programs via OS syscalls, revisit giving the bundle its own `oafs_disk` context (or disallowing bundle access while main-volume handles are live).
