@@ -342,3 +342,42 @@ Serial debug logging (`BIOS_SERIAL_WRITE`) is a library-wide facility stored in 
 | Function | Arguments (`a0`) | Returns (`a0`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
 | **`oafs_set_log_level`** | `a0 = level` (`0..3`) | `a0 = ERR_OK` or `ERR_INVALID_ARG` | Sets the library-wide serial debug log verbosity (`OAFS_LOG_NONE`..`OAFS_LOG_IO`). When `OAFS_DISABLE_LOGGING` is defined, validates `level` and acts as a no-op. |
+
+---
+
+## 10. Proposal for Position-Agnostic `OasisFS`
+
+> [!NOTE]
+> **Status:** Planned refactor (prerequisite for Oasis32 DOS Milestone 5's embedded system-bundle filesystem in `docs/DOS.md §3`). Once implemented and verified, the main specification (§1–§9 above) should be updated to reflect the new position-agnostic model and this proposal section retired.
+
+### Motivation & Architectural Shift
+
+Currently, `OasisFS` v1 bakes in the assumption that a volume's superblock always lives at `LBA 2048` (`OAFS_SUPER_LBA`), its chained-block pool starts at `LBA 2049` (`OAFS_DATA_LBA`), and `total_sectors` represents an exclusive ending LBA equal to the card's capacity.
+
+Under the position-agnostic model, `OasisFS` has **no opinions about bootloaders or where on a storage device a volume lives**. A valid `OasisFS` volume is simply any contiguous region of sectors `[super_lba, super_lba + sector_count)` on the device (with `super_lba >= 1` so `data_lba = super_lba + 1 >= 2` never collides with the null-LBA sentinel `0`), where the first sector is the superblock and the superblock delineates that region as its own. Higher-level software (such as `Oasis32 DOS`) owns the partition map and decides where each volume lives.
+
+### Proposed Design Details
+
+* **Superblock Region Bounds (`sector_count`):** Replace `total_sectors` (offset `0x0C`) with `sector_count`—the number of 512-byte sectors owned by *this* volume, including its superblock at `super_lba`. Given `super_lba` at open/format time:
+  * `data_lba = super_lba + 1`
+  * `end_lba = super_lba + sector_count` (validated `sector_count >= 2`, no `uint32_t` wrap, and `end_lba <= physical_card_sectors`)
+  * `first_unchained_lba` lies in `[data_lba + 1, end_lba]`
+  * `root_dir_lba` lies in `[data_lba, first_unchained_lba)`
+  * `free_list_lba` is `0` or lies in `[data_lba, first_unchained_lba)`
+  * Free space is `(end_lba - first_unchained_lba) + free_list_blocks`.
+* **Volume-Level Read-Only Flag:** Define `OAFS_SUPER_FLAG_READONLY = (1 << 0)` in `superblock.flags` (offset `0x08`) and add `OAFS_ERR_READ_ONLY` (e.g., `-23`). When `OAFS_SUPER_FLAG_READONLY` is set, all mutating operations (`oafs_file_write`, `oafs_file_truncate`, `oafs_dir_create`, `oafs_dir_delete`, `oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`) fail immediately with `OAFS_ERR_READ_ONLY` without modifying disk or cache state.
+* **No Change to `OAFS_DISK_SIZE` (`1,040` B):** Store `super_lba` and `data_lba` in two of the three existing reserved padding words in `oafs_disk` (`0x404` and `0x408`, leaving `0x40C` reserved).
+* **Parameterized Disk Open & Format:**
+  * `oafs_disk_open(a0 = disk, a1 = super_lba)` opens the volume whose superblock resides at `super_lba` (`>= 1`).
+  * `oafs_disk_format(a0 = disk, a1 = super_lba, a2 = sector_count, a3 = label_cstr)` formats a fresh volume at `super_lba` spanning `sector_count` sectors (`sector_count == 0` means from `super_lba` to the end of the card: `card_sectors - super_lba`).
+* **Switching Volumes on the Same `oafs_disk` Context:** `oafs_disk_open` and `oafs_disk_format` explicitly support reclaiming an already-initialized `oafs_disk` to switch to a different volume on the same SD card (overwriting `superblock`, `super_lba`, `data_lba`, and resetting `cached_lba = OAFS_NO_CACHED_LBA`). Because `oafs_disk` is strictly write-through, no dirty state is lost; however, **switching volumes on an `oafs_disk` invalidates all existing `oafs_file` handles referencing that `oafs_disk`** (analogous to physical card removal).
+
+### Implementation Checklist (Phase 1 — Behavior-Neutral Checkpoint)
+
+- [ ] **Replace `total_sectors` with `sector_count`:** Rename superblock field/constants (`OAFS_SUPER_OFF_SECTOR_COUNT`), update superblock validation, `oafs_disk_get_info`, `oafs_disk_stat_space`, and `_oafs_alloc_block` frontier checks to compute `end_lba = super_lba + sector_count`.
+- [ ] **Parameterize `oafs_disk_open` and `oafs_disk_format` with `super_lba`:** Remove hardcoded `OAFS_SUPER_LBA` (`2048`) and `OAFS_DATA_LBA` (`2049`) from `lib/oafs`; store `super_lba` and `data_lba` in `oafs_disk` (`0x404` / `0x408`) and update `oafs_disk.S`, `oafs_internal.S` (`_oafs_super_flush`, `_oafs_read_block`, `_oafs_alloc_block`, `_oafs_free_chain`), and `oafs_file.S` (`oafs_file_stat`, `oafs_file_read`, `oafs_file_seek` hop budgets). (`oafs_dir.S` requires no LBA changes.)
+- [ ] **Add volume-level `READONLY` superblock flag:** Define `OAFS_SUPER_FLAG_READONLY` (`1 << 0`) and `OAFS_ERR_READ_ONLY` (`-23`), validate reserved `superblock.flags` bits on open, and reject all mutating calls (`oafs_file_write`, `oafs_file_truncate`, `oafs_dir_create`, `oafs_dir_delete`, `oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`) when set.
+- [ ] **Support reclaiming/switching `oafs_disk` across volumes:** Ensure `oafs_disk_open` and `oafs_disk_format` cleanly reinitialize an already-used `oafs_disk` (always resetting `cached_lba = OAFS_NO_CACHED_LBA` before/on failure) and document the handle-invalidation rule on volume switch.
+- [ ] **Update `lib/oafs` headers and `docs/Filesystem.md`:** Bring §1–§9 of `docs/Filesystem.md`, `lib/oafs/include/oafs.h`, and `lib/oafs/src/oafs_internal.h` fully in sync with the position-agnostic specification.
+- [ ] **Adapt `disks/dos/` to the new API (behavior-neutral):** Define `DOS_USER_FS_SUPER_LBA = 2048` in `disks/dos/dos_defs.h` and update `disks/dos/` (`disk.S`, `cmd.S`) to pass it to `oafs_disk_open` / `oafs_disk_format`. Do not add the boot-bundle filesystem yet; verify DOS behaves identically to before.
+- [ ] **Update and expand `disks/oafs_test`:** Migrate existing test phases to the new `super_lba` / `sector_count` APIs, and add explicit tests for formatting and mounting multiple `OasisFS` volumes on the same SD card, switching a single `oafs_disk` context back and forth between them, enforcing per-volume `sector_count` bounds, and rejecting mutations on `OAFS_SUPER_FLAG_READONLY` volumes.
