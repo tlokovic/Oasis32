@@ -37,9 +37,11 @@ dos_main:
     j       .Lbss_zero
 .Lbss_done:
 
-    /* 2. Initialize split-pane UI and perform initial SD / OasisFS mount */
+    /* 2. Initialize split-pane UI, perform initial mount, and print logo */
     call    dos_ui_init
     call    dos_disk_init
+    la      a0, dos_startup_banner
+    call    dos_console_puts
 
     /* 3. Interactive 60 Hz shell loop */
 .Lmain_loop:
