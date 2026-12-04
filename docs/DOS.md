@@ -14,10 +14,10 @@
 `Oasis32 DOS` is designed as a clean, transparent, 1980s-style single-user microcomputer OS (in the spirit of CP/M, MS-DOS, and Project Oberon) built for top-to-bottom comprehension and self-hosted development (editing, assembling, compiling, and testing directly on Oasis32):
 
 * **No MMU, No Preemption:** `Oasis32 DOS` runs single-threaded in Oasis32's flat 456 KB User SRAM, using BIOS-buffered polling for interactive I/O.
-* **Resides in `LBA 0..2047`:** Distributed as a standard bootable `"OA32"` image (`dos.oa32`, built from `disks/dos/`) installed into the 1 MiB reserved boot region of an `OasisFS`-formatted SD card. Upgrading `Oasis32 DOS` via the BIOS serial writer overwrites only `LBA 0..N` (`N < 2048`) and preserves all user files in `LBA 2048+`.
+* **Resides in `LBA 0..65535` (`32 MiB`):** Distributed as a standard bootable `"OA32"` image (`dos.oa32`, built from `disks/dos/`) installed into the `32 MiB` reserved system region ahead of the user `OasisFS` volume (`DOS_USER_FS_SUPER_LBA = 65536`). Upgrading `Oasis32 DOS` via the BIOS serial writer overwrites only `LBA 0..M` (`M < 65536`) and preserves all user files in `LBA 65536+`.
 * **Unsandboxed Volume Access:** Programs launched under `Oasis32 DOS` have full access to the SD card and follow standard `OasisFS` volume conventions (reading and writing named files and subdirectories rather than raw hardcoded LBAs).
 * **Multiple Executable Policies:** Supports both bare-metal take-over images (`"OA32"`) and resident-OS-hosted returning executables (`"OAEX"`, *Oasis Executable*), with a clean path to relocatable executables later.
-* **Small Resident Footprint + Transient Built-In Commands:** Keeps only the core kernel, `OasisFS` driver, and essential commands resident in reserved RAM, while optionally smuggling less-frequently-used built-in utilities in the unused tail of the `LBA 0..2047` boot region and loading them transiently on demand.
+* **Small Resident Footprint + Transient Built-In Commands:** Keeps only the core kernel, `OasisFS` driver, and essential commands resident in reserved RAM, while storing read-only assets and less-frequently-used built-in utilities in the hidden `LBA 128..65535` system volume and loading them transiently on demand.
 
 ---
 
@@ -56,62 +56,62 @@
 > [!IMPORTANT]
 > **Prerequisite:** This design depends on completing the **Position-Agnostic `OasisFS`** refactor documented in `docs/Filesystem.md §10` (removing hardcoded `LBA 2048` from `lib/oafs`, adding `sector_count` bounds, volume-level `OAFS_SUPER_FLAG_READONLY`, and `oafs_disk` volume switching).
 
-Because `LBA 0..2047` reserves a full **1 MiB** ahead of the user filesystem while the resident `Oasis32 DOS` kernel is bounded by its `64 KB` resident RAM window (`0x2000_0000`–`0x2000_FFFF`), `Oasis32 DOS` partitions the SD card into three fixed regions—placing a second, read-only **`OasisFS` (`OAFS` v1)** volume at a fixed location (`LBA 128..2047`) for read-only assets (`banner.txt`, `help.txt`) and cold transient utilities (`format.oaex`, `dl.oaex`, `ul.oaex`, etc.):
+Because `LBA 0..65535` reserves **`32 MiB`** ahead of the user filesystem while the resident `Oasis32 DOS` kernel is bounded by its `64 KB` resident RAM window (`0x2000_0000`–`0x2000_FFFF`), `Oasis32 DOS` partitions the SD card into three fixed regions—placing a second, read-only **`OasisFS` (`OAFS` v1)** volume at a fixed location (`LBA 128..65535`, ≈ `31.94 MiB`) for read-only assets (`banner.txt`, `help.txt`) and cold transient utilities (`format.oaex`, `dl.oaex`, `ul.oaex`, future self-hosted tools, etc.):
 
 * **Resident Core Commands:** A small set of fast, always-needed operations (e.g., `cd`, `ls`, basic navigation/launch) live directly inside the resident `Oasis32 DOS` region (`0x2000_0000`–`OAEX_RAM_BASE - 1`).
-* **Embedded System Volume (`LBA 128..2047`):** Large static text (`banner.txt`, `help.txt`) and less-frequently-used utilities live inside a standard read-only `OasisFS` volume *outside* the BIOS-loaded `"OA32"` `payload_size`—so the BIOS loads only the compact resident kernel at boot.
-* **On-Demand Access (Zero Extra RAM):** At runtime, `Oasis32 DOS` temporarily switches its resident `dos_oafs_disk` context (`1,040` B) to `DOS_BUNDLE_FS_SUPER_LBA` (`128`), reads the asset or `.oaex` utility through standard `lib/oafs` calls, and switches `dos_oafs_disk` back to `DOS_USER_FS_SUPER_LBA` (`2048`) before returning.
+* **Embedded System Volume (`LBA 128..65535`):** Large static text (`banner.txt`, `help.txt`) and less-frequently-used utilities live inside a standard read-only `OasisFS` volume *outside* the BIOS-loaded `"OA32"` `payload_size`—so the BIOS loads only the compact resident kernel at boot.
+* **On-Demand Access (Zero Extra RAM):** At runtime, `Oasis32 DOS` temporarily switches its resident `dos_oafs_disk` context (`1,040` B) to `DOS_BUNDLE_FS_SUPER_LBA` (`128`), reads the asset or `.oaex` utility through standard `lib/oafs` calls, and switches `dos_oafs_disk` back to `DOS_USER_FS_SUPER_LBA` (`65536`) before returning.
 * **Benefits:**
   * **One filesystem format across the whole system:** No custom `"OABU"` binary format or bespoke directory parser—reuses `lib/oafs` directly with no 15-file cap and full subdirectory support if ever desired.
   * **Maximizes free RAM** for user `"OAEX"` programs that coexist with `Oasis32 DOS`.
-  * **Always available & atomic upgrades:** Built-in assets and utilities remain available even on a freshly formatted or `<unformatted>` user volume, never clutter the user's filesystem, and upgrade atomically with `Oasis32 DOS`.
+  * **Generous room to grow & atomic upgrades:** Built-in assets, utilities, and future OS tools have ≈ `31.94 MiB` of dedicated space, remain available even on a freshly formatted or `<unformatted>` user volume, never clutter the user's filesystem, and upgrade atomically with `Oasis32 DOS`.
 
 ### 3.1 Fixed Disk Partition Map (`Oasis32 DOS` Convention)
 
-With `OasisFS` position-agnostic (`docs/Filesystem.md §10`), `Oasis32 DOS` defines two fixed volume start LBAs (`DOS_BUNDLE_FS_SUPER_LBA = 128` and `DOS_USER_FS_SUPER_LBA = 2048`):
+With `OasisFS` position-agnostic (`docs/Filesystem.md §10`), `Oasis32 DOS` defines two fixed volume start LBAs (`DOS_BUNDLE_FS_SUPER_LBA = 128` and `DOS_USER_FS_SUPER_LBA = 65536`):
 
 ```text
-LBA 0 .. 127     (128 sectors =  64 KB) : Resident Oasis32 DOS ("OA32" header + payload, zero-padded)
-LBA 128          (  1 sector  = 512 B ) : System Bundle Superblock ("OAFS" v1, READONLY,
-                                          sector_count <= 1920, root_dir_lba = 129, free_list_lba = 0)
-LBA 129 .. M     (chained blocks      ) : Standard OAFS chained blocks (root dir + bundled files, M < 2048)
-LBA M+1 .. 2047  (unused boot space   ) : Unused tail of the 960 KB system bundle region
-LBA 2048 .. end  (user volume         ) : Main User OasisFS Volume ("OAFS" v1, read/write) — untouched!
+LBA 0 .. 127       (   128 sectors =   64 KB    ) : Resident Oasis32 DOS ("OA32" header + payload, zero-padded)
+LBA 128            (     1 sector  =  512 B     ) : System Bundle Superblock ("OAFS" v1, READONLY,
+                                                    sector_count <= 65408, root_dir_lba = 129, free_list_lba = 0)
+LBA 129 .. M       (chained blocks              ) : Standard OAFS chained blocks (root dir + bundled files, M < 65536)
+LBA M+1 .. 65535   (unused system space         ) : Unused tail of the ~31.94 MiB system bundle region (not padded on disk)
+LBA 65536 .. end   (user volume                 ) : Main User OasisFS Volume ("OAFS" v1, read/write) — untouched!
 ```
 
 | Region | LBA Range (Incl.) | Sectors | Size | Owner / Notes |
 | :--- | :---: | ---: | ---: | :--- |
 | **Resident DOS Kernel (`"OA32"`)** | `0 .. 127` | `128` | `64 KB` | BIOS-loaded resident kernel (`32 + payload_size <= 65,536` B; `.bss` and stack also fit inside the `64 KB` RAM window). |
-| **DOS System Bundle (`OAFS`)** | `128 .. 2047` | `1,920` | `960 KB` | Standard `OAFS` v1 volume with `OAFS_SUPER_FLAG_READONLY` set and `sector_count <= 1920` (`end_lba <= 2048`). |
-| **User Volume (`OAFS`)** | `2048 .. card - 1` | remainder | rest of card | Read/write user `OasisFS` volume (`DOS_USER_FS_SUPER_LBA = 2048`). |
+| **DOS System Bundle (`OAFS`)** | `128 .. 65535` | `65,408` | `~31.94 MiB` | Standard `OAFS` v1 volume with `OAFS_SUPER_FLAG_READONLY` set and `sector_count <= 65408` (`end_lba <= 65536`). |
+| **User Volume (`OAFS`)** | `65536 .. card - 1` | remainder | rest of card | Read/write user `OasisFS` volume (`DOS_USER_FS_SUPER_LBA = 65536` = `32 MiB`). |
 
 * **Graceful Degradation (Boot from Serial / Absent Bundle):** If DOS was booted via **Boot from serial** with no matching SD card seated (or a card without a bundle at `LBA 128`), `oafs_disk_open(&dos_oafs_disk, DOS_BUNDLE_FS_SUPER_LBA)` fails with `ERR_NO_DEVICE` or `OAFS_ERR_NOT_OAFS` and DOS gracefully degrades (skipping the startup banner and printing a compact fallback help line).
-* **Strict Region Isolation:** `OAFS_SUPER_FLAG_READONLY` prevents any accidental write into `LBA 128..2047`, and validating `sector_count <= 1920` after opening `LBA 128` guarantees that even a corrupt bundle superblock can never reference sectors in the user volume (`LBA 2048+`). Symmetrically, the user volume at `LBA 2048` enforces `lba >= 2049` and can never dip into `LBA 0..2047`.
+* **Strict Region Isolation:** `OAFS_SUPER_FLAG_READONLY` prevents any accidental write into `LBA 128..65535`, and validating `sector_count <= 65408` after opening `LBA 128` guarantees that even a corrupt bundle superblock can never reference sectors in the user volume (`LBA 65536+`). Symmetrically, the user volume at `LBA 65536` enforces `lba >= 65537` and can never dip into `LBA 0..65535`.
 
 ### 3.2 Streaming BIOS Deployment & Host Packaging
 
-Because a boot bundle can grow beyond `USER_RAM_SIZE` (`456 KB`, up to the full `1 MiB` reserved boot region), the BIOS serial loader leverages OAXF v1's stop-and-wait flow control (`READY` per `<= 512`-byte chunk) rather than buffering the entire bundle in RAM:
+Because a boot bundle can grow beyond `USER_RAM_SIZE` (`456 KB`, up to the full `32 MiB` reserved system region), the BIOS serial loader leverages OAXF v1's stop-and-wait flow control (`READY` per `<= 512`-byte chunk) rather than buffering the entire bundle in RAM:
 
 * **`boot_write_sd` (Streaming OAXF → SD):**
   1. Validates `total_size >= 32` and `ceil(total_size / 512) <= sd_capacity` (no `USER_RAM_SIZE` cap on `total_size`).
   2. Buffers the first `32 + payload_size` bytes (the resident `"OA32"` image) into `USER_RAM_BASE`, validates the `"OA32"` header (`total_size >= 32 + payload_size`) and IEEE CRC-32 **before writing a single sector to SD** (cancelling via `OAXF_CTRL_CANCEL` on any mismatch).
-  3. Writes the resident sectors from `USER_RAM_BASE` to `LBA 0..K-1`, then streams all remaining OAXF chunks (`total_size - (32 + payload_size)` bytes—including the zero-padding through `LBA 127` and the mini-`OAFS` volume starting at `LBA 128`) through a 512-byte sector accumulator directly to `BIOS_SD_WRITE` between `READY` ACKs (zero UART FIFO overrun risk).
+  3. Writes the resident sectors from `USER_RAM_BASE` to `LBA 0..K-1`, then streams all remaining OAXF chunks (`total_size - (32 + payload_size)` bytes—including the zero-padding through `LBA 127` and the mini-`OAFS` volume starting at `LBA 128`, stopping at `LBA M` with no padding out to `65535`) through a 512-byte sector accumulator directly to `BIOS_SD_WRITE` between `READY` ACKs (zero UART FIFO overrun risk).
 * **`boot_from_serial` (RAM-Only Compatibility):**
   * Buffers and verifies the first `32 + payload_size` bytes into `USER_RAM_BASE`, then cleanly drains and discards any trailing bundle chunks (sending `READY` so `oaxf_send.py` succeeds) before jumping to `entry_addr`. Thus the same bundled `dos.oa32` works with both `Write disk from serial` and `Boot from serial`.
 * **Host Packager (`cmake/pack_boot_bundle.py`):**
-  * Runs as a `POST_BUILD` step on `dos.oa32`: asserts `32 + payload_size <= 65,536` (`128` sectors), zero-pads the CRC-32-stamped resident `.oa32` image to `LBA 128`, generates a standard `OAFS` v1 volume starting at `LBA 128` (`OAFS_SUPER_FLAG_READONLY` set, `root_dir_lba = 129`, `free_list_lba = 0`, `first_unchained_lba = M + 1`, `sector_count = M + 1 - 128`, real absolute SD LBAs in all headers and directory entries), and asserts `M < 2048`.
+  * Runs as a `POST_BUILD` step on `dos.oa32`: asserts `32 + payload_size <= 65,536` (`128` sectors), zero-pads the CRC-32-stamped resident `.oa32` image to `LBA 128`, generates a standard `OAFS` v1 volume starting at `LBA 128` (`OAFS_SUPER_FLAG_READONLY` set, `root_dir_lba = 129`, `free_list_lba = 0`, `first_unchained_lba = M + 1`, `sector_count = M + 1 - 128`, real absolute SD LBAs in all headers and directory entries), and asserts `M < 65536`.
 
 ### 3.3 Proposed DOS Runtime Bundle API (`disks/dos/bundle.S`)
 
 Internal RISC-V `ILP32` helpers layered directly on `lib/oafs` (zero extra permanent `.bss`; temporarily reuses `dos_oafs_disk` and `cmd_io_buf`):
 
-* **Volume-Switching & Restore-on-Exit Invariant:** Because DOS holds no persistent `oafs_file` handles across commands (CWD is stored as `dos_cwd_buf`) and `oafs_disk` is strictly write-through, each bundle helper switches `dos_oafs_disk` to `DOS_BUNDLE_FS_SUPER_LBA` (`128`) via `oafs_disk_open`, performs its read, and **always restores `dos_oafs_disk` in its single exit path** if `dos_disk_state == DOS_DISK_MOUNTED` by calling `oafs_disk_open(&dos_oafs_disk, DOS_USER_FS_SUPER_LBA)` (preserving `dos_cwd_buf` rather than calling `dos_disk_mount_now`). When `dos_disk_state == DOS_DISK_UNFORMATTED`, no restore is needed and the bundle remains accessible.
+* **Volume-Switching & Restore-on-Exit Invariant:** Because DOS holds no persistent `oafs_file` handles across commands (CWD is stored as `dos_cwd_buf`) and `oafs_disk` is strictly write-through, each bundle helper switches `dos_oafs_disk` to `DOS_BUNDLE_FS_SUPER_LBA` (`128`) via `oafs_disk_open`, performs its read, and **always restores `dos_oafs_disk` in its single exit path** if `dos_disk_state == DOS_DISK_MOUNTED` by calling `oafs_disk_open(&dos_oafs_disk, dos_active_super_lba)` (defaulting to `DOS_USER_FS_SUPER_LBA`, preserving `dos_cwd_buf` rather than calling `dos_disk_mount_now`, and cleanly supporting future interactive volume switching). When `dos_disk_state == DOS_DISK_UNFORMATTED`, no restore is needed and the bundle remains accessible.
 * **Startup Ordering:** Run `dos_disk_init` *before* printing `banner.txt` from the bundle so `BIOS_SD_INIT` has already run and `SD_STATUS_READY` indicates whether `LBA 128` can be read.
 * **Future Syscall Note:** If DOS later exposes persistent `oafs_file` handles to `"OAEX"` programs via OS syscalls, revisit giving the bundle its own `oafs_disk` context (or disallowing bundle access while main-volume handles are live).
 
 | Function | Arguments (`a0`–`a2`) | Returns (`a0`) | Behavior & Errors |
 | :--- | :--- | :--- | :--- |
-| **`dos_bundle_cat`** | `a0 = name_cstr` | `a0 = ERR_OK` or `< 0` | Opens `DOS_BUNDLE_FS_SUPER_LBA` into `dos_oafs_disk` (verifying `sector_count <= 1920`), opens `name_cstr` via `oafs_file_open_root` + `oafs_dir_open`, streams chunks through `cmd_io_buf` to `dos_console_puts`, and restores `dos_oafs_disk` to `DOS_USER_FS_SUPER_LBA` if `DOS_DISK_MOUNTED`. Used for startup `banner.txt` and `help` (`help.txt`). |
+| **`dos_bundle_cat`** | `a0 = name_cstr` | `a0 = ERR_OK` or `< 0` | Opens `DOS_BUNDLE_FS_SUPER_LBA` into `dos_oafs_disk` (verifying `sector_count <= 65408`), opens `name_cstr` via `oafs_file_open_root` + `oafs_dir_open`, streams chunks through `cmd_io_buf` to `dos_console_puts`, and restores `dos_oafs_disk` to `DOS_USER_FS_SUPER_LBA` if `DOS_DISK_MOUNTED`. Used for startup `banner.txt` and `help` (`help.txt`). |
 | **`dos_bundle_read`** | `a0 = name_cstr`<br>`a1 = dst_buf`<br>`a2 = max_len` | `a0 = bytes_read` (`>= 0`) or `< 0` | Opens `name_cstr` from the `LBA 128` bundle, checks `oafs_file_stat` against `max_len`, reads the full payload into `dst_buf` via `oafs_file_read`, and restores `dos_oafs_disk` on exit (used later to load transient `.oaex` utilities into `OAEX_RAM_BASE`). |
 
 ---
@@ -223,7 +223,7 @@ On power-on or reset (booted from SD `LBA 0` or loaded over serial without a car
 
 1. `Oasis32 DOS` initializes the split-pane UI and registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`, Milestone 5).
 2. `Oasis32 DOS` probes `BIOS_SD_STATUS` and performs an initial mount pass (§7.2):
-   * If a valid `OasisFS` volume is present at `LBA 2048`, CWD starts at `"/"`.
+   * If a valid `OasisFS` volume is present at `DOS_USER_FS_SUPER_LBA` (`65536`), CWD starts at `"/"`.
    * If no card is inserted (e.g., Boot from serial) or the card is unformatted (`OAFS_ERR_NOT_OAFS`), the shell starts cleanly with `<no disk>` or `<unformatted>` in the separator bar (ready for card insertion or `format`).
 3. `Oasis32 DOS` enters its interactive 60 Hz command loop.
 
@@ -293,13 +293,14 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
 - [ ] **Milestone 5 — Boot-Region System Bundle (Embedded Read-Only `OAFS`) & Streaming BIOS Serial Writer:**
    * *Prerequisite:* Complete the Position-Agnostic `OasisFS` refactor (`docs/Filesystem.md §10`).
    * Upgrade BIOS `oaxf_rx.S` / `bootloader.S` to stream OAXF transfers larger than `USER_RAM_SIZE` in `boot_write_sd` (validating the resident `"OA32"` header + CRC-32 before writing `LBA 0`, then streaming trailing sectors through `LBA 128..M` directly to SD between `READY` ACKs) and drain trailing bundle bytes cleanly in `boot_from_serial` (§3.2).
-   * Add `cmake/pack_boot_bundle.py` to pad `dos.oa32` to `LBA 128` and append a read-only `OAFS` v1 volume containing bundled assets within `LBA 128..2047` (§3.1–§3.2).
+   * Add `cmake/pack_boot_bundle.py` to pad `dos.oa32` to `LBA 128` and append a read-only `OAFS` v1 volume containing bundled assets within `LBA 128..65535` (§3.1–§3.2).
    * Implement `disks/dos/bundle.S` (`dos_bundle_cat`, `dos_bundle_read`; §3.3, reusing `dos_oafs_disk` with restore-on-exit to `DOS_USER_FS_SUPER_LBA`) and move `banner.txt` and `help.txt` out of resident `.rodata` into the system bundle.
 - [ ] **Milestone 6 — `"OAEX"` Launching & Resident OS Syscalls:**
    * Finalize the `"OAEX"` binary header format, publish shared OS ABI definitions under `lib/dos/`, and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
    * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`, `dos_set_response_enabled`, `dos_read_response`, `dos_try_read_response`) and `.oaex` resident launch/return (§4.2).
 
 ### Post-MVP Enhancements
-- [ ] **Transient ("Smuggled") Built-In Commands:** Move cold built-ins (`format`, `dl`, `ul`, etc.) out of resident RAM into `LBA 128..2047` using the `"OAEX"` loader (§3).
+- [ ] **Transient ("Smuggled") Built-In Commands:** Move cold built-ins (`format`, `dl`, `ul`, etc.) out of resident RAM into `LBA 128..65535` using the `"OAEX"` loader (§3).
+- [ ] **Interactive System-Bundle Browsing / Volume Switching:** Add a shell command (e.g., `sys:` / `usr:` or `vol sys` / `vol user`) to switch the active shell volume (`dos_active_super_lba`) between the user volume (`LBA 65536`) and the read-only system bundle (`LBA 128`), indicating the active volume in the row-57 separator bar (e.g., `sys:/...`). Existing read commands (`ls`, `cd`, `pwd`, `cat`, `df`, `ul`, executable launch) work transparently, while mutating commands (`rm`, `mkdir`, `rmdir`, `dl`) surface `OAFS_ERR_READ_ONLY` cleanly—useful for browsing, debugging, and demonstrating the embedded system volume.
 - [ ] **Shell Ergonomics:** Executable search path (`/bin`), tab completion, and mouse cursor / scroll-wheel support.
 - [ ] **Expanded OS `ecall` ABI:** `dos_console_putc`, prompt/line input syscalls for `"OAEX"` programs, `OasisFS` file-handle services, and `dos_exit`.
