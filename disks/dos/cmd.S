@@ -201,11 +201,6 @@ dos_cmd_exec:
     j       .Lexec_ret
 
 .Ldisp_unknown:
-    /* Not a built-in: try launching as an explicit .oa32 executable path */
-    la      a0, dos_argv_buf
-    call    dos_try_launch_oa32
-    bnez    a0, .Lexec_ret
-
     la      a0, str_unknown_cmd
     call    dos_console_puts
     la      a0, dos_argv_buf
@@ -218,6 +213,41 @@ dos_cmd_exec:
     lw      s0, 24(sp)
     lw      ra, 28(sp)
     addi    sp, sp, 32
+    ret
+
+/* ============================================================================
+ * Built-In: restart [path]
+ *   With no arguments, reboots Oasis32 (`BIOS_SYS_REBOOT`).
+ *   With `<path>`, validates the `.boot` `"OA32"` image and boots into it via
+ *   the VRAM trampoline (`dos_launch_boot_image`).
+ * ============================================================================ */
+cmd_restart:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    li      t0, 1
+    beq     a0, t0, .Lrst_reboot
+    li      t0, 2
+    beq     a0, t0, .Lrst_boot_img
+
+    la      a0, str_usage_restart
+    call    dos_console_puts
+    j       .Lrst_ret
+
+.Lrst_reboot:
+    li      a7, BIOS_SYS_REBOOT
+    ecall
+1:
+    j       1b
+
+.Lrst_boot_img:
+    li      a0, 1
+    call    dos_argv_ptr
+    call    dos_launch_boot_image
+
+.Lrst_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
 
 /* ============================================================================
@@ -1516,6 +1546,7 @@ str_cmd_dl:             .asciz "dl"
 str_cmd_ul:             .asciz "ul"
 str_cmd_format:         .asciz "format"
 str_cmd_unformat:       .asciz "unformat"
+str_cmd_restart:        .asciz "restart"
 
 .balign 4
 tbl_builtins:
@@ -1533,6 +1564,7 @@ tbl_builtins:
     .word   str_cmd_ul,       cmd_ul
     .word   str_cmd_format,   cmd_format
     .word   str_cmd_unformat, cmd_unformat
+    .word   str_cmd_restart,  cmd_restart
     .word   0, 0
 
 str_dot:                .asciz "."
@@ -1577,6 +1609,7 @@ str_usage_dl:           .asciz "Usage: dl <path>\n"
 str_usage_ul:           .asciz "Usage: ul <path>\n"
 str_usage_format:       .asciz "Usage: format [-f] [-label <name>]\n"
 str_usage_unformat:     .asciz "Usage: unformat [-f]\n"
+str_usage_restart:      .asciz "Usage: restart [image.boot]\n"
 
 str_oaxf_timeout:       .asciz "Serial transfer timed out.\n"
 str_oaxf_cancelled:     .asciz "Serial transfer cancelled by host.\n"
@@ -1628,6 +1661,7 @@ str_help_text:
     .ascii "  ul <path>                 Send file to host over serial OAXF\n"
     .ascii "  format [-f] [-label <l>]  Format OasisFS volume (preserves LBA 0..65535)\n"
     .ascii "  unformat [-f]             Zero boot header & superblocks (0, 128, 65536)\n"
+    .ascii "  restart [image.boot]      Reboot Oasis32, or boot an OA32 .boot image\n"
     .ascii "  df                        Display volume label and disk space stats\n"
     .ascii "  cls                       Clear console screen and scrollback\n"
     .ascii "  help                      Show this command summary\n"

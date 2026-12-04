@@ -191,16 +191,16 @@ function(oasis32_add_disk_executable TARGET_NAME)
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
         COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
-        COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32
-        COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32
-        COMMENT "Generating ${TARGET_NAME}.dis and CRC-stamped ${TARGET_NAME}.oa32 disk image"
+        COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32_boot
+        COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32_boot
+        COMMENT "Generating ${TARGET_NAME}.dis and CRC-stamped ${TARGET_NAME}.oa32_boot disk image"
         VERBATIM
     )
 
     add_custom_target(send_${TARGET_NAME}
         DEPENDS ${TARGET_NAME}
-        COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32
-        COMMENT "Sending ${TARGET_NAME}.oa32 to Oasis32 over UART0"
+        COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32_boot
+        COMMENT "Sending ${TARGET_NAME}.oa32_boot to Oasis32 over UART0"
         USES_TERMINAL
         VERBATIM
     )

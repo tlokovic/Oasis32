@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch the IEEE 802.3 CRC-32 checksum into an Oasis32 (.oa32) disk image.
+"""Patch the IEEE 802.3 CRC-32 checksum into an Oasis32 (.oa32_boot) disk image.
 
 Header layout (packed 32-byte little-endian, include/abi/boot_header.h):
   0x00: magic        (uint32_t, 0x3233414F = "OA32")
@@ -53,7 +53,7 @@ def patch_oa32(path: str) -> None:
 
 def main() -> None:
     if len(sys.argv) != 2:
-        sys.exit(f"usage: {sys.argv[0]} <image.oa32>")
+        sys.exit(f"usage: {sys.argv[0]} <image.oa32_boot>")
     patch_oa32(sys.argv[1])
 
 

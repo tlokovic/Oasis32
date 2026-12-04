@@ -14,10 +14,10 @@
 `Oasis32 DOS` is designed as a clean, transparent, 1980s-style single-user microcomputer OS (in the spirit of CP/M, MS-DOS, and Project Oberon) built for top-to-bottom comprehension and self-hosted development (editing, assembling, compiling, and testing directly on Oasis32):
 
 * **No MMU, No Preemption:** `Oasis32 DOS` runs single-threaded in Oasis32's flat 456 KB User SRAM, using BIOS-buffered polling for interactive I/O.
-* **Resides in `LBA 0..65535` (`32 MiB`):** Distributed as a standard bootable `"OA32"` image (`dos.oa32`, built from `disks/dos/`) installed into the `32 MiB` reserved system region ahead of the user `OasisFS` volume (`DOS_USER_FS_SUPER_LBA = 65536`). Upgrading `Oasis32 DOS` via the BIOS serial writer overwrites only `LBA 0..M` (`M < 65536`) and preserves all user files in `LBA 65536+`.
+* **Resides in `LBA 0..65535` (`32 MiB`):** Distributed as a standard bootable `"OA32"` image (`dos.oa32_boot` on host, built from `disks/dos/`) installed into the `32 MiB` reserved system region ahead of the user `OasisFS` volume (`DOS_USER_FS_SUPER_LBA = 65536`). Upgrading `Oasis32 DOS` via the BIOS serial writer overwrites only `LBA 0..M` (`M < 65536`) and preserves all user files in `LBA 65536+`.
 * **Unsandboxed Volume Access:** Programs launched under `Oasis32 DOS` have full access to the SD card and follow standard `OasisFS` volume conventions (reading and writing named files and subdirectories rather than raw hardcoded LBAs).
 * **Multiple Executable Policies:** Supports both bare-metal take-over images (`"OA32"`) and resident-OS-hosted returning executables (`"OAEX"`, *Oasis Executable*), with a clean path to relocatable executables later.
-* **Small Resident Footprint + Recovery Volume (`install`):** Keeps only the core kernel, `OasisFS` driver, and bootstrap commands (`format`, `install`, `boot`, core navigation) resident in reserved RAM, while packaging standard OS assets and cold utilities under a single `/dos` tree (`/dos/assets`, `/dos/bin`, etc.) in a read-only recovery `OasisFS` volume (`LBA 128..65535`) that `install` copies onto the user volume.
+* **Small Resident Footprint + Recovery Volume (`install`):** Keeps only the core kernel, `OasisFS` driver, and bootstrap commands (`format`, `install`, `restart`, core navigation) resident in reserved RAM, while packaging standard OS assets and cold utilities under a single `/dos` tree (`/dos/assets`, `/dos/bin`, etc.) in a read-only recovery `OasisFS` volume (`LBA 128..65535`) that `install` copies onto the user volume.
 
 ---
 
@@ -53,12 +53,12 @@
 
 ## 3. Boot-Region Recovery Volume (Embedded Read-Only `OasisFS`) & `install`
 
-> [!IMPORTANT]
-> **Prerequisite:** This design depends on completing the **Position-Agnostic `OasisFS`** refactor documented in `docs/Filesystem.md §10` (removing hardcoded `LBA 2048` from `lib/oafs`, adding `sector_count` bounds, volume-level `OAFS_SUPER_FLAG_READONLY`, and multi-volume `oafs_disk` support).
+> [!NOTE]
+> **Foundation Complete:** Position-agnostic `OasisFS` (`docs/Filesystem.md`), `sector_count` bounds, `OAFS_SUPER_FLAG_READONLY`, and `DOS_USER_FS_SUPER_LBA = 65536` are implemented and verified.
 
 Because `LBA 0..65535` reserves **`32 MiB`** ahead of the user filesystem while the resident `Oasis32 DOS` kernel is bounded by its `64 KB` resident RAM window (`0x2000_0000`–`0x2000_FFFF`), `Oasis32 DOS` partitions the SD card into three fixed regions—placing a read-only **`OasisFS` (`OAFS` v1) recovery volume** at `LBA 128..65535` (≈ `31.94 MiB`) containing a single compartmentalized top-level `/dos` directory tree (`/dos/assets/banner.txt`, `/dos/assets/help.txt`, `/dos/bin/...`, etc.):
 
-* **Resident Bootstrap Core:** Essential commands (`cd`, `ls`, `pwd`, `cls`, `boot`, `format`, `install`, plus a compact built-in fallback banner/help) live directly inside the resident `Oasis32 DOS` region (`0x2000_0000`–`OAEX_RAM_BASE - 1`) so a blank or `<unformatted>` SD card can always be bootstrapped from scratch.
+* **Resident Bootstrap Core:** Essential commands (`cd`, `ls`, `pwd`, `cls`, `restart`, `format`, `install`, plus a compact built-in fallback banner/help) live directly inside the resident `Oasis32 DOS` region (`0x2000_0000`–`OAEX_RAM_BASE - 1`) so a blank or `<unformatted>` SD card can always be bootstrapped from scratch.
 * **Recovery Volume (`LBA 128..65535`):** OS assets and cold utilities live inside a standard read-only `OasisFS` volume *outside* the BIOS-loaded `"OA32"` `payload_size`—so the BIOS loads only the compact resident kernel at boot, and normal runtime shell operations never need to access `LBA 128`.
 * **Explicit `install` to `/dos` on the User Volume:** Running `install` recursively copies the recovery volume's `/dos` tree onto the user volume (`LBA 65536+`), creating directories as needed and overwriting matching files while leaving `/bin` and all other user files untouched. After formatting a fresh card (`format`) or upgrading `Oasis32 DOS` over serial, running `install` populates or refreshes `/dos`.
 * **Benefits:**
@@ -97,9 +97,9 @@ Because a boot image + recovery volume can grow beyond `USER_RAM_SIZE` (`456 KB`
   2. Buffers the first `32 + payload_size` bytes (the resident `"OA32"` image) into `USER_RAM_BASE`, validates the `"OA32"` header (`total_size >= 32 + payload_size`) and IEEE CRC-32 **before writing a single sector to SD** (cancelling via `OAXF_CTRL_CANCEL` on any mismatch).
   3. Writes the resident sectors from `USER_RAM_BASE` to `LBA 0..K-1`, then streams all remaining OAXF chunks (`total_size - (32 + payload_size)` bytes—including the zero-padding through `LBA 127` and the recovery `OAFS` volume starting at `LBA 128`, stopping at `LBA M` with no padding out to `65535`) through a 512-byte sector accumulator directly to `BIOS_SD_WRITE` between `READY` ACKs (zero UART FIFO overrun risk).
 * **`boot_from_serial` (RAM-Only Compatibility):**
-  * Buffers and verifies the first `32 + payload_size` bytes into `USER_RAM_BASE`, then cleanly drains and discards any trailing recovery-volume chunks (sending `READY` so `oaxf_send.py` succeeds) before jumping to `entry_addr`. Thus the same packaged `dos.oa32` works with both `Write disk from serial` and `Boot from serial`.
+  * Buffers and verifies the first `32 + payload_size` bytes into `USER_RAM_BASE`, then cleanly drains and discards any trailing recovery-volume chunks (sending `READY` so `oaxf_send.py` succeeds) before jumping to `entry_addr`. Thus the same packaged `dos.oa32_boot` works with both `Write disk from serial` and `Boot from serial`.
 * **Host Packager (`cmake/pack_boot_bundle.py`):**
-  * Runs as a `POST_BUILD` step on `dos.oa32`: asserts `32 + payload_size <= 65,536` (`128` sectors), zero-pads the CRC-32-stamped resident `.oa32` image to `LBA 128`, generates a standard `OAFS` v1 volume starting at `LBA 128` from a host staging directory tree (`OAFS_SUPER_FLAG_READONLY` set, `root_dir_lba = 129`, `free_list_lba = 0`, `first_unchained_lba = M + 1`, `sector_count = M + 1 - 128`, real absolute SD LBAs in all headers and directory entries), and asserts `M < 65536`.
+  * Runs as a `POST_BUILD` step on `dos.oa32_boot`: asserts `32 + payload_size <= 65,536` (`128` sectors), zero-pads the CRC-32-stamped resident `.oa32_boot` image to `LBA 128`, generates a standard `OAFS` v1 volume starting at `LBA 128` from a host staging directory tree (`OAFS_SUPER_FLAG_READONLY` set, `root_dir_lba = 129`, `free_list_lba = 0`, `first_unchained_lba = M + 1`, `sector_count = M + 1 - 128`, real absolute SD LBAs in all headers and directory entries), and asserts `M < 65536`.
 
 ### 3.3 The `install` Command & Runtime Strategy
 
@@ -118,14 +118,14 @@ Because a boot image + recovery volume can grow beyond `USER_RAM_SIZE` (`456 KB`
 
 `Oasis32 DOS` separates non-returning bare-metal take-over images (`"OA32"`) from ordinary returning executables (`"OAEX"`):
 
-* **Built-in commands and `"OAEX"` executables** are run directly by naming them at the prompt. `"OAEX"` files use **no filename extension** (e.g., `dl`, `ul`, `edit`); DOS resolves bare command names (containing no `/`) via the fixed search order **built-ins → `CWD` → `/bin` (user-installed tools) → `/dos/bin` (OS-installed tools)**, rejects directories (`OAFS_FLAG_DIR`), and verifies the `"OAEX"` magic header at offset `0` before loading.
-* **`"OA32"` bare-metal images** use the `.oa32` extension and are launched explicitly via the built-in **`boot <path>`** command rather than by naming them directly—making a non-returning machine take-over visually distinct from normal commands.
+* **Built-in commands and `"OAEX"` executables** are run directly by naming them at the prompt. `"OAEX"` files use **no filename extension** on Oasis32 (e.g., `dl`, `ul`, `edit`; built on the host as `.oa32_exe`); DOS resolves bare command names (containing no `/`) via the fixed search order **built-ins → `CWD` → `/bin` (user-installed tools) → `/dos/bin` (OS-installed tools)**, rejects directories (`OAFS_FLAG_DIR`), and verifies the `"OAEX"` magic header at offset `0` before loading.
+* **`"OA32"` bare-metal boot images** use the **`.boot`** extension on Oasis32 (built on the host as **`.oa32_boot`**) and are launched explicitly via **`restart <path>`** (while bare **`restart`** resets the machine via `BIOS_SYS_REBOOT`)—modeling a non-returning machine take-over as resetting into a specific boot image rather than executing a hosted program.
 * `Oasis32 DOS` leaves the advisory `OasisFS` `file_type` field set to `0`.
 
 | Naming / Magic | Invocation | Policy | Memory Access | Exit Behavior |
 | :---: | :--- | :--- | :--- | :--- |
-| **`.oa32`** (`"OA32"`, `0x3233_414F`) | `boot <path>` | **Trampoline & Vacate** (bare-metal take-over) | Full `456 KB` User SRAM (`0x2000_0000`–`0x2007_1FFF`) | Never returns; must reboot (`BIOS_SYS_REBOOT` or Reset). |
-| **No extension** (`"OAEX"`, `0x5845_414F`) | `<cmd>` (via `PATH`) or `<path>` | **Resident Launch** (OS-hosted executable) | Transient Program Area (`OAEX_RAM_BASE`–`0x2007_1FFF`); must not overwrite `Oasis32 DOS` | Returns cleanly to `Oasis32 DOS` via `ret` (returning an exit code in `a0`) or a future `OS_EXIT` `ecall`. |
+| **`.boot`** on Oasis32 / **`.oa32_boot`** on host (`"OA32"`, `0x3233_414F`) | `restart <path>` | **Trampoline & Vacate** (bare-metal take-over) | Full `456 KB` User SRAM (`0x2000_0000`–`0x2007_1FFF`) | Never returns; must reboot (`BIOS_SYS_REBOOT` or Reset). |
+| **No extension** on Oasis32 / **`.oa32_exe`** on host (`"OAEX"`, `0x5845_414F`) | `<cmd>` (via `PATH`) or `<path>` | **Resident Launch** (OS-hosted executable) | Transient Program Area (`OAEX_RAM_BASE`–`0x2007_1FFF`); must not overwrite `Oasis32 DOS` | Returns cleanly to `Oasis32 DOS` via `ret` (returning an exit code in `a0`) or a future `OS_EXIT` `ecall`. |
 | *(Future)* | `<cmd>` | **Relocatable / Coexisting** | OS-allocated slab in User SRAM | Cooperative multitasking / `OS_YIELD` / `OS_EXIT`. |
 
 ### 4.1 Launching `"OA32"` (Trampoline & Vacate)
@@ -292,18 +292,18 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
 - [x] **Milestone 4 — `"OA32"` Launching:**
    * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) requiring the `.oa32` extension (no search path or tab completion yet) and verify the `"OA32"` in-file magic header.
    * Launch `"OA32"` executables via the VRAM trampoline in take-over-the-machine mode (§4.1). Requires no OS syscalls.
-- [ ] **Milestone 4b — Explicit `boot` Command for `"OA32"` Images:**
-   * Remove direct command-line execution of `.oa32` files; reserve direct command invocation for built-ins and `"OAEX"` executables (§4).
-   * Add a built-in `boot <path>` command that takes the path to an `.oa32` image, validates the `"OA32"` header, and boots it via the existing VRAM trampoline (§4.1).
+- [x] **Milestone 4b — Explicit `restart [path]` Command & `.boot` / `.oa32_boot` Extensions:**
+   * Remove direct command-line execution of `"OA32"` boot images; reserve direct command invocation for built-ins and `"OAEX"` executables (§4).
+   * Add a built-in `restart [path]` command: without arguments, reboots Oasis32 (`BIOS_SYS_REBOOT`); with `<path>`, requires the `.boot` extension on Oasis32, validates the `"OA32"` header and CRC-32, and boots it via the existing VRAM trampoline (§4.1).
+   * Rename the host CMake output extension for `"OA32"` boot images from `.oa32` to `.oa32_boot` (reserving `.oa32_exe` on host / no extension on Oasis32 for `"OAEX"` executables).
 - [ ] **Milestone 5 — Boot-Region Recovery Volume (Embedded Read-Only `OAFS`), `install` & Streaming BIOS Serial Writer:**
-   * *Prerequisite:* Complete the Position-Agnostic `OasisFS` refactor (`docs/Filesystem.md §10`).
    * Upgrade BIOS `oaxf_rx.S` / `bootloader.S` to stream OAXF transfers larger than `USER_RAM_SIZE` in `boot_write_sd` (validating the resident `"OA32"` header + CRC-32 before writing `LBA 0`, then streaming trailing sectors through `LBA 128..M` directly to SD between `READY` ACKs) and drain trailing recovery-volume bytes cleanly in `boot_from_serial` (§3.2).
-   * Add `cmake/pack_boot_bundle.py` to pad `dos.oa32` to `LBA 128` and append a read-only `OAFS` v1 recovery volume (populating a single top-level `/dos` tree: `/dos/assets/banner.txt`, `/dos/assets/help.txt`, etc.) within `LBA 128..65535` (§3.1–§3.2).
+   * Add `cmake/pack_boot_bundle.py` to pad `dos.oa32_boot` to `LBA 128` and append a read-only `OAFS` v1 recovery volume (populating a single top-level `/dos` tree: `/dos/assets/banner.txt`, `/dos/assets/help.txt`, etc.) within `LBA 128..65535` (§3.1–§3.2).
    * Implement the resident `install` command (borrowing `OAEX_RAM_BASE` for a second `oafs_disk` + copy buffer to recursively copy `/dos` from `LBA 128` → `LBA 65536` with create-dirs / overwrite-files semantics; §3.3), and move `banner.txt` and `help.txt` out of resident `.rodata` to be read from `/dos/assets/` on the user volume with compact built-in fallbacks.
 - [ ] **Milestone 6 — `"OAEX"` Launching, `PATH` Resolution & Resident OS Syscalls:**
-   * Finalize the `"OAEX"` binary header format, publish shared OS ABI definitions under `lib/dos/`, and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
+   * Finalize the `"OAEX"` binary header format, publish shared OS ABI definitions under `lib/dos/`, and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` (producing `.oa32_exe` on the host) alongside `oasis32_add_disk_executable`.
    * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`, `dos_set_response_enabled`, `dos_read_response`, `dos_try_read_response`) and `"OAEX"` resident launch/return (§4.2).
-   * Use **no filename extension** for `"OAEX"` executables (relying on the in-file `"OAEX"` magic header at offset `0` to verify file type) and implement fixed executable `PATH` resolution for bare command names: `CWD` → `/bin` (user-installed tools) → `/dos/bin` (OS-installed tools).
+   * Use **no filename extension** on Oasis32 for `"OAEX"` executables (relying on the in-file `"OAEX"` magic header at offset `0` to verify file type) and implement fixed executable `PATH` resolution for bare command names: `CWD` → `/bin` (user-installed tools) → `/dos/bin` (OS-installed tools).
 
 ### Post-MVP Enhancements
 - [ ] **Externalized `/dos/bin` Utilities:** Move cold built-in commands (`dl`, `ul`, `df`, etc.) out of resident RAM into extensionless `"OAEX"` binaries under `/dos/bin`, packaged in the recovery volume and deployed by `install` (§3).

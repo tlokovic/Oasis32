@@ -152,7 +152,7 @@ Both the root directory (`root_dir_lba`) and any subdirectory are regular chaine
 ### `file_type` FourCC Convention (Advisory)
 
 > [!NOTE]
-> `OasisDOS` currently leaves `file_type` set to `0` and relies on filename extensions (e.g., `.oa32`, `.oaex`) plus in-file magic headers instead. This field is retained in `OAFS` v1 for now and may be removed or repurposed in a future format revision.
+> `OasisDOS` currently leaves `file_type` set to `0` and relies on filename extensions (e.g., `.boot`) plus in-file magic headers instead. This field is retained in `OAFS` v1 for now and may be removed or repurposed in a future format revision.
 
 | ASCII | Little-Endian Hex | Meaning |
 | :---: | :---: | :--- |

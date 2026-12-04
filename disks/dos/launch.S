@@ -1,10 +1,10 @@
 /*
  * ============================================================================
- * Oasis32 DOS — Bare-Metal ".oa32" Launcher & VRAM Trampoline (`launch.S`)
+ * Oasis32 DOS — Bare-Metal ".boot" ("OA32") Launcher & VRAM Trampoline
  * ============================================================================
- * Implements Milestone 4 (`docs/DOS.md §4.1`):
+ * Implements Milestone 4b (`docs/DOS.md §4.1`):
  *   1. Pre-flight validation in DOS (while DOS is still alive):
- *        - Checks `.oa32` filename extension.
+ *        - Checks `.boot` filename extension.
  *        - Resolves path relative to CWD, opens file (rejecting directories).
  *        - Reads and validates the 32-byte `"OA32"` header and exact file size.
  *        - Streams the file to verify its IEEE 802.3 CRC-32 so corrupt files
@@ -64,9 +64,9 @@ dos_crc32_update:
     ret
 
 /* ============================================================================
- * Internal: dos_has_oa32_ext(a0 = cstr) -> a0 = 1 if ends with ".oa32", else 0
+ * Internal: dos_has_boot_ext(a0 = cstr) -> a0 = 1 if ends with ".boot", else 0
  * ============================================================================ */
-dos_has_oa32_ext:
+dos_has_boot_ext:
     addi    sp, sp, -16
     sw      ra, 12(sp)
     sw      s0, 8(sp)
@@ -78,7 +78,7 @@ dos_has_oa32_ext:
 
     add     a0, s0, a0
     addi    a0, a0, -5
-    la      a1, str_oa32_ext
+    la      a1, str_boot_ext
     call    str_eq
     j       .Lext_ret
 
@@ -91,14 +91,14 @@ dos_has_oa32_ext:
     ret
 
 /* ============================================================================
- * Public: dos_try_launch_oa32(a0 = path_arg) -> a0 = 1 if handled, 0 if not
- *   If `path_arg` ends with `.oa32`, validates and launches it via the VRAM
- *   trampoline (never returning on success; printing an error and returning 1
- *   on pre-flight failure). Returns 0 if `path_arg` does not end with `.oa32`.
+ * Public: dos_launch_boot_image(a0 = path_arg)
+ *   Validates that `path_arg` has the `.boot` extension and is a valid `"OA32"`
+ *   image on `OasisFS`, then boots into it via the VRAM trampoline (never
+ *   returning on success; printing an error and returning on pre-flight error).
  * ============================================================================ */
-.global dos_try_launch_oa32
-.type   dos_try_launch_oa32, @function
-dos_try_launch_oa32:
+.global dos_launch_boot_image
+.type   dos_launch_boot_image, @function
+dos_launch_boot_image:
     addi    sp, sp, -48
     sw      ra, 44(sp)
     sw      s0, 40(sp)                  /* path_arg / head_lba */
@@ -110,13 +110,13 @@ dos_try_launch_oa32:
     sw      s6, 16(sp)                  /* running crc */
     mv      s0, a0
 
-    /* 1. Check .oa32 extension */
-    call    dos_has_oa32_ext
-    beqz    a0, .Llo_not_oa32
+    /* 1. Check .boot extension */
+    call    dos_has_boot_ext
+    beqz    a0, .Llo_bad_ext
 
     /* 2. Ensure OasisFS volume is mounted */
     call    dos_disk_ensure_mounted
-    bltz    a0, .Llo_handled
+    bltz    a0, .Llo_ret
 
     /* 3. Resolve path relative to CWD and open file */
     la      a0, dos_cwd_buf
@@ -235,47 +235,45 @@ dos_try_launch_oa32:
     li      t0, VIDEO_SPRITE_PAT_BASE
     jr      t0                          /* point of no return */
 
+.Llo_bad_ext:
+    la      a0, str_lo_bad_ext
+    call    dos_console_puts
+    j       .Llo_ret
+
 .Llo_is_dir:
     la      a0, str_lo_is_dir
     call    dos_console_puts
-    j       .Llo_handled
+    j       .Llo_ret
 
 .Llo_bad_magic:
     la      a0, str_lo_bad_magic
     call    dos_console_puts
-    j       .Llo_handled
+    j       .Llo_ret
 
 .Llo_bad_size:
     la      a0, str_lo_bad_size
     call    dos_console_puts
-    j       .Llo_handled
+    j       .Llo_ret
 
 .Llo_bad_range:
     la      a0, str_lo_bad_range
     call    dos_console_puts
-    j       .Llo_handled
+    j       .Llo_ret
 
 .Llo_bad_entry:
     la      a0, str_lo_bad_entry
     call    dos_console_puts
-    j       .Llo_handled
+    j       .Llo_ret
 
 .Llo_bad_crc:
     la      a0, str_lo_bad_crc
     call    dos_console_puts
-    j       .Llo_handled
+    j       .Llo_ret
 
 .Llo_err_io:
     li      a0, ERR_IO
 .Llo_err:
     call    dos_print_err
-
-.Llo_handled:
-    li      a0, 1
-    j       .Llo_ret
-
-.Llo_not_oa32:
-    li      a0, 0
 
 .Llo_ret:
     lw      s6, 16(sp)
@@ -529,9 +527,9 @@ dos_tramp_start:
 13:
     j       13b
 
-str_tr_sd:          .asciz "\r\nOasis32 DOS ERROR: SD read failed while loading .oa32.\r\n"
-str_tr_chain:       .asciz "\r\nOasis32 DOS ERROR: Corrupt OasisFS chain while loading .oa32.\r\n"
-str_tr_crc:         .asciz "\r\nOasis32 DOS ERROR: CRC-32 mismatch while loading .oa32.\r\n"
+str_tr_sd:          .asciz "\r\nOasis32 DOS ERROR: SD read failed while loading .boot image.\r\n"
+str_tr_chain:       .asciz "\r\nOasis32 DOS ERROR: Corrupt OasisFS chain while loading .boot image.\r\n"
+str_tr_crc:         .asciz "\r\nOasis32 DOS ERROR: CRC-32 mismatch while loading .boot image.\r\n"
 str_tr_reboot:      .asciz "\nPress any key to reboot...\n"
 
 .balign 4
@@ -541,13 +539,14 @@ dos_tramp_end:
  * Read-Only Strings & BSS Scratch (for pre-flight validation)
  * ============================================================================ */
 .section .rodata
-str_oa32_ext:       .asciz ".oa32"
-str_lo_is_dir:      .asciz "Cannot execute a directory.\n"
-str_lo_bad_magic:   .asciz "Invalid OA32 executable (bad magic header).\n"
-str_lo_bad_size:    .asciz "Invalid OA32 executable (size mismatch).\n"
-str_lo_bad_range:   .asciz "Invalid OA32 executable (load range outside User SRAM).\n"
-str_lo_bad_entry:   .asciz "Invalid OA32 executable (invalid entry address).\n"
-str_lo_bad_crc:     .asciz "Invalid OA32 executable (CRC-32 mismatch).\n"
+str_boot_ext:       .asciz ".boot"
+str_lo_bad_ext:     .asciz "Boot image must have a '.boot' extension.\n"
+str_lo_is_dir:      .asciz "Cannot boot a directory.\n"
+str_lo_bad_magic:   .asciz "Invalid OA32 boot image (bad magic header).\n"
+str_lo_bad_size:    .asciz "Invalid OA32 boot image (size mismatch).\n"
+str_lo_bad_range:   .asciz "Invalid OA32 boot image (load range outside User SRAM).\n"
+str_lo_bad_entry:   .asciz "Invalid OA32 boot image (invalid entry address).\n"
+str_lo_bad_crc:     .asciz "Invalid OA32 boot image (CRC-32 mismatch).\n"
 
 .section .bss
 .balign 4
