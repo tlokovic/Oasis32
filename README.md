@@ -1,7 +1,7 @@
 # Oasis32 — 32-bit RISC-V Retro-Inspired Computer
 
 <img src="images/assembled_left_side.jpg" width="30%" title="Oasis32 build, left side"> <img src="images/assembled_right_side.jpg" width="30%" title="Oasis32 build, right side"> <img src="images/assembled_closeup_reset.jpg" width="30%" title="Oasis32 build, closeup">
-<img src="images/splash_screenshot.jpg" width="30%" title="Oasis32 BIOS boot splash screen"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Oasis32 BIOS boot menu"> <img src="images/multiboot_screenshot.jpg" width="30%" title="Oasis32 MultiBoot">
+<img src="images/splash_screenshot.jpg" width="30%" title="Oasis32 BIOS boot splash screen"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Oasis32 BIOS boot menu">
 <img src="images/hardware_demo_screenshot.jpg" width="30%" title="Oasis32 Hardware Demo"> <img src="images/video_disable_screenshot.jpg" width="30%" title="Video Layer Disabling Demo"> <img src="images/paint_demo_screenshot.jpg" width="30%" title="Paint Demo">
 
 ## Overview
@@ -42,10 +42,12 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
   * **Three User-Controllable Status LEDs** (Red, Green, Blue)
   * **Piezo Buzzer** (PWM tone generation)
 * **Classic "Boot from Removable Disk" Vibe**
-  * No built-in OS: insert an SD card containing a disk image to boot into demos, utilities, games, or a custom OS
-  * Optional **MultiBoot** disk manager (`disks/multiboot`) for treating a single large-capacity SD card as a collection of smaller, isolated virtual disks
+  * No built-in OS: insert an SD card containing a bootable `.oa32` image to boot directly into demos, utilities, games, or an OS
+* **OasisFS (`OAFS`) & Oasis32 DOS**
+  * **OasisFS (`lib/oafs`):** Custom block-chained hierarchical filesystem starting at `LBA 2048` (leaving `LBA 0..2047` reserved for a bootable `.oa32` image). Uses doubly-linked 512-byte blocks, $O(1)$ formatting, and a 1,040-byte write-through RAM context.
+  * **Oasis32 DOS (`disks/dos`):** Single-tasking resident OS and split-pane shell (57-row scrollable console with 200-row scrollback, reverse-video CWD/status bar, 2-row command prompt with 16-entry history). Supports `OasisFS` directory/file commands (`ls`, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `cat`, `format`, `unformat`, `df`, `cls`, `help`), hot-swap disk detection, symmetric serial file transfer (`dl`/`ul` over `OAXF`), and launching `.oa32` executables from disk.
 * **Disk-image-over-serial for rapid development**
-  * Cross-assemble an Oasis32 disk image on a modern machine, then send it over USB serial to:
+  * Cross-assemble an Oasis32 disk image on a modern machine, then send it over USB serial (`OAXF`, via `tools/oaxf_send.py` or CMake `send_*` targets) to:
     * Boot directly from the received disk image; OR
     * Write the received disk image to an SD card for future use
 
@@ -76,7 +78,9 @@ Oasis32/
 ├── include/                # Public ABI contract shared by the BIOS and disks
 │   ├── abi/                #   Memory map, ecall IDs, device constants, keycodes, boot header
 │   └── ld/                 #   Shared linker script template
-├── disks/                  # Standalone bootable disk programs (.oa32)
+├── disks/                  # Standalone bootable disk programs (.oa32), including Oasis32 DOS
+├── lib/                    # Reusable user-space RISC-V static libraries (oafs, oaxf, path, strings)
+├── tools/                  # Host-side Python serial transfer utilities (OAXF)
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
 └── internal/               # Behind the curtain: RP2350 hardware & BIOS internals
     ├── docs/               #   Hardware, boot, execution model, video & memory architecture
@@ -89,7 +93,8 @@ Oasis32/
     * **The RISC-V Instruction Set Manual, Volume I, Unprivileged Architecture:** [PDF](https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf) | [Web](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html)
     * **The RISC-V ELF psABI Specification (ILP32):** [PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
   * [docs/Filesystem.md](docs/Filesystem.md) — OasisFS (`OAFS`) block-chained hierarchical filesystem specification and RISC-V library API (`lib/oafs`).
-  * [docs/DOS.md](docs/DOS.md) — OasisDOS resident operating system architecture, memory map, and `"OAEX"` executable design (draft).
+  * [docs/Paths.md](docs/Paths.md) — POSIX-style path syntax, normalization, resolution, and component iteration library (`lib/path`).
+  * [docs/DOS.md](docs/DOS.md) — Oasis32 DOS resident operating system architecture, memory map, and `"OAEX"` executable design (draft).
   * [docs/SerialTransfer.md](docs/SerialTransfer.md) — Oasis32 Serial Transfer Protocol (`OAXF`) specification for symmetric host ↔ Oasis32 file transfers.
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
@@ -98,11 +103,12 @@ Oasis32/
   * [internal/docs/VideoArchitecture.md](internal/docs/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
   * [internal/docs/MemoryMap.md](internal/docs/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
 
-## Demo Programs
+## Disk Images & Demo Programs
 
-Oasis32 comes with a collection of disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial. In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card. (Or, within MultiBoot, `Write active slot from serial` to write to one slot on a partitioned disk.)
+Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (`send_<target>`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
 
-* **[disks/multiboot](disks/multiboot):** A disk manager that treats a single large-capacity SD card as a collection of smaller, isolated 512 MiB virtual disk slots.
+* **[disks/dos](disks/dos):** Oasis32 DOS — resident shell, `OasisFS` file manager, `OAXF` serial file transfer (`dl`/`ul`), and `.oa32` executable launcher.
+* **[disks/oafs_test](disks/oafs_test):** Hardware integration test suite covering `oasis32_oafs`, `oasis32_path`, and `oasis32_strings`.
 * **[disks/hello_world](disks/hello_world):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
 * **[disks/paint_demo](disks/paint_demo):** An interactive paint program demonstrating the use of keyboard, mouse, sprites, and bitmap graphics.
 * **[disks/hardware_demo](disks/hardware_demo):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
