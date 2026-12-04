@@ -32,11 +32,11 @@
              │           (Free RAM / User Heap ↑)                      │
              │                                                         │
              │  Loaded "OAEX" Program (.text, .rodata, .data, .bss)    │
-0x2001_0000  ── OAEX_RAM_BASE (provisional: 64 KB OS reservation) ─────
+0x2001_0000  ── OAEX_RAM_BASE (= DOS OS Stack Top, 64 KB reservation) ─
              │  Oasis32 DOS Resident Region (64 KB, 0x2000_0000–0x2000_FFFF)
-             │    • Oasis32 DOS kernel, core shell, `oasis32_oafs`     │
+             │    • Oasis32 DOS private stack (sp = 0x2001_0000, grows ↓)
              │    • Resident `oafs_disk` context (1,040 B) & OS state  │
-             │    • Oasis32 DOS private stack                          │
+             │    • Oasis32 DOS kernel, core shell, `oasis32_oafs`     │
 0x2000_0000  ── USER_RAM_BASE ─────────────────────────────────────────
 ```
 
@@ -138,10 +138,29 @@ Because a boot image + recovery volume can grow beyond `USER_RAM_SIZE` (`456 KB`
 
 ### 4.2 Launching `"OAEX"` (Resident-OS Executable)
 
-1. Validate the `"OAEX"` header (format TBD: magic `"OAEX"`, load address `>= OAEX_RAM_BASE`, entry address, payload size, `.bss` size, CRC-32, flags).
-2. Read the payload through `oafs_file_read` into `[load_addr, load_addr + payload_size)` (strictly above `OAEX_RAM_BASE`), zero its `.bss` (or delegate to `_start`), and execute `fence.i`.
-3. Save `Oasis32 DOS`'s own callee-saved registers and OS stack pointer (`sp`), switch `sp = USER_STACK_TOP`, and `jalr` (call) the program's `entry_addr`.
-4. When the program executes `ret`, `Oasis32 DOS` restores its own stack and callee-saved state, inspects the return code in `a0`, and resumes `Oasis32 DOS`—no reset required.
+* **Header Format:** Structurally identical to the 32-byte `"OA32"` header (`include/abi/boot_header.h`) with a distinct magic word:
+  * `+0x00`: `magic` = `0x5845_414F` (ASCII `"OAEX"`)
+  * `+0x04`: `load_addr` (`>= OAEX_RAM_BASE`)
+  * `+0x08`: `entry_addr` (2-byte aligned, within `[load_addr, load_addr + payload_size)`)
+  * `+0x0C`: `payload_size` (`> 0`, `file_size == 32 + payload_size`, and `[load_addr, load_addr + payload_size) ⊆ [OAEX_RAM_BASE, USER_STACK_TOP)`)
+  * `+0x10`: `crc32` (IEEE 802.3 CRC-32 over the `payload_size` payload bytes)
+  * `+0x14..+0x1F`: `reserved` (`12` bytes, zeroed)
+  * `.bss` is not encoded in the header; just like `"OA32"`, an `"OAEX"` program's `_start` zeroes its own `[__bss_start, __bss_end)` if it uses `NOLOAD` `.bss`.
+* **Command & `PATH` Resolution:**
+  * **Bare command names** (`argv[0]` contains no `/`): check **built-ins → `CWD` → `/bin` → `/dos/bin`**. Missing `/bin` or `/dos/bin` directories are skipped silently.
+  * **Explicit paths** (`argv[0]` contains any `/`, relative or absolute): skip built-ins and `PATH`, resolving strictly against `CWD` (or `/` if absolute).
+  * **First-match stops:** Resolution stops at the first matching filesystem entry; if it is a directory (`OAFS_FLAG_DIR`) or lacks the `"OAEX"` magic header at offset `0`, DOS reports an error rather than continuing the search.
+  * **Unmounted disk:** Non-built-in commands (and explicit paths) fail immediately with the standard disk-status message without running `PATH` probes.
+  * **`argv[0]` preservation:** `argv[0]` is passed verbatim as typed by the user, not rewritten to the resolved path.
+* **Argument Passing (`argc` / `argv`):**
+  * DOS tokenizes the command line (`str_tokenize_next`) into a packed flat string arena (`<= 128` bytes for a 127-character prompt line, with no per-argument length cap) and a `NULL`-terminated pointer table `argv[0..argc]` (`argv[0]` = invoked command token, `argv[argc] == 0`), placed at the top of the user stack just below `USER_STACK_TOP`.
+  * `sp` is set below the `argv` block on a 16-byte-aligned boundary (`ILP32`), and entry receives standard C/RISC-V arguments in registers: **`a0 = argc`**, **`a1 = argv`**.
+* **Launch & Return Sequence:**
+  1. Validate the 32-byte `"OAEX"` header against `OAEX_RAM_BASE`, `USER_STACK_TOP`, and `oafs_file_stat` file length.
+  2. Read the payload through `oafs_file_read` into `[load_addr, load_addr + payload_size)`, verify its CRC-32, and execute `fence.i`.
+  3. Build the packed `argv` string arena and pointer table below `USER_STACK_TOP`, compute the 16-byte-aligned initial user `sp`, and verify the loaded image does not overlap the `argv` block.
+  4. Save `Oasis32 DOS`'s own callee-saved registers (`ra`, `s0`–`s11`) on DOS's private OS stack and store DOS's current `sp` into a resident static word (e.g., `dos_saved_os_sp`), then load `sp` (16-byte-aligned user stack below `argv`), `a0 = argc`, `a1 = argv`, and `jalr` (call) the program's `entry_addr`.
+  5. When the program executes `ret`, `Oasis32 DOS` stashes `a0` (exit code), reloads `sp` from `dos_saved_os_sp`, restores its callee-saved state from the OS stack, automatically disables response input mode (restoring the shell prompt and saved type-ahead line) and re-enables/redraws the DOS UI if disabled (§5.2), re-syncs disk state (§7.3), prints `"Exited with non-zero error status <val>"` if `a0 != 0`, and resumes `Oasis32 DOS`—no reset required.
 
 ---
 
@@ -202,20 +221,33 @@ While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAE
 
 ---
 
-## 6. Resident OS Syscall Interface (`a7 >= 0x0100`, Draft)
+## 6. Resident OS Syscall Interface (`a7 >= 0x0100`)
 
-`Oasis32 DOS` registers its syscall dispatcher with the BIOS via `BIOS_SYS_SET_OS_ECALL_HANDLER` (`include/abi/bios_abi.h`), handling `ecall` service IDs in the OS extension range (`a7 >= 0x0100`). Calls follow the standard Oasis32 `ecall` calling convention (`a0`–`a5` arguments, signed return code in `a0`, callee-saved registers preserved). Shared public DOS ABI headers (syscall IDs, `"OAEX"` header format, and `OAEX_RAM_BASE`) will live under `lib/dos/`. Exact service ID numbers are TBD.
+`Oasis32 DOS` registers its syscall dispatcher with the BIOS via `BIOS_SYS_SET_OS_ECALL_HANDLER` (`include/abi/bios_abi.h`), handling `ecall` service IDs in the OS extension range (`a7 >= 0x0100`). Calls follow the standard Oasis32 `ecall` calling convention (`a0`–`a5` arguments, signed return code in `a0`, callee-saved registers preserved).
 
-| Syscall (Provisional) | Arguments | Return (`a0`) | Behavior |
-| :--- | :--- | :--- | :--- |
-| **`dos_yield`** | *(none)* | `ERR_OK` (`0`) | Runs one cooperative UI servicing pass (drains buffered UI input, updates scrollback viewport and mouse cursor if UI is enabled). No-op when the DOS UI is disabled. |
-| **`dos_console_puts`** | `a0 = cstr_ptr` | `ERR_OK` or `ERR_INVALID_ARG` | Appends a NUL-terminated string to the 200-line scrollback buffer (updating visible rows `0..56` when UI is enabled without snapping back to the bottom if scrolled up) and services pending UI events. |
-| **`dos_set_gui_enabled`** | `a0 = enabled` (`0` = off, nonzero = on) | `ERR_OK` (`0`) | Disables or enables the `Oasis32 DOS` split-pane UI. Disabling hands display/input ownership to the active `"OAEX"` program; enabling redraws the split-pane UI from resident state. |
-| **`dos_set_response_enabled`** | `a0 = enabled` (`0` = off, nonzero = on)<br>`a1 = prompt_cstr` (`0` = keep default) | `ERR_OK` or `ERR_INVALID_ARG` | Enables or disables interactive response input in the command pane (§5.1). Enabling saves the user's shell type-ahead line, sets the optional custom prompt prefix, and enables `Enter`; disabling restores the shell prompt and saved type-ahead line. |
-| **`dos_read_response`** | `a0 = dst_buf`<br>`a1 = dst_size` | `a0 = len` (`>= 0`) or `< 0` | Blocking: services UI until the user submits a response (allowing empty `Enter`, `len = 0`), copies the NUL-terminated string into `dst_buf`, and clears the pending latch. Requires response input to be enabled. |
-| **`dos_try_read_response`** | `a0 = dst_buf`<br>`a1 = dst_size` | `a0 = len` (`>= 0`), `ERR_EMPTY`, or `< 0` | Non-blocking: services UI once; if a pending response is latched, copies it into `dst_buf` and returns its length (`>= 0`), otherwise returns `ERR_EMPTY`. |
+Shared public DOS ABI definitions live in **`lib/dos/include/dos_abi.h`** (pure `#define` constants usable from both `.S` assembly and `.ld.S` linker scripts: `OAEX_RAM_BASE`, `OAEX_RAM_SIZE`, `OAEX_HEADER_MAGIC`, `DOS_USER_FS_SUPER_LBA`, and the `DOS_*` syscall IDs below) alongside the `"OAEX"` linker script template **`lib/dos/ld/oaex_payload.ld.S`**.
 
-*(Built-in commands such as `format` call the same internal response-input functions directly before the `ecall` dispatcher is exposed in Milestone 5. Future expansion: `dos_console_putc`, `OasisFS` file-handle services, `dos_get_cwd`/`dos_set_cwd`, and `dos_exit`.)*
+Service IDs are grouped in 16-ID subsystem blocks mirroring `include/abi/bios_abi.h`:
+
+| ID (`a7`) | Syscall Constant | Arguments | Return (`a0`) | Behavior |
+| :---: | :--- | :--- | :--- | :--- |
+| `0x0100` | **`DOS_SYS_YIELD`** | *(none)* | `ERR_OK` (`0`) | Runs one cooperative UI servicing pass (drains buffered UI input, updates scrollback viewport and mouse cursor if UI is enabled). No-op when the DOS UI is disabled. |
+| `0x0110` | **`DOS_CONSOLE_PUTS`** | `a0 = cstr_ptr` | `ERR_OK` or `ERR_INVALID_ARG` | Appends a NUL-terminated string to the 200-line scrollback buffer (updating visible rows `0..56` when UI is enabled without snapping back to the bottom if scrolled up) and services pending UI events. |
+| `0x0111` | **`DOS_SET_GUI_ENABLED`** | `a0 = enabled` (`0` = off, nonzero = on) | `ERR_OK` (`0`) | Disables or enables the `Oasis32 DOS` split-pane UI. Disabling hands display/input ownership to the active `"OAEX"` program; enabling redraws the split-pane UI from resident state. |
+| `0x0120` | **`DOS_RESPONSE_SET_ENABLED`** | `a0 = enabled` (`0` = off, nonzero = on)<br>`a1 = prompt_cstr` (`0` = keep default) | `ERR_OK` or `ERR_INVALID_ARG` | Enables or disables interactive response input in the command pane (§5.1). Enabling saves the user's shell type-ahead line, sets the optional custom prompt prefix, and enables `Enter`; disabling restores the shell prompt and saved type-ahead line. |
+| `0x0121` | **`DOS_RESPONSE_READ`** | `a0 = dst_buf`<br>`a1 = dst_size` | `a0 = len` (`>= 0`) or `< 0` | Blocking: services UI until the user submits a response (allowing empty `Enter`, `len = 0`), copies the NUL-terminated string into `dst_buf`, and clears the pending latch. Requires response input to be enabled. |
+| `0x0122` | **`DOS_RESPONSE_TRY_READ`** | `a0 = dst_buf`<br>`a1 = dst_size` | `a0 = len` (`>= 0`), `ERR_EMPTY`, or `< 0` | Non-blocking: services UI once; if a pending response is latched, copies it into `dst_buf` and returns its length (`>= 0`), otherwise returns `ERR_EMPTY`. Requires response input to be enabled. |
+| `0x0130` | **`DOS_GET_CWD`** | `a0 = dst_buf`<br>`a1 = dst_size` | `a0 = len` (`>= 0`) or `< 0` | Copies the current working directory (NUL-terminated) into `dst_buf`. Returns `ERR_NO_DEVICE` if no volume is mounted, or `ERR_INVALID_ARG` if `dst_buf` is invalid or too small. |
+| `0x0131` | **`DOS_SET_CWD`** | `a0 = path_cstr` | `ERR_OK` or `< 0` | Resolves `path_cstr` (relative to current CWD or absolute), verifies it exists as a directory on the mounted user volume (without calling `BIOS_SD_INIT`), updates DOS's CWD, and refreshes the row-57 separator bar when the DOS UI is enabled. |
+
+#### Validation, Error & Cleanup Contract
+* **Unknown Service IDs:** Any unrecognized `a7 >= 0x0100` returns `ERR_UNSUPPORTED` (`-1`).
+* **Pointer Bounds:** All caller pointers are validated before dereferencing (`NULL` or out-of-range pointers return `ERR_INVALID_ARG`). Read-only string inputs (`cstr_ptr`, `prompt_cstr`, `path_cstr`) must lie within Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`); writable caller output buffers (`dst_buf` with `dst_size > 0`) must lie strictly within `[OAEX_RAM_BASE, USER_STACK_TOP)` so a buggy `"OAEX"` program cannot ask DOS to overwrite its own resident RAM.
+* **Response-Input Edge Cases:** Calling `DOS_RESPONSE_READ` or `DOS_RESPONSE_TRY_READ` while response mode is disabled returns `ERR_INVALID_ARG`. If `dst_size` is too small to hold the submitted response plus its NUL terminator, DOS returns `ERR_INVALID_ARG` (leaving the pending latch intact or cleared consistently without overflowing `dst_buf`).
+* **Dispatcher Stack Convention:** The registered `ecall` dispatcher runs directly on the caller's (user) stack as a standard `ILP32` function (`ProgrammersReference.md §4.4`), preserving `s0`–`s11`, `gp`, `tp`, and restoring `sp` before `ret`—no stack switch is performed on `ecall` entry/exit, keeping nested BIOS/OS `ecall`s naturally re-entrant.
+* **Automatic Cleanup on Exit:** When an `"OAEX"` program returns (`ret`), DOS unconditionally disables response input mode (restoring the shell prompt and saved type-ahead line) and re-enables/redraws the DOS UI if it was left disabled.
+
+*(Future expansion: `DOS_SYS_EXIT`, `DOS_SYS_VERSION`, `DOS_CONSOLE_PUTC`, and `OasisFS` file-handle services.)*
 
 ---
 
@@ -225,7 +257,7 @@ While an `"OA32"` launch vacates RAM and surrenders the entire machine, an `"OAE
 
 On power-on or reset (booted from SD `LBA 0` or loaded over serial without a card inserted):
 
-1. `Oasis32 DOS` initializes the split-pane UI and registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`, Milestone 5).
+1. `Oasis32 DOS` switches `sp` to its private OS stack (`sp = OAEX_RAM_BASE` = `0x2001_0000`, growing downward inside `0x2000_0000`–`0x2000_FFFF`), zeroes `.bss`, initializes the split-pane UI, and registers its `ecall` dispatcher (`BIOS_SYS_SET_OS_ECALL_HANDLER`, Milestone 6).
 2. `Oasis32 DOS` probes `BIOS_SD_STATUS` and performs an initial mount pass (§7.2):
    * If a valid `OasisFS` volume is present at `DOS_USER_FS_SUPER_LBA` (`65536`), CWD starts at `"/"`.
    * If no card is inserted (e.g., Boot from serial) or the card is unformatted (`OAFS_ERR_NOT_OAFS`), the shell starts cleanly with `<no disk>` or `<unformatted>` in the separator bar (ready for card insertion or `format`).
@@ -248,8 +280,8 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
 
 * **Idle at the DOS Prompt:** `Oasis32 DOS` owns `BIOS_SD_INIT` and `oafs_disk`. The shell's 60 Hz idle loop polls `BIOS_SD_STATUS`: pulling a card immediately invalidates `oafs_disk`, resets CWD to `"/"`, and displays `<no disk>`; inserting a card automatically runs `BIOS_SD_INIT` + `oafs_disk_open` and mounts it at `"/"` (or `<unformatted>`). Every filesystem command also validates disk state before executing.
 * **While an `"OAEX"` Program Runs (GUI Enabled or Disabled):**
-  * `Oasis32 DOS` **never** calls `BIOS_SD_INIT` inside `dos_yield`, `dos_console_puts`, or `dos_set_gui_enabled`—preventing unexpected blocking stalls and ensuring DOS never clears the BIOS removal latch (`SD_STATUS_READY`) out from under an `"OAEX"` program holding its own `oafs_disk`.
-  * When the DOS GUI is enabled, `dos_poll_ui` may still check non-blocking `BIOS_SD_STATUS`: if `SD_STATUS_READY == 0`, DOS marks itself unmounted, resets its CWD to `"/"`, and updates the separator bar to `<no disk>` / `<unmounted>`. *(Thus a physical card removal is the only event that can change DOS's CWD during a DOS syscall while an `"OAEX"` program runs.)*
+  * `Oasis32 DOS` **never** calls `BIOS_SD_INIT` inside any DOS syscall (`DOS_SYS_YIELD`, `DOS_CONSOLE_PUTS`, `DOS_SET_GUI_ENABLED`, `DOS_SET_CWD`, etc.)—preventing unexpected blocking stalls and ensuring DOS never clears the BIOS removal latch (`SD_STATUS_READY`) out from under an `"OAEX"` program holding its own `oafs_disk`.
+  * When the DOS GUI is enabled, `dos_poll_ui` may still check non-blocking `BIOS_SD_STATUS`: if `SD_STATUS_READY == 0`, DOS marks itself unmounted, resets its CWD to `"/"`, and updates the separator bar to `<no disk>` / `<unmounted>`. *(Thus a physical card removal or an explicit `DOS_SET_CWD` call are the only events that can change DOS's CWD while an `"OAEX"` program runs.)*
 * **On Return (`ret`) from an `"OAEX"` Program:**
   * `Oasis32 DOS` **always re-syncs its disk state**—even if `SD_STATUS_READY` stayed `1`—because an unsandboxed `"OAEX"` program may have mutated the volume (invalidating DOS's cached superblock/sector in `oafs_disk`) or deleted DOS's CWD.
   * DOS checks `BIOS_SD_STATUS`, runs `BIOS_SD_INIT` if `PRESENT && !READY`, re-opens `oafs_disk` via `oafs_disk_open`, verifies its saved CWD still exists as a directory (falling back to `"/"` if not or if the card was removed during execution), and redraws the separator bar.
@@ -304,9 +336,13 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
    * Populate the initial recovery volume mirroring the target output tree: `/dos`, `/dos/helpfiles`, `/dos/helpfiles/help.txt` (default `help` text), and `/dos/bin` (empty directory ready for Milestone 6 `"OAEX"` utilities).
    * Implement the resident `install` command (borrowing `OAEX_RAM_BASE` for a second `oafs_disk` + copy buffer to recursively merge `/` from `LBA 128` → `LBA 65536` with create-dirs / overwrite-files semantics; §3.3), and update `help` to read `/dos/helpfiles/help.txt` from the user volume with a compact built-in fallback.
 - [ ] **Milestone 6 — `"OAEX"` Launching, `PATH` Resolution & Resident OS Syscalls:**
-   * Finalize the `"OAEX"` binary header format, publish shared OS ABI definitions under `lib/dos/`, and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` (producing `.oa32_exe` on the host) alongside `oasis32_add_disk_executable`.
-   * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`, `dos_set_response_enabled`, `dos_read_response`, `dos_try_read_response`) and `"OAEX"` resident launch/return (§4.2).
-   * Use **no filename extension** on Oasis32 for `"OAEX"` executables (relying on the in-file `"OAEX"` magic header at offset `0` to verify file type) and implement fixed executable `PATH` resolution for bare command names: `CWD` → `/bin` (user-installed tools) → `/dos/bin` (OS-installed tools).
+   * Publish shared OS ABI definitions in `lib/dos/include/dos_abi.h` (`OAEX_RAM_BASE`, `OAEX_RAM_SIZE`, `OAEX_HEADER_MAGIC` = `0x5845_414F`, `DOS_USER_FS_SUPER_LBA` = `65536`, and `DOS_*` syscall IDs `0x0100`–`0x0131`) and linker script template `lib/dos/ld/oaex_payload.ld.S` (structurally identical to `"OA32"` with 12 reserved zero bytes and `_start`-owned `.bss` zeroing; §4.2), plus a host CMake helper targeting `OAEX_RAM_BASE` (producing `.oa32_exe` on the host) alongside `oasis32_add_disk_executable`.
+   * Switch DOS's boot stack in `disks/dos/main.S` to its private OS stack (`sp = OAEX_RAM_BASE` = `0x2001_0000`, growing downward strictly inside DOS's 64 KB window; §2, §7.1).
+   * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`, running directly on the caller's stack per `ProgrammersReference.md §4.4`) with the §6 syscalls (`DOS_SYS_YIELD`, `DOS_CONSOLE_PUTS`, `DOS_SET_GUI_ENABLED`, `DOS_RESPONSE_SET_ENABLED`, `DOS_RESPONSE_READ`, `DOS_RESPONSE_TRY_READ`, `DOS_GET_CWD`, `DOS_SET_CWD`) and pointer/error validation.
+   * Implement `"OAEX"` resident launch/return (§4.2): save DOS's callee-saved registers on the OS stack and store OS `sp` in a resident static word (`dos_saved_os_sp`), pass `argc`/`argv` in registers (`a0 = argc`, `a1 = argv`) backed by a packed string arena (`<= 128` B) and `NULL`-terminated pointer table at the top of the user stack below `USER_STACK_TOP` (with 16-byte-aligned `sp`), reload `dos_saved_os_sp` on `ret`, perform automatic UI/response-mode cleanup and disk re-sync (§7.3), and print `"Exited with non-zero error status <val>"` when `a0 != 0`.
+   * Use **no filename extension** on Oasis32 for `"OAEX"` executables (relying on the in-file `"OAEX"` magic header at offset `0` to verify file type) and implement fixed executable `PATH` resolution (§4.2):
+     * Bare command names (no `/`) search **built-ins → `CWD` → `/bin` → `/dos/bin`** (silently skipping missing `/bin` or `/dos/bin` directories); any `/` in `argv[0]` disables built-in and `PATH` lookup and resolves strictly as a path.
+     * Resolution stops at the first matching entry and reports an error if it is a directory or not a valid `"OAEX"` executable; unmounted disks fail immediately on non-built-in commands; `argv[0]` is passed verbatim as typed.
 
 ### Post-MVP Enhancements
 - [ ] **Externalized `/dos/bin` Utilities:** Move cold built-in commands (`dl`, `ul`, `df`, etc.) out of resident RAM into extensionless `"OAEX"` binaries under `/dos/bin`, packaged in the recovery volume and deployed by `install` (§3).
