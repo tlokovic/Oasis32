@@ -51,18 +51,69 @@
 
 ---
 
-## 3. Resident vs. Transient ("Smuggled") Built-In Commands
+## 3. Boot-Region Bundle (`"OABU"`) & Smuggled Assets / Utilities
 
-Because `LBA 0..2047` reserves a full **1 MiB** for the boot region while the resident `Oasis32 DOS` kernel occupies only tens of kilobytes, `Oasis32 DOS` can stay feature-rich without bloating its resident RAM reservation:
+Because `LBA 0..2047` reserves a full **1 MiB** for the boot region while the resident `Oasis32 DOS` kernel occupies only tens of kilobytes, `Oasis32 DOS` keeps its resident RAM footprint small by smuggling read-only assets (such as `banner.txt` and `help.txt`) and cold transient utilities (`format.oaex`, `dl.oaex`, `ul.oaex`, etc.) in a tiny read-only mini-filesystem immediately following the resident `"OA32"` image inside `LBA 0..2047`:
 
 * **Resident Core Commands:** A small set of fast, always-needed operations (e.g., `cd`, `ls`, basic navigation/launch) live directly inside the resident `Oasis32 DOS` region (`0x2000_0000`–`OAEX_RAM_BASE - 1`).
-* **Transient Built-In Commands (Smuggled in `LBA 0..2047`):** Less-frequently-used OS utilities (e.g., `format`, `copy`, `stat`, serial uploader, hex dump, disk checker) can be packaged in the boot region *outside* the BIOS-loaded `"OA32"` payload size—so the BIOS only loads the small resident kernel at boot.
-* **On-Demand Execution:** When a transient built-in command is invoked, `Oasis32 DOS` reads it from the boot region into the Transient Program Area (`OAEX_RAM_BASE`, using the same launch path as a regular `"OAEX"` executable), runs it, and discards it on return.
+* **Smuggled Assets & Transient Utilities (`LBA N..2047`):** Large static text (`banner.txt`, `help.txt`) and less-frequently-used utilities are packaged in `LBA 0..2047` *outside* the BIOS-loaded `"OA32"` `payload_size`—so the BIOS loads only the compact resident kernel at boot.
+* **On-Demand Access:** At runtime, `Oasis32 DOS` streams smuggled text straight from SD sectors to the console (using zero permanent RAM) and, once `"OAEX"` launching exists, loads transient `.oaex` utilities into `OAEX_RAM_BASE`, runs them, and discards them on return.
 * **Benefits:**
-  * Maximizes free RAM for user `"OAEX"` programs that coexist with `Oasis32 DOS`. *(For `"OA32"` launches, the OS vacates User SRAM completely regardless.)*
-  * Built-in utilities remain available even on a freshly formatted or empty `OasisFS` volume, without cluttering the user's filesystem, and upgrade atomically with `Oasis32 DOS`.
+  * Maximizes free RAM for user `"OAEX"` programs that coexist with `Oasis32 DOS`.
+  * Built-in assets and utilities remain available even on a freshly formatted or empty `OasisFS` volume, never clutter the user's filesystem, and upgrade atomically with `Oasis32 DOS`.
 
-*(Exact boot-region bundle layout and build packaging details are TBD.)*
+### 3.1 On-Disk Layout (`"OABU"` v1)
+
+```text
+LBA 0 .. N-1     : Resident Oasis32 DOS ("OA32" header + resident payload, zero-padded to 512 B)
+LBA N            : Boot Bundle Directory Sector ("OABU" header + up to 15 × 32-byte entries)
+LBA N+1 .. M     : Contiguous, sector-aligned embedded file payloads (each starts on a 512 B LBA)
+LBA M+1 .. 2047  : Unused reserved boot space (M < 2048)
+LBA 2048         : OasisFS Superblock ("OAFS") — untouched!
+```
+
+* **Locating `LBA N` Without Hardcoded Offsets:** `Oasis32 DOS` computes `bundle_dir_lba = (32 + __payload_size + 511) >> 9` directly from its own linker-exported `__payload_size` symbol. If DOS was booted via **Boot from serial** with no matching SD card seated (or a different card), `LBA N` fails the `"OABU"` magic check and DOS gracefully degrades (skipping the startup banner and printing a compact fallback help line).
+
+#### Directory Sector Header (`LBA N`, Bytes `0x00..0x0F`)
+
+| Byte Offset | Size | Type | Field | Description |
+| :---: | :---: | :---: | :--- | :--- |
+| `0x00` | 4 B | `uint32_t` | `magic` | Magic identifier `0x5542_414F` (ASCII `"OABU"`, little-endian). |
+| `0x04` | 4 B | `uint32_t` | `version` | Bundle format version (`1`). |
+| `0x08` | 4 B | `uint32_t` | `entry_count` | Number of active entries (`0..15` in a single-sector directory). |
+| `0x0C` | 4 B | `uint32_t` | `reserved` | Reserved (`0` in v1). |
+
+#### Directory Entry Layout (`LBA N`, Bytes `0x10..0x1FF`, `32` Bytes Each)
+
+| Byte Offset | Size | Type | Field | Description |
+| :---: | :---: | :---: | :--- | :--- |
+| `0x00` | 4 B | `uint32_t` | `start_lba` | Absolute SD LBA of the first 512-byte sector of this file (`N+1 <= start_lba <= 2047`). |
+| `0x04` | 4 B | `uint32_t` | `size_bytes` | Exact file length in bytes (trailing bytes in the final sector are zero-padded). |
+| `0x08` | 4 B | `uint32_t` | `crc32` | IEEE 802.3 CRC-32 over the `size_bytes` payload (or `0` if unchecked). |
+| `0x0C` | 20 B | `char[20]` | `name` | NUL-terminated ASCII asset name (`1..19` chars, case-sensitive, zero-padded; e.g., `"banner.txt"`, `"help.txt"`, `"format.oaex"`). |
+
+### 3.2 Streaming BIOS Deployment & Host Packaging
+
+Because a boot bundle can grow beyond `USER_RAM_SIZE` (`456 KB`, up to the full `1 MiB` reserved boot region), the BIOS serial loader leverages OAXF v1's stop-and-wait flow control (`READY` per `<= 512`-byte chunk) rather than buffering the entire bundle in RAM:
+
+* **`boot_write_sd` (Streaming OAXF → SD):**
+  1. Validates `total_size >= 32` and `ceil(total_size / 512) <= sd_capacity` (no `USER_RAM_SIZE` cap on `total_size`).
+  2. Buffers the first `32 + payload_size` bytes (the resident `"OA32"` image) into `USER_RAM_BASE`, validates the `"OA32"` header (`total_size >= 32 + payload_size`) and IEEE CRC-32 **before writing a single sector to SD** (cancelling via `OAXF_CTRL_CANCEL` on any mismatch).
+  3. Writes the resident sectors from `USER_RAM_BASE` to `LBA 0..K-1`, then streams all remaining OAXF chunks (`total_size - (32 + payload_size)` bytes) through a 512-byte sector accumulator directly to `BIOS_SD_WRITE` between `READY` ACKs (zero UART FIFO overrun risk).
+* **`boot_from_serial` (RAM-Only Compatibility):**
+  * Buffers and verifies the first `32 + payload_size` bytes into `USER_RAM_BASE`, then cleanly drains and discards any trailing bundle chunks (sending `READY` so `oaxf_send.py` succeeds) before jumping to `entry_addr`. Thus the same bundled `dos.oa32` works with both `Write disk from serial` and `Boot from serial`.
+* **Host Packager (`cmake/pack_boot_bundle.py`):**
+  * Runs as a `POST_BUILD` step on `dos.oa32`: pads the CRC-32-stamped resident `.oa32` to `LBA N`, appends the `"OABU"` directory sector and each sector-aligned asset (`banner.txt`, `help.txt`, etc.), and asserts `M < 2048`.
+
+### 3.3 Proposed DOS Runtime Bundle API (`disks/dos/bundle.S`)
+
+Internal RISC-V `ILP32` API (zero permanent `.bss`; uses caller-supplied 512-byte sector buffers or `cmd_io_buf`):
+
+| Function | Arguments (`a0`–`a3`) | Returns (`a0`–`a3`) | Behavior & Errors |
+| :--- | :--- | :--- | :--- |
+| **`dos_bundle_find`** | `a0 = name_cstr`<br>`a1 = sector_buf` (`512` B) | `a0 = ERR_OK` or `< 0`<br>`a1 = start_lba`<br>`a2 = size_bytes`<br>`a3 = crc32` | Computes `bundle_dir_lba`, reads `LBA N` into `sector_buf` via `BIOS_SD_READ`, validates `"OABU"` v1 header and bounds (`start_lba + ceil(size/512) <= 2048`), and searches `entry_count` entries for `name_cstr`. Returns `ERR_NO_DEVICE`, `ERR_IO`, or `OAFS_ERR_NOT_FOUND` on miss/absent bundle. |
+| **`dos_bundle_read`** | `a0 = start_lba`<br>`a1 = dst_buf`<br>`a2 = size_bytes`<br>`a3 = sector_buf` (`512` B) | `a0 = ERR_OK` or `< 0` | Streams `size_bytes` from contiguous sectors starting at `start_lba` into `[dst_buf, dst_buf + size_bytes)` (used later to load transient `.oaex` commands into `OAEX_RAM_BASE`). |
+| **`dos_bundle_cat`** | `a0 = name_cstr` | `a0 = ERR_OK` or `< 0` | Convenience helper: calls `dos_bundle_find(name_cstr, cmd_io_buf)` and streams `size_bytes` in 512-byte chunks straight to `dos_console_puts` (used for startup `banner.txt` and `help` command `help.txt`). |
 
 ---
 
@@ -240,9 +291,13 @@ Because `OasisFS` (`oafs_disk`) is strictly write-through and `BIOS_SD_STATUS` (
 - [x] **Milestone 4 — `"OA32"` Launching:**
    * Check built-in commands first; otherwise resolve the command token as an explicit path (relative to CWD, or absolute if starting with `/`) requiring the `.oa32` extension (no search path or tab completion yet) and verify the `"OA32"` in-file magic header.
    * Launch `"OA32"` executables via the VRAM trampoline in take-over-the-machine mode (§4.1). Requires no OS syscalls.
-- [ ] **Milestone 5 — `"OAEX"` Launching & Resident OS Syscalls:**
+- [ ] **Milestone 5 — Boot-Region Bundle (`"OABU"`) & Streaming BIOS Serial Writer:**
+   * Upgrade BIOS `oaxf_rx.S` / `bootloader.S` to stream OAXF transfers larger than `USER_RAM_SIZE` in `boot_write_sd` (validating the resident `"OA32"` header + CRC-32 before writing `LBA 0`, then streaming trailing bundle sectors directly to SD between `READY` ACKs) and drain trailing bundle bytes cleanly in `boot_from_serial` (§3.2).
+   * Add `cmake/pack_boot_bundle.py` to package sector-aligned assets into an `"OABU"` v1 bundle appended to `dos.oa32` within `LBA 0..2047` (§3.1).
+   * Implement `disks/dos/bundle.S` (`dos_bundle_find`, `dos_bundle_read`, `dos_bundle_cat`; §3.3) and move `banner.txt` and `help.txt` out of resident `.rodata` into the boot bundle.
+- [ ] **Milestone 6 — `"OAEX"` Launching & Resident OS Syscalls:**
    * Finalize the `"OAEX"` binary header format, publish shared OS ABI definitions under `lib/dos/`, and add a host CMake/linker-script helper targeting `OAEX_RAM_BASE` alongside `oasis32_add_disk_executable`.
-   * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`) and `.oaex` resident launch/return (§4.2).
+   * Implement the `BIOS_SYS_SET_OS_ECALL_HANDLER` dispatcher (`a7 >= 0x0100`) with the §6 syscalls (`dos_yield`, `dos_console_puts`, `dos_set_gui_enabled`, `dos_set_response_enabled`, `dos_read_response`, `dos_try_read_response`) and `.oaex` resident launch/return (§4.2).
 
 ### Post-MVP Enhancements
 - [ ] **Transient ("Smuggled") Built-In Commands:** Move cold built-ins (`format`, `dl`, `ul`, etc.) out of resident RAM into `LBA 0..2047` using the `"OAEX"` loader (§3).
