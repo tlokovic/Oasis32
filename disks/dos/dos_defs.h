@@ -66,9 +66,9 @@
  * Disk Partition Map & Transient Program Area (docs/DOS.md §2 & §3.1)
  * ---------------------------------------------------------------------------- */
 #define DOS_OAEX_RAM_BASE           0x20010000  /* 64 KB resident DOS window */
-#define DOS_RECOVERY_FS_SUPER_LBA   128         /* Recovery OAFS volume (64 KB) */
+#define DOS_INSTALL_FS_SUPER_LBA    128         /* Install OAFS volume (64 KB) */
 #define DOS_USER_FS_SUPER_LBA       65536       /* User OAFS volume (32 MiB) */
-#define DOS_RECOVERY_FS_MAX_SECTORS (DOS_USER_FS_SUPER_LBA - DOS_RECOVERY_FS_SUPER_LBA)
+#define DOS_INSTALL_FS_MAX_SECTORS  (DOS_USER_FS_SUPER_LBA - DOS_INSTALL_FS_SUPER_LBA)
 
 /* ----------------------------------------------------------------------------
  * Disk Lifecycle States (docs/DOS.md §7.2)

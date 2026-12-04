@@ -8,9 +8,9 @@ Oasis32 DOS Built-In Commands:
   cat <path>                Print contents of a regular file
   dl <path>                 Receive file from host over serial OAXF
   ul <path>                 Send file to host over serial OAXF
-  format [-f] [-label <l>]  Format OasisFS volume (preserves LBA 0..65535)
+  format [-f] [-label <l>]  Format user volume (preserves LBA 0..65535)
   unformat [-f]             Zero boot header & superblocks (0, 128, 65536)
-  install                   Install /dos files from recovery volume
+  install                   Install /dos files from install volume
   restart [image.boot]      Reboot Oasis32, or boot an OA32 .boot image
   df                        Display volume label and disk space stats
   cls                       Clear console screen and scrollback

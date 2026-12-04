@@ -334,8 +334,8 @@ cmd_help:
 
 /* ============================================================================
  * Built-In: install
- *   Recursively merges `/` from the read-only recovery `OasisFS` volume at
- *   `DOS_RECOVERY_FS_SUPER_LBA` (128) onto the mounted user volume (`65536`),
+ *   Recursively merges `/` from the read-only install `OasisFS` volume at
+ *   `DOS_INSTALL_FS_SUPER_LBA` (128) onto the mounted user volume (`65536`),
  *   creating directories and overwriting matching files while preserving all
  *   other user files. Borrows transient scratch RAM at `DOS_OAEX_RAM_BASE`.
  * ============================================================================ */
@@ -374,12 +374,12 @@ cmd_install:
     call    dos_disk_ensure_mounted
     bltz    a0, .Linst_ret
 
-    /* Open recovery volume at LBA 128 into temporary src_disk at OAEX_RAM_BASE */
+    /* Open install volume at LBA 128 into temporary src_disk at OAEX_RAM_BASE */
     li      a0, INST_SRC_DISK
-    li      a1, DOS_RECOVERY_FS_SUPER_LBA
+    li      a1, DOS_INSTALL_FS_SUPER_LBA
     call    oafs_disk_open
     li      t0, OAFS_ERR_NOT_OAFS
-    beq     a0, t0, .Linst_no_recovery
+    beq     a0, t0, .Linst_no_vol
     bltz    a0, .Linst_err
 
     /* Enforce strict region isolation: sector_count <= 65408 */
@@ -387,10 +387,10 @@ cmd_install:
     li      a1, 0
     call    oafs_disk_get_info
     bltz    a0, .Linst_err
-    li      t0, DOS_RECOVERY_FS_MAX_SECTORS
+    li      t0, DOS_INSTALL_FS_MAX_SECTORS
     bgtu    a1, t0, .Linst_bad_bounds
 
-    /* Seed depth-0 frame with root dirs of recovery & user volumes */
+    /* Seed depth-0 frame with root dirs of install & user volumes */
     li      s0, 0
     li      s1, INST_DIR_STACK
     li      s2, 0                       /* files_installed */
@@ -411,7 +411,7 @@ cmd_install:
     sb      zero, 0(t0)
 
 .Linst_loop:
-    /* Read next active entry from current recovery directory */
+    /* Read next active entry from current install-volume directory */
     addi    a0, s1, INST_FRAME_OFF_SRC
     li      a1, INST_NAME_BUF
     call    oafs_dir_read
@@ -586,8 +586,8 @@ cmd_install:
     call    dos_console_puts
     j       .Linst_ret
 
-.Linst_no_recovery:
-    la      a0, str_inst_no_rec
+.Linst_no_vol:
+    la      a0, str_inst_no_vol
     call    dos_console_puts
     j       .Linst_ret
 
@@ -1345,7 +1345,7 @@ cmd_unformat:
     ecall
     bltz    a0, .Lunf_err
 
-    li      a0, DOS_RECOVERY_FS_SUPER_LBA
+    li      a0, DOS_INSTALL_FS_SUPER_LBA
     la      a1, cmd_io_buf
     li      a7, BIOS_SD_WRITE
     ecall
@@ -2005,8 +2005,8 @@ str_inst_pfx:           .asciz "Installing "
 str_inst_done1:         .asciz "Install complete ("
 str_inst_done2:         .asciz " files, "
 str_inst_done3:         .asciz " dirs).\n"
-str_inst_no_rec:        .asciz "No recovery volume found at LBA 128.\n"
-str_inst_bad_bnd:       .asciz "Recovery volume exceeds reserved region.\n"
+str_inst_no_vol:        .asciz "No install volume found at LBA 128.\n"
+str_inst_bad_bnd:       .asciz "Install volume exceeds reserved region.\n"
 str_inst_conflict:      .asciz "Install conflict: file/directory type mismatch.\n"
 
 /* ============================================================================

@@ -11,13 +11,13 @@
 | **Max Data Chunk** | `512` bytes per packet (`496` B recommended for `OAFS` streams; `512` B for raw sectors) |
 | **Integrity Check** | `CRC-16/CCITT-FALSE` (poly `0x1021`, init `0xFFFF`, check `"123456789"` = `0x29B1`) |
 
-This document specifies **`OAXF`**, a minimal, symmetric, stop-and-wait serial transfer protocol used to transfer arbitrary files (bootable `"OA32"` images, `"OA32"` + smuggled-command boot bundles, `"OAEX"` executables, text files, and raw binaries) in **either direction** between a host computer and Oasis32.
+This document specifies **`OAXF`**, a minimal, symmetric, stop-and-wait serial transfer protocol used to transfer arbitrary files (bootable `"OA32"` images, `"OA32"` + install-volume boot bundles, `"OAEX"` executables, text files, and raw binaries) in **either direction** between a host computer and Oasis32.
 
 ---
 
 ## 1. Design Philosophy & Goals
 
-* **Payload-Agnostic Exact Length:** Transfers any byte stream of length `0 .. 2^32 - 1` without inspecting file headers or padding the tail (unlike classic XMODEM's `0x1A` padding). Works identically for `"OA32"` images, `"OA32"` boot bundles with trailing smuggled commands, `"OAEX"` executables, plain text, and arbitrary binary files.
+* **Payload-Agnostic Exact Length:** Transfers any byte stream of length `0 .. 2^32 - 1` without inspecting file headers or padding the tail (unlike classic XMODEM's `0x1A` padding). Works identically for `"OA32"` images, `"OA32"` boot bundles with a trailing install volume, `"OAEX"` executables, plain text, and arbitrary binary files.
 * **Built-In Flow Control Without Hardware Handshaking:** Oasis32's USB-serial bridge runs at `115200 8N1` with no `RTS/CTS` or `XON/XOFF`. Because SD card writes (`BIOS_SD_WRITE` / `oafs_file_write`) can stall for tens of milliseconds, the sender always waits for the receiver's `READY` byte after every packet—guaranteeing zero UART RX overflows even when streaming multi-megabyte files directly to SD.
 * **Symmetric (Host ↔ Oasis32):** The exact same protocol works for uploading from host to Oasis32 (BIOS boot-region writer, `OasisDOS` file upload) and downloading from Oasis32 to host (`OasisDOS` backups).
 * **Simple Bare-Metal Implementation:** Fixed little-endian binary framing, one 16-bit CRC routine, and three single-byte receiver control codes (`READY`, `RETRY`, `CANCEL`).

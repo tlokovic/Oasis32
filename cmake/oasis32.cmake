@@ -219,21 +219,21 @@ function(oasis32_add_disk_executable TARGET_NAME)
 endfunction()
 
 # ----------------------------------------------------------------------------
-# oasis32_add_recovery_bundle(
+# oasis32_add_install_bundle(
 #     TARGET <target>
 #     [SUPER_LBA <128>]
 #     [MAX_END_LBA <65536>]
-#     [LABEL <DOS_RECOVERY>]
+#     [LABEL <DOS_INSTALL>]
 #     [DIRS <abs_dir> ...]
 #     [FILES "<abs_dest>|<host_src>" ...]
 #     [DEPENDS <extra_target_or_file> ...]
 # )
 #
 # Declaratively packages a `KERNEL_ONLY` disk executable together with a
-# read-only OasisFS recovery volume into `<target>.oa32_boot` and creates
+# read-only OasisFS install volume into `<target>.oa32_boot` and creates
 # `<target>_bundle` (ALL) + `send_<target>`.
 # ----------------------------------------------------------------------------
-function(oasis32_add_recovery_bundle)
+function(oasis32_add_install_bundle)
     cmake_parse_arguments(
         BUNDLE
         ""
@@ -243,7 +243,7 @@ function(oasis32_add_recovery_bundle)
     )
 
     if (NOT BUNDLE_TARGET)
-        message(FATAL_ERROR "oasis32_add_recovery_bundle: TARGET is required")
+        message(FATAL_ERROR "oasis32_add_install_bundle: TARGET is required")
     endif()
     if (NOT BUNDLE_SUPER_LBA)
         set(BUNDLE_SUPER_LBA 128)
@@ -252,7 +252,7 @@ function(oasis32_add_recovery_bundle)
         set(BUNDLE_MAX_END_LBA 65536)
     endif()
     if (NOT BUNDLE_LABEL)
-        set(BUNDLE_LABEL "DOS_RECOVERY")
+        set(BUNDLE_LABEL "DOS_INSTALL")
     endif()
 
     if (NOT Python3_EXECUTABLE)
@@ -261,11 +261,11 @@ function(oasis32_add_recovery_bundle)
 
     set(_pack_script "${OASIS32_ROOT}/cmake/pack_boot_bundle.py")
     set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
-    set(_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_recovery_manifest.txt")
+    set(_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_install_manifest.txt")
     set(_kernel_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_kernel.oa32_boot")
     set(_output_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}.oa32_boot")
 
-    set(_manifest_content "# Auto-generated Oasis32 recovery volume manifest\n")
+    set(_manifest_content "# Auto-generated Oasis32 install volume manifest\n")
     foreach(_d IN LISTS BUNDLE_DIRS)
         string(APPEND _manifest_content "DIR ${_d}\n")
     endforeach()
@@ -303,7 +303,7 @@ function(oasis32_add_recovery_bundle)
             "${_manifest_path}"
             ${_file_deps}
             ${BUNDLE_DEPENDS}
-        COMMENT "Packing ${BUNDLE_TARGET}.oa32_boot (resident kernel + read-only OAFS recovery volume)"
+        COMMENT "Packing ${BUNDLE_TARGET}.oa32_boot (resident kernel + read-only OAFS install volume)"
         VERBATIM
     )
 

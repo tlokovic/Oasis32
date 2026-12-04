@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package an Oasis32 resident boot kernel + read-only OasisFS recovery volume.
+"""Package an Oasis32 resident boot kernel + read-only OasisFS install volume.
 
 Combines a CRC-32-stamped resident "OA32" boot image (LBA 0..super_lba-1,
 zero-padded) with a freshly generated read-only OasisFS (OAFS) v1 volume
@@ -206,13 +206,13 @@ def build_superblock(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Pack Oasis32 boot kernel + read-only OAFS recovery volume.")
+    ap = argparse.ArgumentParser(description="Pack Oasis32 boot kernel + read-only OAFS install volume.")
     ap.add_argument("--kernel", required=True, help="CRC-32-stamped resident .oa32_boot kernel")
-    ap.add_argument("--manifest", required=True, help="Recovery volume manifest file")
+    ap.add_argument("--manifest", required=True, help="Install volume manifest file")
     ap.add_argument("--output", required=True, help="Output bundled .oa32_boot path")
-    ap.add_argument("--super-lba", type=int, default=128, help="Recovery volume superblock LBA (default: 128)")
+    ap.add_argument("--super-lba", type=int, default=128, help="Install volume superblock LBA (default: 128)")
     ap.add_argument("--max-end-lba", type=int, default=65536, help="Exclusive upper LBA bound (default: 65536)")
-    ap.add_argument("--label", default="DOS_RECOVERY", help="Recovery volume label (default: DOS_RECOVERY)")
+    ap.add_argument("--label", default="DOS_INSTALL", help="Install volume label (default: DOS_INSTALL)")
     args = ap.parse_args()
 
     if args.super_lba < 1 or args.max_end_lba <= args.super_lba + 1:
@@ -244,7 +244,7 @@ def main() -> None:
     first_unchained_lba = assign_lbas(root, data_lba)
     if first_unchained_lba > args.max_end_lba:
         sys.exit(
-            f"error: recovery volume end LBA ({first_unchained_lba}) exceeds "
+            f"error: install volume end LBA ({first_unchained_lba}) exceeds "
             f"max-end-lba ({args.max_end_lba})"
         )
 
@@ -263,7 +263,7 @@ def main() -> None:
 
     print(
         f"pack_boot_bundle: kernel={len(kernel)} B (padded to LBA {args.super_lba}), "
-        f"recovery OAFS LBA {args.super_lba}..{first_unchained_lba - 1} "
+        f"install OAFS LBA {args.super_lba}..{first_unchained_lba - 1} "
         f"({sector_count} sectors), total={len(out_bytes)} B -> {args.output}"
     )
 
