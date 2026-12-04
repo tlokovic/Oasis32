@@ -160,48 +160,53 @@ _bios_oaxf_crc16:
     ret
 
 /* ============================================================================
- * Public: boot_oaxf_recv_to_ram(a0 = dst_buf, a1 = max_len, a2 = first_byte)
+ * Streaming OAXF v1 Receiver Session Layout (16 bytes, 4-byte aligned)
+ *   0x00 : total_size   (u32)
+ *   0x04 : remaining    (u32)
+ *   0x08 : expected_seq (u32, low 16 bits used)
+ *   0x0C : need_ready   (u32, 1 = transmit READY before next packet / EOF)
+ * ============================================================================ */
+#define BOAXF_OFF_TOTAL_SIZE        0x00
+#define BOAXF_OFF_REMAINING         0x04
+#define BOAXF_OFF_EXPECTED_SEQ      0x08
+#define BOAXF_OFF_NEED_READY        0x0C
+
+/* ============================================================================
+ * Public: boot_oaxf_begin(a0 = sess, a1 = max_len, a2 = first_byte)
  *         -> a0 = total_size (>= 32) on OK, or BOOT_OAXF_ERR_* (< 0)
  *
- * Receives a complete file over OAXF v1 into `[dst_buf, dst_buf + total_size)`
- * using `first_byte` as byte 0 of the Start Packet. Transmits the final READY
- * before returning success, or transmits CANCEL before returning any error.
+ * Receives and validates the 12-byte OAXF Start Packet using `first_byte` as
+ * byte 0, verifies `32 <= total_size <= max_len`, and initializes `sess` with
+ * `need_ready = 1` (deferred READY so the caller can perform validation or
+ * cancel before requesting chunk 0). On error, transmits CANCEL first.
  * ============================================================================ */
-.global boot_oaxf_recv_to_ram
-.type   boot_oaxf_recv_to_ram, @function
-boot_oaxf_recv_to_ram:
-    /* Stack layout (64 B, 16-byte aligned):
-     *   0..11  : 12-byte Start Packet / 4-byte Data Header + 2-byte CRC16
-     *   16..47 : saved s0..s7, ra
-     */
-    addi    sp, sp, -64
-    sw      ra, 60(sp)
-    sw      s0, 56(sp)                  /* dst_ptr */
-    sw      s1, 52(sp)                  /* max_len / remaining */
-    sw      s2, 48(sp)                  /* total_size */
-    sw      s3, 44(sp)                  /* retry_count */
-    sw      s4, 40(sp)                  /* expected_seq (16-bit) */
-    sw      s5, 36(sp)                  /* chunk_len */
+.global boot_oaxf_begin
+.type   boot_oaxf_begin, @function
+boot_oaxf_begin:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)                  /* sess */
+    sw      s1, 36(sp)                  /* max_len */
+    sw      s2, 32(sp)                  /* total_size */
+    sw      s3, 28(sp)                  /* retry_count */
 
-    mv      s0, a0                      /* s0 = dst_buf */
-    mv      s1, a1                      /* s1 = max_len */
-    li      s3, 0                       /* s3 = retry_count */
+    mv      s0, a0
+    mv      s1, a1
+    li      s3, 0
 
-    /* ------------------------------------------------------------------------
-     * 1. Receive & validate 12-byte Start Packet
-     * ------------------------------------------------------------------------ */
-    sb      a2, 0(sp)                   /* byte 0 already read by caller */
+    /* Receive remaining 11 bytes of Start Packet into sp+0..11 */
+    sb      a2, 0(sp)
     addi    a0, sp, 1
     li      a1, OAXF_START_SIZE - 1
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lox_cancel_timeout
-    j       .Lox_check_start
+    bnez    a0, .Lob_cancel_timeout
+    j       .Lob_check_start
 
-.Lox_retry_start:
+.Lob_retry_start:
     addi    s3, s3, 1
     li      t0, OAXF_MAX_RETRIES
-    bgtu    s3, t0, .Lox_cancel_retries
+    bgtu    s3, t0, .Lob_cancel_retries
 
     call    _bios_oaxf_drain_idle
     li      a0, OAXF_CTRL_RETRY
@@ -211,137 +216,206 @@ boot_oaxf_recv_to_ram:
     li      a1, OAXF_START_SIZE
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lox_cancel_timeout
+    bnez    a0, .Lob_cancel_timeout
 
-.Lox_check_start:
-    /* Check magic == "OAXF", flags == 0, and CRC-16 over bytes 0..9 */
+.Lob_check_start:
     lw      t0, 0(sp)
     li      t1, OAXF_MAGIC
-    bne     t0, t1, .Lox_retry_start
+    bne     t0, t1, .Lob_retry_start
 
     lhu     t0, 8(sp)
-    bnez    t0, .Lox_retry_start
+    bnez    t0, .Lob_retry_start
 
     li      a0, OAXF_CRC16_INIT
     mv      a1, sp
     li      a2, 10
     call    _bios_oaxf_crc16
     lhu     t0, 10(sp)
-    bne     a0, t0, .Lox_retry_start
+    bne     a0, t0, .Lob_retry_start
 
     /* Valid Start Packet: verify 32 <= total_size <= max_len */
-    lw      s2, 4(sp)                   /* s2 = total_size */
+    lw      s2, 4(sp)
     li      t0, BOOT_HEADER_SIZE
-    bltu    s2, t0, .Lox_cancel_size
-    bgtu    s2, s1, .Lox_cancel_size
+    bltu    s2, t0, .Lob_cancel_size
+    bgtu    s2, s1, .Lob_cancel_size
 
-    /* Accept transfer: transmit READY to request chunk 0 */
+    /* Initialize streaming session (defer READY until first next_chunk) */
+    sw      s2, BOAXF_OFF_TOTAL_SIZE(s0)
+    sw      s2, BOAXF_OFF_REMAINING(s0)
+    sw      zero, BOAXF_OFF_EXPECTED_SEQ(s0)
+    li      t0, 1
+    sw      t0, BOAXF_OFF_NEED_READY(s0)
+
+    mv      a0, s2
+    j       .Lob_ret
+
+.Lob_cancel_timeout:
+    li      a0, OAXF_CTRL_CANCEL
+    call    _bios_oaxf_tx_byte
+    li      a0, BOOT_OAXF_ERR_TIMEOUT
+    j       .Lob_ret
+
+.Lob_cancel_retries:
+    li      a0, OAXF_CTRL_CANCEL
+    call    _bios_oaxf_tx_byte
+    li      a0, BOOT_OAXF_ERR_RETRIES
+    j       .Lob_ret
+
+.Lob_cancel_size:
+    li      a0, OAXF_CTRL_CANCEL
+    call    _bios_oaxf_tx_byte
+    li      a0, BOOT_OAXF_ERR_TOO_LARGE
+
+.Lob_ret:
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size boot_oaxf_begin, . - boot_oaxf_begin
+
+
+/* ============================================================================
+ * Public: boot_oaxf_next_chunk(a0 = sess, a1 = dst_buf)
+ *         -> a0 = chunk_len (1..512), 0 on EOF (final READY sent),
+ *            or BOOT_OAXF_ERR_* (< 0, CANCEL sent)
+ *
+ * Transmits any deferred READY, then receives one verified Data Packet into
+ * `dst_buf` (which must hold at least 512 bytes). Leaves `need_ready = 1` so
+ * the caller can validate or write to SD while the host waits for READY.
+ * ============================================================================ */
+.global boot_oaxf_next_chunk
+.type   boot_oaxf_next_chunk, @function
+boot_oaxf_next_chunk:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)                  /* sess */
+    sw      s1, 36(sp)                  /* dst_buf */
+    sw      s2, 32(sp)                  /* remaining */
+    sw      s3, 28(sp)                  /* retry_count */
+    sw      s4, 24(sp)                  /* expected_seq */
+    sw      s5, 20(sp)                  /* chunk_len */
+
+    mv      s0, a0
+    mv      s1, a1
+
+    /* Send deferred READY for previous packet (or Start Packet) */
+    lw      t0, BOAXF_OFF_NEED_READY(s0)
+    beqz    t0, .Lon_check_eof
+    sw      zero, BOAXF_OFF_NEED_READY(s0)
     li      a0, OAXF_CTRL_READY
     call    _bios_oaxf_tx_byte
 
-    /* ------------------------------------------------------------------------
-     * 2. Receive Data Packets until remaining == 0
-     * ------------------------------------------------------------------------ */
-    mv      s1, s2                      /* s1 = remaining */
-    li      s3, 0                       /* s3 = retry_count */
-    li      s4, 0                       /* s4 = expected_seq */
+.Lon_check_eof:
+    lw      s2, BOAXF_OFF_REMAINING(s0)
+    beqz    s2, .Lon_eof
 
-.Lox_chunk_loop:
-    beqz    s1, .Lox_done_ok
+    lw      s4, BOAXF_OFF_EXPECTED_SEQ(s0)
+    li      s3, 0
 
+.Lon_rx_loop:
     /* Read 4-byte Data Header: seq (u16) + len (u16) */
     mv      a0, sp
     li      a1, OAXF_DATA_HDR_SIZE
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lox_cancel_timeout
+    bnez    a0, .Lon_cancel_timeout
 
     lhu     t0, 0(sp)                   /* seq */
     slli    t1, s4, 16
     srli    t1, t1, 16
-    bne     t0, t1, .Lox_retry_chunk
+    bne     t0, t1, .Lon_retry_chunk
 
     lhu     s5, 2(sp)                   /* chunk_len */
-    beqz    s5, .Lox_retry_chunk
+    beqz    s5, .Lon_retry_chunk
     li      t0, OAXF_MAX_CHUNK
-    bgtu    s5, t0, .Lox_retry_chunk
-    bgtu    s5, s1, .Lox_retry_chunk
+    bgtu    s5, t0, .Lon_retry_chunk
+    bgtu    s5, s2, .Lon_retry_chunk
 
-    /* Read chunk_len payload bytes directly into s0 */
-    mv      a0, s0
+    /* Read chunk_len payload bytes into dst_buf */
+    mv      a0, s1
     mv      a1, s5
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lox_cancel_timeout
+    bnez    a0, .Lon_cancel_timeout
 
     /* Read 2-byte CRC-16 into sp+4 */
     addi    a0, sp, 4
     li      a1, 2
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lox_cancel_timeout
+    bnez    a0, .Lon_cancel_timeout
 
     /* Verify CRC-16 over 4-byte header + chunk_len payload */
     li      a0, OAXF_CRC16_INIT
     mv      a1, sp
     li      a2, OAXF_DATA_HDR_SIZE
     call    _bios_oaxf_crc16
-    mv      a1, s0
+    mv      a1, s1
     mv      a2, s5
     call    _bios_oaxf_crc16
 
     lhu     t0, 4(sp)
-    bne     a0, t0, .Lox_retry_chunk
+    bne     a0, t0, .Lon_retry_chunk
 
-    /* Chunk valid: advance pointers & send READY (final ACK if remaining==0) */
-    add     s0, s0, s5
-    sub     s1, s1, s5
+    /* Chunk valid: update session and defer READY until next call */
+    sub     s2, s2, s5
     addi    s4, s4, 1
-    li      s3, 0
+    sw      s2, BOAXF_OFF_REMAINING(s0)
+    sw      s4, BOAXF_OFF_EXPECTED_SEQ(s0)
+    li      t0, 1
+    sw      t0, BOAXF_OFF_NEED_READY(s0)
 
-    li      a0, OAXF_CTRL_READY
-    call    _bios_oaxf_tx_byte
-    j       .Lox_chunk_loop
+    mv      a0, s5
+    j       .Lon_ret
 
-.Lox_retry_chunk:
+.Lon_retry_chunk:
     addi    s3, s3, 1
     li      t0, OAXF_MAX_RETRIES
-    bgtu    s3, t0, .Lox_cancel_retries
+    bgtu    s3, t0, .Lon_cancel_retries
 
     call    _bios_oaxf_drain_idle
     li      a0, OAXF_CTRL_RETRY
     call    _bios_oaxf_tx_byte
-    j       .Lox_chunk_loop
+    j       .Lon_rx_loop
 
-.Lox_done_ok:
-    mv      a0, s2                      /* return total_size */
-    j       .Lox_ret
+.Lon_eof:
+    li      a0, 0
+    j       .Lon_ret
 
-.Lox_cancel_timeout:
+.Lon_cancel_timeout:
     li      a0, OAXF_CTRL_CANCEL
     call    _bios_oaxf_tx_byte
     li      a0, BOOT_OAXF_ERR_TIMEOUT
-    j       .Lox_ret
+    j       .Lon_ret
 
-.Lox_cancel_retries:
+.Lon_cancel_retries:
     li      a0, OAXF_CTRL_CANCEL
     call    _bios_oaxf_tx_byte
     li      a0, BOOT_OAXF_ERR_RETRIES
-    j       .Lox_ret
 
-.Lox_cancel_size:
-    li      a0, OAXF_CTRL_CANCEL
-    call    _bios_oaxf_tx_byte
-    li      a0, BOOT_OAXF_ERR_TOO_LARGE
-
-.Lox_ret:
-    lw      s5, 36(sp)
-    lw      s4, 40(sp)
-    lw      s3, 44(sp)
-    lw      s2, 48(sp)
-    lw      s1, 52(sp)
-    lw      s0, 56(sp)
-    lw      ra, 60(sp)
-    addi    sp, sp, 64
+.Lon_ret:
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
     ret
-.size boot_oaxf_recv_to_ram, . - boot_oaxf_recv_to_ram
+.size boot_oaxf_next_chunk, . - boot_oaxf_next_chunk
+
+
+/* ============================================================================
+ * Public: boot_oaxf_cancel()
+ *   Transmits OAXF_CTRL_CANCEL (0x18) to abort an active transfer cleanly.
+ * ============================================================================ */
+.global boot_oaxf_cancel
+.type   boot_oaxf_cancel, @function
+boot_oaxf_cancel:
+    li      a0, OAXF_CTRL_CANCEL
+    j       _bios_oaxf_tx_byte
+.size boot_oaxf_cancel, . - boot_oaxf_cancel

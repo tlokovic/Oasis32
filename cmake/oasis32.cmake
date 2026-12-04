@@ -146,6 +146,10 @@ endfunction()
 #   oasis32_add_disk_executable(<target> <src1.S> [<src2.S> ...])
 function(oasis32_add_disk_executable TARGET_NAME)
     set(_sources ${ARGN})
+    list(FIND _sources "KERNEL_ONLY" _kernel_only_idx)
+    if (NOT _kernel_only_idx EQUAL -1)
+        list(REMOVE_AT _sources ${_kernel_only_idx})
+    endif()
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _disk_ld
@@ -188,19 +192,129 @@ function(oasis32_add_disk_executable TARGET_NAME)
     set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
     set(_send_oa32_script "${OASIS32_ROOT}/tools/oaxf_send.py")
 
+    if (_kernel_only_idx EQUAL -1)
+        set(_img_name "${TARGET_NAME}.oa32_boot")
+    else()
+        set(_img_name "${TARGET_NAME}_kernel.oa32_boot")
+    endif()
+
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
         COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
-        COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32_boot
-        COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32_boot
-        COMMENT "Generating ${TARGET_NAME}.dis and CRC-stamped ${TARGET_NAME}.oa32_boot disk image"
+        COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+        COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+        COMMENT "Generating ${TARGET_NAME}.dis and CRC-stamped ${_img_name} disk image"
         VERBATIM
     )
 
-    add_custom_target(send_${TARGET_NAME}
-        DEPENDS ${TARGET_NAME}
-        COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.oa32_boot
-        COMMENT "Sending ${TARGET_NAME}.oa32_boot to Oasis32 over UART0"
+    if (_kernel_only_idx EQUAL -1)
+        add_custom_target(send_${TARGET_NAME}
+            DEPENDS ${TARGET_NAME}
+            COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+            COMMENT "Sending ${_img_name} to Oasis32 over UART0"
+            USES_TERMINAL
+            VERBATIM
+        )
+    endif()
+endfunction()
+
+# ----------------------------------------------------------------------------
+# oasis32_add_recovery_bundle(
+#     TARGET <target>
+#     [SUPER_LBA <128>]
+#     [MAX_END_LBA <65536>]
+#     [LABEL <DOS_RECOVERY>]
+#     [DIRS <abs_dir> ...]
+#     [FILES "<abs_dest>|<host_src>" ...]
+#     [DEPENDS <extra_target_or_file> ...]
+# )
+#
+# Declaratively packages a `KERNEL_ONLY` disk executable together with a
+# read-only OasisFS recovery volume into `<target>.oa32_boot` and creates
+# `<target>_bundle` (ALL) + `send_<target>`.
+# ----------------------------------------------------------------------------
+function(oasis32_add_recovery_bundle)
+    cmake_parse_arguments(
+        BUNDLE
+        ""
+        "TARGET;SUPER_LBA;MAX_END_LBA;LABEL"
+        "DIRS;FILES;DEPENDS"
+        ${ARGN}
+    )
+
+    if (NOT BUNDLE_TARGET)
+        message(FATAL_ERROR "oasis32_add_recovery_bundle: TARGET is required")
+    endif()
+    if (NOT BUNDLE_SUPER_LBA)
+        set(BUNDLE_SUPER_LBA 128)
+    endif()
+    if (NOT BUNDLE_MAX_END_LBA)
+        set(BUNDLE_MAX_END_LBA 65536)
+    endif()
+    if (NOT BUNDLE_LABEL)
+        set(BUNDLE_LABEL "DOS_RECOVERY")
+    endif()
+
+    if (NOT Python3_EXECUTABLE)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    endif()
+
+    set(_pack_script "${OASIS32_ROOT}/cmake/pack_boot_bundle.py")
+    set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
+    set(_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_recovery_manifest.txt")
+    set(_kernel_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_kernel.oa32_boot")
+    set(_output_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}.oa32_boot")
+
+    set(_manifest_content "# Auto-generated Oasis32 recovery volume manifest\n")
+    foreach(_d IN LISTS BUNDLE_DIRS)
+        string(APPEND _manifest_content "DIR ${_d}\n")
+    endforeach()
+
+    set(_file_deps "")
+    foreach(_f IN LISTS BUNDLE_FILES)
+        string(APPEND _manifest_content "FILE ${_f}\n")
+        string(FIND "${_f}" "|" _sep_pos)
+        if (NOT _sep_pos EQUAL -1)
+            math(EXPR _src_start "${_sep_pos} + 1")
+            string(SUBSTRING "${_f}" ${_src_start} -1 _src_path)
+            # Only add plain paths (non-genex) directly to file DEPENDS;
+            # built-target genex outputs are tracked via BUNDLE_DEPENDS.
+            string(FIND "${_src_path}" "$<" _genex_pos)
+            if (_genex_pos EQUAL -1)
+                list(APPEND _file_deps "${_src_path}")
+            endif()
+        endif()
+    endforeach()
+
+    file(GENERATE OUTPUT "${_manifest_path}" CONTENT "${_manifest_content}")
+
+    add_custom_command(
+        OUTPUT "${_output_img}"
+        COMMAND ${Python3_EXECUTABLE} "${_pack_script}"
+            --kernel "${_kernel_img}"
+            --manifest "${_manifest_path}"
+            --output "${_output_img}"
+            --super-lba ${BUNDLE_SUPER_LBA}
+            --max-end-lba ${BUNDLE_MAX_END_LBA}
+            --label "${BUNDLE_LABEL}"
+        DEPENDS
+            ${BUNDLE_TARGET}
+            "${_pack_script}"
+            "${_manifest_path}"
+            ${_file_deps}
+            ${BUNDLE_DEPENDS}
+        COMMENT "Packing ${BUNDLE_TARGET}.oa32_boot (resident kernel + read-only OAFS recovery volume)"
+        VERBATIM
+    )
+
+    add_custom_target(${BUNDLE_TARGET}_bundle ALL
+        DEPENDS "${_output_img}"
+    )
+
+    add_custom_target(send_${BUNDLE_TARGET}
+        DEPENDS ${BUNDLE_TARGET}_bundle
+        COMMAND ${Python3_EXECUTABLE} "${_send_script}" "${_output_img}"
+        COMMENT "Sending ${BUNDLE_TARGET}.oa32_boot to Oasis32 over UART0"
         USES_TERMINAL
         VERBATIM
     )

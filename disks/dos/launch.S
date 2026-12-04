@@ -165,10 +165,10 @@ dos_launch_boot_image:
     lw      s3, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
     lw      s4, BOOT_HEADER_OFF_CRC32(t0)
 
-    /* payload_size > 0 and file_size == 32 + payload_size */
+    /* payload_size > 0 and file_size >= 32 + payload_size (allows bundled images) */
     beqz    s3, .Llo_bad_size
     addi    t1, s3, BOOT_HEADER_SIZE
-    bne     s5, t1, .Llo_bad_size
+    bltu    s5, t1, .Llo_bad_size
 
     /* load_addr in [USER_RAM_BASE, USER_STACK_TOP) and no wrap-around */
     li      t1, USER_RAM_BASE

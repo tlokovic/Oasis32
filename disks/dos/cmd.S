@@ -264,14 +264,358 @@ cmd_cls:
 
 /* ============================================================================
  * Built-In: help
+ *   Reads and prints `/dos/helpfiles/help.txt` from the mounted user volume.
+ *   Falls back cleanly to a compact built-in help summary if the card is
+ *   absent, unformatted, or `install` has not been run yet.
  * ============================================================================ */
 cmd_help:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-    la      a0, str_help_text
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)                  /* last_byte printed */
+    li      s0, 0
+
+    call    dos_disk_poll
+    la      t0, dos_disk_state
+    lw      t1, 0(t0)
+    li      t2, DOS_DISK_MOUNTED
+    bne     t1, t2, .Lhlp_fallback
+
+    la      a0, str_help_path
+    la      a1, cmd_file
+    call    dos_fs_open_path
+    bltz    a0, .Lhlp_fallback
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lhlp_fallback
+
+.Lhlp_read_loop:
+    la      a0, cmd_file
+    la      a1, cmd_io_buf
+    li      a2, SD_SECTOR_SIZE
+    call    oafs_file_read
+    bltz    a0, .Lhlp_fallback
+    beqz    a0, .Lhlp_eof
+
+    la      t0, cmd_io_buf
+    add     t1, t0, a0
+    sb      zero, 0(t1)
+    lbu     s0, -1(t1)
+    li      t2, 0x20
+.Lhlp_san_loop:
+    lbu     t3, 0(t0)
+    bnez    t3, 1f
+    sb      t2, 0(t0)
+1:
+    addi    t0, t0, 1
+    bltu    t0, t1, .Lhlp_san_loop
+
+    la      a0, cmd_io_buf
     call    dos_console_puts
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
+    li      a0, 0
+    call    dos_poll_ui
+    j       .Lhlp_read_loop
+
+.Lhlp_eof:
+    beqz    s0, .Lhlp_ret
+    li      t0, 0x0A
+    beq     s0, t0, .Lhlp_ret
+    li      a0, 0x0A
+    call    dos_console_putc
+    j       .Lhlp_ret
+
+.Lhlp_fallback:
+    la      a0, str_help_fallback
+    call    dos_console_puts
+
+.Lhlp_ret:
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+
+/* ============================================================================
+ * Built-In: install
+ *   Recursively merges `/` from the read-only recovery `OasisFS` volume at
+ *   `DOS_RECOVERY_FS_SUPER_LBA` (128) onto the mounted user volume (`65536`),
+ *   creating directories and overwriting matching files while preserving all
+ *   other user files. Borrows transient scratch RAM at `DOS_OAEX_RAM_BASE`.
+ * ============================================================================ */
+#define INST_SRC_DISK               (DOS_OAEX_RAM_BASE + 0x0000)
+#define INST_COPY_BUF               (DOS_OAEX_RAM_BASE + 0x0410)
+#define INST_COPY_BUF_SIZE          4096
+#define INST_PATH_BUF               (DOS_OAEX_RAM_BASE + 0x1410)
+#define INST_DIR_STACK              (DOS_OAEX_RAM_BASE + 0x1510)
+#define INST_MAX_DEPTH              16
+#define INST_FRAME_SIZE             32
+#define INST_FRAME_OFF_SRC          0
+#define INST_FRAME_OFF_DST          12
+#define INST_FRAME_OFF_PATH_LEN     24
+#define INST_TMP_SRC                (DOS_OAEX_RAM_BASE + 0x1710)
+#define INST_TMP_DST                (DOS_OAEX_RAM_BASE + 0x1720)
+#define INST_NAME_BUF               (DOS_OAEX_RAM_BASE + 0x1730)
+
+cmd_install:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)                  /* depth (0..INST_MAX_DEPTH-1) */
+    sw      s1, 36(sp)                  /* cur frame ptr */
+    sw      s2, 32(sp)                  /* files_installed */
+    sw      s3, 28(sp)                  /* dirs_installed */
+    sw      s4, 24(sp)                  /* child head_lba */
+    sw      s5, 20(sp)                  /* child flags */
+    sw      s6, 16(sp)                  /* new_path_len */
+
+    li      t0, 1
+    beq     a0, t0, .Linst_check_disk
+    la      a0, str_usage_install
+    call    dos_console_puts
+    j       .Linst_ret
+
+.Linst_check_disk:
+    call    dos_disk_ensure_mounted
+    bltz    a0, .Linst_ret
+
+    /* Open recovery volume at LBA 128 into temporary src_disk at OAEX_RAM_BASE */
+    li      a0, INST_SRC_DISK
+    li      a1, DOS_RECOVERY_FS_SUPER_LBA
+    call    oafs_disk_open
+    li      t0, OAFS_ERR_NOT_OAFS
+    beq     a0, t0, .Linst_no_recovery
+    bltz    a0, .Linst_err
+
+    /* Enforce strict region isolation: sector_count <= 65408 */
+    li      a0, INST_SRC_DISK
+    li      a1, 0
+    call    oafs_disk_get_info
+    bltz    a0, .Linst_err
+    li      t0, DOS_RECOVERY_FS_MAX_SECTORS
+    bgtu    a1, t0, .Linst_bad_bounds
+
+    /* Seed depth-0 frame with root dirs of recovery & user volumes */
+    li      s0, 0
+    li      s1, INST_DIR_STACK
+    li      s2, 0                       /* files_installed */
+    li      s3, 0                       /* dirs_installed */
+
+    li      a0, INST_SRC_DISK
+    addi    a1, s1, INST_FRAME_OFF_SRC
+    call    oafs_file_open_root
+    bltz    a0, .Linst_err
+
+    la      a0, dos_oafs_disk
+    addi    a1, s1, INST_FRAME_OFF_DST
+    call    oafs_file_open_root
+    bltz    a0, .Linst_err
+
+    sw      zero, INST_FRAME_OFF_PATH_LEN(s1)
+    li      t0, INST_PATH_BUF
+    sb      zero, 0(t0)
+
+.Linst_loop:
+    /* Read next active entry from current recovery directory */
+    addi    a0, s1, INST_FRAME_OFF_SRC
+    li      a1, INST_NAME_BUF
+    call    oafs_dir_read
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Linst_pop_dir
+    bltz    a0, .Linst_err
+
+    mv      s4, a1                      /* child head_lba */
+    mv      s5, a2                      /* child flags */
+
+    /* Build full path string: INST_PATH_BUF[0..base_len] + "/" + name */
+    lw      t0, INST_FRAME_OFF_PATH_LEN(s1)
+    li      t1, INST_PATH_BUF
+    add     t2, t1, t0                  /* dst cursor */
+    li      t3, PATH_SEP
+    sb      t3, 0(t2)
+    addi    t2, t2, 1
+    addi    s6, t0, 1                   /* new_path_len */
+
+    li      t4, INST_NAME_BUF
+.Linst_cat_name:
+    lbu     t5, 0(t4)
+    beqz    t5, .Linst_cat_done
+    li      t6, PATH_BUF_SIZE - 1
+    bgeu    s6, t6, .Linst_path_long
+    sb      t5, 0(t2)
+    addi    t2, t2, 1
+    addi    t4, t4, 1
+    addi    s6, s6, 1
+    j       .Linst_cat_name
+.Linst_cat_done:
+    sb      zero, 0(t2)
+
+    /* Print "Installing <path>[/]\n" */
+    la      a0, str_inst_pfx
+    call    dos_console_puts
+    li      a0, INST_PATH_BUF
+    call    dos_console_puts
+    andi    t0, s5, OAFS_FLAG_DIR
+    beqz    t0, 1f
+    li      a0, PATH_SEP
+    call    dos_console_putc
+1:
+    li      a0, 0x0A
+    call    dos_console_putc
+    li      a0, 0
+    call    dos_poll_ui
+
+    andi    t0, s5, OAFS_FLAG_DIR
+    beqz    t0, .Linst_copy_file
+
+    /* --- Directory entry: open or create on user volume, then descend --- */
+    addi    t0, s0, 1
+    li      t1, INST_MAX_DEPTH
+    bgeu    t0, t1, .Linst_path_long
+
+    addi    t2, s1, INST_FRAME_SIZE     /* next_frame ptr */
+    addi    a0, s1, INST_FRAME_OFF_DST
+    addi    a1, t2, INST_FRAME_OFF_DST
+    li      a2, INST_NAME_BUF
+    call    oafs_dir_open
+    beqz    a0, .Linst_dir_exists
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Linst_err
+
+    /* Create missing directory */
+    addi    t2, s1, INST_FRAME_SIZE
+    addi    a0, s1, INST_FRAME_OFF_DST
+    addi    a1, t2, INST_FRAME_OFF_DST
+    li      a2, INST_NAME_BUF
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    bltz    a0, .Linst_err
+    j       .Linst_descend
+
+.Linst_dir_exists:
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Linst_conflict
+
+.Linst_descend:
+    addi    s1, s1, INST_FRAME_SIZE
+    addi    s0, s0, 1
+    addi    s3, s3, 1                   /* dirs_installed++ */
+    sw      s6, INST_FRAME_OFF_PATH_LEN(s1)
+
+    li      a0, INST_SRC_DISK
+    addi    a1, s1, INST_FRAME_OFF_SRC
+    mv      a2, s4                      /* child head_lba */
+    call    oafs_file_open_lba
+    bltz    a0, .Linst_err
+    j       .Linst_loop
+
+    /* --- Regular file entry: open/create+truncate on user volume & stream --- */
+.Linst_copy_file:
+    li      a0, INST_SRC_DISK
+    li      a1, INST_TMP_SRC
+    mv      a2, s4
+    call    oafs_file_open_lba
+    bltz    a0, .Linst_err
+
+    addi    a0, s1, INST_FRAME_OFF_DST
+    li      a1, INST_TMP_DST
+    li      a2, INST_NAME_BUF
+    call    oafs_dir_open
+    beqz    a0, .Linst_file_exists
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Linst_err
+
+    addi    a0, s1, INST_FRAME_OFF_DST
+    li      a1, INST_TMP_DST
+    li      a2, INST_NAME_BUF
+    li      a3, 0
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    bltz    a0, .Linst_err
+    j       .Linst_stream
+
+.Linst_file_exists:
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Linst_conflict
+    li      a0, INST_TMP_DST
+    call    oafs_file_truncate
+    bltz    a0, .Linst_err
+
+.Linst_stream:
+    li      a0, INST_TMP_SRC
+    li      a1, INST_COPY_BUF
+    li      a2, INST_COPY_BUF_SIZE
+    call    oafs_file_read
+    bltz    a0, .Linst_err
+    beqz    a0, .Linst_file_done
+
+    mv      a2, a0
+    li      a0, INST_TMP_DST
+    li      a1, INST_COPY_BUF
+    call    oafs_file_write
+    bltz    a0, .Linst_err
+    li      a0, 0
+    call    dos_poll_ui
+    j       .Linst_stream
+
+.Linst_file_done:
+    addi    s2, s2, 1                   /* files_installed++ */
+    /* Restore path string to current directory prefix */
+    lw      t0, INST_FRAME_OFF_PATH_LEN(s1)
+    li      t1, INST_PATH_BUF
+    add     t1, t1, t0
+    sb      zero, 0(t1)
+    j       .Linst_loop
+
+.Linst_pop_dir:
+    beqz    s0, .Linst_done_ok
+    addi    s0, s0, -1
+    addi    s1, s1, -INST_FRAME_SIZE
+    lw      t0, INST_FRAME_OFF_PATH_LEN(s1)
+    li      t1, INST_PATH_BUF
+    add     t1, t1, t0
+    sb      zero, 0(t1)
+    j       .Linst_loop
+
+.Linst_done_ok:
+    la      a0, str_inst_done1
+    call    dos_console_puts
+    mv      a0, s2
+    call    dos_print_u32
+    la      a0, str_inst_done2
+    call    dos_console_puts
+    mv      a0, s3
+    call    dos_print_u32
+    la      a0, str_inst_done3
+    call    dos_console_puts
+    j       .Linst_ret
+
+.Linst_no_recovery:
+    la      a0, str_inst_no_rec
+    call    dos_console_puts
+    j       .Linst_ret
+
+.Linst_bad_bounds:
+    la      a0, str_inst_bad_bnd
+    call    dos_console_puts
+    j       .Linst_ret
+
+.Linst_conflict:
+    la      a0, str_inst_conflict
+    call    dos_console_puts
+    j       .Linst_ret
+
+.Linst_path_long:
+    li      a0, PATH_ERR_TOO_LONG
+.Linst_err:
+    call    dos_print_err
+
+.Linst_ret:
+    lw      s6, 16(sp)
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
     ret
 
 /* ============================================================================
@@ -1546,6 +1890,7 @@ str_cmd_dl:             .asciz "dl"
 str_cmd_ul:             .asciz "ul"
 str_cmd_format:         .asciz "format"
 str_cmd_unformat:       .asciz "unformat"
+str_cmd_install:        .asciz "install"
 str_cmd_restart:        .asciz "restart"
 
 .balign 4
@@ -1564,6 +1909,7 @@ tbl_builtins:
     .word   str_cmd_ul,       cmd_ul
     .word   str_cmd_format,   cmd_format
     .word   str_cmd_unformat, cmd_unformat
+    .word   str_cmd_install,  cmd_install
     .word   str_cmd_restart,  cmd_restart
     .word   0, 0
 
@@ -1609,6 +1955,7 @@ str_usage_dl:           .asciz "Usage: dl <path>\n"
 str_usage_ul:           .asciz "Usage: ul <path>\n"
 str_usage_format:       .asciz "Usage: format [-f] [-label <name>]\n"
 str_usage_unformat:     .asciz "Usage: unformat [-f]\n"
+str_usage_install:      .asciz "Usage: install\n"
 str_usage_restart:      .asciz "Usage: restart [image.boot]\n"
 
 str_oaxf_timeout:       .asciz "Serial transfer timed out.\n"
@@ -1648,30 +1995,19 @@ str_unf_cancelled:      .asciz "Unformat cancelled.\n"
 str_unf_progress:       .asciz "Zeroing LBA 0, 128, and 65536...\n"
 str_unf_ok:             .asciz "Unformat complete.\n"
 
-str_help_text:
-    .ascii "Oasis32 DOS Built-In Commands:\n"
-    .ascii "  pwd                       Print current working directory\n"
-    .ascii "  cd <path>                 Change working directory\n"
-    .ascii "  ls [path]                 List directory entries (or single file)\n"
-    .ascii "  mkdir <path>              Create a subdirectory\n"
-    .ascii "  rmdir <path>              Remove an empty subdirectory\n"
-    .ascii "  rm <path>                 Delete a regular file\n"
-    .ascii "  cat <path>                Print contents of a regular file\n"
-    .ascii "  dl <path>                 Receive file from host over serial OAXF\n"
-    .ascii "  ul <path>                 Send file to host over serial OAXF\n"
-    .ascii "  format [-f] [-label <l>]  Format OasisFS volume (preserves LBA 0..65535)\n"
-    .ascii "  unformat [-f]             Zero boot header & superblocks (0, 128, 65536)\n"
-    .ascii "  restart [image.boot]      Reboot Oasis32, or boot an OA32 .boot image\n"
-    .ascii "  df                        Display volume label and disk space stats\n"
-    .ascii "  cls                       Clear console screen and scrollback\n"
-    .ascii "  help                      Show this command summary\n"
-    .ascii "\n"
-    .ascii "Keyboard Controls:\n"
-    .ascii "  Left/Right, Home/End      Move edit cursor (insert mode)\n"
-    .ascii "  Backspace/Delete/Esc      Edit or clear command line\n"
-    .ascii "  Up/Down                   Browse 16-entry command history\n"
-    .ascii "  PageUp/PageDown           Scroll console half-page (28 rows)\n"
-    .asciz "  Ctrl+Up/Ctrl+Down         Scroll console one line\n"
+str_help_path:          .asciz "/dos/helpfiles/help.txt"
+str_help_fallback:
+    .ascii "Commands: pwd, cd, ls, mkdir, rmdir, rm, cat, dl, ul, df, cls,\n"
+    .ascii "          format, unformat, install, restart [image.boot], help\n"
+    .asciz "Run 'install' to install /dos/helpfiles/help.txt for full help.\n"
+
+str_inst_pfx:           .asciz "Installing "
+str_inst_done1:         .asciz "Install complete ("
+str_inst_done2:         .asciz " files, "
+str_inst_done3:         .asciz " dirs).\n"
+str_inst_no_rec:        .asciz "No recovery volume found at LBA 128.\n"
+str_inst_bad_bnd:       .asciz "Recovery volume exceeds reserved region.\n"
+str_inst_conflict:      .asciz "Install conflict: file/directory type mismatch.\n"
 
 /* ============================================================================
  * Command Scratch Buffers (`.bss`)

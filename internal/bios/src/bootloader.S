@@ -450,12 +450,21 @@ sd_load_crc_err:
 .global boot_from_serial
 .type boot_from_serial, @function
 boot_from_serial:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)
-    sw      s1, 20(sp)
-    sw      s2, 16(sp)
-    sw      s3, 12(sp)
+    /* Stack layout (576 B, 16-byte aligned):
+     *   0..15   : 16-byte OAXF streaming session (`sess`)
+     *   16..527 : 512-byte OAXF chunk buffer (`chunk_buf`)
+     *   528..575: saved s0..s7, ra
+     */
+    addi    sp, sp, -576
+    sw      ra, 572(sp)
+    sw      s0, 568(sp)
+    sw      s1, 564(sp)
+    sw      s2, 560(sp)
+    sw      s3, 556(sp)
+    sw      s4, 552(sp)
+    sw      s5, 548(sp)
+    sw      s6, 544(sp)
+    sw      s7, 540(sp)
 
     li      a0, 0
     li      a1, 0
@@ -476,28 +485,126 @@ boot_from_serial:
     call    boot_serial_wait_first_byte
     bltz    a0, serial_boot_cancel
 
-    /* Receive complete .oa32 image via OAXF v1 into USER_RAM_BASE */
+    /* Start streaming OAXF v1 session (accepts bundled images > USER_RAM_SIZE) */
     mv      a2, a0                      /* first_byte */
-    li      a0, USER_RAM_BASE
-    li      a1, USER_RAM_SIZE
-    call    boot_oaxf_recv_to_ram
+    mv      a0, sp                      /* sess */
+    li      a1, -1                      /* max_len = 0xFFFFFFFF */
+    call    boot_oaxf_begin
     bltz    a0, boot_fatal_oaxf_err
-    mv      s4, a0                      /* s4 = received total_size */
+    mv      s4, a0                      /* s4 = total_size */
+    li      s5, 0                       /* s5 = bytes buffered into USER_RAM_BASE */
+    li      s6, 0                       /* s6 = resident_len (0 until hdr valid) */
+
+.Lsb_chunk_loop:
+    mv      a0, sp
+    addi    a1, sp, 16                  /* chunk_buf */
+    call    boot_oaxf_next_chunk
+    bltz    a0, boot_fatal_oaxf_err
+    beqz    a0, .Lsb_eof
+    mv      s7, a0                      /* s7 = chunk_len */
+
+    /* If resident image is already complete, drain & discard trailing bytes */
+    beqz    s6, .Lsb_need_hdr
+    bgeu    s5, s6, .Lsb_chunk_loop
+
+    /* Copy min(chunk_len, resident_len - buffered) into USER_RAM_BASE + s5 */
+    sub     t0, s6, s5                  /* want */
+    bleu    s7, t0, 1f
+    mv      s7, t0
+1:
+    li      t1, USER_RAM_BASE
+    add     t1, t1, s5                  /* dst */
+    addi    t2, sp, 16                  /* src */
+    mv      t3, s7
+2:
+    beqz    t3, 3f
+    lbu     t4, 0(t2)
+    sb      t4, 0(t1)
+    addi    t2, t2, 1
+    addi    t1, t1, 1
+    addi    t3, t3, -1
+    j       2b
+3:
+    add     s5, s5, s7
+    j       .Lsb_chunk_loop
+
+.Lsb_need_hdr:
+    /* Still collecting initial 32-byte "OA32" header (s5 < 32, chunk <= 512) */
+    li      t0, BOOT_HEADER_SIZE
+    sub     t0, t0, s5                  /* bytes needed to complete header */
+    mv      t1, s7
+    bleu    t1, t0, 4f
+    mv      t1, t0                      /* t1 = hdr_copy = min(chunk_len, 32-s5) */
+4:
+    li      t2, USER_RAM_BASE
+    add     t2, t2, s5
+    addi    t3, sp, 16
+    mv      t4, t1
+5:
+    beqz    t4, 6f
+    lbu     t5, 0(t3)
+    sb      t5, 0(t2)
+    addi    t3, t3, 1
+    addi    t2, t2, 1
+    addi    t4, t4, -1
+    j       5b
+6:
+    add     s5, s5, t1
+    li      t0, BOOT_HEADER_SIZE
+    bltu    s5, t0, .Lsb_chunk_loop     /* wait for more header bytes */
 
     /* Validate 32-byte "OA32" header at USER_RAM_BASE */
+    mv      s0, t1                      /* save hdr_copy offset into chunk_buf */
     li      a0, USER_RAM_BASE
     call    boot_validate_header
-    bnez    a0, boot_fatal_header_err
+    beqz    a0, .Lsb_hdr_ok
+    mv      s1, a0
+    call    boot_oaxf_cancel
+    mv      a0, s1
+    j       boot_fatal_header_err
+
+.Lsb_hdr_ok:
+    li      t0, USER_RAM_BASE
+    lw      t1, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+    addi    s6, t1, BOOT_HEADER_SIZE    /* s6 = resident_len = 32 + payload_size */
+    bgeu    s4, s6, .Lsb_copy_hdr_tail
+    call    boot_oaxf_cancel
+    j       serial_boot_size_mismatch
+
+.Lsb_copy_hdr_tail:
+    /* Copy any remaining bytes of this chunk up to resident_len */
+    sub     t0, s7, s0                  /* chunk_rem */
+    beqz    t0, .Lsb_chunk_loop
+    sub     t1, s6, s5                  /* want */
+    bleu    t0, t1, 7f
+    mv      t0, t1
+7:
+    li      t2, USER_RAM_BASE
+    add     t2, t2, s5
+    addi    t3, sp, 16
+    add     t3, t3, s0
+    mv      t4, t0
+8:
+    beqz    t4, 9f
+    lbu     t5, 0(t3)
+    sb      t5, 0(t2)
+    addi    t3, t3, 1
+    addi    t2, t2, 1
+    addi    t4, t4, -1
+    j       8b
+9:
+    add     s5, s5, t0
+    j       .Lsb_chunk_loop
+
+.Lsb_eof:
+    beqz    s6, serial_boot_size_mismatch
+    bltu    s5, s6, serial_boot_size_mismatch
 
     li      t0, USER_RAM_BASE
     lw      s0, BOOT_HEADER_OFF_LOAD_ADDR(t0)
     lw      s1, BOOT_HEADER_OFF_ENTRY_ADDR(t0)
     lw      s2, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
     lw      s3, BOOT_HEADER_OFF_CRC32(t0)
-
-    /* Ensure OAXF total_size matches 32 + payload_size */
-    addi    t1, s2, BOOT_HEADER_SIZE
-    bne     s4, t1, serial_boot_size_mismatch
 
     /* Move payload from USER_RAM_BASE + 32 -> load_addr (overlap-safe) */
     li      a0, USER_RAM_BASE + BOOT_HEADER_SIZE
@@ -518,12 +625,16 @@ boot_from_serial:
 serial_boot_cancel:
     la      a0, str_msg_cancelled
     call    boot_serial_puts
-    lw      s3, 12(sp)
-    lw      s2, 16(sp)
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      s7, 540(sp)
+    lw      s6, 544(sp)
+    lw      s5, 548(sp)
+    lw      s4, 552(sp)
+    lw      s3, 556(sp)
+    lw      s2, 560(sp)
+    lw      s1, 564(sp)
+    lw      s0, 568(sp)
+    lw      ra, 572(sp)
+    addi    sp, sp, 576
     ret
 
 serial_boot_size_mismatch:
@@ -538,21 +649,34 @@ serial_boot_crc_err:
 
 /* ----------------------------------------------------------------------------
  * boot_write_sd():
- *   Menu Option [2] — OAXF v1 serial-to-SD writer over UART0.
- *   Receives complete .oa32 image (header + payload) into User SRAM starting
- *   at USER_RAM_BASE via OAXF, validates header, total_size & CRC-32,
- *   zero-pads final 512-byte sector, and writes sectors 0..N-1 to the SD card.
- *   Returns to menu on cancel or after successful write; halts on any error.
+ *   Menu Option [2] — Streaming OAXF v1 serial-to-SD writer over UART0.
+ *   1. Buffers the first `32 + payload_size` bytes into `USER_RAM_BASE`,
+ *      validating the `"OA32"` header and IEEE CRC-32 BEFORE touching SD.
+ *   2. Verifies `ceil(total_size / 512) <= sd_capacity` (no `USER_RAM_SIZE`
+ *      cap on `total_size`, supporting bundled images up to full SD capacity).
+ *   3. Writes the resident sectors to `LBA 0..K-1`, then streams all remaining
+ *      OAXF chunks through a 512-byte sector accumulator directly to
+ *      `BIOS_SD_WRITE` between `READY` ACKs (zero-padding the final sector).
  * ---------------------------------------------------------------------------- */
 .global boot_write_sd
 .type boot_write_sd, @function
 boot_write_sd:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)
-    sw      s1, 20(sp)
-    sw      s2, 16(sp)
-    sw      s3, 12(sp)
+    /* Stack layout (576 B, 16-byte aligned):
+     *   0..15   : 16-byte OAXF streaming session (`sess`)
+     *   16..527 : 512-byte OAXF chunk buffer (`chunk_buf`)
+     *   528..575: saved s0..s8, ra
+     */
+    addi    sp, sp, -576
+    sw      ra, 572(sp)
+    sw      s0, 568(sp)
+    sw      s1, 564(sp)
+    sw      s2, 560(sp)
+    sw      s3, 556(sp)
+    sw      s4, 552(sp)
+    sw      s5, 548(sp)
+    sw      s6, 544(sp)
+    sw      s7, 540(sp)
+    sw      s8, 536(sp)
 
     li      a0, 0
     li      a1, 0
@@ -573,90 +697,269 @@ boot_write_sd:
     call    boot_serial_wait_first_byte
     bltz    a0, write_sd_cancel
 
-    /* Receive complete .oa32 image via OAXF v1 into USER_RAM_BASE */
-    li      s0, USER_RAM_BASE           /* s0 = staging base (header at +0) */
+    /* Start streaming OAXF v1 session */
     mv      a2, a0                      /* first_byte */
-    mv      a0, s0
-    li      a1, USER_RAM_SIZE
-    call    boot_oaxf_recv_to_ram
+    mv      a0, sp                      /* sess */
+    li      a1, -1                      /* max_len = 0xFFFFFFFF */
+    call    boot_oaxf_begin
     bltz    a0, boot_fatal_oaxf_err
-    mv      s3, a0                      /* s3 = received total_size */
+    mv      s3, a0                      /* s3 = total_size */
+
+    /* Phase A: Buffer resident `32 + payload_size` bytes into USER_RAM_BASE */
+    li      s4, 0                       /* s4 = buffered */
+    li      s5, 0                       /* s5 = resident_len (0 until hdr valid) */
+    li      s6, 0                       /* s6 = straddle_off in chunk_buf */
+    li      s7, 0                       /* s7 = straddle_len in chunk_buf */
+
+.Lws_phase_a:
+    mv      a0, sp
+    addi    a1, sp, 16                  /* chunk_buf */
+    call    boot_oaxf_next_chunk
+    bltz    a0, boot_fatal_oaxf_err
+    beqz    a0, write_sd_size_mismatch  /* EOF before resident_len complete */
+    mv      s8, a0                      /* s8 = chunk_len */
+    li      s0, 0                       /* s0 = offset inside chunk_buf */
+
+    bnez    s5, .Lws_copy_res
+
+    /* Still collecting initial 32-byte header */
+    li      t0, BOOT_HEADER_SIZE
+    sub     t0, t0, s4                  /* bytes needed for header */
+    mv      t1, s8
+    bleu    t1, t0, 1f
+    mv      t1, t0
+1:
+    li      t2, USER_RAM_BASE
+    add     t2, t2, s4
+    addi    t3, sp, 16
+    mv      t4, t1
+2:
+    beqz    t4, 3f
+    lbu     t5, 0(t3)
+    sb      t5, 0(t2)
+    addi    t3, t3, 1
+    addi    t2, t2, 1
+    addi    t4, t4, -1
+    j       2b
+3:
+    add     s4, s4, t1
+    mv      s0, t1                      /* consumed `t1` bytes of chunk_buf */
+    li      t0, BOOT_HEADER_SIZE
+    bltu    s4, t0, .Lws_phase_a
 
     /* Validate 32-byte "OA32" header */
-    mv      a0, s0
+    li      a0, USER_RAM_BASE
     call    boot_validate_header
-    bnez    a0, boot_fatal_header_err
+    beqz    a0, .Lws_hdr_ok
+    mv      s1, a0
+    call    boot_oaxf_cancel
+    mv      a0, s1
+    j       boot_fatal_header_err
 
-    lw      s1, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
-    lw      s2, BOOT_HEADER_OFF_CRC32(s0)
+.Lws_hdr_ok:
+    li      t0, USER_RAM_BASE
+    lw      t1, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+    addi    s5, t1, BOOT_HEADER_SIZE    /* s5 = resident_len = 32 + payload_size */
+    bgeu    s3, s5, .Lws_copy_res
+    call    boot_oaxf_cancel
+    j       write_sd_size_mismatch
 
-    /* Ensure OAXF total_size matches 32 + payload_size */
-    addi    t0, s1, BOOT_HEADER_SIZE
-    bne     s3, t0, write_sd_size_mismatch
+.Lws_copy_res:
+    /* Copy min(chunk_len - s0, resident_len - buffered) into USER_RAM_BASE */
+    sub     t0, s8, s0                  /* avail in chunk_buf */
+    sub     t1, s5, s4                  /* want for resident */
+    bleu    t0, t1, 4f
+    mv      t0, t1
+4:
+    li      t2, USER_RAM_BASE
+    add     t2, t2, s4
+    addi    t3, sp, 16
+    add     t3, t3, s0
+    mv      t4, t0
+5:
+    beqz    t4, 6f
+    lbu     t5, 0(t3)
+    sb      t5, 0(t2)
+    addi    t3, t3, 1
+    addi    t2, t2, 1
+    addi    t4, t4, -1
+    j       5b
+6:
+    add     s4, s4, t0
+    add     s0, s0, t0
+    bltu    s4, s5, .Lws_phase_a
 
-    /* Verify IEEE CRC-32 over received payload before touching SD card */
-    addi    a0, s0, BOOT_HEADER_SIZE
+    /* Resident image complete! Save any straddling tail bytes in chunk_buf */
+    mv      s6, s0
+    sub     s7, s8, s0
+
+    /* Phase B: Verify IEEE CRC-32 BEFORE touching SD card */
+    li      t0, USER_RAM_BASE
+    lw      s1, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+    lw      s2, BOOT_HEADER_OFF_CRC32(t0)
+    addi    a0, t0, BOOT_HEADER_SIZE
     mv      a1, s1
     call    boot_crc32
-    bne     a0, s2, write_sd_crc_err
+    beq     a0, s2, .Lws_crc_ok
+    mv      s4, a0
+    call    boot_oaxf_cancel
+    mv      a0, s4
+    j       write_sd_crc_err
 
-    /* Notify user that image verified and SD write is starting */
+.Lws_crc_ok:
+    /* Notify user on DVI only (UART0 is still owned by active OAXF transfer) */
     la      a0, str_msg_sd_writing
-    call    boot_dual_puts
+    call    boot_dvi_puts
 
-    /* Initialize SD card (handles blank/uninitialized cards cleanly) */
+    /* Initialize SD card */
     li      a7, BIOS_SD_INIT
     ecall
-    bltz    a0, write_sd_init_err
+    bgez    a0, .Lws_check_cap
+    call    boot_oaxf_cancel
+    j       write_sd_init_err
 
-    /* Check SD card capacity */
-    mv      a0, s0
-    call    boot_check_sd_capacity
-    bnez    a0, write_sd_cap_err
+.Lws_check_cap:
+    /* Verify ceil(total_size / 512) <= sd_capacity (when reported non-zero) */
+    li      a7, BIOS_SD_CAPACITY
+    ecall
+    bltz    a0, .Lws_cap_ok             /* treat unsupported as unknown */
+    beqz    a1, .Lws_cap_ok
+    addi    t0, s3, -1
+    srli    t0, t0, 9
+    addi    t0, t0, 1                   /* total_sectors = ceil(total_size / 512) */
+    bleu    t0, a1, .Lws_cap_ok
+    call    boot_oaxf_cancel
+    j       write_sd_cap_err
 
-    /* Compute sector_count = (32 + payload_size + 511) >> 9 */
-    addi    t0, s1, BOOT_HEADER_SIZE
-    addi    t1, t0, SD_SECTOR_SIZE - 1
-    srli    s2, t1, 9                   /* s2 = total sectors to write */
+.Lws_cap_ok:
+    /* Write full 512-byte sectors of resident image: LBA 0 .. (s5 >> 9) - 1 */
+    li      s1, 0                       /* s1 = cur_lba */
+    srli    s4, s5, 9                   /* s4 = full_resident_sectors */
+.Lws_wr_res_loop:
+    bgeu    s1, s4, .Lws_init_accum
+    mv      a0, s1
+    slli    t0, s1, 9
+    li      a1, USER_RAM_BASE
+    add     a1, a1, t0
+    li      a7, BIOS_SD_WRITE
+    ecall
+    bltz    a0, .Lws_sd_err_cancel
+    addi    s1, s1, 1
+    j       .Lws_wr_res_loop
 
-    /* Zero-pad trailing bytes of the final 512-byte sector */
-    slli    t1, s2, 9                   /* t1 = padded byte length */
-    add     t2, s0, t0                  /* t2 = first pad byte */
-    add     t3, s0, t1                  /* t3 = end of final sector */
-1:
-    bgeu    t2, t3, 2f
-    sb      zero, 0(t2)
+.Lws_init_accum:
+    /* Move partial resident tail (s5 & 511) down to USER_RAM_BASE as sector_accum */
+    andi    s2, s5, SD_SECTOR_SIZE - 1  /* s2 = accum_len */
+    beqz    s2, .Lws_feed_straddle
+    li      t0, USER_RAM_BASE           /* dst */
+    slli    t1, s4, 9
+    add     t1, t0, t1                  /* src */
+    mv      t2, s2
+7:
+    lbu     t3, 0(t1)
+    sb      t3, 0(t0)
+    addi    t1, t1, 1
+    addi    t0, t0, 1
+    addi    t2, t2, -1
+    bnez    t2, 7b
+
+.Lws_feed_straddle:
+    /* Feed any straddling bytes from the last Phase-A chunk into sector_accum */
+    beqz    s7, .Lws_phase_c
+    addi    s4, sp, 16
+    add     s4, s4, s6                  /* s4 = src ptr */
+    mv      s5, s7                      /* s5 = rem bytes to feed */
+    j       .Lws_feed_bytes
+
+    /* Phase C: Stream all remaining OAXF chunks directly to SD */
+.Lws_phase_c:
+    mv      a0, sp
+    addi    a1, sp, 16                  /* chunk_buf */
+    call    boot_oaxf_next_chunk
+    bltz    a0, boot_fatal_oaxf_err
+    beqz    a0, .Lws_flush_final
+    addi    s4, sp, 16                  /* s4 = src ptr */
+    mv      s5, a0                      /* s5 = rem bytes to feed */
+
+.Lws_feed_bytes:
+    beqz    s5, .Lws_phase_c
+    li      t0, SD_SECTOR_SIZE
+    sub     t0, t0, s2                  /* space in sector_accum */
+    mv      t1, s5
+    bleu    t1, t0, 8f
+    mv      t1, t0                      /* t1 = copy_len */
+8:
+    li      t2, USER_RAM_BASE
+    add     t2, t2, s2
+    mv      t3, s4
+    mv      t4, t1
+9:
+    lbu     t5, 0(t3)
+    sb      t5, 0(t2)
+    addi    t3, t3, 1
     addi    t2, t2, 1
-    j       1b
-2:
-    /* Write sectors LBA 0 .. sector_count - 1 */
-    li      s3, 0                       /* s3 = current LBA */
-3:
-    bgeu    s3, s2, 4f
-    mv      a0, s3
-    slli    t0, s3, 9
-    add     a1, s0, t0
+    addi    t4, t4, -1
+    bnez    t4, 9b
+
+    add     s2, s2, t1
+    add     s4, s4, t1
+    sub     s5, s5, t1
+
+    li      t0, SD_SECTOR_SIZE
+    bltu    s2, t0, .Lws_feed_bytes
+
+    /* Sector accumulator full: flush to cur_lba and advance */
+    mv      a0, s1
+    li      a1, USER_RAM_BASE
+    li      a7, BIOS_SD_WRITE
+    ecall
+    bltz    a0, .Lws_sd_err_cancel
+    addi    s1, s1, 1
+    li      s2, 0
+    j       .Lws_feed_bytes
+
+.Lws_flush_final:
+    /* Zero-pad and write final partial sector if accum_len > 0 */
+    beqz    s2, .Lws_done_ok
+    li      t0, USER_RAM_BASE
+    add     t1, t0, s2
+    addi    t2, t0, SD_SECTOR_SIZE
+10:
+    sb      zero, 0(t1)
+    addi    t1, t1, 1
+    bltu    t1, t2, 10b
+
+    mv      a0, s1
+    li      a1, USER_RAM_BASE
     li      a7, BIOS_SD_WRITE
     ecall
     bltz    a0, write_sd_io_err
-    addi    s3, s3, 1
-    j       3b
-4:
+
+.Lws_done_ok:
     la      a0, str_msg_sd_write_ok
     call    boot_dual_puts
     j       write_sd_ret
+
+.Lws_sd_err_cancel:
+    call    boot_oaxf_cancel
+    j       write_sd_io_err
 
 write_sd_cancel:
     la      a0, str_msg_cancelled
     call    boot_serial_puts
 
 write_sd_ret:
-    lw      s3, 12(sp)
-    lw      s2, 16(sp)
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      s8, 536(sp)
+    lw      s7, 540(sp)
+    lw      s6, 544(sp)
+    lw      s5, 548(sp)
+    lw      s4, 552(sp)
+    lw      s3, 556(sp)
+    lw      s2, 560(sp)
+    lw      s1, 564(sp)
+    lw      s0, 568(sp)
+    lw      ra, 572(sp)
+    addi    sp, sp, 576
     ret
 
 write_sd_size_mismatch:
