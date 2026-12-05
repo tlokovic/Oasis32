@@ -75,6 +75,7 @@
 #define DRAG_NONE               0
 #define DRAG_DRAW               1
 #define DRAG_ERASE              2
+#define DRAG_PICK               3
 
 #define CURSOR_BLINK_FRAMES     20
 
@@ -213,6 +214,18 @@ _start:
     j       .Lwalk_parent
 
 .Lwalk_at_target:
+    /* 3b. Enforce ".font" filename extension (at least 1 char before ".font") */
+    la      a0, target_name_buf
+    call    str_len
+    li      t0, 6
+    bltu    a0, t0, .Lerr_bad_ext
+    la      t1, target_name_buf
+    add     a0, t1, a0
+    addi    a0, a0, -5
+    la      a1, str_font_ext
+    call    str_eq
+    beqz    a0, .Lerr_bad_ext
+
     /* 4. Probe target file: if it exists, read and validate before entering UI */
     li      s6, 0                               /* loaded_from_file = 0 */
     la      a0, parent_dir_ctx
@@ -373,34 +386,34 @@ _start:
 
 .Lkey_left:
     andi    t0, s0, 0x0F
-    addi    t0, t0, -1
-    andi    t0, t0, 0x0F
-    andi    s0, s0, 0xF0
-    or      s0, s0, t0
+    beqz    t0, .Lpoll_kbd
+    addi    s0, s0, -1
     mv      a0, s0
     call    select_glyph_ui
     j       .Lpoll_kbd
 
 .Lkey_right:
     andi    t0, s0, 0x0F
-    addi    t0, t0, 1
-    andi    t0, t0, 0x0F
-    andi    s0, s0, 0xF0
-    or      s0, s0, t0
+    li      t1, 15
+    beq     t0, t1, .Lpoll_kbd
+    addi    s0, s0, 1
     mv      a0, s0
     call    select_glyph_ui
     j       .Lpoll_kbd
 
 .Lkey_up:
+    srli    t0, s0, 4
+    beqz    t0, .Lpoll_kbd
     addi    s0, s0, -16
-    andi    s0, s0, 0xFF
     mv      a0, s0
     call    select_glyph_ui
     j       .Lpoll_kbd
 
 .Lkey_down:
+    srli    t0, s0, 4
+    li      t1, 15
+    beq     t0, t1, .Lpoll_kbd
     addi    s0, s0, 16
-    andi    s0, s0, 0xFF
     mv      a0, s0
     call    select_glyph_ui
     j       .Lpoll_kbd
@@ -496,7 +509,10 @@ _start:
     li      t5, MOUSE_BTN_LEFT
     bne     t3, t5, 1f
     li      t6, DRAG_DRAW
+    beq     s3, t6, .Lclear_left_drag
+    li      t6, DRAG_PICK
     bne     s3, t6, 1f
+.Lclear_left_drag:
     li      s3, DRAG_NONE
 1:
     li      t5, MOUSE_BTN_RIGHT
@@ -514,6 +530,7 @@ _start:
     addi    t6, t2, -PICKER_INT_Y
     bgeu    t6, t5, .Lcheck_edit_draw
 
+    li      s3, DRAG_PICK
     slli    t6, t6, 4
     or      s0, t6, t4                          /* cur_glyph = (row<<4) | col */
     mv      a0, s0
@@ -574,12 +591,31 @@ _start:
 
     add     s7, s7, a5                          /* accumulate signed dwheel */
 
-    /* If dragging in edit grid, apply draw/erase at live cell */
+    /* If dragging in picker or edit grid, apply live at hovered cell */
     beqz    s3, .Lmouse_pos_loop
     bnez    s2, .Lmouse_pos_loop
 
     srli    t1, a1, 3                           /* col = x >> 3 */
     srli    t2, a2, 3                           /* row = y >> 3 */
+
+    li      t0, DRAG_PICK
+    bne     s3, t0, .Lmouse_drag_edit
+
+    addi    t4, t1, -PICKER_INT_X
+    li      t5, 16
+    bgeu    t4, t5, .Lmouse_pos_loop
+    addi    t6, t2, -PICKER_INT_Y
+    bgeu    t6, t5, .Lmouse_pos_loop
+
+    slli    t6, t6, 4
+    or      t6, t6, t4                          /* new_glyph */
+    beq     t6, s0, .Lmouse_pos_loop
+    mv      s0, t6
+    mv      a0, s0
+    call    select_glyph_ui
+    j       .Lmouse_pos_loop
+
+.Lmouse_drag_edit:
     addi    t4, t1, -EDIT_INT_X
     li      t5, 8
     bgeu    t4, t5, .Lmouse_pos_loop
@@ -684,6 +720,9 @@ _start:
     j       .Lprint_err
 .Lerr_is_dir:
     la      a0, str_err_is_dir
+    j       .Lprint_err
+.Lerr_bad_ext:
+    la      a0, str_err_bad_ext
     j       .Lprint_err
 .Lerr_invalid_font:
     la      a0, str_err_invalid_font
@@ -1390,12 +1429,14 @@ str_status_saved:       .asciz "Saved"
 str_status_save_err:    .asciz "Save error!"
 str_prompt_save:        .asciz " Unsaved changes! Save? (y/n, Esc=cancel) "
 
+str_font_ext:           .asciz ".font"
 str_usage:              .asciz "Usage: fontedit <file>\n"
 str_err_no_disk:        .asciz "fontedit: no disk mounted\n"
 str_err_bad_path:       .asciz "fontedit: invalid path\n"
 str_err_open_vol:       .asciz "fontedit: failed to open volume\n"
 str_err_parent:         .asciz "fontedit: parent directory not found\n"
 str_err_is_dir:         .asciz "fontedit: path is a directory\n"
+str_err_bad_ext:        .asciz "fontedit: filename must end with .font\n"
 str_err_invalid_font:   .asciz "fontedit: invalid .font file\n"
 str_err_io:             .asciz "fontedit: disk I/O error\n"
 
