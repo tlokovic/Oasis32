@@ -6,7 +6,7 @@
 
 ## Overview
 
-**Oasis32** is a complete retro-inspired computer built around the Raspberry Pi Pico 2. It supports video, keyboard, mouse, removable SD card storage, serial I/O, and piezo audio, all accessible through memory-mapped interfaces with no complex protocols like USB. The BIOS and hardware interface have been implemented 100% from the ground up in RISC-V assembly without any third-party code (drivers, libraries, or SDKs), and can be understood top-to-bottom by a single person.
+**Oasis32** is a complete retro-inspired computer built around the Raspberry Pi Pico 2. It supports video, keyboard, mouse, removable SD card storage, serial I/O, and piezo audio, all accessible through memory-mapped interfaces with no complex protocols like USB. The entire on-device stack—BIOS, video coprocessor, USB HID driver, `OasisFS`, `Oasis32 DOS`, libraries, and demos—is implemented 100% from the ground up in RISC-V assembly without any third-party code (drivers, libraries, or SDKs), and can be understood top-to-bottom by a single person.
 
 Oasis32 intentionally combines the simple architecture of a 1980s computer (single core, no threading, no memory protection) with modern affordances that make low-level assembly programming less restrictive (32-bit RISC-V instruction set, 512KB of RAM, elegant syscall ABIs).
 
@@ -39,17 +39,18 @@ Like the Commodore 64 and other classic computers, Oasis32 comes with a complete
   * **USB-C Serial Port** (presents to host PCs as a standard serial device for terminal emulators or host scripts)
   * **Text Console** (80×60 cursor positioning, character/string output with Unix newlines, line wrapping, auto-scrolling, manual up/down scroll, text clearing, and configurable hardware blinking cursor)
   * **Monotonic Microsecond Timer, VSYNC Frame Sync, Reset**
+  * **Extensible OS Syscall Hook** (a resident OS can register its own `ecall` handler alongside the BIOS while the BIOS remains OS-agnostic)
   * **Three User-Controllable Status LEDs** (Red, Green, Blue)
   * **Piezo Buzzer** (PWM tone generation)
 * **Classic "Boot from Removable Disk" Vibe**
-  * No built-in OS: insert an SD card containing a bootable `.oa32` image to boot directly into demos, utilities, games, or an OS
-* **OasisFS (`OAFS`) & Oasis32 DOS**
-  * **OasisFS (`lib/oafs`):** Custom block-chained hierarchical filesystem starting at `LBA 2048` (leaving `LBA 0..2047` reserved for a bootable `.oa32` image). Uses doubly-linked 512-byte blocks, $O(1)$ formatting, and a 1,040-byte write-through RAM context.
-  * **Oasis32 DOS (`disks/dos`):** Single-tasking resident OS and split-pane shell (57-row scrollable console with 200-row scrollback, reverse-video CWD/status bar, 2-row command prompt with 16-entry history). Supports `OasisFS` directory/file commands (`ls`, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `cat`, `format`, `unformat`, `df`, `cls`, `help`), hot-swap disk detection, symmetric serial file transfer (`dl`/`ul` over `OAXF`), and launching `.oa32` executables from disk.
-* **Disk-image-over-serial for rapid development**
-  * Cross-assemble an Oasis32 disk image on a modern machine, then send it over USB serial (`OAXF`, via `tools/oaxf_send.py` or CMake `send_*` targets) to:
-    * Boot directly from the received disk image; OR
-    * Write the received disk image to an SD card for future use
+  * No built-in OS: insert an SD card with a bootable disk image to boot directly into demos, utilities, games, or an OS
+* **OasisFS & Oasis32 DOS**
+  * **OasisFS (`lib/oafs`):** Custom block-chained hierarchical filesystem with instant formatting, optional read-only volumes, and a tiny (~1 KB) write-through RAM footprint.
+  * **Oasis32 DOS (`disks/dos`):** Single-tasking resident OS and split-pane shell (scrollable console with scrollback buffer, status bar, command prompt with history), built strictly against the public BIOS ABI. Supports file and directory management, SD card hot-swap detection, serial file transfer, and an embedded read-only install volume so OS upgrades leave user files untouched.
+  * **Hosted & Bare-Metal Programs:** Run hosted programs from disk that share DOS's resident syscalls (or temporarily take over the screen) and return cleanly to the shell, or boot directly into standalone bare-metal disk images.
+* **Serial Boot, Flashing & File Transfer**
+  * Cross-assemble a disk image on a modern host and send it over USB serial (`tools/oaxf_send.py` or CMake `send_*` targets) to boot directly from RAM or stream-write directly to an SD card (even for bundled OS images larger than User SRAM).
+  * Transfer individual files in either direction between a host PC and `Oasis32 DOS` over USB serial.
 
 ## Requirements
 
@@ -62,25 +63,25 @@ Currently all Oasis32 programs (and the BIOS itself) are cross-assembled from a 
 * **RISC-V 32-bit GCC Toolchain** (`riscv32-pico-elf-gcc` or `riscv32-unknown-elf-gcc`, plus `objcopy` and `objdump`; Hazard3 RP2350 support is required to build the BIOS)
 * **CMake** (3.20+) and **Ninja**
 * **`picotool`** (for converting `oasis32_bios.elf` into a flashable `.uf2` image)
-* **Python 3** (used by build scripts in `cmake/` for bitmap conversion, `.oa32` CRC-32 stamping, and serial uploading)
+* **Python 3** (used by build scripts in `cmake/` for bitmap conversion, CRC-32 stamping, install-volume bundling, and serial transfer)
 * **`pyserial`** (required for the `send_*` serial upload targets; install with `pip install pyserial`)
 
 The easiest way to get the compiler, CMake, Ninja, and `picotool` is to install the **Raspberry Pi Pico extension** in VS Code or Antigravity IDE—it installs those tools automatically under `~/.pico-sdk/`, where `cmake/riscv32_toolchain.cmake` and `cmake/oasis32.cmake` pick them up automatically. Because Oasis32 is baremetal RISC-V assembly, it does not actually link to the Pico SDK libraries, it just uses the toolchain.
 
 ## Project Structure
 
-Everything outside `internal/` is the public programmer-facing side of Oasis32; everything inside `internal/` is "behind the curtain" (RP2350 hardware details and the Flash-resident BIOS implementation):
+Everything outside `internal/` is the public programmer-facing side of Oasis32; everything inside `internal/` is "behind the curtain" (RP2350 hardware details and the Flash-resident BIOS implementation). The CMake helpers in `cmake/` enforce this boundary so disk and DOS targets—including out-of-tree repositories—build strictly against the public ABI:
 
 ```text
 Oasis32/
-├── cmake/                  # Host-side CMake build helpers & Python image/upload utilities
-├── docs/                   # Public user documentation (Programmer's Reference)
+├── cmake/                  # Host-side CMake build helpers & Python image/packaging utilities
+├── docs/                   # Public user documentation (Programmer's Reference, DOS, filesystem, serial protocol)
 ├── include/                # Public ABI contract shared by the BIOS and disks
 │   ├── abi/                #   Memory map, ecall IDs, device constants, keycodes, boot header
 │   └── ld/                 #   Shared linker script template
-├── disks/                  # Standalone bootable disk programs (.oa32), including Oasis32 DOS
-├── lib/                    # Reusable user-space RISC-V static libraries (oafs, oaxf, path, strings)
-├── tools/                  # Host-side Python serial transfer utilities (OAXF)
+├── disks/                  # Bootable disk images and DOS programs, including Oasis32 DOS
+├── lib/                    # Reusable user-space RISC-V static libraries & DOS ABI
+├── tools/                  # Host-side Python serial transfer utilities
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
 └── internal/               # Behind the curtain: RP2350 hardware & BIOS internals
     ├── docs/               #   Hardware, boot, execution model, video & memory architecture
@@ -92,10 +93,10 @@ Oasis32/
   * [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write software for Oasis32. This also includes, by reference:
     * **The RISC-V Instruction Set Manual, Volume I, Unprivileged Architecture:** [PDF](https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf) | [Web](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html)
     * **The RISC-V ELF psABI Specification (ILP32):** [PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
-  * [docs/Filesystem.md](docs/Filesystem.md) — OasisFS (`OAFS`) block-chained hierarchical filesystem specification and RISC-V library API (`lib/oafs`).
+  * [docs/Filesystem.md](docs/Filesystem.md) — OasisFS block-chained hierarchical filesystem specification and RISC-V library API (`lib/oafs`).
   * [docs/Paths.md](docs/Paths.md) — POSIX-style path syntax, normalization, resolution, and component iteration library (`lib/path`).
-  * [docs/DOS.md](docs/DOS.md) — Oasis32 DOS resident operating system architecture, memory map, and `"OAEX"` executable design (draft).
-  * [docs/SerialTransfer.md](docs/SerialTransfer.md) — Oasis32 Serial Transfer Protocol (`OAXF`) specification for symmetric host ↔ Oasis32 file transfers.
+  * [docs/DOS.md](docs/DOS.md) — Oasis32 DOS resident operating system architecture, memory map, syscall ABI, and hosted executable specification.
+  * [docs/SerialTransfer.md](docs/SerialTransfer.md) — Serial transfer protocol specification for bidirectional host ↔ Oasis32 file transfers.
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
   * [internal/docs/BootBehavior.md](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
@@ -107,10 +108,10 @@ Oasis32/
 
 Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (`send_<target>`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
 
-* **[disks/dos](disks/dos):** Oasis32 DOS — resident shell, `OasisFS` file manager, `OAXF` serial file transfer (`dl`/`ul`), and `.oa32` executable launcher.
-* **[disks/oafs_test](disks/oafs_test):** Hardware integration test suite covering `oasis32_oafs`, `oasis32_path`, and `oasis32_strings`.
+* **[disks/dos](disks/dos):** Oasis32 DOS — resident shell, `OasisFS` file manager, serial file transfer, and launcher for both DOS-hosted programs and standalone bootable disk images.
+* **[disks/oafs_test](disks/oafs_test):** Hardware integration test suite covering the filesystem, path, and string libraries.
 * **[disks/hello_world](disks/hello_world):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
-* **[disks/paint_demo](disks/paint_demo):** An interactive paint program demonstrating the use of keyboard, mouse, sprites, and bitmap graphics.
+* **[disks/paint_demo](disks/paint_demo):** An interactive paint program demonstrating keyboard, mouse, sprites, and bitmap graphics—built both as a standalone bootable disk image and as a DOS-hosted program.
 * **[disks/hardware_demo](disks/hardware_demo):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
 * **[disks/video_disable](disks/video_disable):** An interactive demonstration of per-layer video disabling.
 * **[disks/churn_vram](disks/churn_vram):** **⚠️ WARNING — PHOTOSENSITIVITY / RAPID FLICKERING PATTERN ⚠️:** Continually writes pseudorandom values to every byte of Video RAM as a fuzz test to confirm that the video coprocessor is resilient to arbitrary/malformed data. Expected behavior is rapid white noise and intense, unpleasant flickering with no hanging or video signal loss.
