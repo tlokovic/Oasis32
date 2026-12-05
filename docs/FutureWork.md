@@ -141,11 +141,12 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
     - `font <file>`: validates a `.font` file and writes it to Video RAM as the active font.
     - `font --reset`: restores the BIOS-default font (via BIOS call).
   - **`fontedit <file>` tool:**
-    - Resets to the BIOS-standard font on startup (keeping a copy in RAM for the reference grid). If `<file>` exists, loads it as the working font; if not, edits a copy of the BIOS-standard font and only creates `<file>` on save.
-    - **UI (text mode, using char `0x00` and reverse char `0x00` for pixel cells):**
-      - 8×8 editable pixel grid for the current glyph + nearby 8×8 reference grid showing the BIOS-standard glyph.
-      - 16×16 overview grid of all 256 characters rendered in the live edited font, plus sample text below ("quick brown fox", "lorem ipsum") to preview in context.
-      - Blinking cursor in the 16×16 glyph picker moved with arrow keys to select the active glyph *(open design detail when speccing: input control for toggling pixels in the 8×8 editor—mouse click and/or keyboard)*.
+    - Resets to the BIOS-standard font on startup (keeping a copy in RAM for the reference grid). If `<file>` exists, loads it as the working font; if not, edits a copy of the BIOS-standard font and only creates `<file>` on save. The working font is live in Video RAM so every pixel edit updates the whole screen immediately.
+    - **UI (text mode, using char `0x00` and reverse char `0x00` for pixel cells; region labels rendered in the live edited font for real-time legibility feedback):**
+      - `"Edit glyph"`: 8×8 editable pixel grid — left-click/drag sets pixels, right-click/drag clears pixels.
+      - `"Standard glyph"`: nearby 8×8 read-only reference grid showing the BIOS-standard glyph (mouse ignored).
+      - `"Choose glyph (mouse/cursor keys)"`: 16×16 overview grid of all 256 characters with blinking cursor — arrow keys or left-click selects the active glyph.
+      - `"Example text"`: sample text ("quick brown fox", "lorem ipsum") below the picker (mouse ignored).
       - `s` saves to `<file>`; `Esc` quits, leaving the edited font active in Video RAM.
 
 ---
