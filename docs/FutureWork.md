@@ -135,20 +135,23 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 - [ ] **`sysinfo` cold `.oaex` utility (on-machine version & memory layout inspector)**
   - Implement `sysinfo.oaex` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
   - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `OAEX_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo.oaex` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
-- [ ] **Custom font format (`.font`), `font` loader, and `fontedit` editor (cold `.oaex` utilities in install partition)**
-  - **`.font` file format:** Simple header/magic (`"FONT"`) followed by the raw 2,048-byte (256 glyphs × 8 bytes) font table matching Video RAM layout.
-  - **`font` tool:**
+- [x] **Custom font format (`.font`), `lib/font`, `font` loader, and `fontedit` editor (cold `.oaex` utilities in install partition)**
+  - **`.font` file format (`docs/FontFormat.md`):** 8-byte header (`"FONT"` magic `0x544E4F46` LE at `+0x00`, `uint8_t version = 1` at `+0x04`, 3 reserved zero bytes at `+0x05..+0x07`) followed by the raw 2,048-byte (256 glyphs × 8 bytes) font table at `+0x08` matching Video RAM (`FONT_RAM`) layout (total `2,056` bytes, 4-byte aligned).
+  - **`lib/font` (`oasis32_font`) + unit tests:** Shared `font_format.h` header and pure `.font` header writer / buffer validator (`font_format.S`), plus a unit test suite (`lib/font/src/font_test.S`) covering positive and negative cases linked into `disks/oafs_test` (not into the tools).
+  - **`font` tool (`disks/dos/install/font/`, packaged to `/dos/bin/font`):**
     - `font <file>`: validates a `.font` file and writes it to Video RAM as the active font.
-    - `font --reset`: restores the BIOS-default font (via BIOS call).
-  - **`fontedit <file>` tool:**
-    - Resets to the BIOS-standard font on startup (keeping a copy in RAM for the reference grid). If `<file>` exists, loads it as the working font; if not, edits a copy of the BIOS-standard font and only creates `<file>` on save. The working font is live in Video RAM so every pixel edit updates the whole screen immediately.
-    - **UI (80×60 text mode; char `0x00` and reverse char `0x00` for pixel cells and 1-cell solid reverse-video borders around each pane; title and region labels rendered in the live edited font for real-time legibility feedback):**
+    - `font --reset`: restores the BIOS-default font (via `BIOS_VIDEO_RESET_FONT`).
+  - **`fontedit <file>` tool (`disks/dos/install/fontedit/`, packaged to `/dos/bin/fontedit`):**
+    - Validates `<file>` up front before entering full-screen mode: if `<file>` exists and fails `.font` validation (or cannot be read), prints an error to the DOS console and exits non-zero immediately.
+    - On startup, resets to the BIOS-standard font (keeping a copy in RAM for the reference grid). If `<file>` exists, loads it as the working font; if not, edits a copy of the BIOS-standard font and only creates `<file>` on save. The working font is live in Video RAM so every pixel edit updates the whole screen immediately (including glyph `0x00`, which is editable freely).
+    - **UI (80×60 text mode; char `0x00` and reverse char `0x00` for pixel cells and 1-cell solid reverse-video borders around each pane; Hardware Sprite 0 mouse cursor; title and region labels rendered in the live edited font for real-time legibility feedback):**
       - Centered header `"Oasis32 Font Editor"` (row 1).
       - **Top-left — `"Choose glyph to edit"` / `"(Left-Click or cursor keys)"`:** 16×16 overview grid of all 256 characters with blinking cursor inside an 18×18 bordered box (border cols 13–30, rows 6–23; interior cols 14–29, rows 7–22). Arrow keys or left-click selects the active glyph.
       - **Top-right (upper) — `"Edit Glyph"` / `"(Left-click draw, Right-click erase)"`:** 8×8 editable pixel grid inside a 10×10 bordered box (border cols 51–60, rows 6–15; interior cols 52–59, rows 7–14). Left-click/drag sets pixels, right-click/drag clears pixels.
       - **Top-right (lower) — `"Reference Glyph"` / `"(From standard font in BIOS)"`:** 8×8 read-only reference grid showing the BIOS-standard glyph inside a 10×10 bordered box (border cols 51–60, rows 20–29; interior cols 52–59, rows 21–28); mouse ignored.
-      - **Bottom — `"Example text (Mouse wheel to scroll)"`:** 74×23 scrollable sample-text pane ("quick brown fox", "lorem ipsum", etc.) inside a 76×25 bordered box (border cols 2–77, rows 33–57; interior cols 3–76, rows 34–56); mouse wheel scrolls.
-      - `s` saves to `<file>`; `Esc` quits, leaving the edited font active in Video RAM.
+      - **Bottom — `"Example text (Mouse wheel to scroll)"`:** 74×23 scrollable sample-text pane embedded via `.incbin` from `disks/dos/install/fontedit/sample_text.txt` inside a 76×25 bordered box (border cols 2–77, rows 33–57; interior cols 3–76, rows 34–56); mouse wheel scrolls.
+      - **Hint/status bar (row 59):** Key hints (`s: Save   Esc: Quit`) and transient save/error status; when unsaved changes exist, pressing `Esc` prompts `"Save changes? (y/n)"` (`y` saves and quits, `n` quits without saving, `Esc` cancels). Quitting leaves the edited font active in Video RAM and cleans up Sprite 0 / cursor state.
+  - **Install partition cleanup:** Remove `/dos/bin/paint` and `/dos/bin/paint.boot` from `disks/dos/CMakeLists.txt` when adding `/dos/bin/font` and `/dos/bin/fontedit`.
       - <details>
         <summary>80×60 UI layout mockup (<code>.</code> = empty space, <code>#</code> = reverse empty space)</summary>
 

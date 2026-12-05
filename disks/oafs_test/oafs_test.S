@@ -144,6 +144,7 @@ oafs_test_main:
     call    test_phase7_path
     call    test_phase8_strings
     call    test_phase9_multi_vol_ro
+    call    test_phase10_font
 
     /* All phases passed! */
     la      a0, str_all_passed

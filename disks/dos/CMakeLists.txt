@@ -19,6 +19,9 @@ set_source_files_properties(banner.S PROPERTIES
 target_include_directories(dos PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(dos PRIVATE oasis32_dos_abi oasis32_oafs oasis32_oaxf oasis32_path oasis32_strings)
 
+add_subdirectory(install/font)
+add_subdirectory(install/fontedit)
+
 # Package resident kernel (LBA 0..127) + read-only OAFS install volume (LBA 128..65535)
 oasis32_add_install_bundle(
     TARGET dos
@@ -31,9 +34,9 @@ oasis32_add_install_bundle(
         /dos/bin
     FILES
         "/dos/helpfiles/help.txt|${CMAKE_CURRENT_SOURCE_DIR}/helpfiles/help.txt"
-        "/dos/bin/paint|$<TARGET_FILE_DIR:paint>/paint.oa32_exe"
-        "/dos/bin/paint.boot|$<TARGET_FILE_DIR:paint_demo>/paint_demo.oa32_boot"
+        "/dos/bin/font|$<TARGET_FILE_DIR:font>/font.oa32_exe"
+        "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit>/fontedit.oa32_exe"
     DEPENDS
-        paint
-        paint_demo
+        font
+        fontedit
 )

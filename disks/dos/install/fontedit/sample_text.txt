@@ -1,0 +1,45 @@
+The quick brown fox jumps over the lazy dog.
+THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG.
+Pack my box with five dozen liquor jugs!
+Sphinx of black quartz, judge my vow.
+
+Digits & Ambiguous Glyphs:
+  0123456789   0O o0   1lI |!   5S 8B 2Z   6G 9g
+  rn m   vv w   cl d   '' "" `` ,, .. :: ;;
+
+Punctuation & Symbols:
+  ! @ # $ % ^ & * ( ) _ + - = [ ] { } \ | ; : ' " , . < > / ? ~ `
+
+Code Sample (RISC-V Assembly):
+  _start:
+      addi    sp, sp, -16
+      sw      ra, 12(sp)
+      li      a0, 0x2007B600      /* VIDEO_FONT_RAM_BASE */
+      li      a7, BIOS_VIDEO_WAIT_VSYNC
+      ecall
+      lw      ra, 12(sp)
+      addi    sp, sp, 16
+      ret
+
+Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod
+tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim
+veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea
+commodo consequat.
+
+Duis aute irure dolor in reprehenderit in voluptate velit esse cillum
+dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non
+proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
+
+Oasis32 Microcomputer - 640x480 @ 60 Hz, 80x60 Text Mode (8x8 Font)
+  "Simplicity is prerequisite for reliability." -- Edsger W. Dijkstra
+  "Perfection is achieved, not when there is nothing more to add,
+   but when there is nothing left to take away." -- Antoine de Saint-Exupery
+
+Uppercase / Lowercase Pairs:
+  Aa Bb Cc Dd Ee Ff Gg Hh Ii Jj Kk Ll Mm
+  Nn Oo Pp Qq Rr Ss Tt Uu Vv Ww Xx Yy Zz
+
+Narrow vs. Wide Rhythm:
+  minimum illumination millipede widescreen
+  MINIMUM ILLUMINATION MILLIPEDE WIDESCREEN
+  iii lll ttt fff rrr mmm www MMM WWW @@@ ###
