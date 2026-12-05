@@ -152,7 +152,7 @@ Both the root directory (`root_dir_lba`) and any subdirectory are regular chaine
 ### `file_type` FourCC Convention (Advisory)
 
 > [!NOTE]
-> `OasisDOS` currently leaves `file_type` set to `0` and relies on filename extensions (e.g., `.boot`) plus in-file magic headers instead. This field is retained in `OAFS` v1 for now and may be removed or repurposed in a future format revision.
+> `Oasis32 DOS` leaves `file_type` set to `0` and relies on filename extensions (e.g., `.boot`) plus in-file magic headers instead. This field is retained in `OAFS` v1 as an advisory tag.
 
 | ASCII | Little-Endian Hex | Meaning |
 | :---: | :---: | :--- |
@@ -283,7 +283,7 @@ All functions return a signed 32-bit status in `a0` (`a0 >= 0` on success, `a0 <
 
 ### 9.4 Calling Convention & Encapsulation
 
-* **ABI:** Standard RISC-V `ILP32` (`a0`–`a5` inputs, `a0` primary status/count, secondary outputs in `a1`–`a4` where noted; `s0`–`s11`, `sp`, `gp`, `tp` preserved; `sp` 16-byte aligned).
+* **ABI:** Standard RISC-V `ILP32` (`a0`–`a5` inputs, `a0` primary status/count, secondary outputs in `a1`–`a5` where noted; `s0`–`s11`, `sp`, `gp`, `tp` preserved; `sp` 16-byte aligned).
 * **Opaque Contexts:** Callers allocate `OAFS_DISK_SIZE = 1040` B and `OAFS_FILE_SIZE = 12` B (4-byte aligned) and access them only through the API below.
 * **Small Stack Footprint:** All functions operate with a small stack frame (`<= 128` B); no large stack workspaces are required.
 
@@ -338,7 +338,7 @@ All manipulation functions operate on an initialized `oafs_file` opened on the t
 
 #### Debug Logging (`oafs_log.S`)
 
-Serial debug logging (`BIOS_SERIAL_WRITE`) is a library-wide facility stored in a single 4-byte `.data` word initialized to `OAFS_DEFAULT_LOG_LEVEL` (default `OAFS_LOG_NONE = 0`). Logging is compiled in by default so changing `OAFS_DEFAULT_LOG_LEVEL` at build time acts as a master switch without altering binary layout; define `OAFS_DISABLE_LOGGING` to strip all logging code, strings, and `.data` storage.
+Serial debug logging (`BIOS_SERIAL_WRITE`) is a library-wide facility stored in a single 4-byte `.data` word initialized to `OAFS_DEFAULT_LOG_LEVEL` (default `OAFS_LOG_ERROR = 1`). Logging is compiled in by default so changing `OAFS_DEFAULT_LOG_LEVEL` at build time acts as a master switch without altering binary layout; define `OAFS_DISABLE_LOGGING` to strip all logging code, strings, and `.data` storage.
 
 | Level | Constant | Emitted Events |
 | :---: | :--- | :--- |
