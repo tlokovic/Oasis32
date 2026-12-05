@@ -209,6 +209,150 @@ dos_disk_poll:
     ret
 
 /* ============================================================================
+ * Public: dos_disk_check_removal_nonblocking()
+ *   Safe for use inside OS syscalls while an "OAEX" program is running
+ *   (`docs/DOS.md §7.3`): queries non-blocking `BIOS_SD_STATUS` (NEVER calls
+ *   `BIOS_SD_INIT`). If `SD_STATUS_READY == 0`, marks DOS unmounted/none,
+ *   resets CWD to "/", and refreshes the separator bar when UI is enabled.
+ * ============================================================================ */
+.global dos_disk_check_removal_nonblocking
+.type   dos_disk_check_removal_nonblocking, @function
+dos_disk_check_removal_nonblocking:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    li      a7, BIOS_SD_STATUS
+    ecall
+    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t1, a0, SD_STATUS_READY
+
+    la      t2, dos_disk_state
+    lw      t3, 0(t2)
+
+    /* Card absent -> DOS_DISK_NONE */
+    bnez    t0, .Ldcr_present
+    li      t4, DOS_DISK_NONE
+    beq     t3, t4, .Ldcr_done
+    call    dos_cwd_reset_root
+    li      a0, DOS_DISK_NONE
+    call    dos_disk_set_state
+    j       .Ldcr_done
+
+.Ldcr_present:
+    /* Card present but READY cleared -> DOS_DISK_UNMOUNTED (do not init) */
+    bnez    t1, .Ldcr_done
+    li      t4, DOS_DISK_UNMOUNTED
+    beq     t3, t4, .Ldcr_done
+    call    dos_cwd_reset_root
+    li      a0, DOS_DISK_UNMOUNTED
+    call    dos_disk_set_state
+
+.Ldcr_done:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Public: dos_disk_resync_after_oaex()
+ *   Called unconditionally when an "OAEX" program returns (`docs/DOS.md §7.3`):
+ *   re-syncs disk state even if `SD_STATUS_READY` stayed 1 (since an
+ *   unsandboxed "OAEX" program may have mutated the volume or deleted CWD),
+ *   verifies the saved CWD still exists as a directory (falling back to "/"),
+ *   and redraws the separator bar.
+ * ============================================================================ */
+.global dos_disk_resync_after_oaex
+.type   dos_disk_resync_after_oaex, @function
+dos_disk_resync_after_oaex:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)                   /* was_mounted */
+
+    /* Remember whether DOS was mounted & save CWD string */
+    la      t0, dos_disk_state
+    lw      t0, 0(t0)
+    li      t1, DOS_DISK_MOUNTED
+    seqz    s0, zero
+    beq     t0, t1, 1f
+    li      s0, 0
+1:
+    la      a0, dos_resync_cwd_buf
+    la      a1, dos_cwd_buf
+    li      a2, PATH_BUF_SIZE
+    call    str_copy
+
+    /* Check BIOS_SD_STATUS */
+    li      a7, BIOS_SD_STATUS
+    ecall
+    andi    t0, a0, SD_STATUS_PRESENT
+    bnez    t0, .Ldr_present
+
+    call    dos_cwd_reset_root
+    li      a0, DOS_DISK_NONE
+    call    dos_disk_set_state
+    j       .Ldr_done
+
+.Ldr_present:
+    andi    t0, a0, SD_STATUS_READY
+    bnez    t0, .Ldr_open
+
+    /* Card was removed/re-inserted while OAEX ran -> drop saved CWD & init */
+    li      s0, 0
+    li      a7, BIOS_SD_INIT
+    ecall
+    bgez    a0, .Ldr_open
+    call    dos_cwd_reset_root
+    li      a0, DOS_DISK_ERROR
+    call    dos_disk_set_state
+    j       .Ldr_done
+
+.Ldr_open:
+    la      a0, dos_oafs_disk
+    li      a1, DOS_USER_FS_SUPER_LBA
+    call    oafs_disk_open
+    beqz    a0, .Ldr_verify_cwd
+
+    call    dos_cwd_reset_root
+    li      t0, OAFS_ERR_NOT_OAFS
+    beq     a0, t0, .Ldr_unfmt
+    li      a0, DOS_DISK_ERROR
+    call    dos_disk_set_state
+    j       .Ldr_done
+
+.Ldr_unfmt:
+    li      a0, DOS_DISK_UNFORMATTED
+    call    dos_disk_set_state
+    j       .Ldr_done
+
+.Ldr_verify_cwd:
+    beqz    s0, .Ldr_reset_cwd
+    la      a0, dos_resync_cwd_buf
+    la      a1, dos_fs_tmp_file
+    call    dos_fs_open_path
+    bltz    a0, .Ldr_reset_cwd
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Ldr_reset_cwd
+
+    /* Saved CWD still exists as a directory: restore it */
+    la      a0, dos_cwd_buf
+    la      a1, dos_resync_cwd_buf
+    li      a2, PATH_BUF_SIZE
+    call    str_copy
+    j       .Ldr_mounted
+
+.Ldr_reset_cwd:
+    call    dos_cwd_reset_root
+
+.Ldr_mounted:
+    li      a0, DOS_DISK_MOUNTED
+    call    dos_disk_set_state
+
+.Ldr_done:
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
  * Public: dos_disk_ensure_mounted() -> a0 = ERR_OK or < 0 (prints message)
  *   Refreshes disk state and verifies an OasisFS volume is mounted.
  * ============================================================================ */
@@ -434,3 +578,6 @@ dos_fs_parent_file:
 .balign 4
 dos_fs_leaf_buf:
     .space  PATH_COMPONENT_BUF_SIZE
+.balign 4
+dos_resync_cwd_buf:
+    .space  PATH_BUF_SIZE

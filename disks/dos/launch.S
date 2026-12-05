@@ -288,6 +288,387 @@ dos_launch_boot_image:
     ret
 
 /* ============================================================================
+ * Internal: dos_oaex_invoke(a0 = argc, a1 = argv_ptr, a2 = user_sp,
+ *                           a3 = entry_addr) -> a0 = program exit code
+ *   Saves DOS's callee-saved registers (`ra`, `s0`–`s11`) onto DOS's private
+ *   OS stack, stashes OS `sp` in `dos_saved_os_sp`, switches to `user_sp`,
+ *   calls `entry_addr(argc, argv)`, and restores DOS's OS stack & registers
+ *   when the "OAEX" executable returns via `ret`.
+ * ============================================================================ */
+dos_oaex_invoke:
+    addi    sp, sp, -64
+    sw      ra, 60(sp)
+    sw      s0, 56(sp)
+    sw      s1, 52(sp)
+    sw      s2, 48(sp)
+    sw      s3, 44(sp)
+    sw      s4, 40(sp)
+    sw      s5, 36(sp)
+    sw      s6, 32(sp)
+    sw      s7, 28(sp)
+    sw      s8, 24(sp)
+    sw      s9, 20(sp)
+    sw      s10, 16(sp)
+    sw      s11, 12(sp)
+
+    la      t0, dos_saved_os_sp
+    sw      sp, 0(t0)
+
+    mv      t1, a3                      /* entry_addr */
+    mv      sp, a2                      /* 16-byte-aligned user stack below argv */
+    jalr    ra, t1, 0                   /* call entry_addr(a0=argc, a1=argv) */
+
+    /* Stash exit code in t0 and restore DOS's private OS stack */
+    mv      t0, a0
+    la      t1, dos_saved_os_sp
+    lw      sp, 0(t1)
+
+    lw      s11, 12(sp)
+    lw      s10, 16(sp)
+    lw      s9, 20(sp)
+    lw      s8, 24(sp)
+    lw      s7, 28(sp)
+    lw      s6, 32(sp)
+    lw      s5, 36(sp)
+    lw      s4, 40(sp)
+    lw      s3, 44(sp)
+    lw      s2, 48(sp)
+    lw      s1, 52(sp)
+    lw      s0, 56(sp)
+    lw      ra, 60(sp)
+    addi    sp, sp, 64
+    mv      a0, t0
+    ret
+
+/* ============================================================================
+ * Public: dos_launch_oaex(a0 = argc, a1 = has_slash)
+ *   Resolves an "OAEX" executable (explicit path if `has_slash != 0`, else
+ *   fixed `PATH`: `CWD` -> `/bin` -> `/dos/bin`), validates its 32-byte
+ *   `"OAEX"` header and CRC-32, builds the packed `argv` arena & pointer table
+ *   below `USER_STACK_TOP`, invokes the program, and performs post-exit UI,
+ *   response-mode, and disk re-sync cleanup (`docs/DOS.md §4.2 & §7.3`).
+ * ============================================================================ */
+.global dos_launch_oaex
+.type   dos_launch_oaex, @function
+dos_launch_oaex:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)                  /* argc */
+    sw      s1, 36(sp)                  /* load_addr */
+    sw      s2, 32(sp)                  /* entry_addr */
+    sw      s3, 28(sp)                  /* payload_size */
+    sw      s4, 24(sp)                  /* expected_crc32 / argv_table */
+    sw      s5, 20(sp)                  /* has_slash / user_sp / exit_code */
+    sw      s6, 16(sp)                  /* path candidate index / file_size */
+    sw      s7, 12(sp)                  /* arena_base / dst_ptr */
+    mv      s0, a0
+    mv      s5, a1
+
+    /* 1. Unmounted disks fail immediately without PATH probes */
+    call    dos_disk_ensure_mounted
+    bltz    a0, .Lx_ret
+
+    /* 2. Resolve candidate path (explicit path vs CWD -> /bin -> /dos/bin) */
+    bnez    s5, .Lx_explicit_path
+
+    li      s6, 0                       /* 0 = CWD, 1 = /bin, 2 = /dos/bin */
+.Lx_path_loop:
+    beqz    s6, .Lx_try_cwd
+    li      t0, 1
+    beq     s6, t0, .Lx_try_bin
+    la      s7, str_path_dos_bin
+    j       .Lx_try_resolve
+.Lx_try_cwd:
+    la      s7, dos_cwd_buf
+    j       .Lx_try_resolve
+.Lx_try_bin:
+    la      s7, str_path_bin
+
+.Lx_try_resolve:
+    li      a0, 0
+    call    dos_argv_ptr                /* a0 = argv[0] */
+    mv      a1, a0
+    mv      a0, s7                      /* base_dir */
+    la      a2, launch_path_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lx_next_cand
+
+    la      a0, launch_path_buf
+    la      a1, launch_file
+    call    dos_fs_open_path
+    beqz    a0, .Lx_found               /* first-match stops! (a1 = flags) */
+
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lx_next_cand
+    j       .Lx_err                     /* real I/O or corrupt error */
+
+.Lx_next_cand:
+    addi    s6, s6, 1
+    li      t0, 3
+    bltu    s6, t0, .Lx_path_loop
+
+    /* Not found in CWD, /bin, or /dos/bin */
+    la      a0, str_oaex_unknown
+    call    dos_console_puts
+    li      a0, 0
+    call    dos_argv_ptr
+    call    dos_console_puts
+    li      a0, 0x0A
+    call    dos_console_putc
+    j       .Lx_ret
+
+.Lx_explicit_path:
+    li      a0, 0
+    call    dos_argv_ptr
+    mv      a1, a0
+    la      a0, dos_cwd_buf
+    la      a2, launch_path_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lx_err
+
+    la      a0, launch_path_buf
+    la      a1, launch_file
+    call    dos_fs_open_path
+    bltz    a0, .Lx_err
+
+    /* 3. Validate matched entry (reject directory, verify "OAEX" header) */
+.Lx_found:
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lx_is_dir
+
+    la      a0, launch_file
+    call    oafs_file_stat
+    bltz    a0, .Lx_err
+    mv      s6, a1                      /* s6 = file_size */
+    li      t0, OAEX_HEADER_SIZE
+    bleu    s6, t0, .Lx_bad_size
+
+    la      a0, launch_file
+    la      a1, launch_hdr_buf
+    li      a2, OAEX_HEADER_SIZE
+    call    oafs_file_read
+    li      t0, OAEX_HEADER_SIZE
+    bne     a0, t0, .Lx_bad_size
+
+    la      t0, launch_hdr_buf
+    lw      t1, OAEX_HEADER_OFF_MAGIC(t0)
+    li      t2, OAEX_HEADER_MAGIC
+    bne     t1, t2, .Lx_bad_magic
+
+    lw      s1, OAEX_HEADER_OFF_LOAD_ADDR(t0)
+    lw      s2, OAEX_HEADER_OFF_ENTRY_ADDR(t0)
+    lw      s3, OAEX_HEADER_OFF_PAYLOAD_SZ(t0)
+    lw      s4, OAEX_HEADER_OFF_CRC32(t0)
+
+    /* payload_size > 0 and exact file_size == 32 + payload_size */
+    beqz    s3, .Lx_bad_size
+    addi    t1, s3, OAEX_HEADER_SIZE
+    bne     s6, t1, .Lx_bad_size
+
+    /* [load_addr, load_addr + payload_size) ⊆ [OAEX_RAM_BASE, USER_STACK_TOP) */
+    li      t1, OAEX_RAM_BASE
+    bltu    s1, t1, .Lx_bad_range
+    li      t2, USER_STACK_TOP
+    bgeu    s1, t2, .Lx_bad_range
+    sub     t3, t2, s1                  /* max allowed payload_size */
+    bgtu    s3, t3, .Lx_bad_range
+
+    /* entry_addr 2-byte aligned and within [load_addr, load_addr + payload_size) */
+    bltu    s2, s1, .Lx_bad_entry
+    add     t3, s1, s3                  /* load_end */
+    bgeu    s2, t3, .Lx_bad_entry
+    andi    t4, s2, 1
+    bnez    t4, .Lx_bad_entry
+
+    /* 4. Compute packed argv arena + NULL-terminated pointer table below USER_STACK_TOP */
+    li      s6, 0                       /* i = 0 */
+    li      s7, 0                       /* total_str_bytes */
+.Lx_arg_len_loop:
+    bgeu    s6, s0, .Lx_arg_layout
+    mv      a0, s6
+    call    dos_argv_ptr
+    call    str_len
+    addi    a0, a0, 1                   /* + NUL */
+    add     s7, s7, a0
+    addi    s6, s6, 1
+    j       .Lx_arg_len_loop
+
+.Lx_arg_layout:
+    li      t0, USER_STACK_TOP
+    sub     t0, t0, s7
+    andi    s7, t0, -4                  /* s7 = arena_base (4-byte aligned) */
+
+    addi    t1, s0, 1                   /* argc + 1 entries (NULL-terminated) */
+    slli    t1, t1, 2                   /* (argc + 1) * 4 bytes */
+    sub     t2, s7, t1                  /* t2 = argv_table */
+    andi    s5, t2, -16                 /* s5 = 16-byte-aligned user_sp */
+
+    /* Ensure loaded image does not overlap the argv block / user_sp */
+    add     t3, s1, s3                  /* load_end = load_addr + payload_size */
+    bgtu    t3, s5, .Lx_bad_range
+
+    /* 5. Load payload directly into [load_addr, load_addr + payload_size) */
+    mv      t4, s1                      /* dst_ptr */
+    mv      t5, s3                      /* remaining */
+    /* Save argv_table (t2) across oafs_file_read calls on stack */
+    addi    sp, sp, -16
+    sw      t2, 12(sp)                  /* argv_table */
+    sw      t4, 8(sp)                   /* dst_ptr */
+    sw      t5, 4(sp)                   /* remaining */
+
+.Lx_load_loop:
+    lw      t5, 4(sp)
+    beqz    t5, .Lx_load_done
+    la      a0, launch_file
+    lw      a1, 8(sp)                   /* dst_ptr */
+    mv      a2, t5                      /* remaining */
+    call    oafs_file_read
+    blez    a0, .Lx_load_io_err
+    lw      t4, 8(sp)
+    add     t4, t4, a0
+    sw      t4, 8(sp)
+    lw      t5, 4(sp)
+    sub     t5, t5, a0
+    sw      t5, 4(sp)
+    j       .Lx_load_loop
+
+.Lx_load_io_err:
+    addi    sp, sp, 16
+    li      a0, ERR_IO
+    j       .Lx_err
+
+.Lx_load_done:
+    /* Verify IEEE 802.3 CRC-32 over [load_addr, load_addr + payload_size) */
+    li      a0, -1
+    mv      a1, s1
+    mv      a2, s3
+    call    dos_crc32_update
+    not     a0, a0
+    mv      t0, s4                      /* expected_crc32 */
+    lw      s4, 12(sp)                  /* s4 = argv_table */
+    addi    sp, sp, 16
+    bne     a0, t0, .Lx_bad_crc
+
+    /* Populate packed argv string arena & NULL-terminated pointer table */
+    li      s6, 0                       /* i = 0 */
+    /* s7 = arena_cursor */
+.Lx_arg_copy_loop:
+    bgeu    s6, s0, .Lx_arg_copy_done
+    slli    t0, s6, 2
+    add     t0, s4, t0
+    sw      s7, 0(t0)                   /* argv[i] = arena_cursor */
+
+    mv      a0, s6
+    call    dos_argv_ptr                /* a0 = src */
+1:
+    lbu     t1, 0(a0)
+    sb      t1, 0(s7)
+    addi    a0, a0, 1
+    addi    s7, s7, 1
+    bnez    t1, 1b
+
+    addi    s6, s6, 1
+    j       .Lx_arg_copy_loop
+
+.Lx_arg_copy_done:
+    slli    t0, s0, 2
+    add     t0, s4, t0
+    sw      zero, 0(t0)                 /* argv[argc] = NULL */
+
+    /* 6. Synchronize instruction fetch, disable shell Enter, and invoke */
+    fence.i
+
+    la      t0, dos_enter_enabled
+    sw      zero, 0(t0)
+
+    mv      a0, s0                      /* argc */
+    mv      a1, s4                      /* argv */
+    mv      a2, s5                      /* user_sp */
+    mv      a3, s2                      /* entry_addr */
+    call    dos_oaex_invoke
+    mv      s5, a0                      /* s5 = program exit code */
+
+    /* 7. Automatic post-exit cleanup & disk re-sync (docs/DOS.md §4.2 & §7.3) */
+    li      t0, 1
+    la      t1, dos_enter_enabled
+    sw      t0, 0(t1)
+
+    li      a0, 0
+    li      a1, 0
+    call    dos_set_response_enabled
+
+    la      t0, dos_ui_enabled
+    lw      t0, 0(t0)
+    bnez    t0, 1f
+    li      a0, 1
+    call    dos_set_gui_enabled
+1:
+    call    dos_disk_resync_after_oaex
+
+    /* Print non-zero exit status if a0 != 0 */
+    beqz    s5, .Lx_ret
+    la      a0, str_oaex_exit_nz
+    call    dos_console_puts
+    bgez    s5, .Lx_print_pos
+    li      a0, '-'
+    call    dos_console_putc
+    neg     s5, s5
+.Lx_print_pos:
+    mv      a0, s5
+    call    dos_print_u32
+    li      a0, 0x0A
+    call    dos_console_putc
+    j       .Lx_ret
+
+.Lx_is_dir:
+    la      a0, str_oaex_is_dir
+    call    dos_console_puts
+    j       .Lx_ret
+
+.Lx_bad_magic:
+    la      a0, str_oaex_bad_magic
+    call    dos_console_puts
+    j       .Lx_ret
+
+.Lx_bad_size:
+    la      a0, str_oaex_bad_size
+    call    dos_console_puts
+    j       .Lx_ret
+
+.Lx_bad_range:
+    la      a0, str_oaex_bad_range
+    call    dos_console_puts
+    j       .Lx_ret
+
+.Lx_bad_entry:
+    la      a0, str_oaex_bad_entry
+    call    dos_console_puts
+    j       .Lx_ret
+
+.Lx_bad_crc:
+    la      a0, str_oaex_bad_crc
+    call    dos_console_puts
+    j       .Lx_ret
+
+.Lx_err:
+    call    dos_print_err
+
+.Lx_ret:
+    lw      s7, 12(sp)
+    lw      s6, 16(sp)
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+
+/* ============================================================================
  * Position-Independent VRAM Loader Trampoline (copied to 0x2007_E440)
  * ============================================================================
  * STRICT POSITION-INDEPENDENCE RULE:
@@ -548,7 +929,21 @@ str_lo_bad_range:   .asciz "Invalid OA32 boot image (load range outside User SRA
 str_lo_bad_entry:   .asciz "Invalid OA32 boot image (invalid entry address).\n"
 str_lo_bad_crc:     .asciz "Invalid OA32 boot image (CRC-32 mismatch).\n"
 
+str_path_bin:       .asciz "/bin"
+str_path_dos_bin:   .asciz "/dos/bin"
+str_oaex_unknown:   .asciz "Unknown command: "
+str_oaex_is_dir:    .asciz "Cannot execute a directory.\n"
+str_oaex_bad_magic: .asciz "Invalid OAEX executable (bad magic header).\n"
+str_oaex_bad_size:  .asciz "Invalid OAEX executable (size mismatch).\n"
+str_oaex_bad_range: .asciz "Invalid OAEX executable (load range outside OAEX RAM).\n"
+str_oaex_bad_entry: .asciz "Invalid OAEX executable (invalid entry address).\n"
+str_oaex_bad_crc:   .asciz "Invalid OAEX executable (CRC-32 mismatch).\n"
+str_oaex_exit_nz:   .asciz "Exited with non-zero error status "
+
 .section .bss
+.balign 4
+dos_saved_os_sp:
+    .word   0
 .balign 4
 launch_path_buf:
     .space  PATH_BUF_SIZE

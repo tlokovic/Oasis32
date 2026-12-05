@@ -22,6 +22,9 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
+#ifdef PAINT_OAEX
+#include "dos_abi.h"
+#endif
 
 #define BRUSH_COUNT             8
 #define BRUSH_DEFAULT           3           /* Middle-sized 7x7 brush */
@@ -78,6 +81,23 @@
 .type _start, @function
 
 _start:
+#ifdef PAINT_OAEX
+    /* Preserve caller registers (returning OAEX executable) and disable DOS UI */
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4, 8(sp)
+    sw      s5, 4(sp)
+    sw      s6, 0(sp)
+
+    li      a0, 0
+    li      a7, DOS_SET_GUI_ENABLED
+    ecall
+#endif
+
     /* 1. Clear 640x480 1 bpp bitmap framebuffer (38,400 bytes) */
     li      t0, VIDEO_FRAMEBUF_BASE
     li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
@@ -160,8 +180,12 @@ main_loop:
     andi    t1, a0, KEY_EVENT_CODE_MASK     /* keycode */
     li      t2, KEY_ESC
     bne     t1, t2, .Lkbd_check_clear
+#ifdef PAINT_OAEX
+    j       .Lpaint_exit
+#else
     li      a7, BIOS_SYS_REBOOT
     ecall
+#endif
 
 .Lkbd_check_clear:
     li      t2, KEY_BACKSPACE
@@ -275,6 +299,43 @@ main_loop:
     li      a7, BIOS_VIDEO_WAIT_VSYNC
     ecall
     j       main_loop
+
+#ifdef PAINT_OAEX
+.Lpaint_exit:
+    /* Clear bitmap framebuffer and disable all sprites before returning to DOS */
+    li      t0, VIDEO_FRAMEBUF_BASE
+    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+1:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 1b
+
+    li      t0, VIDEO_SPRITE_OAM_BASE
+    li      t1, VIDEO_SPRITE_OAM_BASE + VIDEO_SPRITE_OAM_SIZE
+2:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 2b
+
+    li      a7, BIOS_KEYBOARD_FLUSH
+    ecall
+    li      a7, BIOS_MOUSE_POS_FLUSH
+    ecall
+    li      a7, BIOS_MOUSE_BUTTON_FLUSH
+    ecall
+
+    lw      s6, 0(sp)
+    lw      s5, 4(sp)
+    lw      s4, 8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    li      a0, 0
+    ret
+#endif
 .size _start, . - _start
 
 /* ============================================================================

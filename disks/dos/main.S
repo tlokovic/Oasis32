@@ -27,6 +27,10 @@ _start:
 .section .text
 
 dos_main:
+    /* 0. Switch to private DOS OS stack inside the 64 KB resident window
+     *    (`sp = OAEX_RAM_BASE = 0x2001_0000`, growing downward; docs/DOS.md §2) */
+    li      sp, OAEX_RAM_BASE
+
     /* 1. Zero `.bss` (`[__bss_start, __bss_end)`) per ProgrammersReference §3.3 */
     la      t0, __bss_start
     la      t1, __bss_end
@@ -37,8 +41,13 @@ dos_main:
     j       .Lbss_zero
 .Lbss_done:
 
-    /* 2. Initialize split-pane UI, perform initial mount, and print logo */
+    /* 2. Initialize split-pane UI, register OS ecall dispatcher, mount disk */
     call    dos_ui_init
+
+    la      a0, dos_ecall_handler
+    li      a7, BIOS_SYS_SET_OS_ECALL_HANDLER
+    ecall
+
     call    dos_disk_init
     la      a0, dos_startup_banner
     call    dos_console_puts

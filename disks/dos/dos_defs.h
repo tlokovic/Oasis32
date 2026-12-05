@@ -19,6 +19,7 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
+#include "dos_abi.h"
 
 /* ----------------------------------------------------------------------------
  * Split-Pane Display Geometry (80x60 Text Overlay)
@@ -65,9 +66,8 @@
 /* ----------------------------------------------------------------------------
  * Disk Partition Map & Transient Program Area (docs/DOS.md §2 & §3.1)
  * ---------------------------------------------------------------------------- */
-#define DOS_OAEX_RAM_BASE           0x20010000  /* 64 KB resident DOS window */
+#define DOS_OAEX_RAM_BASE           OAEX_RAM_BASE
 #define DOS_INSTALL_FS_SUPER_LBA    128         /* Install OAFS volume (64 KB) */
-#define DOS_USER_FS_SUPER_LBA       65536       /* User OAFS volume (32 MiB) */
 #define DOS_INSTALL_FS_MAX_SECTORS  (DOS_USER_FS_SUPER_LBA - DOS_INSTALL_FS_SUPER_LBA)
 
 /* ----------------------------------------------------------------------------

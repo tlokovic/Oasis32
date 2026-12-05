@@ -319,3 +319,66 @@ function(oasis32_add_install_bundle)
         VERBATIM
     )
 endfunction()
+
+# -----------------------------------------------------------------------------
+# 5. Oasis32 DOS Hosted Executable Helper ("OAEX", Strictly Isolated to Public ABI)
+# -----------------------------------------------------------------------------
+# Usage:
+#   oasis32_add_dos_executable(<target> <src1.S> [<src2.S> ...])
+#
+# Links a returning "OAEX" executable at OAEX_RAM_BASE (0x20010000) using
+# `lib/dos/ld/oaex_payload.ld.S`, generating `<target>.dis` and CRC-32-stamped
+# `<target>.oa32_exe`.
+function(oasis32_add_dos_executable TARGET_NAME)
+    set(_sources ${ARGN})
+
+    oasis32_preprocess_ld(
+        OUTPUT_VAR   _oaex_ld
+        TEMPLATE     "${OASIS32_ROOT}/lib/dos/ld/oaex_payload.ld.S"
+        OUTPUT_NAME  "${TARGET_NAME}.ld"
+        INCLUDE_DIRS "${OASIS32_ROOT}/include" "${OASIS32_ROOT}/lib/dos/include"
+    )
+
+    add_executable(${TARGET_NAME} ${_sources} "${_oaex_ld}")
+
+    # STRICT BOUNDARY: Hosted executables link ONLY against public BIOS + DOS ABIs.
+    target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi oasis32_dos_abi)
+
+    set_target_properties(${TARGET_NAME} PROPERTIES
+        LINKER_LANGUAGE ASM
+        SUFFIX ".elf"
+        LINK_DEPENDS "${_oaex_ld}"
+    )
+
+    # Declared Oasis32 unprivileged RISC-V ISA (no CSR or vendor Xh3* extensions).
+    target_compile_options(${TARGET_NAME} PRIVATE
+        -march=rv32imac_zifencei
+        -mabi=ilp32
+        -g
+    )
+
+    target_link_options(${TARGET_NAME} PRIVATE
+        -nostdlib
+        -nostartfiles
+        -nodefaultlibs
+        -Wl,--build-id=none
+        -Wl,-T,${_oaex_ld}
+        -Wl,-Map=$<TARGET_FILE:${TARGET_NAME}>.map
+    )
+
+    if (NOT Python3_EXECUTABLE)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    endif()
+
+    set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
+    set(_img_name "${TARGET_NAME}.oa32_exe")
+
+    add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
+        COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+        COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+        COMMENT "Generating ${TARGET_NAME}.dis and CRC-stamped ${_img_name} executable"
+        VERBATIM
+    )
+endfunction()

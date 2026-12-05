@@ -191,6 +191,57 @@ dos_ui_init:
     ret
 
 /* ============================================================================
+ * Public: dos_set_gui_enabled(a0 = enabled) -> a0 = ERR_OK
+ *   Disables or re-enables the Oasis32 DOS split-pane UI (`docs/DOS.md §5.2`):
+ *     - Disabling (a0 == 0): sets `dos_ui_enabled = 0` and hides the blinking
+ *       hardware text cursor so a full-screen "OAEX" program owns VRAM/input.
+ *     - Enabling (a0 != 0): sets `dos_ui_enabled = 1`, restores default
+ *       VIDEO_CTRL layer flags, redraws the full split-pane UI from resident
+ *       scrollback/separator/prompt state, and restores the blinking cursor.
+ * ============================================================================ */
+.global dos_set_gui_enabled
+.type   dos_set_gui_enabled, @function
+dos_set_gui_enabled:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    beqz    a0, .Lsge_disable
+
+    /* Enable & redraw split-pane UI */
+    li      t0, 1
+    la      t1, dos_ui_enabled
+    sw      t0, 0(t1)
+
+    /* Ensure all display layers are enabled with VBLANK-latched OAM */
+    li      t0, VIDEO_CTRL_BASE
+    li      t1, VIDEO_CTRL_LATCH_OAM_BIT
+    sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
+
+    call    dos_ui_redraw_all
+
+    li      a0, 1
+    li      a1, DOS_CURSOR_BLINK_FRAMES
+    li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+    call    dos_prompt_update_cursor
+    j       .Lsge_done
+
+.Lsge_disable:
+    la      t1, dos_ui_enabled
+    sw      zero, 0(t1)
+
+    li      a0, 0
+    li      a1, 0
+    li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+
+.Lsge_done:
+    li      a0, ERR_OK
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
  * Public: dos_poll_ui(a0 = submitted_cmd_buf) -> a0 = cmd_len (0 if none)
  *   Drains pending BIOS keyboard events and updates the split-pane UI.
  *   If a non-empty command is submitted via Enter/KP_Enter (while

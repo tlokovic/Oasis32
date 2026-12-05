@@ -700,13 +700,26 @@ dos_set_response_enabled:
 
 .Lsre_set_pfx:
     beqz    s0, .Lsre_clear_edit
-    mv      a0, s0
+    /* Copy caller's custom prefix into resident buffer (<= 32 chars + NUL) */
+    la      t0, dos_resp_prefix_buf
+    mv      t1, s0
+    li      t2, 0
+    li      t3, DOS_PROMPT_PREFIX_MAX
+1:
+    bgeu    t2, t3, 2f
+    lbu     t4, 0(t1)
+    beqz    t4, 2f
+    sb      t4, 0(t0)
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    addi    t2, t2, 1
+    j       1b
+2:
+    sb      zero, 0(t0)
+    la      a0, dos_resp_prefix_buf
     call    dos_prompt_set_prefix
 
 .Lsre_clear_edit:
-    li      t0, 1
-    la      t1, dos_enter_enabled
-    sw      t0, 0(t1)
     call    dos_prompt_clear
     li      a0, ERR_OK
     j       .Lsre_ret
@@ -817,6 +830,12 @@ dos_try_read_response:
     lw      t1, 0(t0)
     beqz    t1, .Ltrr_empty
 
+    /* Check dst_size >= pending_len + 1 before consuming latch */
+    la      t2, dos_resp_pending_len
+    lw      t2, 0(t2)
+    addi    t3, t2, 1
+    bltu    s1, t3, .Ltrr_invalid
+
     sw      zero, 0(t0)                 /* consume latch */
 
     mv      a0, s0
@@ -918,5 +937,7 @@ dos_resp_saved_cmd_buf:
     .space  DOS_CMD_BUF_SIZE
 dos_resp_pending_buf:
     .space  DOS_CMD_BUF_SIZE
+dos_resp_prefix_buf:
+    .space  DOS_PROMPT_PREFIX_MAX + 4
 dos_hist_buf:
     .space  DOS_HIST_SIZE

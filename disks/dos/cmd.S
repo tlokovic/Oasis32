@@ -19,9 +19,11 @@
 .section .text
 
 /* ============================================================================
- * Internal Helper: dos_argv_ptr(a0 = idx) -> a0 = &dos_argv_buf[idx * 128]
+ * Public Helper: dos_argv_ptr(a0 = idx) -> a0 = &dos_argv_buf[idx * 128]
  *   Leaf function.
  * ============================================================================ */
+.global dos_argv_ptr
+.type   dos_argv_ptr, @function
 dos_argv_ptr:
     slli    t0, a0, 7
     la      a0, dos_argv_buf
@@ -29,9 +31,11 @@ dos_argv_ptr:
     ret
 
 /* ============================================================================
- * Internal Helper: dos_print_u32(a0 = value)
+ * Public Helper: dos_print_u32(a0 = value)
  *   Formats `value` as unsigned decimal and prints it to the console pane.
  * ============================================================================ */
+.global dos_print_u32
+.type   dos_print_u32, @function
 dos_print_u32:
     addi    sp, sp, -16
     sw      ra, 12(sp)
@@ -183,11 +187,22 @@ dos_cmd_exec:
     la      t0, dos_argc
     sw      s1, 0(t0)
 
-    /* 3. Dispatch argv[0] against built-in command table */
+    /* 3. If argv[0] contains '/', skip built-ins and resolve strictly as path */
+    la      t0, dos_argv_buf
+.Lchk_slash:
+    lbu     t1, 0(t0)
+    beqz    t1, .Ldisp_builtins
+    li      t2, PATH_SEP
+    beq     t1, t2, .Ldisp_oaex_path
+    addi    t0, t0, 1
+    j       .Lchk_slash
+
+.Ldisp_builtins:
+    /* Dispatch bare argv[0] against built-in command table */
     la      s0, tbl_builtins
 .Ldisp_loop:
     lw      a1, 0(s0)                   /* command name */
-    beqz    a1, .Ldisp_unknown
+    beqz    a1, .Ldisp_oaex_bare
     la      a0, dos_argv_buf            /* argv[0] */
     call    str_eq
     bnez    a0, .Ldisp_found
@@ -200,13 +215,16 @@ dos_cmd_exec:
     jalr    ra, t0, 0
     j       .Lexec_ret
 
-.Ldisp_unknown:
-    la      a0, str_unknown_cmd
-    call    dos_console_puts
-    la      a0, dos_argv_buf
-    call    dos_console_puts
-    li      a0, 0x0A
-    call    dos_console_putc
+.Ldisp_oaex_bare:
+    mv      a0, s1                      /* argc */
+    li      a1, 0                       /* has_slash = 0 (search CWD, /bin, /dos/bin) */
+    call    dos_launch_oaex
+    j       .Lexec_ret
+
+.Ldisp_oaex_path:
+    mv      a0, s1                      /* argc */
+    li      a1, 1                       /* has_slash = 1 (explicit path) */
+    call    dos_launch_oaex
 
 .Lexec_ret:
     lw      s1, 20(sp)

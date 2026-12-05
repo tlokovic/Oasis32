@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Patch the IEEE 802.3 CRC-32 checksum into an Oasis32 (.oa32_boot) disk image.
+"""Patch the IEEE 802.3 CRC-32 checksum into an Oasis32 (.oa32_boot or .oa32_exe) image.
 
-Header layout (packed 32-byte little-endian, include/abi/boot_header.h):
-  0x00: magic        (uint32_t, 0x3233414F = "OA32")
+Header layout (packed 32-byte little-endian, include/abi/boot_header.h & lib/dos/include/dos_abi.h):
+  0x00: magic        (uint32_t, 0x3233414F = "OA32" or 0x5845414F = "OAEX")
   0x04: load_addr    (uint32_t)
   0x08: entry_addr   (uint32_t)
   0x0C: payload_size (uint32_t)
@@ -17,6 +17,8 @@ import zlib
 
 BOOT_HEADER_SIZE = 32
 BOOT_HEADER_MAGIC = 0x3233414F
+OAEX_HEADER_MAGIC = 0x5845414F
+VALID_MAGICS = (BOOT_HEADER_MAGIC, OAEX_HEADER_MAGIC)
 BOOT_HEADER_OFF_CRC32 = 0x10
 
 
@@ -32,9 +34,10 @@ def patch_oa32(path: str) -> None:
     magic, _load_addr, _entry_addr, payload_size = struct.unpack_from(
         "<IIII", data, 0
     )
-    if magic != BOOT_HEADER_MAGIC:
+    if magic not in VALID_MAGICS:
         sys.exit(
-            f"error: {path} bad magic 0x{magic:08X} (expected 0x{BOOT_HEADER_MAGIC:08X})"
+            f"error: {path} bad magic 0x{magic:08X} "
+            f"(expected 0x{BOOT_HEADER_MAGIC:08X} or 0x{OAEX_HEADER_MAGIC:08X})"
         )
 
     actual_payload_size = len(data) - BOOT_HEADER_SIZE
@@ -53,7 +56,7 @@ def patch_oa32(path: str) -> None:
 
 def main() -> None:
     if len(sys.argv) != 2:
-        sys.exit(f"usage: {sys.argv[0]} <image.oa32_boot>")
+        sys.exit(f"usage: {sys.argv[0]} <image.oa32_boot|image.oa32_exe>")
     patch_oa32(sys.argv[1])
 
 
