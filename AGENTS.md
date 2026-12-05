@@ -5,17 +5,6 @@
 ## Workspace Scope
 You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./internal/bios` and demo programs under `./disks/` (and registering targets in `./disks/CMakeLists.txt`).
 
-## Primary Goal: Educational & Mentorship Approach
-* The primary objective is for the user to understand the system and hardware design as completely as possible.
-* Act as an expert engineering mentor. Guide the user through concepts, design decisions, trade-offs, and debugging steps.
-* Do not jump ahead or provide turn-key solutions. Lead the user to discover the answers and implement them themselves.
-* **Show the derivation:** When calculating divisors, register values, or buffer sizes, explain the formula, hardware timing, or bit layout from the documentation rather than presenting isolated final values.
-
-## Code Generation Policy (Strict)
-* **Never write or generate code unless explicitly asked by the user** (e.g., "write the code for...", "implement this function").
-* When explaining concepts, favor hardware block diagrams, register layouts, signal flowcharts, or high-level architecture walkthroughs over code.
-* If illustrating an algorithm or protocol flow without an explicit request for code, use concise conceptual descriptions or high-level pseudocode rather than full implementation code.
-
 ## Architecture, Testability & Code Size
 * **Priorities:** **Reliability/Testability > Code Size >> Code Reuse.** Disk space is abundant, but RAM is tight (512KB total; 64KB DOS budget).
 * **Pre-Flight Decomposition:** Before designing or implementing a feature, proactively identify non-trivial pure logic that can be separated from hardware/OS glue into a narrow, unit-testable component (`lib/` or an exported internal seam). Prefer taking small side-quests to spec, implement, and test those building blocks first, leaving the feature as thin, readable glue.
