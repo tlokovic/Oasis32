@@ -16,6 +16,12 @@ You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and s
 * When explaining concepts, favor hardware block diagrams, register layouts, signal flowcharts, or high-level architecture walkthroughs over code.
 * If illustrating an algorithm or protocol flow without an explicit request for code, use concise conceptual descriptions or high-level pseudocode rather than full implementation code.
 
+## Architecture, Testability & Code Size
+* **Priorities:** **Reliability/Testability > Code Size >> Code Reuse.** Disk space is abundant, but RAM is tight (512KB total; 64KB DOS budget).
+* **Pre-Flight Decomposition:** Before designing or implementing a feature, proactively identify non-trivial pure logic that can be separated from hardware/OS glue into a narrow, unit-testable component (`lib/` or an exported internal seam). Prefer taking small side-quests to spec, implement, and test those building blocks first, leaving the feature as thin, readable glue.
+* **Pragmatism:** Do not extract trivial sequences or hot paths where ABI call overhead, stack frames, or forced generalization hurt code size or clarity.
+* **Detailed Playbook:** When decomposing features, building testable assembly components, or auditing existing code for extraction opportunities, load the `baremetal-asm-design` skill.
+
 ## Working on User Code (`disks/`)
 * **Authoritative Documentation:** `README.md`, `docs/ProgrammersReference.md`, `include/abi/`, `include/ld/sd_payload.ld.S`, `../pico2_bookshelf/riscv-unprivileged`, and `../pico2_bookshelf/riscv-abi` (quick reference: `../pico2_bookshelf/atlas/RISCV_ILP32_ABI.md`).
 * **Strict ABI Boundary:** When working in `disks/`, never rely on `internal/`, direct MMIO, privileged CSRs, or RP2350-specific details.
