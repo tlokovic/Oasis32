@@ -137,6 +137,7 @@ function(oasis32_add_bios_executable TARGET_NAME)
         -nostartfiles
         -nodefaultlibs
         -Wl,--build-id=none
+        -Wl,--gc-sections
         -Wl,-T,${_bios_ld}
         -Wl,-Map=$<TARGET_FILE:${TARGET_NAME}>.map
     )
@@ -219,6 +220,7 @@ function(oasis32_add_disk_executable TARGET_NAME)
         -nostartfiles
         -nodefaultlibs
         -Wl,--build-id=none
+        -Wl,--gc-sections
         -Wl,-T,${_disk_ld}
         -Wl,-Map=$<TARGET_FILE:${TARGET_NAME}>.map
     )
@@ -408,6 +410,7 @@ function(oasis32_add_dos_executable TARGET_NAME)
         -nostartfiles
         -nodefaultlibs
         -Wl,--build-id=none
+        -Wl,--gc-sections
         -Wl,-T,${_oaex_ld}
         -Wl,-Map=$<TARGET_FILE:${TARGET_NAME}>.map
     )

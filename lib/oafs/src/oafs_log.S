@@ -28,6 +28,7 @@
 
 .section .text
 
+.section .text.oafs_set_log_level, "ax", @progbits
 .global oafs_set_log_level
 .type   oafs_set_log_level, @function
 oafs_set_log_level:
@@ -66,6 +67,7 @@ _oafs_log_level:
  * Returns:
  *   a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_set_log_level, "ax", @progbits
 .global oafs_set_log_level
 .type   oafs_set_log_level, @function
 oafs_set_log_level:
@@ -94,6 +96,7 @@ oafs_set_log_level:
  * Preserves:
  *   t0-t6, a4-a7, s0-s11, sp, gp, tp, ra
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_log, "ax", @progbits
 .global _oafs_log0
 .type   _oafs_log0, @function
 _oafs_log0:

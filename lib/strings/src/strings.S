@@ -26,6 +26,7 @@
  * Public: str_len(a0 = s) -> a0 = len (0 if s == NULL)
  *   Leaf function.
  * ============================================================================ */
+.section .text.str_len, "ax", @progbits
 .global str_len
 .type   str_len, @function
 str_len:
@@ -47,6 +48,7 @@ str_len:
  * Public: str_eq(a0 = s1, a1 = s2) -> a0 = 1 if equal, 0 otherwise
  *   Leaf function. If either pointer is NULL, returns 1 iff both are NULL.
  * ============================================================================ */
+.section .text.str_eq, "ax", @progbits
 .global str_eq
 .type   str_eq, @function
 str_eq:
@@ -75,6 +77,7 @@ str_eq:
  *   on success, `ERR_INVALID_ARG` on bad pointers/zero size, or
  *   `STR_ERR_TOO_LONG` if `src` did not fit. Leaf function.
  * ============================================================================ */
+.section .text.str_copy, "ax", @progbits
 .global str_copy
 .type   str_copy, @function
 str_copy:
@@ -112,6 +115,7 @@ str_copy:
  * Public: str_toupper(a0 = s) -> a0 = ERR_OK or ERR_INVALID_ARG
  *   Converts ASCII 'a'..'z' to 'A'..'Z' in place. Leaf function.
  * ============================================================================ */
+.section .text.str_toupper, "ax", @progbits
 .global str_toupper
 .type   str_toupper, @function
 str_toupper:
@@ -133,6 +137,7 @@ str_toupper:
  * Public: str_tolower(a0 = s) -> a0 = ERR_OK or ERR_INVALID_ARG
  *   Converts ASCII 'A'..'Z' to 'a'..'z' in place. Leaf function.
  * ============================================================================ */
+.section .text.str_tolower, "ax", @progbits
 .global str_tolower
 .type   str_tolower, @function
 str_tolower:
@@ -162,6 +167,7 @@ str_tolower:
  *   Formats unsigned 32-bit `value` in base 10 ("0".."4294967295") into `dst`.
  *   Uses a 16-byte stack scratch buffer for digit reversal.
  * ============================================================================ */
+.section .text.str_u32_to_dec, "ax", @progbits
 .global str_u32_to_dec
 .type   str_u32_to_dec, @function
 str_u32_to_dec:
@@ -222,6 +228,7 @@ str_u32_to_dec:
  *   Parses the next shell-style token with double-quote ("...") grouping and
  *   backslash (\X) escaping. Leaf function.
  * ============================================================================ */
+.section .text.str_tokenize_next, "ax", @progbits
 .global str_tokenize_next
 .type   str_tokenize_next, @function
 str_tokenize_next:

@@ -25,7 +25,7 @@ This document tracks cross-cutting engineering improvements, testability/decompo
   - `disks/dos/banner.S` (`banner.txt`) currently keeps **4,299 B** in resident `.rodata` forever despite only printing once at boot.
   - Move `disks/dos/banner.txt` to `disks/dos/install/assets/banner.txt`, remove `banner.S` from the resident kernel, and package it in the install partition at `/dos/assets/banner.txt` (copied during `install`).
   - At boot, check for `/dos/assets/banner.txt` on the mounted volume and print it if present; otherwise print `"Oasis32 DOS v1.0"` as a fallback.
-- [ ] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
+- [x] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
   - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
   - **Impact:** Strips unused routines currently linked into DOS's 64 KB RAM (`oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`, `oafs_disk_set_flags`, `oaxf_recv_begin`, `str_toupper`, `path_is_absolute`), strips dead BIOS code (`boot_probe_sd`, `boot_serial_read_buf`), and allows unit tests to link individual BIOS `.o` files cleanly without pulling in unrelated MMIO/ISR code.

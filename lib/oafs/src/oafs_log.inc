@@ -47,7 +47,7 @@
     lw      a0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
-    .pushsection .rodata
+    .pushsection .rodata.oafs_log.\@, "a", @progbits
 .Loafs_log_str_\@:
     .asciz  "\msg"
     .popsection
@@ -69,7 +69,7 @@
     lw      a0, 24(sp)
     lw      ra, 28(sp)
     addi    sp, sp, 32
-    .pushsection .rodata
+    .pushsection .rodata.oafs_log.\@, "a", @progbits
 .Loafs_log_str_\@:
     .asciz  "\msg"
     .popsection
@@ -95,7 +95,7 @@
     lw      a0, 24(sp)
     lw      ra, 28(sp)
     addi    sp, sp, 32
-    .pushsection .rodata
+    .pushsection .rodata.oafs_log.\@, "a", @progbits
 .Loafs_log_str_\@:
     .asciz  "\msg"
     .popsection

@@ -42,6 +42,7 @@
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAFS_ERR_NOT_OAFS (-16),
  *        or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_disk_open, "ax", @progbits
 .global oafs_disk_open
 .type   oafs_disk_open, @function
 oafs_disk_open:
@@ -172,6 +173,7 @@ oafs_disk_open:
  * Returns:
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_disk_format, "ax", @progbits
 .global oafs_disk_format
 .type   oafs_disk_format, @function
 oafs_disk_format:
@@ -306,6 +308,7 @@ oafs_disk_format:
  *   a4 = first_unchained_lba
  *   a5 = flags (OAFS_SUPER_FLAG_*)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_disk_get_info, "ax", @progbits
 .global oafs_disk_get_info
 .type   oafs_disk_get_info, @function
 oafs_disk_get_info:
@@ -354,6 +357,7 @@ oafs_disk_get_info:
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAFS_ERR_READ_ONLY (-23),
  *        or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_disk_set_label, "ax", @progbits
 .global oafs_disk_set_label
 .type   oafs_disk_set_label, @function
 oafs_disk_set_label:
@@ -444,6 +448,7 @@ oafs_disk_set_label:
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAFS_ERR_READ_ONLY (-23),
  *        or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_disk_set_flags, "ax", @progbits
 .global oafs_disk_set_flags
 .type   oafs_disk_set_flags, @function
 oafs_disk_set_flags:
@@ -506,6 +511,7 @@ oafs_disk_set_flags:
  *   a2 = unchained_blocks
  *   a3 = free_list_blocks
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_disk_stat_space, "ax", @progbits
 .global oafs_disk_stat_space
 .type   oafs_disk_stat_space, @function
 oafs_disk_stat_space:

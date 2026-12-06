@@ -80,6 +80,7 @@
  *                                 error halt).
  *   - SD init / LBA 0 read err -> waits min splash time, clears splash, halts
  * ---------------------------------------------------------------------------- */
+.section .text.boot_auto_sd, "ax", @progbits
 .global boot_auto_sd
 .type boot_auto_sd, @function
 boot_auto_sd:
@@ -189,6 +190,7 @@ auto_cap_err:
  *   Non-fatal probe used by the interactive boot menu when a card is inserted
  *   or after Option 2 writes a new image.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_probe_sd, "ax", @progbits
 .global boot_probe_sd
 .type boot_probe_sd, @function
 boot_probe_sd:
@@ -241,6 +243,7 @@ probe_ret:
  *   User SRAM, verifies IEEE CRC-32, executes clean handoff + fence.i, and
  *   jumps to entry_addr. On any error, prints to UART0 + DVI and halts.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_from_sd, "ax", @progbits
 .global boot_from_sd
 .type boot_from_sd, @function
 boot_from_sd:
@@ -309,6 +312,7 @@ boot_from_sd:
  *     s5 = current destination pointer
  *     s6 = next LBA to read
  * ---------------------------------------------------------------------------- */
+.section .text.boot_sd_load_from_lba0, "ax", @progbits
 .type boot_sd_load_from_lba0, @function
 boot_sd_load_from_lba0:
     /* Snapshot validated header fields into saved registers before moving data */
@@ -447,6 +451,7 @@ sd_load_crc_err:
  *   USER_RAM_BASE, validates 32-byte "OA32" header & total_size, moves
  *   payload to load_addr, verifies CRC-32, and launches.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_from_serial, "ax", @progbits
 .global boot_from_serial
 .type boot_from_serial, @function
 boot_from_serial:
@@ -658,6 +663,7 @@ serial_boot_crc_err:
  *      OAXF chunks through a 512-byte sector accumulator directly to
  *      `BIOS_SD_WRITE` between `READY` ACKs (zero-padding the final sector).
  * ---------------------------------------------------------------------------- */
+.section .text.boot_write_sd, "ax", @progbits
 .global boot_write_sd
 .type boot_write_sd, @function
 boot_write_sd:
@@ -993,6 +999,7 @@ write_sd_io_err:
  *   Validates magic, non-zero payload_size, User SRAM [load_addr, load_addr +
  *   payload_size) bounds without wrap-around, and 2-byte aligned entry_addr.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_validate_header, "ax", @progbits
 .type boot_validate_header, @function
 boot_validate_header:
     /* 1. Magic == BOOT_HEADER_MAGIC ("OA32" = 0x3233414F) */
@@ -1041,6 +1048,7 @@ boot_validate_header:
  * boot_check_sd_capacity(a0 = header_ptr) -> a0 = 0 if OK, 1 if exceeds card
  *   Checks ceil((32 + payload_size) / 512) <= BIOS_SD_CAPACITY (when > 0).
  * ---------------------------------------------------------------------------- */
+.section .text.boot_check_sd_capacity, "ax", @progbits
 .type boot_check_sd_capacity, @function
 boot_check_sd_capacity:
     addi    sp, sp, -16
@@ -1073,6 +1081,7 @@ boot_check_sd_capacity:
  * boot_crc32(a0 = buf_ptr, a1 = byte_len) -> a0 = IEEE 802.3 CRC-32
  *   Polynomial 0xEDB88320 (reflected), init 0xFFFFFFFF, final XOR 0xFFFFFFFF.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_crc32, "ax", @progbits
 .type boot_crc32, @function
 boot_crc32:
     li      t0, -1                      /* crc = 0xFFFFFFFF */
@@ -1103,6 +1112,7 @@ boot_crc32:
  * boot_memmove(a0 = src, a1 = dst, a2 = len)
  *   Overlap-safe byte copy.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_memmove, "ax", @progbits
 .type boot_memmove, @function
 boot_memmove:
     beqz    a2, 3f
@@ -1134,6 +1144,7 @@ boot_memmove:
  * boot_serial_drain_rx():
  *   Discards any stale bytes sitting in the UART0 RX FIFO.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_serial_drain_rx, "ax", @progbits
 .type boot_serial_drain_rx, @function
 boot_serial_drain_rx:
 1:
@@ -1148,6 +1159,7 @@ boot_serial_drain_rx:
  *   Waits indefinitely for byte 0 over UART0. Cancels if ESC (0x1B) arrives
  *   over UART0, OR if ESC is pressed on the local USB keyboard.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_serial_wait_first_byte, "ax", @progbits
 .type boot_serial_wait_first_byte, @function
 boot_serial_wait_first_byte:
 1:
@@ -1182,6 +1194,7 @@ boot_serial_wait_first_byte:
  *   Reads `count` bytes from UART0 with SERIAL_BYTE_TIMEOUT_US per-byte idle
  *   timeout.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_serial_read_buf, "ax", @progbits
 .type boot_serial_read_buf, @function
 boot_serial_read_buf:
     addi    sp, sp, -32
@@ -1235,6 +1248,7 @@ boot_serial_read_buf:
  *   §3.3, executes fence.i, initializes sp = USER_STACK_TOP, and jumps to
  *   entry_addr. Never returns.
  * ---------------------------------------------------------------------------- */
+.section .text.boot_handoff_and_jump, "ax", @progbits
 .type boot_handoff_and_jump, @function
 boot_handoff_and_jump:
     mv      s0, a0                      /* s0 = entry_addr */
@@ -1324,6 +1338,7 @@ boot_handoff_and_jump:
  * ============================================================================ */
 
 /* boot_dvi_puts(a0 = Flash/RAM cstr) */
+.section .text.boot_dvi_puts, "ax", @progbits
 .type boot_dvi_puts, @function
 boot_dvi_puts:
     addi    sp, sp, -16
@@ -1345,6 +1360,7 @@ boot_dvi_puts:
 .size boot_dvi_puts, . - boot_dvi_puts
 
 /* boot_serial_puts(a0 = Flash/RAM cstr): translates '\n' -> "\r\n" on UART0 */
+.section .text.boot_serial_puts, "ax", @progbits
 .type boot_serial_puts, @function
 boot_serial_puts:
     addi    sp, sp, -16
@@ -1373,6 +1389,7 @@ boot_serial_puts:
 .size boot_serial_puts, . - boot_serial_puts
 
 /* boot_dual_puts(a0 = Flash/RAM cstr): prints to BOTH UART0 and DVI */
+.section .text.boot_dual_puts, "ax", @progbits
 .type boot_dual_puts, @function
 boot_dual_puts:
     addi    sp, sp, -16
@@ -1389,6 +1406,7 @@ boot_dual_puts:
 .size boot_dual_puts, . - boot_dual_puts
 
 /* boot_dual_put_hex32(a0 = uint32_t): prints 8 uppercase hex digits to both */
+.section .text.boot_dual_put_hex32, "ax", @progbits
 .type boot_dual_put_hex32, @function
 boot_dual_put_hex32:
     addi    sp, sp, -16
@@ -1424,6 +1442,7 @@ boot_dual_put_hex32:
 .size boot_dual_put_hex32, . - boot_dual_put_hex32
 
 /* boot_fatal_oaxf_err(a0 = BOOT_OAXF_ERR_*): selects message and halts */
+.section .text.boot_fatal_oaxf_err, "ax", @progbits
 .type boot_fatal_oaxf_err, @function
 boot_fatal_oaxf_err:
     li      t0, -1                      /* BOOT_OAXF_ERR_TIMEOUT */
@@ -1441,6 +1460,7 @@ boot_fatal_oaxf_err:
 .size boot_fatal_oaxf_err, . - boot_fatal_oaxf_err
 
 /* boot_fatal_header_err(a0 = HDR_ERR_*): selects message and halts */
+.section .text.boot_fatal_header_err, "ax", @progbits
 .type boot_fatal_header_err, @function
 boot_fatal_header_err:
     li      t0, HDR_ERR_MAGIC
@@ -1463,6 +1483,7 @@ boot_fatal_header_err:
 .size boot_fatal_header_err, . - boot_fatal_header_err
 
 /* boot_fatal_crc(a0 = expected_crc, a1 = actual_crc): prints mismatch & halts */
+.section .text.boot_fatal_crc, "ax", @progbits
 .type boot_fatal_crc, @function
 boot_fatal_crc:
     mv      s0, a0
@@ -1489,6 +1510,7 @@ boot_fatal_crc:
 .size boot_fatal_crc, . - boot_fatal_crc
 
 /* boot_fatal_error(a0 = msg_ptr): prints error to UART0 + DVI and halts */
+.section .text.boot_fatal_error, "ax", @progbits
 .type boot_fatal_error, @function
 boot_fatal_error:
     mv      s0, a0

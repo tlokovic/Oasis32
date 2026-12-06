@@ -24,6 +24,7 @@
  * Public: path_is_absolute(a0 = path_cstr) -> a0 = 1 or 0
  *   Leaf function.
  * ============================================================================ */
+.section .text.path_is_absolute, "ax", @progbits
 .global path_is_absolute
 .type   path_is_absolute, @function
 path_is_absolute:
@@ -42,6 +43,7 @@ path_is_absolute:
  *   Validates non-null, non-empty, printable ASCII (0x20..0x7E), and each
  *   '/'-delimited component <= PATH_COMPONENT_MAX (47) bytes. Leaf function.
  * ============================================================================ */
+.section .text.path_validate, "ax", @progbits
 .global path_validate
 .type   path_validate, @function
 path_validate:
@@ -234,6 +236,7 @@ path_norm_feed:
  *         -> a0 = out_len (>= 0) or < 0
  *   Safe for in-place use (`src_cstr == dst_buf`).
  * ============================================================================ */
+.section .text.path_normalize, "ax", @progbits
 .global path_normalize
 .type   path_normalize, @function
 path_normalize:
@@ -316,6 +319,7 @@ path_normalize:
  *   workspace so `dst_buf` is untouched on error and exact-fit `dst_size`
  *   succeeds even when `base_abs` is longer than the resolved result.
  * ============================================================================ */
+.section .text.path_resolve, "ax", @progbits
 .global path_resolve
 .type   path_resolve, @function
 path_resolve:
@@ -419,6 +423,7 @@ path_resolve:
  *   terminated), skips trailing '/', and returns the pointer to the remaining
  *   path (or 0 if no more components follow). Leaf function.
  * ============================================================================ */
+.section .text.path_next_component, "ax", @progbits
 .global path_next_component
 .type   path_next_component, @function
 path_next_component:

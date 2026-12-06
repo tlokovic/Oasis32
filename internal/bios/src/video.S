@@ -75,6 +75,7 @@
  *        { 0, 0, 1, core1_trap_halt, BIOS_CORE1_STACK_TOP, core1_video_entry }
  *   3. Waits for Core 1's CORE1_VIDEO_READY_TOKEN over the SIO FIFO.
  * ============================================================================ */
+.section .text.video_init, "ax", @progbits
 .global video_init
 .type video_init, @function
 video_init:
@@ -180,6 +181,7 @@ wait_core1_ready:
 /* ----------------------------------------------------------------------------
  * video_frame_count() -> a0 = uint32_t monotonic VSYNC frame counter
  * ---------------------------------------------------------------------------- */
+.section .text.video_frame_count, "ax", @progbits
 .global video_frame_count
 .type video_frame_count, @function
 video_frame_count:
@@ -191,6 +193,7 @@ video_frame_count:
 /* ----------------------------------------------------------------------------
  * video_wait_vsync() -> a0 = uint32_t new VSYNC frame counter (blocks ~<=16.7ms)
  * ---------------------------------------------------------------------------- */
+.section .text.video_wait_vsync, "ax", @progbits
 .global video_wait_vsync
 .type video_wait_vsync, @function
 video_wait_vsync:
@@ -223,6 +226,7 @@ video_wait_vsync:
  *   s11 = VIDEO_SPRITE_PAT_BASE (0x2007E440)
  * ============================================================================ */
 .p2align 2
+.section .text.core1_video_entry, "ax", @progbits
 .type core1_video_entry, @function
 core1_video_entry:
     /* 1. Copy HSTX DMA command lists (19 words) from Flash into Bank 9 SRAM
@@ -620,6 +624,7 @@ line_vblank_off:
  *   s10 = VIDEO_SPRITE_OAM_BASE and populates both lists with all 16 slots.
  * ---------------------------------------------------------------------------- */
 .p2align 2
+.section .text.core1_vblank_latch_oam, "ax", @progbits
 .type core1_vblank_latch_oam, @function
 core1_vblank_latch_oam:
     /* Latch packed cursor state [blink:8 | vis:8 | row:8 | col:8] from USB DPRAM
@@ -754,6 +759,7 @@ latch_apply_sprite_disables:
  *   Preserves s0-s11 and a5 (active_y).
  * ---------------------------------------------------------------------------- */
 .p2align 2
+.section .text.core1_draw_sprite_list, "ax", @progbits
 .type core1_draw_sprite_list, @function
 core1_draw_sprite_list:
     /* Fast exit if this layer has zero enabled sprites! */
@@ -912,6 +918,7 @@ spr_fast_ret:
  *   (used to HFLIP both pix16 and msk16 in a single 32-bit SWAR pass).
  *   Clobbers t1 and a5 only.
  * ---------------------------------------------------------------------------- */
+.section .text.core1_rev16_pair_t6, "ax", @progbits
 .type core1_rev16_pair_t6, @function
 core1_rev16_pair_t6:
     /* Swap odd/even bits */
@@ -949,6 +956,7 @@ core1_rev16_pair_t6:
 .size core1_rev16_pair_t6, . - core1_rev16_pair_t6
 
 /* Core 1 fault safety trap (Direct-mode mtvec target) */
+.section .text.core1_trap_halt, "ax", @progbits
 .p2align 2
 .type core1_trap_halt, @function
 core1_trap_halt:

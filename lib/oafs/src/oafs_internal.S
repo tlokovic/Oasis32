@@ -45,6 +45,7 @@
  *   a0 = ERR_OK (0) or BIOS error (< 0)
  *   a1 = &disk->sector_buf (valid when a0 == ERR_OK)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_cache_read, "ax", @progbits
 .global _oafs_cache_read
 .type   _oafs_cache_read, @function
 _oafs_cache_read:
@@ -105,6 +106,7 @@ _oafs_cache_read:
  * Returns:
  *   a0 = ERR_OK (0) or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_cache_flush, "ax", @progbits
 .global _oafs_cache_flush
 .type   _oafs_cache_flush, @function
 _oafs_cache_flush:
@@ -151,6 +153,7 @@ _oafs_cache_flush:
  * Returns:
  *   a0 = ERR_OK (0) or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_super_flush, "ax", @progbits
 .global _oafs_super_flush
 .type   _oafs_super_flush, @function
 _oafs_super_flush:
@@ -193,6 +196,7 @@ _oafs_super_flush:
  *   a0 = ERR_OK (0), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  *   a1 = &disk->sector_buf (valid when a0 == ERR_OK)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_read_block, "ax", @progbits
 .global _oafs_read_block
 .type   _oafs_read_block, @function
 _oafs_read_block:
@@ -283,6 +287,7 @@ _oafs_read_block:
  *   a0 = ERR_OK (0), OAFS_ERR_NO_SPACE (-19), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  *   a1 = new_lba (valid when a0 == ERR_OK)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_alloc_block, "ax", @progbits
 .global _oafs_alloc_block
 .type   _oafs_alloc_block, @function
 _oafs_alloc_block:
@@ -401,6 +406,7 @@ _oafs_alloc_block:
  * Returns:
  *   a0 = ERR_OK (0), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_free_chain, "ax", @progbits
 .global _oafs_free_chain
 .type   _oafs_free_chain, @function
 _oafs_free_chain:
@@ -539,6 +545,7 @@ _oafs_free_chain:
  * Returns:
  *   a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_validate_copy_str, "ax", @progbits
 .global _oafs_validate_copy_str
 .type   _oafs_validate_copy_str, @function
 _oafs_validate_copy_str:
@@ -619,6 +626,7 @@ _oafs_validate_copy_str:
  * Returns:
  *   a0 = 1 if equal, 0 if different
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_streq, "ax", @progbits
 .global _oafs_streq
 .type   _oafs_streq, @function
 _oafs_streq:
@@ -651,6 +659,7 @@ _oafs_streq:
  * Returns:
  *   (none; clobbers a0, a1)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_memzero, "ax", @progbits
 .global _oafs_memzero
 .type   _oafs_memzero, @function
 _oafs_memzero:
@@ -676,6 +685,7 @@ _oafs_memzero:
  * Returns:
  *   (none; clobbers a0, a1, a2, t0)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_memcpy, "ax", @progbits
 .global _oafs_memcpy
 .type   _oafs_memcpy, @function
 _oafs_memcpy:

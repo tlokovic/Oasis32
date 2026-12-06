@@ -39,6 +39,7 @@
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAXF_ERR_TIMEOUT (-16),
  *        OAXF_ERR_CANCELLED (-17), OAXF_ERR_RETRIES (-18), or OAXF_ERR_PROTOCOL (-19)
  * ---------------------------------------------------------------------------- */
+.section .text.oaxf_send_begin, "ax", @progbits
 .global oaxf_send_begin
 .type   oaxf_send_begin, @function
 oaxf_send_begin:
@@ -151,6 +152,7 @@ oaxf_send_begin:
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAXF_ERR_TIMEOUT (-16),
  *        OAXF_ERR_CANCELLED (-17), OAXF_ERR_RETRIES (-18), or OAXF_ERR_PROTOCOL (-19)
  * ---------------------------------------------------------------------------- */
+.section .text.oaxf_send_chunk, "ax", @progbits
 .global oaxf_send_chunk
 .type   oaxf_send_chunk, @function
 oaxf_send_chunk:

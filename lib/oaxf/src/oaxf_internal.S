@@ -36,6 +36,7 @@
  * Returns:
  *   a0 = updated 16-bit CRC (0x0000..0xFFFF)
  * ---------------------------------------------------------------------------- */
+.section .text._oaxf_crc16_update, "ax", @progbits
 .global _oaxf_crc16_update
 .type   _oaxf_crc16_update, @function
 _oaxf_crc16_update:
@@ -78,6 +79,7 @@ _oaxf_crc16_update:
  * Arguments:
  *   a0 = byte (low 8 bits transmitted)
  * ---------------------------------------------------------------------------- */
+.section .text._oaxf_tx_byte, "ax", @progbits
 .global _oaxf_tx_byte
 .type   _oaxf_tx_byte, @function
 _oaxf_tx_byte:
@@ -96,6 +98,7 @@ _oaxf_tx_byte:
  *   a0 = buf (source byte buffer)
  *   a1 = len (byte count)
  * ---------------------------------------------------------------------------- */
+.section .text._oaxf_tx_buf, "ax", @progbits
 .global _oaxf_tx_buf
 .type   _oaxf_tx_buf, @function
 _oaxf_tx_buf:
@@ -136,6 +139,7 @@ _oaxf_tx_buf:
  * Returns:
  *   a0 = byte (0..255) on success, or OAFS-style OAXF_ERR_TIMEOUT (-16)
  * ---------------------------------------------------------------------------- */
+.section .text._oaxf_rx_byte_timeout, "ax", @progbits
 .global _oaxf_rx_byte_timeout
 .type   _oaxf_rx_byte_timeout, @function
 _oaxf_rx_byte_timeout:
@@ -183,6 +187,7 @@ _oaxf_rx_byte_timeout:
  * Returns:
  *   a0 = ERR_OK (0) or OAXF_ERR_TIMEOUT (-16)
  * ---------------------------------------------------------------------------- */
+.section .text._oaxf_rx_buf_timeout, "ax", @progbits
 .global _oaxf_rx_buf_timeout
 .type   _oaxf_rx_buf_timeout, @function
 _oaxf_rx_buf_timeout:
@@ -231,6 +236,7 @@ _oaxf_rx_buf_timeout:
  * Arguments:
  *   a0 = idle_us (quiet period in microseconds, e.g. OAXF_DRAIN_IDLE_US)
  * ---------------------------------------------------------------------------- */
+.section .text._oaxf_drain_idle, "ax", @progbits
 .global _oaxf_drain_idle
 .type   _oaxf_drain_idle, @function
 _oaxf_drain_idle:

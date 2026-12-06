@@ -41,6 +41,7 @@
  *        or OAXF_ERR_RETRIES (-18)
  *   a1 = total_size (valid when a0 == ERR_OK)
  * ---------------------------------------------------------------------------- */
+.section .text.oaxf_recv_begin, "ax", @progbits
 .global oaxf_recv_begin
 .type   oaxf_recv_begin, @function
 oaxf_recv_begin:
@@ -55,6 +56,7 @@ oaxf_recv_begin:
  *   poll keyboard/UI cancel input. Once byte 0 arrives, completes the full
  *   Start Packet handshake identically to `oaxf_recv_begin`.
  * ---------------------------------------------------------------------------- */
+.section .text.oaxf_recv_try_begin, "ax", @progbits
 .global oaxf_recv_try_begin
 .type   oaxf_recv_try_begin, @function
 oaxf_recv_try_begin:
@@ -191,6 +193,7 @@ _oaxf_recv_begin_common:
  *   a0 = chunk_len (`1..512`, or `0` on completion), ERR_INVALID_ARG (-2),
  *        OAXF_ERR_TIMEOUT (-16), OAXF_ERR_RETRIES (-18), or OAXF_ERR_PROTOCOL (-19)
  * ---------------------------------------------------------------------------- */
+.section .text.oaxf_recv_chunk, "ax", @progbits
 .global oaxf_recv_chunk
 .type   oaxf_recv_chunk, @function
 oaxf_recv_chunk:
@@ -374,6 +377,7 @@ oaxf_recv_chunk:
  * Returns:
  *   a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
  * ---------------------------------------------------------------------------- */
+.section .text.oaxf_recv_cancel, "ax", @progbits
 .global oaxf_recv_cancel
 .type   oaxf_recv_cancel, @function
 oaxf_recv_cancel:

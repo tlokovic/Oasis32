@@ -44,6 +44,7 @@
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22),
  *        or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_open_root, "ax", @progbits
 .global oafs_file_open_root
 .type   oafs_file_open_root, @function
 oafs_file_open_root:
@@ -74,6 +75,7 @@ oafs_file_open_root:
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22),
  *        or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_open_lba, "ax", @progbits
 .global oafs_file_open_lba
 .type   oafs_file_open_lba, @function
 oafs_file_open_lba:
@@ -141,6 +143,7 @@ oafs_file_open_lba:
  *   a1 = cursor
  *   a2 = cur_lba
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_tell, "ax", @progbits
 .global oafs_file_tell
 .type   oafs_file_tell, @function
 oafs_file_tell:
@@ -174,6 +177,7 @@ oafs_file_tell:
  *   a1 = size_bytes  (tail.file_offset + tail.bytes_used)
  *   a2 = block_count (tail.file_offset / 496 + 1)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_stat, "ax", @progbits
 .global oafs_file_stat
 .type   oafs_file_stat, @function
 oafs_file_stat:
@@ -258,6 +262,7 @@ oafs_file_stat:
  *   a0 = bytes_read (>= 0; 0 at EOF), ERR_INVALID_ARG (-2),
  *        OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_read, "ax", @progbits
 .global oafs_file_read
 .type   oafs_file_read, @function
 oafs_file_read:
@@ -411,6 +416,7 @@ oafs_file_read:
  *   a0 = bytes_written (== len), ERR_INVALID_ARG (-2), OAFS_ERR_NO_SPACE (-19),
  *        OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_write, "ax", @progbits
 .global oafs_file_write
 .type   oafs_file_write, @function
 oafs_file_write:
@@ -635,6 +641,7 @@ oafs_file_write:
  *        OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  *   a1 = new_cursor (valid on ERR_OK and OAFS_ERR_CLAMPED)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_seek, "ax", @progbits
 .global oafs_file_seek
 .type   oafs_file_seek, @function
 oafs_file_seek:
@@ -856,6 +863,7 @@ oafs_file_seek:
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22),
  *        or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_file_truncate, "ax", @progbits
 .global oafs_file_truncate
 .type   oafs_file_truncate, @function
 oafs_file_truncate:

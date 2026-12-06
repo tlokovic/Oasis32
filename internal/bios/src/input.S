@@ -92,6 +92,7 @@
  * input_init(): Initialize HID state, UART1 (115200 8N1), GP20/GP21, and
  *               enable UART1_IRQ (IRQ 34) in Hazard3 Xh3irq (h3.meiea).
  * ============================================================================ */
+.section .text.input_init, "ax", @progbits
 .global input_init
 .type input_init, @function
 input_init:
@@ -170,6 +171,7 @@ input_init:
  *   stack). Drains UART1 RX FIFO, parses CH9350 State 2 frames, and enqueues
  *   decoded keyboard/mouse events into BIOS_HID_STATE_BASE.
  * ============================================================================ */
+.section .text.input_uart1_irq_handler, "ax", @progbits
 .global input_uart1_irq_handler
 .type input_uart1_irq_handler, @function
 input_uart1_irq_handler:
@@ -293,6 +295,7 @@ uart1_drain_done:
  * Internal (ISR): hid_push_kbd_event(a0 = event_word)
  *   Expects s1 = BIOS_HID_STATE_BASE. Drops newest if ring is full.
  * ---------------------------------------------------------------------------- */
+.section .text.hid_push_kbd_event, "ax", @progbits
 .type hid_push_kbd_event, @function
 hid_push_kbd_event:
     lbu     t0, HID_OFF_KBD_HEAD(s1)
@@ -316,6 +319,7 @@ hid_push_kbd_event:
  *   Stack layout (32 B):
  *     0(sp)..5(sp) = new_keys[6] (tightly packed non-zero keycodes)
  * ---------------------------------------------------------------------------- */
+.section .text.hid_process_kbd, "ax", @progbits
 .type hid_process_kbd, @function
 hid_process_kbd:
     addi    sp, sp, -32
@@ -494,6 +498,7 @@ kbd_proc_done:
  *   Expects s1 = BIOS_HID_STATE_BASE.
  *   Payload[0] = buttons (u8), [1] = dx (s8), [2] = dy (s8), [3] = dwheel (s8).
  * ---------------------------------------------------------------------------- */
+.section .text.hid_process_mouse, "ax", @progbits
 .type hid_process_mouse, @function
 hid_process_mouse:
     lbu     t0, HID_OFF_PAYLOAD + 0(s1)     /* t0 = new_btns */
@@ -603,6 +608,7 @@ mouse_proc_done:
 /* ----------------------------------------------------------------------------
  * input_kbd_try_read() -> a0 = key_event (>= 0) or ERR_EMPTY (-3)
  * ---------------------------------------------------------------------------- */
+.section .text.input_kbd_try_read, "ax", @progbits
 .global input_kbd_try_read
 .type input_kbd_try_read, @function
 input_kbd_try_read:
@@ -634,6 +640,7 @@ input_kbd_try_read:
  *   traffic against USB DPRAM while waiting (preventing AHB5 splitter
  *   contention with Core 1's HSTX/DMA video pipeline).
  * ---------------------------------------------------------------------------- */
+.section .text.input_kbd_read, "ax", @progbits
 .global input_kbd_read
 .type input_kbd_read, @function
 input_kbd_read:
@@ -662,6 +669,7 @@ input_kbd_read:
  *   Clears queued keyboard events and cancels any active typematic repeat so
  *   a held key does not immediately inject a stale repeat into a fresh prompt.
  * ---------------------------------------------------------------------------- */
+.section .text.input_kbd_flush, "ax", @progbits
 .global input_kbd_flush
 .type input_kbd_flush, @function
 input_kbd_flush:
@@ -685,6 +693,7 @@ input_kbd_flush:
  *                                  a1 = modifiers (KEY_MOD_* mask)
  *   Writes active keycodes to dst_ptr[0..count-1], zero-padded to 8 bytes.
  * ---------------------------------------------------------------------------- */
+.section .text.input_kbd_state, "ax", @progbits
 .global input_kbd_state
 .type input_kbd_state, @function
 input_kbd_state:
@@ -728,6 +737,7 @@ input_kbd_state:
  *   Success: a0 = 0, a1 = x, a2 = y, a3 = dx, a4 = dy, a5 = dwheel
  *   Empty:   a0 = ERR_EMPTY (-3)
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_pos_try_read, "ax", @progbits
 .global input_mouse_pos_try_read
 .type input_mouse_pos_try_read, @function
 input_mouse_pos_try_read:
@@ -761,6 +771,7 @@ input_mouse_pos_try_read:
 /* ----------------------------------------------------------------------------
  * input_mouse_pos_read() -> a0 = 0, a1 = x, a2 = y, a3 = dx, a4 = dy, a5 = dw
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_pos_read, "ax", @progbits
 .global input_mouse_pos_read
 .type input_mouse_pos_read, @function
 input_mouse_pos_read:
@@ -787,6 +798,7 @@ input_mouse_pos_read:
 /* ----------------------------------------------------------------------------
  * input_mouse_pos_flush() -> a0 = ERR_OK (0)
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_pos_flush, "ax", @progbits
 .global input_mouse_pos_flush
 .type input_mouse_pos_flush, @function
 input_mouse_pos_flush:
@@ -805,6 +817,7 @@ input_mouse_pos_flush:
  *   Success: a0 = btn_event (>= 0), a1 = captured x, a2 = captured y
  *   Empty:   a0 = ERR_EMPTY (-3)
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_btn_try_read, "ax", @progbits
 .global input_mouse_btn_try_read
 .type input_mouse_btn_try_read, @function
 input_mouse_btn_try_read:
@@ -835,6 +848,7 @@ input_mouse_btn_try_read:
 /* ----------------------------------------------------------------------------
  * input_mouse_btn_read() -> a0 = btn_event, a1 = captured x, a2 = captured y
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_btn_read, "ax", @progbits
 .global input_mouse_btn_read
 .type input_mouse_btn_read, @function
 input_mouse_btn_read:
@@ -861,6 +875,7 @@ input_mouse_btn_read:
 /* ----------------------------------------------------------------------------
  * input_mouse_btn_flush() -> a0 = ERR_OK (0)
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_btn_flush, "ax", @progbits
 .global input_mouse_btn_flush
 .type input_mouse_btn_flush, @function
 input_mouse_btn_flush:
@@ -877,6 +892,7 @@ input_mouse_btn_flush:
 /* ----------------------------------------------------------------------------
  * input_mouse_state() -> a0 = buttons (0..255), a1 = x (0..639), a2 = y (0..479)
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_state, "ax", @progbits
 .global input_mouse_state
 .type input_mouse_state, @function
 input_mouse_state:
@@ -893,6 +909,7 @@ input_mouse_state:
 /* ----------------------------------------------------------------------------
  * input_mouse_set_pos(a0 = x, a1 = y) -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
  * ---------------------------------------------------------------------------- */
+.section .text.input_mouse_set_pos, "ax", @progbits
 .global input_mouse_set_pos
 .type input_mouse_set_pos, @function
 input_mouse_set_pos:
@@ -920,6 +937,7 @@ input_mouse_set_pos:
  *   Shift-aware US keyboard layout for main block (KEY_A..KEY_SLASH) and
  *   numeric keypad (KEY_KP_DIVIDE..KEY_KP_DOT).
  * ---------------------------------------------------------------------------- */
+.section .text.input_kbd_keycode_to_ascii, "ax", @progbits
 .global input_kbd_keycode_to_ascii
 .type input_kbd_keycode_to_ascii, @function
 input_kbd_keycode_to_ascii:
@@ -962,6 +980,7 @@ kbd_to_ascii_none:
  *   with KEY_EVENT_DOWN_BIT | KEY_EVENT_REPEAT_BIT and re-arms Alarm 0 for
  *   HID_OFF_RPT_RATE_MS milliseconds.
  * ---------------------------------------------------------------------------- */
+.section .text.input_timer0_irq_handler, "ax", @progbits
 .global input_timer0_irq_handler
 .type input_timer0_irq_handler, @function
 input_timer0_irq_handler:
@@ -1013,6 +1032,7 @@ timer0_irq_done:
  *   -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
  *   Valid range: 0..65535 ms. Either 0 disables typematic repeat immediately.
  * ---------------------------------------------------------------------------- */
+.section .text.input_kbd_set_repeat, "ax", @progbits
 .global input_kbd_set_repeat
 .type input_kbd_set_repeat, @function
 input_kbd_set_repeat:
@@ -1047,6 +1067,7 @@ input_kbd_set_repeat:
 /* ----------------------------------------------------------------------------
  * input_kbd_get_repeat() -> a0 = delay_ms (0..65535), a1 = rate_ms (0..65535)
  * ---------------------------------------------------------------------------- */
+.section .text.input_kbd_get_repeat, "ax", @progbits
 .global input_kbd_get_repeat
 .type input_kbd_get_repeat, @function
 input_kbd_get_repeat:

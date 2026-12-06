@@ -58,6 +58,7 @@
  *        or BIOS error (< 0)
  *   a1 = slot_offset (byte offset of matching entry when a0 == ERR_OK)
  * ---------------------------------------------------------------------------- */
+.section .text._oafs_dir_find_entry, "ax", @progbits
 .type   .Ldir_find_entry, @function
 .Ldir_find_entry:
     addi    sp, sp, -32
@@ -144,6 +145,7 @@
  *   a0 = ERR_OK (0), ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22),
  *        or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_rewind, "ax", @progbits
 .global oafs_dir_rewind
 .type   oafs_dir_rewind, @function
 oafs_dir_rewind:
@@ -168,6 +170,7 @@ oafs_dir_rewind:
  *   a2 = flags     (valid when a0 == ERR_OK)
  *   a3 = file_type (valid when a0 == ERR_OK)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_read, "ax", @progbits
 .global oafs_dir_read
 .type   oafs_dir_read, @function
 oafs_dir_read:
@@ -256,6 +259,7 @@ oafs_dir_read:
  *   a1 = flags     (valid when a0 == ERR_OK)
  *   a2 = file_type (valid when a0 == ERR_OK)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_open, "ax", @progbits
 .global oafs_dir_open
 .type   oafs_dir_open, @function
 oafs_dir_open:
@@ -365,6 +369,7 @@ oafs_dir_open:
  *   a0 = ERR_OK (0), OAFS_ERR_EXISTS (-18), OAFS_ERR_NO_SPACE (-19),
  *        ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_create, "ax", @progbits
 .global oafs_dir_create
 .type   oafs_dir_create, @function
 oafs_dir_create:
@@ -596,6 +601,7 @@ oafs_dir_create:
  *   a0 = ERR_OK (0), OAFS_ERR_NOT_FOUND (-17), OAFS_ERR_NOT_EMPTY (-20),
  *        ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_delete, "ax", @progbits
 .global oafs_dir_delete
 .type   oafs_dir_delete, @function
 oafs_dir_delete:
@@ -749,6 +755,7 @@ oafs_dir_delete:
  *   a0 = ERR_OK (0), OAFS_ERR_NOT_FOUND (-17), OAFS_ERR_EXISTS (-18),
  *        ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_rename, "ax", @progbits
 .global oafs_dir_rename
 .type   oafs_dir_rename, @function
 oafs_dir_rename:
@@ -937,6 +944,7 @@ oafs_dir_rename:
  *   a0 = ERR_OK (0), OAFS_ERR_NOT_FOUND (-17), ERR_INVALID_ARG (-2),
  *        OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_set_type, "ax", @progbits
 .global oafs_dir_set_type
 .type   oafs_dir_set_type, @function
 oafs_dir_set_type:

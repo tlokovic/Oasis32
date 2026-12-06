@@ -42,6 +42,7 @@
  * ============================================================================ */
 
 /* sd_spi_set_speed(a0 = SSPCR0, a1 = SSPCPSR) */
+.section .text.sd_spi_set_speed, "ax", @progbits
 .type sd_spi_set_speed, @function
 sd_spi_set_speed:
     li      t0, SPI0_BASE
@@ -61,6 +62,7 @@ sd_spi_set_speed:
 .size sd_spi_set_speed, . - sd_spi_set_speed
 
 /* sd_spi_xfer(a0 = tx_byte) -> a0 = rx_byte */
+.section .text.sd_spi_xfer, "ax", @progbits
 .type sd_spi_xfer, @function
 sd_spi_xfer:
     li      t0, SPI0_BASE
@@ -78,6 +80,7 @@ sd_spi_xfer:
     ret
 .size sd_spi_xfer, . - sd_spi_xfer
 
+.section .text.sd_cs_select, "ax", @progbits
 .type sd_cs_select, @function
 sd_cs_select:
     li      t0, SIO_BASE
@@ -86,6 +89,7 @@ sd_cs_select:
     ret
 .size sd_cs_select, . - sd_cs_select
 
+.section .text.sd_deselect_and_clock, "ax", @progbits
 .type sd_deselect_and_clock, @function
 sd_deselect_and_clock:
     addi    sp, sp, -16
@@ -103,6 +107,7 @@ sd_deselect_and_clock:
 /* sd_is_card_present() -> a0 = 1 if debounced GP6 is seated, 0 if empty.
  * Also checks IO_BANK0 INTR0.GPIO6_EDGE_HIGH (hardware rising-edge latch) so
  * even a fast remove-and-reinsert between polls invalidates SD_STATUS_READY. */
+.section .text.sd_is_card_present, "ax", @progbits
 .type sd_is_card_present, @function
 sd_is_card_present:
     /* 1. Check hardware rising-edge latch on GP6 (any removal invalidates ready) */
@@ -167,6 +172,7 @@ sd_is_card_present:
 .size sd_is_card_present, . - sd_is_card_present
 
 /* sd_send_cmd(a0 = cmd_idx, a1 = arg, a2 = crc) -> a0 = R1 */
+.section .text.sd_send_cmd, "ax", @progbits
 .type sd_send_cmd, @function
 sd_send_cmd:
     addi    sp, sp, -32
@@ -224,6 +230,7 @@ sd_send_cmd:
 .size sd_send_cmd, . - sd_send_cmd
 
 /* sd_read_data_packet(a0 = dst_ptr, a1 = byte_len) -> a0 = 1 (ok) / 0 (fail) */
+.section .text.sd_read_data_packet, "ax", @progbits
 .type sd_read_data_packet, @function
 sd_read_data_packet:
     addi    sp, sp, -32
@@ -280,6 +287,7 @@ pkt_ret:
 /* ============================================================================
  * Boot-Time Hardware Initialization: sd_hw_init()
  * ============================================================================ */
+.section .text.sd_hw_init, "ax", @progbits
 .global sd_hw_init
 .type sd_hw_init, @function
 sd_hw_init:
@@ -359,6 +367,7 @@ sd_hw_init:
 /* ----------------------------------------------------------------------------
  * sd_status() -> a0 = SD_STATUS_* bitmask (>= 0)
  * ---------------------------------------------------------------------------- */
+.section .text.sd_status, "ax", @progbits
 .global sd_status
 .type sd_status, @function
 sd_status:
@@ -378,6 +387,7 @@ sd_status:
 /* ----------------------------------------------------------------------------
  * sd_init() -> a0 = ERR_OK (0), ERR_NO_DEVICE (-6), or ERR_IO (-5)
  * ---------------------------------------------------------------------------- */
+.section .text.sd_init, "ax", @progbits
 .global sd_init
 .type sd_init, @function
 sd_init:
@@ -671,6 +681,7 @@ sd_init_ret:
 /* ----------------------------------------------------------------------------
  * sd_read(a0 = lba, a1 = buf_ptr) -> a0 = ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
  * ---------------------------------------------------------------------------- */
+.section .text.sd_read, "ax", @progbits
 .global sd_read
 .type sd_read, @function
 sd_read:
@@ -751,6 +762,7 @@ sd_read_ret:
 /* ----------------------------------------------------------------------------
  * sd_write(a0 = lba, a1 = buf_ptr) -> a0 = ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
  * ---------------------------------------------------------------------------- */
+.section .text.sd_write, "ax", @progbits
 .global sd_write
 .type sd_write, @function
 sd_write:
@@ -867,6 +879,7 @@ sd_write_ret:
 /* ----------------------------------------------------------------------------
  * sd_capacity() -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = visible 512-byte sectors
  * ---------------------------------------------------------------------------- */
+.section .text.sd_capacity, "ax", @progbits
 .global sd_capacity
 .type sd_capacity, @function
 sd_capacity:
@@ -901,6 +914,7 @@ sd_capacity:
  *   active window. Automatically resets to the full physical card on hardware
  *   reset or physical SD card removal.
  * ---------------------------------------------------------------------------- */
+.section .text.sd_narrow, "ax", @progbits
 .global sd_narrow
 .type sd_narrow, @function
 sd_narrow:
