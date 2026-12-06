@@ -8,8 +8,9 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 1. **Build/ELF hygiene + DOS guard** (Section 1): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
 2. **Unified `disks/test_suite` foundation** (Section 2): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
 3. **High-priority changes & latent bugs** (Section 3): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
-4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`mv`, serial counters, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 6** whenever modifying a subsystem.
+4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`mv`, serial counters, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 7** whenever modifying a subsystem.
 5. **Comprehensive help system** (Section 5): Bulk-import `docs/helpfiles/` into `/dos/helpfiles/`, externalize `/dos/bin/help` (console streaming first), then add `page`, `/cmdq.txt`, and wire `help` to tail-call delegate to `page`.
+6. **Image & executable terminology refactoring** (Section 6): Decouple format names from magic numbers (`boot image` / `DOS executable`, `DOS_EXE_*` symbols, `.oasis32-boot` / `.oasis32-exe` host artifacts, `boot-format.txt` / `exe-format.txt`).
 
 ---
 
@@ -153,7 +154,34 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
 
 ---
 
-## 6. Subsystem Decomposition & Testability (Opportunistic)
+## 6. Image & Executable Terminology Refactoring
+
+**Goal:** Stop using magic numbers (`"OA32"`, `"OAEX"`) as the names of the executable formats across Oasis32 code, build targets, and documentation:
+- Refer to `"OA32"` images as **boot images** / **boot format** (keeping `"OA32"` as the 4-byte magic identifier; optional future change to `"OABT"` is out of scope here to preserve binary compatibility).
+- Refer to `"OAEX"` files as **DOS executables** (`DOS_EXE_*`) in code and code comments, and simply as **executables** / **executable format** in user-facing documentation (until another non-boot executable format exists), keeping `"OAEX"` as the 4-byte magic identifier.
+- Use explicit host-side extensions (`.oasis32-boot`, `.oasis32-exe`) and CMake targets (`<prog>-oasis32-boot`, `<prog>-oasis32-exe`, `send_<prog>-oasis32-boot`, `send_<prog>-oasis32-exe`) to avoid ambiguity with host/Windows binaries.
+
+Execute in three phases to minimize risk and keep verification crisp:
+
+- [ ] **Phase 1 — Code & ABI symbols (`DOS_EXE_*`) with bit-identical binary verification**
+  - Baseline SHA-256 hashes of all current built binaries (`oasis32_bios`, `dos`, `font`, `fontedit`, demos) before editing.
+  - Rename `OAEX_*` constants/symbols in `lib/dos/include/dos_abi.h` to `DOS_EXE_*` (e.g., `DOS_EXE_RAM_BASE`, `DOS_EXE_RAM_SIZE`, `DOS_EXE_HEADER_MAGIC`, `DOS_EXE_HEADER_OFF_*`), rename `lib/dos/ld/oaex_payload.ld.S` → `lib/dos/ld/dos_exe.ld.S` (and `.oaex_header` → `.dos_exe_header`), and update all callers in `disks/dos/` (`dos.ld.S`, `dos_defs.h`, `main.S`, `cmd.S`, `disk.S`, `launch.S`, `syscall.S`, `ui.S`) and `disks/**/CMakeLists.txt` / `.S` files.
+  - Clean up comments/labels in `include/abi/boot_header.h` (already uses `BOOT_HEADER_*`) and `internal/bios/src/bootloader.S`.
+  - Keep `"OA32"` and `"OAEX"` magic bytes and runtime logic unchanged; rebuild all targets and verify **byte-for-byte identical binary hashes** against baseline.
+- [ ] **Phase 2 — Host extensions, CMake targets & build scripts**
+  - Rename `cmake/patch_oa32_crc.py` → `cmake/patch_image_crc.py`.
+  - Update `cmake/oasis32.cmake`, `cmake/gen_size_report.py`, and `cmake/pack_boot_bundle.py` to emit `.oasis32-boot` and `.oasis32-exe`, name targets `<prog>-oasis32-boot` / `<prog>-oasis32-exe`, and name serial targets `send_<prog>-oasis32-boot` / `send_<prog>-oasis32-exe`.
+  - Update target references in `disks/dos/CMakeLists.txt` (`$<TARGET_FILE_DIR:...>`), `disks/paint_demo/CMakeLists.txt`, `disks/oafs_test/CMakeLists.txt`, `disks/dos/install/{font,fontedit}/CMakeLists.txt`, and any `.vscode/` tasks if present.
+  - Clean rebuild from scratch and verify all targets, `.size.txt` reports, and `dos.oasis32-boot` bundle contents.
+- [ ] **Phase 3 — Documentation & `docs/helpfiles/`**
+  - Split dedicated `docs/helpfiles/boot-format.txt` (from `boot.txt` §1) and `docs/helpfiles/exe-format.txt` (from `dos-abi.txt` §1), keeping `boot.txt` and `dos-abi.txt` focused on behavior/runtime and cross-referencing the format docs via `` `help boot-format` `` and `` `help exe-format` ``.
+  - Update `docs/helpfiles/toc.txt` and all helpfiles (`arch.txt`, `boot.txt`, `commands.txt`, `dos.txt`, `dos-abi.txt`, `memmap.txt`, `oafs-format.txt`, `restart.txt`, `unformat.txt`) to use "boot image / boot format" and "executable / executable format" (mentioning `"OA32"` and `"OAEX"` strictly as magic identifiers).
+  - Update host/repo Markdown docs (`docs/Building.md`, `docs/README.md`, `docs/FutureWork.md`, `docs/SelfHosting.md`, `docs/Subprocess.md`, `README.md`, `internal/docs/BootBehavior.md`, `internal/docs/MemoryMap.md`, `disks/README.md`, `disks/oafs_test/README.md`).
+  - Run the automated `docs/helpfiles/` audit (pure ASCII, `<= 80` cols, zero dangling `` `help <topic>` `` refs, zero orphans from `toc.txt`) and grep the repo for any stray `oa32`/`oaex` references outside magic-number definitions.
+
+---
+
+## 7. Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
@@ -217,7 +245,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ---
 
-## 7. Additional Memory Savings (If Needed)
+## 8. Additional Memory Savings (If Needed)
 
 Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,016 B / 19.9%** slack above the 4 KB minimum stack).
 
@@ -237,7 +265,7 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 ---
 
-## 8. Intentionally Kept Inline / Out of Scope
+## 9. Intentionally Kept Inline / Out of Scope
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
 - **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `splash.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
