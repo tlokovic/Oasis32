@@ -170,8 +170,14 @@ endfunction()
 # 4. Bootable Disk Image Helper (Strictly Isolated to Public ABI)
 # -----------------------------------------------------------------------------
 # Usage:
-#   oasis32_add_disk_executable(<target> <src1.S> [<src2.S> ...])
-function(oasis32_add_disk_executable TARGET_NAME)
+#   oasis32_add_disk_executable(<base_name> [KERNEL_ONLY] [LINKER_SCRIPT <ld.S>]
+#       [LD_INCLUDE_DIRS <dir> ...] [SOURCES] <src1.S> [<src2.S> ...])
+#
+# Creates CMake target `<base_name>_oa32_boot` (and `send_<base_name>_oa32_boot`
+# unless KERNEL_ONLY), emitting `<base_name>.elf`, `.dis`, `.size.txt`, and
+# `<base_name>.oa32_boot` (or `<base_name>_kernel.oa32_boot`).
+function(oasis32_add_disk_executable BASE_NAME)
+    set(TARGET_NAME "${BASE_NAME}_oa32_boot")
     cmake_parse_arguments(
         DISK
         "KERNEL_ONLY"
@@ -193,7 +199,7 @@ function(oasis32_add_disk_executable TARGET_NAME)
     oasis32_preprocess_ld(
         OUTPUT_VAR   _disk_ld
         TEMPLATE     "${DISK_LINKER_SCRIPT}"
-        OUTPUT_NAME  "${TARGET_NAME}.ld"
+        OUTPUT_NAME  "${BASE_NAME}.ld"
         INCLUDE_DIRS ${_ld_includes}
     )
 
@@ -203,6 +209,7 @@ function(oasis32_add_disk_executable TARGET_NAME)
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi)
 
     set_target_properties(${TARGET_NAME} PROPERTIES
+        OUTPUT_NAME "${BASE_NAME}"
         LINKER_LANGUAGE ASM
         SUFFIX ".elf"
         LINK_DEPENDS "${_disk_ld}"
@@ -234,14 +241,14 @@ function(oasis32_add_disk_executable TARGET_NAME)
     set(_send_oa32_script "${OASIS32_ROOT}/tools/oaxf_send.py")
 
     if (NOT DISK_KERNEL_ONLY)
-        set(_img_name "${TARGET_NAME}.oa32_boot")
+        set(_img_name "${BASE_NAME}.oa32_boot")
     else()
-        set(_img_name "${TARGET_NAME}_kernel.oa32_boot")
+        set(_img_name "${BASE_NAME}_kernel.oa32_boot")
     endif()
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
-        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
-        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_size_report_script}"
@@ -249,9 +256,9 @@ function(oasis32_add_disk_executable TARGET_NAME)
             --objdump "${CMAKE_OBJDUMP}"
             --nm "${CMAKE_NM}"
             --kind ram
-            --name "${TARGET_NAME}"
-            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.size.txt
-        COMMENT "Generating ${TARGET_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} disk image"
+            --name "${BASE_NAME}"
+            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.size.txt
+        COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} disk image"
         VERBATIM
     )
 
@@ -346,7 +353,7 @@ function(oasis32_add_install_bundle)
             --max-end-lba ${BUNDLE_MAX_END_LBA}
             --label "${BUNDLE_LABEL}"
         DEPENDS
-            ${BUNDLE_TARGET}
+            ${BUNDLE_TARGET}_oa32_boot
             "${_pack_script}"
             "${_manifest_path}"
             ${_file_deps}
@@ -359,7 +366,7 @@ function(oasis32_add_install_bundle)
         DEPENDS "${_output_img}"
     )
 
-    add_custom_target(send_${BUNDLE_TARGET}
+    add_custom_target(send_${BUNDLE_TARGET}_oa32_boot
         DEPENDS ${BUNDLE_TARGET}_bundle
         COMMAND ${Python3_EXECUTABLE} "${_send_script}" "${_output_img}"
         COMMENT "Sending ${BUNDLE_TARGET}.oa32_boot to Oasis32 over UART0"
@@ -372,18 +379,20 @@ endfunction()
 # 5. Oasis32 DOS Hosted Executable Helper ("OAEX", Strictly Isolated to Public ABI)
 # -----------------------------------------------------------------------------
 # Usage:
-#   oasis32_add_dos_executable(<target> <src1.S> [<src2.S> ...])
+#   oasis32_add_dos_executable(<base_name> <src1.S> [<src2.S> ...])
 #
-# Links a returning "OAEX" executable at OAEX_RAM_BASE (0x20010000) using
-# `lib/dos/ld/oaex_payload.ld.S`, generating `<target>.dis` and CRC-32-stamped
-# `<target>.oa32_exe`.
-function(oasis32_add_dos_executable TARGET_NAME)
+# Creates CMake targets `<base_name>_oa32_exe` and `send_<base_name>_oa32_exe`,
+# linking a returning "OAEX" executable at OAEX_RAM_BASE (0x20010000) using
+# `lib/dos/ld/oaex_payload.ld.S` and generating `<base_name>.dis`, `.size.txt`,
+# and CRC-32-stamped `<base_name>.oa32_exe`.
+function(oasis32_add_dos_executable BASE_NAME)
+    set(TARGET_NAME "${BASE_NAME}_oa32_exe")
     set(_sources ${ARGN})
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _oaex_ld
         TEMPLATE     "${OASIS32_ROOT}/lib/dos/ld/oaex_payload.ld.S"
-        OUTPUT_NAME  "${TARGET_NAME}.ld"
+        OUTPUT_NAME  "${BASE_NAME}.ld"
         INCLUDE_DIRS "${OASIS32_ROOT}/include" "${OASIS32_ROOT}/lib/dos/include"
     )
 
@@ -393,6 +402,7 @@ function(oasis32_add_dos_executable TARGET_NAME)
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi oasis32_dos_abi)
 
     set_target_properties(${TARGET_NAME} PROPERTIES
+        OUTPUT_NAME "${BASE_NAME}"
         LINKER_LANGUAGE ASM
         SUFFIX ".elf"
         LINK_DEPENDS "${_oaex_ld}"
@@ -421,11 +431,12 @@ function(oasis32_add_dos_executable TARGET_NAME)
 
     set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
     set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
-    set(_img_name "${TARGET_NAME}.oa32_exe")
+    set(_send_oa32_script "${OASIS32_ROOT}/tools/oaxf_send.py")
+    set(_img_name "${BASE_NAME}.oa32_exe")
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
-        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
-        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_size_report_script}"
@@ -433,9 +444,17 @@ function(oasis32_add_dos_executable TARGET_NAME)
             --objdump "${CMAKE_OBJDUMP}"
             --nm "${CMAKE_NM}"
             --kind ram
-            --name "${TARGET_NAME}"
-            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.size.txt
-        COMMENT "Generating ${TARGET_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} executable"
+            --name "${BASE_NAME}"
+            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.size.txt
+        COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} executable"
+        VERBATIM
+    )
+
+    add_custom_target(send_${TARGET_NAME}
+        DEPENDS ${TARGET_NAME}
+        COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+        COMMENT "Sending ${_img_name} to Oasis32 over UART0"
+        USES_TERMINAL
         VERBATIM
     )
 endfunction()

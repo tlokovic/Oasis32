@@ -7,7 +7,7 @@ set_source_files_properties(fontedit.S PROPERTIES
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-target_link_libraries(fontedit PRIVATE
+target_link_libraries(fontedit_oa32_exe PRIVATE
     oasis32_font
     oasis32_oafs
     oasis32_path
