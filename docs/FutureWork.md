@@ -157,7 +157,7 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
 ## 6. Image & Executable Terminology Refactoring
 
 **Goal:** Stop using magic numbers (`"OA32"`, `"OAEX"`) as the names of the executable formats across Oasis32 code, build targets, and documentation:
-- Refer to `"OA32"` images as **boot images** / **boot format** (keeping `"OA32"` as the 4-byte magic identifier; optional future change to `"OABT"` is out of scope here to preserve binary compatibility).
+- Refer to `"OA32"` images as **boot images** / **boot format** (keeping `"OA32"` as the 4-byte magic identifier to preserve binary compatibility).
 - Refer to `"OAEX"` files as **DOS executables** (`DOS_EXE_*`) in code and code comments, and simply as **executables** / **executable format** in user-facing documentation (until another non-boot executable format exists), keeping `"OAEX"` as the 4-byte magic identifier.
 - Use explicit host-side extensions (`.oasis32-boot`, `.oasis32-exe`) and CMake targets (`<prog>-oasis32-boot`, `<prog>-oasis32-exe`, `send_<prog>-oasis32-boot`, `send_<prog>-oasis32-exe`) to avoid ambiguity with host/Windows binaries.
 
