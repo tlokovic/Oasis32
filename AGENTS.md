@@ -12,7 +12,7 @@ You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and s
 * **Detailed Playbook:** When decomposing features, building testable assembly components, or auditing existing code for extraction opportunities, load the `baremetal-asm-design` skill.
 
 ## Working on User Code (`disks/`)
-* **Authoritative Documentation:** `README.md`, `docs/helpfiles/` (starting at `docs/helpfiles/toc.txt`), `docs/Building.md`, `include/abi/`, `include/ld/sd_payload.ld.S`, `../pico2_bookshelf/riscv-unprivileged`, and `../pico2_bookshelf/riscv-abi` (quick reference: `../pico2_bookshelf/atlas/RISCV_ILP32_ABI.md`).
+* **Authoritative Documentation:** `README.md`, `docs/helpfiles/` (starting at `docs/helpfiles/toc.txt`; cross-references written as `` `help <topic>` `` map directly to `docs/helpfiles/<topic>.txt`), `docs/Building.md`, `include/abi/`, `include/ld/sd_payload.ld.S`, `../pico2_bookshelf/riscv-unprivileged`, and `../pico2_bookshelf/riscv-abi` (quick reference: `../pico2_bookshelf/atlas/RISCV_ILP32_ABI.md`).
 * **Strict ABI Boundary:** When working in `disks/`, never rely on `internal/`, direct MMIO, privileged CSRs, or RP2350-specific details.
 * **Public Docs First:** Always consult `docs/helpfiles/` and `include/abi/` first; in theory, `internal/` should be unnecessary for user-code implementation. You may "look under the covers" in `internal/` if something is ambiguous or behaves unexpectedly—and whenever you have to peek, explicitly tell the user what was missing or unclear.
 * **Report Gaps & Leaks:** Call out any conflict between the documentation and reality, and call out any internal detail that turned out to be necessary for writing user code (which may indicate a documentation gap or conceptual leak).
