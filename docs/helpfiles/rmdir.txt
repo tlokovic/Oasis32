@@ -1,0 +1,32 @@
+rmdir ("remove directory", DOS built-in tool)
+=============================================
+
+USAGE
+-----
+  rmdir <path>
+
+DESCRIPTION
+-----------
+Removes an empty subdirectory at <path> on the mounted OasisFS user volume
+and reclaims its directory blocks.
+
+The root directory ("/") and the current working directory cannot be
+removed.
+
+EXAMPLES
+--------
+  rmdir old_dir
+  rmdir /tmp/empty
+
+ERRORS
+------
+Prints an error message if no formatted volume is mounted, if <path> does
+not exist, if <path> is a regular file (use `rm`), if the directory is not
+empty, or if <path> is the current working directory.
+
+SEE ALSO
+--------
+  `help commands`
+  `help mkdir`
+  `help rm`
+  `help ls`

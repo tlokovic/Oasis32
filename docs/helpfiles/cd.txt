@@ -1,0 +1,33 @@
+cd ("change directory", DOS built-in tool)
+==========================================
+
+USAGE
+-----
+  cd <path>
+
+DESCRIPTION
+-----------
+Changes the current working directory (CWD) on the mounted OasisFS user
+volume and updates the row-57 separator bar.
+
+Both absolute paths (starting with '/') and paths relative to the current
+working directory are accepted, including '.' and '..' components.
+
+EXAMPLES
+--------
+  cd /dos/bin         Change to /dos/bin
+  cd ..               Move up to the parent directory
+  cd /                Return to the root directory
+
+ERRORS
+------
+Prints an error message if no formatted volume is mounted, if <path> does
+not exist, if <path> is a regular file rather than a directory, or if the
+argument count is not 1.
+
+SEE ALSO
+--------
+  `help commands`
+  `help pwd`
+  `help ls`
+  `help paths`

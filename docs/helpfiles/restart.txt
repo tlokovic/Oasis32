@@ -1,0 +1,39 @@
+restart (DOS built-in tool)
+===========================
+
+USAGE
+-----
+  restart [image.boot]
+
+DESCRIPTION
+-----------
+Reboots Oasis32, or launches a standalone OA32 bare-metal boot image.
+
+- With no argument: invokes BIOS_SYS_REBOOT (`help bios-sys`), performing a
+  full hardware reset of the machine.
+- With [image.boot]: validates the 32-byte OA32 header and file length of
+  the specified file (`help boot`), copies a loader trampoline into unused
+  Video RAM (SPRITE_PAT), overwrites User SRAM with the image payload,
+  verifies its IEEE 802.3 CRC-32, resets peripherals, and jumps to the
+  image's entry point.
+
+An OA32 image launched via `restart` takes over the entire 456 KB User SRAM
+and does not return to Oasis32 DOS.
+
+EXAMPLES
+--------
+  restart
+  restart /demos/paint.boot
+
+ERRORS
+------
+If [image.boot] is given, prints an error if no volume is mounted, if the
+file does not exist or is a directory, or if the OA32 header or CRC-32 is
+invalid.
+
+SEE ALSO
+--------
+  `help commands`
+  `help boot`
+  `help dos`
+  `help bios-sys`

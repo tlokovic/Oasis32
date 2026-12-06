@@ -1,0 +1,22 @@
+pwd ("print working directory", DOS built-in tool)
+==================================================
+
+USAGE
+-----
+  pwd
+
+DESCRIPTION
+-----------
+Prints the current working directory (CWD) path on the mounted OasisFS user
+volume.
+
+ERRORS
+------
+Prints an error message if no formatted OasisFS volume is mounted.
+
+SEE ALSO
+--------
+  `help commands`
+  `help cd`
+  `help ls`
+  `help paths`

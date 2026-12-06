@@ -109,6 +109,8 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 - [ ] **`sysinfo` cold `.oaex` utility (on-machine version & memory layout inspector)**
   - Implement `sysinfo.oaex` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
   - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `OAEX_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo.oaex` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
+- [ ] **Design expanded BIOS ABI calls for audio (`BIOS_BLK_AUDIO`, `0x60`–`0x6F`)**
+  - Currently only `BIOS_AUDIO_TONE` (`0x60`, single square-wave piezo frequency) exists. Design additional audio ABI services (e.g., timed tones/queues, envelopes, or richer audio hardware support if added).
 
 ---
 
@@ -132,10 +134,11 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
   - **Batched execution (review each batch before moving on; do not touch `disks/dos/` until doc refactor is complete):**
     - [x] **Batch 1 — Style calibration & starter set:** `toc.txt`, `memmap.txt`, `ls.txt` (establish header/section/table/footer conventions, 80-col wrapping, and tone).
     - [x] **Batch 2 — System architecture, boot, BIOS overview & video:** `arch.txt`, `boot.txt`, `bios.txt` (calling contract, errors, quick-ref card, and index to all 9 BIOS blocks), `video.txt`, `cp437.txt` (from `ProgrammersReference.md` §§1, 3, 4, 5, App. B, App. C).
-    - [ ] **Batch 3 — BIOS service blocks (one file per `BIOS_BLK_*`):** `bios-sys.txt`, `bios-serial.txt`, `bios-video.txt`, `bios-input.txt` (incl. keycodes/modifiers from App. A), `bios-sd.txt`, `bios-time.txt`, `bios-audio.txt`, `bios-led.txt`, `bios-text.txt` (from `ProgrammersReference.md` §6, App. A).
+    - [x] **Batch 3 — BIOS service blocks (one file per `BIOS_BLK_*`):** `bios-sys.txt`, `bios-serial.txt`, `bios-video.txt`, `bios-input.txt` (incl. keycodes/modifiers from App. A), `bios-sd.txt`, `bios-time.txt`, `bios-audio.txt`, `bios-led.txt`, `bios-text.txt` (from `ProgrammersReference.md` §6, App. A).
     - [ ] **Batch 4 — DOS overview, ABI & per-command helpfiles:** `dos.txt`, `dos-abi.txt`, `commands.txt`, plus remaining 17 per-command files (`cat`, `cd`, `cls`, `df`, `dl`, `font`, `fontedit`, `format`, `help`, `install`, `mkdir`, `pwd`, `restart`, `rm`, `rmdir`, `ul`, `unformat`) from `DOS.md`, `disks/dos/helpfiles/help.txt`, and `cmd.S`.
     - [ ] **Batch 5 — Formats, protocols & shared library APIs:** `oafs-format.txt`, `oafs-api.txt`, `oaxf-format.txt`, `oaxf-api.txt`, `paths.txt`, `paths-api.txt`, `font-format.txt` (from `Filesystem.md`, `SerialTransfer.md` §§1–8, `Paths.md`, `FontFormat.md`).
-    - [ ] **Batch 6 — Host-side Markdown, index updates & automated audit:** Extract host cross-compiling (`ProgrammersReference.md` §7) and host serial tools (`SerialTransfer.md` §9) into `docs/Building.md`; retire superseded `.md` files; update `docs/README.md` (plus links in root `README.md` and `AGENTS.md`); run an automated check over `docs/helpfiles/*.txt` verifying pure ASCII, <= 80-col line width, zero dangling `` `help <topic>` `` references, and full reachability from `toc.txt` (no orphan files).
+    - [ ] **Batch 6 — Host-side Markdown, index updates & automated audit:** Extract host cross-compiling (`ProgrammersReference.md` §7) and host serial tools (`SerialTransfer.md` §9) into `docs/Building.md`; retire superseded `.md` files; update `docs/README.md` and `AGENTS.md`; run an automated check over `docs/helpfiles/*.txt` verifying pure ASCII, <= 80-col line width, zero dangling `` `help <topic>` `` references, and full reachability from `toc.txt` (no orphan files).
+    - [ ] **Update top-level `README.md`:** Refresh documentation links and overview in root `README.md` to reflect the refactored `docs/helpfiles/` layout and `docs/Building.md`.
 - [ ] **Bulk-import helpfiles into the DOS install filesystem (`/dos/helpfiles/`)**
   - Update `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle`) to bulk-import `docs/helpfiles/` into `/dos/helpfiles/` (removing the old single `disks/dos/helpfiles/help.txt`) so adding a new topic requires no manual CMake list maintenance.
 - [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold `.oaex`)**

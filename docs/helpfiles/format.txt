@@ -1,0 +1,40 @@
+format (DOS built-in tool)
+==========================
+
+USAGE
+-----
+  format [-f] [-label <name>]
+
+DESCRIPTION
+-----------
+Formats the OasisFS user volume starting at LBA 65536 on the inserted SD
+card. The reserved system region (LBA 0..65535, containing the DOS kernel
+and install volume) is preserved untouched.
+
+OPTIONS
+-------
+  -f              Force format without prompting for "yes" confirmation.
+  -label <name>   Set the volume label (up to 31 printable ASCII characters).
+                  If omitted, `format` prompts interactively for a label
+                  (press Enter for no label).
+
+NOTES
+-----
+- Formatting erases all existing files and directories on the user volume
+  (LBA 65536+).
+- After formatting a fresh card, run `install` (`help install`) to populate
+  the /dos directory tree.
+
+EXAMPLES
+--------
+  format
+  format -label OASIS_WORK
+  format -f -label SCRATCH
+
+SEE ALSO
+--------
+  `help commands`
+  `help unformat`
+  `help install`
+  `help df`
+  `help oafs-format`

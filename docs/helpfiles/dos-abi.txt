@@ -1,0 +1,150 @@
+OASIS32 DOS ABI AND OAEX RUNTIME
+================================
+
+Oasis32 DOS exposes resident OS syscalls via the BIOS ecall extension hook
+(a7 >= 0x0100; `help bios`) and loads returning user programs in the OAEX
+executable format. Public constants live in lib/dos/include/dos_abi.h, and
+the OAEX linker script template is lib/dos/ld/oaex_payload.ld.S.
+
+
+1. OAEX EXECUTABLE FORMAT
+-------------------------
+
+An OAEX executable has the same 32-byte little-endian header layout as OA32
+(`help boot`) with a distinct magic word and User SRAM bounds:
+
+  Offset  Size  Field         Requirement
+  ------  ----  ------------  -----------------------------------------------
+  +0x00    4 B  magic         OAEX_HEADER_MAGIC = 0x5845_414F (ASCII "OAEX")
+  +0x04    4 B  load_addr     >= OAEX_RAM_BASE (0x2001_0000)
+  +0x08    4 B  entry_addr    2-byte aligned, in [load_addr, load_addr+size)
+  +0x0C    4 B  payload_size  > 0; file_size == 32 + payload_size;
+                              [load_addr, load_addr+size) <= USER_STACK_TOP
+  +0x10    4 B  crc32         IEEE 802.3 CRC-32 over payload_size bytes
+  +0x14   12 B  reserved      Must be zero (0x00)
+  +0x20    var  payload       Raw executable bytes
+
+.bss is not stored in the file; _start must zero [__bss_start, __bss_end)
+before reading uninitialized globals.
+
+Entry and Exit Contract:
+- Arguments: DOS tokenizes the command line (up to 8 arguments, 127-char max
+  prompt line) into a string arena and NULL-terminated argv[0..argc] table
+  just below USER_STACK_TOP (0x2007_2000). argv[0] is passed verbatim as
+  typed.
+- Registers on entry:
+    a0 = argc
+    a1 = argv (char **, with argv[argc] == NULL)
+    sp = 16-byte aligned user stack below the argv block
+    ra = DOS return trampoline
+- Returning: execute ret with an integer exit status in a0 (0 = success).
+  If a0 != 0, DOS prints "Exited with non-zero error status <val>".
+- Automatic cleanup on exit: DOS unconditionally disables response input
+  mode, re-enables and redraws the split-pane UI if disabled, and re-syncs
+  its OasisFS disk state and CWD.
+
+
+2. COOPERATIVE UI AND DISPLAY OWNERSHIP
+---------------------------------------
+
+An OAEX program coexists with DOS in two modes:
+
+- DOS UI enabled (default): DOS owns TEXT_BUF, TEXT_ATTR, and BIOS keyboard
+  polling. Programs write output through DOS_CONSOLE_PUTS and read prompts
+  through DOS_RESPONSE_*. DOS services its UI automatically inside these
+  syscalls; compute-heavy loops can call DOS_SYS_YIELD to keep scrolling and
+  type-ahead responsive.
+- DOS UI disabled (full-screen mode): call DOS_SET_GUI_ENABLED(0) to take
+  direct ownership of Video RAM (graphics, sprites, custom text) and BIOS
+  keyboard/mouse queues. Call DOS_SET_GUI_ENABLED(1) (or simply return) to
+  restore the split-pane shell UI.
+
+
+3. RESIDENT DOS SYSCALLS (a7 >= 0x0100)
+---------------------------------------
+
+All syscalls follow the standard ecall ILP32 calling convention (`help bios`):
+a0-a5 inputs, signed status in a0 (a0 >= 0 success, a0 < 0 error), s0-s11 /
+gp / tp / sp / ra preserved. Unknown IDs >= 0x0100 return ERR_UNSUPPORTED.
+
+DOS_SYS_YIELD (a7 = 0x0100)
+  Inputs:   None
+  Outputs:  a0 = ERR_OK (0)
+  Behavior: Runs one cooperative UI pass (drains keyboard input, updates
+            scrollback viewport, non-blocking disk-removal check) when the
+            DOS UI is enabled; no-op when disabled.
+
+DOS_CONSOLE_PUTS (a7 = 0x0110)
+  Inputs:   a0 = cstr_ptr (NUL-terminated string in Public RAM)
+  Outputs:  a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior: Appends the string to the 200-line scrollback buffer (updating
+            rows 0..56 if UI is enabled without snapping back if scrolled
+            up) and services pending UI events.
+
+DOS_SET_GUI_ENABLED (a7 = 0x0111)
+  Inputs:   a0 = enabled (0 = disable DOS UI, nonzero = enable DOS UI)
+  Outputs:  a0 = ERR_OK (0)
+  Behavior: Hands display/input ownership to the OAEX program (0), or
+            restores and redraws the split-pane DOS UI from resident state.
+
+DOS_RESPONSE_SET_ENABLED (a7 = 0x0120)
+  Inputs:   a0 = enabled (0 = off, nonzero = on),
+            a1 = prompt_cstr (optional custom prompt in Public RAM, or 0)
+  Outputs:  a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior: Enables or disables response input mode in the command pane.
+            Enabling saves the user's type-ahead line, sets the prompt
+            prefix, and enables Enter (empty Enter allowed; responses are
+            not added to shell history). Disabling restores the shell prompt
+            and saved type-ahead line.
+
+DOS_RESPONSE_READ (a7 = 0x0121)
+  Inputs:   a0 = dst_buf (in [OAEX_RAM_BASE, USER_STACK_TOP)), a1 = dst_size
+  Outputs:  a0 = length (>= 0), or ERR_INVALID_ARG (-2)
+  Behavior: Blocking. Services UI until the user presses Enter, copies the
+            NUL-terminated response into dst_buf, and clears the latch.
+            Requires response mode to be enabled.
+
+DOS_RESPONSE_TRY_READ (a7 = 0x0122)
+  Inputs:   a0 = dst_buf (in [OAEX_RAM_BASE, USER_STACK_TOP)), a1 = dst_size
+  Outputs:  a0 = length (>= 0), ERR_EMPTY (-3), or ERR_INVALID_ARG (-2)
+  Behavior: Non-blocking. Services UI once; copies latched response if
+            present, else returns ERR_EMPTY. Requires response mode enabled.
+
+DOS_GET_CWD (a7 = 0x0130)
+  Inputs:   a0 = dst_buf (in [OAEX_RAM_BASE, USER_STACK_TOP)), a1 = dst_size
+  Outputs:  a0 = length (>= 0), ERR_NO_DEVICE (-6), or ERR_INVALID_ARG (-2)
+  Behavior: Copies NUL-terminated CWD into dst_buf. Returns ERR_NO_DEVICE if
+            no user volume is mounted, or ERR_INVALID_ARG if buffer invalid
+            or too small.
+
+DOS_SET_CWD (a7 = 0x0131)
+  Inputs:   a0 = path_cstr (NUL-terminated path in Public RAM)
+  Outputs:  a0 = ERR_OK (0), or negative error code
+  Behavior: Resolves path_cstr against CWD, verifies it is an existing
+            directory on the mounted volume (without calling BIOS_SD_INIT),
+            updates DOS's CWD, and refreshes row 57 if UI is enabled.
+
+
+4. VALIDATION AND RE-ENTRANCY RULES
+-----------------------------------
+
+- Pointer bounds: read-only string inputs must lie within Public RAM
+  [0x2000_0000, 0x2008_0000). Writable output buffers (dst_buf, dst_size > 0)
+  must lie strictly within [OAEX_RAM_BASE, USER_STACK_TOP) so a program
+  cannot overwrite DOS's resident RAM.
+- Undersized response buffer: if dst_size is too small for the response plus
+  NUL, DOS returns ERR_INVALID_ARG and leaves the latched response intact.
+- BIOS_SD_INIT rule: DOS never calls BIOS_SD_INIT inside any DOS syscall so
+  it cannot clear the SD removal latch out from under an OAEX program that
+  holds its own oafs_disk context.
+- Stack: the DOS syscall dispatcher runs on the caller's stack with no stack
+  switch, so nested BIOS ecalls remain re-entrant.
+
+
+SEE ALSO
+--------
+  `help dos`
+  `help memmap`
+  `help bios`
+  `help boot`
+  `help oafs-api`

@@ -1,0 +1,45 @@
+fontedit (DOS installed tool)
+=============================
+
+USAGE
+-----
+  fontedit <file>
+
+DESCRIPTION
+-----------
+Interactive full-screen 8x8 bitmap font editor for .font v1 files
+(`help font-format`).
+
+If <file> already exists, `fontedit` validates it before leaving the DOS UI
+and loads it live into FONT_RAM so every pixel edit updates the screen in
+real time. If <file> does not exist, `fontedit` starts from a copy of the
+default BIOS CP437 font and creates <file> when you save.
+
+INTERFACE
+---------
+- Glyph picker (16x16 grid): select any of the 256 glyphs (0x00-0xFF) with
+  a left-click or the arrow keys.
+- Edit Glyph (8x8 grid): click pixels to toggle them on or off.
+- Reference Glyph (8x8 grid): read-only view of the default CP437 glyph for
+  the currently selected character code.
+- Sample text pane: live scrollable preview rendered in the edited font.
+- Status bar (row 59): displays key hints and unsaved-changes prompts.
+
+CONTROLS
+--------
+  Mouse Left-Click   Select glyph in picker or toggle pixel in Edit grid
+  Arrow keys         Move selection in glyph picker
+  s                  Save font to <file>
+  Esc                Quit (prompts "Save? (y/n)" if modified)
+
+EXAMPLES
+--------
+  fontedit myfont.font
+
+SEE ALSO
+--------
+  `help commands`
+  `help font`
+  `help font-format`
+  `help video`
+  `help cp437`

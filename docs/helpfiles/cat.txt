@@ -1,0 +1,31 @@
+cat ("concatenate", DOS built-in tool)
+======================================
+
+USAGE
+-----
+  cat <path>
+
+DESCRIPTION
+-----------
+Reads a regular file on the mounted OasisFS user volume and prints its
+contents to the DOS console pane.
+
+The file is streamed in 512-byte chunks while servicing the DOS UI so you
+can scroll during output. Embedded NUL bytes (0x00) are replaced with spaces
+so the full chunk is printed.
+
+EXAMPLES
+--------
+  cat /dos/assets/banner.txt
+  cat notes.txt
+
+ERRORS
+------
+Prints an error message if no formatted volume is mounted, if <path> does
+not exist, if <path> is a directory, or if an argument count error occurs.
+
+SEE ALSO
+--------
+  `help commands`
+  `help ls`
+  `help paths`

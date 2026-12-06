@@ -1,0 +1,131 @@
+OASIS32 DOS (Resident Operating System and Disk Shell)
+======================================================
+
+Oasis32 DOS is the resident single-tasking operating system and interactive
+disk shell for Oasis32, built on the BIOS ABI (`help bios`) and the OasisFS
+filesystem (`help oafs-format`).
+
+
+1. OVERVIEW AND DISK LAYOUT
+---------------------------
+
+Oasis32 DOS runs single-threaded in the bottom 64 KB of User SRAM
+(0x2000_0000-0x2000_FFFF), leaving 392 KB (0x2001_0000-0x2007_1FFF) for
+loaded OAEX programs (`help memmap`, `help dos-abi`).
+
+On an SD card, Oasis32 DOS uses three fixed regions:
+
+  LBA Range         Sectors     Size       Contents
+  ----------------  ----------  ---------  ----------------------------------
+  0..127            128         64 KB      Resident DOS kernel (OA32 image)
+  128..65535        65,408      ~31.94 MB  Read-only install volume (OAFS v1)
+  65536..card-1     remainder   rest       Read/write user volume (OAFS v1)
+
+- Resident kernel (LBA 0..127): contains the shell core and built-in
+  commands so a blank or unformatted SD card can always be formatted and
+  bootstrapped.
+- Install volume (LBA 128..65535): a standard read-only OasisFS volume
+  holding the /dos tree (/dos/assets, /dos/helpfiles, /dos/bin). Upgrading
+  DOS overwrites only LBA 0..M (M < 65536) and preserves the user volume.
+- User volume (LBA 65536+): the read/write OasisFS volume mounted at "/".
+  Running `install` (`help install`) copies /dos from the install volume
+  onto the user volume without touching /bin or other user files.
+
+
+2. SPLIT-PANE SHELL UI AND KEYBOARD CONTROLS
+--------------------------------------------
+
+Oasis32 DOS divides the 80x60 text display into two panes separated by a
+reverse-video status bar on row 57:
+
+  Row 00  +----------------------------------------------------------------+
+          |  Console Output Pane (57 rows: rows 0..56)                     |
+          |    * Backed by a 200-row scrollback ring buffer (80 cols/row)  |
+          |    * Scrolls independently of the command prompt               |
+  Row 56  +----------------------------------------------------------------+
+  Row 57  | /current/directory                            Oasis32 DOS v1.0 |
+  Row 58  |> command prompt pane (2 rows: rows 58..59)                     |
+  Row 59  +----------------------------------------------------------------+
+
+- Scroll-pinning: if the console viewport is at the bottom, new output
+  follows the tail. If you have scrolled up into history, new output appends
+  without snapping the viewport back; running a command snaps back to the
+  bottom.
+- Separator bar (row 57): shows the current working directory (or disk
+  status) on the left (left-truncated with "..." if long) and the DOS title
+  on the right.
+- Command prompt (rows 58..59): accepts up to 127 characters with insert
+  editing and a 16-entry command history. Pressing Up saves any in-progress
+  draft; pressing Down past the newest entry restores it.
+- Type-ahead and response mode: while an OAEX program runs with the DOS UI
+  active, you can keep typing the next command (Enter is disabled). If the
+  program enables response input mode (`help dos-abi`), DOS temporarily
+  saves your type-ahead line, enables Enter for the program's prompt, and
+  restores your type-ahead line when response mode ends.
+
+Keyboard Controls (DOS UI Active):
+
+  Key                   Action
+  --------------------  -----------------------------------------------------
+  Left / Right          Move edit cursor (insert mode)
+  Home / End            Jump cursor to start / end of command line
+  Backspace             Delete character to the left of cursor
+  Delete                Delete character under cursor
+  Esc                   Clear current command line
+  Up / Down             Browse 16-entry command history (preserves draft)
+  Page Up / Page Down   Scroll console pane half a page (28 rows)
+  Ctrl+Up / Ctrl+Down   Scroll console pane one line at a time
+  Enter                 Run non-empty command (disabled while OAEX runs)
+
+
+3. COMMAND RESOLUTION AND EXECUTABLE TYPES
+------------------------------------------
+
+DOS supports two executable formats:
+
+- OAEX (no extension on Oasis32): resident-OS executables loaded into
+  0x2001_0000+ that return cleanly to DOS via ret (`help dos-abi`).
+- OA32 (.boot extension on Oasis32): bare-metal take-over images launched
+  explicitly with `restart <path>` (`help restart`, `help boot`). They
+  overwrite User SRAM and never return.
+
+Command Lookup Order:
+- Bare command names (no '/'): checked in order:
+    1. Built-in commands (`help commands`)
+    2. Current working directory (CWD)
+    3. /bin (user-installed tools)
+    4. /dos/bin (OS-installed tools)
+  Missing /bin or /dos/bin directories are skipped silently.
+- Explicit paths (containing '/'): skip built-ins and PATH, resolving
+  directly against CWD (or '/' if absolute).
+- First match stops: if the first matching entry is a directory or does not
+  have the OAEX magic header at offset 0, DOS reports an error rather than
+  continuing the search.
+
+
+4. DISK LIFECYCLE AND HOT-SWAP BEHAVIOR
+---------------------------------------
+
+OasisFS is write-through, and BIOS_SD_STATUS detects card removal via a
+hardware latch. While idle at the prompt, DOS polls card presence at 60 Hz
+and updates the row-57 separator bar:
+
+  State           Separator Bar  Condition
+  --------------  -------------  --------------------------------------------
+  DISK_NONE       <no disk>      No card seated. Unmounted; CWD cleared.
+  DISK_MOUNTED    /path/to/cwd   Initialized and opened at LBA 65536.
+  DISK_UNFORMAT   <unformatted>  Card ready, but no OAFS superblock at 65536.
+  DISK_ERROR      <disk error>   Init or open failed (ERR_IO / CORRUPT).
+  DISK_UNMOUNTED  <unmounted>    Card swapped while an OAEX program ran.
+
+When an OAEX program returns, DOS always re-syncs disk state (re-opening the
+volume and verifying that CWD still exists, falling back to "/" if not).
+
+
+SEE ALSO
+--------
+  `help commands`
+  `help dos-abi`
+  `help memmap`
+  `help oafs-format`
+  `help paths`

@@ -1,0 +1,34 @@
+OASIS32 DOS COMMANDS
+====================
+
+Run `help <command>` for detailed usage and behavior of any command.
+
+BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
+------------------------------------------
+  `help pwd`        Print current working directory
+  `help cd`         Change working directory
+  `help ls`         List directory entries (or single file)
+  `help mkdir`      Create a subdirectory
+  `help rmdir`      Remove an empty subdirectory
+  `help rm`         Delete a regular file
+  `help cat`        Print contents of a regular file to the console
+  `help dl`         Receive a file over serial OAXF
+  `help ul`         Send a file over serial OAXF
+  `help df`         Display volume label and disk space statistics
+  `help cls`        Clear console output and scrollback buffer
+  `help format`     Format user OasisFS volume (preserves LBA 0..65535)
+  `help unformat`   Zero boot header and superblocks (LBA 0, 128, 65536)
+  `help install`    Copy /dos files from install volume to user volume
+  `help restart`    Reboot Oasis32, or launch an OA32 .boot image
+  `help help`       Display help topics
+
+INSTALLED COMMANDS (/dos/bin)
+-----------------------------
+  `help font`       Load a custom .font file into FONT_RAM, or reset font
+  `help fontedit`   Interactive 8x8 bitmap font editor
+
+SEE ALSO
+--------
+  `help dos`
+  `help paths`
+  `help toc`

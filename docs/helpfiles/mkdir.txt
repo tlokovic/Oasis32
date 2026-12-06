@@ -1,0 +1,32 @@
+mkdir ("make directory", DOS built-in tool)
+===========================================
+
+USAGE
+-----
+  mkdir <path>
+
+DESCRIPTION
+-----------
+Creates a new empty subdirectory at <path> on the mounted OasisFS user
+volume. The parent directory of <path> must already exist.
+
+Component names may be up to 55 printable ASCII characters and may not
+contain '/' or NUL (`help paths`).
+
+EXAMPLES
+--------
+  mkdir projects
+  mkdir /bin
+
+ERRORS
+------
+Prints an error message if no formatted volume is mounted, if the parent
+directory does not exist, if an entry named <path> already exists, or if
+the disk is full.
+
+SEE ALSO
+--------
+  `help commands`
+  `help rmdir`
+  `help cd`
+  `help paths`

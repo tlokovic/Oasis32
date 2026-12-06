@@ -1,0 +1,41 @@
+dl ("download", DOS built-in tool)
+==================================
+
+USAGE
+-----
+  dl <path>
+
+DESCRIPTION
+-----------
+Receives a file over the serial port (UART0, 115,200 baud, 8N1) using the
+OAXF v1 protocol (`help oaxf-format`) and writes it to <path> on the mounted
+OasisFS user volume.
+
+Before waiting for the transfer, `dl` validates that the parent directory
+exists and that <path> is not a directory. If <path> already exists as a
+regular file, `dl` prints a note that it will be overwritten once the
+transfer starts.
+
+While waiting for the sender to begin, the prompt switches to "dl> ". Type
+`cancel` and press Enter to abort before transmission starts. Once the OAXF
+Start packet arrives, `dl` verifies sufficient free blocks on the volume
+(cancelling the transfer immediately if disk space is insufficient), streams
+the chunks to disk, and prints the total bytes received.
+
+EXAMPLES
+--------
+  dl hello.txt
+  dl /bin/mytool
+
+ERRORS
+------
+Prints an error message if no formatted volume is mounted, if <path> is a
+directory or has a missing parent, if free space is insufficient, or if the
+OAXF transfer times out, exceeds retries, or is cancelled.
+
+SEE ALSO
+--------
+  `help commands`
+  `help ul`
+  `help oaxf-format`
+  `help oaxf-api`

@@ -1,0 +1,17 @@
+cls ("clear screen", DOS built-in tool)
+=======================================
+
+USAGE
+-----
+  cls
+
+DESCRIPTION
+-----------
+Clears the DOS console output pane (rows 0..56) and resets the 200-row
+scrollback buffer. Does not affect the row-57 separator bar, command prompt,
+or command history.
+
+SEE ALSO
+--------
+  `help commands`
+  `help dos`

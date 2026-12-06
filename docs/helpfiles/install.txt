@@ -1,0 +1,33 @@
+install (DOS built-in tool)
+===========================
+
+USAGE
+-----
+  install
+
+DESCRIPTION
+-----------
+Copies the read-only install OasisFS volume (located at LBA 128..65535 in the
+DOS boot image) onto the mounted read/write user volume (LBA 65536+).
+
+`install` walks the install volume recursively starting at "/", creating
+missing directories (such as /dos, /dos/assets, /dos/helpfiles, /dos/bin)
+and creating or overwriting matching files on the user volume. Existing user
+files and directories outside the install tree (including /bin) are left
+untouched.
+
+Run `install` after formatting a new SD card (`help format`) or after
+upgrading the Oasis32 DOS boot image.
+
+ERRORS
+------
+Prints an error message if no formatted user volume is mounted, if no valid
+install volume exists at LBA 128 (for example, when booted over serial
+without a DOS card), or if a file/directory type conflict occurs on the user
+volume.
+
+SEE ALSO
+--------
+  `help commands`
+  `help dos`
+  `help format`

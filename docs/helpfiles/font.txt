@@ -1,0 +1,38 @@
+font (DOS installed tool)
+=========================
+
+USAGE
+-----
+  font <file>
+  font --reset
+
+DESCRIPTION
+-----------
+Loads a custom 8x8 bitmap font (.font v1 file; `help font-format`) from the
+mounted OasisFS volume into FONT_RAM (`help video`), or restores the default
+BIOS IBM CP437 font.
+
+- `font <file>`: opens and validates the 2,056-byte .font v1 file (checking
+  magic, version, reserved bytes, and exact length) and copies its 2,048-byte
+  glyph table into VIDEO_FONT_RAM_BASE (0x2007_B600). The change takes effect
+  immediately across the display.
+- `font --reset`: calls BIOS_VIDEO_RESET_FONT (`help bios-video`) to restore
+  the default 8x8 CP437 font (`help cp437`).
+
+EXAMPLES
+--------
+  font /fonts/retro.font
+  font --reset
+
+ERRORS
+------
+Prints an error and exits non-zero if no volume is mounted, if <file> does
+not exist or is a directory, or if <file> fails .font v1 validation.
+
+SEE ALSO
+--------
+  `help commands`
+  `help fontedit`
+  `help font-format`
+  `help video`
+  `help cp437`

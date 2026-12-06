@@ -1,0 +1,23 @@
+df ("disk free", DOS built-in tool)
+===================================
+
+USAGE
+-----
+  df
+
+DESCRIPTION
+-----------
+Displays the volume label and block/kilobyte space statistics (total, used,
+and free) for the mounted OasisFS user volume at LBA 65536.
+
+If the volume has no label, "(none)" is shown.
+
+ERRORS
+------
+Prints an error message if no formatted OasisFS volume is mounted.
+
+SEE ALSO
+--------
+  `help commands`
+  `help format`
+  `help oafs-format`

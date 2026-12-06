@@ -1,0 +1,34 @@
+ul ("upload", DOS built-in tool)
+================================
+
+USAGE
+-----
+  ul <path>
+
+DESCRIPTION
+-----------
+Sends a regular file at <path> from the mounted OasisFS user volume over the
+serial port (UART0, 115,200 baud, 8N1) using the OAXF v1 protocol
+(`help oaxf-format`).
+
+Start the OAXF receiver on the connected serial peer before running `ul`.
+`ul` computes the file size, transmits the OAXF Start packet followed by
+CRC-16-checked data chunks, and prints the total bytes sent on completion.
+
+EXAMPLES
+--------
+  ul notes.txt
+  ul /fonts/custom.font
+
+ERRORS
+------
+Prints an error message if no formatted volume is mounted, if <path> does
+not exist or is a directory, or if the OAXF transfer times out, exceeds
+retries, or is cancelled by the receiver.
+
+SEE ALSO
+--------
+  `help commands`
+  `help dl`
+  `help oaxf-format`
+  `help oaxf-api`
