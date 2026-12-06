@@ -14,6 +14,9 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 ## 1. Build, Linker & 64 KB DOS RAM Hygiene (High Leverage)
 
+- [ ] **Add build-time size reporting**
+  - `.map` and `.dis` files are generated, but builds do not print `--print-memory-usage` or a per-symbol size breakdown.
+  - Add `-Wl,--print-memory-usage` for immediate per-region `Used / Total / %` console output on every build, plus a `POST_BUILD` `.size.txt` report (from `objdump -h` / `nm --size-sort`) showing `.text`/`.rodata`/`.data`/`.bss`, DOS stack headroom before `0x20010000`, and top largest symbols so before/after diffs are exact from the very first cleanup.
 - [ ] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
   - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
@@ -22,9 +25,6 @@ This document tracks cross-cutting engineering improvements, testability/decompo
   - `disks/dos` currently links with `include/ld/sd_payload.ld.S` (`USER_RAM LENGTH = 456 KB`), while `main.S:32` sets `sp = OAEX_RAM_BASE` (`0x20010000`). Add a DOS-specific linker assertion (`ASSERT(__bss_end + MIN_STACK <= OAEX_RAM_BASE)`) so DOS cannot silently overflow into its own stack or OAEX RAM.
 - [ ] **Disable OAFS debug logging in DOS**
   - `OAFS_DISABLE_LOGGING` is never defined in the build. DOS links all of `oafs_log.S` (~260 lines + `.data`/`.rodata`) plus ~20 inline `OAFS_LOG0/1/2` expansions (11–18 instructions + `.rodata` string each). Provide a non-logging OAFS build/target for DOS.
-- [ ] **Add build-time size reporting (0 bytes target RAM)**
-  - `.map` and `.dis` files are generated, but builds do not print `--print-memory-usage` or a per-symbol size breakdown.
-  - Add `-Wl,--print-memory-usage` for immediate per-region `Used / Total / %` console output on every build, plus a `POST_BUILD` `.size.txt` report (from `objdump -h` / `nm --size-sort`) showing `.text`/`.rodata`/`.data`/`.bss`, DOS stack headroom before `0x20010000`, and top largest symbols so before/after diffs are exact.
 - [ ] **Reclaim additional DOS RAM if needed**
   - `disks/dos/banner.S` (`banner.txt`) keeps **4,299 B** in resident `.rodata` forever despite only printing once at boot.
   - Transient `.bss` buffers `launch_io_buf` (512 B) + `launch_path_buf` (256 B) and `cmd_io_buf` (516 B) + `cmd_path_buf` (256 B) are never live simultaneously (~1 KB reclaimable).
