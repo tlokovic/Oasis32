@@ -16,7 +16,7 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 - [ ] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
-  - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained).
+  - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
   - **Impact:** Strips unused routines currently linked into DOS's 64 KB RAM (`oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`, `oafs_disk_set_flags`, `oaxf_recv_begin`, `str_toupper`, `path_is_absolute`), strips dead BIOS code (`boot_probe_sd`, `boot_serial_read_buf`), and allows unit tests to link individual BIOS `.o` files cleanly without pulling in unrelated MMIO/ISR code.
 - [ ] **Enforce the 64 KB DOS RAM ceiling at link time**
   - `disks/dos` currently links with `include/ld/sd_payload.ld.S` (`USER_RAM LENGTH = 456 KB`), while `main.S:32` sets `sp = OAEX_RAM_BASE` (`0x20010000`). Add a DOS-specific linker assertion (`ASSERT(__bss_end + MIN_STACK <= OAEX_RAM_BASE)`) so DOS cannot silently overflow into its own stack or OAEX RAM.
