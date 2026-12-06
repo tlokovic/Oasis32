@@ -4,6 +4,9 @@
 <img src="images/splash_screenshot.jpg" width="30%" title="Oasis32 BIOS boot splash screen"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Oasis32 BIOS boot menu"> <img src="images/oasis_dos_screenshot.jpg" width="30%" title="Oasis32 DOS help screen">
 <img src="images/hardware_demo_screenshot.jpg" width="30%" title="Oasis32 Hardware Demo"> <img src="images/video_disable_screenshot.jpg" width="30%" title="Video Layer Disabling Demo"> <img src="images/paint_demo_screenshot.jpg" width="30%" title="Paint Demo">
 
+> [!WARNING]
+> **Active Development:** All Oasis32 protocols, ABIs, and on-disk formats (BIOS syscalls, DOS syscalls, `OasisFS`, executable headers, file formats, and serial transfer protocols) are actively evolving. Expect breaking changes until further notice.
+
 ## Overview
 
 **Oasis32** is a complete retro-inspired computer built around the Raspberry Pi Pico 2. It supports video, keyboard, mouse, removable SD card storage, serial I/O, and piezo audio, all accessible through memory-mapped interfaces with no complex protocols like USB. The entire on-device stack—BIOS, video coprocessor, USB HID driver, `OasisFS`, `Oasis32 DOS`, libraries, and demos—is implemented 100% from the ground up in RISC-V assembly without any third-party code (drivers, libraries, or SDKs), and can be understood top-to-bottom by a single person.
