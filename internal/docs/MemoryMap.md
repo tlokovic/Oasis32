@@ -103,7 +103,8 @@ Unlike Main SRAM Banks 0–7 (which are 4-way word-striped across AHB masters), 
 
 | Bank | Address Range | Size | Owner & Contents |
 |:---|:---|---:|:---|
-| **Bank 8** | `0x2008_0000`–`0x2008_0FFF` | 4,096 B | **Core 0 BIOS IRQ Stack (`mscratch` = `0x2008_1000` ↓).** Also serves as Core 0's boot/menu stack prior to transferring control to a disk image. |
+| **Bank 8** | `0x2008_0000`–`0x2008_0BFF` | 3,072 B | **Core 0 BIOS Foreground / Boot Stack (`__core0_stack_top = 0x2008_0C00` ↓).** Used during BIOS bring-up and the interactive boot menu prior to transferring control to a disk image. |
+| **Bank 8** | `0x2008_0C00`–`0x2008_0FFF` | 1,024 B | **Core 0 BIOS Private IRQ Stack (`mscratch = 0x2008_1000` ↓).** Disjoint from the boot stack so `UART1`/`TIMER0` IRQs can fire safely while `MIE = 1` during the boot menu or user execution. |
 | **Bank 9** | `0x2008_1000`–`0x2008_109F` | 160 B | **Core 1 Ping-Pong Scanline Buffers:** Buffer A (`0x2008_1000`–`0x2008_104F`, 80 B) and Buffer B (`0x2008_1050`–`0x2008_109F`, 80 B). |
 | **Bank 9** | `0x2008_10A0`–`0x2008_11FF` | 352 B | **Core 1 HSTX DMA Command Lists** (vertical/horizontal blanking & sync command words) and Core 1 local driver state. |
 | **Bank 9** | `0x2008_1200`–`0x2008_127F` | 128 B | **Core 1 Latched OAM Copy:** Frame-latched mirror of `SPRITE_OAM` copied during VBLANK when `VIDEO_CTRL.LATCH_OAM = 1`. |
@@ -118,13 +119,14 @@ Unlike a 6502 (where hardware forces IRQs onto the single `$0100–$01FF` stack)
 | Stack | Initial `sp` (Top) | Floor | Size | Typical Usage | Overflow Behavior (↓) | Underflow Behavior (↑) |
 |:---|:---|:---|---:|:---|:---|:---|
 | **Core 0 User Stack** *(also used by `ecall`)* | `0x2007_2000` | Dynamic (above payload `.bss`/heap) | Up to **456 KB** (shared with program) | A few KB–tens of KB (plus ~64–128 B during `ecall`) | **Silent corruption** of user `.bss`/heap/code (bus fault only if wrapping below `0x2000_0000`). | **Silent corruption** of `FRAMEBUF` (`0x2007_2000`+), visible as stray pixels at top-left of screen. |
-| **Core 0 BIOS IRQ & Boot Stack** *(held in `mscratch`)* | `0x2008_1000` | `0x2008_0000` | **4,096 B** (4 KB) | < 128 B in non-nested IRQs; ~256–512 B during boot menu | **Silent corruption** into the top of `SPRITE_PAT` (`0x2007_FFFF` ↓, never touching BIOS state in USB DPRAM). | **Silent corruption** into Bank 9 (`0x2008_1000`+), clobbering Core 1's ping-pong scanline buffers. |
+| **Core 0 BIOS Boot Stack** *(boot menu only)* | `0x2008_0C00` | `0x2008_0000` | **3,072 B** (3 KB) | ~256–512 B during boot menu | **Silent corruption** into the top of `SPRITE_PAT` (`0x2007_FFFF` ↓, never touching BIOS state in USB DPRAM). | **Silent corruption** into the Bank 8 IRQ stack (`0x2008_0C00`+). |
+| **Core 0 BIOS IRQ Stack** *(held in `mscratch`)* | `0x2008_1000` | `0x2008_0C00` | **1,024 B** (1 KB) | ~64–128 B in non-nested IRQs | **Silent corruption** into the top of the Bank 8 boot stack (`0x2008_0BFF` ↓; unused once a disk image runs). | **Silent corruption** into Bank 9 (`0x2008_1000`+), clobbering Core 1's ping-pong scanline buffers. |
 | **Core 1 Video Coprocessor Stack** | `0x2008_2000` | `0x2008_1280` | **3,456 B** (3.38 KB) | < 128 B (flat, non-recursive scanline loop) | **Silent corruption** into Core 1's latched OAM copy (`0x2008_1200`–`0x2008_127F`), HSTX command lists, and ping-pong buffers, glitching video. | **Hardware bus fault!** `0x2008_2000` is unmapped AHB space above SRAM → Load/Store Access Fault (`mcause = 5/7`, `riscv-privileged.pdf §3.1.12, p. 53`). |
 
 ### Design Rationale & Fault Detection
 * **Why three stacks?**
   1. **Core 1 Stack** is physically mandatory because Core 1 executes concurrently with Core 0.
-  2. **Core 0 BIOS IRQ Stack (`mscratch`)** swaps in via `csrrw sp, mscratch, sp` (1 cycle on entry/exit, `riscv-privileged.pdf §3.1.10, p. 52`), keeping the ~72-byte RISC-V IRQ save frame off the user's stack, protecting BIOS from user stack bugs, and doubling as the Core 0 boot stack so Boot Menu Option 2 can freely stage incoming images across all 456 KB of User SRAM.
+  2. **Core 0 BIOS IRQ Stack (`mscratch`, top 1 KB of Bank 8)** swaps in via `csrrw sp, mscratch, sp` (1 cycle on entry/exit, `riscv-privileged.pdf §3.1.10, p. 52`), keeping the 64-byte RISC-V IRQ save frame off the user's stack and disjoint from the 3 KB Core 0 boot/menu stack (`__core0_stack_top = 0x2008_0C00`), so IRQs stay live during the boot menu while Boot Menu Option 2 can freely stage incoming images across all 456 KB of User SRAM.
 * **Adequacy:** Both BIOS stacks (4 KB and 3.5 KB) provide **~8×–30× headroom** over worst-case call depth; the User Stack shares up to 456 KB with the disk image.
 * **No Hardware Guard Pages in M-Mode:** Because Oasis32 runs in M-mode without an MMU or active PMP guard regions, stack overflows and most underflows **silently corrupt adjacent memory** rather than raising a hardware fault (just as on classic 8-bit machines). During BIOS bring-up/debugging, optional software **stack canaries** (pre-filling Banks 8–9 with a sentinel word like `0xDEADBEEF`) can be used to verify high-water marks.
 
@@ -138,7 +140,7 @@ The Flash-resident BIOS executes directly from external QSPI Flash via the 16 KB
 |:---|:---|:---|
 | `0x0000`–`0x0FFF` (first 4 KB) | Reset entry (`_start`), `PICOBIN` `IMAGE_DEF` metadata block, and **Vectored `mtvec` table** | RP2350 Silicon Boot ROM scans the first 4 KB of Flash for a valid `IMAGE_DEF` (`rp2350-datasheet.pdf §5.9.5, p. 363`). Vectored `mtvec` base must be 256-byte aligned (`riscv-privileged.pdf §3.1.7, p. 45`). |
 | Following `.text` | Core 0 BIOS bring-up, `ecall` ABI dispatcher, peripheral drivers, interactive boot menu / raw serial loader, SD bootloader, and Core 1 Video Coprocessor code | Pure XIP code; never referenced by hardcoded address from disk images (all calls go through `ecall`). |
-| Following `.rodata` | Boot splash / menu strings, `ecall` dispatch jump table, and default 2 KB `8×8` boot font (copied to `FONT_RAM` at startup) | Immutable read-only data in Flash. |
+| Following `.rodata` | Boot splash / menu strings, fault diagnostic strings, and default 2 KB `8×8` boot font (copied to `FONT_RAM` at startup) | Immutable read-only data in Flash. |
 
 ---
 
