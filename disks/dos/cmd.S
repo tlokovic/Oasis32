@@ -286,11 +286,109 @@ cmd_cls:
  *   Falls back cleanly to a compact built-in help summary if the card is
  *   absent, unformatted, or `install` has not been run yet.
  * ============================================================================ */
-cmd_help:
+/* ============================================================================
+ * Internal Helper: dos_stream_file(a0 = oafs_file_ptr) -> a0 = ERR_OK or < 0
+ *   Streams an open regular file to the DOS console in 512-byte chunks via
+ *   `cmd_io_buf`, replacing embedded NULs with spaces, keeping UI scrolling
+ *   responsive, and appending a trailing '\n' if non-empty and not already
+ *   newline-terminated.
+ * ============================================================================ */
+dos_stream_file:
     addi    sp, sp, -32
     sw      ra, 28(sp)
-    sw      s0, 24(sp)                  /* last_byte printed */
-    li      s0, 0
+    sw      s0, 24(sp)                  /* file_ptr */
+    sw      s1, 20(sp)                  /* last_byte printed */
+    mv      s0, a0
+    li      s1, 0
+
+.Lsf_read_loop:
+    mv      a0, s0
+    la      a1, cmd_io_buf
+    li      a2, SD_SECTOR_SIZE
+    call    oafs_file_read
+    bltz    a0, .Lsf_ret
+    beqz    a0, .Lsf_eof
+
+    /* Replace embedded NULs with space so dos_console_puts prints full chunk */
+    la      t0, cmd_io_buf
+    add     t1, t0, a0
+    sb      zero, 0(t1)                 /* NUL-terminate chunk */
+    lbu     s1, -1(t1)                  /* remember last byte of chunk */
+    li      t2, 0x20                    /* ' ' */
+.Lsf_san_loop:
+    lbu     t3, 0(t0)
+    bnez    t3, 1f
+    sb      t2, 0(t0)
+1:
+    addi    t0, t0, 1
+    bltu    t0, t1, .Lsf_san_loop
+
+    la      a0, cmd_io_buf
+    call    dos_console_puts
+    li      a0, 0
+    call    dos_poll_ui                 /* keep scrolling responsive */
+    j       .Lsf_read_loop
+
+.Lsf_eof:
+    /* Ensure trailing newline if file was non-empty and didn't end with '\n' */
+    beqz    s1, .Lsf_ok
+    li      t0, 0x0A
+    beq     s1, t0, .Lsf_ok
+    li      a0, 0x0A
+    call    dos_console_putc
+.Lsf_ok:
+    li      a0, ERR_OK
+.Lsf_ret:
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+
+/* ============================================================================
+ * Public: dos_print_banner()
+ *   Prints `/dos/assets/banner.txt` from the mounted volume if present;
+ *   otherwise prints the short fallback banner string.
+ * ============================================================================ */
+.global dos_print_banner
+.type   dos_print_banner, @function
+dos_print_banner:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    la      t0, dos_disk_state
+    lw      t1, 0(t0)
+    li      t2, DOS_DISK_MOUNTED
+    bne     t1, t2, .Lbnr_fallback
+
+    la      a0, str_banner_path
+    la      a1, cmd_file
+    call    dos_fs_open_path
+    bltz    a0, .Lbnr_fallback
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lbnr_fallback
+
+    la      a0, cmd_file
+    call    dos_stream_file
+    bgez    a0, .Lbnr_ret
+
+.Lbnr_fallback:
+    la      a0, str_banner_fallback
+    call    dos_console_puts
+
+.Lbnr_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Built-In: help
+ *   Prints `/dos/helpfiles/help.txt` if mounted and present; otherwise prints
+ *   a concise built-in fallback command summary.
+ * ============================================================================ */
+cmd_help:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
 
     call    dos_disk_poll
     la      t0, dos_disk_state
@@ -305,49 +403,17 @@ cmd_help:
     andi    t0, a1, OAFS_FLAG_DIR
     bnez    t0, .Lhlp_fallback
 
-.Lhlp_read_loop:
     la      a0, cmd_file
-    la      a1, cmd_io_buf
-    li      a2, SD_SECTOR_SIZE
-    call    oafs_file_read
-    bltz    a0, .Lhlp_fallback
-    beqz    a0, .Lhlp_eof
-
-    la      t0, cmd_io_buf
-    add     t1, t0, a0
-    sb      zero, 0(t1)
-    lbu     s0, -1(t1)
-    li      t2, 0x20
-.Lhlp_san_loop:
-    lbu     t3, 0(t0)
-    bnez    t3, 1f
-    sb      t2, 0(t0)
-1:
-    addi    t0, t0, 1
-    bltu    t0, t1, .Lhlp_san_loop
-
-    la      a0, cmd_io_buf
-    call    dos_console_puts
-    li      a0, 0
-    call    dos_poll_ui
-    j       .Lhlp_read_loop
-
-.Lhlp_eof:
-    beqz    s0, .Lhlp_ret
-    li      t0, 0x0A
-    beq     s0, t0, .Lhlp_ret
-    li      a0, 0x0A
-    call    dos_console_putc
-    j       .Lhlp_ret
+    call    dos_stream_file
+    bgez    a0, .Lhlp_ret
 
 .Lhlp_fallback:
     la      a0, str_help_fallback
     call    dos_console_puts
 
 .Lhlp_ret:
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
 
 /* ============================================================================
@@ -1402,10 +1468,8 @@ cmd_unformat:
  *   Prints the contents of a regular file to the console pane.
  * ============================================================================ */
 cmd_cat:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)                  /* last_byte printed (0 = none) */
-    li      s0, 0
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
 
     li      t0, 2
     beq     a0, t0, .Lcat_check_disk
@@ -1434,42 +1498,9 @@ cmd_cat:
     andi    t0, a1, OAFS_FLAG_DIR
     bnez    t0, .Lcat_is_dir
 
-.Lcat_read_loop:
     la      a0, cmd_file
-    la      a1, cmd_io_buf
-    li      a2, SD_SECTOR_SIZE
-    call    oafs_file_read
+    call    dos_stream_file
     bltz    a0, .Lcat_err
-    beqz    a0, .Lcat_eof
-
-    /* Replace embedded NULs with space so dos_console_puts prints full chunk */
-    la      t0, cmd_io_buf
-    add     t1, t0, a0
-    sb      zero, 0(t1)                 /* NUL-terminate chunk */
-    lbu     s0, -1(t1)                  /* remember last byte of chunk */
-    li      t2, 0x20                    /* ' ' */
-.Lcat_san_loop:
-    lbu     t3, 0(t0)
-    bnez    t3, 1f
-    sb      t2, 0(t0)
-1:
-    addi    t0, t0, 1
-    bltu    t0, t1, .Lcat_san_loop
-
-    la      a0, cmd_io_buf
-    call    dos_console_puts
-
-    li      a0, 0
-    call    dos_poll_ui                 /* keep scrolling responsive */
-    j       .Lcat_read_loop
-
-.Lcat_eof:
-    /* Ensure trailing newline if file was non-empty and didn't end with '\n' */
-    beqz    s0, .Lcat_ret
-    li      t0, 0x0A
-    beq     s0, t0, .Lcat_ret
-    li      a0, 0x0A
-    call    dos_console_putc
     j       .Lcat_ret
 
 .Lcat_is_dir:
@@ -1481,9 +1512,8 @@ cmd_cat:
     call    dos_print_err
 
 .Lcat_ret:
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
 
 /* ============================================================================
@@ -2013,6 +2043,8 @@ str_unf_cancelled:      .asciz "Unformat cancelled.\n"
 str_unf_progress:       .asciz "Zeroing LBA 0, 128, and 65536...\n"
 str_unf_ok:             .asciz "Unformat complete.\n"
 
+str_banner_path:        .asciz "/dos/assets/banner.txt"
+str_banner_fallback:    .asciz "Oasis32 DOS v1.0\n"
 str_help_path:          .asciz "/dos/helpfiles/help.txt"
 str_help_fallback:
     .ascii "Commands: pwd, cd, ls, mkdir, rmdir, rm, cat, dl, ul, df, cls,\n"

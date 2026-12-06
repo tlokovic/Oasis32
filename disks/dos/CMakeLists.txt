@@ -13,12 +13,6 @@ oasis32_add_disk_executable(dos
         cmd.S
         launch.S
         syscall.S
-        banner.S
-)
-
-set_source_files_properties(banner.S PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/banner.txt"
-    COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
 target_include_directories(dos PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -35,9 +29,11 @@ oasis32_add_install_bundle(
     LABEL "DOS_INSTALL"
     DIRS
         /dos
+        /dos/assets
         /dos/helpfiles
         /dos/bin
     FILES
+        "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
         "/dos/helpfiles/help.txt|${CMAKE_CURRENT_SOURCE_DIR}/helpfiles/help.txt"
         "/dos/bin/font|$<TARGET_FILE_DIR:font>/font.oa32_exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit>/fontedit.oa32_exe"

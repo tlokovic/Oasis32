@@ -21,6 +21,10 @@ This document tracks cross-cutting engineering improvements, testability/decompo
   - Add `CMAKE_NM` to `cmake/riscv32_toolchain.cmake` and a `POST_BUILD` Python helper (`cmake/gen_size_report.py`) wired into `oasis32_add_bios_executable`, `oasis32_add_disk_executable`, and `oasis32_add_dos_executable` (skipping `-Wl,--print-memory-usage` to avoid redundant console tables).
   - Print a compact 5-line constraint-focused budget summary directly to the build console for every target (`dos` vs. 64 KB `DOS_RAM`, `.oa32_boot` vs. 456 KB `USER_RAM`, `.oa32_exe` vs. 392 KB `OAEX_RAM`, `oasis32_bios` vs. XIP Flash + 4 KB boot window), showing `.text` (code), `.rodata` + `.data`, `.bss` (allocated buffers), total static usage, and stack/slack headroom.
   - Write `<target>.size.txt` containing the same budget summary plus the top 15 largest symbols (using ELF `st_size` when present and inferring from adjacent non-`.L*` symbol address gaps otherwise) for exact before/after diffs.
+- [x] **Move DOS startup banner out of resident `.rodata` onto disk (`/dos/assets/banner.txt`)**
+  - `disks/dos/banner.S` (`banner.txt`) currently keeps **4,299 B** in resident `.rodata` forever despite only printing once at boot.
+  - Move `disks/dos/banner.txt` to `disks/dos/install/assets/banner.txt`, remove `banner.S` from the resident kernel, and package it in the install partition at `/dos/assets/banner.txt` (copied during `install`).
+  - At boot, check for `/dos/assets/banner.txt` on the mounted volume and print it if present; otherwise print `"Oasis32 DOS v1.0"` as a fallback.
 - [ ] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
   - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
@@ -28,7 +32,6 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 - [ ] **Disable OAFS debug logging in DOS**
   - `OAFS_DISABLE_LOGGING` is never defined in the build. DOS links all of `oafs_log.S` (~260 lines + `.data`/`.rodata`) plus ~20 inline `OAFS_LOG0/1/2` expansions (11–18 instructions + `.rodata` string each). Provide a non-logging OAFS build/target for DOS.
 - [ ] **Reclaim additional DOS RAM if needed**
-  - `disks/dos/banner.S` (`banner.txt`) keeps **4,299 B** in resident `.rodata` forever despite only printing once at boot.
   - Transient `.bss` buffers `launch_io_buf` (512 B) + `launch_path_buf` (256 B) and `cmd_io_buf` (516 B) + `cmd_path_buf` (256 B) are never live simultaneously (~1 KB reclaimable).
   - Total DOS `.bss` is ~23.6 KB (`dos_sb_buf` alone is 16,000 B).
 
@@ -146,7 +149,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - `ui.S:dos_ui_render_sep` (L46–123): pure 80-byte separator line formatter with left-truncation (`"..."`) testable with buffer canaries.
 - [ ] **Code-size & duplication cleanups inside DOS:**
   - Replace `prompt.S:dos_streq` (L44–58) and `dos_strcpy_len` (L23–38) with `lib/strings` (`str_eq`, `str_copy`, already linked).
-  - Deduplicate `cmd_help`/`cmd_cat` file-to-console streaming (`cmd.S:308-341` & `1437-1473`, saves ~100+ B).
+  - [x] Deduplicate `cmd_help`/`cmd_cat` file-to-console streaming (`cmd.S:308-341` & `1437-1473`, saves ~100+ B) — consolidated into `dos_stream_file` alongside `dos_print_banner`.
   - Deduplicate `cmd_format`/`cmd_unformat` `"yes"` confirmation (`cmd.S:1182-1213` & `1302-1333`), `cmd_df` row formatting (3× at `cmd.S:697-734`), and `dos_console_render` row-copy loop (`console.S:219-224` & `251-256`).
   - Remove dead/duplicate `.rodata` strings (`cmd.S:1943` `str_unknown_cmd` is unused; `disk.S:551,553` duplicate `cmd.S:1955-1956`; `ui.S:429` duplicates `disk.S:546`).
   - Lower-priority pure seams: `cmd_format` flag parser (`cmd.S:1098-1131`) and `dos_disk_poll` 5-state transition logic (`disk.S:167-253`).

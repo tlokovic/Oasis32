@@ -49,8 +49,7 @@ dos_main:
     ecall
 
     call    dos_disk_init
-    la      a0, dos_startup_banner
-    call    dos_console_puts
+    call    dos_print_banner
 
     /* 3. Interactive 60 Hz shell loop */
 .Lmain_loop:
