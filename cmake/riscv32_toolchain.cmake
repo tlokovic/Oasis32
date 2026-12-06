@@ -43,11 +43,17 @@ find_program(OASIS32_OBJDUMP
     HINTS "${_oasis_tc_dir}"
     REQUIRED
 )
+find_program(OASIS32_NM
+    NAMES "${_oasis_triple}-nm"
+    HINTS "${_oasis_tc_dir}"
+    REQUIRED
+)
 
 set(CMAKE_C_COMPILER   "${OASIS32_GCC}"     CACHE FILEPATH "RISC-V C preprocessor/compiler" FORCE)
 set(CMAKE_ASM_COMPILER "${OASIS32_GCC}"     CACHE FILEPATH "RISC-V assembler/linker driver" FORCE)
 set(CMAKE_OBJCOPY      "${OASIS32_OBJCOPY}" CACHE FILEPATH "RISC-V objcopy" FORCE)
 set(CMAKE_OBJDUMP      "${OASIS32_OBJDUMP}" CACHE FILEPATH "RISC-V objdump" FORCE)
+set(CMAKE_NM           "${OASIS32_NM}"      CACHE FILEPATH "RISC-V nm" FORCE)
 
 # Allow find_program/find_package to locate host tools (Python3, picotool).
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

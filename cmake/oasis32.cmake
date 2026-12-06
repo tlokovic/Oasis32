@@ -29,6 +29,20 @@ if (NOT TARGET oasis32_abi)
 endif()
 
 # -----------------------------------------------------------------------------
+# Helper: Resolve RISC-V `nm` (fallback if existing build dir predates CMAKE_NM)
+# -----------------------------------------------------------------------------
+if (NOT CMAKE_NM AND CMAKE_OBJDUMP)
+    get_filename_component(_oasis_objdump_dir "${CMAKE_OBJDUMP}" DIRECTORY)
+    get_filename_component(_oasis_objdump_name "${CMAKE_OBJDUMP}" NAME_WE)
+    string(REGEX REPLACE "-objdump$" "" _oasis_nm_triple "${_oasis_objdump_name}")
+    find_program(CMAKE_NM
+        NAMES "${_oasis_nm_triple}-nm"
+        HINTS "${_oasis_objdump_dir}"
+        REQUIRED
+    )
+endif()
+
+# -----------------------------------------------------------------------------
 # Helper: Resolve picotool executable (imported target or Pico extension PATH)
 # -----------------------------------------------------------------------------
 function(_oasis32_resolve_picotool OUT_VAR)
@@ -129,12 +143,24 @@ function(oasis32_add_bios_executable TARGET_NAME)
 
     _oasis32_resolve_picotool(_picotool)
 
+    if (NOT Python3_EXECUTABLE)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    endif()
+    set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
+
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
         COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.bin
         COMMAND ${_picotool} uf2 convert --quiet $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.uf2 --family rp2350-riscv --platform rp2350 --abs-block
-        COMMENT "Generating ${TARGET_NAME}.dis, .bin, and .uf2"
+        COMMAND ${Python3_EXECUTABLE} "${_size_report_script}"
+            --elf $<TARGET_FILE:${TARGET_NAME}>
+            --objdump "${CMAKE_OBJDUMP}"
+            --nm "${CMAKE_NM}"
+            --kind bios
+            --name "${TARGET_NAME}"
+            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.size.txt
+        COMMENT "Generating ${TARGET_NAME}.dis, .bin, .uf2, and .size.txt"
         VERBATIM
     )
 endfunction()
@@ -145,17 +171,29 @@ endfunction()
 # Usage:
 #   oasis32_add_disk_executable(<target> <src1.S> [<src2.S> ...])
 function(oasis32_add_disk_executable TARGET_NAME)
-    set(_sources ${ARGN})
-    list(FIND _sources "KERNEL_ONLY" _kernel_only_idx)
-    if (NOT _kernel_only_idx EQUAL -1)
-        list(REMOVE_AT _sources ${_kernel_only_idx})
+    cmake_parse_arguments(
+        DISK
+        "KERNEL_ONLY"
+        "LINKER_SCRIPT"
+        "LD_INCLUDE_DIRS;SOURCES"
+        ${ARGN}
+    )
+    set(_sources ${DISK_SOURCES} ${DISK_UNPARSED_ARGUMENTS})
+
+    if (NOT DISK_LINKER_SCRIPT)
+        set(DISK_LINKER_SCRIPT "${OASIS32_ROOT}/include/ld/sd_payload.ld.S")
+    endif()
+
+    set(_ld_includes "${OASIS32_ROOT}/include")
+    if (DISK_LD_INCLUDE_DIRS)
+        list(APPEND _ld_includes ${DISK_LD_INCLUDE_DIRS})
     endif()
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _disk_ld
-        TEMPLATE     "${OASIS32_ROOT}/include/ld/sd_payload.ld.S"
+        TEMPLATE     "${DISK_LINKER_SCRIPT}"
         OUTPUT_NAME  "${TARGET_NAME}.ld"
-        INCLUDE_DIRS "${OASIS32_ROOT}/include"
+        INCLUDE_DIRS ${_ld_includes}
     )
 
     add_executable(${TARGET_NAME} ${_sources} "${_disk_ld}")
@@ -190,9 +228,10 @@ function(oasis32_add_disk_executable TARGET_NAME)
     endif()
 
     set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
+    set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
     set(_send_oa32_script "${OASIS32_ROOT}/tools/oaxf_send.py")
 
-    if (_kernel_only_idx EQUAL -1)
+    if (NOT DISK_KERNEL_ONLY)
         set(_img_name "${TARGET_NAME}.oa32_boot")
     else()
         set(_img_name "${TARGET_NAME}_kernel.oa32_boot")
@@ -203,11 +242,18 @@ function(oasis32_add_disk_executable TARGET_NAME)
         COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
-        COMMENT "Generating ${TARGET_NAME}.dis and CRC-stamped ${_img_name} disk image"
+        COMMAND ${Python3_EXECUTABLE} "${_size_report_script}"
+            --elf $<TARGET_FILE:${TARGET_NAME}>
+            --objdump "${CMAKE_OBJDUMP}"
+            --nm "${CMAKE_NM}"
+            --kind ram
+            --name "${TARGET_NAME}"
+            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.size.txt
+        COMMENT "Generating ${TARGET_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} disk image"
         VERBATIM
     )
 
-    if (_kernel_only_idx EQUAL -1)
+    if (NOT DISK_KERNEL_ONLY)
         add_custom_target(send_${TARGET_NAME}
             DEPENDS ${TARGET_NAME}
             COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
@@ -371,6 +417,7 @@ function(oasis32_add_dos_executable TARGET_NAME)
     endif()
 
     set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
+    set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
     set(_img_name "${TARGET_NAME}.oa32_exe")
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
@@ -378,7 +425,14 @@ function(oasis32_add_dos_executable TARGET_NAME)
         COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
-        COMMENT "Generating ${TARGET_NAME}.dis and CRC-stamped ${_img_name} executable"
+        COMMAND ${Python3_EXECUTABLE} "${_size_report_script}"
+            --elf $<TARGET_FILE:${TARGET_NAME}>
+            --objdump "${CMAKE_OBJDUMP}"
+            --nm "${CMAKE_NM}"
+            --kind ram
+            --name "${TARGET_NAME}"
+            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.size.txt
+        COMMENT "Generating ${TARGET_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} executable"
         VERBATIM
     )
 endfunction()

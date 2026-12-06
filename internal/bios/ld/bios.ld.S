@@ -58,7 +58,10 @@ SECTIONS
     ASSERT((__boot_window_end - BIOS_FLASH_BASE) <= BIOS_BOOT_WINDOW_SIZE,
            "PICOBIN IMAGE_DEF / mtvec exceeded the 4 KB boot scan window")
 
-    __bios_flash_end = .;
+    __bios_flash_base   = BIOS_FLASH_BASE;
+    __bios_flash_end    = .;
+    __bios_flash_limit  = BIOS_FLASH_BASE + BIOS_FLASH_SIZE;
+    __boot_window_limit = BIOS_FLASH_BASE + BIOS_BOOT_WINDOW_SIZE;
 
     /* Private BIOS stack symbols (no Flash LMA needed) */
     __core0_stack_top = BIOS_CORE0_STACK_TOP;

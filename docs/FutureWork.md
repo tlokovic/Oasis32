@@ -14,15 +14,17 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 ## 1. Build, Linker & 64 KB DOS RAM Hygiene (High Leverage)
 
-- [ ] **Add build-time size reporting**
-  - `.map` and `.dis` files are generated, but builds do not print `--print-memory-usage` or a per-symbol size breakdown.
-  - Add `-Wl,--print-memory-usage` for immediate per-region `Used / Total / %` console output on every build, plus a `POST_BUILD` `.size.txt` report (from `objdump -h` / `nm --size-sort`) showing `.text`/`.rodata`/`.data`/`.bss`, DOS stack headroom before `0x20010000`, and top largest symbols so before/after diffs are exact from the very first cleanup.
+- [x] **Enforce the 64 KB DOS RAM ceiling at link time**
+  - `disks/dos` currently links with `include/ld/sd_payload.ld.S` (`USER_RAM LENGTH = 456 KB`), while `main.S:32` sets `sp = OAEX_RAM_BASE` (`0x20010000`).
+  - Add `disks/dos/dos.ld.S` (via optional `LINKER_SCRIPT` / `LD_INCLUDE_DIRS` on `oasis32_add_disk_executable`) pulling `USER_RAM_BASE`, `OAEX_RAM_BASE` (`dos_abi.h`), and `DOS_MIN_STACK_SIZE = 4096` (`dos_defs.h`) so `DOS_RAM` is `64 KB`, `__stack_top = OAEX_RAM_BASE`, and `ASSERT(__bss_end + DOS_MIN_STACK_SIZE <= OAEX_RAM_BASE)` catches overflows at link time.
+- [x] **Add build-time size reporting**
+  - Add `CMAKE_NM` to `cmake/riscv32_toolchain.cmake` and a `POST_BUILD` Python helper (`cmake/gen_size_report.py`) wired into `oasis32_add_bios_executable`, `oasis32_add_disk_executable`, and `oasis32_add_dos_executable` (skipping `-Wl,--print-memory-usage` to avoid redundant console tables).
+  - Print a compact 5-line constraint-focused budget summary directly to the build console for every target (`dos` vs. 64 KB `DOS_RAM`, `.oa32_boot` vs. 456 KB `USER_RAM`, `.oa32_exe` vs. 392 KB `OAEX_RAM`, `oasis32_bios` vs. XIP Flash + 4 KB boot window), showing `.text` (code), `.rodata` + `.data`, `.bss` (allocated buffers), total static usage, and stack/slack headroom.
+  - Write `<target>.size.txt` containing the same budget summary plus the top 15 largest symbols (using ELF `st_size` when present and inferring from adjacent non-`.L*` symbol address gaps otherwise) for exact before/after diffs.
 - [ ] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
   - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
   - **Impact:** Strips unused routines currently linked into DOS's 64 KB RAM (`oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`, `oafs_disk_set_flags`, `oaxf_recv_begin`, `str_toupper`, `path_is_absolute`), strips dead BIOS code (`boot_probe_sd`, `boot_serial_read_buf`), and allows unit tests to link individual BIOS `.o` files cleanly without pulling in unrelated MMIO/ISR code.
-- [ ] **Enforce the 64 KB DOS RAM ceiling at link time**
-  - `disks/dos` currently links with `include/ld/sd_payload.ld.S` (`USER_RAM LENGTH = 456 KB`), while `main.S:32` sets `sp = OAEX_RAM_BASE` (`0x20010000`). Add a DOS-specific linker assertion (`ASSERT(__bss_end + MIN_STACK <= OAEX_RAM_BASE)`) so DOS cannot silently overflow into its own stack or OAEX RAM.
 - [ ] **Disable OAFS debug logging in DOS**
   - `OAFS_DISABLE_LOGGING` is never defined in the build. DOS links all of `oafs_log.S` (~260 lines + `.data`/`.rodata`) plus ~20 inline `OAFS_LOG0/1/2` expansions (11–18 instructions + `.rodata` string each). Provide a non-logging OAFS build/target for DOS.
 - [ ] **Reclaim additional DOS RAM if needed**

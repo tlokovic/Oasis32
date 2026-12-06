@@ -1,14 +1,19 @@
 oasis32_add_disk_executable(dos
     KERNEL_ONLY
-    main.S
-    console.S
-    prompt.S
-    ui.S
-    disk.S
-    cmd.S
-    launch.S
-    syscall.S
-    banner.S
+    LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/dos.ld.S"
+    LD_INCLUDE_DIRS
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${OASIS32_ROOT}/lib/dos/include"
+    SOURCES
+        main.S
+        console.S
+        prompt.S
+        ui.S
+        disk.S
+        cmd.S
+        launch.S
+        syscall.S
+        banner.S
 )
 
 set_source_files_properties(banner.S PROPERTIES

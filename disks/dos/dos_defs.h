@@ -67,6 +67,7 @@
  * Disk Partition Map & Transient Program Area (docs/DOS.md §2 & §3.1)
  * ---------------------------------------------------------------------------- */
 #define DOS_OAEX_RAM_BASE           OAEX_RAM_BASE
+#define DOS_MIN_STACK_SIZE          4096        /* 4 KB minimum OS stack headroom */
 #define DOS_INSTALL_FS_SUPER_LBA    128         /* Install OAFS volume (64 KB) */
 #define DOS_INSTALL_FS_MAX_SECTORS  (DOS_USER_FS_SUPER_LBA - DOS_INSTALL_FS_SUPER_LBA)
 
