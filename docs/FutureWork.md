@@ -8,8 +8,8 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 1. **Build/ELF hygiene + DOS guard** (Section 1): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
 2. **Unified `disks/test_suite` foundation** (Section 2): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
 3. **High-priority changes & latent bugs** (Section 3): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
-4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`mv`, `page`, `/cmdq.txt`, serial counters, `sysinfo`), pulling opportunistically from **Section 6** whenever modifying a subsystem.
-5. **Comprehensive help system** (Section 5, after `page` and `/cmdq.txt`): Refactor user-facing docs into 80-column ASCII `.txt` help topics, bulk-import them into `/dos/helpfiles/`, and externalize `/dos/bin/help` with tail-call delegation to `page`.
+4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`mv`, serial counters, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 6** whenever modifying a subsystem.
+5. **Comprehensive help system** (Section 5): Bulk-import `docs/helpfiles/` into `/dos/helpfiles/`, externalize `/dos/bin/help` (console streaming first), then add `page`, `/cmdq.txt`, and wire `help` to tail-call delegate to `page`.
 
 ---
 
@@ -84,24 +84,6 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 - [ ] **`mv` command (rename / move files and directories)**
   - Support renaming files and directories (`mv <src> <dst>`).
   - Note: `lib/oafs` already implements same-directory `oafs_dir_rename(dir_file, old_name, new_name)` (currently stripped from DOS by `--gc-sections`); decide during expansion whether `mv` starts as same-directory rename or also supports cross-directory moves (re-linking `head_lba` across directories, rejecting moving a directory into its own subtree), and whether it should be a DOS built-in or a cold `.oaex` utility backed by a rename/move syscall.
-- [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
-  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
-  - **Wrapping modes:**
-    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
-    - **`--wrap`:** Hard-wrap by character at column 80.
-    - **`--wordwrap`:** Wrap on whitespace at column 80.
-  - **UI (80×60 text mode, DOS GUI disabled):**
-    - **Rows 0–58 (59 rows):** Scrollable file viewport.
-    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (`argv[1]`, not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (so page 1 shows the percentage already on screen and EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat` for now).
-  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
-  - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
-  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
-- [ ] **File-backed command queue (`/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
-  - Standard queue file at `/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/cmdq.txt` at any time.
-  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/cmdq.txt`.
-    - **On non-zero exit status:** Delete/clear `/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
-    - **On zero exit status:** Pop the first non-empty line from `/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
-  - **Safety & edge cases:** Missing or empty `/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
 - [ ] **Serial health counters & higher baud-rate support (`UART0` + OAXF + `sysinfo`)**
   - **BIOS `UART0` hardware error counters (USB DPRAM `0x5010_0400+`):** Inspect PL011 `UART_DR` bits `[11:8]` (`OE` overrun = software couldn't keep up, `FE` framing = wiring/baud noise, `BE` break) inside `uart0_read` / `uart0_try_read` (~2 instructions on the happy path; zero contention on Core 0) and accumulate per-boot counts.
   - **OAXF CRC/NAK retry counters:** Track BIOS boot/write-SD retries (`internal/bios/src/oaxf_rx.S`) in BIOS USB DPRAM, and optionally DOS `dl`/`ul` retries (`lib/oaxf`) in DOS state (plus host-side retry reporting in `oaxf_send.py`).
@@ -115,8 +97,6 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 ---
 
 ## 5. Comprehensive Help System ("Desert Island" On-System Docs)
-
-**Prerequisites:** `page` and `/cmdq.txt` from Section 4 (so `help` can tail-call delegate directly to `page` via `/cmdq.txt`).
 
 Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer-facing reference documentation directly on the machine—with a **single source of truth** (80-column hard-wrapped ASCII `.txt` files) readable identically on Oasis32 and on GitHub.
 
@@ -141,12 +121,33 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
     - [x] **Update top-level `README.md`:** Refresh documentation links and overview in root `README.md` to reflect the refactored `docs/helpfiles/` layout and `docs/Building.md`.
 - [ ] **Bulk-import helpfiles into the DOS install filesystem (`/dos/helpfiles/`)**
   - Update `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle`) to bulk-import `docs/helpfiles/` into `/dos/helpfiles/` (removing the old single `disks/dos/helpfiles/help.txt`) so adding a new topic requires no manual CMake list maintenance.
-- [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold `.oaex`)**
+- [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold `.oaex`, console-streaming first)**
   - Remove `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from `disks/dos/cmd.S` (reclaiming resident 64 KB `DOS_RAM`; no need to keep a minimal fallback just to steer users toward `install`).
   - Implement `/dos/bin/help` as a lightweight cold `.oaex` packaged in the install filesystem:
     - With no argument: resolve `/dos/helpfiles/toc.txt`.
     - With `<topic>`: validate `<topic>` (reject path separators / traversal) and resolve `/dos/helpfiles/<topic>.txt`; if missing, print a friendly error pointing to `help` and exit non-zero.
-    - On success, tail-call delegate to `page /dos/helpfiles/<topic>.txt` via `/cmdq.txt` so users can scroll freely beyond the console scrollback buffer.
+    - Initially stream the resolved file directly to the DOS console (`DOS_CONSOLE_PUTS`) and exit cleanly, so the full helpfiles bundle and topic lookup can be tested end-to-end before adding `page` and `/cmdq.txt`.
+  - Update `docs/helpfiles/help.txt` and `docs/helpfiles/commands.txt` to reflect `help` as a `DOS installed tool`.
+- [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
+  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
+  - **Wrapping modes:**
+    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
+    - **`--wrap`:** Hard-wrap by character at column 80.
+    - **`--wordwrap`:** Wrap on whitespace at column 80.
+  - **UI (80×60 text mode, DOS GUI disabled):**
+    - **Rows 0–58 (59 rows):** Scrollable file viewport.
+    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (`argv[1]`, not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (so page 1 shows the percentage already on screen and EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat` for now).
+  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
+  - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
+  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
+- [ ] **File-backed command queue (`/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
+  - Standard queue file at `/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/cmdq.txt` at any time.
+  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/cmdq.txt`.
+    - **On non-zero exit status:** Delete/clear `/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
+    - **On zero exit status:** Pop the first non-empty line from `/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
+  - **Safety & edge cases:** Missing or empty `/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
+- [ ] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/cmdq.txt`**
+  - Once `page` and `/cmdq.txt` are in place, update `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/cmdq.txt` instead of streaming to the console so users can scroll freely beyond the console scrollback buffer.
 - [ ] *(Future / stretch — not needed initially)* **Interactive topic hyperlinks in `help`**
   - Someday replace tail-call delegation to `page` with a dedicated `help` viewer that lets the user select/click `help <other_topic>` references as hyperlinks, with a "back to previous topic" history key.
 
