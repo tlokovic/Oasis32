@@ -22,7 +22,7 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
   `help restart`    Reboot Oasis32, or launch an OA32 .boot image
   `help help`       Display help topics
 
-INSTALLED COMMANDS (/dos/bin)
+INSTALLED COMMANDS (INSTALLED IN `/dos/bin/` with `install`)
 -----------------------------
   `help font`       Load a custom .font file into FONT_RAM, or reset font
   `help fontedit`   Interactive 8x8 bitmap font editor
