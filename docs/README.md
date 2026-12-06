@@ -17,3 +17,4 @@ The user- and programmer-facing reference documentation lives in [`docs/helpfile
 - [`docs/SelfHosting.md`](SelfHosting.md) — Self-hosting roadmap and architecture notes
 - [`docs/Subprocess.md`](Subprocess.md) — DOS scripting, chaining, and subprocess design options
 - [`docs/DigitalAudio.md`](DigitalAudio.md) — Digital PCM audio BIOS ABI and `.wav` format proposal
+- [`docs/ImageFormats.md`](ImageFormats.md) — 1bpp image format options (`.bmp`, `.pbm`, bespoke)
