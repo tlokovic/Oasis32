@@ -34,7 +34,7 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 ## 2. Test Harness Architecture & Assembly Safety Net
 
-- [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` runner with co-located subsystem tests**
+- [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` runner with subsystem tests**
   - **Co-located unit tests (linked into `test_suite`, excluded from production targets):** Following the `lib/font/src/font_test.S` pattern, keep each subsystem's `*_test.S` alongside its implementation (`lib/<name>/`, `disks/dos/`, `internal/bios/`) and link them into `disks/test_suite`, which acts as the runner calling each subsystem's test entry point. Migrate existing `strings_test.S`, `path_test.S`, and `oafs_test.S` out of `disks/oafs_test/` into their respective `lib/` directories.
   - **Two execution tiers inside `disks/test_suite`:**
     1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test`, `font_test`, `oaxf_test`, pure `oafs` validators, and pure DOS/BIOS seams. Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
