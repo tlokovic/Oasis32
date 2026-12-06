@@ -29,11 +29,6 @@ This document tracks cross-cutting engineering improvements, testability/decompo
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
   - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
   - **Impact:** Strips unused routines currently linked into DOS's 64 KB RAM (`oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`, `oafs_disk_set_flags`, `oaxf_recv_begin`, `str_toupper`, `path_is_absolute`), strips dead BIOS code (`boot_probe_sd`, `boot_serial_read_buf`), and allows unit tests to link individual BIOS `.o` files cleanly without pulling in unrelated MMIO/ISR code.
-- [ ] **Disable OAFS debug logging in DOS**
-  - `OAFS_DISABLE_LOGGING` is never defined in the build. DOS links all of `oafs_log.S` (~260 lines + `.data`/`.rodata`) plus ~20 inline `OAFS_LOG0/1/2` expansions (11–18 instructions + `.rodata` string each). Provide a non-logging OAFS build/target for DOS.
-- [ ] **Reclaim additional DOS RAM if needed**
-  - Transient `.bss` buffers `launch_io_buf` (512 B) + `launch_path_buf` (256 B) and `cmd_io_buf` (516 B) + `cmd_path_buf` (256 B) are never live simultaneously (~1 KB reclaimable).
-  - Total DOS `.bss` is ~23.6 KB (`dos_sb_buf` alone is 16,000 B).
 
 ---
 
@@ -177,7 +172,20 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ---
 
-## 6. Intentionally Kept Inline / Out of Scope
+## 6. Additional Memory Savings (If Needed)
+
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,016 B / 19.9%** slack above the 4 KB minimum stack):
+
+- [ ] **Disable OAFS debug logging in DOS (~2.2 KB reclaimable)**
+  - Kept compiled in for now so toggling `_oafs_log_level` doesn't shift memory layout while `OAFS` changes soak. Once soaked, defining `OAFS_DISABLE_LOGGING` for a non-logging `oasis32_oafs` target reclaims `oafs_log.S` (311 B) + 29 `.rodata.oafs_log.*` strings (734 B) + inline `OAFS_LOG0/1/2` expansions (~1.15–1.2 KB `.text`).
+- [ ] **Share transient `.bss` scratch buffers in DOS (~768 B reclaimable)**
+  - `launch_io_buf` (512 B) + `launch_path_buf` (256 B) and `cmd_io_buf` (516 B) + `cmd_path_buf` (256 B) are never live simultaneously.
+- [ ] **Revisit DOS scrollback buffer size (`dos_sb_buf`)**
+  - Total DOS `.bss` is ~23.6 KB (`dos_sb_buf` alone is 16,000 B = 200 × 80 rows).
+
+---
+
+## 7. Intentionally Kept Inline / Out of Scope
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
 - **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `splash.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
