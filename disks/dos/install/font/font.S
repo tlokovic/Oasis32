@@ -92,6 +92,23 @@ _start:
     beqz    a1, .Lerr_is_dir                    /* "/" itself */
     mv      s3, a0                              /* s3 = next cursor (0 if last) */
 
+    beqz    s3, .Lcheck_ext
+    j       .Lopen_comp
+
+.Lcheck_ext:
+    /* Enforce ".font" filename extension (at least 1 char before ".font") */
+    la      a0, comp_buf
+    call    str_len
+    li      t0, 6
+    bltu    a0, t0, .Lerr_bad_ext
+    la      t1, comp_buf
+    add     a0, t1, a0
+    addi    a0, a0, -5
+    la      a1, str_font_ext
+    call    str_eq
+    beqz    a0, .Lerr_bad_ext
+
+.Lopen_comp:
     la      a0, dir_ctx
     la      a1, file_ctx
     la      a2, comp_buf
@@ -209,6 +226,12 @@ _start:
     li      a0, 1
     j       .Lexit
 
+.Lerr_bad_ext:
+    la      a0, str_err_bad_ext
+    call    print_cstr
+    li      a0, 1
+    j       .Lexit
+
 .Lerr_invalid_font:
     la      a0, str_err_invalid_font
     call    print_cstr
@@ -239,6 +262,7 @@ print_cstr:
 
 .section .rodata
 str_flag_reset:         .asciz "--reset"
+str_font_ext:           .asciz ".font"
 str_usage:              .asciz "Usage: font <file> | --reset\n"
 str_loaded:             .asciz "Font loaded.\n"
 str_reset_ok:           .asciz "Restored BIOS default font.\n"
@@ -247,6 +271,7 @@ str_err_bad_path:       .asciz "font: invalid path\n"
 str_err_open_vol:       .asciz "font: failed to open volume\n"
 str_err_not_found:      .asciz "font: file not found\n"
 str_err_is_dir:         .asciz "font: path is a directory\n"
+str_err_bad_ext:        .asciz "font: filename must end with .font\n"
 str_err_invalid_font:   .asciz "font: invalid .font file\n"
 str_err_io:             .asciz "font: disk I/O error\n"
 
