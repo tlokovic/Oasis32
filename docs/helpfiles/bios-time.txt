@@ -1,0 +1,33 @@
+BIOS-TIME (BIOS Monotonic Timer Services, 0x50-0x5F)
+====================================================
+
+Block constant: BIOS_BLK_TIME (0x50) in include/abi/bios_abi.h.
+See `help bios` for the ecall register contract.
+
+Oasis32 maintains a free-running 64-bit monotonic 1 MHz (1 us resolution)
+clock starting at 0 on power-on or hardware reset. The 64-bit counter does
+not wrap for over 584,000 years; the low 32-bit word (a0) wraps every
+~71.58 minutes (2^32 us).
+
+- Short intervals (<= 71 minutes): save start = a0, then test
+  (now_lo - start) >= duration_us using unsigned comparison (bltu/bgeu).
+  Unsigned 32-bit modular subtraction handles wrap-around cleanly.
+- Long intervals (> 71 minutes): compare the full 64-bit (a1:a0) pair with
+  64-bit unsigned subtraction (sub lo; sltu borrow; sub hi).
+
+
+BIOS_TIME_US (a7 = 0x50)
+------------------------
+  Inputs:    None
+  Outputs:   a0 = us_lo (bits [31:0]), a1 = us_hi (bits [63:32])
+  Behavior:  Non-blocking (atomic 64-bit snapshot; never tears on rollover)
+  Errors:    None (infallible unsigned counter; exempt from a0 < 0 rule)
+
+Never test a0 with bltz; bit 31 becomes 1 after ~35.8 minutes of uptime.
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help arch`
+  `help bios-video`

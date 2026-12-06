@@ -1,0 +1,53 @@
+BIOS-SERIAL (BIOS Serial Port Services, 0x10-0x1F)
+==================================================
+
+Block constant: BIOS_BLK_SERIAL (0x10) in include/abi/bios_abi.h.
+See `help bios` for the ecall register contract and standard error codes.
+
+Oasis32 exposes a single full-duplex serial console fixed at 115,200 baud,
+8N1, with no hardware flow control. The channel is 8-bit clean: the BIOS
+performs no character translation (such as \n to \r\n) and no line buffering,
+making it suitable for both interactive terminals and raw binary protocols
+such as OAXF (`help oaxf-format`).
+
+
+BIOS_SERIAL_READ (a7 = 0x10)
+----------------------------
+  Inputs:    None
+  Outputs:   a0 = received byte (0x00-0xFF; bits [31:8] are 0)
+  Behavior:  Blocking (waits until at least one byte is available)
+  Errors:    None
+
+
+BIOS_SERIAL_TRY_READ (a7 = 0x11)
+--------------------------------
+  Inputs:    None
+  Outputs:   a0 = received byte (0x00-0xFF), or ERR_EMPTY (-3)
+  Behavior:  Non-blocking
+  Errors:    ERR_EMPTY (-3) when no byte is currently buffered.
+
+
+BIOS_SERIAL_WRITE (a7 = 0x12)
+-----------------------------
+  Inputs:    a0 = byte to transmit (low 8 bits a0 & 0xFF sent)
+  Outputs:   a0 = ERR_OK (0)
+  Behavior:  Blocking (waits until TX buffer space is available)
+  Errors:    None
+
+Returns as soon as the byte is accepted by the hardware transmit buffer (the
+byte may still be shifting out on the wire).
+
+
+BIOS_SERIAL_TRY_WRITE (a7 = 0x13)
+---------------------------------
+  Inputs:    a0 = byte to transmit (low 8 bits a0 & 0xFF sent)
+  Outputs:   a0 = ERR_OK (0) if enqueued, or ERR_BUSY (-4)
+  Behavior:  Non-blocking
+  Errors:    ERR_BUSY (-4) when the transmit buffer is full.
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help oaxf-format`
+  `help oaxf-api`

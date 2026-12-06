@@ -1,0 +1,145 @@
+BIOS-TEXT (BIOS Text Console Services, 0x80-0x8F)
+=================================================
+
+Block constant: BIOS_BLK_TEXT (0x80) in include/abi/bios_abi.h.
+Device constants in include/abi/devices.h:
+  VIDEO_TEXT_COLS = 80, VIDEO_TEXT_ROWS = 60,
+  TEXT_ATTR_NORMAL = 0x00, TEXT_ATTR_REVERSE = 0x01.
+
+BIOS_BLK_TEXT provides an 80x60 text console layered directly on TEXT_BUF
+and TEXT_ATTR (`help video`), along with a non-destructive hardware text
+cursor. Programs may freely mix BIOS_BLK_TEXT calls with direct writes to
+TEXT_BUF and TEXT_ATTR.
+
+Non-Destructive Hardware Cursor:
+- Cursor position (col 0..79, row 0..59), visibility, and blink half-period
+  (0 = solid, 1..255 = blink half-period in 60 Hz frames, e.g., 30 = 0.5 s)
+  are rendered by XOR-inverting (^ 0xFF) the cell's 8x8 glyph before Layer 3
+  OR-compositing.
+- It never mutates TEXT_BUF, TEXT_ATTR, or FONT_RAM, and stays visible over
+  TEXT_ATTR_REVERSE cells because the two XOR inversions cancel out.
+
+Control Characters (BIOS_TEXT_PUTC / BIOS_TEXT_PUTS):
+- '\n' (0x0A): sets col = 0, increments row, and scrolls up 1 line if row
+  passes 59.
+- '\r' (0x0D): sets col = 0 without advancing row.
+- '\b' (0x08): moves col left by 1 (wrapping to (79, row - 1) if col == 0
+  and row > 0; no-op at (0, 0)). Does not erase the cell; print ' ' then
+  '\b' for destructive erase.
+- All other bytes (0x00-0xFF) write the glyph to TEXT_BUF and the current
+  attribute to TEXT_ATTR, advancing col (wrapping and auto-scrolling at
+  column 80).
+
+
+BIOS_TEXT_CLEAR (a7 = 0x80)
+---------------------------
+  Inputs:    None
+  Outputs:   a0 = ERR_OK (0)
+  Behavior:  Non-blocking
+  Errors:    None
+
+Zero-fills TEXT_BUF and TEXT_ATTR (leaving FRAMEBUF untouched) and resets
+cursor coordinates to (0, 0). Preserves visibility, blink rate, and current
+text attribute.
+
+
+BIOS_TEXT_PUTC (a7 = 0x81)
+--------------------------
+  Inputs:    a0 = ch (low 8 bits a0 & 0xFF)
+  Outputs:   a0 = ERR_OK (0)
+  Behavior:  Non-blocking
+  Errors:    None
+
+Prints one byte using the control-character, attribute, wrapping, and
+auto-scroll rules above.
+
+
+BIOS_TEXT_PUTS (a7 = 0x82)
+--------------------------
+  Inputs:    a0 = cstr_ptr (NUL-terminated string in Public RAM)
+  Outputs:   a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if cstr_ptr is outside Public RAM or if
+             the string reaches 0x2008_0000 without a NUL terminator.
+
+Prints each byte using BIOS_TEXT_PUTC semantics.
+
+
+BIOS_TEXT_SET_CURSOR_POS (a7 = 0x83)
+------------------------------------
+  Inputs:    a0 = col (0..79), a1 = row (0..59)
+  Outputs:   a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if col >= 80 or row >= 60 (unsigned).
+
+Preserves cursor visibility and blink rate.
+
+
+BIOS_TEXT_GET_CURSOR_POS (a7 = 0x84)
+------------------------------------
+  Inputs:    None
+  Outputs:   a0 = col (0..79), a1 = row (0..59)
+  Behavior:  Non-blocking
+  Errors:    None
+
+
+BIOS_TEXT_SET_CURSOR_STATE (a7 = 0x85)
+--------------------------------------
+  Inputs:    a0 = vis (0 = hidden, nonzero = visible),
+             a1 = frames (0 = solid, 1..255 = blink half-period at 60 Hz)
+  Outputs:   a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if frames > 255 (unsigned).
+
+Preserves cursor (col, row).
+
+
+BIOS_TEXT_SCROLL_UP (a7 = 0x86)
+-------------------------------
+  Inputs:    a0 = lines (unsigned row count)
+  Outputs:   a0 = ERR_OK (0)
+  Behavior:  Non-blocking
+  Errors:    None
+
+Shifts TEXT_BUF and TEXT_ATTR up by lines rows in lockstep and zero-fills
+vacated bottom rows. lines == 0 is a no-op; lines >= 60 zero-fills both
+buffers. Does not alter cursor coordinates or FRAMEBUF.
+
+
+BIOS_TEXT_SCROLL_DOWN (a7 = 0x87)
+---------------------------------
+  Inputs:    a0 = lines (unsigned row count)
+  Outputs:   a0 = ERR_OK (0)
+  Behavior:  Non-blocking
+  Errors:    None
+
+Shifts TEXT_BUF and TEXT_ATTR down by lines rows in lockstep and zero-fills
+vacated top rows. lines == 0 is a no-op; lines >= 60 zero-fills both
+buffers. Does not alter cursor coordinates or FRAMEBUF.
+
+
+BIOS_TEXT_SET_ATTR (a7 = 0x88)
+------------------------------
+  Inputs:    a0 = attr (TEXT_ATTR_NORMAL = 0x00 or TEXT_ATTR_REVERSE = 0x01)
+  Outputs:   a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if any reserved bit in a0[31:1] is nonzero.
+
+Sets the attribute byte written by subsequent BIOS_TEXT_PUTC / PUTS calls.
+Does not alter existing cells on screen.
+
+
+BIOS_TEXT_GET_ATTR (a7 = 0x89)
+------------------------------
+  Inputs:    None
+  Outputs:   a0 = current text attribute (0 or 1)
+  Behavior:  Non-blocking
+  Errors:    None
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help video`
+  `help bios-video`
+  `help cp437`

@@ -1,0 +1,30 @@
+BIOS-AUDIO (BIOS Piezo Audio Services, 0x60-0x6F)
+=================================================
+
+Block constant: BIOS_BLK_AUDIO (0x60) in include/abi/bios_abi.h.
+Device constants in include/abi/devices.h:
+  AUDIO_FREQ_OFF = 0, AUDIO_FREQ_MIN = 16, AUDIO_FREQ_MAX = 20000.
+
+Oasis32 includes a single-channel piezo buzzer driven by a 50%-duty-cycle
+square wave with 1 us period resolution. The tone plays continuously in
+hardware until changed or silenced (0), with zero CPU overhead.
+
+Because the hardware period is quantized to integer microseconds
+(period_us = floor(1,000,000 / freq_hz)), actual output pitch is
+1,000,000 / period_us Hz (for example, 440 Hz -> 2,272 us -> ~440.14 Hz,
+with coarser steps near 20 kHz).
+
+
+BIOS_AUDIO_TONE (a7 = 0x60)
+---------------------------
+  Inputs:    a0 = freq_hz (0 = silence, or 16..20000 Hz)
+  Outputs:   a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if 1 <= freq_hz <= 15 or freq_hz > 20000
+             (leaves the previous tone unchanged).
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help bios-time`

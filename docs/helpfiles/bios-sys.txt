@@ -1,0 +1,52 @@
+BIOS-SYS (BIOS System Control Services, 0x00-0x0F)
+==================================================
+
+Block constant: BIOS_BLK_SYS (0x00) in include/abi/bios_abi.h.
+See `help bios` for the ecall register contract and standard error codes.
+
+
+BIOS_SYS_VERSION (a7 = 0x00)
+----------------------------
+  Inputs:    None
+  Outputs:   a0 = (major << 16) | (minor << 8) | patch
+  Behavior:  Non-blocking
+  Errors:    None
+
+Returns the packed 32-bit BIOS version (for example, 0x0000_0100 for 0.1.0).
+Extract fields with:
+  major = (a0 >> 16) & 0xFF
+  minor = (a0 >> 8) & 0xFF
+  patch = a0 & 0xFF
+
+
+BIOS_SYS_REBOOT (a7 = 0x01)
+---------------------------
+  Inputs:    None
+  Outputs:   Does not return
+  Behavior:  Immediate full hardware reset
+  Errors:    None
+
+Resets the machine as if the physical Reset button were pressed, clearing
+SRAM and Video RAM and restarting the boot sequence (`help boot`).
+
+
+BIOS_SYS_SET_OS_ECALL_HANDLER (a7 = 0x02)
+-----------------------------------------
+  Inputs:    a0 = fn_ptr (handler entry address, or 0 to unregister)
+  Outputs:   a0 = ERR_OK (0), or negative error code
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if fn_ptr != 0 and either (fn_ptr & 1) != 0
+             (not 2-byte aligned) or fn_ptr is outside
+             [USER_RAM_BASE, USER_STACK_TOP - 2] (0x2000_0000-0x2007_1FFE).
+
+Registers or clears the OS syscall dispatcher for all ecalls with unsigned
+a7 >= OS_SVC_BASE (0x0100). On ERR_INVALID_ARG, any previously registered
+handler remains active. See `help bios` for the full handler entry/return
+and nested ecall re-entrancy contract.
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help boot`
+  `help dos-abi`

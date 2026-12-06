@@ -1,0 +1,109 @@
+BIOS-SD (BIOS SD Card Storage Services, 0x40-0x4F)
+==================================================
+
+Block constant: BIOS_BLK_SD (0x40) in include/abi/bios_abi.h.
+Device constants in include/abi/devices.h: SD_SECTOR_SIZE = 512, SD_STATUS_*.
+See `help bios` for the ecall register contract and standard error codes.
+
+Oasis32 exposes the SD card slot as a raw 512-byte Logical Block Address
+(LBA) block device, supporting both SDSC and SDHC/SDXC cards uniformly via
+0-based LBA sector numbers.
+
+- Card detection and hot-swap: card presence is debounced (~50 ms) and
+  backed by a hardware removal latch. Removing a card automatically clears
+  SD_STATUS_READY, resets capacity to 0, and resets any active LBA window
+  back to the full physical card. After inserting or swapping a card, call
+  BIOS_SD_INIT before issuing I/O, capacity, or narrowing calls.
+- Buffer and LBA bounds: all 512-byte sector buffers (buf_ptr) must lie
+  completely within Public RAM [0x2000_0000, 0x2008_0000 - 512] (byte-
+  aligned). Sector addresses must satisfy lba < visible_sectors.
+- Monotonic LBA windowing (BIOS_SD_NARROW): a launcher or OS can restrict
+  the visible card to a contiguous sub-range of sectors. Once narrowed,
+  BIOS_SD_CAPACITY reports the window size and BIOS_SD_READ/WRITE offset and
+  bounds-check LBAs relative to the window base. Calling BIOS_SD_INIT while
+  the same card remains seated preserves the window; only hardware reset or
+  physical card removal restores full-card visibility.
+
+
+BIOS_SD_STATUS (a7 = 0x40)
+--------------------------
+  Inputs:    None
+  Outputs:   a0 = SD_STATUS_* bitmask (>= 0)
+  Behavior:  Non-blocking
+  Errors:    None
+
+  Bit  Constant           Meaning
+  ---  -----------------  ---------------------------------------------------
+  0    SD_STATUS_PRESENT  1 if a card is physically seated (debounced).
+  1    SD_STATUS_READY    1 if initialized via BIOS_SD_INIT and not removed.
+  2    SD_STATUS_SDHC     1 = SDHC/SDXC, 0 = SDSC (valid when READY = 1).
+
+
+BIOS_SD_INIT (a7 = 0x41)
+------------------------
+  Inputs:    None
+  Outputs:   a0 = ERR_OK (0), ERR_NO_DEVICE (-6), or ERR_IO (-5)
+  Behavior:  Blocking (card power-up and identification; bounded timeout)
+  Errors:    ERR_NO_DEVICE (-6) if no card is seated.
+             ERR_IO (-5) if card fails to respond or initialize.
+
+Must succeed before BIOS_SD_READ, BIOS_SD_WRITE, or BIOS_SD_CAPACITY can be
+used. (Programs auto-booted from SD start with the card already initialized
+unless subsequently removed.)
+
+
+BIOS_SD_READ (a7 = 0x42)
+------------------------
+  Inputs:    a0 = lba (u32 0-based sector), a1 = buf_ptr (512 B Public RAM)
+  Outputs:   a0 = ERR_OK (0), or negative error code
+  Behavior:  Blocking (512-byte sector transfer; bounded timeout)
+  Errors:    ERR_NO_DEVICE (-6) if no card seated or SD_STATUS_READY == 0.
+             ERR_INVALID_ARG (-2) if [buf_ptr, buf_ptr + 512) is outside
+               Public RAM or lba >= visible_sectors.
+             ERR_IO (-5) on read failure or timeout.
+
+
+BIOS_SD_WRITE (a7 = 0x43)
+-------------------------
+  Inputs:    a0 = lba (u32 0-based sector), a1 = buf_ptr (512 B Public RAM)
+  Outputs:   a0 = ERR_OK (0), or negative error code
+  Behavior:  Blocking (512-byte transfer + flash busy wait; bounded timeout)
+  Errors:    ERR_NO_DEVICE (-6) if no card seated or SD_STATUS_READY == 0.
+             ERR_INVALID_ARG (-2) if [buf_ptr, buf_ptr + 512) is outside
+               Public RAM or lba >= visible_sectors.
+             ERR_IO (-5) on write rejection, flash error, or timeout.
+
+
+BIOS_SD_CAPACITY (a7 = 0x44)
+----------------------------
+  Inputs:    None
+  Outputs:   a0 = ERR_OK (0), a1 = visible 512-byte sectors (u32);
+             or a0 = ERR_NO_DEVICE (-6)
+  Behavior:  Non-blocking
+  Errors:    ERR_NO_DEVICE (-6) if no card seated or not initialized.
+
+Returns the narrowed window sector count when an LBA window is active, or
+full physical card capacity otherwise.
+
+
+BIOS_SD_NARROW (a7 = 0x45)
+--------------------------
+  Inputs:    a0 = offset_lba (u32 relative to current window),
+             a1 = sector_count (u32 new window size in sectors)
+  Outputs:   a0 = ERR_OK (0), ERR_NO_DEVICE (-6), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_NO_DEVICE (-6) if no card seated or SD_STATUS_READY == 0.
+             ERR_INVALID_ARG (-2) if sector_count == 0, offset_lba >=
+               current_limit, or sector_count > current_limit - offset_lba.
+
+Monotonically narrows the visible SD LBA window relative to the active
+window (base += offset_lba, limit = sector_count). There is no service to
+widen or un-narrow; only hardware reset or physical card removal resets the
+window.
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help boot`
+  `help oafs-format`

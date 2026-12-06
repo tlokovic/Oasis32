@@ -1,0 +1,50 @@
+BIOS-VIDEO (BIOS Video Services, 0x20-0x2F)
+===========================================
+
+Block constant: BIOS_BLK_VIDEO (0x20) in include/abi/bios_abi.h.
+See `help video` for the display architecture, Public Video RAM layout, and
+60 Hz tear-free pacing patterns.
+
+
+BIOS_VIDEO_FRAME_COUNT (a7 = 0x20)
+----------------------------------
+  Inputs:    None
+  Outputs:   a0 = unsigned 32-bit monotonic VSYNC frame counter
+  Behavior:  Non-blocking
+  Errors:    None (infallible unsigned counter; exempt from a0 < 0 rule)
+
+Increments by 1 at the start of every vertical blanking interval (60 Hz).
+Measure elapsed frames with unsigned subtraction (now - prev); never test a0
+with bltz.
+
+
+BIOS_VIDEO_WAIT_VSYNC (a7 = 0x21)
+---------------------------------
+  Inputs:    None
+  Outputs:   a0 = new unsigned 32-bit VSYNC frame counter
+  Behavior:  Blocking (waits up to ~16.67 ms for next VBLANK)
+  Errors:    None (infallible unsigned counter; exempt from a0 < 0 rule)
+
+Waits until the VSYNC frame counter advances (start of the next VBLANK).
+Use to pace animations at 60 Hz and to open a tear-free window for updating
+FRAMEBUF, TEXT_BUF, FONT_RAM, or SPRITE_PAT.
+
+
+BIOS_VIDEO_RESET_FONT (a7 = 0x22)
+---------------------------------
+  Inputs:    None
+  Outputs:   a0 = ERR_OK (0)
+  Behavior:  Non-blocking (fast 2 KB copy)
+  Errors:    None
+
+Overwrites all 2,048 bytes of FONT_RAM (VIDEO_FONT_RAM_BASE) with the
+default 8x8 IBM CP437 font (`help cp437`), restoring glyph 0x00 to all
+zeros. Does not alter TEXT_BUF, TEXT_ATTR, or cursor state.
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help video`
+  `help bios-text`
+  `help cp437`

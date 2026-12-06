@@ -1,0 +1,31 @@
+BIOS-LED (BIOS Status LED Services, 0x70-0x7F)
+==============================================
+
+Block constant: BIOS_BLK_LED (0x70) in include/abi/bios_abi.h.
+Device constants in include/abi/devices.h:
+  LED_RED = 0, LED_GREEN = 1, LED_BLUE = 2, LED_COUNT = 3.
+
+Oasis32 provides three software-controllable status LEDs indexed 0..2. All
+three start off (0) when a program is launched (`help boot`).
+
+
+BIOS_LED_WRITE (a7 = 0x70)
+--------------------------
+  Inputs:    a0 = idx (0..2), a1 = state (0 = off, any nonzero = on)
+  Outputs:   a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if idx >= 3 (unsigned).
+
+
+BIOS_LED_READ (a7 = 0x71)
+-------------------------
+  Inputs:    a0 = idx (0..2)
+  Outputs:   a0 = 0 (off) or 1 (on), or ERR_INVALID_ARG (-2)
+  Behavior:  Non-blocking
+  Errors:    ERR_INVALID_ARG (-2) if idx >= 3 (unsigned).
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help boot`
