@@ -1,40 +1,18 @@
 # Oasis32 Future Work & Cleanup Roadmap
 
-This document tracks cross-cutting engineering improvements, testability/decomposition refactorings, code-size optimizations, and latent bugs discovered across the codebase.
+This document tracks cross-cutting engineering improvements, testability/decomposition refactorings, code-size optimizations, latent bugs, and upcoming features across the codebase—ordered in recommended execution sequence.
 
 **Guiding priorities:** **Reliability/Testability > Code Size (512 KB RAM total; 64 KB DOS budget) >> Code Reuse.**
 
-**Recommended foundation sequence** (tackle incrementally, with manual verification after each step):
-1. **Build/ELF hygiene + DOS guard** (Section 2): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
-2. **Unified `disks/test_suite` foundation** (Section 3): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
-3. **Latent bugs & incremental subsystem side-quests** (Sections 1 & 4): Fix the 4 latent bugs, then extract and test one subsystem seam at a time.
+**Recommended sequence** (tackle incrementally, with manual verification after each step):
+1. **Build/ELF hygiene + DOS guard** (Section 1): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
+2. **Unified `disks/test_suite` foundation** (Section 2): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
+3. **High-priority changes & latent bugs** (Section 3): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
+4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`page`, `/cmdq.txt`, serial counters, `sysinfo`), pulling opportunistically from **Section 5** whenever modifying a subsystem.
 
 ---
 
-## 1. Latent Bugs & Edge-Case Hazards (Fix Soon)
-
-Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus high-priority foundational changes):
-
-- [ ] **`OAFS` half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
-  - **Breaking On-disk change:** On every file/directory head block (`file_offset == 0`), store `prev_lba = tail_lba` (pointing to itself for a 1-block chain) while keeping `tail.next_lba = 0` as the universal EOF sentinel. Interior blocks (`file_offset > 0`) keep normal `prev_lba` links; backward seek stops at `file_offset == 0` without following `head.prev_lba`. Free-list chains remain plain singly/doubly-linked lists from `free_list_lba`.
-  - **Handle change (`lib/oafs`):** Add `head_lba` to `oafs_file` (growing from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat` and `oafs_file_seek(SEEK_END)` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
-  - **Write amortization & crash ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`).
-  - **Payoff:** Unlocks fast `ls -l` in DOS, instant `End` / byte-total stats in `page`, and $O(1)$ file deletion and truncation.
-  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`), `cmake/pack_boot_bundle.py`, `docs/Filesystem.md`, and `disks/oafs_test/`.
-- [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
-  - Active directory entry validation is duplicated 4× (`.Ldir_find_entry:90-98`, `oafs_dir_read:199-207`, `oafs_dir_create:442-454`, `oafs_dir_rename:822-827`) and has already drifted: `oafs_dir_create` and `oafs_dir_rename` omit the reserved-flag check (`~(OAFS_FLAG_USED | OAFS_FLAG_DIR)`) that the other two perform. Consolidate into one helper.
-- [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
-  - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
-  - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
-- [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`, `cmd.S`)**
-  - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, OAEX_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
-  - `addi t0, s2, 495` (`cmd.S:1650-1658`, `cmd_dl` block count) wraps if `total_size > 0xFFFFFE10`.
-- [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
-  - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
-
----
-
-## 2. Build, Linker & 64 KB DOS RAM Hygiene (High Leverage)
+## 1. Build, Linker & 64 KB DOS RAM Hygiene (High Leverage)
 
 - [ ] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
@@ -54,7 +32,7 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus hi
 
 ---
 
-## 3. Test Harness Architecture & Assembly Safety Net
+## 2. Test Harness Architecture & Assembly Safety Net
 
 - [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` disk image**
   - Keep a **single bootable test disk image** (`disks/test_suite`) containing modular per-subsystem `*_test.S` files, structured in **two execution tiers**:
@@ -74,7 +52,64 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus hi
 
 ---
 
-## 4. Decomposition & Testability Opportunities by Subsystem
+## 3. High-Priority Changes & Latent Bugs
+
+High-priority foundational changes plus concrete bugs, drift, or overflow hazards spotted during codebase audit:
+
+- [ ] **`OAFS` half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
+  - **Breaking On-disk change:** On every file/directory head block (`file_offset == 0`), store `prev_lba = tail_lba` (pointing to itself for a 1-block chain) while keeping `tail.next_lba = 0` as the universal EOF sentinel. Interior blocks (`file_offset > 0`) keep normal `prev_lba` links; backward seek stops at `file_offset == 0` without following `head.prev_lba`. Free-list chains remain plain singly/doubly-linked lists from `free_list_lba`.
+  - **Handle change (`lib/oafs`):** Add `head_lba` to `oafs_file` (growing from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat` and `oafs_file_seek(SEEK_END)` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
+  - **Write amortization & crash ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`).
+  - **Payoff:** Unlocks fast `ls -l` in DOS, instant `End` / byte-total stats in `page`, and $O(1)$ file deletion and truncation.
+  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`), `cmake/pack_boot_bundle.py`, `docs/Filesystem.md`, and `disks/oafs_test/`.
+- [ ] **`ls -l` long-listing support in `Oasis32 DOS`**
+  - Leverage $O(1)$ `oafs_file_stat` (enabled by the `OAFS` half-ring above) to display per-entry byte sizes (and type/directory indicator) in `ls -l [path]`.
+- [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
+  - Active directory entry validation is duplicated 4× (`.Ldir_find_entry:90-98`, `oafs_dir_read:199-207`, `oafs_dir_create:442-454`, `oafs_dir_rename:822-827`) and has already drifted: `oafs_dir_create` and `oafs_dir_rename` omit the reserved-flag check (`~(OAFS_FLAG_USED | OAFS_FLAG_DIR)`) that the other two perform. Consolidate into one helper.
+- [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
+  - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
+  - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
+- [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`, `cmd.S`)**
+  - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, OAEX_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
+  - `addi t0, s2, 495` (`cmd.S:1650-1658`, `cmd_dl` block count) wraps if `total_size > 0xFFFFFE10`.
+- [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
+  - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
+
+---
+
+## 4. Feature & Tooling TODOs
+
+- [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
+  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
+  - **Wrapping modes:**
+    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
+    - **`--wrap`:** Hard-wrap by character at column 80.
+    - **`--wordwrap`:** Wrap on whitespace at column 80.
+  - **UI (80×60 text mode, DOS GUI disabled):**
+    - **Rows 0–58 (59 rows):** Scrollable file viewport.
+    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (`argv[1]`, not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (so page 1 shows the percentage already on screen and EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat` for now).
+  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
+  - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
+  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
+- [ ] **File-backed command queue (`/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
+  - Standard queue file at `/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/cmdq.txt` at any time.
+  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/cmdq.txt`.
+    - **On non-zero exit status:** Delete/clear `/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
+    - **On zero exit status:** Pop the first non-empty line from `/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
+  - **Safety & edge cases:** Missing or empty `/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
+- [ ] **Serial health counters & higher baud-rate support (`UART0` + OAXF + `sysinfo`)**
+  - **BIOS `UART0` hardware error counters (USB DPRAM `0x5010_0400+`):** Inspect PL011 `UART_DR` bits `[11:8]` (`OE` overrun = software couldn't keep up, `FE` framing = wiring/baud noise, `BE` break) inside `uart0_read` / `uart0_try_read` (~2 instructions on the happy path; zero contention on Core 0) and accumulate per-boot counts.
+  - **OAXF CRC/NAK retry counters:** Track BIOS boot/write-SD retries (`internal/bios/src/oaxf_rx.S`) in BIOS USB DPRAM, and optionally DOS `dl`/`ul` retries (`lib/oaxf`) in DOS state (plus host-side retry reporting in `oaxf_send.py`).
+  - **Exposure & baud-rate upgrade path:** Expose the BIOS counters via a BIOS `ecall` for `sysinfo` to display, giving objective signal/timing telemetry before bumping `UART0` from `115,200` to `460,800` or `921,600` baud (`IBRD=8, FBRD=35` @ 126 MHz).
+- [ ] **`sysinfo` cold `.oaex` utility (on-machine version & memory layout inspector)**
+  - Implement `sysinfo.oaex` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
+  - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `OAEX_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo.oaex` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
+
+---
+
+## 5. Subsystem Decomposition & Testability (Opportunistic)
+
+Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
 ### `lib/oaxf` (Currently ZERO Automated Tests — Planned `oaxf_test` Tier 1 Suite)
 - [ ] **Unit-test `_oaxf_crc16_update` (`oaxf_internal.S:41-70`)** — standard vectors, incremental chaining, `len == 0`, upper-16-bit masking.
@@ -92,7 +127,7 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus hi
   - Isolate `oafs_file_seek` signed/unsigned target, wrap, and clamping math (`oafs_file.S:684-756, 798-808`).
 - [ ] **Deduplicate internal invariants:**
   - Canonical Cursor Invariant check (copied 3× in `oafs_file.S:308-320, 466-481, 892-904`).
-  - Active directory entry validation (copied 4× in `oafs_dir.S`, see Section 1).
+  - Active directory entry validation (copied 4× in `oafs_dir.S`, see Section 3).
   - LBA range check (`data_lba <= lba < first_unchained_lba`, repeated ~8×).
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
@@ -120,7 +155,7 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus hi
   - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
   - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
 - [ ] **`sd.S` — Extract CSD parser & LBA window math:**
-  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in Section 1.
+  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in Section 3.
   - Extract and deduplicate LBA window narrowing and read/write bounds + translation (`sd_narrow:922-944`, duplicated in `sd_read:692-715` and `sd_write:773-795`).
 - [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
   - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
@@ -133,36 +168,6 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus hi
   - Consolidate identical `main.S:boot_text_puts` (L318–337) and `bootloader.S:boot_dvi_puts` (L1327–1345).
   - Add missing `.type`/`.size` directives to internal helpers in `oaxf_rx.S`.
   - Low priority: `text.S` 80×60 console state machine (`text_putc`, `text_scroll_up`/`down`) could be decoupled from hardcoded buffer addresses if we ever want isolated tests.
-
----
-
-## 5. Feature & Tooling TODOs
-
-- [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
-  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
-  - **Wrapping modes:**
-    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
-    - **`--wrap`:** Hard-wrap by character at column 80.
-    - **`--wordwrap`:** Wrap on whitespace at column 80.
-  - **UI (80×60 text mode, DOS GUI disabled):**
-    - **Rows 0–58 (59 rows):** Scrollable file viewport.
-    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (`argv[1]`, not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (so page 1 shows the percentage already on screen and EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat` for now).
-  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
-  - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
-  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
-- [ ] **File-backed command queue (`/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
-  - Standard queue file at `/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/cmdq.txt` at any time.
-  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/cmdq.txt`.
-    - **On non-zero exit status:** Delete/clear `/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
-    - **On zero exit status:** Pop the first non-empty line from `/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
-  - **Safety & edge cases:** Missing or empty `/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
-- [ ] **Serial health counters & higher baud-rate support (`UART0` + OAXF + `sysinfo`)**
-  - **BIOS `UART0` hardware error counters (USB DPRAM `0x5010_0400+`):** Inspect PL011 `UART_DR` bits `[11:8]` (`OE` overrun = software couldn't keep up, `FE` framing = wiring/baud noise, `BE` break) inside `uart0_read` / `uart0_try_read` (~2 instructions on the happy path; zero contention on Core 0) and accumulate per-boot counts.
-  - **OAXF CRC/NAK retry counters:** Track BIOS boot/write-SD retries (`internal/bios/src/oaxf_rx.S`) in BIOS USB DPRAM, and optionally DOS `dl`/`ul` retries (`lib/oaxf`) in DOS state (plus host-side retry reporting in `oaxf_send.py`).
-  - **Exposure & baud-rate upgrade path:** Expose the BIOS counters via a BIOS `ecall` for `sysinfo` to display, giving objective signal/timing telemetry before bumping `UART0` from `115,200` to `460,800` or `921,600` baud (`IBRD=8, FBRD=35` @ 126 MHz).
-- [ ] **`sysinfo` cold `.oaex` utility (on-machine version & memory layout inspector)**
-  - Implement `sysinfo.oaex` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
-  - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `OAEX_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo.oaex` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
 
 ---
 
