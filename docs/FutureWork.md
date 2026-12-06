@@ -34,11 +34,12 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 ## 2. Test Harness Architecture & Assembly Safety Net
 
-- [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` disk image**
-  - Keep a **single bootable test disk image** (`disks/test_suite`) containing modular per-subsystem `*_test.S` files, structured in **two execution tiers**:
-    1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test`, `oaxf_test`, pure `oafs` validators, and pure DOS/BIOS seams. Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
+- [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` runner with co-located subsystem tests**
+  - **Co-located unit tests (linked into `test_suite`, excluded from production targets):** Following the `lib/font/src/font_test.S` pattern, keep each subsystem's `*_test.S` alongside its implementation (`lib/<name>/`, `disks/dos/`, `internal/bios/`) and link them into `disks/test_suite`, which acts as the runner calling each subsystem's test entry point. Migrate existing `strings_test.S`, `path_test.S`, and `oafs_test.S` out of `disks/oafs_test/` into their respective `lib/` directories.
+  - **Two execution tiers inside `disks/test_suite`:**
+    1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test`, `font_test`, `oaxf_test`, pure `oafs` validators, and pure DOS/BIOS seams. Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
     2. **Tier 2 — Destructive SD/hardware integration suites (safety-gated):** `oafs_sd_test` runs after Tier 1 *only* if the existing LBA-0 self-boot safety check (`verify_self_boot_image`) confirms the inserted SD card holds `test_suite`. Otherwise prints `[SKIP]` and exits cleanly with Tier 1 results without writing any sectors.
-  - **Swappable output sink (BIOS vs. future DOS `.oaex`):** Route all test output through a shared `test_harness` backed by a tiny swappable sink module (`test_sink_bios.S` for raw BIOS console/serial today; future `test_sink_dos.S` for DOS console scrollback when building individual suites as `.oaex` executables).
+  - **Swappable output sink (compile/link-time BIOS vs. DOS console):** Route all test output through a shared `test_harness` library backed by a compile/link-time selectable sink (`test_sink_bios.S` for raw BIOS console/serial in bootable `disks/test_suite`; future `test_sink_dos.S` for DOS console scrollback when running tests as `.oaex` executables inside DOS).
   - Deduplicate the 3 copy-pasted assertion macro sets (`oafs_test.S:44-64`, `path_test.S:20-49`, `strings_test.S:16-45`) into `test_harness`, and remove `path_test.S`'s local `ptest_strcpy`/`ptest_strlen` copies.
 - [ ] **Add an ABI-checking call trampoline to the test harness**
   - All tests currently invoke functions via bare `call <fn>`, and most test functions only use `s0`–`s4` (leaving `s6`–`s11` unguarded).
