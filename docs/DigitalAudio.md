@@ -51,6 +51,8 @@ All new services live in the existing `BIOS_BLK_AUDIO` (`0x60`–`0x6F`) block a
 | `0x63` | **`BIOS_AUDIO_PCM_WRITE`** *(streaming)* | `a0 = buf_ptr`, `a1 = len` | `a0 = bytes_written` (`>= 0`) or `< 0` | NB |
 | `0x64` | **`BIOS_AUDIO_PCM_STATUS`** | *(none)* | `a0 = state_flags`, `a1 = queued_or_remaining`, `a2 = free_bytes` | NB |
 | `0x65` | **`BIOS_AUDIO_PCM_STOP`** | *(none)* | `a0 = ERR_OK` | NB |
+| `0x66` | **`BIOS_AUDIO_SET_VOLUME`** | `a0 = vol` (`0..255`, `0` = mute, `255` = full) | `a0 = ERR_OK` or `ERR_INVALID_ARG` | NB |
+| `0x67` | **`BIOS_AUDIO_GET_VOLUME`** | *(none)* | `a0 = vol` (`0..255`) | NB |
 
 ### Mode 1: One-Shot Buffer Playback (`BIOS_AUDIO_PCM_PLAY`, `0x61`)
 Designed for sound effects and RAM-resident speech clips with **zero copying**:
@@ -68,6 +70,19 @@ Designed for real-time software synths, multi-voice trackers, and streaming arbi
   - `a1`: bytes remaining (one-shot) or bytes currently queued in ring buffer (streaming).
   - `a2`: free bytes available to write in ring buffer (`0` in one-shot or idle mode).
 - **`BIOS_AUDIO_PCM_STOP` (`0x65`):** Immediately halts DMA/timer playback, clears the ring buffer, and silences `PWM3` (`CC = 0`).
+
+### Master Volume Control (`0x66`–`0x67`)
+A single BIOS-managed volume setting (`vol` in `0..255`, boot default `255`; `0` = mute) applies across both tone mode and PCM mode:
+
+- **In `BIOS_AUDIO_TONE` mode:** Scale pulse width via `CC = (period * vol) >> 9` (`0%..50%` duty cycle). Lowering `vol` reduces loudness (and subtly shifts timbre toward a narrower pulse wave).
+- **In PCM mode — Option A (Hardware `PWM_CH3_TOP` scaling, recommended for master volume):**
+  - Keep 8-bit DMA samples untouched (`CC` in `0..255`) and increase `TOP` (`TOP = (256 * 255 / vol) - 1`, capped so carrier stays ultrasonic, e.g., `TOP <= 4095` → `30.8 kHz` at ~6% volume; `vol == 0` silences PWM).
+  - **Pros:** Works identically on zero-copy one-shot `PCM_PLAY` and streaming `PCM_WRITE`, takes effect immediately on already-queued audio with a single register write, and preserves full 8-bit sample resolution at low volumes.
+  - **Trade-off:** Changing `TOP` shifts the DC baseline (`128 / (TOP + 1)`), so abrupt volume steps can produce a faint click (fine for a master volume setting; less ideal for rapid per-millisecond fade envelopes).
+- **In PCM mode — Option B (Software midpoint scaling, streaming only):**
+  - During the ring-buffer copy in `PCM_WRITE`: `out = 128 + (((sample - 128) * vol) >> 8)`.
+  - **Pros:** Zero DC shift (click-free fades/envelopes).
+  - **Trade-off:** Only affects newly written streaming samples (cannot scale zero-copy `PCM_PLAY`), and quiet volumes lose effective bit depth.
 
 ### Optional Future Enhancement: 2× Linear Interpolation
 If desired later, a flags bit (e.g., `AUDIO_PCM_FLAG_INTERP2X` in `a1` of `PCM_START`) can emit `(prev + cur) >> 1` halfway between samples at `2 * sample_rate_hz`—allowing `11,025 Hz` RAM clips to play with `22,050 Hz` ZOH roll-off at half the RAM cost.
