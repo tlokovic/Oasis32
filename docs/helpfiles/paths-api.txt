@@ -1,0 +1,89 @@
+PATHS-API (lib/path RISC-V Library API)
+=======================================
+
+Library: oasis32_path (lib/path/, public header lib/path/include/path.h).
+Dependencies: oasis32_abi only (zero SD or OAFS dependency).
+State: zero global .data or .bss; fixed stack frames (<= 320 B); re-entrant.
+Calling convention: RISC-V ILP32 (a0-a3 inputs, a0 status/len/cursor, a1
+secondary output where noted; s0-s11/sp/gp/tp preserved; 16-byte sp align).
+
+See `help paths` for path syntax, normalization, and resolution semantics.
+
+
+1. CONSTANTS AND ERROR CODES
+----------------------------
+
+  Constant                 Value   Meaning
+  -----------------------  ------  ------------------------------------------
+  PATH_SEP                 0x2F    '/' path separator
+  PATH_MAX                 255     Max canonical path length (excluding NUL)
+  PATH_BUF_SIZE            256     Recommended path buffer (PATH_MAX + 1)
+  PATH_COMPONENT_MAX       47      Max single component length (excluding NUL)
+  PATH_COMPONENT_BUF_SIZE  48      Recommended component buffer (47 + 1)
+
+  Error Constant           Value   Meaning
+  -----------------------  ------  ------------------------------------------
+  ERR_OK                   0       Success (from bios_abi.h)
+  ERR_INVALID_ARG          -2      NULL ptr, empty path, non-printable char,
+                                   non-absolute base_abs, or dst_size == 0
+  PATH_ERR_TOO_LONG        -16     Component > 47 B, or output exceeds
+                                   dst_size - 1 (or PATH_MAX)
+
+
+2. FUNCTIONS
+------------
+
+path_is_absolute
+  Inputs:   a0 = path_cstr
+  Outputs:  a0 = 1 if path_cstr != 0 and path_cstr[0] == '/', else 0
+  Notes:    Does not validate the full string.
+
+path_validate
+  Inputs:   a0 = path_cstr
+  Outputs:  a0 = ERR_OK or < 0; a1 = is_absolute (0 or 1, valid on ERR_OK)
+  Notes:    Verifies non-null, non-empty, printable ASCII (0x20..0x7E), and
+            every component <= PATH_COMPONENT_MAX (47 B).
+
+path_normalize
+  Inputs:   a0 = src_cstr, a1 = dst_buf, a2 = dst_size
+  Outputs:  a0 = out_len (>= 0), or ERR_INVALID_ARG / PATH_ERR_TOO_LONG
+  Notes:    Validates src_cstr and writes canonical normalized form into
+            dst_buf (NUL-terminated). Supports src_cstr == dst_buf in place.
+
+path_resolve
+  Inputs:   a0 = base_abs_cstr, a1 = path_cstr, a2 = dst_buf, a3 = dst_size
+  Outputs:  a0 = out_len (>= 0), or ERR_INVALID_ARG / PATH_ERR_TOO_LONG
+  Notes:    Validates base_abs_cstr (must be absolute) and path_cstr, writes
+            normalized absolute path into dst_buf. dst_buf must not overlap
+            base_abs_cstr or path_cstr.
+
+path_next_component
+  Inputs:   a0 = cursor_ptr, a1 = name_dst, a2 = name_dst_size
+  Outputs:  a0 = next_cursor (> 0, 0, or < 0), a1 = comp_len (>= 0)
+  Notes:    Skips leading '/' at cursor_ptr and copies next component into
+            name_dst (NUL-terminated). Returns a0 = 0 when this was the final
+            component (or when cursor_ptr is "/" or "", giving a1 = 0 and
+            name_dst[0] = 0). Returns ERR_INVALID_ARG or PATH_ERR_TOO_LONG.
+
+
+3. SINGLE-PASS OAFS TRAVERSAL PATTERN
+-------------------------------------
+
+1. Call path_resolve(cwd, arg, abs_buf, PATH_BUF_SIZE).
+2. Open root: oafs_file_open_root(disk, &dir).
+3. If abs_buf is "/", dir is already the target directory.
+4. Otherwise loop with cursor = abs_buf:
+   - Call path_next_component(cursor, name_buf, PATH_COMPONENT_BUF_SIZE).
+   - While next_cursor != 0 (intermediate component): call
+     oafs_dir_open(&dir, &next_dir, name_buf), verify OAFS_FLAG_DIR is set,
+     copy next_dir -> dir, and advance cursor = next_cursor.
+   - When next_cursor == 0 (final component): dir is open on the parent
+     directory and name_buf holds the leaf filename, ready for oafs_dir_open,
+     oafs_dir_create, or oafs_dir_delete (`help oafs-api`).
+
+
+SEE ALSO
+--------
+  `help paths`
+  `help oafs-api`
+  `help dos-abi`

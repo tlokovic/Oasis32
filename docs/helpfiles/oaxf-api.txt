@@ -1,0 +1,112 @@
+oaxf-api ("Oasis Transfer", lib/oaxf RISC-V Library API)
+========================================================
+
+Library: oasis32_oaxf (lib/oaxf/, public header lib/oaxf/include/oaxf.h).
+Layered on BIOS_SERIAL_TRY_READ, BIOS_SERIAL_WRITE, and BIOS_TIME_US.
+State: zero library-owned global/.bss state; callers supply a 16-byte
+oaxf_session context. Calling convention: RISC-V ILP32 (a0-a2 inputs,
+a0 signed status/count, a1 secondary output where noted; s0-s11/sp/gp/tp
+preserved).
+
+See `help oaxf-format` for the OAXF v1 wire protocol and packet formats.
+
+
+1. TURN-BASED MODEL AND oaxf_session (16 BYTES)
+-----------------------------------------------
+
+Instead of callbacks, lib/oaxf uses a turn-based blocking API:
+- Receiving (recv_begin -> loop recv_chunk): each call leaves the sender
+  paused waiting for READY while the caller checks total_size or writes the
+  received chunk to RAM/SD/OAFS. The next oaxf_recv_chunk sends READY before
+  reading the next packet (or sends final READY and returns 0 when
+  remaining == 0). On any error, call oaxf_recv_cancel to transmit CANCEL.
+- Sending (send_begin -> loop send_chunk): caller pushes 1..512-byte chunks
+  until total_size bytes have been acknowledged.
+
+oaxf_session Layout (OAXF_SESSION_SIZE = 16 B, 4-byte aligned, opaque):
+
+  Offset  Size  Type      Field       Description
+  ------  ----  --------  ----------  ---------------------------------------
+  0x00     4 B  uint32_t  total_size  Declared total payload length in bytes
+  0x04     4 B  uint32_t  remaining   Payload bytes remaining
+  0x08     2 B  uint16_t  seq         Next expected/outgoing seq (mod 65536)
+  0x0A     1 B  uint8_t   dir         0 = receive, 1 = send
+  0x0B     1 B  uint8_t   state       ACTIVE, AWAIT_READY, DONE, ABORTED
+  0x0C     4 B  uint32_t  reserved    Reserved (0)
+
+
+2. ERROR CODES
+--------------
+
+  Constant            Value  Meaning
+  ------------------  -----  ------------------------------------------------
+  ERR_OK                  0  Success (from bios_abi.h)
+  ERR_INVALID_ARG        -2  NULL/unaligned sess, NULL buf, bad len, or wrong
+                             session direction/state
+  ERR_EMPTY              -3  No byte available yet (oaxf_recv_try_begin)
+  OAXF_ERR_TIMEOUT      -16  Peer timed out during handshake/packet/control
+  OAXF_ERR_CANCELLED    -17  Peer aborted by sending OAXF_CTRL_CANCEL (0x18)
+  OAXF_ERR_RETRIES      -18  Exceeded 5 consecutive RETRY attempts
+  OAXF_ERR_PROTOCOL     -19  Unexpected control byte or len > max_len
+
+
+3. RECEIVING FUNCTIONS
+----------------------
+
+Handles marked (out) take uninitialized 16-byte storage initialized on ERR_OK.
+
+oaxf_recv_begin
+  Inputs:   a0 = sess (out)
+  Outputs:  a0 = ERR_OK or < 0; a1 = total_size
+  Notes:    Blocks indefinitely for byte 0, receives/validates Start Packet
+            (up to 5 RETRYs), and leaves sess in AWAIT_READY so caller can
+            inspect total_size before calling oaxf_recv_chunk or cancel.
+
+oaxf_recv_try_begin
+  Inputs:   a0 = sess (out)
+  Outputs:  a0 = ERR_OK, ERR_EMPTY (-3), or < 0; a1 = total_size
+  Notes:    Non-blocking poll of BIOS_SERIAL_TRY_READ for byte 0; returns
+            ERR_EMPTY immediately if no byte is buffered. Once byte 0
+            arrives, completes Start Packet handshake like oaxf_recv_begin.
+
+oaxf_recv_chunk
+  Inputs:   a0 = sess, a1 = dst_buf, a2 = max_len (>= 512 recommended)
+  Outputs:  a0 = chunk_len (0..512), or < 0
+  Notes:    Sends READY for prior packet. If remaining == 0, marks sess DONE
+            and returns 0. Otherwise receives/validates next Data Packet into
+            dst_buf, updates remaining/seq, leaves sess in AWAIT_READY, and
+            returns chunk_len (1..512). Returns OAXF_ERR_PROTOCOL if
+            len > max_len.
+
+oaxf_recv_cancel
+  Inputs:   a0 = sess
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    Sends OAXF_CTRL_CANCEL (0x18) and marks sess ABORTED. Valid
+            after recv_begin or any recv_chunk (including the final chunk
+            before final READY is sent).
+
+
+4. SENDING FUNCTIONS
+--------------------
+
+oaxf_send_begin
+  Inputs:   a0 = sess (out), a1 = total_size
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    Transmits 12-byte Start Packet and waits for READY (up to 5
+            retries). Initializes sess (DONE immediately if total_size == 0,
+            else ACTIVE).
+
+oaxf_send_chunk
+  Inputs:   a0 = sess, a1 = src_buf, a2 = len (1..512, <= remaining)
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    Transmits one Data Packet and waits for READY (up to 5 retries).
+            Increments seq, decrements remaining, and marks sess DONE when
+            remaining == 0.
+
+
+SEE ALSO
+--------
+  `help oaxf-format`
+  `help bios-serial`
+  `help dl`
+  `help ul`

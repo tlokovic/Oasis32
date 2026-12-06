@@ -1,0 +1,117 @@
+oaxf-format ("Oasis Transfer", OAXF v1 Serial Transfer Protocol)
+================================================================
+
+OAXF v1 is a symmetric, stop-and-wait binary transfer protocol over UART0
+(115,200 baud, 8N1, no hardware/software flow control; `help bios-serial`).
+It transfers arbitrary byte streams of exact length 0 .. 2^32 - 1 in either
+direction without inspecting file headers or padding the tail.
+
+All multi-byte integers are little-endian. The sender initiates the transfer
+with a Start Packet; the receiver paces every packet with a single control
+byte (preventing UART RX overruns during slow SD writes).
+
+
+1. CONTROL CODES (RECEIVER -> SENDER)
+-------------------------------------
+
+  Constant          Byte  ASCII  Meaning
+  ----------------  ----  -----  --------------------------------------------
+  OAXF_CTRL_READY   0x06  ACK    Packet accepted / ready for next packet (or
+                                 transfer complete after final Data Packet).
+  OAXF_CTRL_RETRY   0x15  NAK    Validation failed (magic, seq, len, crc16);
+                                 sender must retransmit the same packet.
+  OAXF_CTRL_CANCEL  0x18  CAN    Abort transfer immediately (valid after
+                                 Start Packet or any Data Packet).
+
+
+2. PACKET FORMATS (SENDER -> RECEIVER)
+--------------------------------------
+
+Start Packet (12 bytes, OAXF_START_SIZE = 12):
+
+  Offset  Size  Type      Field       Description
+  ------  ----  --------  ----------  ---------------------------------------
+  0x00     4 B  uint32_t  magic       OAXF_MAGIC = 0x4658_414F ("OAXF")
+  0x04     4 B  uint32_t  total_size  Exact payload length (0 is valid)
+  0x08     2 B  uint16_t  flags       Transfer flags (0 in v1; reserved)
+  0x0A     2 B  uint16_t  crc16       CRC-16/CCITT-FALSE over bytes 0x00..0x09
+
+Data Packet (6 + len bytes, 1 <= len <= 512, OAXF_MAX_CHUNK = 512):
+
+  Offset    Size   Type         Field  Description
+  --------  -----  -----------  -----  --------------------------------------
+  0x00        2 B  uint16_t     seq    0-based chunk sequence (mod 65536)
+  0x02        2 B  uint16_t     len    Payload bytes (1..512, <= remaining)
+  0x04      len B  uint8[len]   data   Raw payload bytes
+  0x04+len    2 B  uint16_t     crc16  CRC-16/CCITT-FALSE over 0x00..(3+len)
+
+Any len in 1..512 is valid. Senders targeting OasisFS streams often use 496 B
+chunks (1:1 with OAFS_BLOCK_DATA_SIZE); raw sector streams often use 512 B.
+
+
+3. TRANSFER FLOW AND STATE MACHINE
+----------------------------------
+
+  Receiver                                      Sender
+  --------                                      ------
+     |      (listening; blocks for byte 0)         |
+     | <--- Start Packet (12 B) ------------------ |  magic, size, flags, crc
+     |      [validate magic/crc/flags/capacity]    |
+     | ---- READY / RETRY / CANCEL --------------> |  (size==0 & READY -> DONE)
+     |                                             |
+     |  +-- Loop while remaining > 0 -----------+  |
+     |  | <-- Data Packet (seq, len, data, crc) |  |
+     |  |     [validate seq, len, crc16]        |  |
+     |  |     [write chunk to RAM / SD / OAFS]  |  |
+     |  | --> READY (next) / RETRY / CANCEL ----|  |
+     |  +---------------------------------------+  |
+     |                                             |
+     |      (remaining == 0 after final READY -> DONE)
+
+Step-by-Step Rules:
+1. Receiver listens for byte 0 of the 12-byte Start Packet. Sender sends the
+   Start Packet and waits for a control byte.
+2. Receiver checks magic == 0x4658_414F, flags == 0, and crc16. On framing/
+   CRC error it replies RETRY; on policy/capacity rejection it replies
+   CANCEL; otherwise it sets expected_seq = 0, remaining = total_size, and
+   replies READY (completing immediately if total_size == 0).
+3. While remaining > 0, Sender sends a Data Packet (len = min(chunk,
+   remaining)) and waits for a control byte. Receiver checks seq ==
+   expected_seq, 1 <= len <= 512, len <= remaining, and crc16:
+   - On failure: drains trailing bytes until idle (~50 ms) and replies RETRY
+     without writing data or advancing expected_seq.
+   - On success: commits data; if commit fails or user aborts, replies
+     CANCEL; otherwise increments expected_seq (mod 65536), decrements
+     remaining by len, and replies READY.
+4. Recommended limits: abort after 5 consecutive RETRY responses on the same
+   packet; sender control timeout 5 s; receiver mid-packet byte timeout 2 s.
+
+
+4. CRC-16 SPECIFICATION (CRC-16/CCITT-FALSE)
+--------------------------------------------
+
+  Parameter     Value
+  ------------  ---------------------------------
+  Width         16 bits
+  Polynomial    0x1021 (MSB-first, OAXF_CRC16_POLY)
+  Initial       0xFFFF (OAXF_CRC16_INIT)
+  Reflect I/O   false / false
+  Final XOR     0x0000
+  Check         "123456789" -> 0x29B1
+
+Reference bitwise loop:
+  crc = 0xFFFF
+  for each byte b in message:
+      crc ^= (b << 8)
+      repeat 8 times:
+          crc = ((crc << 1) ^ 0x1021) & 0xFFFF  if (crc & 0x8000)
+                else (crc << 1) & 0xFFFF
+
+
+SEE ALSO
+--------
+  `help oaxf-api`
+  `help bios-serial`
+  `help dl`
+  `help ul`
+  `help boot`

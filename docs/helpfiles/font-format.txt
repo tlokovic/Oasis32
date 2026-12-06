@@ -1,0 +1,75 @@
+FONT-FORMAT (Oasis32 Custom .font v1 File Format)
+=================================================
+
+A .font v1 file stores a complete 256-glyph, 8x8-pixel monochrome font
+matching the exact in-memory layout of FONT_RAM (VIDEO_FONT_RAM_BASE =
+0x2007_B600, 2,048 bytes; see `help video`).
+
+
+1. FILE LAYOUT
+--------------
+
+A .font v1 file has a fixed total size of 2,056 bytes (0x0808): an 8-byte
+little-endian header followed by a 2,048-byte raw glyph table. Constants are
+defined in lib/font/include/font_format.h.
+
+  Offset  Size     Type         Constant                  Value / Role
+  ------  -------  -----------  ------------------------  -------------------
+  +0x00   4 B      uint32_t     FONT_HEADER_OFF_MAGIC     "FONT" (0x544E4F46)
+  +0x04   1 B      uint8_t      FONT_HEADER_OFF_VERSION   1 (v1)
+  +0x05   3 B      uint8_t[3]   FONT_HEADER_OFF_RESERVED  0x00, 0x00, 0x00
+  +0x08   2,048 B  uint8[2048]  FONT_HEADER_OFF_DATA      256 x 8 B glyphs
+
+Because the header is 8 bytes, the glyph payload starts on a 4-byte-aligned
+boundary (+0x08) and can be copied directly into VIDEO_FONT_RAM_BASE as 512
+32-bit words.
+
+
+2. GLYPH TABLE ENCODING (+0x08..+0x0807)
+----------------------------------------
+
+The 2,048-byte glyph payload is stored in glyph-major order, matching
+FONT_RAM byte-for-byte:
+- Addressing: for glyph ch (0x00-0xFF) and row (0 = top, 7 = bottom):
+    file offset      = 8 + (ch << 3) + row
+    FONT_RAM address = VIDEO_FONT_RAM_BASE + (ch << 3) + row
+- Bit order (LSB-left): bit 0 (0x01) is the leftmost pixel (col 0); bit 7
+  (0x80) is the rightmost pixel (col 7).
+- Polarity: 1 = lit (white in normal polarity), 0 = unlit/transparent.
+- Glyph 0x00: by BIOS convention, glyph 0x00 is all zeros so blank TEXT_BUF
+  cells stay transparent over FRAMEBUF and behind-text sprites. A .font file
+  may store arbitrary pixels in all 256 slots, though nonzero pixels in 0x00
+  will appear across blank text cells.
+
+
+3. VALIDATION RULES
+-------------------
+
+A reader validating a .font v1 buffer (buf, len) must reject it unless all
+of the following hold:
+1. buf != NULL
+2. len == 2056 (FONT_FILE_SIZE)
+3. Bytes [0..3] equal "FONT" (0x544E_4F46 little-endian)
+4. Byte [4] (version) equals 1 (FONT_FORMAT_VERSION)
+5. Bytes [5..7] (reserved) are all 0
+
+Validate the full header and length before writing to VIDEO_FONT_RAM_BASE so
+a corrupt or truncated file never leaves the display half-updated.
+
+
+4. LIBRARY AND DOS TOOLS
+------------------------
+
+- lib/font (oasis32_font): provides font_format.h (#define constants safe
+  for .S assembly) and pure buffer helpers (font_validate_buf,
+  font_write_header).
+- /dos/bin/font (`help font`): loads a .font file or resets to CP437.
+- /dos/bin/fontedit (`help fontedit`): interactive 8x8 bitmap font editor.
+
+
+SEE ALSO
+--------
+  `help font`
+  `help fontedit`
+  `help video`
+  `help cp437`

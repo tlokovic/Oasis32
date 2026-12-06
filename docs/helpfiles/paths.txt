@@ -1,0 +1,98 @@
+PATHS (Oasis32 Path Syntax and Resolution Rules)
+================================================
+
+Oasis32 uses hierarchical POSIX-style forward-slash paths aligned with
+OasisFS v1 filename rules (`help oafs-format`). The pure string library
+lib/path (`help paths-api`) implements validation, normalization, resolution,
+and component iteration with zero disk coupling.
+
+
+1. PATH SYNTAX AND LEXICAL RULES
+--------------------------------
+
+- Separator: '/' (0x2F, PATH_SEP). Backslash '\' (0x5C) is an ordinary
+  printable character, not a path separator.
+- Absolute vs. relative: a path is absolute if and only if its first byte is
+  '/'. Any other non-empty valid path is relative.
+- Allowed characters: every byte before NUL must be printable ASCII
+  (0x20..0x7E). Control bytes (0x01..0x1F, 0x7F) and high-bit bytes
+  (0x80..0xFF) are rejected with ERR_INVALID_ARG.
+- Case sensitivity: path components are case-sensitive.
+- Maximum lengths (lib/path/include/path.h):
+    PATH_MAX                = 255  (PATH_BUF_SIZE = 256 including NUL)
+    PATH_COMPONENT_MAX      = 47   (PATH_COMPONENT_BUF_SIZE = 48 including NUL)
+- Redundant and trailing slashes: consecutive slashes (//, /a///b) and
+  trailing slashes (/a/b/, foo/) are accepted and collapsed during
+  normalization.
+- Navigation tokens: '.' refers to the current directory; '..' refers to the
+  parent directory. Neither is a legal leaf name on OasisFS; callers must
+  resolve/normalize before creating or deleting entries.
+- Invalid inputs: NULL pointers and empty strings ("") are always invalid.
+
+
+2. NORMALIZATION RULES
+----------------------
+
+Normalization converts any valid path into its unique canonical form:
+
+Absolute Paths (start with '/'):
+1. Output always begins with '/'.
+2. Consecutive '/' characters and '.' components are removed.
+3. Each '..' pops the most recently emitted component.
+4. Root clamping: '..' at '/' is silently ignored (/.. -> /).
+5. No trailing '/' is emitted unless the result is "/" itself.
+
+Relative Paths (do not start with '/'):
+1. Output never begins with '/'.
+2. Consecutive '/' characters and '.' components are removed.
+3. Each '..' pops the most recently emitted non-'..' component.
+4. Preserved leading '..': if no non-'..' component precedes it, '..' is
+   retained (for example, a/../../b -> ../b).
+5. Empty collapse: if all components cancel out (., ./., a/..), the result
+   is ".".
+6. No trailing '/' is emitted.
+
+Normalization Examples:
+
+  Input             Type      Canonical Output   Length
+  ----------------  --------  -----------------  ------
+  "/"               Absolute  "/"                1
+  "///"             Absolute  "/"                1
+  "/."              Absolute  "/"                1
+  "/.."             Absolute  "/"                1
+  "/a/b/../c/./"    Absolute  "/a/c"             4
+  "/a/../../b"      Absolute  "/b"               2
+  "."               Relative  "."                1
+  "./a/.."          Relative  "."                1
+  "a//b/"           Relative  "a/b"              3
+  "../a/b/.."       Relative  "../a"             4
+  "a/../../b"       Relative  "../b"             4
+  ""                Invalid   ERR_INVALID_ARG    -2
+
+
+3. RESOLUTION RULES
+-------------------
+
+Resolving a target path (relative or absolute) against an absolute base
+directory base_abs (typically CWD) produces a normalized absolute path:
+1. base_abs must be valid and absolute (base_abs[0] == '/').
+2. If path is absolute, ignore base_abs and normalize path directly.
+3. If path is relative, logically join base_abs + "/" + path and normalize
+   the combined absolute path (clamping '..' at '/').
+
+Resolution Examples:
+
+  base_abs     path             Resolved Output
+  -----------  ---------------  ----------------
+  "/usr/bin"   "ls"             "/usr/bin/ls"
+  "/usr/bin"   "../lib/oafs"    "/usr/lib/oafs"
+  "/usr/bin"   "../../../.."    "/"
+  "/usr/bin"   "/etc/config"    "/etc/config"
+  "/"          "."              "/"
+
+
+SEE ALSO
+--------
+  `help paths-api`
+  `help oafs-format`
+  `help dos`

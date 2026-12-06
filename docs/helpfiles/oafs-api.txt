@@ -1,0 +1,194 @@
+oafs-api ("Oasis Filesystem", lib/oafs RISC-V Library API)
+==========================================================
+
+Library: oasis32_oafs (lib/oafs/, public header lib/oafs/include/oafs.h).
+Write-through: every mutating call flushes modified sectors synchronously
+before returning (no unmount or close call is required). Callers own
+BIOS_SD_INIT and hot-swap recovery (`help bios-sd`).
+Calling convention: RISC-V ILP32 (a0-a5 inputs, a0 primary status/count,
+secondary outputs in a1-a5 where noted; s0-s11/sp/gp/tp preserved; stack
+frames <= 128 B).
+
+See `help oafs-format` for the on-disk OAFS v1 layout and invariants.
+
+
+1. OPAQUE CONTEXT STRUCTURES
+----------------------------
+
+Callers allocate two 4-byte-aligned contexts in Public RAM (stack or .bss):
+
+oafs_disk (OAFS_DISK_SIZE = 1,040 B = 0x410):
+  0x000  512 B  superblock  Resident write-through copy of super_lba
+  0x200  512 B  sector_buf  Single-sector write-through cache for data_lba+
+  0x400    4 B  cached_lba  Cached LBA, or 0xFFFF_FFFF (OAFS_NO_CACHED_LBA)
+  0x404    4 B  super_lba   Absolute LBA of volume superblock (>= 1)
+  0x408    4 B  data_lba    super_lba + 1
+  0x40C    4 B  reserved    0 (pads size to 16-byte multiple)
+
+Calling oafs_disk_open or oafs_disk_format on an existing oafs_disk switches
+it cleanly to another volume, invalidating all oafs_file handles on it.
+
+oafs_file (OAFS_FILE_SIZE = 12 B):
+  0x00     4 B  disk        Pointer to owning oafs_disk (must outlive handle)
+  0x04     4 B  cur_lba     LBA of block containing current cursor
+  0x08     4 B  cursor      Current logical byte offset in file
+
+Aliasing rules (multiple readers OR single writer):
+- Multiple read-only handles may read the same file or directory concurrently.
+- Any mutating call (write, truncate, dir_create/delete/rename/set_type)
+  invalidates all other handles open on that file or directory.
+- oafs_dir_delete also invalidates all handles open on the deleted target.
+
+
+2. ERROR CODES
+--------------
+
+  Constant            Value  Meaning
+  ------------------  -----  ------------------------------------------------
+  ERR_OK                  0  Success (from bios_abi.h)
+  ERR_INVALID_ARG        -2  Bad pointer/align, filename/label, flags, whence
+  ERR_IO                 -5  BIOS_SD_READ or BIOS_SD_WRITE failed
+  ERR_NO_DEVICE          -6  No SD card seated or card not initialized
+  OAFS_ERR_NOT_OAFS     -16  Superblock failed magic, version, or bounds check
+  OAFS_ERR_NOT_FOUND    -17  No matching entry, or directory iteration EOF
+  OAFS_ERR_EXISTS       -18  Active entry with that name already exists
+  OAFS_ERR_NO_SPACE     -19  Free list empty and unchained frontier exhausted
+  OAFS_ERR_NOT_EMPTY    -20  Cannot delete a non-empty subdirectory
+  OAFS_ERR_CLAMPED      -21  oafs_file_seek clamped target to 0 or EOF
+  OAFS_ERR_CORRUPT      -22  On-disk block or directory entry invariant error
+  OAFS_ERR_READ_ONLY    -23  Mutating call on volume with READONLY flag set
+
+
+3. VOLUME AND DISK FUNCTIONS (oafs_disk.S)
+------------------------------------------
+
+Handles marked (out) take uninitialized storage initialized on ERR_OK.
+
+oafs_disk_open
+  Inputs:   a0 = disk (out), a1 = super_lba (>= 1)
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    Reads/validates super_lba against BIOS_SD_CAPACITY and initializes
+            disk (resets cached_lba).
+
+oafs_disk_format
+  Inputs:   a0 = disk (out), a1 = super_lba (>= 1),
+            a2 = sector_count (0 = rest of card), a3 = label_cstr (0 = empty)
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    Writes empty root block at super_lba + 1 and v1 superblock at
+            super_lba; initializes disk.
+
+oafs_disk_get_info
+  Inputs:   a0 = disk, a1 = label_buf (32 B, or 0 to skip)
+  Outputs:  a0 = ERR_OK or < 0, a1 = sector_count, a2 = root_dir_lba,
+            a3 = free_list_lba, a4 = first_unchained_lba, a5 = flags
+  Notes:    Zero-I/O accessor reading disk->superblock.
+
+oafs_disk_set_label
+  Inputs:   a0 = disk, a1 = label_cstr (0 = clear, <= 31 printable ASCII)
+  Outputs:  a0 = ERR_OK or < 0 (OAFS_ERR_READ_ONLY if read-only)
+
+oafs_disk_set_flags
+  Inputs:   a0 = disk, a1 = flags (OAFS_SUPER_FLAG_*)
+  Outputs:  a0 = ERR_OK or < 0 (one-way seal once READONLY is set)
+
+oafs_disk_stat_space
+  Inputs:   a0 = disk
+  Outputs:  a0 = ERR_OK or < 0, a1 = total_free_blocks,
+            a2 = unchained_blocks, a3 = free_list_blocks
+
+
+4. FILE STREAM FUNCTIONS (oafs_file.S)
+--------------------------------------
+
+oafs_file_open_root
+  Inputs:   a0 = disk, a1 = file (out)
+  Outputs:  a0 = ERR_OK or < 0 (opens disk->root_dir_lba at cursor 0)
+
+oafs_file_open_lba
+  Inputs:   a0 = disk, a1 = file (out), a2 = head_lba
+  Outputs:  a0 = ERR_OK or < 0 (validates head block and opens at cursor 0)
+
+oafs_file_read
+  Inputs:   a0 = file, a1 = dst_ptr, a2 = len (<= 0x7FFF_FFFF)
+  Outputs:  a0 = bytes_read (>= 0, 0 at EOF) or < 0
+
+oafs_file_write
+  Inputs:   a0 = file, a1 = src_ptr, a2 = len
+  Outputs:  a0 = bytes_written (== len) or < 0
+  Notes:    Overwrites at cursor and appends blocks as needed; flushes sync.
+
+oafs_file_seek
+  Inputs:   a0 = file, a1 = offset (signed int32_t),
+            a2 = whence (OAFS_SEEK_SET=0, CUR=1, END=2)
+  Outputs:  a0 = ERR_OK, OAFS_ERR_CLAMPED, or < 0; a1 = new_cursor
+  Notes:    Clamps out-of-range targets to 0 or EOF and returns CLAMPED.
+
+oafs_file_tell
+  Inputs:   a0 = file
+  Outputs:  a0 = ERR_OK, a1 = cursor, a2 = cur_lba (zero-I/O)
+
+oafs_file_stat
+  Inputs:   a0 = file
+  Outputs:  a0 = ERR_OK or < 0, a1 = size_bytes, a2 = block_count
+  Notes:    Preserves file->cursor and file->cur_lba.
+
+oafs_file_truncate
+  Inputs:   a0 = file
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    Truncates file at file->cursor and frees any trailing blocks.
+
+
+5. DIRECTORY FUNCTIONS (oafs_dir.S)
+-----------------------------------
+
+Iteration (tombstones skipped automatically):
+
+oafs_dir_rewind
+  Inputs:   a0 = dir_file
+  Outputs:  a0 = ERR_OK or < 0 (seeks dir_file to offset 0)
+
+oafs_dir_read
+  Inputs:   a0 = dir_file, a1 = name_buf (48 B, or 0 to skip)
+  Outputs:  a0 = ERR_OK or OAFS_ERR_NOT_FOUND (EOF) or < 0;
+            a1 = head_lba, a2 = flags, a3 = file_type
+
+Entry manipulation (each rewinds dir_file to 0 before and after):
+
+oafs_dir_open
+  Inputs:   a0 = dir_file, a1 = out_file (out), a2 = name_cstr
+  Outputs:  a0 = ERR_OK or < 0, a1 = flags, a2 = file_type
+
+oafs_dir_create
+  Inputs:   a0 = dir_file, a1 = out_file (out, or 0), a2 = name_cstr,
+            a3 = flags (0 or OAFS_FLAG_DIR), a4 = file_type (FourCC)
+  Outputs:  a0 = ERR_OK or < 0 (OAFS_ERR_EXISTS if duplicate)
+
+oafs_dir_delete
+  Inputs:   a0 = dir_file, a1 = name_cstr
+  Outputs:  a0 = ERR_OK or < 0 (OAFS_ERR_NOT_EMPTY for non-empty subdir)
+
+oafs_dir_rename
+  Inputs:   a0 = dir_file, a1 = old_name_cstr, a2 = new_name_cstr
+  Outputs:  a0 = ERR_OK or < 0 (same name is a no-op)
+
+oafs_dir_set_type
+  Inputs:   a0 = dir_file, a1 = name_cstr, a2 = file_type (FourCC)
+  Outputs:  a0 = ERR_OK or < 0
+
+
+6. DEBUG LOGGING (oafs_log.S)
+-----------------------------
+
+oafs_set_log_level
+  Inputs:   a0 = level (0=NONE, 1=ERROR, 2=OPS, 3=IO)
+  Outputs:  a0 = ERR_OK or ERR_INVALID_ARG
+  Notes:    Controls serial debug output (BIOS_SERIAL_WRITE). No-op when
+            lib/oafs is built with OAFS_DISABLE_LOGGING.
+
+
+SEE ALSO
+--------
+  `help oafs-format`
+  `help paths-api`
+  `help bios-sd`
+  `help dos-abi`

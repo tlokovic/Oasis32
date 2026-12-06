@@ -15,7 +15,7 @@ Oasis32 intentionally combines the simple architecture of a 1980s computer (sing
 
 The goal is *not* to converge on mainstream standards like C, POSIX, UNIX, or FAT32. Instead, Oasis32 is a foundation for exploring a from-scratch homebrew software stack, including custom BIOS, OS, filesystem, tools, languages, and applications. It currently requires cross-assembling from modern hosts, but the long-term aspiration is a self-hosted machine that can be programmed entirely on its own.
 
-Like the Commodore 64 and other classic computers, Oasis32 comes with a complete [Programmers Reference](docs/ProgrammersReference.md) that tells you everything you need to know to program the machine, from the ground up.
+Oasis32 comes with a complete [on-system ASCII reference manual](docs/helpfiles/toc.txt) covering everything you need to know to use and program the machine, from the ground up.
 
 ## Features
 
@@ -78,7 +78,7 @@ Everything outside `internal/` is the public programmer-facing side of Oasis32; 
 ```text
 Oasis32/
 ├── cmake/                  # Host-side CMake build helpers & Python image/packaging utilities
-├── docs/                   # Public user documentation (Programmer's Reference, DOS, filesystem, serial protocol)
+├── docs/                   # Public user documentation (ASCII helpfiles/ manual, host build guide, roadmaps)
 ├── include/                # Public ABI contract shared by the BIOS and disks
 │   ├── abi/                #   Memory map, ecall IDs, device constants, keycodes, boot header
 │   └── ld/                 #   Shared linker script template
@@ -92,14 +92,14 @@ Oasis32/
 ```
 
 ## Documentation
-* **User documentation (for code that runs on Oasis32)**
-  * [docs/ProgrammersReference.md](docs/ProgrammersReference.md) — everything needed to write software for Oasis32. This also includes, by reference:
+* **User & programmer documentation (ASCII reference manual, designed to live on Oasis32)**
+  * [docs/README.md](docs/README.md) — Documentation index
+  * [docs/helpfiles/toc.txt](docs/helpfiles/toc.txt) — Top-level table of contents covering system architecture (`arch.txt`, `memmap.txt`, `boot.txt`, `video.txt`, `cp437.txt`), BIOS `ecall` ABI (`bios.txt` and per-block `bios-*.txt`), Oasis32 DOS (`dos.txt`, `dos-abi.txt`, `commands.txt`, and per-command helpfiles), and formats/libraries (`oafs-format.txt`, `oafs-api.txt`, `oaxf-format.txt`, `oaxf-api.txt`, `paths.txt`, `paths-api.txt`, `font-format.txt`). This also includes, by reference:
     * **The RISC-V Instruction Set Manual, Volume I, Unprivileged Architecture:** [PDF](https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf) | [Web](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html)
     * **The RISC-V ELF psABI Specification (ILP32):** [PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
-  * [docs/Filesystem.md](docs/Filesystem.md) — OasisFS block-chained hierarchical filesystem specification and RISC-V library API (`lib/oafs`).
-  * [docs/Paths.md](docs/Paths.md) — POSIX-style path syntax, normalization, resolution, and component iteration library (`lib/path`).
-  * [docs/DOS.md](docs/DOS.md) — Oasis32 DOS resident operating system architecture, memory map, syscall ABI, and hosted executable specification.
-  * [docs/SerialTransfer.md](docs/SerialTransfer.md) — Serial transfer protocol specification for bidirectional host ↔ Oasis32 file transfers.
+* **Host tooling & project roadmaps (Markdown)**
+  * [docs/Building.md](docs/Building.md) — Host-side cross-compiling, CMake/CLI workflows, DOS install-bundle packaging, and `tools/oaxf_*.py` serial transfer tools.
+  * [docs/FutureWork.md](docs/FutureWork.md), [docs/SelfHosting.md](docs/SelfHosting.md), [docs/Subprocess.md](docs/Subprocess.md) — Roadmaps and design notes.
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
   * [internal/docs/BootBehavior.md](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.

@@ -10,7 +10,7 @@ DESCRIPTION
 Creates a new empty subdirectory at <path> on the mounted OasisFS user
 volume. The parent directory of <path> must already exist.
 
-Component names may be up to 55 printable ASCII characters and may not
+Component names may be up to 47 printable ASCII characters and may not
 contain '/' or NUL (`help paths`).
 
 EXAMPLES

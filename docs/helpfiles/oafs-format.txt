@@ -1,0 +1,155 @@
+oafs-format ("Oasis Filesystem", OAFS v1 On-Disk Format)
+========================================================
+
+OasisFS (OAFS v1) is a position-agnostic, block-chained hierarchical
+filesystem for 512-byte sector storage media. All multi-byte integers are
+little-endian. Reserved fields must be written as 0x00 and ignored by v1
+readers.
+
+
+1. VOLUME LAYOUT OVERVIEW
+-------------------------
+
+An OAFS volume occupies any contiguous sector region [super_lba, end_lba)
+with super_lba >= 1, data_lba = super_lba + 1, and end_lba = super_lba +
+sector_count (sector_count >= 2). Sectors outside [super_lba, end_lba) are
+never touched. (Oasis32 DOS places its read-only install volume at LBA 128
+and its read/write user volume at LBA 65536; see `help dos`.)
+
+  LBA super_lba (1 sector = 512 B; super_lba >= 1)
+    +--------------------------------------------------------------------+
+    | OasisFS Superblock ("OAFS", version 1)                             |
+    |   magic, version, flags, sector_count, root_dir_lba,               |
+    |   free_list_lba, first_unchained_lba, volume_label                 |
+    +--------------------------------------------------------------------+
+  LBA data_lba .. first_unchained_lba - 1 (data_lba = super_lba + 1)
+    +--------------------------------------------------------------------+
+    | Chained Block Pool                                                 |
+    |   Every sector belongs to one doubly-linked chain: a regular file, |
+    |   a directory (root or subdir), or the free-block list.            |
+    +--------------------------------------------------------------------+
+  LBA first_unchained_lba .. end_lba - 1
+    +--------------------------------------------------------------------+
+    | Unchained Frontier (untamed space, claimed when free_list_lba == 0)|
+    +--------------------------------------------------------------------+
+
+
+2. SUPERBLOCK FORMAT (super_lba, 512 BYTES)
+-------------------------------------------
+
+  Offset  Size   Type          Field                Description
+  ------  -----  ------------  -------------------  -------------------------
+  0x00      4 B  uint32_t      magic                OAFS_MAGIC (0x5346_414F)
+  0x04      4 B  uint32_t      version              OAFS_VERSION (1)
+  0x08      4 B  uint32_t      flags                Volume flags (0 on fmt)
+  0x0C      4 B  uint32_t      sector_count         Total sectors (>= 2)
+  0x10      4 B  uint32_t      root_dir_lba         Root dir head LBA
+  0x14      4 B  uint32_t      free_list_lba        Free-list head (0=empty)
+  0x18      4 B  uint32_t      first_unchained_lba  High-water mark LBA
+  0x1C     32 B  char[32]      volume_label         NUL-term ASCII (<= 31 B)
+  0x3C    452 B  uint8[452]    reserved             Zeroed on format
+
+Superblock Flags:
+- Bit 0 (OAFS_SUPER_FLAG_READONLY = 0x0000_0001): volume is read-only; all
+  mutating API calls fail immediately with OAFS_ERR_READ_ONLY.
+- Bits 1..31: reserved; must be 0 in v1.
+
+Superblock Validation Rules (data_lba = super_lba + 1, end_lba = super_lba +
+sector_count):
+1. magic == 0x5346_414F and version == 1.
+2. (flags & ~OAFS_SUPER_FLAG_READONLY) == 0.
+3. sector_count >= 2, end_lba does not wrap u32, and end_lba <= card sectors.
+4. first_unchained_lba >= data_lba + 1 and first_unchained_lba <= end_lba.
+5. root_dir_lba >= data_lba and root_dir_lba < first_unchained_lba.
+6. free_list_lba == 0 or (data_lba <= free_list_lba < first_unchained_lba).
+
+
+3. CHAINED BLOCK FORMAT (data_lba+, 512 BYTES)
+----------------------------------------------
+
+  Offset  Size   Type         Field        Description
+  ------  -----  -----------  -----------  ----------------------------------
+  0x00      4 B  uint32_t     prev_lba     Previous LBA in chain (0 = head)
+  0x04      4 B  uint32_t     next_lba     Next LBA in chain (0 = tail)
+  0x08      4 B  uint32_t     file_offset  Logical byte offset (mult of 496)
+  0x0C      4 B  uint32_t     bytes_used   Valid payload bytes (0..496)
+  0x10    496 B  uint8[496]   data         Payload (OAFS_BLOCK_DATA_SIZE=496)
+
+Chain Invariants:
+1. Every active file or directory owns at least one block (head_lba != 0).
+   An empty file/dir is one block with prev=0, next=0, offset=0, used=0.
+   A file's head_lba never changes for its lifetime.
+2. Interior blocks (next_lba != 0) must have bytes_used == 496. Only the tail
+   block (next_lba == 0) may have 0 <= bytes_used <= 496.
+3. Head block has file_offset == 0; each next block has file_offset + 496.
+4. Doubly-linked symmetry: if A.next_lba == B (B != 0), then B.prev_lba == A,
+   and both lie in [data_lba, first_unchained_lba).
+5. Logical file length is tail.file_offset + tail.bytes_used.
+6. Free-list blocks maintain valid prev_lba/next_lba; file_offset,
+   bytes_used, and data are ignored.
+
+
+4. DIRECTORY FILES AND 64-BYTE ENTRY FORMAT
+-------------------------------------------
+
+Root and subdirectories are ordinary chained files containing packed 64-byte
+directory entries (OAFS_ENTRY_SIZE = 64). Entries may straddle 496-byte block
+boundaries; EOF is end-of-directory (no sentinel entry or header). No '.' or
+'..' entries are stored on disk.
+
+  Offset  Size  Type      Field      Description
+  ------  ----  --------  ---------  ----------------------------------------
+  0x00     4 B  uint32_t  flags      Bit 0: OAFS_FLAG_USED (1 = active)
+                                     Bit 1: OAFS_FLAG_DIR  (1 = subdir)
+                                     Bits 2..31: reserved (0)
+  0x04     4 B  uint32_t  head_lba   Head LBA of file/subdir chain
+  0x08     4 B  uint32_t  file_type  Advisory 4-byte ASCII FourCC (or 0)
+  0x0C     4 B  uint32_t  reserved   Reserved (0)
+  0x10    48 B  char[48]  name       NUL-terminated ASCII (1..47 B, 0-padded)
+
+Filename and Tombstone Rules:
+- Names must be 1..47 printable ASCII bytes (0x20..0x7E) excluding '/'
+  (0x2F), NUL-terminated and zero-padded to 48 bytes.
+- Names are case-sensitive and unique among active entries in a directory.
+- Deleting an entry clears OAFS_FLAG_USED (zeroing the 64-byte slot) without
+  compacting the directory; creation reuses the first tombstone before
+  appending.
+- Advisory file_type FourCC tags: 0 (unspecified; used by Oasis32 DOS),
+  "OA32" (0x3233_414F), "TEXT" (0x5458_4554), "BIN " (0x204E_4942).
+
+
+5. ALLOCATION, RECLAMATION, AND MUTATION ORDER
+----------------------------------------------
+
+- Formatting (O(1)): write one empty root block at data_lba, then write the
+  superblock at super_lba with root_dir_lba = data_lba, free_list_lba = 0,
+  first_unchained_lba = data_lba + 1.
+- Allocate block: pop head of free_list_lba if nonzero; else claim
+  first_unchained_lba if < end_lba; else OAFS_ERR_NO_SPACE.
+- Free chain (head_lba): walk to tail T, link T.next_lba = old_free (and
+  old_free.prev_lba = T if nonzero), clear head_lba.prev_lba = 0, then set
+  superblock free_list_lba = head_lba.
+- Crash-safe order: initialize/flush new blocks before linking them into a
+  file or directory; mark a directory entry unused before freeing its chain;
+  verify a directory has zero active entries before deleting it.
+
+
+6. SUMMARY OF CONSTANTS (lib/oafs/include/oafs.h)
+-------------------------------------------------
+
+  OAFS_MAGIC                0x5346_414F  ASCII "OAFS"
+  OAFS_VERSION              1            Format version 1
+  OAFS_SUPER_FLAG_READONLY  0x0000_0001  Read-only volume flag
+  OAFS_BLOCK_HEADER_SIZE    16           Chained-block header bytes
+  OAFS_BLOCK_DATA_SIZE      496          Payload bytes per block (512 - 16)
+  OAFS_ENTRY_SIZE           64           Directory entry size in bytes
+  OAFS_NAME_MAX_LEN         47           Max filename length (excluding NUL)
+  OAFS_LABEL_MAX_LEN        31           Max label length (excluding NUL)
+
+
+SEE ALSO
+--------
+  `help oafs-api`
+  `help paths`
+  `help bios-sd`
+  `help dos`
