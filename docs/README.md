@@ -16,3 +16,4 @@ The user- and programmer-facing reference documentation lives in [`docs/helpfile
 - [`docs/FutureWork.md`](FutureWork.md) — Cleanup roadmap, testing milestones, and upcoming features
 - [`docs/SelfHosting.md`](SelfHosting.md) — Self-hosting roadmap and architecture notes
 - [`docs/Subprocess.md`](Subprocess.md) — DOS scripting, chaining, and subprocess design options
+- [`docs/DigitalAudio.md`](DigitalAudio.md) — Digital PCM audio BIOS ABI and `.wav` format proposal
