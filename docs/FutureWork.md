@@ -1,46 +1,30 @@
 # Oasis32 Future Work & Cleanup Roadmap
 
-This document tracks cross-cutting engineering improvements, testability/decomposition refactorings, code-size optimizations, and latent bugs discovered across the codebase.
+This document tracks cross-cutting engineering improvements, testability/decomposition refactorings, code-size optimizations, latent bugs, and upcoming features across the codebase—ordered in recommended execution sequence.
 
 **Guiding priorities:** **Reliability/Testability > Code Size (512 KB RAM total; 64 KB DOS budget) >> Code Reuse.**
 
-**Recommended foundation sequence** (tackle incrementally, with manual verification after each step):
-1. **Build/ELF hygiene + DOS guard** (Section 2): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
-2. **Unified `disks/test_suite` foundation** (Section 3): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
-3. **Latent bugs & incremental subsystem side-quests** (Sections 1 & 4): Fix the 4 latent bugs, then extract and test one subsystem seam at a time.
+**Recommended sequence** (tackle incrementally, with manual verification after each step):
+1. **Build/ELF hygiene + DOS guard** (Section 1): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
+2. **Unified `disks/test_suite` foundation** (Section 2): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
+3. **High-priority changes & latent bugs** (Section 3): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
+4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`page`, `/cmdq.txt`, serial counters, `sysinfo`), pulling opportunistically from **Section 5** whenever modifying a subsystem.
 
 ---
 
-## 1. Latent Bugs & Edge-Case Hazards (Fix Soon)
+## 1. Build, Linker & 64 KB DOS RAM Hygiene (High Leverage)
 
-Concrete bugs, drift, or overflow hazards spotted during codebase audit:
-
-- [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
-  - Active directory entry validation is duplicated 4× (`.Ldir_find_entry:90-98`, `oafs_dir_read:199-207`, `oafs_dir_create:442-454`, `oafs_dir_rename:822-827`) and has already drifted: `oafs_dir_create` and `oafs_dir_rename` omit the reserved-flag check (`~(OAFS_FLAG_USED | OAFS_FLAG_DIR)`) that the other two perform. Consolidate into one helper.
-- [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
-  - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
-  - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
-- [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`, `cmd.S`)**
-  - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, OAEX_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
-  - `addi t0, s2, 495` (`cmd.S:1650-1658`, `cmd_dl` block count) wraps if `total_size > 0xFFFFFE10`.
-- [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
-  - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
-
----
-
-## 2. Build, Linker & 64 KB DOS RAM Hygiene (High Leverage)
-
+- [ ] **Add build-time size reporting**
+  - `.map` and `.dis` files are generated, but builds do not print `--print-memory-usage` or a per-symbol size breakdown.
+  - Add `-Wl,--print-memory-usage` for immediate per-region `Used / Total / %` console output on every build, plus a `POST_BUILD` `.size.txt` report (from `objdump -h` / `nm --size-sort`) showing `.text`/`.rodata`/`.data`/`.bss`, DOS stack headroom before `0x20010000`, and top largest symbols so before/after diffs are exact from the very first cleanup.
 - [ ] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
   - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
-  - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained).
+  - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
   - **Impact:** Strips unused routines currently linked into DOS's 64 KB RAM (`oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`, `oafs_disk_set_flags`, `oaxf_recv_begin`, `str_toupper`, `path_is_absolute`), strips dead BIOS code (`boot_probe_sd`, `boot_serial_read_buf`), and allows unit tests to link individual BIOS `.o` files cleanly without pulling in unrelated MMIO/ISR code.
 - [ ] **Enforce the 64 KB DOS RAM ceiling at link time**
   - `disks/dos` currently links with `include/ld/sd_payload.ld.S` (`USER_RAM LENGTH = 456 KB`), while `main.S:32` sets `sp = OAEX_RAM_BASE` (`0x20010000`). Add a DOS-specific linker assertion (`ASSERT(__bss_end + MIN_STACK <= OAEX_RAM_BASE)`) so DOS cannot silently overflow into its own stack or OAEX RAM.
 - [ ] **Disable OAFS debug logging in DOS**
   - `OAFS_DISABLE_LOGGING` is never defined in the build. DOS links all of `oafs_log.S` (~260 lines + `.data`/`.rodata`) plus ~20 inline `OAFS_LOG0/1/2` expansions (11–18 instructions + `.rodata` string each). Provide a non-logging OAFS build/target for DOS.
-- [ ] **Add build-time size reporting (0 bytes target RAM)**
-  - `.map` and `.dis` files are generated, but builds do not print `--print-memory-usage` or a per-symbol size breakdown.
-  - Add `-Wl,--print-memory-usage` for immediate per-region `Used / Total / %` console output on every build, plus a `POST_BUILD` `.size.txt` report (from `objdump -h` / `nm --size-sort`) showing `.text`/`.rodata`/`.data`/`.bss`, DOS stack headroom before `0x20010000`, and top largest symbols so before/after diffs are exact.
 - [ ] **Reclaim additional DOS RAM if needed**
   - `disks/dos/banner.S` (`banner.txt`) keeps **4,299 B** in resident `.rodata` forever despite only printing once at boot.
   - Transient `.bss` buffers `launch_io_buf` (512 B) + `launch_path_buf` (256 B) and `cmd_io_buf` (516 B) + `cmd_path_buf` (256 B) are never live simultaneously (~1 KB reclaimable).
@@ -48,13 +32,14 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 
 ---
 
-## 3. Test Harness Architecture & Assembly Safety Net
+## 2. Test Harness Architecture & Assembly Safety Net
 
-- [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` disk image**
-  - Keep a **single bootable test disk image** (`disks/test_suite`) containing modular per-subsystem `*_test.S` files, structured in **two execution tiers**:
-    1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test`, `oaxf_test`, pure `oafs` validators, and pure DOS/BIOS seams. Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
+- [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` runner with subsystem tests**
+  - **Co-located unit tests (linked into `test_suite`, excluded from production targets):** Following the `lib/font/src/font_test.S` pattern, keep each subsystem's `*_test.S` alongside its implementation (`lib/<name>/`, `disks/dos/`, `internal/bios/`) and link them into `disks/test_suite`, which acts as the runner calling each subsystem's test entry point. Migrate existing `strings_test.S`, `path_test.S`, and `oafs_test.S` out of `disks/oafs_test/` into their respective `lib/` directories.
+  - **Two execution tiers inside `disks/test_suite`:**
+    1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test`, `font_test`, `oaxf_test`, pure `oafs` validators, and pure DOS/BIOS seams. Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
     2. **Tier 2 — Destructive SD/hardware integration suites (safety-gated):** `oafs_sd_test` runs after Tier 1 *only* if the existing LBA-0 self-boot safety check (`verify_self_boot_image`) confirms the inserted SD card holds `test_suite`. Otherwise prints `[SKIP]` and exits cleanly with Tier 1 results without writing any sectors.
-  - **Swappable output sink (BIOS vs. future DOS `.oaex`):** Route all test output through a shared `test_harness` backed by a tiny swappable sink module (`test_sink_bios.S` for raw BIOS console/serial today; future `test_sink_dos.S` for DOS console scrollback when building individual suites as `.oaex` executables).
+  - **Swappable output sink (compile/link-time BIOS vs. DOS console):** Route all test output through a shared `test_harness` library backed by a compile/link-time selectable sink (`test_sink_bios.S` for raw BIOS console/serial in bootable `disks/test_suite`; future `test_sink_dos.S` for DOS console scrollback when running tests as `.oaex` executables inside DOS).
   - Deduplicate the 3 copy-pasted assertion macro sets (`oafs_test.S:44-64`, `path_test.S:20-49`, `strings_test.S:16-45`) into `test_harness`, and remove `path_test.S`'s local `ptest_strcpy`/`ptest_strlen` copies.
 - [ ] **Add an ABI-checking call trampoline to the test harness**
   - All tests currently invoke functions via bare `call <fn>`, and most test functions only use `s0`–`s4` (leaving `s6`–`s11` unguarded).
@@ -68,7 +53,64 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 
 ---
 
-## 4. Decomposition & Testability Opportunities by Subsystem
+## 3. High-Priority Changes & Latent Bugs
+
+High-priority foundational changes plus concrete bugs, drift, or overflow hazards spotted during codebase audit:
+
+- [ ] **`OAFS` half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
+  - **Breaking On-disk change:** On every file/directory head block (`file_offset == 0`), store `prev_lba = tail_lba` (pointing to itself for a 1-block chain) while keeping `tail.next_lba = 0` as the universal EOF sentinel. Interior blocks (`file_offset > 0`) keep normal `prev_lba` links; backward seek stops at `file_offset == 0` without following `head.prev_lba`. Free-list chains remain plain singly/doubly-linked lists from `free_list_lba`.
+  - **Handle change (`lib/oafs`):** Add `head_lba` to `oafs_file` (growing from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat` and `oafs_file_seek(SEEK_END)` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
+  - **Write amortization & crash ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`).
+  - **Payoff:** Unlocks fast `ls -l` in DOS, instant `End` / byte-total stats in `page`, and $O(1)$ file deletion and truncation.
+  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`), `cmake/pack_boot_bundle.py`, `docs/Filesystem.md`, and `disks/oafs_test/`.
+- [ ] **`ls -l` long-listing support in `Oasis32 DOS`**
+  - Leverage $O(1)$ `oafs_file_stat` (enabled by the `OAFS` half-ring above) to display per-entry byte sizes (and type/directory indicator) in `ls -l [path]`.
+- [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
+  - Active directory entry validation is duplicated 4× (`.Ldir_find_entry:90-98`, `oafs_dir_read:199-207`, `oafs_dir_create:442-454`, `oafs_dir_rename:822-827`) and has already drifted: `oafs_dir_create` and `oafs_dir_rename` omit the reserved-flag check (`~(OAFS_FLAG_USED | OAFS_FLAG_DIR)`) that the other two perform. Consolidate into one helper.
+- [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
+  - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
+  - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
+- [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`, `cmd.S`)**
+  - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, OAEX_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
+  - `addi t0, s2, 495` (`cmd.S:1650-1658`, `cmd_dl` block count) wraps if `total_size > 0xFFFFFE10`.
+- [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
+  - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
+
+---
+
+## 4. Feature & Tooling TODOs
+
+- [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
+  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
+  - **Wrapping modes:**
+    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
+    - **`--wrap`:** Hard-wrap by character at column 80.
+    - **`--wordwrap`:** Wrap on whitespace at column 80.
+  - **UI (80×60 text mode, DOS GUI disabled):**
+    - **Rows 0–58 (59 rows):** Scrollable file viewport.
+    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (`argv[1]`, not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (so page 1 shows the percentage already on screen and EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat` for now).
+  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
+  - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
+  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
+- [ ] **File-backed command queue (`/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
+  - Standard queue file at `/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/cmdq.txt` at any time.
+  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/cmdq.txt`.
+    - **On non-zero exit status:** Delete/clear `/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
+    - **On zero exit status:** Pop the first non-empty line from `/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
+  - **Safety & edge cases:** Missing or empty `/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
+- [ ] **Serial health counters & higher baud-rate support (`UART0` + OAXF + `sysinfo`)**
+  - **BIOS `UART0` hardware error counters (USB DPRAM `0x5010_0400+`):** Inspect PL011 `UART_DR` bits `[11:8]` (`OE` overrun = software couldn't keep up, `FE` framing = wiring/baud noise, `BE` break) inside `uart0_read` / `uart0_try_read` (~2 instructions on the happy path; zero contention on Core 0) and accumulate per-boot counts.
+  - **OAXF CRC/NAK retry counters:** Track BIOS boot/write-SD retries (`internal/bios/src/oaxf_rx.S`) in BIOS USB DPRAM, and optionally DOS `dl`/`ul` retries (`lib/oaxf`) in DOS state (plus host-side retry reporting in `oaxf_send.py`).
+  - **Exposure & baud-rate upgrade path:** Expose the BIOS counters via a BIOS `ecall` for `sysinfo` to display, giving objective signal/timing telemetry before bumping `UART0` from `115,200` to `460,800` or `921,600` baud (`IBRD=8, FBRD=35` @ 126 MHz).
+- [ ] **`sysinfo` cold `.oaex` utility (on-machine version & memory layout inspector)**
+  - Implement `sysinfo.oaex` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
+  - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `OAEX_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo.oaex` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
+
+---
+
+## 5. Subsystem Decomposition & Testability (Opportunistic)
+
+Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
 ### `lib/oaxf` (Currently ZERO Automated Tests — Planned `oaxf_test` Tier 1 Suite)
 - [ ] **Unit-test `_oaxf_crc16_update` (`oaxf_internal.S:41-70`)** — standard vectors, incremental chaining, `len == 0`, upper-16-bit masking.
@@ -86,7 +128,7 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
   - Isolate `oafs_file_seek` signed/unsigned target, wrap, and clamping math (`oafs_file.S:684-756, 798-808`).
 - [ ] **Deduplicate internal invariants:**
   - Canonical Cursor Invariant check (copied 3× in `oafs_file.S:308-320, 466-481, 892-904`).
-  - Active directory entry validation (copied 4× in `oafs_dir.S`, see Section 1).
+  - Active directory entry validation (copied 4× in `oafs_dir.S`, see Section 3).
   - LBA range check (`data_lba <= lba < first_unchained_lba`, repeated ~8×).
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
@@ -114,7 +156,7 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
   - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
   - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
 - [ ] **`sd.S` — Extract CSD parser & LBA window math:**
-  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in Section 1.
+  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in Section 3.
   - Extract and deduplicate LBA window narrowing and read/write bounds + translation (`sd_narrow:922-944`, duplicated in `sd_read:692-715` and `sd_write:773-795`).
 - [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
   - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
@@ -127,98 +169,6 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
   - Consolidate identical `main.S:boot_text_puts` (L318–337) and `bootloader.S:boot_dvi_puts` (L1327–1345).
   - Add missing `.type`/`.size` directives to internal helpers in `oaxf_rx.S`.
   - Low priority: `text.S` 80×60 console state machine (`text_putc`, `text_scroll_up`/`down`) could be decoupled from hardcoded buffer addresses if we ever want isolated tests.
-
----
-
-## 5. Feature & Tooling TODOs
-
-- [ ] **`sysinfo` cold `.oaex` utility (on-machine version & memory layout inspector)**
-  - Implement `sysinfo.oaex` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
-  - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `OAEX_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo.oaex` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
-- [x] **Custom font format (`.font`), `lib/font`, `font` loader, and `fontedit` editor (cold `.oaex` utilities in install partition)**
-  - **`.font` file format (`docs/FontFormat.md`):** 8-byte header (`"FONT"` magic `0x544E4F46` LE at `+0x00`, `uint8_t version = 1` at `+0x04`, 3 reserved zero bytes at `+0x05..+0x07`) followed by the raw 2,048-byte (256 glyphs × 8 bytes) font table at `+0x08` matching Video RAM (`FONT_RAM`) layout (total `2,056` bytes, 4-byte aligned).
-  - **`lib/font` (`oasis32_font`) + unit tests:** Shared `font_format.h` header and pure `.font` header writer / buffer validator (`font_format.S`), plus a unit test suite (`lib/font/src/font_test.S`) covering positive and negative cases linked into `disks/oafs_test` (not into the tools).
-  - **`font` tool (`disks/dos/install/font/`, packaged to `/dos/bin/font`):**
-    - `font <file>`: validates a `.font` file and writes it to Video RAM as the active font.
-    - `font --reset`: restores the BIOS-default font (via `BIOS_VIDEO_RESET_FONT`).
-  - **`fontedit <file>` tool (`disks/dos/install/fontedit/`, packaged to `/dos/bin/fontedit`):**
-    - Validates `<file>` up front before entering full-screen mode: if `<file>` exists and fails `.font` validation (or cannot be read), prints an error to the DOS console and exits non-zero immediately.
-    - On startup, resets to the BIOS-standard font (keeping a copy in RAM for the reference grid). If `<file>` exists, loads it as the working font; if not, edits a copy of the BIOS-standard font and only creates `<file>` on save. The working font is live in Video RAM so every pixel edit updates the whole screen immediately (including glyph `0x00`, which is editable freely).
-    - **UI (80×60 text mode; char `0x00` and reverse char `0x00` for pixel cells and 1-cell solid reverse-video borders around each pane; Hardware Sprite 0 mouse cursor; title and region labels rendered in the live edited font for real-time legibility feedback):**
-      - Centered header `"Oasis32 Font Editor"` (row 1).
-      - **Top-left — `"Choose glyph to edit"` / `"(Left-Click or cursor keys)"`:** 16×16 overview grid of all 256 characters with blinking cursor inside an 18×18 bordered box (border cols 13–30, rows 6–23; interior cols 14–29, rows 7–22). Arrow keys or left-click selects the active glyph.
-      - **Top-right (upper) — `"Edit Glyph"` / `"(Left-click draw, Right-click erase)"`:** 8×8 editable pixel grid inside a 10×10 bordered box (border cols 51–60, rows 6–15; interior cols 52–59, rows 7–14). Left-click/drag sets pixels, right-click/drag clears pixels.
-      - **Top-right (lower) — `"Reference Glyph"` / `"(From standard font in BIOS)"`:** 8×8 read-only reference grid showing the BIOS-standard glyph inside a 10×10 bordered box (border cols 51–60, rows 20–29; interior cols 52–59, rows 21–28); mouse ignored.
-      - **Bottom — `"Example text (Mouse wheel to scroll)"`:** 74×23 scrollable sample-text pane embedded via `.incbin` from `disks/dos/install/fontedit/sample_text.txt` inside a 76×25 bordered box (border cols 2–77, rows 33–57; interior cols 3–76, rows 34–56); mouse wheel scrolls.
-      - **Hint/status bar (row 59):** Key hints (`s: Save   Esc: Quit`) and transient save/error status; when unsaved changes exist, pressing `Esc` prompts `"Save changes? (y/n)"` (`y` saves and quits, `n` quits without saving, `Esc` cancels). Quitting leaves the edited font active in Video RAM and cleans up Sprite 0 / cursor state.
-  - **Install partition cleanup:** Remove `/dos/bin/paint` and `/dos/bin/paint.boot` from `disks/dos/CMakeLists.txt` when adding `/dos/bin/font` and `/dos/bin/fontedit`.
-      - <details>
-        <summary>80×60 UI layout mockup (<code>.</code> = empty space, <code>#</code> = reverse empty space)</summary>
-
-        ```text
-        ................................................................................
-        ............................Oasis32 Font Editor.................................
-        ................................................................................
-        .............Choose glyph to edit..................Edit Glyph...................
-        .........(Left-Click or cursor keys).....(Left-click draw, Right-click erase)...
-        ................................................................................
-        .............##################....................##########...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............#................#....................##########...................
-        .............#................#.................................................
-        .............#................#..................Reference Glyph................
-        .............#................#............(From standard font in BIOS).........
-        .............#................#.................................................
-        .............#................#....................##########...................
-        .............#................#....................#........#...................
-        .............#................#....................#........#...................
-        .............##################....................#........#...................
-        ...................................................#........#...................
-        ...................................................#........#...................
-        ...................................................#........#...................
-        ...................................................#........#...................
-        ...................................................#........#...................
-        ...................................................##########...................
-        ................................................................................
-        ......................Example text (Mouse wheel to scroll)......................
-        ................................................................................
-        ..############################################################################..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..#..........................................................................#..
-        ..############################################################################..
-        ................................................................................
-        ................................................................................
-        ```
-
-        </details>
 
 ---
 
