@@ -13,8 +13,14 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 ## 1. Latent Bugs & Edge-Case Hazards (Fix Soon)
 
-Concrete bugs, drift, or overflow hazards spotted during codebase audit:
+Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus high-priority foundational changes):
 
+- [ ] **`OAFS` v2 half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
+  - **Breaking On-disk change:** On every file/directory head block (`file_offset == 0`), store `prev_lba = tail_lba` (pointing to itself for a 1-block chain) while keeping `tail.next_lba = 0` as the universal EOF sentinel. Interior blocks (`file_offset > 0`) keep normal `prev_lba` links; backward seek stops at `file_offset == 0` without following `head.prev_lba`. Free-list chains remain plain singly/doubly-linked lists from `free_list_lba`.
+  - **Handle change (`lib/oafs`):** Add `head_lba` to `oafs_file` (growing from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat` and `oafs_file_seek(SEEK_END)` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
+  - **Write amortization & crash ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`).
+  - **Payoff:** Unlocks fast `ls -l` in DOS, instant `End` / byte-total stats in `page`, and $O(1)$ file deletion and truncation.
+  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`), `cmake/pack_boot_bundle.py`, `docs/Filesystem.md`, and `disks/oafs_test/`.
 - [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
   - Active directory entry validation is duplicated 4× (`.Ldir_find_entry:90-98`, `oafs_dir_read:199-207`, `oafs_dir_create:442-454`, `oafs_dir_rename:822-827`) and has already drifted: `oafs_dir_create` and `oafs_dir_rename` omit the reserved-flag check (`~(OAFS_FLAG_USED | OAFS_FLAG_DIR)`) that the other two perform. Consolidate into one helper.
 - [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
@@ -132,6 +138,18 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 
 ## 5. Feature & Tooling TODOs
 
+- [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
+  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
+  - **Wrapping modes:**
+    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
+    - **`--wrap`:** Hard-wrap by character at column 80.
+    - **`--wordwrap`:** Wrap on whitespace at column 80.
+  - **UI (80×60 text mode, DOS GUI disabled):**
+    - **Rows 0–58 (59 rows):** Scrollable file viewport.
+    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (`argv[1]`, not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (so page 1 shows the percentage already on screen and EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat` for now).
+  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
+  - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
+  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
 - [ ] **File-backed command queue (`/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
   - Standard queue file at `/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/cmdq.txt` at any time.
   - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/cmdq.txt`.
