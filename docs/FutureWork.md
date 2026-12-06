@@ -80,6 +80,9 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 ## 4. Feature & Tooling TODOs
 
+- [ ] **`mv` command (rename / move files and directories)**
+  - Support renaming files and directories (`mv <src> <dst>`).
+  - Note: `lib/oafs` already implements same-directory `oafs_dir_rename(dir_file, old_name, new_name)` (currently stripped from DOS by `--gc-sections`); decide during expansion whether `mv` starts as same-directory rename or also supports cross-directory moves (re-linking `head_lba` across directories, rejecting moving a directory into its own subtree), and whether it should be a DOS built-in or a cold `.oaex` utility backed by a rename/move syscall.
 - [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
   - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
   - **Wrapping modes:**
@@ -178,6 +181,11 @@ Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
+- [ ] **Move `dl` and `ul` out of the DOS kernel into the install filesystem (`/dos/bin/dl`, `/dos/bin/ul`)**
+  - `cmd_dl` and `cmd_ul` in `disks/dos/cmd.S` are the only callers of `lib/oaxf` in DOS. Externalizing them as cold `.oaex` utilities packaged in the install partition lets `disks/dos` drop its `oasis32_oaxf` link dependency completely—reclaiming `cmd_dl`, `cmd_ul`, `dos_print_oaxf_err`, their `.rodata` strings, `cmd_oaxf_sess` (`.bss`), and the entire linked `lib/oaxf` footprint from resident 64 KB `DOS_RAM`.
+  - No bootstrap chicken-and-egg issue: `dl`/`ul` already require a mounted user volume, `install` remains a built-in, and BIOS serial boot/write-SD uses its own independent `oaxf_rx.S`.
+- [ ] **Move `help` out of the DOS kernel into the install filesystem (`/dos/bin/help`)**
+  - Removes `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from resident RAM (we don't need a minimal built-in fallback to steer users toward `install`), and allows expanding `help` (e.g., per-command/topic help) at zero resident RAM cost.
 - [ ] **Disable OAFS debug logging in DOS (~2.2 KB reclaimable)**
   - Kept compiled in for now so toggling `_oafs_log_level` doesn't shift memory layout while `OAFS` changes soak. Once soaked, defining `OAFS_DISABLE_LOGGING` for a non-logging `oasis32_oafs` target reclaims `oafs_log.S` (311 B) + 29 `.rodata.oafs_log.*` strings (734 B) + inline `OAFS_LOG0/1/2` expansions (~1.15–1.2 KB `.text`).
 - [ ] **Share transient `.bss` scratch buffers in DOS (~768 B reclaimable)**
