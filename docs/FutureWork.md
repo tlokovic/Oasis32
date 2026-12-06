@@ -8,7 +8,8 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 1. **Build/ELF hygiene + DOS guard** (Section 1): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
 2. **Unified `disks/test_suite` foundation** (Section 2): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
 3. **High-priority changes & latent bugs** (Section 3): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
-4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`page`, `/cmdq.txt`, serial counters, `sysinfo`), pulling opportunistically from **Section 5** whenever modifying a subsystem.
+4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`mv`, `page`, `/cmdq.txt`, serial counters, `sysinfo`), pulling opportunistically from **Section 6** whenever modifying a subsystem.
+5. **Comprehensive help system** (Section 5, after `page` and `/cmdq.txt`): Refactor user-facing docs into 80-column ASCII `.txt` help topics, bulk-import them into `/dos/helpfiles/`, and externalize `/dos/bin/help` with tail-call delegation to `page`.
 
 ---
 
@@ -111,7 +112,32 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 ---
 
-## 5. Subsystem Decomposition & Testability (Opportunistic)
+## 5. Comprehensive Help System ("Desert Island" On-System Docs)
+
+**Prerequisites:** `page` and `/cmdq.txt` from Section 4 (so `help` can tail-call delegate directly to `page` via `/cmdq.txt`).
+
+Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer-facing reference documentation directly on the machine—with a **single source of truth** (80-column hard-wrapped ASCII `.txt` files) readable identically on Oasis32 and on GitHub.
+
+- [ ] **Refactor user-facing `docs/` into 80-column hard-wrapped ASCII `.txt` help topics**
+  - **Scope (what goes on-machine):** Everything someone sitting at the Oasis32 system needs—memory map, BIOS `ecall` ABI, DOS ABI/syscalls, DOS usage & commands, OAFS filesystem, OAXF serial transfer, path rules, font format, and per-command helpfiles.
+  - **Keep as Markdown (not installed on-machine):** Repo-meta, roadmap, process, and internal BIOS/hardware docs (`FutureWork.md`, `SelfHosting.md`, `internal/docs/*`, plus a Markdown `docs/README.md` index for GitHub navigation).
+  - **Format:** Plain ASCII `.txt`, hard-wrapped to 78–80 columns (RFC style) with 80-column-compatible ASCII diagrams and tables so files render cleanly in `page`, `cat`, `git diff`, and GitHub's `.txt` viewer without needing soft-wrap.
+  - **Decompose monolithic `ProgrammersReference.md` (~136 KB):** Split into focused, navigable topic files (e.g., `memmap.txt`, `bios-video.txt`, `bios-input.txt`, `bios-sd.txt`, `dos-abi.txt`, `oafs.txt`, `oaxf.txt`, `paths.txt`, `font.txt`) with "See also: `help <topic>`" cross-references.
+  - **Entry-point & command topics:** Author `toc.txt` (high-level topic directory), `commands.txt` (summary of built-in and installed commands), and per-command helpfiles (e.g., `ls.txt`, `mv.txt`, `page.txt`, `dl.txt`, `ul.txt`, etc.) under a dedicated directory (e.g., `docs/helpfiles/`).
+- [ ] **Bulk-import helpfiles into the DOS install filesystem (`/dos/helpfiles/`)**
+  - Update `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle`) to bulk-import the ASCII helpfiles directory into `/dos/helpfiles/` (removing the old single `disks/dos/helpfiles/help.txt`) so adding a new topic requires no manual CMake list maintenance.
+- [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold `.oaex`)**
+  - Remove `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from `disks/dos/cmd.S` (reclaiming resident 64 KB `DOS_RAM`; no need to keep a minimal fallback just to steer users toward `install`).
+  - Implement `/dos/bin/help` as a lightweight cold `.oaex` packaged in the install filesystem:
+    - With no argument: resolve `/dos/helpfiles/default.txt`.
+    - With `<topic>`: validate `<topic>` (reject path separators / traversal) and resolve `/dos/helpfiles/<topic>.txt`; if missing, print a friendly error pointing to `help` and exit non-zero.
+    - On success, tail-call delegate to `page /dos/helpfiles/<topic>.txt` via `/cmdq.txt` so users can scroll freely beyond the console scrollback buffer.
+- [ ] *(Future / stretch — not needed initially)* **Interactive topic hyperlinks in `help`**
+  - Someday replace tail-call delegation to `page` with a dedicated `help` viewer that lets the user select/click `help <other_topic>` references as hyperlinks, with a "back to previous topic" history key.
+
+---
+
+## 6. Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
@@ -175,7 +201,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ---
 
-## 6. Additional Memory Savings (If Needed)
+## 7. Additional Memory Savings (If Needed)
 
 Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,016 B / 19.9%** slack above the 4 KB minimum stack).
 
@@ -184,8 +210,8 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 - [ ] **Move `dl` and `ul` out of the DOS kernel into the install filesystem (`/dos/bin/dl`, `/dos/bin/ul`)**
   - `cmd_dl` and `cmd_ul` in `disks/dos/cmd.S` are the only callers of `lib/oaxf` in DOS. Externalizing them as cold `.oaex` utilities packaged in the install partition lets `disks/dos` drop its `oasis32_oaxf` link dependency completely—reclaiming `cmd_dl`, `cmd_ul`, `dos_print_oaxf_err`, their `.rodata` strings, `cmd_oaxf_sess` (`.bss`), and the entire linked `lib/oaxf` footprint from resident 64 KB `DOS_RAM`.
   - No bootstrap chicken-and-egg issue: `dl`/`ul` already require a mounted user volume, `install` remains a built-in, and BIOS serial boot/write-SD uses its own independent `oaxf_rx.S`.
-- [ ] **Move `help` out of the DOS kernel into the install filesystem (`/dos/bin/help`)**
-  - Removes `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from resident RAM (we don't need a minimal built-in fallback to steer users toward `install`), and allows expanding `help` (e.g., per-command/topic help) at zero resident RAM cost.
+- [ ] **Move `help` out of the DOS kernel into `/dos/bin/help` (see Section 5)**
+  - Reclaims `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from resident 64 KB `DOS_RAM` as part of the Comprehensive Help System in Section 5.
 - [ ] **Disable OAFS debug logging in DOS (~2.2 KB reclaimable)**
   - Kept compiled in for now so toggling `_oafs_log_level` doesn't shift memory layout while `OAFS` changes soak. Once soaked, defining `OAFS_DISABLE_LOGGING` for a non-logging `oasis32_oafs` target reclaims `oafs_log.S` (311 B) + 29 `.rodata.oafs_log.*` strings (734 B) + inline `OAFS_LOG0/1/2` expansions (~1.15–1.2 KB `.text`).
 - [ ] **Share transient `.bss` scratch buffers in DOS (~768 B reclaimable)**
@@ -195,7 +221,7 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 ---
 
-## 7. Intentionally Kept Inline / Out of Scope
+## 8. Intentionally Kept Inline / Out of Scope
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
 - **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `splash.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
