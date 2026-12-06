@@ -1,0 +1,44 @@
+ls ("list", DOS built-in tool)
+==============================
+
+USAGE
+-----
+  ls [path]
+
+DESCRIPTION
+-----------
+Lists the entries of a directory on the mounted OasisFS user volume.
+
+If [path] is omitted, `ls` lists the current working directory. If [path]
+refers to a directory, `ls` lists all active entries in that directory. If
+[path] refers to a regular file, `ls` prints the file's basename on a single
+line.
+
+Both absolute paths (starting with '/') and paths relative to the current
+working directory are accepted, including '.' and '..' components.
+
+OUTPUT
+------
+Each entry is printed on its own line in on-disk directory order. Subdirectory
+names are printed with a trailing '/' to distinguish them from regular files.
+An empty directory produces no output.
+
+EXAMPLES
+--------
+  ls                  List the current working directory
+  ls /dos/bin         List installed DOS executables
+  ls ..               List the parent directory
+  ls /dos/assets/banner.txt
+                      Confirm a single file exists and print its basename
+
+ERRORS
+------
+Prints an error message if no formatted OasisFS volume is mounted, if [path]
+is invalid or does not exist, or if more than one path argument is supplied.
+
+SEE ALSO
+--------
+  `help commands`
+  `help cd`
+  `help pwd`
+  `help paths`

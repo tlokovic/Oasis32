@@ -1,0 +1,198 @@
+OASIS32 BIOS ABI AND CALLING CONTRACT
+=====================================
+
+1. INVOKING BIOS SERVICES (ECALL)
+---------------------------------
+
+Oasis32 programs invoke resident BIOS services (and OS extensions) using the
+RISC-V ecall instruction rather than hardcoded System ROM addresses. Load the
+service ID into a7 and up to six arguments into a0-a5, then execute ecall.
+Execution resumes at the next instruction with the result in a0 (and a1-a5
+for multi-return services).
+
+Register Contract (ILP32):
+
+  Register(s)      Role                           Across ecall
+  ---------------  -----------------------------  ---------------------------
+  a7 (x17)         Service ID (0x0000-0x00FF      Caller-saved (reload before
+                   BIOS; 0x0100+ OS)              each ecall)
+  a0-a5 (x10-x15)  Arguments & return values      Caller-saved (non-outputs
+                                                  may be clobbered)
+  a6, t0-t6        Scratch registers              Caller-saved (may clobber)
+  s0-s11           Saved registers                Preserved
+  sp, gp, tp       Stack, global, thread ptrs     Preserved
+  ra (x1)          Return address                 Preserved (unlike call/jal)
+
+Stack, Pointer, and Concurrency Rules:
+- Stack: synchronous ecall uses a small frame on the caller's stack. Before
+  ecall, sp must lie in Public RAM [0x2000_0000, 0x2008_0000), be 16-byte
+  aligned, and have at least 128 bytes of free headroom below it (more for
+  nested OS syscalls).
+- Pointers: non-null data pointers passed to BIOS services must lie entirely
+  within Public RAM [0x2000_0000, 0x2008_0000). Callback pointers passed to
+  BIOS_SYS_SET_OS_ECALL_HANDLER must lie within User SRAM [0x2000_0000,
+  0x2007_2000). Out-of-range pointers return ERR_INVALID_ARG (-2).
+- Background I/O: display refresh and keyboard/mouse capture remain active
+  during all BIOS calls, including blocking waits and SD block I/O.
+
+
+2. RETURN VALUES AND ERROR CODES
+--------------------------------
+
+Except for the four services noted below, every BIOS service returns a signed
+32-bit integer in a0:
+- a0 >= 0: success. Secondary outputs in a1-a5 are valid only when a0 >= 0.
+- a0 < 0: error or non-blocking status (ERR_* in include/abi/bios_abi.h).
+  When a0 < 0, a1-a5 are unspecified.
+
+Callers can test success or failure with a single branch (bltz a0 / bgez a0).
+
+Standard Error Codes (include/abi/bios_abi.h):
+
+  Constant         Value  Meaning and Typical Causes
+  ---------------  -----  ---------------------------------------------------
+  ERR_OK               0  Success (generic return with no scalar output).
+  ERR_UNSUPPORTED     -1  Unknown/unassigned service ID in a7 (or a7 >=
+                          0x0100 with no OS handler registered).
+  ERR_INVALID_ARG     -2  Out-of-range parameter, misaligned address, data
+                          pointer outside Public RAM, or OS handler outside
+                          User SRAM.
+  ERR_EMPTY           -3  Non-blocking read found no data/event available.
+  ERR_BUSY            -4  Non-blocking write could not proceed (buffer full).
+  ERR_IO              -5  Hardware/peripheral I/O error (e.g., SD timeout or
+                          CRC failure).
+  ERR_NO_DEVICE       -6  Removable device absent or not yet initialized.
+
+Exceptions to the Signed Return Convention:
+- Infallible unsigned counters: BIOS_TIME_US (0x50), BIOS_VIDEO_FRAME_COUNT
+  (0x20), and BIOS_VIDEO_WAIT_VSYNC (0x21) cannot fail and return full-width
+  unsigned 32-bit values in a0 (bit 31 legitimately becomes 1). Never test
+  them with bltz; compute elapsed intervals with unsigned subtraction
+  (now - start).
+- Non-returning: BIOS_SYS_REBOOT (0x01) resets the hardware and never
+  returns.
+
+
+3. SERVICE ID BLOCKS AND TOPIC DIRECTORY
+----------------------------------------
+
+The 32-bit unsigned service ID space in a7 is split into:
+- 0x0000_0000-0x0000_00FF (BIOS_SVC_MIN..BIOS_SVC_MAX): Resident BIOS.
+- 0x0000_0100-0xFFFF_FFFF (OS_SVC_BASE+): OS extension handler.
+
+BIOS services are grouped into 16-ID blocks (bits [7:4] = block). Unassigned
+IDs in any block (including 0x90-0xFF) return ERR_UNSUPPORTED (-1).
+
+  Range      Base Constant    Subsystem         Details
+  ---------  ---------------  ----------------  ---------------------
+  0x00-0x0F  BIOS_BLK_SYS     System Control    `help bios-sys`
+  0x10-0x1F  BIOS_BLK_SERIAL  Serial Port       `help bios-serial`
+  0x20-0x2F  BIOS_BLK_VIDEO   Video / VSYNC     `help bios-video`
+  0x30-0x3F  BIOS_BLK_INPUT   Keyboard & Mouse  `help bios-input`
+  0x40-0x4F  BIOS_BLK_SD      SD Card Storage   `help bios-sd`
+  0x50-0x5F  BIOS_BLK_TIME    Monotonic Timer   `help bios-time`
+  0x60-0x6F  BIOS_BLK_AUDIO   Piezo Audio       `help bios-audio`
+  0x70-0x7F  BIOS_BLK_LED     Status LEDs       `help bios-led`
+  0x80-0x8F  BIOS_BLK_TEXT    Text Console      `help bios-text`
+  0x90-0xFF  (reserved)       Future BIOS       --
+
+
+4. EXTENDING ECALL FOR AN OPERATING SYSTEM
+------------------------------------------
+
+An OS in User SRAM can expose syscalls at a7 >= 0x0100 by registering a
+single dispatcher via BIOS_SYS_SET_OS_ECALL_HANDLER (a7 = 0x02;
+`help bios-sys`):
+- Install (a0 != 0): fn_ptr must be 2-byte aligned and in [0x2000_0000,
+  0x2007_1FFE]. Returns ERR_OK, or ERR_INVALID_ARG without changing any prior
+  handler.
+- Clear (a0 = 0): unregisters the handler; a7 >= 0x0100 returns
+  ERR_UNSUPPORTED again.
+
+Handler Entry and Return Contract:
+
+  Register(s)      Entry State                 Handler Responsibility
+  ---------------  --------------------------  ------------------------------
+  a7               Caller service ID (>=0x100) Dispatch or return error.
+  a0-a5            Caller arguments            Read args; return in a0..a5.
+  a6, t0-t6        Unspecified                 Scratch; may clobber.
+  ra               BIOS ecall epilogue         Return via standard ret.
+  sp               Caller sp - 16              Restore to entry value on ret.
+  s0-s11, gp, tp   Caller values               Must preserve per ILP32.
+
+Nested ecall Re-Entrancy:
+
+Each active ecall saves its return state on the caller's stack (16 bytes per
+nesting level), so OS handlers may freely execute nested ecalls to BIOS
+services or re-entrant OS syscalls, provided sufficient stack headroom is
+available. Always exit an OS handler via ret, never a privileged return.
+
+
+5. QUICK REFERENCE CARD (ABI 0.1.0)
+-----------------------------------
+
+Mode: NB = Non-Blocking, B = Blocking. All constants in include/abi/bios_abi.h.
+
+  a7    Service                        Inputs -> Outputs (Mode)
+  ----  -----------------------------  --------------------------------------
+  0x00  BIOS_SYS_VERSION               -> a0=(maj<<16)|(min<<8)|pat (NB)
+  0x01  BIOS_SYS_REBOOT                -> does not return
+  0x02  BIOS_SYS_SET_OS_ECALL_HANDLER  a0=fn_ptr|0 -> ERR_OK (NB)
+  0x10  BIOS_SERIAL_READ               -> a0=byte (B)
+  0x11  BIOS_SERIAL_TRY_READ           -> a0=byte | ERR_EMPTY (NB)
+  0x12  BIOS_SERIAL_WRITE              a0=byte -> ERR_OK (B)
+  0x13  BIOS_SERIAL_TRY_WRITE          a0=byte -> ERR_OK | ERR_BUSY (NB)
+  0x20  BIOS_VIDEO_FRAME_COUNT         -> a0=u32 frames (NB, unsigned)
+  0x21  BIOS_VIDEO_WAIT_VSYNC          -> a0=u32 frames (B, unsigned)
+  0x22  BIOS_VIDEO_RESET_FONT          -> ERR_OK (NB)
+  0x30  BIOS_KEYBOARD_READ             -> a0=key_event (B)
+  0x31  BIOS_KEYBOARD_TRY_READ         -> a0=key_event | ERR_EMPTY (NB)
+  0x32  BIOS_KEYBOARD_FLUSH            -> ERR_OK (NB)
+  0x33  BIOS_KEYBOARD_STATE            a0=dst(8B) -> a0=cnt, a1=mods (NB)
+  0x34  BIOS_KEYBOARD_KEYCODE_TO_ASCII a0=code, a1=mods -> a0=ascii|0 (NB)
+  0x35  BIOS_KEYBOARD_SET_REPEAT       a0=delay, a1=rate -> ERR_OK (NB)
+  0x36  BIOS_KEYBOARD_GET_REPEAT       -> a0=delay, a1=rate (NB)
+  0x38  BIOS_MOUSE_POS_READ            -> a0=0,a1=x,a2=y,a3=dx,a4=dy,a5=dw (B)
+  0x39  BIOS_MOUSE_POS_TRY_READ        same as 0x38 | ERR_EMPTY (NB)
+  0x3A  BIOS_MOUSE_POS_FLUSH           -> ERR_OK (NB)
+  0x3B  BIOS_MOUSE_BUTTON_READ         -> a0=btn_evt, a1=x, a2=y (B)
+  0x3C  BIOS_MOUSE_BUTTON_TRY_READ     same as 0x3B | ERR_EMPTY (NB)
+  0x3D  BIOS_MOUSE_BUTTON_FLUSH        -> ERR_OK (NB)
+  0x3E  BIOS_MOUSE_STATE               -> a0=buttons, a1=x, a2=y (NB)
+  0x3F  BIOS_MOUSE_SET_POS             a0=x, a1=y -> ERR_OK (NB)
+  0x40  BIOS_SD_STATUS                 -> a0=SD_STATUS_* mask (NB)
+  0x41  BIOS_SD_INIT                   -> ERR_OK (B)
+  0x42  BIOS_SD_READ                   a0=lba, a1=buf -> ERR_OK (B)
+  0x43  BIOS_SD_WRITE                  a0=lba, a1=buf -> ERR_OK (B)
+  0x44  BIOS_SD_CAPACITY               -> a0=ERR_OK, a1=sectors (NB)
+  0x45  BIOS_SD_NARROW                 a0=off, a1=count -> ERR_OK (NB)
+  0x50  BIOS_TIME_US                   -> a0=us_lo, a1=us_hi (NB, unsigned)
+  0x60  BIOS_AUDIO_TONE                a0=freq_hz -> ERR_OK (NB)
+  0x70  BIOS_LED_WRITE                 a0=idx(0..2), a1=0|1 -> ERR_OK (NB)
+  0x71  BIOS_LED_READ                  a0=idx(0..2) -> a0=0|1 (NB)
+  0x80  BIOS_TEXT_CLEAR                -> ERR_OK (NB)
+  0x81  BIOS_TEXT_PUTC                 a0=ch -> ERR_OK (NB)
+  0x82  BIOS_TEXT_PUTS                 a0=cstr -> ERR_OK (NB)
+  0x83  BIOS_TEXT_SET_CURSOR_POS       a0=col, a1=row -> ERR_OK (NB)
+  0x84  BIOS_TEXT_GET_CURSOR_POS       -> a0=col, a1=row (NB)
+  0x85  BIOS_TEXT_SET_CURSOR_STATE     a0=vis, a1=frames -> ERR_OK (NB)
+  0x86  BIOS_TEXT_SCROLL_UP            a0=lines -> ERR_OK (NB)
+  0x87  BIOS_TEXT_SCROLL_DOWN          a0=lines -> ERR_OK (NB)
+  0x88  BIOS_TEXT_SET_ATTR             a0=attr(0|1) -> ERR_OK (NB)
+  0x89  BIOS_TEXT_GET_ATTR             -> a0=attr(0|1) (NB)
+
+
+SEE ALSO
+--------
+  `help arch`
+  `help memmap`
+  `help dos-abi`
+  `help bios-sys`
+  `help bios-serial`
+  `help bios-video`
+  `help bios-input`
+  `help bios-sd`
+  `help bios-time`
+  `help bios-audio`
+  `help bios-led`
+  `help bios-text`

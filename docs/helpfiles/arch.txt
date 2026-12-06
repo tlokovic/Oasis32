@@ -1,0 +1,171 @@
+OASIS32 SYSTEM ARCHITECTURE
+===========================
+
+1. CPU AND INSTRUCTION SET ARCHITECTURE
+---------------------------------------
+
+Oasis32 presents a single-core, single-threaded, 32-bit little-endian RISC-V
+processor in a flat 32-bit physical address space with no virtual memory or
+address translation.
+
+  Property            Specification
+  ------------------  -------------------------------------------------------
+  Word Width          32-bit (XLEN = 32), little-endian
+  Execution Model     Single-core, single-threaded, flat address space
+  System Clock        126 MHz nominal (~7.94 ns per cycle)
+  ISA String          RV32IMAC_Zifencei
+  Calling Convention  RISC-V ILP32 (x0-x31, 16-byte stack alignment)
+
+Supported Extensions (RV32IMAC_Zifencei):
+
+  Ext       Role on Oasis32
+  --------  -----------------------------------------------------------------
+  RV32I     Base 32-bit integer instructions, including ecall for BIOS and OS
+            services.
+  M         Hardware integer multiply and divide (mul, mulh*, div, divu, rem,
+            remu).
+  A         Standard atomic memory operations (lr.w, sc.w, amo*).
+  C         16-bit compressed instructions; instruction addresses are 2-byte
+            aligned.
+  Zifencei  Instruction-fetch synchronization (fence.i). Required after
+            writing machine code into Public RAM before jumping to it.
+
+Excluded Instructions and Timing:
+
+- Excluded extensions: Zicsr (CSR instructions), privileged instructions
+  (such as mret and wfi), floating-point (F/D), and vendor extensions are not
+  part of the Oasis32 ISA contract.
+- Timing independence: do not rely on instruction delay loops for real-time
+  pacing. Use BIOS_TIME_US (`help bios-time`) for microsecond timing and
+  BIOS_VIDEO_WAIT_VSYNC (`help bios-video`) for 60 Hz frame pacing.
+
+
+2. HARDWARE OVERVIEW (PROGRAMMER'S VIEW)
+----------------------------------------
+
+Oasis32 exposes two direct memory regions (User SRAM and Public Video RAM;
+see `help memmap`) and a resident BIOS that abstracts all I/O peripherals
+behind ecall (`help bios`).
+
+                     +------------------------------------+
+                     |         Oasis32 32-bit CPU         |
+                     |     RV32IMAC_Zifencei @ 126 MHz    |
+                     +---------+----------------+---------+
+                               |                |
+             Direct Load/Store |                | ecall (a7 = Service ID)
+                               v                v
+  +-------------------------------------+  +--------------------------------+
+  |         512 KB Public SRAM          |  |     Resident System BIOS       |
+  |                                     |  |                                |
+  |  +-------------------------------+  |  |  * System Control & OS Hook    |
+  |  | User SRAM (456 KB)            |  |  |  * Serial Port (UART0)         |
+  |  | Code, Data, Heap, Stack       |  |  |  * Keyboard & Mouse (Buffered) |
+  |  +-------------------------------+  |  |  * SD Card Storage (512 B LBA) |
+  |                                     |  |  * Monotonic 64-bit Timer      |
+  |  +-------------------------------+  |  |  * Piezo Audio (16-20,000 Hz)  |
+  |  | Public Video RAM (56 KB)      |  |  |  * Status LEDs (R/G/B)         |
+  |  | Bitmap, Font, Text & Attr,    |<--->|  * Video Sync & Font Reset     |
+  |  | Control, & Hardware Sprites   |  |  |  * Text Console & Blink Cursor |
+  |  +---------------+---------------+  |  +--------------------------------+
+  +------------------|------------------+
+                     | Autonomous Scanout (Zero CPU Overhead)
+                     v
+      +------------------------------+
+      |   640x480 @ 60 Hz Display    |
+      |  Bitmap + 80x60 Text Overlay |
+      |  + 16 Masked 16x16 Sprites   |
+      +------------------------------+
+
+Subsystem Summary:
+
+  Subsystem   Capabilities                            Interface
+  ----------  --------------------------------------  -----------------------
+  User RAM    456 KB contiguous R/W/X SRAM            Direct load/store/exec
+  Display     640x480 1 bpp bitmap, 80x60 text with   Direct Video RAM +
+              reverse attr, 256-glyph 8x8 font, 16    `help bios-video`
+              masked 16x16 sprites (111 patterns)
+  Console     Managed 80x60 cursor, \n/\r/\b, wrap,   `help bios-text`
+              scroll, and blinking hardware cursor
+  Keyboard    32-event queue, keycodes, modifiers,    `help bios-input`
+              6-key snapshot, ASCII map, key repeat
+  Mouse       Screen-space 0..639 x 0..479, 16-event  `help bios-input`
+              pos/button queues, live state, warp
+  SD Card     Raw 512-byte LBA read/write, capacity,  `help bios-sd`
+              hot-swap status, LBA window narrowing
+  Serial      115,200 baud, 8N1, no flow control      `help bios-serial`
+  Timer       64-bit monotonic 1 MHz counter (1 us)   `help bios-time`
+  Audio       Square-wave piezo (16-20,000 Hz, 0=off) `help bios-audio`
+  LEDs        Red, Green, and Blue indicator LEDs     `help bios-led`
+  System      BIOS version, reset, OS ecall hook      `help bios-sys`
+
+Display refresh and background input capture run autonomously with no polling
+overhead on user code.
+
+
+3. EXECUTION RULES AND BOUNDARIES
+---------------------------------
+
+Oasis32 runs programs directly on the CPU without virtual memory or runtime
+memory protection. The boundary between software and the BIOS is maintained
+by architectural contract.
+
+Permitted Operations:
+- Execute any RV32IMAC_Zifencei instruction in User SRAM or Public Video RAM
+  (execute fence.i after writing machine code before jumping to it).
+- Read and write anywhere in User SRAM and Public Video RAM (`help memmap`).
+- Invoke BIOS services (a7 = 0x0000-0x00FF) and OS services (a7 >= 0x0100)
+  via ecall.
+- Register an OS ecall dispatcher in User SRAM via
+  BIOS_SYS_SET_OS_ECALL_HANDLER (`help bios-sys`).
+
+Prohibited Operations:
+- Do not execute instructions outside RV32IMAC_Zifencei. Trap vectors,
+  interrupt masks, and CSRs belong exclusively to the BIOS.
+- Do not read, write, or jump to addresses outside User SRAM and Public
+  Video RAM. Never hardcode BIOS addresses or perform direct MMIO.
+- Do not pass out-of-range pointers to BIOS services. Data pointers must lie
+  within [0x2000_0000, 0x2008_0000); OA32 boot headers and the OS ecall
+  handler must lie within User SRAM [0x2000_0000, 0x2007_2000). Out-of-range
+  pointers are rejected with ERR_INVALID_ARG.
+
+Violating these rules results in undefined behavior (stalled input, corrupted
+display scanout, or a crash). Software that follows them remains portable
+across BIOS updates, including any future hardware-enforced protection.
+
+
+4. INTERRUPT TRANSPARENCY AND RUNTIME FAULTS
+--------------------------------------------
+
+Transparent Background Servicing:
+
+Display refresh, keyboard/mouse capture, and key repeat are invisible to
+running programs:
+- All general-purpose registers (x1-x31) and pc are preserved across
+  background interrupts.
+- Background interrupts run on a private BIOS stack and never touch the
+  program's sp. (Explicit ecall invocations do use a small frame on the
+  caller's stack; see `help bios`.)
+
+Synchronous Runtime Faults:
+
+If software triggers a synchronous exception other than ecall (such as an
+illegal instruction, misaligned access, or access fault), the BIOS catches
+the trap, prints a report on the serial port, and halts until Reset:
+
+  [BIOS FATAL] Unhandled sync trap:
+    mcause=0x00000002 mepc=0x20000148 mtval=0x00000000
+
+  Field   Meaning
+  ------  -------------------------------------------------------------------
+  mcause  RISC-V exception code: 0x2 = illegal instruction, 0x4/0x6 =
+          misaligned load/store, 0x5/0x7 = load/store access fault.
+  mepc    Address of the faulting instruction in Public RAM.
+  mtval   Faulting memory address or instruction encoding (0 if unavailable).
+
+
+SEE ALSO
+--------
+  `help memmap`
+  `help boot`
+  `help bios`
+  `help video`

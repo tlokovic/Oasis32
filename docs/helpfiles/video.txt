@@ -1,0 +1,250 @@
+OASIS32 VIDEO SUBSYSTEM AND DISPLAY PROGRAMMING
+===============================================
+
+1. UNIFIED DISPLAY ARCHITECTURE
+-------------------------------
+
+Oasis32 drives a fixed 640x480 @ 60 Hz 1-bit monochrome display
+(VIDEO_WIDTH = 640, VIDEO_HEIGHT = 480, VIDEO_REFRESH_HZ = 60 in
+include/abi/devices.h). Scanout and compositing run autonomously with zero
+CPU overhead by reading the 56 KB Public Video RAM block (`help memmap`).
+
+There is no mode switching between text and graphics. On every active
+scanline (y = 0..479), the display subsystem composites four fixed layers:
+
+  Layer 1 (Bottom):  FRAMEBUF (640x480 1 bpp bitmap)
+                        |
+                        v
+  Layer 2:           Behind-Text Sprites (SPRITE_FLAG_BEHIND_TEXT = 1)
+                        * Active slots composited Slot 15 -> Slot 0
+                        |
+                        v
+  Layer 3:           TEXT_BUF + FONT_RAM + TEXT_ATTR + Hardware Cursor
+                        * Glyph XOR'd with TEXT_ATTR reverse & cursor (^0xFF)
+                        * Resulting 8-pixel slice OR-composited onto scanline
+                        |
+                        v
+  Layer 4 (Top):     In-Front Sprites (SPRITE_FLAG_BEHIND_TEXT = 0)
+                        * Active slots composited Slot 15 -> Slot 0
+                        |
+                        v
+                     640x480 @ 60 Hz Display Output
+
+Resulting Usage Patterns:
+- Pure graphics: leave TEXT_BUF and TEXT_ATTR zero-filled and the hardware
+  cursor hidden. Default glyph 0x00 is all zeros, so line | 0x00 == line.
+- Pure 80x60 text: leave FRAMEBUF zero-filled; only TEXT_BUF/TEXT_ATTR (plus
+  any enabled sprites) are visible.
+- Text-over-graphics: draw in FRAMEBUF while writing HUDs or consoles to
+  TEXT_BUF/TEXT_ATTR. Updating or scrolling text never disturbs FRAMEBUF.
+
+
+2. BITMAP FRAMEBUFFER (FRAMEBUF)
+--------------------------------
+
+FRAMEBUF is a linear 640x480 1 bpp bitmap (38,400 bytes, no row padding):
+
+  Property        Constant             Value
+  --------------  -------------------  --------------------
+  Base Address    VIDEO_FRAMEBUF_BASE  0x2007_2000
+  End Address     VIDEO_FRAMEBUF_END   0x2007_B5FF (incl.)
+  Total Size      VIDEO_FRAMEBUF_SIZE  38,400 B (0x9600)
+  Resolution      VIDEO_WIDTH/HEIGHT   640 x 480 px
+  Row Stride (B)  VIDEO_STRIDE_BYTES   80 B (640 / 8)
+  Row Stride (W)  VIDEO_STRIDE_WORDS   20 words (640 / 32)
+
+Coordinates, Polarity, and Bit Order:
+- Origin (0, 0) is top-left; (639, 479) is bottom-right.
+- Polarity: 1 = white (lit), 0 = black (dark).
+- LSB-left bit order: within each byte, bit 0 (0x01) is the leftmost pixel
+  and bit 7 (0x80) is the rightmost pixel. Because Oasis32 is little-endian,
+  within any aligned 32-bit word bit 0 is leftmost and bit 31 is rightmost.
+
+  Scanline y starts at: VIDEO_FRAMEBUF_BASE + y * 80
+
+  Byte (x >> 3):   bit 0  bit 1  bit 2  bit 3  bit 4  bit 5  bit 6  bit 7
+                  +------+------+------+------+------+------+------+------+
+  Screen X:       | 8c+0 | 8c+1 | 8c+2 | 8c+3 | 8c+4 | 8c+5 | 8c+6 | 8c+7 |
+                  +------+------+------+------+------+------+------+------+
+                   left                                              right
+
+Pixel Addressing Formulas (0 <= x <= 639, 0 <= y <= 479):
+- Byte-wise:
+    byte_offset = y * 80 + (x >> 3)    (or (y << 6) + (y << 4) + (x >> 3))
+    byte_addr   = VIDEO_FRAMEBUF_BASE + byte_offset
+    bit_mask    = 1 << (x & 7)
+- Word-wise (32 pixels per aligned lw/sw):
+    word_offset = y * 80 + ((x >> 5) << 2)
+    word_addr   = VIDEO_FRAMEBUF_BASE + word_offset
+    bit_mask    = 1 << (x & 31)
+- Operations: plot white (|= bit_mask), plot black (&= ~bit_mask), invert
+  (^= bit_mask).
+
+Because VIDEO_FRAMEBUF_BASE is 8 KB-aligned and VIDEO_FRAMEBUF_SIZE is 9,600
+words, 32-bit lw/sw loops are 4x faster for full-screen clears or fills.
+FRAMEBUF is scanned out live with no hardware double-buffering; pace full
+redraws with BIOS_VIDEO_WAIT_VSYNC (`help bios-video`).
+
+
+3. FONT_RAM, TEXT_BUF, AND TEXT_ATTR
+------------------------------------
+
+Layer 3 renders an 80x60 grid of 8x8-pixel cells (640x480 px) backed by
+three contiguous buffers:
+
+  Buffer     Address Range (Incl.)    Size (B)  Geometry
+  ---------  -----------------------  --------  -----------------------------
+  FONT_RAM   0x2007_B600-0x2007_BDFF     2,048  256 glyphs x 8 B, glyph-major
+  TEXT_BUF   0x2007_BE00-0x2007_D0BF     4,800  80 x 60 cells (1 B/cell)
+  TEXT_ATTR  0x2007_D0C0-0x2007_E37F     4,800  80 x 60 cells (1 B/cell)
+
+Programmable Font (FONT_RAM):
+- Byte row (0 = top, 7 = bottom) of glyph ch (0x00-0xFF) is at:
+    addr = VIDEO_FONT_RAM_BASE + (ch << 3) + row
+- Bit order is LSB-left (bit 0 = leftmost pixel; 1 = lit, 0 = unlit).
+- At boot and after BIOS_VIDEO_RESET_FONT (`help bios-video`), FONT_RAM holds
+  the default 8x8 IBM CP437 font (`help cp437`). Glyphs 0x00 and 0x20 are
+  all zeros (transparent).
+- Programs may overwrite FONT_RAM at runtime for custom fonts or 8x8 tile
+  maps. See `help font-format` for the on-disk .font file format.
+
+Text Grid (TEXT_BUF) and Attributes (TEXT_ATTR):
+- Cell (col, row) (0 <= col <= 79, 0 <= row <= 59) covers pixels
+  x = col*8..col*8+7, y = row*8..row*8+7 at:
+    cell_offset = row * 80 + col    (or (row << 6) + (row << 4) + col)
+- TEXT_BUF[cell_offset] selects the glyph index (0x00-0xFF).
+- TEXT_ATTR[cell_offset] bits:
+    bit 0   TEXT_ATTR_REVERSE (0x01): 0 = normal, 1 = invert glyph (^ 0xFF).
+    bits 7:1  Reserved; write 0.
+
+Scanline Compositing Formula (per scanline y, column col):
+
+  cell_idx  = (y >> 3) * 80 + col
+  glyph_idx = TEXT_BUF[cell_idx]
+  text_byte = FONT_RAM[(glyph_idx << 3) + (y & 7)]
+  if (TEXT_ATTR[cell_idx] & TEXT_ATTR_REVERSE) text_byte ^= 0xFF
+  if (hardware_cursor_visible_on_cell)         text_byte ^= 0xFF
+  out_byte  = line_byte | text_byte
+
+Consequences:
+- TEXT_ATTR_REVERSE and the hardware cursor invert only text_byte before
+  OR-compositing, never inverting underlying FRAMEBUF or behind-text sprites.
+- Reversing a blank cell (0x00 or ' ') yields 0xFF (solid 8x8 white block),
+  useful for status bars and highlighted menus.
+- When the hardware cursor is visible on a reversed cell, the two XORs cancel
+  and the cell renders in normal polarity so the cursor stays visible.
+- Direct Video RAM writes may be freely mixed with BIOS text services
+  (`help bios-text`).
+
+
+4. HARDWARE SPRITE ENGINE (SPRITE_OAM, SPRITE_PAT, VIDEO_CTRL)
+--------------------------------------------------------------
+
+Oasis32 provides 16 simultaneous 16x16 masked hardware sprites (SPRITE_OAM)
+backed by 111 reusable 16x16 patterns (SPRITE_PAT) and a per-frame control
+register (VIDEO_CTRL). All 16 sprites may overlap on the same scanline with
+no per-scanline limit or flicker.
+
+Sprite Pattern Format (SPRITE_PAT):
+
+Spans 0x2007_E440-0x2007_FFFF (7,104 bytes): SPRITE_PAT_COUNT = 111 patterns
+(indices 0..110), SPRITE_PAT_STRIDE = 64 bytes each. Each 16x16 pattern has
+two 32-byte planes (16 rows x little-endian uint16_t, LSB-left bit 0 = left,
+bit 15 = right):
+
+  Offset        Constant              Size  Layout
+  ------------  --------------------  ----  ---------------------------------
+  +0x00..+0x1F  SPRITE_PAT_PIXEL_OFF  32 B  Pixel plane (rows 0..15, u16 LE)
+  +0x20..+0x3F  SPRITE_PAT_MASK_OFF   32 B  Mask plane  (rows 0..15, u16 LE)
+
+  pixel_row_addr = VIDEO_SPRITE_PAT_BASE + (p << 6) + (r << 1)
+  mask_row_addr  = VIDEO_SPRITE_PAT_BASE + (p << 6) + 32 + (r << 1)
+
+In SPRITE_BLEND_OPAQUE mode ((bg & ~mask) | pixels):
+
+  mask  pixel  Result
+  ----  -----  --------------------------------------------------------------
+  0     0      Transparent (background shows through unchanged)
+  1     0      Opaque black (clears pixel to 0)
+  1     1      Opaque white (sets pixel to 1)
+
+Keep pixel = 0 wherever mask = 0 in opaque mode. In SPRITE_BLEND_OR and
+SPRITE_BLEND_XOR modes, the mask plane is ignored.
+
+OAM Slot Descriptor Format (SPRITE_OAM):
+
+Spans 0x2007_E3C0-0x2007_E43F (128 bytes): SPRITE_OAM_COUNT = 16 slots
+(indices 0..15), SPRITE_OAM_STRIDE = 8 bytes each, at
+VIDEO_SPRITE_OAM_BASE + (s << 3):
+
+  Offset  Constant              Size  Type      Field
+  ------  --------------------  ----  --------  -----------------------------
+  +0x00   SPRITE_OAM_OFF_X       2 B  int16_t   Signed X (-15..639 visible)
+  +0x02   SPRITE_OAM_OFF_Y       2 B  int16_t   Signed Y (-15..479 visible)
+  +0x04   SPRITE_OAM_OFF_PAT     1 B  uint8_t   Pattern index (0..110)
+  +0x05   SPRITE_OAM_OFF_FLAGS   1 B  uint8_t   Flags bitmask (see below)
+  +0x06   (reserved)             2 B  uint16_t  Reserved; write 0
+
+Coordinates outside -15..639 (X) or -15..479 (Y), or pattern indices >= 111,
+are skipped. Because x and y share a 4-byte-aligned word [y:16 | x:16] at
++0x00, both can be updated atomically with a single sw instruction.
+
+Sprite Flags Bitfield (+0x05):
+
+  Bit(s)  Constant                 Meaning
+  ------  -----------------------  ------------------------------------------
+  0       SPRITE_FLAG_ENABLE       1 = visible, 0 = disabled (boot default)
+  1       SPRITE_FLAG_HFLIP        1 = mirror horizontally
+  2       SPRITE_FLAG_VFLIP        1 = mirror vertically
+  3       SPRITE_FLAG_BEHIND_TEXT  0 = Layer 4 (front), 1 = Layer 2 (behind)
+  5:4     SPRITE_BLEND_MASK        0<<4 OPAQUE: (bg & ~mask) | pixels
+                                   1<<4 OR:     bg | pixels
+                                   2<<4 XOR:    bg ^ pixels
+                                   3<<4 reserved (do not use)
+  7:6     (reserved)               Write 0
+
+Priority Order and Mouse Cursor Convention:
+
+Within each sprite layer, slots are drawn from Slot 15 down to Slot 0, so
+lower slot indices appear on top (Slot 0 has highest priority). By
+convention, Sprite 0 with SPRITE_FLAG_BEHIND_TEXT = 0 is used for the
+hardware mouse cursor so it floats above all graphics, text, and sprites.
+
+Video Control Register (VIDEO_CTRL):
+
+Spans 0x2007_E380-0x2007_E3BF (64 bytes). The 32-bit word at
+VIDEO_CTRL_FLAGS_OFF (+0x00) is latched once per frame during VBLANK (leave
+bits [31:5] and bytes +0x01..+0x3F zero):
+
+  Bit  Constant                               Behavior
+  ---  -------------------------------------  -------------------------------
+  0    VIDEO_CTRL_LATCH_OAM_BIT               1 (default): snapshot OAM at
+                                              VBLANK. 0: live per-scanline.
+  1    VIDEO_CTRL_DISABLE_BITMAP_BIT          1: disable Layer 1 (FRAMEBUF).
+  2    VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT  1: disable Layer 2 sprites.
+  3    VIDEO_CTRL_DISABLE_TEXT_BIT            1: disable Layer 3 text/cursor.
+  4    VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT   1: disable Layer 4 sprites.
+
+All five flags take effect cleanly at the next VBLANK without modifying Video
+RAM. Note that LATCH_OAM latches SPRITE_OAM descriptors only, not SPRITE_PAT
+pixel data; for tear-free animation, switch pattern indices or synchronize
+in-place pattern edits with BIOS_VIDEO_WAIT_VSYNC.
+
+
+5. VSYNC SYNCHRONIZATION
+------------------------
+
+The VSYNC frame counter increments at 60 Hz (~16.67 ms/frame) at the start of
+VBLANK. Use BIOS_VIDEO_WAIT_VSYNC (0x21) for blocking tear-free frame pacing,
+or sample BIOS_VIDEO_FRAME_COUNT (0x20) in non-blocking loops. Both return
+infallible unsigned 32-bit counters; compute elapsed frames with unsigned
+subtraction (now - prev) and never test with bltz. See `help bios-video`.
+
+
+SEE ALSO
+--------
+  `help memmap`
+  `help bios-video`
+  `help bios-text`
+  `help cp437`
+  `help font-format`

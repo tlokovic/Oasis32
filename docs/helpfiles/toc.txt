@@ -1,0 +1,42 @@
+OASIS32 HELP: TABLE OF CONTENTS
+===============================
+
+Run `help <topic>` to read a topic.
+
+DOS & COMMANDS
+--------------
+  `help commands`        List of built-in and installed DOS commands
+  `help dos`             DOS shell UI, keyboard controls, disk lifecycle,
+                         and executable launch model
+  `help dos-abi`         Resident DOS syscall interface and OAEX runtime
+
+SYSTEM ARCHITECTURE & MEMORY
+----------------------------
+  `help arch`            CPU (RV32IMAC), hardware overview, execution rules
+  `help memmap`          512 KB address space, User SRAM, DOS RAM, Video RAM
+  `help boot`            OA32 bootable image format, bootloader, _start state
+  `help video`           Display architecture, framebuffer, text, sprites
+
+BIOS SERVICES (ECALL ABI)
+-------------------------
+  `help bios`            BIOS ecall contract, error codes, quick reference
+  `help bios-sys`        System control, version, reboot (0x00-0x0F)
+  `help bios-serial`     Serial port UART0 I/O (0x10-0x1F)
+  `help bios-video`      VSYNC wait and font reset (0x20-0x2F)
+  `help bios-input`      Keyboard and mouse events, keycodes (0x30-0x3F)
+  `help bios-sd`         SD card block storage and LBA window (0x40-0x4F)
+  `help bios-time`       Monotonic microsecond timer (0x50-0x5F)
+  `help bios-audio`      Piezo tone output (0x60-0x6F)
+  `help bios-led`        Status LEDs (0x70-0x7F)
+  `help bios-text`       Text console and hardware cursor (0x80-0x8F)
+
+FORMATS, PROTOCOLS & LIBRARIES
+------------------------------
+  `help oafs-format`     OasisFS (OAFS v1) on-disk filesystem format
+  `help oafs-api`        lib/oafs RISC-V filesystem library API
+  `help oaxf-format`     OAXF v1 serial transfer wire protocol
+  `help oaxf-api`        lib/oaxf RISC-V serial transfer library API
+  `help paths`           Path syntax, normalization, and resolution rules
+  `help paths-api`       lib/path RISC-V path library API
+  `help font-format`     Custom .font binary format and lib/font API
+  `help cp437`           ASCII and default CP437 character set table

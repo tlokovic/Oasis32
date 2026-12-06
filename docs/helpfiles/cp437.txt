@@ -1,0 +1,65 @@
+CP437 ("Code Page 437", ASCII and Default Character Set)
+========================================================
+
+At boot and after BIOS_VIDEO_RESET_FONT (`help bios-video`), FONT_RAM holds
+the 256-glyph 8x8 IBM Code Page 437 (CP437) bitmap font (`help video`).
+
+- Empty/transparent glyphs: 0x00 (NUL), 0x20 (space), and 0xFF (NBSP) have
+  all-zero bitmaps, so they are transparent over FRAMEBUF and behind-text
+  sprites unless inverted by TEXT_ATTR_REVERSE or the hardware cursor.
+- Console control characters: in BIOS_TEXT_PUTC and BIOS_TEXT_PUTS
+  (`help bios-text`), only 0x08 (\b backspace), 0x0A (\n newline), and 0x0D
+  (\r carriage return) act as control characters. All other byte values
+  (0x00-0xFF) are written verbatim to TEXT_BUF. To display the CP437 glyphs
+  at 0x08, 0x0A, or 0x0D, write them directly into TEXT_BUF.
+
+
+1. 7-BIT PRINTABLE ASCII TABLE (0x20-0x7E)
+------------------------------------------
+
+  Hex   +0  +1  +2  +3  +4  +5  +6  +7  +8  +9  +A  +B  +C  +D  +E  +F
+  ----  --  --  --  --  --  --  --  --  --  --  --  --  --  --  --  --
+  0x20  SP  !   "   #   $   %   &   '   (   )   *   +   ,   -   .   /
+  0x30  0   1   2   3   4   5   6   7   8   9   :   ;   <   =   >   ?
+  0x40  @   A   B   C   D   E   F   G   H   I   J   K   L   M   N   O
+  0x50  P   Q   R   S   T   U   V   W   X   Y   Z   [   \   ]   ^   _
+  0x60  `   a   b   c   d   e   f   g   h   i   j   k   l   m   n   o
+  0x70  p   q   r   s   t   u   v   w   x   y   z   {   |   }   ~  DEL
+
+
+2. LOW (0x00-0x1F) AND HIGH (0x80-0xFF) CP437 GLYPH GROUPS
+----------------------------------------------------------
+
+  Range      Group and Notable Glyphs
+  ---------  ----------------------------------------------------------------
+  0x00       Empty / transparent (all-zero 8x8 bitmap).
+  0x01-0x1F  CP437 symbols: smileys (0x01-0x02), card suits (0x03-0x06),
+             bullets (0x07, 0x09), musical notes (0x0D-0x0E), arrows
+             (0x18 up, 0x19 down, 0x1A right, 0x1B left), triangles
+             (0x10-0x11, 0x1E-0x1F). Note: 0x08, 0x0A, 0x0D are control
+             characters in BIOS_TEXT_PUTC.
+  0x7F       House / DEL symbol.
+  0x80-0xAF  Accented Latin letters, currency (cent 0x9B, pound 0x9C, yen
+             0x9D), fractions (1/2 0xAB, 1/4 0xAC), guillemets (0xAE, 0xAF).
+  0xB0-0xDF  Block shading and box drawing:
+               Shading: light 0xB0, medium 0xB1, dark 0xB2
+               Blocks:  full 0xDB, lower 0xDC, left 0xDD, right 0xDE,
+                        upper 0xDF
+               Single box: vert 0xB3, horiz 0xC4, TL 0xDA, TR 0xBF,
+                           BL 0xC0, BR 0xD9
+               Double box: vert 0xBA, horiz 0xCD, TL 0xC9, TR 0xBB,
+                           BL 0xC8, BR 0xBC
+               Plus T-junctions and intersections.
+  0xE0-0xFE  Greek letters and math/UI symbols: alpha 0xE0, beta 0xE1,
+             pi 0xE3, Sigma 0xE4, mu 0xE6, +/- 0xF1, >= 0xF2, <= 0xF3,
+             divide 0xF6, degree 0xF8, middle dot 0xFA, sqrt 0xFB,
+             squared 0xFD, small square 0xFE.
+  0xFF       Non-breaking space (all-zero blank bitmap).
+
+
+SEE ALSO
+--------
+  `help video`
+  `help bios-video`
+  `help bios-text`
+  `help font-format`

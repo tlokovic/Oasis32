@@ -118,18 +118,30 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer-facing reference documentation directly on the machine—with a **single source of truth** (80-column hard-wrapped ASCII `.txt` files) readable identically on Oasis32 and on GitHub.
 
-- [ ] **Refactor user-facing `docs/` into 80-column hard-wrapped ASCII `.txt` help topics**
-  - **Scope (what goes on-machine):** Everything someone sitting at the Oasis32 system needs—memory map, BIOS `ecall` ABI, DOS ABI/syscalls, DOS usage & commands, OAFS filesystem, OAXF serial transfer, path rules, font format, and per-command helpfiles.
-  - **Keep as Markdown (not installed on-machine):** Repo-meta, roadmap, process, and internal BIOS/hardware docs (`FutureWork.md`, `SelfHosting.md`, `internal/docs/*`, plus a Markdown `docs/README.md` index for GitHub navigation).
+- [ ] **Refactor user-facing `docs/` into 80-column hard-wrapped ASCII `.txt` help topics (`docs/helpfiles/`)**
+  - **Scope (what goes on-machine):** Everything someone sitting at the Oasis32 system needs—memory map, BIOS `ecall` ABI, DOS ABI/syscalls, DOS usage & commands, OAFS filesystem, OAXF serial transfer, path rules, font format, library APIs, and per-command helpfiles.
+  - **Keep as Markdown (not installed on-machine):** Repo-meta, roadmap, process, host-side tooling, and internal BIOS/hardware docs (`FutureWork.md`, `SelfHosting.md`, `Subprocess.md`, `Building.md`, `internal/docs/*`, plus a Markdown `docs/README.md` index for GitHub navigation).
   - **Format:** Plain ASCII `.txt`, hard-wrapped to 78–80 columns (RFC style) with 80-column-compatible ASCII diagrams and tables so files render cleanly in `page`, `cat`, `git diff`, and GitHub's `.txt` viewer without needing soft-wrap.
-  - **Decompose monolithic `ProgrammersReference.md` (~136 KB):** Split into focused, navigable topic files (e.g., `memmap.txt`, `bios-video.txt`, `bios-input.txt`, `bios-sd.txt`, `dos-abi.txt`, `oafs.txt`, `oaxf.txt`, `paths.txt`, `font.txt`) with "See also: `help <topic>`" cross-references.
-  - **Entry-point & command topics:** Author `toc.txt` (high-level topic directory), `commands.txt` (summary of built-in and installed commands), and per-command helpfiles (e.g., `ls.txt`, `mv.txt`, `page.txt`, `dl.txt`, `ul.txt`, etc.) under a dedicated directory (e.g., `docs/helpfiles/`).
+  - **Title-line conventions:**
+    - Include semantic disambiguation on the title line (e.g., `DOS built-in tool`, `DOS installed tool`, `Serial transfer format`).
+    - When the topic name is a command, match its actual command-line casing (e.g., `ls`, not `LS`). Capitalized or all-caps is fine for non-command topics.
+    - When the topic name is an acronym or shortened form (`ls`, `df`, `oaxf`, `cp437`), include the expansion in quotes in the parenthetical, e.g., `ls ("list", DOS built-in tool)` or `oaxf ("Oasis Transfer", Serial transfer format)`.
+  - **Tone & style:** Matter-of-fact, clear, and concise—no flowery market-speak, hype, or chipper filler prose. Use proper grammar and (mostly) complete sentences rather than abrupt shorthand or cryptic technospeak; just state the facts cleanly.
+  - **Cross-reference convention:** Always wrap topic references in backticks as `` `help <topic>` `` (e.g., ``See also `help memmap`.``) so they serve as machine-parseable pseudo-hyperlinks for future click-to-navigate and automated topology/dangling-link checks.
+  - **Separation of formats vs. APIs:** Keep on-disk/wire formats separate from RISC-V library APIs (cross-referencing each other), using `-format.txt` / `-api.txt` where helpful.
+  - **Batched execution (review each batch before moving on; do not touch `disks/dos/` until doc refactor is complete):**
+    - [x] **Batch 1 — Style calibration & starter set:** `toc.txt`, `memmap.txt`, `ls.txt` (establish header/section/table/footer conventions, 80-col wrapping, and tone).
+    - [ ] **Batch 2 — System architecture, boot, BIOS overview & video:** `arch.txt`, `boot.txt`, `bios.txt` (calling contract, errors, quick-ref card, and index to all 9 BIOS blocks), `video.txt`, `cp437.txt` (from `ProgrammersReference.md` §§1, 3, 4, 5, App. B, App. C).
+    - [ ] **Batch 3 — BIOS service blocks (one file per `BIOS_BLK_*`):** `bios-sys.txt`, `bios-serial.txt`, `bios-video.txt`, `bios-input.txt` (incl. keycodes/modifiers from App. A), `bios-sd.txt`, `bios-time.txt`, `bios-audio.txt`, `bios-led.txt`, `bios-text.txt` (from `ProgrammersReference.md` §6, App. A).
+    - [ ] **Batch 4 — DOS overview, ABI & per-command helpfiles:** `dos.txt`, `dos-abi.txt`, `commands.txt`, plus remaining 17 per-command files (`cat`, `cd`, `cls`, `df`, `dl`, `font`, `fontedit`, `format`, `help`, `install`, `mkdir`, `pwd`, `restart`, `rm`, `rmdir`, `ul`, `unformat`) from `DOS.md`, `disks/dos/helpfiles/help.txt`, and `cmd.S`.
+    - [ ] **Batch 5 — Formats, protocols & shared library APIs:** `oafs-format.txt`, `oafs-api.txt`, `oaxf-format.txt`, `oaxf-api.txt`, `paths.txt`, `paths-api.txt`, `font-format.txt` (from `Filesystem.md`, `SerialTransfer.md` §§1–8, `Paths.md`, `FontFormat.md`).
+    - [ ] **Batch 6 — Host-side Markdown, index updates & automated audit:** Extract host cross-compiling (`ProgrammersReference.md` §7) and host serial tools (`SerialTransfer.md` §9) into `docs/Building.md`; retire superseded `.md` files; update `docs/README.md` (plus links in root `README.md` and `AGENTS.md`); run an automated check over `docs/helpfiles/*.txt` verifying pure ASCII, <= 80-col line width, zero dangling `` `help <topic>` `` references, and full reachability from `toc.txt` (no orphan files).
 - [ ] **Bulk-import helpfiles into the DOS install filesystem (`/dos/helpfiles/`)**
-  - Update `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle`) to bulk-import the ASCII helpfiles directory into `/dos/helpfiles/` (removing the old single `disks/dos/helpfiles/help.txt`) so adding a new topic requires no manual CMake list maintenance.
+  - Update `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle`) to bulk-import `docs/helpfiles/` into `/dos/helpfiles/` (removing the old single `disks/dos/helpfiles/help.txt`) so adding a new topic requires no manual CMake list maintenance.
 - [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold `.oaex`)**
   - Remove `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from `disks/dos/cmd.S` (reclaiming resident 64 KB `DOS_RAM`; no need to keep a minimal fallback just to steer users toward `install`).
   - Implement `/dos/bin/help` as a lightweight cold `.oaex` packaged in the install filesystem:
-    - With no argument: resolve `/dos/helpfiles/default.txt`.
+    - With no argument: resolve `/dos/helpfiles/toc.txt`.
     - With `<topic>`: validate `<topic>` (reject path separators / traversal) and resolve `/dos/helpfiles/<topic>.txt`; if missing, print a friendly error pointing to `help` and exit non-zero.
     - On success, tail-call delegate to `page /dos/helpfiles/<topic>.txt` via `/cmdq.txt` so users can scroll freely beyond the console scrollback buffer.
 - [ ] *(Future / stretch — not needed initially)* **Interactive topic hyperlinks in `help`**

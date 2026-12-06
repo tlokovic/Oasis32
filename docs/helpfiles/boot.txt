@@ -1,0 +1,183 @@
+OASIS32 BOOT PROCESS AND OA32 IMAGE FORMAT
+==========================================
+
+1. BOOTABLE DISK IMAGE FORMAT (OA32)
+------------------------------------
+
+Oasis32 uses a single raw binary boot format (OA32, conventionally .oa32 or
+.boot) for both raw SD boot disks (starting at LBA 0) and serial transfers.
+Non-bootable disks and OS-loaded executables (such as OAEX under Oasis32 DOS)
+are not required to use this format.
+
+An OA32 image consists of a packed 32-byte little-endian header followed
+immediately by payload_size raw bytes at offset 0x20. Constants are defined
+in include/abi/boot_header.h.
+
+Header Layout (32 bytes, little-endian):
+
+  Offset  Constant                    Size  Type       Field
+  ------  --------------------------  ----  ---------  ----------------------
+  0x00    BOOT_HEADER_OFF_MAGIC        4 B  uint32_t   magic
+  0x04    BOOT_HEADER_OFF_LOAD_ADDR    4 B  uint32_t   load_addr
+  0x08    BOOT_HEADER_OFF_ENTRY_ADDR   4 B  uint32_t   entry_addr
+  0x0C    BOOT_HEADER_OFF_PAYLOAD_SZ   4 B  uint32_t   payload_size
+  0x10    BOOT_HEADER_OFF_CRC32        4 B  uint32_t   crc32
+  0x14    BOOT_HEADER_OFF_RESERVED    12 B  uint8[12]  reserved (zero)
+  0x20    BOOT_HEADER_OFF_PAYLOAD      var  uint8[]    payload
+
+Field Descriptions:
+- magic: BOOT_HEADER_MAGIC = 0x3233_414F (ASCII "OA32": 0x4F, 0x41, 0x33,
+  0x32).
+- load_addr: User SRAM address where payload byte 0 is copied.
+- entry_addr: User SRAM address jumped to after loading completes.
+- payload_size: Payload byte length (total image size minus 32).
+- crc32: IEEE 802.3 CRC-32 (polynomial 0xEDB8_8320, init 0xFFFF_FFFF, final
+  XOR 0xFFFF_FFFF) computed over the payload_size payload bytes.
+- reserved: Must be zero (0x00) in ABI 0.1.0.
+- payload: Raw bytes copied to [load_addr, load_addr + payload_size).
+
+SD Card Sector Mapping:
+
+On an SD card (512-byte sectors), the image starts at LBA 0 with no partition
+table or filesystem wrapper:
+
+  LBA 0 (512 B):  [ 32-byte OA32 Header ][ Payload bytes 0..479 (<= 480 B) ]
+  LBA 1 (512 B):  [ Payload bytes 480..991                                 ]
+    ...
+  LBA N (512 B):  [ Remaining payload bytes ... ][ Zero-padded tail        ]
+  LBA N+1..end:   [ Untouched by BIOS -- free for OS data or filesystem    ]
+
+- Up to 480 payload bytes (BOOT_HEADER_LBA0_PAYLOAD_MAX = 512 - 32) share
+  LBA 0 with the header.
+- A boot image spans (32 + payload_size + 511) / 512 sectors. Trailing bytes
+  in the last sector are zero-padded when written and ignored on boot.
+- Sectors after LBA N are never read or modified by the bootloader.
+
+Validation Rules:
+
+Before jumping to entry_addr or writing an image to SD, the bootloader checks
+all of the following and halts with an error if any check fails:
+1. magic == BOOT_HEADER_MAGIC (0x3233_414F).
+2. payload_size > 0.
+3. load_addr >= USER_RAM_BASE, load_addr < USER_STACK_TOP, and
+   payload_size <= USER_STACK_TOP - load_addr (no wrap-around).
+4. entry_addr >= USER_RAM_BASE, entry_addr < USER_STACK_TOP, and
+   (entry_addr & 1) == 0 (2-byte aligned).
+5. For SD operations, required sectors do not exceed reported card capacity.
+6. Computed IEEE 802.3 CRC-32 over the payload matches header crc32.
+
+Note: .bss is not encoded in the OA32 header; _start must zero it.
+
+
+2. BOOTLOADER AND STARTUP MENU
+------------------------------
+
+Startup Sequence (Power-On / Reset):
+
+- Bootable disk inserted: if an SD card with a valid OA32 header at LBA 0 is
+  present, the bootloader loads the payload, verifies its CRC-32, and
+  launches it automatically without stopping at the menu.
+- No disk or non-bootable disk: if no card is inserted or LBA 0 does not
+  start with an OA32 header, the system enters the interactive boot menu.
+- Boot error: if an OA32 disk has an invalid header, fails to read, or fails
+  CRC-32, the screen clears, an error is printed to both display and serial,
+  the red LED turns on, and the system halts until Reset.
+
+Interactive Boot Menu:
+
+Use Up/Down arrow keys to highlight an option and press Enter:
+
+- Boot from disk: loads, verifies, and launches the OA32 image from the
+  inserted SD card (useful if a card was inserted after reaching the menu).
+- Write disk from serial: receives an OA32 image over UART0 (115,200 baud,
+  8N1, no flow control) via OAXF v1 (`help oaxf-format`), validates its
+  header and CRC-32, and writes it raw starting at LBA 0 (zero-padding the
+  final sector). Returns to the boot menu on success.
+- Boot from serial: receives an OA32 image over UART0 via OAXF v1 directly
+  into User SRAM, verifies its header and CRC-32, and launches it without
+  touching the SD card.
+
+Before the first byte of a serial transfer arrives, press ESC on either the
+Oasis32 keyboard or the serial terminal to cancel back to the menu. Once a
+transfer starts, a stall or retry limit causes the bootloader to send CANCEL
+(0x18) and halt with an error. Press the physical Reset button to recover
+from any bootloader halt.
+
+
+3. GUARANTEED MACHINE STATE AT ENTRY (_start)
+---------------------------------------------
+
+After loading and verifying the payload, the bootloader resets peripherals,
+executes fence.i, sets sp, and jumps to entry_addr.
+
+CPU and Registers:
+
+  Resource         Guaranteed State at Entry
+  ---------------  ----------------------------------------------------------
+  pc               entry_addr from OA32 header (2-byte aligned, in User SRAM)
+  sp (x2)          USER_STACK_TOP (0x2007_2000), 16-byte aligned
+  zero (x0)        Hardwired 0
+  All other GPRs   Unspecified (including ra, gp, tp, a0-a7, s0-s11, t0-t6)
+  Instruction I/D  fence.i has been executed after loading payload
+
+Memory State:
+- [load_addr, load_addr + payload_size) holds the verified payload bytes.
+- All other User SRAM bytes are unspecified.
+- _start is responsible for zeroing [__bss_start, __bss_end) before using
+  uninitialized globals (both symbols are 4-byte aligned in sd_payload.ld.S).
+
+Peripheral and BIOS Handoff State:
+
+  Subsystem        Guaranteed State at Entry
+  ---------------  ----------------------------------------------------------
+  FRAMEBUF         Zero-filled (640x480 black)
+  FONT_RAM         Default 256-glyph 8x8 CP437 font loaded
+  TEXT_BUF/ATTR    Zero-filled (transparent, normal polarity)
+  Text Cursor      (col = 0, row = 0), hidden (vis = 0, blink = 0),
+                   current attribute = TEXT_ATTR_NORMAL (0x00)
+  VIDEO_CTRL       +0x00 = VIDEO_CTRL_LATCH_OAM_BIT (0x01: frame-latched OAM,
+                   all 4 layers enabled); +0x01..+0x3F = 0x00
+  SPRITE_OAM/PAT   Zero-filled (all 16 slots disabled, 111 patterns blank)
+  Keyboard         Event queue empty; repeat = 500 ms delay, 50 ms rate;
+                   live state reflects physically held keys
+  Mouse            Pos/button queues empty; position centered at (320, 240);
+                   live button mask reflects physically held buttons
+  Audio            Silenced (AUDIO_FREQ_OFF = 0)
+  Status LEDs      All three LEDs (Red, Green, Blue) off (0)
+  OS ecall Hook    Cleared (0); a7 >= 0x0100 returns ERR_UNSUPPORTED (-1)
+  Serial Port      Active at 115,200 baud, 8N1; drain stray RX if needed
+  Timer & VSYNC    Free-running since hardware reset (not reset to 0)
+
+SD Card State (Boot-Path Dependent):
+- Booted from SD: card is seated and initialized (SD_STATUS_PRESENT and
+  SD_STATUS_READY are set).
+- Booted over serial: a card may or may not be inserted or initialized.
+- Portable programs should check BIOS_SD_STATUS and call BIOS_SD_INIT if
+  SD_STATUS_READY is clear (`help bios-sd`).
+
+
+4. PROGRAM TERMINATION, EXIT, AND REBOOT
+----------------------------------------
+
+- One-way entry: OA32 payloads are entered via a one-way jump. There is no
+  caller frame and ra is unspecified. Never execute ret from _start or fall
+  off the end of _start. (An OS may define its own exit contract for child
+  programs; see `help dos-abi`.)
+- Idling cleanly: privileged instructions like wfi are excluded. Wait for
+  input (BIOS_KEYBOARD_READ, BIOS_SERIAL_READ), pace with
+  BIOS_VIDEO_WAIT_VSYNC, or sit in a branch-to-self loop; background display
+  refresh and input capture continue running.
+- Software reboot: call BIOS_SYS_REBOOT (a7 = 0x01; `help bios-sys`). It
+  performs a full hardware reset and does not return; all SRAM and Video RAM
+  contents are lost.
+- Hardware Reset button: performs an equivalent full hardware reset at any
+  time, including when halted on a fault.
+
+
+SEE ALSO
+--------
+  `help arch`
+  `help memmap`
+  `help bios`
+  `help dos-abi`
+  `help oaxf-format`
