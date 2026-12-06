@@ -15,7 +15,7 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 Concrete bugs, drift, or overflow hazards spotted during codebase audit (plus high-priority foundational changes):
 
-- [ ] **`OAFS` v2 half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
+- [ ] **`OAFS` half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
   - **Breaking On-disk change:** On every file/directory head block (`file_offset == 0`), store `prev_lba = tail_lba` (pointing to itself for a 1-block chain) while keeping `tail.next_lba = 0` as the universal EOF sentinel. Interior blocks (`file_offset > 0`) keep normal `prev_lba` links; backward seek stops at `file_offset == 0` without following `head.prev_lba`. Free-list chains remain plain singly/doubly-linked lists from `free_list_lba`.
   - **Handle change (`lib/oafs`):** Add `head_lba` to `oafs_file` (growing from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat` and `oafs_file_seek(SEEK_END)` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
   - **Write amortization & crash ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`).
