@@ -47,7 +47,7 @@ A running `"OAEX"` program hands off execution to another `"OAEX"` program via a
 
 ## Option 3: Command Queue / Continuation File (The CP/M `SUBMIT` Pattern)
 
-Instead of embedding a script interpreter in resident DOS, DOS maintains only a **tiny pending-command queue** (a small RAM buffer or a file such as `/tmp/$$$.sub` on `OAFS`).
+Instead of embedding a script interpreter in resident DOS, DOS maintains only a **tiny pending-command queue** (a small RAM buffer or a file such as `/tmp/cmdq.txt` on `OAFS`).
 
 ### Mechanics
 - Whenever an `"OAEX"` program exits, DOS checks whether the command queue is non-empty:

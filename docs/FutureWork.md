@@ -9,7 +9,7 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 2. **Unified `disks/test_suite` foundation** (Section 2): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
 3. **High-priority changes & latent bugs** (Section 3): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
 4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`mv`, serial counters, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 7** whenever modifying a subsystem.
-5. **Comprehensive help system** (Section 5): Bulk-import `docs/helpfiles/` into `/dos/helpfiles/`, externalize `/dos/bin/help` (console streaming first), then add `page`, `/cmdq.txt`, and wire `help` to tail-call delegate to `page`.
+5. **Comprehensive help system** (Section 5): Bulk-import `docs/helpfiles/` into `/dos/helpfiles/`, externalize `/dos/bin/help` (console streaming first), then add `page`, `/tmp` + `/bin` dirs, `/tmp/cmdq.txt`, and wire `help` to tail-call delegate to `page`.
 6. **Image & executable terminology refactoring** (Section 6): Decouple format names from magic numbers (`boot image` / `DOS executable`, `DOS_EXE_*` symbols, `.oasis32-boot` / `.oasis32-exe` host artifacts, `boot-format.txt` / `exe-format.txt`).
 
 ---
@@ -127,7 +127,7 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
   - Implement `/dos/bin/help` as a lightweight cold `.oaex` packaged in the install filesystem:
     - With no argument: resolve `/dos/helpfiles/toc.txt`.
     - With `<topic>`: validate `<topic>` (reject path separators / traversal) and resolve `/dos/helpfiles/<topic>.txt`; if missing, print a friendly error pointing to `help` and exit non-zero.
-    - Initially stream the resolved file directly to the DOS console (`DOS_CONSOLE_PUTS`) and exit cleanly, so the full helpfiles bundle and topic lookup can be tested end-to-end before adding `page` and `/cmdq.txt`.
+    - Initially stream the resolved file directly to the DOS console (`DOS_CONSOLE_PUTS`) and exit cleanly, so the full helpfiles bundle and topic lookup can be tested end-to-end before adding `page` and `/tmp/cmdq.txt`.
   - Update `docs/helpfiles/help.txt` and `docs/helpfiles/commands.txt` to reflect `help` as a `DOS installed tool`.
 - [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
   - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
@@ -141,14 +141,16 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
   - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
   - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
   - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
-- [ ] **File-backed command queue (`/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
-  - Standard queue file at `/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/cmdq.txt` at any time.
-  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/cmdq.txt`.
-    - **On non-zero exit status:** Delete/clear `/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
-    - **On zero exit status:** Pop the first non-empty line from `/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
-  - **Safety & edge cases:** Missing or empty `/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
-- [ ] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/cmdq.txt`**
-  - Once `page` and `/cmdq.txt` are in place, update `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/cmdq.txt` instead of streaming to the console so users can scroll freely beyond the console scrollback buffer.
+- [ ] **Add empty directories `/tmp` and `/bin` to the install filesystem**
+  - Declare `/tmp` and `/bin` in `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle` `DIRS`) so `install` ensures both standard directories exist on the user volume without touching any existing files inside them.
+- [ ] **File-backed command queue (`/tmp/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
+  - Standard queue file at `/tmp/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/tmp/cmdq.txt` at any time.
+  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/tmp/cmdq.txt`.
+    - **On non-zero exit status:** Delete/clear `/tmp/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
+    - **On zero exit status:** Pop the first non-empty line from `/tmp/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/tmp/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
+  - **Safety & edge cases:** Missing or empty `/tmp/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/tmp/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
+- [ ] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/tmp/cmdq.txt`**
+  - Once `page` and `/tmp/cmdq.txt` are in place, update `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/tmp/cmdq.txt` instead of streaming to the console so users can scroll freely beyond the console scrollback buffer.
 - [ ] *(Future / stretch — not needed initially)* **Interactive topic hyperlinks in `help`**
   - Someday replace tail-call delegation to `page` with a dedicated `help` viewer that lets the user select/click `help <other_topic>` references as hyperlinks, with a "back to previous topic" history key.
 
