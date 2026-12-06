@@ -174,7 +174,9 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## 6. Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,016 B / 19.9%** slack above the 4 KB minimum stack):
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,016 B / 19.9%** slack above the 4 KB minimum stack).
+
+When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
 - [ ] **Disable OAFS debug logging in DOS (~2.2 KB reclaimable)**
   - Kept compiled in for now so toggling `_oafs_log_level` doesn't shift memory layout while `OAFS` changes soak. Once soaked, defining `OAFS_DISABLE_LOGGING` for a non-logging `oasis32_oafs` target reclaims `oafs_log.S` (311 B) + 29 `.rodata.oafs_log.*` strings (734 B) + inline `OAFS_LOG0/1/2` expansions (~1.15–1.2 KB `.text`).
