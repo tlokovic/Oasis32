@@ -5,35 +5,14 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 **Guiding priorities:** **Reliability/Testability > Code Size (512 KB RAM total; 64 KB DOS budget) >> Code Reuse.**
 
 **Recommended sequence** (tackle incrementally, with manual verification after each step):
-1. **Build/ELF hygiene + DOS guard** (Section 1): Per-function `.text.<name>` sections, `-Wl,--gc-sections`, DOS 64 KB linker assert, and build-time size reporting. Enables clean linking of isolated DOS/BIOS seams into tests and immediately frees DOS RAM.
-2. **Unified `disks/test_suite` foundation** (Section 2): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
-3. **High-priority changes & latent bugs** (Section 3): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
-4. **Feature & tooling TODOs** (Section 4): Build out self-hosting utilities (`mv`, serial counters, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 6** whenever modifying a subsystem.
-5. **Comprehensive help system** (Section 5): Bulk-import `docs/helpfiles/` into `/dos/helpfiles/`, externalize `/dos/bin/help` (console streaming first), then add `page`, `/tmp` + `/bin` dirs, `/tmp/cmdq.txt`, and wire `help` to tail-call delegate to `page`.
+1. **Unified `disks/test_suite` foundation** (Section 1): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
+2. **High-priority changes & latent bugs** (Section 2): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
+3. **Feature & tooling TODOs** (Section 3): Build out self-hosting utilities (`mv`, serial counters, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 5** whenever modifying a subsystem.
+4. **Comprehensive help system** (Section 4): Bulk-import `docs/helpfiles/` into `/dos/helpfiles/`, externalize `/dos/bin/help` (console streaming first), then add `page`, `/tmp` + `/bin` dirs, `/tmp/cmdq.txt`, and wire `help` to tail-call delegate to `page`.
 
 ---
 
-## 1. Build, Linker & 64 KB DOS RAM Hygiene (High Leverage)
-
-- [x] **Enforce the 64 KB DOS RAM ceiling at link time**
-  - `disks/dos` currently links with `include/ld/sd_payload.ld.S` (`USER_RAM LENGTH = 456 KB`), while `main.S:32` sets `sp = OAEX_RAM_BASE` (`0x20010000`).
-  - Add `disks/dos/dos.ld.S` (via optional `LINKER_SCRIPT` / `LD_INCLUDE_DIRS` on `oasis32_add_disk_executable`) pulling `USER_RAM_BASE`, `OAEX_RAM_BASE` (`dos_abi.h`), and `DOS_MIN_STACK_SIZE = 4096` (`dos_defs.h`) so `DOS_RAM` is `64 KB`, `__stack_top = OAEX_RAM_BASE`, and `ASSERT(__bss_end + DOS_MIN_STACK_SIZE <= OAEX_RAM_BASE)` catches overflows at link time.
-- [x] **Add build-time size reporting**
-  - Add `CMAKE_NM` to `cmake/riscv32_toolchain.cmake` and a `POST_BUILD` Python helper (`cmake/gen_size_report.py`) wired into `oasis32_add_bios_executable`, `oasis32_add_disk_executable`, and `oasis32_add_dos_executable` (skipping `-Wl,--print-memory-usage` to avoid redundant console tables).
-  - Print a compact 5-line constraint-focused budget summary directly to the build console for every target (`dos` vs. 64 KB `DOS_RAM`, `.oa32_boot` vs. 456 KB `USER_RAM`, `.oa32_exe` vs. 392 KB `OAEX_RAM`, `oasis32_bios` vs. XIP Flash + 4 KB boot window), showing `.text` (code), `.rodata` + `.data`, `.bss` (allocated buffers), total static usage, and stack/slack headroom.
-  - Write `<target>.size.txt` containing the same budget summary plus the top 15 largest symbols (using ELF `st_size` when present and inferring from adjacent non-`.L*` symbol address gaps otherwise) for exact before/after diffs.
-- [x] **Move DOS startup banner out of resident `.rodata` onto disk (`/dos/assets/banner.txt`)**
-  - `disks/dos/banner.S` (`banner.txt`) currently keeps **4,299 B** in resident `.rodata` forever despite only printing once at boot.
-  - Move `disks/dos/banner.txt` to `disks/dos/install/assets/banner.txt`, remove `banner.S` from the resident kernel, and package it in the install partition at `/dos/assets/banner.txt` (copied during `install`).
-  - At boot, check for `/dos/assets/banner.txt` on the mounted volume and print it if present; otherwise print `"Oasis32 DOS v1.0"` as a fallback.
-- [x] **Enable dead-code stripping (`--gc-sections` + per-function ELF sections)**
-  - `cmake/oasis32.cmake` does not pass `-Wl,--gc-sections` for BIOS, Disk, or DOS OAEX targets, and every `.S` file in `lib/` and `internal/bios/` emits all routines into a single monolithic `.section .text`.
-  - Move functions in `lib/` (and testable BIOS files) into `.section .text.<name>,"ax",@progbits` and enable `-Wl,--gc-sections` (verify linker-synthesized `.boot_header` / `.oaex_header` sections are retained and that `KEEP(...)` protects BIOS `PICOBIN`/`IMAGE_DEF`, `mtvec`, and `.text.entry`).
-  - **Impact:** Strips unused routines currently linked into DOS's 64 KB RAM (`oafs_dir_rename`, `oafs_dir_set_type`, `oafs_disk_set_label`, `oafs_disk_set_flags`, `oaxf_recv_begin`, `str_toupper`, `path_is_absolute`), strips dead BIOS code (`boot_probe_sd`, `boot_serial_read_buf`), and allows unit tests to link individual BIOS `.o` files cleanly without pulling in unrelated MMIO/ISR code.
-
----
-
-## 2. Test Harness Architecture & Assembly Safety Net
+## 1. Test Harness Architecture & Assembly Safety Net
 
 - [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` runner with subsystem tests**
   - **Co-located unit tests (linked into `test_suite`, excluded from production targets):** Following the `lib/font/src/font_test.S` pattern, keep each subsystem's `*_test.S` alongside its implementation (`lib/<name>/`, `disks/dos/`, `internal/bios/`) and link them into `disks/test_suite`, which acts as the runner calling each subsystem's test entry point. Migrate existing `strings_test.S`, `path_test.S`, and `oafs_test.S` out of `disks/oafs_test/` into their respective `lib/` directories.
@@ -54,7 +33,7 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 ---
 
-## 3. High-Priority Changes & Latent Bugs
+## 2. High-Priority Changes & Latent Bugs
 
 High-priority foundational changes plus concrete bugs, drift, or overflow hazards spotted during codebase audit:
 
@@ -79,7 +58,7 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 ---
 
-## 4. Feature & Tooling TODOs
+## 3. Feature & Tooling TODOs
 
 - [ ] **`mv` command (rename / move files and directories)**
   - Support renaming files and directories (`mv <src> <dst>`).
@@ -96,7 +75,7 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 ---
 
-## 5. Comprehensive Help System ("Desert Island" On-System Docs)
+## 4. Comprehensive Help System ("Desert Island" On-System Docs)
 
 Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer-facing reference documentation directly on the machine—with a **single source of truth** (80-column hard-wrapped ASCII `.txt` files) readable identically on Oasis32 and on GitHub.
 
@@ -155,7 +134,7 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
 
 ---
 
-## 6. Subsystem Decomposition & Testability (Opportunistic)
+## 5. Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
@@ -175,7 +154,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Isolate `oafs_file_seek` signed/unsigned target, wrap, and clamping math (`oafs_file.S:684-756, 798-808`).
 - [ ] **Deduplicate internal invariants:**
   - Canonical Cursor Invariant check (copied 3× in `oafs_file.S:308-320, 466-481, 892-904`).
-  - Active directory entry validation (copied 4× in `oafs_dir.S`, see Section 3).
+  - Active directory entry validation (copied 4× in `oafs_dir.S`, see Section 2).
   - LBA range check (`data_lba <= lba < first_unchained_lba`, repeated ~8×).
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
@@ -203,7 +182,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
   - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
 - [ ] **`sd.S` — Extract CSD parser & LBA window math:**
-  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in Section 3.
+  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in Section 2.
   - Extract and deduplicate LBA window narrowing and read/write bounds + translation (`sd_narrow:922-944`, duplicated in `sd_read:692-715` and `sd_write:773-795`).
 - [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
   - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
@@ -219,7 +198,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ---
 
-## 7. Additional Memory Savings (If Needed)
+## 6. Additional Memory Savings (If Needed)
 
 Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,016 B / 19.9%** slack above the 4 KB minimum stack).
 
@@ -228,8 +207,8 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 - [ ] **Move `dl` and `ul` out of the DOS kernel into the install filesystem (`/dos/bin/dl`, `/dos/bin/ul`)**
   - `cmd_dl` and `cmd_ul` in `disks/dos/cmd.S` are the only callers of `lib/oaxf` in DOS. Externalizing them as cold DOS executables packaged in the install partition lets `disks/dos` drop its `oasis32_oaxf` link dependency completely—reclaiming `cmd_dl`, `cmd_ul`, `dos_print_oaxf_err`, their `.rodata` strings, `cmd_oaxf_sess` (`.bss`), and the entire linked `lib/oaxf` footprint from resident 64 KB `DOS_RAM`.
   - No bootstrap chicken-and-egg issue: `dl`/`ul` already require a mounted user volume, `install` remains a built-in, and BIOS serial boot/write-SD uses its own independent `oaxf_rx.S`.
-- [ ] **Move `help` out of the DOS kernel into `/dos/bin/help` (see Section 5)**
-  - Reclaims `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from resident 64 KB `DOS_RAM` as part of the Comprehensive Help System in Section 5.
+- [ ] **Move `help` out of the DOS kernel into `/dos/bin/help` (see Section 4)**
+  - Reclaims `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from resident 64 KB `DOS_RAM` as part of the Comprehensive Help System in Section 4.
 - [ ] **Disable OAFS debug logging in DOS (~2.2 KB reclaimable)**
   - Kept compiled in for now so toggling `_oafs_log_level` doesn't shift memory layout while `OAFS` changes soak. Once soaked, defining `OAFS_DISABLE_LOGGING` for a non-logging `oasis32_oafs` target reclaims `oafs_log.S` (311 B) + 29 `.rodata.oafs_log.*` strings (734 B) + inline `OAFS_LOG0/1/2` expansions (~1.15–1.2 KB `.text`).
 - [ ] **Share transient `.bss` scratch buffers in DOS (~768 B reclaimable)**
@@ -239,7 +218,7 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 ---
 
-## 8. Intentionally Kept Inline / Out of Scope
+## 7. Intentionally Kept Inline / Out of Scope
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
 - **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `splash.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
