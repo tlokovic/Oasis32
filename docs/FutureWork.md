@@ -7,9 +7,8 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 **Recommended sequence** (tackle incrementally, with manual verification after each step):
 1. **Unified `disks/test_suite` foundation** (Section 1): Evolve `disks/oafs_test` into a single two-tier test disk image with a shared harness (ABI trampoline, buffer canaries, swappable BIOS/DOS output sink).
 2. **High-priority changes & latent bugs** (Section 2): Land the `OAFS` half-ring tail pointer + `ls -l`, and fix the 4 latent bugs.
-3. **Feature & tooling TODOs** (Section 3): Build out self-hosting utilities (`mv`, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 6** whenever modifying a subsystem.
+3. **Feature & tooling TODOs** (Section 3): Build out self-hosting utilities (`mv`, `sysinfo`, expanded audio ABI), pulling opportunistically from **Section 5** whenever modifying a subsystem.
 4. **Comprehensive help system** (Section 4): Bulk-import `docs/helpfiles/` into `/dos/helpfiles/`, externalize `/dos/bin/help` (console streaming first), then add `page`, `/tmp` + `/bin` dirs, `/tmp/cmdq.txt`, and wire `help` to tail-call delegate to `page`.
-5. **Clean up Serial baud specification** (Section 5): Remove public `UART0` leaks and duplicate baud mentions, add UART/OAXF error-counter visibility, establish a single source of truth for the serial baud rate to test higher speeds, and optionally add OAXF baud negotiation later.
 
 ---
 
@@ -133,30 +132,7 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
 
 ---
 
-## 5. Clean Up Serial Baud Specification
-
-Goal: Eliminate RP2350-specific `UART0` leaks outside `internal/`, consolidate the serial baud rate to a single authoritative source of truth across BIOS, host tools, and docs, and add objective error/retry telemetry before testing higher baud rates (`460,800` / `921,600`).
-
-- [x] **Immediate hygiene: remove public `UART`/`UART0` leaks & deduplicate baud-rate mentions**
-  - Replace all `UART` / `UART0` references outside `internal/` (helpfiles, `cmake/oasis32.cmake`, `tools/oaxf_*.py`, `disks/`) with platform-neutral `"serial"` / `"serial port"` terminology.
-  - Split `internal/bios/include/bios_config.h`'s shared `CFG_UART_IBRD_115200`/`FBRD` constants into separate host-serial vs. CH9350 HID (`UART1`) constants so changing host serial speed can never accidentally affect the keyboard/mouse bridge (which is hardware-strapped to `115,200`).
-  - Deduplicate baud-rate numbers across docs: state the baud rate authoritatively in `docs/helpfiles/bios-serial.txt` (and `docs/Building.md`), and have `dl.txt`, `ul.txt`, `oaxf-protocol.txt`, `boot.txt`, and `arch.txt` reference `` `help bios-serial` `` instead of repeating the number.
-- [x] **UART & OAXF error-counter visibility (telemetry before baud changes)**
-  - **BIOS host-serial hardware error counters (USB DPRAM `0x5010_0400+`):** Inspect PL011 `UART_DR` bits `[11:8]` (`OE` overrun = software couldn't keep up, `FE` framing = wiring/baud noise, `BE` break) inside `uart0_read` / `uart0_try_read` (~2 instructions on the happy path; zero contention on Core 0) and accumulate per-boot counts.
-  - **OAXF CRC/NAK retry counters & dropped-byte retry hardening:** Track BIOS boot/write-SD retries (`internal/bios/src/oaxf_rx.S`) in BIOS USB DPRAM, plus host-side retry reporting in `tools/oaxf_send.py` and `tools/oaxf_recv.py` (and optionally DOS `dl`/`ul` retries). Also harden `oaxf_rx.S` and `lib/oaxf` so a mid-packet `2.0 s` byte timeout triggers `OAXF_CTRL_RETRY` (`0x15`, up to `OAXF_MAX_RETRIES`) while the host is still within its `5.0 s` control timeout, instead of immediately aborting with `CANCEL` on a single dropped byte.
-  - **Exposure (`/dos/bin/serialstat`):** Expose the BIOS counters via a BIOS `ecall` and add a dedicated cold DOS executable `/dos/bin/serialstat` (optionally with `--reset`/`--clear` to zero counters before a transfer test), giving objective verification of zero framing/overrun errors and zero retries when testing higher baud rates without waiting on `sysinfo`.
-- [x] **Single source of truth for serial baud rate in code & higher-baud validation**
-  - Define one authoritative `BIOS_SERIAL_BAUD` constant in `include/abi/bios_abi.h` (validated and set to `921600`, `IBRD=8, FBRD=35` @ 126 MHz, `-0.023%` error; `OAXF_MAX_CHUNK` tuned to `496` so 502 B wire packets fit inside the CP2102N's 512 B RX buffer and align 1:1 with `OAFS_BLOCK_DATA_SIZE`).
-  - Derive `IBRD`/`FBRD` in `internal/bios/include/bios_config.h` directly from `BIOS_SERIAL_BAUD`.
-  - Update `tools/oaxf_detect.py` to read `BIOS_SERIAL_BAUD` from `include/abi/bios_abi.h` resolved relative to `__file__` (`Path(__file__).resolve().parents[1] / "include/abi/bios_abi.h"`, independent of CWD/`argv[0]`), keeping `--baud` as an explicit override (and requiring `--baud` if run outside a repo checkout).
-  - Empirically validated `115,200`, `460,800`, and `921,600` with `serialstat` and `oaxf_recv.py` retry-reason diagnostics; settled on `921,600` (`Write disk from serial` `46 s → 15.1 s`, `dl` `44 s → 18 s` with 0 retries / 0 hardware errors; `ul` `25.8 s` with 0 dropped-byte timeouts and ~0.1% transparent CRC-16 retries).
-- [ ] *(Optional — probably for later)* **OAXF baud-rate negotiation handshake**
-  - Only needed if/when multiple flashed Oasis32 machines exist at different baud rates, or if we want raw serial terminals to remain at `115,200` while OAXF transfers step up to a higher speed (or add a BIOS boot-menu baud setting).
-  - Keep idle serial and the OAXF Start packet at a universal base baud (`115,200`), have the receiver advertise its supported baud rate in the Start ACK (leveraging reserved `flags` bits in `OAXF` v1), drain TX FIFO, switch both sides (via a new `BIOS_SERIAL_SET_BAUD` syscall for DOS `dl`/`ul`), transfer chunks at high speed, and revert to `115,200` on completion, cancel, or timeout.
-
----
-
-## 6. Subsystem Decomposition & Testability (Opportunistic)
+## 5. Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
@@ -220,7 +196,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ---
 
-## 7. Additional Memory Savings (If Needed)
+## 6. Additional Memory Savings (If Needed)
 
 Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **16,312 B / 24.9%** slack above the 4 KB minimum stack).
 
@@ -240,7 +216,7 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 ---
 
-## 8. Intentionally Kept Inline / Out of Scope
+## 7. Intentionally Kept Inline / Out of Scope
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
 - **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `splash.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
