@@ -4,7 +4,7 @@
 Reference: docs/helpfiles/oaxf-protocol.txt
 
 Usage:
-    python oaxf_send.py <file> [--port COM3] [--baud N] [--chunk-size 512]
+    python oaxf_send.py <file> [--port COM3] [--baud N] [--chunk-size 496]
 """
 
 import argparse
@@ -13,10 +13,10 @@ import struct
 import sys
 import time
 
-from oaxf_detect import DEFAULT_BAUD, import_pyserial, open_oasis32_serial
+from oaxf_detect import DEFAULT_BAUD, import_pyserial, open_oasis32_serial, resolve_baud
 
 OAXF_MAGIC = 0x4658414F  # "OAXF" (little-endian)
-OAXF_MAX_CHUNK = 512
+OAXF_MAX_CHUNK = 496
 OAXF_MAX_RETRIES = 5
 
 OAXF_CTRL_READY = 0x06
@@ -91,9 +91,10 @@ def _send_with_retries(ser, packet: bytes, label: str) -> int:
 def send_file(
     path: str,
     port_arg: str | None = None,
-    baud: int = DEFAULT_BAUD,
+    baud: int | None = DEFAULT_BAUD,
     chunk_size: int = OAXF_MAX_CHUNK,
 ) -> None:
+    baud = resolve_baud(baud)
     if not os.path.isfile(path):
         sys.exit(f"error: file not found: {path}")
     if not (1 <= chunk_size <= OAXF_MAX_CHUNK):

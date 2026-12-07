@@ -76,6 +76,12 @@ oaxf_send_begin:
     call    _oaxf_crc16_update
     sh      a0, OAXF_START_OFF_CRC16(sp)
 
+    /* Drain any stale RX bytes before transmitting Start Packet */
+.Lsb_drain:
+    li      a7, BIOS_SERIAL_TRY_READ
+    ecall
+    bgez    a0, .Lsb_drain
+
 .Lsb_tx_loop:
     mv      a0, sp
     li      a1, OAXF_START_SIZE

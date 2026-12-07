@@ -27,8 +27,10 @@
 
 /* ----------------------------------------------------------------------------
  * Public Protocol Limits
+ *   496 B max payload + 4 B header + 2 B CRC-16 = 502 B max wire packet
+ *   (fits within a 512 B USB-serial RX buffer and matches OAFS_BLOCK_DATA_SIZE).
  * ---------------------------------------------------------------------------- */
-#define OAXF_MAX_CHUNK              512
+#define OAXF_MAX_CHUNK              496
 
 /* ----------------------------------------------------------------------------
  * OAXF-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)

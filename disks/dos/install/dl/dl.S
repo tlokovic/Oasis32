@@ -222,6 +222,15 @@ _start:
     j       .Ldl_ret
 
 .Ldl_prep_file:
+    la      a0, str_dl_receiving1
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    mv      a0, s2
+    call    print_u32
+    la      a0, str_dl_receiving2
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+
     beqz    s0, .Ldl_create_new
     /* Overwrite existing file: seek(0) + truncate() */
     la      a0, file_ctx
@@ -516,6 +525,8 @@ str_dl_cancelled:       .asciz "Download cancelled.\n"
 str_dl_nospace1:        .asciz "Disk full (need "
 str_dl_nospace2:        .asciz " blocks, "
 str_dl_nospace3:        .asciz " available).\n"
+str_dl_receiving1:      .asciz "Receiving "
+str_dl_receiving2:      .asciz " bytes...\n"
 str_dl_ok1:             .asciz "Received "
 str_bytes_ret1:         .asciz " bytes ("
 str_bytes_ret2:         .asciz " retries).\n"

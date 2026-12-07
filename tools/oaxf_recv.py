@@ -12,7 +12,7 @@ import struct
 import sys
 import time
 
-from oaxf_detect import DEFAULT_BAUD, import_pyserial, open_oasis32_serial
+from oaxf_detect import DEFAULT_BAUD, import_pyserial, open_oasis32_serial, resolve_baud
 from oaxf_send import (
     OAXF_CTRL_CANCEL,
     OAXF_CTRL_READY,
@@ -41,21 +41,23 @@ def _drain_idle(ser, idle_s: float = DRAIN_IDLE_S) -> None:
             return
 
 
-def _read_exact(ser, count: int, byte_timeout_s: float = BYTE_TIMEOUT_S) -> bytes | None:
-    """Read `count` bytes, applying `byte_timeout_s` per byte. Returns None on timeout."""
+def _read_exact(ser, count: int, byte_timeout_s: float = BYTE_TIMEOUT_S) -> tuple[bytes, bool]:
+    """Read up to `count` bytes, applying `byte_timeout_s` per byte.
+    Returns (data, ok) where ok is True iff len(data) == count.
+    """
     out = bytearray()
     while len(out) < count:
         deadline = time.monotonic() + byte_timeout_s
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0:
-                return None
+                return bytes(out), False
             ser.timeout = min(0.25, rem)
             b = ser.read(count - len(out))
             if b:
                 out.extend(b)
                 break
-    return bytes(out)
+    return bytes(out), True
 
 
 def _wait_first_byte_indefinitely(ser) -> bytes:
@@ -70,9 +72,10 @@ def _wait_first_byte_indefinitely(ser) -> bytes:
 def recv_file(
     out_path: str,
     port_arg: str | None = None,
-    baud: int = DEFAULT_BAUD,
+    baud: int | None = DEFAULT_BAUD,
     max_size: int | None = None,
 ) -> None:
+    baud = resolve_baud(baud)
     serial, _ = import_pyserial()
     try:
         ser, port_name = open_oasis32_serial(port_arg, baud=baud, timeout=0.25)
@@ -97,23 +100,29 @@ def recv_file(
                 if retries == 0:
                     b0 = _wait_first_byte_indefinitely(ser)
                 else:
-                    b0 = _read_exact(ser, 1, BYTE_TIMEOUT_S)
-                    if b0 is None:
+                    b0, ok0 = _read_exact(ser, 1, BYTE_TIMEOUT_S)
+                    if not ok0:
                         _tx_ctrl(ser, OAXF_CTRL_CANCEL)
                         sys.exit("error: timed out waiting for Start Packet retry.")
 
-                rest = _read_exact(ser, 11, BYTE_TIMEOUT_S)
-                if rest is not None:
+                rest, ok_rest = _read_exact(ser, 11, BYTE_TIMEOUT_S)
+                if not ok_rest:
+                    reason = f"start timeout (got {len(rest)}/11 B)"
+                else:
                     pkt = b0 + rest
                     magic, total_size, flags, pkt_crc = struct.unpack("<IIHH", pkt)
                     calc_crc = crc16_ccitt_false(pkt[:10])
                     if magic == OAXF_MAGIC and flags == 0 and pkt_crc == calc_crc:
                         break
+                    reason = (
+                        f"start bad magic=0x{magic:08X} flags=0x{flags:04X} "
+                        f"crc=0x{pkt_crc:04X}/0x{calc_crc:04X}"
+                    )
 
                 retries += 1
                 total_retries += 1
                 print(
-                    f"warning: OAXF retry #{retries} on Start Packet",
+                    f"warning: OAXF retry #{retries} on Start Packet ({reason})",
                     file=sys.stderr,
                 )
                 if retries > OAXF_MAX_RETRIES:
@@ -149,12 +158,22 @@ def recv_file(
                 while remaining > 0:
                     pkt_retries = 0
                     while True:
-                        hdr = _read_exact(ser, 4, BYTE_TIMEOUT_S)
-                        if hdr is not None:
+                        hdr, ok_hdr = _read_exact(ser, 4, BYTE_TIMEOUT_S)
+                        if not ok_hdr:
+                            reason = f"header timeout (got {len(hdr)}/4 B)"
+                        else:
                             pkt_seq, pkt_len = struct.unpack("<HH", hdr)
-                            if (1 <= pkt_len <= OAXF_MAX_CHUNK) and pkt_len <= remaining:
-                                body_and_crc = _read_exact(ser, pkt_len + 2, BYTE_TIMEOUT_S)
-                                if body_and_crc is not None:
+                            if not (1 <= pkt_len <= OAXF_MAX_CHUNK) or pkt_len > remaining:
+                                reason = f"bad len={pkt_len} (rem={remaining})"
+                            else:
+                                body_and_crc, ok_body = _read_exact(
+                                    ser, pkt_len + 2, BYTE_TIMEOUT_S
+                                )
+                                if not ok_body:
+                                    reason = (
+                                        f"body timeout (got {len(body_and_crc)}/{pkt_len + 2} B)"
+                                    )
+                                else:
                                     payload = body_and_crc[:pkt_len]
                                     (pkt_crc,) = struct.unpack("<H", body_and_crc[pkt_len:])
                                     calc_crc = crc16_ccitt_false(
@@ -162,11 +181,18 @@ def recv_file(
                                     )
                                     if pkt_seq == expected_seq and pkt_crc == calc_crc:
                                         break
+                                    if pkt_seq != expected_seq:
+                                        reason = f"seq mismatch (got {pkt_seq})"
+                                    else:
+                                        reason = (
+                                            f"crc mismatch (got 0x{pkt_crc:04X}, "
+                                            f"calc 0x{calc_crc:04X})"
+                                        )
 
                         pkt_retries += 1
                         total_retries += 1
                         print(
-                            f"warning: OAXF retry #{pkt_retries} on chunk seq={expected_seq}",
+                            f"warning: OAXF retry #{pkt_retries} on chunk seq={expected_seq} ({reason})",
                             file=sys.stderr,
                         )
                         if pkt_retries > OAXF_MAX_RETRIES:

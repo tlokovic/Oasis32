@@ -13,6 +13,8 @@
 #ifndef OASIS32_BIOS_CONFIG_H
 #define OASIS32_BIOS_CONFIG_H
 
+#include "abi/bios_abi.h"
+
 /* ----------------------------------------------------------------------------
  * Oasis32 System ROM / BIOS Version (returned by BIOS_SYS_VERSION)
  * ---------------------------------------------------------------------------- */
@@ -36,10 +38,18 @@
 
 /* ----------------------------------------------------------------------------
  * Host Serial Port (UART0) Baud Divisors @ clk_peri = 126 MHz
- *   115,200 baud: BRD = 126,000,000 / (16 * 115,200) = 68.359375 (0.000% err)
+ *   Derived automatically from BIOS_SERIAL_BAUD (include/abi/bios_abi.h):
+ *   BRD64 = round(64 * F_clk / (16 * baud)) = (4 * F_clk + baud/2) / baud
+ *   IBRD  = BRD64 >> 6,  FBRD = BRD64 & 63
+ *   Verified @ 126 MHz:
+ *     115,200 -> IBRD=68, FBRD=23 ( 0.000% err)
+ *     460,800 -> IBRD=17, FBRD= 6 (-0.023% err)
+ *     921,600 -> IBRD= 8, FBRD=35 (-0.023% err)
  * ---------------------------------------------------------------------------- */
-#define CFG_HOST_SERIAL_IBRD        68
-#define CFG_HOST_SERIAL_FBRD        23
+#define CFG_CLK_PERI_HZ             126000000
+#define CFG_HOST_SERIAL_BRD64       ((4 * CFG_CLK_PERI_HZ + (BIOS_SERIAL_BAUD / 2)) / BIOS_SERIAL_BAUD)
+#define CFG_HOST_SERIAL_IBRD        (CFG_HOST_SERIAL_BRD64 >> 6)
+#define CFG_HOST_SERIAL_FBRD        (CFG_HOST_SERIAL_BRD64 & 63)
 
 /* ----------------------------------------------------------------------------
  * CH9350 HID Bridge (UART1) — Hardware-Strapped 115,200 baud @ clk_peri = 126 MHz

@@ -10,11 +10,39 @@ Usage:
 
 import argparse
 import os
+import re
 import sys
+from pathlib import Path
 
 CP210X_VID = 0x10C4
 CP210X_PID = 0xEA60
-DEFAULT_BAUD = 115200
+
+_BIOS_ABI_HEADER = Path(__file__).resolve().parents[1] / "include" / "abi" / "bios_abi.h"
+_BAUD_RE = re.compile(r"^\s*#define\s+BIOS_SERIAL_BAUD\s+(\d+)\b", re.MULTILINE)
+
+
+def _read_bios_serial_baud() -> int | None:
+    """Read authoritative BIOS_SERIAL_BAUD from include/abi/bios_abi.h relative to __file__."""
+    try:
+        text = _BIOS_ABI_HEADER.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = _BAUD_RE.search(text)
+    return int(m.group(1)) if m else None
+
+
+DEFAULT_BAUD: int | None = _read_bios_serial_baud()
+
+
+def resolve_baud(baud: int | None = None) -> int:
+    """Return explicit baud rate or BIOS_SERIAL_BAUD from bios_abi.h."""
+    resolved = baud if baud is not None else DEFAULT_BAUD
+    if resolved is None:
+        sys.exit(
+            f"error: could not read BIOS_SERIAL_BAUD from {_BIOS_ABI_HEADER}; "
+            "pass --baud <rate> explicitly."
+        )
+    return resolved
 
 
 def import_pyserial():
@@ -88,12 +116,13 @@ def find_oasis32_port(
 
 def open_oasis32_serial(
     port_arg: str | None = None,
-    baud: int = DEFAULT_BAUD,
+    baud: int | None = DEFAULT_BAUD,
     timeout: float = 1.0,
     write_timeout: float = 10.0,
     quiet: bool = False,
 ):
     """Find and open the Oasis32 serial port configured for 8N1, no flow control."""
+    baud = resolve_baud(baud)
     serial, _ = import_pyserial()
     port_name = find_oasis32_port(port_arg, quiet=quiet)
     ser = serial.Serial(

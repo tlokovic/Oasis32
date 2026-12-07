@@ -63,8 +63,10 @@
 #define BIOS_SYS_SET_OS_ECALL_HANDLER   0x02
 
 /* ----------------------------------------------------------------------------
- * 0x10-0x1F: Serial Console Services (fixed 115200 8N1)
+ * 0x10-0x1F: Serial Console Services (fixed 8N1, no flow control)
  * ----------------------------------------------------------------------------
+ *   BIOS_SERIAL_BAUD          : Authoritative host serial baud rate (bps),
+ *                               shared by BIOS and host OAXF tools.
  *   BIOS_SERIAL_READ        ()          -> a0 = byte (0..255) [blocking]
  *   BIOS_SERIAL_TRY_READ    ()          -> a0 = byte (0..255) or ERR_EMPTY (-3)
  *   BIOS_SERIAL_WRITE       (a0=byte)   -> a0 = ERR_OK (0)    [blocking]
@@ -75,6 +77,8 @@
  *     boot_oaxf_retries.
  *   BIOS_SERIAL_RESET_STATS ()          -> a0 = ERR_OK (0) (zeroes all 6 counts)
  */
+#define BIOS_SERIAL_BAUD            921600
+
 #define BIOS_SERIAL_READ            0x10
 #define BIOS_SERIAL_TRY_READ        0x11
 #define BIOS_SERIAL_WRITE           0x12

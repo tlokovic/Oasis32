@@ -49,7 +49,7 @@ uart0_init:
 
     /* Clear RP2350 pad isolation (ISO) on GP0/GP1; enable IE & PUE on GP1 RX */
     li      t0, PADS_BANK0_BASE + ATOMIC_CLR
-    li      t1, (PADS_ISO_BIT | PADS_OD_BIT)
+    li      t1, (PADS_ISO_BIT | PADS_OD_BIT | PADS_PDE_BIT)
     sw      t1, PADS_UART0_TX_OFF(t0)
     li      t1, (PADS_ISO_BIT | PADS_PDE_BIT)
     sw      t1, PADS_UART0_RX_OFF(t0)

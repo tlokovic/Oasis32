@@ -36,17 +36,18 @@ Start Packet (12 bytes, OAXF_START_SIZE = 12):
   0x08     2 B  uint16_t  flags       Transfer flags (0 in v1; reserved)
   0x0A     2 B  uint16_t  crc16       CRC-16/CCITT-FALSE over bytes 0x00..0x09
 
-Data Packet (6 + len bytes, 1 <= len <= 512, OAXF_MAX_CHUNK = 512):
+Data Packet (6 + len bytes, 1 <= len <= 496, OAXF_MAX_CHUNK = 496):
 
   Offset    Size   Type         Field  Description
   --------  -----  -----------  -----  --------------------------------------
   0x00        2 B  uint16_t     seq    0-based chunk sequence (mod 65536)
-  0x02        2 B  uint16_t     len    Payload bytes (1..512, <= remaining)
+  0x02        2 B  uint16_t     len    Payload bytes (1..496, <= remaining)
   0x04      len B  uint8[len]   data   Raw payload bytes
   0x04+len    2 B  uint16_t     crc16  CRC-16/CCITT-FALSE over 0x00..(3+len)
 
-Any len in 1..512 is valid. Senders targeting OasisFS streams often use 496 B
-chunks (1:1 with OAFS_BLOCK_DATA_SIZE); raw sector streams often use 512 B.
+Any len in 1..496 is valid. The 496-byte payload cap keeps the maximum wire
+packet (502 bytes) inside a 512-byte USB-serial bridge buffer and aligns 1:1
+with OAFS_BLOCK_DATA_SIZE (`help oafs-format`).
 
 
 3. TRANSFER FLOW AND STATE MACHINE
@@ -77,7 +78,7 @@ Step-by-Step Rules:
    replies READY (completing immediately if total_size == 0).
 3. While remaining > 0, Sender sends a Data Packet (len = min(chunk,
    remaining)) and waits for a control byte. Receiver checks seq ==
-   expected_seq, 1 <= len <= 512, len <= remaining, and crc16:
+   expected_seq, 1 <= len <= 496, len <= remaining, and crc16:
    - On failure: drains trailing bytes until idle (~50 ms) and replies RETRY
      without writing data or advancing expected_seq.
    - On success: commits data; if commit fails or user aborts, replies

@@ -23,7 +23,7 @@
 #define OAXF_MAGIC                  0x4658414F  /* "OAXF" (little-endian) */
 #define OAXF_START_SIZE             12
 #define OAXF_DATA_HDR_SIZE          4
-#define OAXF_MAX_CHUNK              512
+#define OAXF_MAX_CHUNK              496
 #define OAXF_MAX_RETRIES            5
 
 #define OAXF_CTRL_READY             0x06

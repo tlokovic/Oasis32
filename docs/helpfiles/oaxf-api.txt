@@ -20,7 +20,7 @@ Instead of callbacks, lib/oaxf uses a turn-based blocking API:
   received chunk to RAM/SD/OAFS. The next oaxf_recv_chunk sends READY before
   reading the next packet (or sends final READY and returns 0 when
   remaining == 0). On any error, call oaxf_recv_cancel to transmit CANCEL.
-- Sending (send_begin -> loop send_chunk): caller pushes 1..512-byte chunks
+- Sending (send_begin -> loop send_chunk): caller pushes 1..496-byte chunks
   until total_size bytes have been acknowledged.
 
 oaxf_session Layout (OAXF_SESSION_SIZE = 16 B, 4-byte aligned, opaque):
@@ -70,12 +70,12 @@ oaxf_recv_try_begin
             arrives, completes Start Packet handshake like oaxf_recv_begin.
 
 oaxf_recv_chunk
-  Inputs:   a0 = sess, a1 = dst_buf, a2 = max_len (>= 512 recommended)
-  Outputs:  a0 = chunk_len (0..512), or < 0
+  Inputs:   a0 = sess, a1 = dst_buf, a2 = max_len (>= 496 recommended)
+  Outputs:  a0 = chunk_len (0..496), or < 0
   Notes:    Sends READY for prior packet. If remaining == 0, marks sess DONE
             and returns 0. Otherwise receives/validates next Data Packet into
             dst_buf, updates remaining/seq, leaves sess in AWAIT_READY, and
-            returns chunk_len (1..512). Returns OAXF_ERR_PROTOCOL if
+            returns chunk_len (1..496). Returns OAXF_ERR_PROTOCOL if
             len > max_len.
 
 oaxf_recv_cancel
@@ -97,7 +97,7 @@ oaxf_send_begin
             else ACTIVE).
 
 oaxf_send_chunk
-  Inputs:   a0 = sess, a1 = src_buf, a2 = len (1..512, <= remaining)
+  Inputs:   a0 = sess, a1 = src_buf, a2 = len (1..496, <= remaining)
   Outputs:  a0 = ERR_OK or < 0
   Notes:    Transmits one Data Packet and waits for READY (up to 5 retries).
             Increments seq, decrements remaining, and marks sess DONE when

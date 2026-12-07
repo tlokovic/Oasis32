@@ -4,11 +4,12 @@ BIOS-SERIAL (BIOS Serial Port Services, 0x10-0x1F)
 Block constant: BIOS_BLK_SERIAL (0x10) in include/abi/bios_abi.h.
 See `help bios` for the ecall register contract and standard error codes.
 
-Oasis32 exposes a single full-duplex serial console fixed at 115,200 baud,
-8N1, with no hardware flow control. The channel is 8-bit clean: the BIOS
-performs no character translation (such as \n to \r\n) and no line buffering,
-making it suitable for both interactive terminals and raw binary protocols
-such as OAXF (`help oaxf-protocol`).
+Oasis32 exposes a single full-duplex serial console fixed at 921,600 baud
+(BIOS_SERIAL_BAUD in include/abi/bios_abi.h), 8N1, with no hardware flow
+control. The channel is 8-bit clean: the BIOS performs no character
+translation (such as \n to \r\n) and no line buffering, making it suitable for
+both interactive terminals and raw binary protocols such as OAXF
+(`help oaxf-protocol`).
 
 
 BIOS_SERIAL_READ (a7 = 0x10)
