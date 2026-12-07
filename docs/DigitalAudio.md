@@ -147,3 +147,42 @@ Before implementing in `internal/bios/`:
 1. **DMA channel & pacing timer allocation:** Core 1 video uses DMA CH0–CH1 in polled mode (`INTE0 = 0`), leaving CH2–CH15 and `DMA_TIMER0..3` free. Allocate CH2/CH3 (chained ping-pong) + `DMA_TIMER0` and wire `DMA_IRQ_0` in `abi_dispatch.S`.
 2. **USB DPRAM layout (`0x5010_0000`–`0x5010_0FFF`):** Reserve `1 KB` for the `2 × 256`-halfword ping-pong DMA buffers plus `1–2 KB` for the 8-bit streaming ring buffer (zero Main SRAM cost).
 3. **Unified refill ISR:** One-shot (`PCM_PLAY`) and streaming (`PCM_START`/`WRITE`) share the same 256-sample refill ISR (branching on mode: linear pointer + remaining count vs. 8-bit ring-buffer head/tail), which is also a natural place for optional click-free software volume scaling or 2× linear interpolation.
+
+---
+
+## 5. Hardware Note: Wiring `GP22` PWM to a 3.5 mm (1/8") Mono Audio Jack
+
+To replace (or supplement) the piezo with a standard **3.5 mm TRS line-out jack** for powered desktop speakers—using the exact same `GP22` (`PWM3 A`) pin and zero software changes—connect a 4-part passive voltage divider, RC low-pass filter, and DC-blocking capacitor:
+
+### Schematic
+
+```text
+                                            C2 (1 uF, DC block)
+  Pico Pin 29 / GP22 ---[ R1: 2.2 kOhm ]---+-------||-------+---> TRS Tip (Left)
+                                           |                |
+                                     +-----+-----+          +---> TRS Ring (Right)
+                                     |           |          |
+                                 [R2: 1 kOhm] [C1: 22 nF] [R3: 100 kOhm]*
+                                     |           |          |
+                                     +-----+-----+----------+
+                                           |
+                                          GND ------------------> TRS Sleeve (GND)
+
+  * R3 (100 kOhm) is optional; it bleeds C2 to 0 V when unplugged to reduce plug-in pop.
+```
+
+### Netlist
+
+| Node | Connected Pins |
+| :--- | :--- |
+| **`PWM_IN`** | Pico Pin 29 (`GP22` / `PWM3 A`) — `R1` pin 1 |
+| **`FILT`** | `R1` pin 2 — `R2` pin 1 — `C1` pin 1 — `C2` (`+` if polarized) |
+| **`LINE_OUT`** | `C2` (`-` if polarized) — `R3` pin 1 *(optional)* — TRS **Tip** (Left) — TRS **Ring** (Right) |
+| **`GND`** | Pico `GND` — `R2` pin 2 — `C1` pin 2 — `R3` pin 2 *(optional)* — TRS **Sleeve** |
+
+### Component Values & Derivation
+- **Level scaling (`R1 = 2.2 kΩ`, `R2 = 1 kΩ`):** Scales `3.3 Vpp` down to `3.3 × (1 / 3.2) ≈ 1.03 Vpp` (standard consumer line level).
+- **PWM carrier low-pass filter (`R_th = R1 || R2 ≈ 688 Ω`, `C1 = 22 nF`):** Cutoff `f_c = 1 / (2π · 688 · 22 nF) ≈ 10.5 kHz` (use `15 nF` for `~15.4 kHz` if extra treble is desired). Strips the `123 kHz` / `492 kHz` PWM carrier cleanly.
+- **DC-blocking capacitor (`C2 = 1 µF`–`10 µF`):** Removes the `~0.5 V` resting DC bias so the output swings symmetrically `±0.5 V` around `0 V`. Into a `10 kΩ` powered-speaker input, `1 µF` passes bass down to `~16 Hz`.
+- **Mono-to-stereo mirroring:** Tying TRS **Tip** and **Ring** together drives both stereo speaker inputs identically from the single mono output.
+- **Powered speakers vs. passive headphones:** This passive circuit is designed for high-impedance (`>= 10 kΩ`) powered speakers or line-in. To drive low-impedance (`16–32 Ω`) passive headphones directly, add a small headphone amp breakout (e.g., `MAX97220` or `TPA6130A2`) after `LINE_OUT`.
