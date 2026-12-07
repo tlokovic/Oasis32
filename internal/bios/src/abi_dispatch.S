@@ -103,6 +103,10 @@ trap_sync_entry:
     beq     a7, t0, svc_serial_write
     li      t0, BIOS_SERIAL_TRY_WRITE
     beq     a7, t0, svc_serial_try_write
+    li      t0, BIOS_SERIAL_GET_STATS
+    beq     a7, t0, svc_serial_get_stats
+    li      t0, BIOS_SERIAL_RESET_STATS
+    beq     a7, t0, svc_serial_reset_stats
     li      t0, BIOS_VIDEO_FRAME_COUNT
     beq     a7, t0, svc_video_frame_count
     li      t0, BIOS_VIDEO_WAIT_VSYNC
@@ -209,6 +213,14 @@ svc_serial_write:
 
 svc_serial_try_write:
     call    uart0_try_write
+    j       ecall_return
+
+svc_serial_get_stats:
+    call    uart0_get_stats
+    j       ecall_return
+
+svc_serial_reset_stats:
+    call    uart0_reset_stats
     j       ecall_return
 
 svc_video_frame_count:

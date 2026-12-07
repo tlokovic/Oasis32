@@ -14,10 +14,12 @@
  * ============================================================================
  */
 
+#include "abi/memory_map.h"
 #include "abi/bios_abi.h"
 #include "hw/rp2350_regs.h"
 #include "hw/oasis32_pins.h"
 #include "bios_config.h"
+#include "bios_ram.h"
 
 .section .text, "ax"
 
@@ -70,6 +72,12 @@ uart0_read:
     andi    t1, t1, UART_FR_RXFE_BIT
     bnez    t1, 1b                      /* Spin while RX FIFO is empty */
     lw      a0, UART_DR_OFF(t0)
+    li      t0, BIOS_UART0_STATE_BASE
+    lw      t2, BIOS_SERIAL_STATS_OFF_RX_BYTES(t0)
+    addi    t2, t2, 1
+    sw      t2, BIOS_SERIAL_STATS_OFF_RX_BYTES(t0)
+    srli    t1, a0, 8                   /* Check PL011 error bits [11:8] */
+    bnez    t1, uart0_count_rx_err
     andi    a0, a0, 0xFF
     ret
 .size uart0_read, . - uart0_read
@@ -85,12 +93,100 @@ uart0_try_read:
     andi    t1, t1, UART_FR_RXFE_BIT
     bnez    t1, 1f
     lw      a0, UART_DR_OFF(t0)
+    li      t0, BIOS_UART0_STATE_BASE
+    lw      t2, BIOS_SERIAL_STATS_OFF_RX_BYTES(t0)
+    addi    t2, t2, 1
+    sw      t2, BIOS_SERIAL_STATS_OFF_RX_BYTES(t0)
+    srli    t1, a0, 8                   /* Check PL011 error bits [11:8] */
+    bnez    t1, uart0_count_rx_err
     andi    a0, a0, 0xFF
     ret
 1:
     li      a0, ERR_EMPTY
     ret
 .size uart0_try_read, . - uart0_try_read
+
+/* ----------------------------------------------------------------------------
+ * Internal cold path: uart0_count_rx_err(a0 = raw UARTDR, t0 = state base,
+ *   t1 = a0 >> 8) -> a0 = a0 & 0xFF
+ *   Accumulates PL011 OE (bit 11 -> t1 bit 3), FE (bit 8 -> t1 bit 0), and
+ *   BE (bit 10 -> t1 bit 2) counts in BIOS USB DPRAM
+ *   (rp2350-datasheet.pdf §12.1.3.2.3, Table 1078, p. 875).
+ * ---------------------------------------------------------------------------- */
+.type uart0_count_rx_err, @function
+uart0_count_rx_err:
+    andi    t2, t1, (UART_DR_OE_BIT >> 8)
+    beqz    t2, 1f
+    lw      t2, BIOS_SERIAL_STATS_OFF_RX_OVERRUN(t0)
+    addi    t2, t2, 1
+    sw      t2, BIOS_SERIAL_STATS_OFF_RX_OVERRUN(t0)
+1:
+    andi    t2, t1, (UART_DR_FE_BIT >> 8)
+    beqz    t2, 2f
+    lw      t2, BIOS_SERIAL_STATS_OFF_RX_FRAMING(t0)
+    addi    t2, t2, 1
+    sw      t2, BIOS_SERIAL_STATS_OFF_RX_FRAMING(t0)
+2:
+    andi    t2, t1, (UART_DR_BE_BIT >> 8)
+    beqz    t2, 3f
+    lw      t2, BIOS_SERIAL_STATS_OFF_RX_BREAK(t0)
+    addi    t2, t2, 1
+    sw      t2, BIOS_SERIAL_STATS_OFF_RX_BREAK(t0)
+3:
+    andi    a0, a0, 0xFF
+    ret
+.size uart0_count_rx_err, . - uart0_count_rx_err
+
+/* ----------------------------------------------------------------------------
+ * uart0_get_stats(a0 = dst_ptr) -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+ *   Copies 6 x uint32_t (24 B) into 4-byte-aligned dst_ptr in Public RAM.
+ * ---------------------------------------------------------------------------- */
+.global uart0_get_stats
+.type uart0_get_stats, @function
+uart0_get_stats:
+    andi    t0, a0, 3
+    bnez    t0, .Lugs_invalid
+    li      t0, USER_RAM_BASE
+    bltu    a0, t0, .Lugs_invalid
+    li      t0, (VIDEO_RAM_END + 1 - BIOS_SERIAL_STATS_SIZE)
+    bgtu    a0, t0, .Lugs_invalid
+
+    li      t0, BIOS_UART0_STATE_BASE
+    lw      t1, 0(t0)
+    sw      t1, 0(a0)
+    lw      t1, 4(t0)
+    sw      t1, 4(a0)
+    lw      t1, 8(t0)
+    sw      t1, 8(a0)
+    lw      t1, 12(t0)
+    sw      t1, 12(a0)
+    lw      t1, 16(t0)
+    sw      t1, 16(a0)
+    lw      t1, 20(t0)
+    sw      t1, 20(a0)
+    li      a0, ERR_OK
+    ret
+.Lugs_invalid:
+    li      a0, ERR_INVALID_ARG
+    ret
+.size uart0_get_stats, . - uart0_get_stats
+
+/* ----------------------------------------------------------------------------
+ * uart0_reset_stats() -> a0 = ERR_OK (zeroes all 6 serial health counters)
+ * ---------------------------------------------------------------------------- */
+.global uart0_reset_stats
+.type uart0_reset_stats, @function
+uart0_reset_stats:
+    li      t0, BIOS_UART0_STATE_BASE
+    sw      zero, 0(t0)
+    sw      zero, 4(t0)
+    sw      zero, 8(t0)
+    sw      zero, 12(t0)
+    sw      zero, 16(t0)
+    sw      zero, 20(t0)
+    li      a0, ERR_OK
+    ret
+.size uart0_reset_stats, . - uart0_reset_stats
 
 /* ----------------------------------------------------------------------------
  * uart0_write(a0 = byte) -> a0 = ERR_OK (0), blocking
@@ -105,6 +201,10 @@ uart0_write:
     bnez    t1, 1b                      /* Spin while TX FIFO is full */
     andi    a0, a0, 0xFF
     sw      a0, UART_DR_OFF(t0)
+    li      t0, BIOS_UART0_STATE_BASE
+    lw      t1, BIOS_SERIAL_STATS_OFF_TX_BYTES(t0)
+    addi    t1, t1, 1
+    sw      t1, BIOS_SERIAL_STATS_OFF_TX_BYTES(t0)
     li      a0, ERR_OK
     ret
 .size uart0_write, . - uart0_write
@@ -121,6 +221,10 @@ uart0_try_write:
     bnez    t1, 1f
     andi    a0, a0, 0xFF
     sw      a0, UART_DR_OFF(t0)
+    li      t0, BIOS_UART0_STATE_BASE
+    lw      t1, BIOS_SERIAL_STATS_OFF_TX_BYTES(t0)
+    addi    t1, t1, 1
+    sw      t1, BIOS_SERIAL_STATS_OFF_TX_BYTES(t0)
     li      a0, ERR_OK
     ret
 1:

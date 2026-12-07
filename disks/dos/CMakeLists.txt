@@ -22,6 +22,7 @@ add_subdirectory(install/dl)
 add_subdirectory(install/font)
 add_subdirectory(install/fontedit)
 add_subdirectory(install/help)
+add_subdirectory(install/serialstat)
 add_subdirectory(install/ul)
 
 # Package resident kernel (LBA 0..127) + read-only OAFS install volume (LBA 128..65535)
@@ -40,6 +41,7 @@ oasis32_add_install_bundle(
         "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
         "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
+        "/dos/bin/serialstat|$<TARGET_FILE_DIR:serialstat-oasis32-exe>/serialstat.oasis32-exe"
         "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
     TEXT_FILES
         "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
@@ -50,5 +52,6 @@ oasis32_add_install_bundle(
         font-oasis32-exe
         fontedit-oasis32-exe
         help-oasis32-exe
+        serialstat-oasis32-exe
         ul-oasis32-exe
 )

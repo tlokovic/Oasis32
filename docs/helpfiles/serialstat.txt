@@ -1,0 +1,37 @@
+serialstat ("serial status", DOS installed tool)
+================================================
+
+USAGE
+-----
+  serialstat [--reset]
+
+DESCRIPTION
+-----------
+Displays the BIOS serial port health counters accumulated across all BIOS and
+user-program serial traffic since power-on or the last reset:
+
+  RX Bytes           Total bytes received via the BIOS serial driver.
+  TX Bytes           Total bytes transmitted via the BIOS serial driver.
+  RX Overrun (OE)    Hardware receive FIFO overrun events (software did not
+                     drain incoming bytes fast enough).
+  RX Framing (FE)    Receive framing errors (invalid stop bit; indicates
+                     wiring noise or baud-rate mismatch).
+  RX Break (BE)      Line break conditions detected on receive.
+  Boot OAXF Retries  Packet retries performed by the BIOS bootloader during
+                     "Boot from serial" or "Write disk from serial".
+
+When invoked with --reset, zeroes all six counters via
+BIOS_SERIAL_RESET_STATS (`help bios-serial`). Per-transfer OAXF retries during
+DOS `dl` and `ul` are reported directly by those commands on completion.
+
+EXAMPLES
+--------
+  serialstat
+  serialstat --reset
+
+SEE ALSO
+--------
+  `help bios-serial`
+  `help commands`
+  `help dl`
+  `help ul`

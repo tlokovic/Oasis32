@@ -56,6 +56,14 @@
 #define BIOS_MISC_STATE_BASE        0x50100540  /* 192 B OS ecall ptr, SD/LED/piezo */
 #define BIOS_DPRAM_FREE_BASE        0x50100600  /* 2,560 B unallocated headroom */
 
+/* Named slots inside BIOS_UART0_STATE_BASE (0x50100400) — matches BIOS_SERIAL_STATS_OFF_* */
+#define BIOS_UART0_RX_BYTES_ADDR    0x50100400  /* uint32_t total RX bytes */
+#define BIOS_UART0_TX_BYTES_ADDR    0x50100404  /* uint32_t total TX bytes */
+#define BIOS_UART0_ERR_OVERRUN_ADDR 0x50100408  /* uint32_t PL011 OE count */
+#define BIOS_UART0_ERR_FRAMING_ADDR 0x5010040C  /* uint32_t PL011 FE count */
+#define BIOS_UART0_ERR_BREAK_ADDR   0x50100410  /* uint32_t PL011 BE count */
+#define BIOS_UART0_OAXF_RETRY_ADDR  0x50100414  /* uint32_t BIOS OAXF retries */
+
 /* Named slots inside BIOS_VIDEO_SYNC_BASE (0x50100500) */
 #define BIOS_VSYNC_COUNT_ADDR       0x50100500  /* uint32_t monotonic frame count */
 #define BIOS_CURSOR_STATE_ADDR      0x50100504  /* uint32_t [blink:8|vis:8|row:8|col:8] */

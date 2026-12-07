@@ -178,6 +178,11 @@
 #define UART_IMSC_RTIM_BIT          (1 << 6)    /* Receive timeout IRQ mask */
 #define UART_ICR_RXIC_BIT           (1 << 4)
 #define UART_ICR_RTIC_BIT           (1 << 6)
+/* UARTDR Receive FIFO error bits (rp2350-datasheet.pdf §12.1.3.2.3, Table 1078, p. 875) */
+#define UART_DR_FE_BIT              (1 << 8)    /* Framing error */
+#define UART_DR_PE_BIT              (1 << 9)    /* Parity error (unused in 8N1) */
+#define UART_DR_BE_BIT              (1 << 10)   /* Break error */
+#define UART_DR_OE_BIT              (1 << 11)   /* Overrun error */
 
 /* ----------------------------------------------------------------------------
  * PL022 SPI0 Registers (§12.3.5, p. 958)

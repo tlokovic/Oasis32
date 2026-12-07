@@ -32,7 +32,7 @@ oaxf_session Layout (OAXF_SESSION_SIZE = 16 B, 4-byte aligned, opaque):
   0x08     2 B  uint16_t  seq         Next expected/outgoing seq (mod 65536)
   0x0A     1 B  uint8_t   dir         0 = receive, 1 = send
   0x0B     1 B  uint8_t   state       ACTIVE, AWAIT_READY, DONE, ABORTED
-  0x0C     4 B  uint32_t  reserved    Reserved (0)
+  0x0C     4 B  uint32_t  retries     Cumulative packet retries (see sec. 5)
 
 
 2. ERROR CODES
@@ -102,6 +102,15 @@ oaxf_send_chunk
   Notes:    Transmits one Data Packet and waits for READY (up to 5 retries).
             Increments seq, decrements remaining, and marks sess DONE when
             remaining == 0.
+
+
+5. SESSION TELEMETRY
+--------------------
+
+oaxf_session_retries
+  Inputs:   a0 = sess
+  Outputs:  a0 = cumulative retry count across the session (uint32_t, or 0)
+  Notes:    Valid after recv_begin / send_begin and throughout/after transfer.
 
 
 SEE ALSO

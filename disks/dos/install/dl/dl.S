@@ -268,7 +268,13 @@ _start:
     ecall
     mv      a0, s2
     call    print_u32
-    la      a0, str_bytes_nl
+    la      a0, str_bytes_ret1
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    la      a0, oaxf_sess
+    call    oaxf_session_retries
+    call    print_u32
+    la      a0, str_bytes_ret2
     li      a7, DOS_CONSOLE_PUTS
     ecall
     li      a0, 0
@@ -511,7 +517,8 @@ str_dl_nospace1:        .asciz "Disk full (need "
 str_dl_nospace2:        .asciz " blocks, "
 str_dl_nospace3:        .asciz " available).\n"
 str_dl_ok1:             .asciz "Received "
-str_bytes_nl:           .asciz " bytes.\n"
+str_bytes_ret1:         .asciz " bytes ("
+str_bytes_ret2:         .asciz " retries).\n"
 
 str_oaxf_timeout:       .asciz "Serial transfer timed out.\n"
 str_oaxf_cancelled:     .asciz "Serial transfer cancelled by host.\n"

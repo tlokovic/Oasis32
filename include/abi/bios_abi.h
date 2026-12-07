@@ -65,15 +65,30 @@
 /* ----------------------------------------------------------------------------
  * 0x10-0x1F: Serial Console Services (fixed 115200 8N1)
  * ----------------------------------------------------------------------------
- *   BIOS_SERIAL_READ      ()         -> a0 = byte (0..255) [blocking]
- *   BIOS_SERIAL_TRY_READ  ()         -> a0 = byte (0..255) or ERR_EMPTY (-3)
- *   BIOS_SERIAL_WRITE     (a0=byte)  -> a0 = ERR_OK (0)    [blocking]
- *   BIOS_SERIAL_TRY_WRITE (a0=byte)  -> a0 = ERR_OK (0)    or ERR_BUSY (-4)
+ *   BIOS_SERIAL_READ        ()          -> a0 = byte (0..255) [blocking]
+ *   BIOS_SERIAL_TRY_READ    ()          -> a0 = byte (0..255) or ERR_EMPTY (-3)
+ *   BIOS_SERIAL_WRITE       (a0=byte)   -> a0 = ERR_OK (0)    [blocking]
+ *   BIOS_SERIAL_TRY_WRITE   (a0=byte)   -> a0 = ERR_OK (0)    or ERR_BUSY (-4)
+ *   BIOS_SERIAL_GET_STATS   (a0=dst)    -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+ *     Writes BIOS_SERIAL_STATS_SIZE (24) bytes (6 x uint32_t) to 4-byte-aligned
+ *     dst in Public RAM: rx_bytes, tx_bytes, rx_overrun, rx_framing, rx_break,
+ *     boot_oaxf_retries.
+ *   BIOS_SERIAL_RESET_STATS ()          -> a0 = ERR_OK (0) (zeroes all 6 counts)
  */
 #define BIOS_SERIAL_READ            0x10
 #define BIOS_SERIAL_TRY_READ        0x11
 #define BIOS_SERIAL_WRITE           0x12
 #define BIOS_SERIAL_TRY_WRITE       0x13
+#define BIOS_SERIAL_GET_STATS       0x14
+#define BIOS_SERIAL_RESET_STATS     0x15
+
+#define BIOS_SERIAL_STATS_SIZE              24
+#define BIOS_SERIAL_STATS_OFF_RX_BYTES      0
+#define BIOS_SERIAL_STATS_OFF_TX_BYTES      4
+#define BIOS_SERIAL_STATS_OFF_RX_OVERRUN    8
+#define BIOS_SERIAL_STATS_OFF_RX_FRAMING    12
+#define BIOS_SERIAL_STATS_OFF_RX_BREAK      16
+#define BIOS_SERIAL_STATS_OFF_BOOT_RETRIES  20
 
 /* ----------------------------------------------------------------------------
  * 0x20-0x2F: Video / VSYNC Services (Core 1 Video Coprocessor)

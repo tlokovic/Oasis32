@@ -254,3 +254,21 @@ _oaxf_drain_idle:
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
+
+/* ----------------------------------------------------------------------------
+ * oaxf_session_retries(a0 = sess) -> a0 = cumulative retry count (u32, or 0)
+ *   Returns the total packet retries observed across the session so far.
+ * ---------------------------------------------------------------------------- */
+.section .text.oaxf_session_retries, "ax", @progbits
+.global oaxf_session_retries
+.type   oaxf_session_retries, @function
+oaxf_session_retries:
+    beqz    a0, 1f
+    andi    t0, a0, 3
+    bnez    t0, 1f
+    lw      a0, OAXF_SESS_OFF_RETRIES(a0)
+    ret
+1:
+    li      a0, 0
+    ret
+.size oaxf_session_retries, . - oaxf_session_retries

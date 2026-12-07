@@ -168,7 +168,13 @@ _start:
     ecall
     mv      a0, s0
     call    print_u32
-    la      a0, str_bytes_nl
+    la      a0, str_bytes_ret1
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    la      a0, oaxf_sess
+    call    oaxf_session_retries
+    call    print_u32
+    la      a0, str_bytes_ret2
     li      a7, DOS_CONSOLE_PUTS
     ecall
     li      a0, 0
@@ -296,7 +302,8 @@ str_usage_ul:           .asciz "Usage: ul <path>\n"
 str_ul_sending1:        .asciz "Sending "
 str_ul_sending2:        .asciz " bytes over serial OAXF...\n"
 str_ul_ok1:             .asciz "Sent "
-str_bytes_nl:           .asciz " bytes.\n"
+str_bytes_ret1:         .asciz " bytes ("
+str_bytes_ret2:         .asciz " retries).\n"
 
 str_oaxf_timeout:       .asciz "Serial transfer timed out.\n"
 str_oaxf_cancelled:     .asciz "Serial transfer cancelled by host.\n"

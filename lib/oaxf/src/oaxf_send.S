@@ -108,7 +108,7 @@ oaxf_send_begin:
     li      t0, OAXF_STATE_DONE                 /* 0-byte transfer finished */
 .Lsb_store_state:
     sb      t0, OAXF_SESS_OFF_STATE(s0)
-    sw      zero, OAXF_SESS_OFF_RESERVED(s0)
+    sw      s2, OAXF_SESS_OFF_RETRIES(s0)
     li      a0, ERR_OK
     j       .Lsb_done
 
@@ -242,6 +242,10 @@ oaxf_send_chunk:
     j       .Lsc_tx_loop
 
 .Lsc_ready:
+    lw      t0, OAXF_SESS_OFF_RETRIES(s0)
+    add     t0, t0, s3
+    sw      t0, OAXF_SESS_OFF_RETRIES(s0)
+
     lhu     t0, OAXF_SESS_OFF_SEQ(s0)
     addi    t0, t0, 1
     sh      t0, OAXF_SESS_OFF_SEQ(s0)

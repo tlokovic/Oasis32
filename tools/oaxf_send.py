@@ -57,8 +57,10 @@ def _read_ctrl_byte(ser, timeout_s: float) -> int:
             return raw[0]
 
 
-def _send_with_retries(ser, packet: bytes, label: str) -> None:
-    """Send `packet` and wait for READY, retrying on RETRY up to OAXF_MAX_RETRIES."""
+def _send_with_retries(ser, packet: bytes, label: str) -> int:
+    """Send `packet` and wait for READY, retrying on RETRY up to OAXF_MAX_RETRIES.
+    Returns the number of retries performed for this packet.
+    """
     retries = 0
     while True:
         ser.write(packet)
@@ -66,11 +68,15 @@ def _send_with_retries(ser, packet: bytes, label: str) -> None:
 
         ctrl = _read_ctrl_byte(ser, CTRL_TIMEOUT_S)
         if ctrl == OAXF_CTRL_READY:
-            return
+            return retries
         if ctrl == OAXF_CTRL_CANCEL:
             sys.exit(f"error: receiver cancelled transfer during {label}.")
         if ctrl == OAXF_CTRL_RETRY:
             retries += 1
+            print(
+                f"warning: OAXF retry #{retries} during {label}",
+                file=sys.stderr,
+            )
             if retries > OAXF_MAX_RETRIES:
                 sys.exit(
                     f"error: exceeded {OAXF_MAX_RETRIES} retries during {label}."
@@ -117,12 +123,13 @@ def send_file(
             ser.reset_output_buffer()
 
             start_time = time.monotonic()
+            total_retries = 0
 
             # 1. Start Packet (12 B): magic, total_size, flags=0, crc16
             start_body = struct.pack("<IIH", OAXF_MAGIC, total, 0)
             start_crc = crc16_ccitt_false(start_body)
             start_pkt = start_body + struct.pack("<H", start_crc)
-            _send_with_retries(ser, start_pkt, "Start Packet")
+            total_retries += _send_with_retries(ser, start_pkt, "Start Packet")
 
             # 2. Data Packets
             seq = 0
@@ -132,7 +139,7 @@ def send_file(
                 hdr = struct.pack("<HH", seq, len(chunk))
                 crc = crc16_ccitt_false(chunk, crc16_ccitt_false(hdr))
                 pkt = hdr + chunk + struct.pack("<H", crc)
-                _send_with_retries(ser, pkt, f"chunk seq={seq}")
+                total_retries += _send_with_retries(ser, pkt, f"chunk seq={seq}")
 
                 offset += len(chunk)
                 seq = (seq + 1) & 0xFFFF
@@ -144,7 +151,7 @@ def send_file(
         sys.exit(f"error: serial transfer failed: {exc}")
 
     rate = (total / elapsed) if elapsed > 0 else 0.0
-    print(f"Sent {total} bytes in {elapsed:.2f} s ({rate:.0f} B/s).")
+    print(f"Sent {total} bytes in {elapsed:.2f} s ({rate:.0f} B/s, {total_retries} retries).")
 
 
 def main() -> None:

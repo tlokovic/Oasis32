@@ -58,7 +58,7 @@
 #define OAXF_SESS_OFF_SEQ           0x08
 #define OAXF_SESS_OFF_DIR           0x0A
 #define OAXF_SESS_OFF_STATE         0x0B
-#define OAXF_SESS_OFF_RESERVED      0x0C
+#define OAXF_SESS_OFF_RETRIES       0x0C        /* uint32_t cumulative session retries */
 
 #define OAXF_DIR_RECV               0
 #define OAXF_DIR_SEND               1

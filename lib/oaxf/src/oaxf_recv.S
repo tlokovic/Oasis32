@@ -108,7 +108,7 @@ _oaxf_recv_begin_common:
     li      a1, OAXF_START_SIZE - 1             /* remaining 11 bytes */
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _oaxf_rx_buf_timeout
-    bltz    a0, .Lrb_cancel_timeout
+    bltz    a0, .Lrb_bad_start
 
     /* Validate magic ("OAXF"), flags == 0, and CRC-16 over bytes 0..9 */
     lw      t0, OAXF_START_OFF_MAGIC(sp)
@@ -135,7 +135,7 @@ _oaxf_recv_begin_common:
     sb      t0, OAXF_SESS_OFF_DIR(s0)
     li      t0, OAXF_STATE_AWAIT_READY
     sb      t0, OAXF_SESS_OFF_STATE(s0)
-    sw      zero, OAXF_SESS_OFF_RESERVED(s0)
+    sw      s1, OAXF_SESS_OFF_RETRIES(s0)
 
     li      a0, ERR_OK
     j       .Lrb_done
@@ -245,7 +245,7 @@ oaxf_recv_chunk:
     li      a1, OAXF_DATA_HDR_SIZE
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _oaxf_rx_buf_timeout
-    bltz    a0, .Lrc_cancel_timeout
+    bltz    a0, .Lrc_bad_pkt
 
     lhu     s4, OAXF_DATA_OFF_SEQ(sp)           /* s4 = pkt_seq */
     lhu     s5, OAXF_DATA_OFF_LEN(sp)           /* s5 = pkt_len */
@@ -265,14 +265,14 @@ oaxf_recv_chunk:
     mv      a1, s5
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _oaxf_rx_buf_timeout
-    bltz    a0, .Lrc_cancel_timeout
+    bltz    a0, .Lrc_bad_pkt
 
     /* Read 2-byte CRC-16 trailer into `sp + 4..5` */
     addi    a0, sp, 4
     li      a1, OAXF_CRC_SIZE
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _oaxf_rx_buf_timeout
-    bltz    a0, .Lrc_cancel_timeout
+    bltz    a0, .Lrc_bad_pkt
 
     /* Verify sequence number */
     lhu     t0, OAXF_SESS_OFF_SEQ(s0)
@@ -299,6 +299,10 @@ oaxf_recv_chunk:
     lhu     t0, OAXF_SESS_OFF_SEQ(s0)
     addi    t0, t0, 1
     sh      t0, OAXF_SESS_OFF_SEQ(s0)
+
+    lw      t0, OAXF_SESS_OFF_RETRIES(s0)
+    add     t0, t0, s3
+    sw      t0, OAXF_SESS_OFF_RETRIES(s0)
 
     mv      a0, s5                              /* return chunk_len */
     j       .Lrc_done

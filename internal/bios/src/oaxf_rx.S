@@ -18,6 +18,7 @@
 
 #include "abi/bios_abi.h"
 #include "abi/boot_header.h"
+#include "bios_ram.h"
 
 #define OAXF_MAGIC                  0x4658414F  /* "OAXF" (little-endian) */
 #define OAXF_START_SIZE             12
@@ -200,13 +201,19 @@ boot_oaxf_begin:
     li      a1, OAXF_START_SIZE - 1
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lob_cancel_timeout
+    bnez    a0, .Lob_retry_start
     j       .Lob_check_start
 
 .Lob_retry_start:
     addi    s3, s3, 1
     li      t0, OAXF_MAX_RETRIES
     bgtu    s3, t0, .Lob_cancel_retries
+
+    /* Record BIOS OAXF retry in USB DPRAM */
+    li      t0, BIOS_UART0_OAXF_RETRY_ADDR
+    lw      t1, 0(t0)
+    addi    t1, t1, 1
+    sw      t1, 0(t0)
 
     call    _bios_oaxf_drain_idle
     li      a0, OAXF_CTRL_RETRY
@@ -216,7 +223,7 @@ boot_oaxf_begin:
     li      a1, OAXF_START_SIZE
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lob_cancel_timeout
+    bnez    a0, .Lob_retry_start
 
 .Lob_check_start:
     lw      t0, 0(sp)
@@ -321,7 +328,7 @@ boot_oaxf_next_chunk:
     li      a1, OAXF_DATA_HDR_SIZE
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lon_cancel_timeout
+    bnez    a0, .Lon_retry_chunk
 
     lhu     t0, 0(sp)                   /* seq */
     slli    t1, s4, 16
@@ -339,14 +346,14 @@ boot_oaxf_next_chunk:
     mv      a1, s5
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lon_cancel_timeout
+    bnez    a0, .Lon_retry_chunk
 
     /* Read 2-byte CRC-16 into sp+4 */
     addi    a0, sp, 4
     li      a1, 2
     li      a2, OAXF_BYTE_TIMEOUT_US
     call    _bios_oaxf_rx_buf
-    bnez    a0, .Lon_cancel_timeout
+    bnez    a0, .Lon_retry_chunk
 
     /* Verify CRC-16 over 4-byte header + chunk_len payload */
     li      a0, OAXF_CRC16_INIT
@@ -375,6 +382,12 @@ boot_oaxf_next_chunk:
     addi    s3, s3, 1
     li      t0, OAXF_MAX_RETRIES
     bgtu    s3, t0, .Lon_cancel_retries
+
+    /* Record BIOS OAXF retry in USB DPRAM */
+    li      t0, BIOS_UART0_OAXF_RETRY_ADDR
+    lw      t1, 0(t0)
+    addi    t1, t1, 1
+    sw      t1, 0(t0)
 
     call    _bios_oaxf_drain_idle
     li      a0, OAXF_CTRL_RETRY

@@ -91,6 +91,7 @@ def recv_file(
 
             # 1. Wait for Start Packet (12 B)
             retries = 0
+            total_retries = 0
             total_size = 0
             while True:
                 if retries == 0:
@@ -102,18 +103,19 @@ def recv_file(
                         sys.exit("error: timed out waiting for Start Packet retry.")
 
                 rest = _read_exact(ser, 11, BYTE_TIMEOUT_S)
-                if rest is None:
-                    _tx_ctrl(ser, OAXF_CTRL_CANCEL)
-                    sys.exit("error: timed out mid-Start Packet.")
-
-                pkt = b0 + rest
-                magic, total_size, flags, pkt_crc = struct.unpack("<IIHH", pkt)
-                calc_crc = crc16_ccitt_false(pkt[:10])
-
-                if magic == OAXF_MAGIC and flags == 0 and pkt_crc == calc_crc:
-                    break
+                if rest is not None:
+                    pkt = b0 + rest
+                    magic, total_size, flags, pkt_crc = struct.unpack("<IIHH", pkt)
+                    calc_crc = crc16_ccitt_false(pkt[:10])
+                    if magic == OAXF_MAGIC and flags == 0 and pkt_crc == calc_crc:
+                        break
 
                 retries += 1
+                total_retries += 1
+                print(
+                    f"warning: OAXF retry #{retries} on Start Packet",
+                    file=sys.stderr,
+                )
                 if retries > OAXF_MAX_RETRIES:
                     _tx_ctrl(ser, OAXF_CTRL_CANCEL)
                     sys.exit(
@@ -148,37 +150,25 @@ def recv_file(
                     pkt_retries = 0
                     while True:
                         hdr = _read_exact(ser, 4, BYTE_TIMEOUT_S)
-                        if hdr is None:
-                            _tx_ctrl(ser, OAXF_CTRL_CANCEL)
-                            sys.exit(
-                                f"error: timed out waiting for chunk seq={expected_seq}."
-                            )
-
-                        pkt_seq, pkt_len = struct.unpack("<HH", hdr)
-                        if not (1 <= pkt_len <= OAXF_MAX_CHUNK) or pkt_len > remaining:
-                            pkt_retries += 1
-                            if pkt_retries > OAXF_MAX_RETRIES:
-                                _tx_ctrl(ser, OAXF_CTRL_CANCEL)
-                                sys.exit("error: malformed Data Packet header.")
-                            _drain_idle(ser)
-                            _tx_ctrl(ser, OAXF_CTRL_RETRY)
-                            continue
-
-                        body_and_crc = _read_exact(ser, pkt_len + 2, BYTE_TIMEOUT_S)
-                        if body_and_crc is None:
-                            _tx_ctrl(ser, OAXF_CTRL_CANCEL)
-                            sys.exit(
-                                f"error: timed out mid-chunk seq={expected_seq}."
-                            )
-
-                        payload = body_and_crc[:pkt_len]
-                        (pkt_crc,) = struct.unpack("<H", body_and_crc[pkt_len:])
-                        calc_crc = crc16_ccitt_false(payload, crc16_ccitt_false(hdr))
-
-                        if pkt_seq == expected_seq and pkt_crc == calc_crc:
-                            break
+                        if hdr is not None:
+                            pkt_seq, pkt_len = struct.unpack("<HH", hdr)
+                            if (1 <= pkt_len <= OAXF_MAX_CHUNK) and pkt_len <= remaining:
+                                body_and_crc = _read_exact(ser, pkt_len + 2, BYTE_TIMEOUT_S)
+                                if body_and_crc is not None:
+                                    payload = body_and_crc[:pkt_len]
+                                    (pkt_crc,) = struct.unpack("<H", body_and_crc[pkt_len:])
+                                    calc_crc = crc16_ccitt_false(
+                                        payload, crc16_ccitt_false(hdr)
+                                    )
+                                    if pkt_seq == expected_seq and pkt_crc == calc_crc:
+                                        break
 
                         pkt_retries += 1
+                        total_retries += 1
+                        print(
+                            f"warning: OAXF retry #{pkt_retries} on chunk seq={expected_seq}",
+                            file=sys.stderr,
+                        )
                         if pkt_retries > OAXF_MAX_RETRIES:
                             _tx_ctrl(ser, OAXF_CTRL_CANCEL)
                             sys.exit(
@@ -208,7 +198,10 @@ def recv_file(
         sys.exit(f"error: serial transfer failed: {exc}")
 
     rate = (total_size / elapsed) if elapsed > 0 else 0.0
-    print(f"Received {total_size} bytes into {out_path} in {elapsed:.2f} s ({rate:.0f} B/s).")
+    print(
+        f"Received {total_size} bytes into {out_path} in {elapsed:.2f} s "
+        f"({rate:.0f} B/s, {total_retries} retries)."
+    )
 
 
 def main() -> None:

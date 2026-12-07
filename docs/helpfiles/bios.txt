@@ -142,6 +142,8 @@ Mode: NB = Non-Blocking, B = Blocking. All constants in include/abi/bios_abi.h.
   0x11  BIOS_SERIAL_TRY_READ           -> a0=byte | ERR_EMPTY (NB)
   0x12  BIOS_SERIAL_WRITE              a0=byte -> ERR_OK (B)
   0x13  BIOS_SERIAL_TRY_WRITE          a0=byte -> ERR_OK | ERR_BUSY (NB)
+  0x14  BIOS_SERIAL_GET_STATS          a0=dst(24B) -> ERR_OK (NB)
+  0x15  BIOS_SERIAL_RESET_STATS        -> ERR_OK (NB)
   0x20  BIOS_VIDEO_FRAME_COUNT         -> a0=u32 frames (NB, unsigned)
   0x21  BIOS_VIDEO_WAIT_VSYNC          -> a0=u32 frames (B, unsigned)
   0x22  BIOS_VIDEO_RESET_FONT          -> ERR_OK (NB)

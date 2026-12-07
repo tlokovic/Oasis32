@@ -25,6 +25,7 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/` with `install`)
   `help font`       Load a custom .font file into FONT_RAM, or reset font
   `help fontedit`   Interactive 8x8 bitmap font editor
   `help help`       Display on-system help topics
+  `help serialstat` Display or reset BIOS serial health counters
   `help ul`         Send a file over serial OAXF
 
 SEE ALSO
