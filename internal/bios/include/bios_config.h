@@ -35,11 +35,19 @@
 #define CFG_TICKS_CYCLES_1US        12
 
 /* ----------------------------------------------------------------------------
- * UART0 & UART1 @ 115200 baud (clk_peri = 126 MHz, 0.000% exact error)
- *   BRD = 126,000,000 / (16 * 115,200) = 68.359375 -> IBRD = 68, FBRD = 23
+ * Host Serial Port (UART0) Baud Divisors @ clk_peri = 126 MHz
+ *   115,200 baud: BRD = 126,000,000 / (16 * 115,200) = 68.359375 (0.000% err)
  * ---------------------------------------------------------------------------- */
-#define CFG_UART_IBRD_115200        68
-#define CFG_UART_FBRD_115200        23
+#define CFG_HOST_SERIAL_IBRD        68
+#define CFG_HOST_SERIAL_FBRD        23
+
+/* ----------------------------------------------------------------------------
+ * CH9350 HID Bridge (UART1) — Hardware-Strapped 115,200 baud @ clk_peri = 126 MHz
+ *   BRD = 126,000,000 / (16 * 115,200) = 68.359375 -> IBRD = 68, FBRD = 23
+ *   (Do not change when adjusting host serial baud rate.)
+ * ---------------------------------------------------------------------------- */
+#define CFG_HID_UART1_IBRD          68
+#define CFG_HID_UART1_FBRD          23
 
 /* ----------------------------------------------------------------------------
  * SPI0 (SD Card) Divisors @ clk_peri = 126 MHz

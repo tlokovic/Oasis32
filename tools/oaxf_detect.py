@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detect the Oasis32 USB-to-UART serial port (CP2102N).
+"""Detect the Oasis32 USB-to-serial port (CP2102N).
 
 Importable helper shared by Oasis32 host tools (`oaxf_send.py`, `oaxf_recv.py`),
 and runnable directly to print the detected serial port.
@@ -80,7 +80,7 @@ def find_oasis32_port(
         for p in ports
     )
     sys.exit(
-        "error: no Silicon Labs CP210x USB-to-UART bridge found.\n"
+        "error: no Silicon Labs CP210x USB-to-serial bridge found.\n"
         f"Available ports:\n{listing}\n"
         "Specify a port manually with --port or OASIS32_PORT."
     )

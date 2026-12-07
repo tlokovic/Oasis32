@@ -8,7 +8,7 @@
  *   ul <path>
  *
  * Opens a regular file from the mounted OasisFS user volume and transmits it
- * to the host over UART0 using OAXF v1 (`tools/oaxf_recv.py` on the host).
+ * to the host over serial using OAXF v1 (`tools/oaxf_recv.py` on the host).
  *
  * Reference: docs/helpfiles/ul.txt, docs/helpfiles/oaxf-api.txt
  * ============================================================================

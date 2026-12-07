@@ -21,7 +21,7 @@ BIOS SERVICES (ECALL ABI)
 -------------------------
   `help bios`            BIOS ecall contract, error codes, quick reference
   `help bios-sys`        System control, version, reboot (0x00-0x0F)
-  `help bios-serial`     Serial port UART0 I/O (0x10-0x1F)
+  `help bios-serial`     Serial port byte I/O (0x10-0x1F)
   `help bios-video`      VSYNC wait and font reset (0x20-0x2F)
   `help bios-input`      Keyboard and mouse events, keycodes (0x30-0x3F)
   `help bios-sd`         SD card block storage and LBA window (0x40-0x4F)

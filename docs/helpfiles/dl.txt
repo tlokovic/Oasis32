@@ -7,9 +7,9 @@ USAGE
 
 DESCRIPTION
 -----------
-Receives a file over the serial port (UART0, 115,200 baud, 8N1) using the
-OAXF v1 protocol (`help oaxf-protocol`) and writes it to <path> on the mounted
-OasisFS user volume.
+Receives a file over the serial port (`help bios-serial`) using the OAXF v1
+protocol (`help oaxf-protocol`) and writes it to <path> on the mounted OasisFS
+user volume.
 
 Before waiting for the transfer, `dl` validates that the parent directory
 exists and that <path> is not a directory. If <path> already exists as a
@@ -35,6 +35,7 @@ OAXF transfer times out, exceeds retries, or is cancelled.
 
 SEE ALSO
 --------
+  `help bios-serial`
   `help commands`
   `help ul`
   `help oaxf-protocol`

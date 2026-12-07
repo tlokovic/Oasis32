@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Receive a file from Oasis32 over UART0 using the OAXF v1 serial transfer protocol.
+"""Receive a file from Oasis32 over serial using the OAXF v1 serial transfer protocol.
 
-Reference: docs/SerialTransfer.md
+Reference: docs/helpfiles/oaxf-protocol.txt
 
 Usage:
-    python oaxf_recv.py <output_file> [--port COM3] [--baud 115200] [--max-size N]
+    python oaxf_recv.py <output_file> [--port COM3] [--baud N] [--max-size N]
 """
 
 import argparse

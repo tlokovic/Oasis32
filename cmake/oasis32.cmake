@@ -266,7 +266,7 @@ function(oasis32_add_disk_executable BASE_NAME)
         add_custom_target(send_${TARGET_NAME}
             DEPENDS ${TARGET_NAME}
             COMMAND ${Python3_EXECUTABLE} "${_send_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
-            COMMENT "Sending ${_img_name} to Oasis32 over UART0"
+            COMMENT "Sending ${_img_name} to Oasis32 over serial"
             USES_TERMINAL
             VERBATIM
         )
@@ -413,7 +413,7 @@ function(oasis32_add_install_bundle)
     add_custom_target(send_${BUNDLE_TARGET}-oasis32-boot
         DEPENDS ${BUNDLE_TARGET}_bundle
         COMMAND ${Python3_EXECUTABLE} "${_send_script}" "${_output_img}"
-        COMMENT "Sending ${BUNDLE_TARGET}.oasis32-boot to Oasis32 over UART0"
+        COMMENT "Sending ${BUNDLE_TARGET}.oasis32-boot to Oasis32 over serial"
         USES_TERMINAL
         VERBATIM
     )
@@ -497,7 +497,7 @@ function(oasis32_add_dos_executable BASE_NAME)
     add_custom_target(send_${TARGET_NAME}
         DEPENDS ${TARGET_NAME}
         COMMAND ${Python3_EXECUTABLE} "${_send_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
-        COMMENT "Sending ${_img_name} to Oasis32 over UART0"
+        COMMENT "Sending ${_img_name} to Oasis32 over serial"
         USES_TERMINAL
         VERBATIM
     )

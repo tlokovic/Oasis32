@@ -8,7 +8,7 @@ USAGE
 DESCRIPTION
 -----------
 Sends a regular file at <path> from the mounted OasisFS user volume over the
-serial port (UART0, 115,200 baud, 8N1) using the OAXF v1 protocol
+serial port (`help bios-serial`) using the OAXF v1 protocol
 (`help oaxf-protocol`).
 
 Start the OAXF receiver on the connected serial peer before running `ul`.
@@ -28,6 +28,7 @@ retries, or is cancelled by the receiver.
 
 SEE ALSO
 --------
+  `help bios-serial`
   `help commands`
   `help dl`
   `help oaxf-protocol`

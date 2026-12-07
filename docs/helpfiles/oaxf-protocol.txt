@@ -1,14 +1,14 @@
 oaxf-protocol ("Oasis Transfer", OAXF v1 Serial Transfer Protocol)
 ==================================================================
 
-OAXF v1 is a symmetric, stop-and-wait binary transfer protocol over UART0
-(115,200 baud, 8N1, no hardware/software flow control; `help bios-serial`).
-It transfers arbitrary byte streams of exact length 0 .. 2^32 - 1 in either
-direction without inspecting file headers or padding the tail.
+OAXF v1 is a symmetric, stop-and-wait binary transfer protocol over the
+Oasis32 serial port (`help bios-serial`). It transfers arbitrary byte streams
+of exact length 0 .. 2^32 - 1 in either direction without inspecting file
+headers or padding the tail.
 
 All multi-byte integers are little-endian. The sender initiates the transfer
 with a Start Packet; the receiver paces every packet with a single control
-byte (preventing UART RX overruns during slow SD writes).
+byte (preventing serial RX overruns during slow SD writes).
 
 
 1. CONTROL CODES (RECEIVER -> SENDER)

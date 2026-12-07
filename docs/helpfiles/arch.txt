@@ -58,7 +58,7 @@ behind ecall (`help bios`).
   |         512 KB Public SRAM          |  |     Resident System BIOS       |
   |                                     |  |                                |
   |  +-------------------------------+  |  |  * System Control & OS Hook    |
-  |  | User SRAM (456 KB)            |  |  |  * Serial Port (UART0)         |
+  |  | User SRAM (456 KB)            |  |  |  * Serial Port (Full-Duplex)   |
   |  | Code, Data, Heap, Stack       |  |  |  * Keyboard & Mouse (Buffered) |
   |  +-------------------------------+  |  |  * SD Card Storage (512 B LBA) |
   |                                     |  |  * Monotonic 64-bit Timer      |
@@ -92,7 +92,7 @@ Subsystem Summary:
               pos/button queues, live state, warp
   SD Card     Raw 512-byte LBA read/write, capacity,  `help bios-sd`
               hot-swap status, LBA window narrowing
-  Serial      115,200 baud, 8N1, no flow control      `help bios-serial`
+  Serial      Full-duplex byte I/O (8N1, no flow)     `help bios-serial`
   Timer       64-bit monotonic 1 MHz counter (1 us)   `help bios-time`
   Audio       Square-wave piezo (16-20,000 Hz, 0=off) `help bios-audio`
   LEDs        Red, Green, and Blue indicator LEDs     `help bios-led`

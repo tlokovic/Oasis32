@@ -137,7 +137,7 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
 
 Goal: Eliminate RP2350-specific `UART0` leaks outside `internal/`, consolidate the serial baud rate to a single authoritative source of truth across BIOS, host tools, and docs, and add objective error/retry telemetry before testing higher baud rates (`460,800` / `921,600`).
 
-- [ ] **Immediate hygiene: remove public `UART`/`UART0` leaks & deduplicate baud-rate mentions**
+- [x] **Immediate hygiene: remove public `UART`/`UART0` leaks & deduplicate baud-rate mentions**
   - Replace all `UART` / `UART0` references outside `internal/` (helpfiles, `cmake/oasis32.cmake`, `tools/oaxf_*.py`, `disks/`) with platform-neutral `"serial"` / `"serial port"` terminology.
   - Split `internal/bios/include/bios_config.h`'s shared `CFG_UART_IBRD_115200`/`FBRD` constants into separate host-serial vs. CH9350 HID (`UART1`) constants so changing host serial speed can never accidentally affect the keyboard/mouse bridge (which is hardware-strapped to `115,200`).
   - Deduplicate baud-rate numbers across docs: state the baud rate authoritatively in `docs/helpfiles/bios-serial.txt` (and `docs/Building.md`), and have `dl.txt`, `ul.txt`, `oaxf-protocol.txt`, `boot.txt`, and `arch.txt` reference `` `help bios-serial` `` instead of repeating the number.

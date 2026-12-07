@@ -113,9 +113,9 @@ input_init:
     li      t0, UART1_BASE
     sw      zero, UART_CR_OFF(t0)           /* Disable UART1 while configuring */
 
-    li      t1, CFG_UART_IBRD_115200
+    li      t1, CFG_HID_UART1_IBRD
     sw      t1, UART_IBRD_OFF(t0)
-    li      t1, CFG_UART_FBRD_115200
+    li      t1, CFG_HID_UART1_FBRD
     sw      t1, UART_FBRD_OFF(t0)
     li      t1, UART_LCR_8N1_FIFO
     sw      t1, UART_LCR_H_OFF(t0)          /* 8N1 + FIFOs (latches BRD) */

@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 BIOS — Debug Serial Driver (PL011 UART0 @ 115200 8N1)
+ * Oasis32 BIOS — Host Serial Driver (PL011 UART0, 8N1)
  * ============================================================================
  * Exposes the four fundamental byte primitives matching BIOS_SERIAL_* ABI:
  *   - uart0_read      ()        -> a0 = byte (0..255)  [blocking]
@@ -22,7 +22,7 @@
 .section .text, "ax"
 
 /* ----------------------------------------------------------------------------
- * uart0_init: Configure GP0/GP1 and PL011 UART0 for 115200 8N1 with FIFOs
+ * uart0_init: Configure GP0/GP1 and PL011 UART0 for host serial (8N1, FIFOs)
  * ---------------------------------------------------------------------------- */
 .global uart0_init
 .type uart0_init, @function
@@ -30,10 +30,10 @@ uart0_init:
     li      t0, UART0_BASE
     sw      zero, UART_CR_OFF(t0)       /* Disable UART while configuring */
 
-    li      t1, CFG_UART_IBRD_115200
-    sw      t1, UART_IBRD_OFF(t0)       /* IBRD = 68 */
-    li      t1, CFG_UART_FBRD_115200
-    sw      t1, UART_FBRD_OFF(t0)       /* FBRD = 23 -> 115200.00 bps exact */
+    li      t1, CFG_HOST_SERIAL_IBRD
+    sw      t1, UART_IBRD_OFF(t0)
+    li      t1, CFG_HOST_SERIAL_FBRD
+    sw      t1, UART_FBRD_OFF(t0)
     li      t1, UART_LCR_8N1_FIFO
     sw      t1, UART_LCR_H_OFF(t0)      /* 8N1 + 32-byte FIFOs (latches BRD) */
     li      t1, UART_CR_EN_TX_RX

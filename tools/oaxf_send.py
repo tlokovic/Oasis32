@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Send a file to Oasis32 over UART0 using the OAXF v1 serial transfer protocol.
+"""Send a file to Oasis32 over serial using the OAXF v1 serial transfer protocol.
 
-Reference: docs/SerialTransfer.md
+Reference: docs/helpfiles/oaxf-protocol.txt
 
 Usage:
-    python oaxf_send.py <file> [--port COM3] [--baud 115200] [--chunk-size 512]
+    python oaxf_send.py <file> [--port COM3] [--baud N] [--chunk-size 512]
 """
 
 import argparse
