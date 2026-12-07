@@ -12,8 +12,6 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
   `help rmdir`      Remove an empty subdirectory
   `help rm`         Delete a regular file
   `help cat`        Print contents of a regular file to the console
-  `help dl`         Receive a file over serial OAXF
-  `help ul`         Send a file over serial OAXF
   `help df`         Display volume label and disk space statistics
   `help cls`        Clear console output and scrollback buffer
   `help format`     Format user OasisFS volume (preserves LBA 0..65535)
@@ -23,9 +21,11 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
 
 INSTALLED COMMANDS (INSTALLED IN `/dos/bin/` with `install`)
 ------------------------------------------------------------
+  `help dl`         Receive a file over serial OAXF
   `help font`       Load a custom .font file into FONT_RAM, or reset font
   `help fontedit`   Interactive 8x8 bitmap font editor
   `help help`       Display on-system help topics
+  `help ul`         Send a file over serial OAXF
 
 SEE ALSO
 --------

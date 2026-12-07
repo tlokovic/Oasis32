@@ -1,5 +1,5 @@
-dl ("download", DOS built-in tool)
-==================================
+dl ("download", DOS installed tool)
+===================================
 
 USAGE
 -----

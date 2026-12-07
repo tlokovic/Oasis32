@@ -1,5 +1,5 @@
-ul ("upload", DOS built-in tool)
-================================
+ul ("upload", DOS installed tool)
+=================================
 
 USAGE
 -----

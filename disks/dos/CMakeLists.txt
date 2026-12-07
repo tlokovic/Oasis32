@@ -16,11 +16,13 @@ oasis32_add_disk_executable(dos
 )
 
 target_include_directories(dos-oasis32-boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(dos-oasis32-boot PRIVATE oasis32_dos_abi oasis32_oafs oasis32_oaxf oasis32_path oasis32_strings)
+target_link_libraries(dos-oasis32-boot PRIVATE oasis32_dos_abi oasis32_oafs oasis32_path oasis32_strings)
 
+add_subdirectory(install/dl)
 add_subdirectory(install/font)
 add_subdirectory(install/fontedit)
 add_subdirectory(install/help)
+add_subdirectory(install/ul)
 
 # Package resident kernel (LBA 0..127) + read-only OAFS install volume (LBA 128..65535)
 oasis32_add_install_bundle(
@@ -34,15 +36,19 @@ oasis32_add_install_bundle(
         /dos/helpfiles
         /dos/bin
     FILES
+        "/dos/bin/dl|$<TARGET_FILE_DIR:dl-oasis32-exe>/dl.oasis32-exe"
         "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
         "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
+        "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
     TEXT_FILES
         "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
     GLOB_TEXT_FILES
         "/dos/helpfiles|${OASIS32_ROOT}/docs/helpfiles/*.txt"
     DEPENDS
+        dl-oasis32-exe
         font-oasis32-exe
         fontedit-oasis32-exe
         help-oasis32-exe
+        ul-oasis32-exe
 )

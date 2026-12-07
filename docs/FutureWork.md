@@ -50,9 +50,9 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 - [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
   - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
   - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
-- [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`, `cmd.S`)**
+- [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`)**
   - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, DOS_EXE_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
-  - `addi t0, s2, 495` (`cmd.S:1650-1658`, `cmd_dl` block count) wraps if `total_size > 0xFFFFFE10`.
+  - *(Fixed: `dl` block-count calculation now uses overflow-safe `((total_size - 1) / 496) + 1` in `disks/dos/install/dl/dl.S`.)*
 - [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
   - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
 
@@ -202,11 +202,11 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## 6. Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,380 B / 20.4%** slack above the 4 KB minimum stack).
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **16,312 B / 24.9%** slack above the 4 KB minimum stack).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
-- [ ] **Move `dl` and `ul` out of the DOS kernel into the install filesystem (`/dos/bin/dl`, `/dos/bin/ul`)**
+- [x] **Move `dl` and `ul` out of the DOS kernel into the install filesystem (`/dos/bin/dl`, `/dos/bin/ul`)**
   - `cmd_dl` and `cmd_ul` in `disks/dos/cmd.S` are the only callers of `lib/oaxf` in DOS. Externalizing them as cold DOS executables packaged in the install partition lets `disks/dos` drop its `oasis32_oaxf` link dependency completely—reclaiming `cmd_dl`, `cmd_ul`, `dos_print_oaxf_err`, their `.rodata` strings, `cmd_oaxf_sess` (`.bss`), and the entire linked `lib/oaxf` footprint from resident 64 KB `DOS_RAM`.
   - No bootstrap chicken-and-egg issue: `dl`/`ul` already require a mounted user volume, `install` remains a built-in, and BIOS serial boot/write-SD uses its own independent `oaxf_rx.S`.
 - [x] **Move `help` out of the DOS kernel into `/dos/bin/help` (see Section 4)**
