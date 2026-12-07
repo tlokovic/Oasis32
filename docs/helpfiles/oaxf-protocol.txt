@@ -1,5 +1,5 @@
-oaxf-format ("Oasis Transfer", OAXF v1 Serial Transfer Protocol)
-================================================================
+oaxf-protocol ("Oasis Transfer", OAXF v1 Serial Transfer Protocol)
+==================================================================
 
 OAXF v1 is a symmetric, stop-and-wait binary transfer protocol over UART0
 (115,200 baud, 8N1, no hardware/software flow control; `help bios-serial`).

@@ -36,7 +36,7 @@ FORMATS, PROTOCOLS & LIBRARIES
   `help exe-format`      Executable binary format (magic "OAEX")
   `help oafs-format`     OasisFS (OAFS v1) on-disk filesystem format
   `help oafs-api`        lib/oafs RISC-V filesystem library API
-  `help oaxf-format`     OAXF v1 serial transfer wire protocol
+  `help oaxf-protocol`   OAXF v1 serial transfer wire protocol
   `help oaxf-api`        lib/oaxf RISC-V serial transfer library API
   `help paths`           Path syntax, normalization, and resolution rules
   `help paths-api`       lib/path RISC-V path library API

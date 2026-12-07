@@ -8,7 +8,7 @@ Oasis32 exposes a single full-duplex serial console fixed at 115,200 baud,
 8N1, with no hardware flow control. The channel is 8-bit clean: the BIOS
 performs no character translation (such as \n to \r\n) and no line buffering,
 making it suitable for both interactive terminals and raw binary protocols
-such as OAXF (`help oaxf-format`).
+such as OAXF (`help oaxf-protocol`).
 
 
 BIOS_SERIAL_READ (a7 = 0x10)
@@ -49,5 +49,5 @@ BIOS_SERIAL_TRY_WRITE (a7 = 0x13)
 SEE ALSO
 --------
   `help bios`
-  `help oaxf-format`
+  `help oaxf-protocol`
   `help oaxf-api`

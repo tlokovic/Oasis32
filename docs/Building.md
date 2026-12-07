@@ -96,7 +96,7 @@ Oasis32 DOS (`disks/dos/CMakeLists.txt`) uses `oasis32_add_install_bundle(...)` 
 
 ## 4. Host Serial Transfer Tools (`tools/`)
 
-Host-side Python CLI tools live in `tools/` and require Python 3 and `pyserial` (`pip install pyserial`). They speak the `OAXF` v1 protocol (`docs/helpfiles/oaxf-format.txt`) at `115,200` baud, 8N1, with no hardware or software flow control:
+Host-side Python CLI tools live in `tools/` and require Python 3 and `pyserial` (`pip install pyserial`). They speak the `OAXF` v1 protocol (`docs/helpfiles/oaxf-protocol.txt`) at `115,200` baud, 8N1, with no hardware or software flow control:
 
 - **`tools/oaxf_detect.py`**: Shared USB-serial port detector (CP2102N VID/PID, `$OASIS32_PORT`, or explicit `--port`). Run directly to print the detected port.
 - **`tools/oaxf_send.py`**: Sends a local file to Oasis32 over OAXF (for BIOS **Boot from serial**, BIOS **Write disk from serial**, or DOS `dl <path>`).
