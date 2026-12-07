@@ -22,7 +22,7 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
-#ifdef PAINT_OAEX
+#ifdef PAINT_DOS_EXE
 #include "dos_abi.h"
 #endif
 
@@ -81,8 +81,8 @@
 .type _start, @function
 
 _start:
-#ifdef PAINT_OAEX
-    /* Preserve caller registers (returning OAEX executable) and disable DOS UI */
+#ifdef PAINT_DOS_EXE
+    /* Preserve caller registers (returning DOS executable) and disable DOS UI */
     addi    sp, sp, -32
     sw      ra, 28(sp)
     sw      s0, 24(sp)
@@ -180,7 +180,7 @@ main_loop:
     andi    t1, a0, KEY_EVENT_CODE_MASK     /* keycode */
     li      t2, KEY_ESC
     bne     t1, t2, .Lkbd_check_clear
-#ifdef PAINT_OAEX
+#ifdef PAINT_DOS_EXE
     j       .Lpaint_exit
 #else
     li      a7, BIOS_SYS_REBOOT
@@ -300,7 +300,7 @@ main_loop:
     ecall
     j       main_loop
 
-#ifdef PAINT_OAEX
+#ifdef PAINT_DOS_EXE
 .Lpaint_exit:
     /* Clear bitmap framebuffer and disable all sprites before returning to DOS */
     li      t0, VIDEO_FRAMEBUF_BASE

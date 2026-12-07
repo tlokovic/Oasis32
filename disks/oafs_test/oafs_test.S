@@ -1,12 +1,12 @@
 /*
  * ============================================================================
- * OasisFS (`OAFS`) Hardware Integration Test Suite (`oafs_test.oa32`)
+ * OasisFS (`OAFS`) Hardware Integration Test Suite (boot image)
  * ============================================================================
  * Standalone bootable black-box test disk for `oasis32_oafs` (`lib/oafs/`).
  *
  * Safety Gate:
  *   - Embeds a 16-byte signature (`oafs_test_sig`) inside LBA 0 immediately
- *     after the 32-byte "OA32" boot header.
+ *     after the 32-byte boot header.
  *   - On boot, reads LBA 0 and refuses to run unless LBA 0 starts with "OA32"
  *     and matches `oafs_test_sig` byte-for-byte.
  *

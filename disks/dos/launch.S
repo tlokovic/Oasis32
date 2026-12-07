@@ -1,12 +1,12 @@
 /*
  * ============================================================================
- * Oasis32 DOS — Bare-Metal ".boot" ("OA32") Launcher & VRAM Trampoline
+ * Oasis32 DOS — Boot Image & DOS Executable Launcher + VRAM Trampoline
  * ============================================================================
- * Implements Milestone 4b (`docs/DOS.md §4.1`):
+ * Implements boot-image launching and DOS executable loading:
  *   1. Pre-flight validation in DOS (while DOS is still alive):
  *        - Checks `.boot` filename extension.
  *        - Resolves path relative to CWD, opens file (rejecting directories).
- *        - Reads and validates the 32-byte `"OA32"` header and exact file size.
+ *        - Reads and validates the 32-byte boot header (magic `"OA32"`) and exact file size.
  *        - Streams the file to verify its IEEE 802.3 CRC-32 so corrupt files
  *          return cleanly to the DOS prompt without vacating User SRAM.
  *   2. Copies the position-independent trampoline `[dos_tramp_start,
@@ -92,7 +92,7 @@ dos_has_boot_ext:
 
 /* ============================================================================
  * Public: dos_launch_boot_image(a0 = path_arg)
- *   Validates that `path_arg` has the `.boot` extension and is a valid `"OA32"`
+ *   Validates that `path_arg` has the `.boot` extension and is a valid boot
  *   image on `OasisFS`, then boots into it via the VRAM trampoline (never
  *   returning on success; printing an error and returning on pre-flight error).
  * ============================================================================ */
@@ -147,7 +147,7 @@ dos_launch_boot_image:
     li      t0, BOOT_HEADER_SIZE
     bleu    s5, t0, .Llo_bad_size
 
-    /* 4. Read & validate 32-byte "OA32" header */
+    /* 4. Read & validate 32-byte boot header */
     la      a0, launch_file
     la      a1, launch_hdr_buf
     li      a2, BOOT_HEADER_SIZE
@@ -288,14 +288,14 @@ dos_launch_boot_image:
     ret
 
 /* ============================================================================
- * Internal: dos_oaex_invoke(a0 = argc, a1 = argv_ptr, a2 = user_sp,
- *                           a3 = entry_addr) -> a0 = program exit code
+ * Internal: dos_exe_invoke(a0 = argc, a1 = argv_ptr, a2 = user_sp,
+ *                          a3 = entry_addr) -> a0 = program exit code
  *   Saves DOS's callee-saved registers (`ra`, `s0`–`s11`) onto DOS's private
  *   OS stack, stashes OS `sp` in `dos_saved_os_sp`, switches to `user_sp`,
  *   calls `entry_addr(argc, argv)`, and restores DOS's OS stack & registers
- *   when the "OAEX" executable returns via `ret`.
+ *   when the DOS executable returns via `ret`.
  * ============================================================================ */
-dos_oaex_invoke:
+dos_exe_invoke:
     addi    sp, sp, -64
     sw      ra, 60(sp)
     sw      s0, 56(sp)
@@ -341,16 +341,16 @@ dos_oaex_invoke:
     ret
 
 /* ============================================================================
- * Public: dos_launch_oaex(a0 = argc, a1 = has_slash)
- *   Resolves an "OAEX" executable (explicit path if `has_slash != 0`, else
+ * Public: dos_launch_exe(a0 = argc, a1 = has_slash)
+ *   Resolves a DOS executable (explicit path if `has_slash != 0`, else
  *   fixed `PATH`: `CWD` -> `/bin` -> `/dos/bin`), validates its 32-byte
- *   `"OAEX"` header and CRC-32, builds the packed `argv` arena & pointer table
- *   below `USER_STACK_TOP`, invokes the program, and performs post-exit UI,
- *   response-mode, and disk re-sync cleanup (`docs/DOS.md §4.2 & §7.3`).
+ *   executable header (magic `"OAEX"`) and CRC-32, builds the packed `argv`
+ *   arena & pointer table below `USER_STACK_TOP`, invokes the program, and
+ *   performs post-exit UI, response-mode, and disk re-sync cleanup.
  * ============================================================================ */
-.global dos_launch_oaex
-.type   dos_launch_oaex, @function
-dos_launch_oaex:
+.global dos_launch_exe
+.type   dos_launch_exe, @function
+dos_launch_exe:
     addi    sp, sp, -48
     sw      ra, 44(sp)
     sw      s0, 40(sp)                  /* argc */
@@ -409,7 +409,7 @@ dos_launch_oaex:
     bltu    s6, t0, .Lx_path_loop
 
     /* Not found in CWD, /bin, or /dos/bin */
-    la      a0, str_oaex_unknown
+    la      a0, str_exe_unknown
     call    dos_console_puts
     li      a0, 0
     call    dos_argv_ptr
@@ -433,7 +433,7 @@ dos_launch_oaex:
     call    dos_fs_open_path
     bltz    a0, .Lx_err
 
-    /* 3. Validate matched entry (reject directory, verify "OAEX" header) */
+    /* 3. Validate matched entry (reject directory, verify DOS executable header) */
 .Lx_found:
     andi    t0, a1, OAFS_FLAG_DIR
     bnez    t0, .Lx_is_dir
@@ -442,33 +442,33 @@ dos_launch_oaex:
     call    oafs_file_stat
     bltz    a0, .Lx_err
     mv      s6, a1                      /* s6 = file_size */
-    li      t0, OAEX_HEADER_SIZE
+    li      t0, DOS_EXE_HEADER_SIZE
     bleu    s6, t0, .Lx_bad_size
 
     la      a0, launch_file
     la      a1, launch_hdr_buf
-    li      a2, OAEX_HEADER_SIZE
+    li      a2, DOS_EXE_HEADER_SIZE
     call    oafs_file_read
-    li      t0, OAEX_HEADER_SIZE
+    li      t0, DOS_EXE_HEADER_SIZE
     bne     a0, t0, .Lx_bad_size
 
     la      t0, launch_hdr_buf
-    lw      t1, OAEX_HEADER_OFF_MAGIC(t0)
-    li      t2, OAEX_HEADER_MAGIC
+    lw      t1, DOS_EXE_HEADER_OFF_MAGIC(t0)
+    li      t2, DOS_EXE_HEADER_MAGIC
     bne     t1, t2, .Lx_bad_magic
 
-    lw      s1, OAEX_HEADER_OFF_LOAD_ADDR(t0)
-    lw      s2, OAEX_HEADER_OFF_ENTRY_ADDR(t0)
-    lw      s3, OAEX_HEADER_OFF_PAYLOAD_SZ(t0)
-    lw      s4, OAEX_HEADER_OFF_CRC32(t0)
+    lw      s1, DOS_EXE_HEADER_OFF_LOAD_ADDR(t0)
+    lw      s2, DOS_EXE_HEADER_OFF_ENTRY_ADDR(t0)
+    lw      s3, DOS_EXE_HEADER_OFF_PAYLOAD_SZ(t0)
+    lw      s4, DOS_EXE_HEADER_OFF_CRC32(t0)
 
     /* payload_size > 0 and exact file_size == 32 + payload_size */
     beqz    s3, .Lx_bad_size
-    addi    t1, s3, OAEX_HEADER_SIZE
+    addi    t1, s3, DOS_EXE_HEADER_SIZE
     bne     s6, t1, .Lx_bad_size
 
-    /* [load_addr, load_addr + payload_size) ⊆ [OAEX_RAM_BASE, USER_STACK_TOP) */
-    li      t1, OAEX_RAM_BASE
+    /* [load_addr, load_addr + payload_size) ⊆ [DOS_EXE_RAM_BASE, USER_STACK_TOP) */
+    li      t1, DOS_EXE_RAM_BASE
     bltu    s1, t1, .Lx_bad_range
     li      t2, USER_STACK_TOP
     bgeu    s1, t2, .Lx_bad_range
@@ -587,7 +587,7 @@ dos_launch_oaex:
     mv      a1, s4                      /* argv */
     mv      a2, s5                      /* user_sp */
     mv      a3, s2                      /* entry_addr */
-    call    dos_oaex_invoke
+    call    dos_exe_invoke
     mv      s5, a0                      /* s5 = program exit code */
 
     /* 7. Automatic post-exit cleanup & disk re-sync (docs/DOS.md §4.2 & §7.3) */
@@ -605,11 +605,11 @@ dos_launch_oaex:
     li      a0, 1
     call    dos_set_gui_enabled
 1:
-    call    dos_disk_resync_after_oaex
+    call    dos_disk_resync_after_exe
 
     /* Print non-zero exit status if a0 != 0 */
     beqz    s5, .Lx_ret
-    la      a0, str_oaex_exit_nz
+    la      a0, str_exe_exit_nz
     call    dos_console_puts
     bgez    s5, .Lx_print_pos
     li      a0, '-'
@@ -623,32 +623,32 @@ dos_launch_oaex:
     j       .Lx_ret
 
 .Lx_is_dir:
-    la      a0, str_oaex_is_dir
+    la      a0, str_exe_is_dir
     call    dos_console_puts
     j       .Lx_ret
 
 .Lx_bad_magic:
-    la      a0, str_oaex_bad_magic
+    la      a0, str_exe_bad_magic
     call    dos_console_puts
     j       .Lx_ret
 
 .Lx_bad_size:
-    la      a0, str_oaex_bad_size
+    la      a0, str_exe_bad_size
     call    dos_console_puts
     j       .Lx_ret
 
 .Lx_bad_range:
-    la      a0, str_oaex_bad_range
+    la      a0, str_exe_bad_range
     call    dos_console_puts
     j       .Lx_ret
 
 .Lx_bad_entry:
-    la      a0, str_oaex_bad_entry
+    la      a0, str_exe_bad_entry
     call    dos_console_puts
     j       .Lx_ret
 
 .Lx_bad_crc:
-    la      a0, str_oaex_bad_crc
+    la      a0, str_exe_bad_crc
     call    dos_console_puts
     j       .Lx_ret
 
@@ -923,22 +923,22 @@ dos_tramp_end:
 str_boot_ext:       .asciz ".boot"
 str_lo_bad_ext:     .asciz "Boot image must have a '.boot' extension.\n"
 str_lo_is_dir:      .asciz "Cannot boot a directory.\n"
-str_lo_bad_magic:   .asciz "Invalid OA32 boot image (bad magic header).\n"
-str_lo_bad_size:    .asciz "Invalid OA32 boot image (size mismatch).\n"
-str_lo_bad_range:   .asciz "Invalid OA32 boot image (load range outside User SRAM).\n"
-str_lo_bad_entry:   .asciz "Invalid OA32 boot image (invalid entry address).\n"
-str_lo_bad_crc:     .asciz "Invalid OA32 boot image (CRC-32 mismatch).\n"
+str_lo_bad_magic:   .asciz "Invalid boot image (bad magic header).\n"
+str_lo_bad_size:    .asciz "Invalid boot image (size mismatch).\n"
+str_lo_bad_range:   .asciz "Invalid boot image (load range outside User SRAM).\n"
+str_lo_bad_entry:   .asciz "Invalid boot image (invalid entry address).\n"
+str_lo_bad_crc:     .asciz "Invalid boot image (CRC-32 mismatch).\n"
 
 str_path_bin:       .asciz "/bin"
 str_path_dos_bin:   .asciz "/dos/bin"
-str_oaex_unknown:   .asciz "Unknown command: "
-str_oaex_is_dir:    .asciz "Cannot execute a directory.\n"
-str_oaex_bad_magic: .asciz "Invalid OAEX executable (bad magic header).\n"
-str_oaex_bad_size:  .asciz "Invalid OAEX executable (size mismatch).\n"
-str_oaex_bad_range: .asciz "Invalid OAEX executable (load range outside OAEX RAM).\n"
-str_oaex_bad_entry: .asciz "Invalid OAEX executable (invalid entry address).\n"
-str_oaex_bad_crc:   .asciz "Invalid OAEX executable (CRC-32 mismatch).\n"
-str_oaex_exit_nz:   .asciz "Exited with non-zero error status "
+str_exe_unknown:    .asciz "Unknown command: "
+str_exe_is_dir:     .asciz "Cannot execute a directory.\n"
+str_exe_bad_magic:  .asciz "Invalid executable (bad magic header).\n"
+str_exe_bad_size:   .asciz "Invalid executable (size mismatch).\n"
+str_exe_bad_range:  .asciz "Invalid executable (load range outside executable RAM).\n"
+str_exe_bad_entry:  .asciz "Invalid executable (invalid entry address).\n"
+str_exe_bad_crc:    .asciz "Invalid executable (CRC-32 mismatch).\n"
+str_exe_exit_nz:    .asciz "Exited with non-zero error status "
 
 .section .bss
 .balign 4

@@ -2,7 +2,7 @@
  * ============================================================================
  * Oasis32 Disk — Video RAM Fuzz / Stress Test (churn_vram)
  * ============================================================================
- * Standalone bootable .oa32 payload that continuously floods every byte of
+ * Standalone boot image payload that continuously floods every byte of
  * Public Video RAM (VIDEO_RAM_BASE..VIDEO_RAM_END: FRAMEBUF, FONT_RAM,
  * TEXT_BUF, TEXT_ATTR, VIDEO_CTRL, SPRITE_OAM, and SPRITE_PAT) with
  * pseudorandom 32-bit words from Marsaglia's xorshift32 PRNG, empirically

@@ -8,7 +8,7 @@ This document captures the long-term goal of making Oasis32 self-hosted for simp
 
 ## 1. The Goal & Machine Baseline
 
-The destination is a self-hosted development loop on Oasis32 built around three `"OAEX"` programs:
+The destination is a self-hosted development loop on Oasis32 built around three DOS executables:
 
 1. **Interactive Text Editor**
 2. **Whole-Program Multi-Pass RISC-V Assembler**
@@ -56,12 +56,12 @@ The destination is a self-hosted development loop on Oasis32 built around three 
 - **No On-Disk IR Required for >RAM Inputs:** An ACME-style multi-pass assembler does not need to hold source text or a full intermediate representation in RAM. Simply **re-stream the source file(s) from SD on each pass** through a 4–8 KB read buffer:
   - Only the **symbol table** (and any macro definitions) needs to persist in RAM across passes. Even 4,000 symbols at ~32–48 bytes each is only ~128–192 KB—comfortably inside 392 KB TPA.
   - Because `OAFS` embeds `next_lba` inside every sector, sequential multi-pass streaming incurs zero extra table lookups (~1.3 s per pass for a massive 1 MB / ~30k-line source file).
-- **Direct `"OAEX"` / `"OA32"` Emission:** Generating the 32-byte Oasis32 header (magic, `load_addr`, `entry_addr`, `payload_size`, IEEE CRC-32; see `docs/DOS.md §4`) plus flat binary payload directly avoids needing an ELF linker altogether.
+- **Direct Executable / Boot Image Emission:** Generating the 32-byte Oasis32 header (magic `"OAEX"` or `"OA32"`, `load_addr`, `entry_addr`, `payload_size`, IEEE CRC-32; see `docs/helpfiles/exe-format.txt` and `boot-format.txt`) plus flat binary payload directly avoids needing an ELF linker altogether.
 - **Key Risk — RISC-V Variable-Width Instructions & Relaxation:**
   - Unlike 6502 (where instruction widths rarely change across passes), `RV32IMAC` mixes 16-bit (`C`) and 32-bit instructions, and pseudoinstructions (`li`, `la`, `call`) expand to 1 or 2 instructions depending on immediate/offset range.
   - If a forward-referenced symbol causes an instruction to shrink or grow between passes, downstream addresses shift and can oscillate unless widths change monotonically (start pessimistic, only shrink) or are fixed.
   - **Pragmatic v1 Strategy:** Emit fixed-width 32-bit encodings whenever an instruction or pseudoinstruction depends on an unresolved forward reference (and emit `C` instructions only when explicitly written or locally resolved). This guarantees clean 2-pass convergence at a modest code-size cost.
-- **Explicit `* = addr` vs. Contiguous `"OAEX"` Payloads:** `"OAEX"` headers describe a single contiguous `[load_addr, load_addr + payload_size)` image at `>= 0x2001_0000`. Distinguish clearly between advancing `*` with zero-padded emitted bytes vs. reserving uninitialized `.bss` space so output binaries don't bloat with empty gaps.
+- **Explicit `* = addr` vs. Contiguous Executable Payloads:** Executable headers describe a single contiguous `[load_addr, load_addr + payload_size)` image at `>= 0x2001_0000`. Distinguish clearly between advancing `*` with zero-padded emitted bytes vs. reserving uninitialized `.bss` space so output binaries don't bloat with empty gaps.
 
 ---
 
@@ -77,7 +77,7 @@ The destination is a self-hosted development loop on Oasis32 built around three 
 ### Implementation Notes & Risks
 - **Strong Historical Precedent:** Dropping structs, heap management, and heavy optimization removes ~80% of modern compiler complexity. This puts the language squarely in the lineage of BCPL, B, Small-C, Action!, and Wirth's Oberon/PL/0—all of which self-hosted in far less than 392 KB.
 - **Pipeline Through Assembler (#2):** Emitting assembly text to an `OAFS` file and invoking Assembler (#2) is a major win:
-  - Reuses all forward-reference resolution, addressing, CRC-32, and `"OAEX"` packaging.
+  - Reuses all forward-reference resolution, addressing, CRC-32, and executable packaging.
   - Makes compiler debugging straightforward because the generated `.s` file can be opened and inspected in Editor (#1).
 - **Naturally Streams >RAM Inputs:** With recursive-descent parsing and **one-function-at-a-time** code generation:
   - RAM holds only the **global symbol / function-signature table** (tens of KB) plus the **current function's locals and expression state** (a few KB, discarded at `}`).
@@ -115,8 +115,8 @@ From `internal/bios/include/bios_config.h`, `SPI0` runs at **12.60 MHz** (`126 M
 1. **Shared Buffered I/O Library (`lib/bufio`):**
    - Because `oafs_file_read`/`oafs_file_write` are write-through over a single 512 B `sector_buf` per `oafs_disk`, all three tools will need 1–4 KB RAM buffers per open stream to avoid sector-cache thrashing and per-byte SD writes.
    - *Important `OAFS` invariant:* Use **one `oafs_disk`** per writable volume with multiple buffered `oafs_file` streams—never two `oafs_disk` contexts on the same writable volume, as their cached superblocks would diverge on allocation.
-2. **`DOS_SYS_EXIT` Syscall (`docs/DOS.md §8`):**
-   - Currently `"OAEX"` programs exit by returning (`ret`) from `_start`. Adding `DOS_SYS_EXIT(code)` lets deeply nested recursive-descent parsers or command handlers abort cleanly on fatal errors without manual stack unwinding.
+2. **`DOS_SYS_EXIT` Syscall:**
+   - Currently DOS executables exit by returning (`ret`) from `_start`. Adding `DOS_SYS_EXIT(code)` lets deeply nested recursive-descent parsers or command handlers abort cleanly on fatal errors without manual stack unwinding.
 3. **Temp-File Convention (`/tmp`):**
    - Establish a standard scratch directory (e.g., `/tmp`) for editor spill files and compiler intermediate `.s` outputs so working directories stay clean.
 4. **Optional `oafs_file_seek_lba` Helper in `lib/oafs` (defer until needed):**

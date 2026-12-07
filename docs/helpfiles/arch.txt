@@ -124,9 +124,9 @@ Prohibited Operations:
 - Do not read, write, or jump to addresses outside User SRAM and Public
   Video RAM. Never hardcode BIOS addresses or perform direct MMIO.
 - Do not pass out-of-range pointers to BIOS services. Data pointers must lie
-  within [0x2000_0000, 0x2008_0000); OA32 boot headers and the OS ecall
-  handler must lie within User SRAM [0x2000_0000, 0x2007_2000). Out-of-range
-  pointers are rejected with ERR_INVALID_ARG.
+  within [0x2000_0000, 0x2008_0000); boot headers and the OS ecall handler
+  must lie within User SRAM [0x2000_0000, 0x2007_2000). Out-of-range pointers
+  are rejected with ERR_INVALID_ARG.
 
 Violating these rules results in undefined behavior (stalled input, corrupted
 display scanout, or a crash). Software that follows them remains portable

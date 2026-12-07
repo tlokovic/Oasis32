@@ -7,9 +7,9 @@ USAGE
 
 DESCRIPTION
 -----------
-Zeros LBA 0 (OA32 boot header), LBA 128 (install volume superblock), and
-LBA 65536 (user volume superblock) on the inserted SD card, returning the
-card to an unformatted, non-bootable state.
+Zeros LBA 0 (boot header), LBA 128 (install volume superblock), and LBA
+65536 (user volume superblock) on the inserted SD card, returning the card
+to an unformatted, non-bootable state.
 
 OPTIONS
 -------
@@ -18,7 +18,7 @@ OPTIONS
 NOTES
 -----
 Because LBA 0 is zeroed, the card will no longer auto-boot Oasis32 DOS on
-the next reset until a new OA32 image is written to it.
+the next reset until a new boot image is written to it.
 
 EXAMPLES
 --------

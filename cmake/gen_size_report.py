@@ -198,7 +198,7 @@ def format_ram_summary(
     elif base == 0x20000000:
         region = "USER_RAM"
     elif base == 0x20010000:
-        region = "OAEX_RAM"
+        region = "DOS_EXE_RAM"
     else:
         region = "RAM"
 

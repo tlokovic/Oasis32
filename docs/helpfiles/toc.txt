@@ -8,13 +8,13 @@ DOS & COMMANDS
   `help commands`        List of built-in and installed DOS commands
   `help dos`             DOS shell UI, keyboard controls, disk lifecycle,
                          and executable launch model
-  `help dos-abi`         Resident DOS syscall interface and OAEX runtime
+  `help dos-abi`         Resident DOS syscall interface and runtime contract
 
 SYSTEM ARCHITECTURE & MEMORY
 ----------------------------
   `help arch`            CPU (RV32IMAC), hardware overview, execution rules
   `help memmap`          512 KB address space, User SRAM, DOS RAM, Video RAM
-  `help boot`            OA32 bootable image format, bootloader, _start state
+  `help boot`            Bootloader menu, _start handoff state, and exit
   `help video`           Display architecture, framebuffer, text, sprites
 
 BIOS SERVICES (ECALL ABI)
@@ -32,6 +32,8 @@ BIOS SERVICES (ECALL ABI)
 
 FORMATS, PROTOCOLS & LIBRARIES
 ------------------------------
+  `help boot-format`     Boot image binary format (magic "OA32")
+  `help exe-format`      Executable binary format (magic "OAEX")
   `help oafs-format`     OasisFS (OAFS v1) on-disk filesystem format
   `help oafs-api`        lib/oafs RISC-V filesystem library API
   `help oaxf-format`     OAXF v1 serial transfer wire protocol

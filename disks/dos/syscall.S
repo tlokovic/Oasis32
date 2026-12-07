@@ -57,14 +57,14 @@ dos_validate_ro_cstr:
     ret
 
 /* ============================================================================
- * Internal: dos_validate_oaex_buf(a0 = ptr, a1 = size) -> a0 = 1 if valid
- *   Verifies `size > 0` and `[ptr, ptr + size) ⊆ [OAEX_RAM_BASE, USER_STACK_TOP)`
- *   with no unsigned wrap-around so a buggy "OAEX" program cannot ask DOS to
+ * Internal: dos_validate_exe_buf(a0 = ptr, a1 = size) -> a0 = 1 if valid
+ *   Verifies `size > 0` and `[ptr, ptr + size) ⊆ [DOS_EXE_RAM_BASE, USER_STACK_TOP)`
+ *   with no unsigned wrap-around so a buggy DOS executable cannot ask DOS to
  *   overwrite its own resident 64 KB window. Leaf function.
  * ============================================================================ */
-dos_validate_oaex_buf:
+dos_validate_exe_buf:
     beqz    a1, .Lvob_bad
-    li      t0, OAEX_RAM_BASE
+    li      t0, DOS_EXE_RAM_BASE
     bltu    a0, t0, .Lvob_bad
     li      t1, USER_STACK_TOP
     bgeu    a0, t1, .Lvob_bad
@@ -159,7 +159,7 @@ dos_ecall_handler:
 .Lsc_resp_read:
     mv      s0, a0
     mv      s1, a1
-    call    dos_validate_oaex_buf
+    call    dos_validate_exe_buf
     beqz    a0, .Lsc_invalid
 
 .Lsc_rr_loop:
@@ -181,7 +181,7 @@ dos_ecall_handler:
 .Lsc_resp_try_read:
     mv      s0, a0
     mv      s1, a1
-    call    dos_validate_oaex_buf
+    call    dos_validate_exe_buf
     beqz    a0, .Lsc_invalid
 
     la      t0, dos_ui_enabled
@@ -198,7 +198,7 @@ dos_ecall_handler:
 .Lsc_get_cwd:
     mv      s0, a0
     mv      s1, a1
-    call    dos_validate_oaex_buf
+    call    dos_validate_exe_buf
     beqz    a0, .Lsc_invalid
 
     call    dos_disk_check_removal_nonblocking

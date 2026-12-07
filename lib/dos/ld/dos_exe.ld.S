@@ -1,22 +1,24 @@
 /*
  * ============================================================================
- * Oasis32 DOS Public ABI — Hosted "OAEX" Executable Linker Script Template
+ * Oasis32 DOS Public ABI — Hosted DOS Executable Linker Script Template
  * ============================================================================
  * Preprocessed at build time via `gcc -E -P -x c` with `include/` and
  * `lib/dos/include/` on the include path so Transient Program Area bounds and
- * "OAEX" header constants come strictly from `abi/memory_map.h` and `dos_abi.h`.
+ * DOS executable header constants come strictly from `abi/memory_map.h` and
+ * `dos_abi.h`.
  *
  * Layout (structurally identical to `include/ld/sd_payload.ld.S`):
- *   - `.oaex_header` is placed at LMA (OAEX_RAM_BASE - 32) = 0x2000FFE0 so
- *     `objcopy -Obinary` emits the 32-byte packed "OAEX" header immediately
- *     followed (with zero padding) by the raw payload starting at offset 32.
+ *   - `.dos_exe_header` is placed at LMA (DOS_EXE_RAM_BASE - 32) = 0x2000FFE0
+ *     so `objcopy -Obinary` emits the 32-byte packed executable header (magic
+ *     `"OAEX"`) immediately followed (with zero padding) by the raw payload
+ *     starting at offset 32.
  *   - The `crc32` word at +0x10 is emitted as 0 by the linker and patched
- *     post-build by `cmake/patch_oa32_crc.py` inside `oasis32_add_dos_executable`.
- *   - `.text`/`.rodata`/`.data`/`.bss` are linked directly at OAEX_RAM_BASE
+ *     post-build by `cmake/patch_image_crc.py` inside `oasis32_add_dos_executable`.
+ *   - `.text`/`.rodata`/`.data`/`.bss` are linked directly at DOS_EXE_RAM_BASE
  *     (0x20010000); `_start` owns zeroing `[__bss_start, __bss_end)` if it
  *     uses `NOLOAD` `.bss`.
  *
- * Reference: docs/DOS.md §2 & §4.2
+ * Reference: docs/helpfiles/dos-abi.txt, docs/helpfiles/exe-format.txt
  * ============================================================================
  */
 
@@ -25,18 +27,18 @@
 
 MEMORY
 {
-    OAEX_HDR (r)   : ORIGIN = (OAEX_RAM_BASE - OAEX_HEADER_SIZE), LENGTH = OAEX_HEADER_SIZE
-    OAEX_RAM (rwx) : ORIGIN = OAEX_RAM_BASE, LENGTH = OAEX_RAM_SIZE
+    DOS_EXE_HDR (r)   : ORIGIN = (DOS_EXE_RAM_BASE - DOS_EXE_HEADER_SIZE), LENGTH = DOS_EXE_HEADER_SIZE
+    DOS_EXE_RAM (rwx) : ORIGIN = DOS_EXE_RAM_BASE, LENGTH = DOS_EXE_RAM_SIZE
 }
 
 ENTRY(_start)
 
 SECTIONS
 {
-    /* Packed 32-byte "OAEX" Executable Header (emitted at file offset 0) */
-    .oaex_header :
+    /* Packed 32-byte DOS Executable Header (emitted at file offset 0) */
+    .dos_exe_header :
     {
-        LONG(OAEX_HEADER_MAGIC);                /* +0x00: "OAEX" (0x5845414F) */
+        LONG(DOS_EXE_HEADER_MAGIC);             /* +0x00: "OAEX" (0x5845414F) */
         LONG(__payload_start);                  /* +0x04: load_addr           */
         LONG(_start);                           /* +0x08: entry_addr          */
         LONG(__payload_end - __payload_start);  /* +0x0C: payload_size        */
@@ -44,23 +46,23 @@ SECTIONS
         LONG(0);                                /* +0x14: reserved[0..3]      */
         LONG(0);                                /* +0x18: reserved[4..7]      */
         LONG(0);                                /* +0x1C: reserved[8..11]     */
-    } > OAEX_HDR
+    } > DOS_EXE_HDR
 
-    /* Hosted executable payload (emitted at file offset 32, loaded at OAEX_RAM_BASE) */
+    /* Hosted executable payload (emitted at file offset 32, loaded at DOS_EXE_RAM_BASE) */
     .text :
     {
         __payload_start = .;
         KEEP(*(.text.entry))
         *(.text .text.*)
         . = ALIGN(4);
-    } > OAEX_RAM
+    } > DOS_EXE_RAM
 
     .rodata :
     {
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
         . = ALIGN(4);
-    } > OAEX_RAM
+    } > DOS_EXE_RAM
 
     .data :
     {
@@ -68,7 +70,7 @@ SECTIONS
         *(.sdata .sdata.*)
         . = ALIGN(4);
         __payload_end = .;
-    } > OAEX_RAM
+    } > DOS_EXE_RAM
 
     .bss (NOLOAD) :
     {
@@ -79,7 +81,7 @@ SECTIONS
         *(COMMON)
         . = ALIGN(4);
         __bss_end = .;
-    } > OAEX_RAM
+    } > DOS_EXE_RAM
 
     __payload_size = __payload_end - __payload_start;
     __stack_top    = USER_STACK_TOP;

@@ -1,15 +1,15 @@
 /*
  * ============================================================================
- * Oasis32 DOS — Public OS ABI & "OAEX" Executable Constants
+ * Oasis32 DOS — Public OS ABI & DOS Executable Constants
  * ============================================================================
  * Shared definitions for Oasis32 DOS resident syscalls (`a7 >= 0x0100`),
- * Transient Program Area ("OAEX") memory bounds, executable header format,
- * and fixed SD card volume boundaries.
+ * Transient Program Area (DOS executable) memory bounds, executable header
+ * format (magic `"OAEX"`), and fixed SD card volume boundaries.
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only
  *       (safe for direct #include in `.S` assembly and `.ld.S` linker scripts).
  *
- * Reference: docs/DOS.md §2, §4.2, §6
+ * Reference: docs/helpfiles/dos-abi.txt, docs/helpfiles/exe-format.txt
  * ============================================================================
  */
 
@@ -20,26 +20,26 @@
 #include "abi/bios_abi.h"
 
 /* ----------------------------------------------------------------------------
- * Transient Program Area ("OAEX" Executable Memory Window)
+ * Transient Program Area (DOS Executable Memory Window)
  *   Resident Oasis32 DOS occupies 64 KB at [0x2000_0000, 0x2000_FFFF].
- *   Hosted "OAEX" executables load at OAEX_RAM_BASE (0x2001_0000) and share
+ *   Hosted DOS executables load at DOS_EXE_RAM_BASE (0x2001_0000) and share
  *   the downward-growing user stack at USER_STACK_TOP (0x2007_2000).
  * ---------------------------------------------------------------------------- */
-#define OAEX_RAM_BASE               0x20010000
-#define OAEX_RAM_SIZE               (USER_STACK_TOP - OAEX_RAM_BASE) /* 392 KB */
+#define DOS_EXE_RAM_BASE            0x20010000
+#define DOS_EXE_RAM_SIZE            (USER_STACK_TOP - DOS_EXE_RAM_BASE) /* 392 KB */
 
 /* ----------------------------------------------------------------------------
- * "OAEX" Executable Binary Header (32 bytes, structurally identical to "OA32")
+ * DOS Executable Binary Header (32 bytes, structurally identical to boot header)
  * ---------------------------------------------------------------------------- */
-#define OAEX_HEADER_MAGIC           0x5845414F  /* ASCII "OAEX" little-endian */
-#define OAEX_HEADER_SIZE            32
-#define OAEX_HEADER_OFF_MAGIC       0x00        /* uint32_t: OAEX_HEADER_MAGIC */
-#define OAEX_HEADER_OFF_LOAD_ADDR   0x04        /* uint32_t: >= OAEX_RAM_BASE */
-#define OAEX_HEADER_OFF_ENTRY_ADDR  0x08        /* uint32_t: 2-byte aligned */
-#define OAEX_HEADER_OFF_PAYLOAD_SZ  0x0C        /* uint32_t: payload bytes */
-#define OAEX_HEADER_OFF_CRC32       0x10        /* uint32_t: IEEE 802.3 CRC-32 */
-#define OAEX_HEADER_OFF_RESERVED    0x14        /* 12 bytes: reserved (zero) */
-#define OAEX_HEADER_OFF_PAYLOAD     0x20        /* start of raw payload bytes */
+#define DOS_EXE_HEADER_MAGIC        0x5845414F  /* ASCII "OAEX" little-endian */
+#define DOS_EXE_HEADER_SIZE         32
+#define DOS_EXE_HEADER_OFF_MAGIC    0x00        /* uint32_t: DOS_EXE_HEADER_MAGIC */
+#define DOS_EXE_HEADER_OFF_LOAD_ADDR  0x04      /* uint32_t: >= DOS_EXE_RAM_BASE */
+#define DOS_EXE_HEADER_OFF_ENTRY_ADDR 0x08      /* uint32_t: 2-byte aligned */
+#define DOS_EXE_HEADER_OFF_PAYLOAD_SZ 0x0C      /* uint32_t: payload bytes */
+#define DOS_EXE_HEADER_OFF_CRC32    0x10        /* uint32_t: IEEE 802.3 CRC-32 */
+#define DOS_EXE_HEADER_OFF_RESERVED 0x14        /* 12 bytes: reserved (zero) */
+#define DOS_EXE_HEADER_OFF_PAYLOAD  0x20        /* start of raw payload bytes */
 
 /* ----------------------------------------------------------------------------
  * Fixed SD Card User Volume Start LBA

@@ -173,11 +173,11 @@ endfunction()
 #   oasis32_add_disk_executable(<base_name> [KERNEL_ONLY] [LINKER_SCRIPT <ld.S>]
 #       [LD_INCLUDE_DIRS <dir> ...] [SOURCES] <src1.S> [<src2.S> ...])
 #
-# Creates CMake target `<base_name>_oa32_boot` (and `send_<base_name>_oa32_boot`
+# Creates CMake target `<base_name>-oasis32-boot` (and `send_<base_name>-oasis32-boot`
 # unless KERNEL_ONLY), emitting `<base_name>.elf`, `.dis`, `.size.txt`, and
-# `<base_name>.oa32_boot` (or `<base_name>_kernel.oa32_boot`).
+# `<base_name>.oasis32-boot` (or `<base_name>_kernel.oasis32-boot`).
 function(oasis32_add_disk_executable BASE_NAME)
-    set(TARGET_NAME "${BASE_NAME}_oa32_boot")
+    set(TARGET_NAME "${BASE_NAME}-oasis32-boot")
     cmake_parse_arguments(
         DISK
         "KERNEL_ONLY"
@@ -236,14 +236,14 @@ function(oasis32_add_disk_executable BASE_NAME)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
     endif()
 
-    set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
+    set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_image_crc.py")
     set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
-    set(_send_oa32_script "${OASIS32_ROOT}/tools/oaxf_send.py")
+    set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
 
     if (NOT DISK_KERNEL_ONLY)
-        set(_img_name "${BASE_NAME}.oa32_boot")
+        set(_img_name "${BASE_NAME}.oasis32-boot")
     else()
-        set(_img_name "${BASE_NAME}_kernel.oa32_boot")
+        set(_img_name "${BASE_NAME}_kernel.oasis32-boot")
     endif()
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
@@ -258,14 +258,14 @@ function(oasis32_add_disk_executable BASE_NAME)
             --kind ram
             --name "${BASE_NAME}"
             --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.size.txt
-        COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} disk image"
+        COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} boot image"
         VERBATIM
     )
 
     if (NOT DISK_KERNEL_ONLY)
         add_custom_target(send_${TARGET_NAME}
             DEPENDS ${TARGET_NAME}
-            COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+            COMMAND ${Python3_EXECUTABLE} "${_send_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
             COMMENT "Sending ${_img_name} to Oasis32 over UART0"
             USES_TERMINAL
             VERBATIM
@@ -284,9 +284,9 @@ endfunction()
 #     [DEPENDS <extra_target_or_file> ...]
 # )
 #
-# Declaratively packages a `KERNEL_ONLY` disk executable together with a
-# read-only OasisFS install volume into `<target>.oa32_boot` and creates
-# `<target>_bundle` (ALL) + `send_<target>`.
+# Declaratively packages a `KERNEL_ONLY` boot image together with a
+# read-only OasisFS install volume into `<target>.oasis32-boot` and creates
+# `<target>_bundle` (ALL) + `send_<target>-oasis32-boot`.
 # ----------------------------------------------------------------------------
 function(oasis32_add_install_bundle)
     cmake_parse_arguments(
@@ -317,8 +317,8 @@ function(oasis32_add_install_bundle)
     set(_pack_script "${OASIS32_ROOT}/cmake/pack_boot_bundle.py")
     set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
     set(_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_install_manifest.txt")
-    set(_kernel_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_kernel.oa32_boot")
-    set(_output_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}.oa32_boot")
+    set(_kernel_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_kernel.oasis32-boot")
+    set(_output_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}.oasis32-boot")
 
     set(_manifest_content "# Auto-generated Oasis32 install volume manifest\n")
     foreach(_d IN LISTS BUNDLE_DIRS)
@@ -353,12 +353,12 @@ function(oasis32_add_install_bundle)
             --max-end-lba ${BUNDLE_MAX_END_LBA}
             --label "${BUNDLE_LABEL}"
         DEPENDS
-            ${BUNDLE_TARGET}_oa32_boot
+            ${BUNDLE_TARGET}-oasis32-boot
             "${_pack_script}"
             "${_manifest_path}"
             ${_file_deps}
             ${BUNDLE_DEPENDS}
-        COMMENT "Packing ${BUNDLE_TARGET}.oa32_boot (resident kernel + read-only OAFS install volume)"
+        COMMENT "Packing ${BUNDLE_TARGET}.oasis32-boot (resident kernel + read-only OAFS install volume)"
         VERBATIM
     )
 
@@ -366,37 +366,37 @@ function(oasis32_add_install_bundle)
         DEPENDS "${_output_img}"
     )
 
-    add_custom_target(send_${BUNDLE_TARGET}_oa32_boot
+    add_custom_target(send_${BUNDLE_TARGET}-oasis32-boot
         DEPENDS ${BUNDLE_TARGET}_bundle
         COMMAND ${Python3_EXECUTABLE} "${_send_script}" "${_output_img}"
-        COMMENT "Sending ${BUNDLE_TARGET}.oa32_boot to Oasis32 over UART0"
+        COMMENT "Sending ${BUNDLE_TARGET}.oasis32-boot to Oasis32 over UART0"
         USES_TERMINAL
         VERBATIM
     )
 endfunction()
 
 # -----------------------------------------------------------------------------
-# 5. Oasis32 DOS Hosted Executable Helper ("OAEX", Strictly Isolated to Public ABI)
+# 5. Oasis32 DOS Hosted Executable Helper (Strictly Isolated to Public ABI)
 # -----------------------------------------------------------------------------
 # Usage:
 #   oasis32_add_dos_executable(<base_name> <src1.S> [<src2.S> ...])
 #
-# Creates CMake targets `<base_name>_oa32_exe` and `send_<base_name>_oa32_exe`,
-# linking a returning "OAEX" executable at OAEX_RAM_BASE (0x20010000) using
-# `lib/dos/ld/oaex_payload.ld.S` and generating `<base_name>.dis`, `.size.txt`,
-# and CRC-32-stamped `<base_name>.oa32_exe`.
+# Creates CMake targets `<base_name>-oasis32-exe` and `send_<base_name>-oasis32-exe`,
+# linking a returning DOS executable at DOS_EXE_RAM_BASE (0x20010000) using
+# `lib/dos/ld/dos_exe.ld.S` and generating `<base_name>.dis`, `.size.txt`,
+# and CRC-32-stamped `<base_name>.oasis32-exe`.
 function(oasis32_add_dos_executable BASE_NAME)
-    set(TARGET_NAME "${BASE_NAME}_oa32_exe")
+    set(TARGET_NAME "${BASE_NAME}-oasis32-exe")
     set(_sources ${ARGN})
 
     oasis32_preprocess_ld(
-        OUTPUT_VAR   _oaex_ld
-        TEMPLATE     "${OASIS32_ROOT}/lib/dos/ld/oaex_payload.ld.S"
+        OUTPUT_VAR   _dos_exe_ld
+        TEMPLATE     "${OASIS32_ROOT}/lib/dos/ld/dos_exe.ld.S"
         OUTPUT_NAME  "${BASE_NAME}.ld"
         INCLUDE_DIRS "${OASIS32_ROOT}/include" "${OASIS32_ROOT}/lib/dos/include"
     )
 
-    add_executable(${TARGET_NAME} ${_sources} "${_oaex_ld}")
+    add_executable(${TARGET_NAME} ${_sources} "${_dos_exe_ld}")
 
     # STRICT BOUNDARY: Hosted executables link ONLY against public BIOS + DOS ABIs.
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi oasis32_dos_abi)
@@ -405,7 +405,7 @@ function(oasis32_add_dos_executable BASE_NAME)
         OUTPUT_NAME "${BASE_NAME}"
         LINKER_LANGUAGE ASM
         SUFFIX ".elf"
-        LINK_DEPENDS "${_oaex_ld}"
+        LINK_DEPENDS "${_dos_exe_ld}"
     )
 
     # Declared Oasis32 unprivileged RISC-V ISA (no CSR or vendor Xh3* extensions).
@@ -421,7 +421,7 @@ function(oasis32_add_dos_executable BASE_NAME)
         -nodefaultlibs
         -Wl,--build-id=none
         -Wl,--gc-sections
-        -Wl,-T,${_oaex_ld}
+        -Wl,-T,${_dos_exe_ld}
         -Wl,-Map=$<TARGET_FILE:${TARGET_NAME}>.map
     )
 
@@ -429,10 +429,10 @@ function(oasis32_add_dos_executable BASE_NAME)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
     endif()
 
-    set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_oa32_crc.py")
+    set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_image_crc.py")
     set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
-    set(_send_oa32_script "${OASIS32_ROOT}/tools/oaxf_send.py")
-    set(_img_name "${BASE_NAME}.oa32_exe")
+    set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
+    set(_img_name "${BASE_NAME}.oasis32-exe")
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
         COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
@@ -452,7 +452,7 @@ function(oasis32_add_dos_executable BASE_NAME)
 
     add_custom_target(send_${TARGET_NAME}
         DEPENDS ${TARGET_NAME}
-        COMMAND ${Python3_EXECUTABLE} "${_send_oa32_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
+        COMMAND ${Python3_EXECUTABLE} "${_send_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMENT "Sending ${_img_name} to Oasis32 over UART0"
         USES_TERMINAL
         VERBATIM

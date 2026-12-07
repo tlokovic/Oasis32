@@ -10,18 +10,18 @@
  *                           DISK_STATE_INVALID) if not booted; does not return
  *                           if a valid disk boots or a fatal SD/CRC error
  *                           occurs.
- *   - boot_probe_sd()     : Initializes SD card and validates LBA 0 "OA32"
+ *   - boot_probe_sd()     : Initializes SD card and validates LBA 0 boot
  *                           header (used by live menu polling). Returns
  *                           DISK_STATE_NONE (0), DISK_STATE_INVALID (1), or
  *                           DISK_STATE_VALID (2).
- *   - boot_from_sd()      : Boots the currently seated valid "OA32" SD card.
+ *   - boot_from_sd()      : Boots the currently seated valid boot SD card.
  *                           Does not return (jumps to entry_addr or halts on
  *                           SD/CRC error).
- *   - boot_from_serial()  : Option 1 — receives a raw .oa32 image over UART0
+ *   - boot_from_serial()  : Option 1 — receives a raw boot image over UART0
  *                           into User SRAM, verifies CRC-32, and jumps to
  *                           entry_addr. Returns only if cancelled via
  *                           ESC before byte 0 arrives.
- *   - boot_write_sd()     : Option 2 — receives a raw .oa32 image over UART0
+ *   - boot_write_sd()     : Option 2 — receives a raw boot image over UART0
  *                           into User SRAM staging buffer, validates header &
  *                           CRC-32, and writes raw sectors starting at LBA 0.
  *                           Returns on cancel or after successful write (halts
@@ -29,8 +29,8 @@
  *
  * Disk State Constants (shared with main.S):
  *   0 = DISK_STATE_NONE    (no card inserted)
- *   1 = DISK_STATE_INVALID (card inserted, invalid OA32 header or unreadable)
- *   2 = DISK_STATE_VALID   (card inserted, valid OA32 header)
+ *   1 = DISK_STATE_INVALID (card inserted, invalid boot header or unreadable)
+ *   2 = DISK_STATE_VALID   (card inserted, valid boot header)
  * ============================================================================
  */
 
@@ -69,7 +69,7 @@
 /* ----------------------------------------------------------------------------
  * boot_auto_sd(a0 = splash_start_us):
  *   Called while the startup splash screen is displayed. Overlaps SD card
- *   probing, "OA32" header inspection, and payload loading with the minimum
+ *   probing, boot header inspection, and payload loading with the minimum
  *   splash hold time (SPLASH_TIME_MINIMUM_US):
  *   - No card present          -> prints splash msg, waits min time, returns
  *   - Card without "OA32" magic-> prints splash msg, waits min time, returns
@@ -112,13 +112,13 @@ boot_auto_sd:
     ecall
     bltz    a0, auto_sd_read_err
 
-    /* 4. Check "OA32" magic first: non-OA32 media goes to boot menu */
+    /* 4. Check "OA32" magic first: non-bootable media goes to boot menu */
     li      t0, USER_RAM_BASE
     lw      t1, BOOT_HEADER_OFF_MAGIC(t0)
     li      t2, BOOT_HEADER_MAGIC
     bne     t1, t2, auto_non_bootable
 
-    /* 5. OA32 disk detected: inform user on splash screen and begin loading */
+    /* 5. Bootable disk detected: inform user on splash screen and begin loading */
     la      a0, str_splash_booting
     call    boot_splash_print_msg
 
@@ -132,7 +132,7 @@ boot_auto_sd:
     call    boot_check_sd_capacity
     bnez    a0, auto_cap_err
 
-    /* 6. Valid OA32 disk! Load remaining payload, verify CRC, wait min splash */
+    /* 6. Valid boot disk! Load remaining payload, verify CRC, wait min splash */
     j       boot_sd_load_from_lba0
 
 auto_no_disk:
@@ -447,8 +447,8 @@ sd_load_crc_err:
  * boot_from_serial():
  *   Menu Option [1] — OAXF v1 serial-to-SRAM boot over UART0.
  *   Prints prompt over UART0 (and status on DVI), waits for byte 0 (ESC
- *   cancels and returns to menu), receives full .oa32 image via OAXF into
- *   USER_RAM_BASE, validates 32-byte "OA32" header & total_size, moves
+ *   cancels and returns to menu), receives full boot image via OAXF into
+ *   USER_RAM_BASE, validates 32-byte boot header & total_size, moves
  *   payload to load_addr, verifies CRC-32, and launches.
  * ---------------------------------------------------------------------------- */
 .section .text.boot_from_serial, "ax", @progbits
@@ -534,7 +534,7 @@ boot_from_serial:
     j       .Lsb_chunk_loop
 
 .Lsb_need_hdr:
-    /* Still collecting initial 32-byte "OA32" header (s5 < 32, chunk <= 512) */
+    /* Still collecting initial 32-byte boot header (s5 < 32, chunk <= 512) */
     li      t0, BOOT_HEADER_SIZE
     sub     t0, t0, s5                  /* bytes needed to complete header */
     mv      t1, s7
@@ -558,7 +558,7 @@ boot_from_serial:
     li      t0, BOOT_HEADER_SIZE
     bltu    s5, t0, .Lsb_chunk_loop     /* wait for more header bytes */
 
-    /* Validate 32-byte "OA32" header at USER_RAM_BASE */
+    /* Validate 32-byte boot header at USER_RAM_BASE */
     mv      s0, t1                      /* save hdr_copy offset into chunk_buf */
     li      a0, USER_RAM_BASE
     call    boot_validate_header
@@ -656,7 +656,7 @@ serial_boot_crc_err:
  * boot_write_sd():
  *   Menu Option [2] — Streaming OAXF v1 serial-to-SD writer over UART0.
  *   1. Buffers the first `32 + payload_size` bytes into `USER_RAM_BASE`,
- *      validating the `"OA32"` header and IEEE CRC-32 BEFORE touching SD.
+ *      validating the boot header and IEEE CRC-32 BEFORE touching SD.
  *   2. Verifies `ceil(total_size / 512) <= sd_capacity` (no `USER_RAM_SIZE`
  *      cap on `total_size`, supporting bundled images up to full SD capacity).
  *   3. Writes the resident sectors to `LBA 0..K-1`, then streams all remaining
@@ -753,7 +753,7 @@ boot_write_sd:
     li      t0, BOOT_HEADER_SIZE
     bltu    s4, t0, .Lws_phase_a
 
-    /* Validate 32-byte "OA32" header */
+    /* Validate 32-byte boot header */
     li      a0, USER_RAM_BASE
     call    boot_validate_header
     beqz    a0, .Lws_hdr_ok
@@ -1553,16 +1553,16 @@ str_splash_booting:
     .asciz  "Booting from disk..."
 
 str_uart_boot_serial:
-    .asciz  "\nBoot from serial (OAXF): Transmit .oa32 file now\n"
+    .asciz  "\nBoot from serial (OAXF): Transmit boot image now\n"
 
 str_dvi_boot_serial:
-    .asciz  "\n\n  Boot from serial (OAXF): Transmit .oa32 file now (or ESC to cancel)...\n"
+    .asciz  "\n\n  Boot from serial (OAXF): Transmit boot image now (or ESC to cancel)...\n"
 
 str_uart_write_sd:
-    .asciz  "\nWrite SD card from serial (OAXF): Transmit .oa32 file now\n"
+    .asciz  "\nWrite SD card from serial (OAXF): Transmit boot image now\n"
 
 str_dvi_write_sd:
-    .asciz  "\n\n  Write SD card from serial (OAXF): Transmit .oa32 file now (or ESC to cancel)...\n"
+    .asciz  "\n\n  Write SD card from serial (OAXF): Transmit boot image (or ESC to cancel)...\n"
 
 str_msg_sd_boot:
     .asciz  "\n\n  Booting from SD Card...\n"
@@ -1601,19 +1601,19 @@ str_err_oaxf_retries:
     .asciz  "Serial OAXF transfer failed (too many retries)."
 
 str_err_oaxf_size_mismatch:
-    .asciz  "OAXF transfer size does not match OA32 header payload_size."
+    .asciz  "OAXF transfer size does not match boot header payload_size."
 
 str_err_hdr_magic:
-    .asciz  "Invalid OA32 header magic."
+    .asciz  "Invalid boot header magic."
 
 str_err_hdr_size:
-    .asciz  "Invalid OA32 header: payload_size is zero."
+    .asciz  "Invalid boot header: payload_size is zero."
 
 str_err_hdr_load_range:
-    .asciz  "Invalid OA32 header: payload exceeds User SRAM."
+    .asciz  "Invalid boot header: payload exceeds User SRAM."
 
 str_err_hdr_entry:
-    .asciz  "Invalid OA32 header: entry_addr out of range or misaligned."
+    .asciz  "Invalid boot header: entry_addr out of range or misaligned."
 
 str_err_crc_exp:
     .asciz  "CRC-32 mismatch (expected 0x"

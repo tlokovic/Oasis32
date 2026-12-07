@@ -194,7 +194,7 @@ dos_ui_init:
  * Public: dos_set_gui_enabled(a0 = enabled) -> a0 = ERR_OK
  *   Disables or re-enables the Oasis32 DOS split-pane UI (`docs/DOS.md §5.2`):
  *     - Disabling (a0 == 0): sets `dos_ui_enabled = 0` and hides the blinking
- *       hardware text cursor so a full-screen "OAEX" program owns VRAM/input.
+ *       hardware text cursor so a full-screen DOS executable owns VRAM/input.
  *     - Enabling (a0 != 0): sets `dos_ui_enabled = 1`, restores default
  *       VIDEO_CTRL layer flags, redraws the full split-pane UI from resident
  *       scrollback/separator/prompt state, and restores the blinking cursor.

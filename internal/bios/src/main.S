@@ -6,7 +6,7 @@
  *   1. Display 640x480 splash bitmap with 5 px white border, play startup
  *      tune, hold 3 seconds, clear framebuffer.
  *   2. Attempt automatic SD boot (boot_auto_sd): if a card with a valid
- *      "OA32" header is seated, boot immediately; otherwise fall through to
+ *      boot header is seated, boot immediately; otherwise fall through to
  *      the interactive hybrid graphical/textual boot menu.
  *   3. In the boot menu, draw `internal/bios/assets/boot_menu_background.bmp` into
  *      VIDEO_FRAMEBUF_BASE and overlay the BIOS version + three static items
@@ -79,7 +79,7 @@ bios_main:
      *    - Prints status on the splash screen at (BOOT_SPLASH_MSG_COL, ROW).
      *    - Guarantees at least SPLASH_TIME_MINIMUM_US total time on splash
      *      across all paths (boot menu, successful boot, or fatal error).
-     *    - Returns only when no bootable OA32 disk is present. */
+     *    - Returns only when no bootable disk is present. */
     mv      a0, s0
     call    boot_auto_sd
 

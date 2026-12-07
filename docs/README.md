@@ -8,7 +8,7 @@ The user- and programmer-facing reference documentation lives in [`docs/helpfile
 - **DOS & Commands:** [`commands.txt`](helpfiles/commands.txt), [`dos.txt`](helpfiles/dos.txt), [`dos-abi.txt`](helpfiles/dos-abi.txt)
 - **Architecture & Hardware Model:** [`arch.txt`](helpfiles/arch.txt), [`memmap.txt`](helpfiles/memmap.txt), [`boot.txt`](helpfiles/boot.txt), [`video.txt`](helpfiles/video.txt), [`cp437.txt`](helpfiles/cp437.txt)
 - **BIOS ABI (`ecall`):** [`bios.txt`](helpfiles/bios.txt) (overview & quick-reference card) and per-block references (`bios-sys.txt`, `bios-serial.txt`, `bios-video.txt`, `bios-input.txt`, `bios-sd.txt`, `bios-time.txt`, `bios-audio.txt`, `bios-led.txt`, `bios-text.txt`)
-- **Formats, Protocols & Libraries:** [`oafs-format.txt`](helpfiles/oafs-format.txt), [`oafs-api.txt`](helpfiles/oafs-api.txt), [`oaxf-format.txt`](helpfiles/oaxf-format.txt), [`oaxf-api.txt`](helpfiles/oaxf-api.txt), [`paths.txt`](helpfiles/paths.txt), [`paths-api.txt`](helpfiles/paths-api.txt), [`font-format.txt`](helpfiles/font-format.txt)
+- **Formats, Protocols & Libraries:** [`boot-format.txt`](helpfiles/boot-format.txt), [`exe-format.txt`](helpfiles/exe-format.txt), [`oafs-format.txt`](helpfiles/oafs-format.txt), [`oafs-api.txt`](helpfiles/oafs-api.txt), [`oaxf-format.txt`](helpfiles/oaxf-format.txt), [`oaxf-api.txt`](helpfiles/oaxf-api.txt), [`paths.txt`](helpfiles/paths.txt), [`paths-api.txt`](helpfiles/paths-api.txt), [`font-format.txt`](helpfiles/font-format.txt)
 
 ## Host Tooling & Project Design Docs (Markdown)
 

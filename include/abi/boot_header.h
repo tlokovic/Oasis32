@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Public ABI — Bootable Disk Image Header ("OA32")
+ * Oasis32 Public ABI — Boot Image Header (magic "OA32")
  * ============================================================================
  * Packed 32-byte little-endian header placed at LBA 0 (offset 0x00) of a
  * bootable SD card image or at the start of a raw binary serial image.
@@ -8,7 +8,7 @@
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * Reference: docs/ProgrammersReference.md §3.1, internal/docs/BootBehavior.md §3.4
+ * Reference: docs/helpfiles/boot-format.txt, internal/docs/BootBehavior.md §3.4
  * ============================================================================
  */
 

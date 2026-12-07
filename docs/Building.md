@@ -23,9 +23,9 @@ Oasis32 programs are cross-compiled on a host computer using a bare-metal 32-bit
 | Flag | Purpose |
 | :--- | :--- |
 | `-nostdlib -nostartfiles -nodefaultlibs` | Produces a pure bare-metal image with no C runtime or startup code. |
-| `-Wl,--build-id=none` | Suppresses ELF build-ID note sections so `.boot_header` / `.oaex_header` and `.text` stay packed at exact offsets. |
+| `-Wl,--build-id=none` | Suppresses ELF build-ID note sections so `.boot_header` / `.dos_exe_header` and `.text` stay packed at exact offsets. |
 | `-Wl,--gc-sections` | Strips unreferenced `.text.<fn>` sections. |
-| `-Wl,-T,<script.ld>` | Links against preprocessed `include/ld/sd_payload.ld.S` (for `"OA32"` boot images) or `lib/dos/ld/oaex_payload.ld.S` (for `"OAEX"` DOS executables). |
+| `-Wl,-T,<script.ld>` | Links against preprocessed `include/ld/sd_payload.ld.S` (for boot images) or `lib/dos/ld/dos_exe.ld.S` (for DOS executables). |
 
 Because `.ld.S` linker script templates `#include` public ABI headers, preprocess them with `gcc -E -P -x c` before passing them to the linker.
 
@@ -39,7 +39,7 @@ Regardless of build method, keep two entry-point rules in mind (`docs/helpfiles/
 
 ### Option A: Project CMake Helpers (`cmake/oasis32.cmake`)
 
-For standalone bootable `"OA32"` disk images under `disks/`:
+For standalone boot images under `disks/`:
 
 ```cmake
 oasis32_add_disk_executable(my_app
@@ -47,7 +47,7 @@ oasis32_add_disk_executable(my_app
 )
 ```
 
-For DOS-hosted `"OAEX"` executables (returning to Oasis32 DOS):
+For DOS-hosted executables (returning to Oasis32 DOS):
 
 ```cmake
 oasis32_add_dos_executable(my_tool
@@ -56,13 +56,13 @@ oasis32_add_dos_executable(my_tool
 ```
 
 These helpers automatically:
-- Link strictly against `oasis32_abi` (and `oasis32_dos_abi` for OAEX) so user programs cannot depend on `internal/`.
+- Link strictly against `oasis32_abi` (and `oasis32_dos_abi` for DOS executables) so user programs cannot depend on `internal/`.
 - Preprocess the linker script template with header dependency tracking.
 - Compile and link with the required flags, emitting `.elf`, `.map`, `.dis`, and `.size.txt` (with a console budget summary via `cmake/gen_size_report.py`).
-- Flatten the ELF via `objcopy -Obinary` into `.oa32_boot` or `.oa32_exe` and stamp the IEEE 802.3 CRC-32 at header offset `0x10` via `cmake/patch_oa32_crc.py`.
-- Create a `send_<target>` CMake target to transmit the image over serial via `tools/oaxf_send.py`.
+- Flatten the ELF via `objcopy -Obinary` into `.oasis32-boot` or `.oasis32-exe` and stamp the IEEE 802.3 CRC-32 at header offset `0x10` via `cmake/patch_image_crc.py`.
+- Create CMake targets `<prog>-oasis32-boot` / `<prog>-oasis32-exe` and `send_<prog>-oasis32-boot` / `send_<prog>-oasis32-exe` to transmit the image over serial via `tools/oaxf_send.py`.
 
-### Option B: Standalone Manual CLI Workflow (`"OA32"`)
+### Option B: Standalone Manual CLI Workflow (Boot Image)
 
 ```sh
 # 1. Preprocess the shared linker script
@@ -75,22 +75,22 @@ riscv32-unknown-elf-gcc -march=rv32imac_zifencei -mabi=ilp32 -Iinclude \
     -Wl,-T,my_app.ld -Wl,-Map=my_app.map \
     my_app.S -o my_app.elf
 
-# 3. Flatten to raw binary (32-byte "OA32" header + payload)
-riscv32-unknown-elf-objcopy -Obinary my_app.elf my_app.oa32_boot
+# 3. Flatten to raw binary (32-byte boot header + payload)
+riscv32-unknown-elf-objcopy -Obinary my_app.elf my_app.oasis32-boot
 
 # 4. Patch IEEE 802.3 CRC-32 at header offset 0x10
-python3 cmake/patch_oa32_crc.py my_app.oa32_boot
+python3 cmake/patch_image_crc.py my_app.oasis32-boot
 ```
 
 ---
 
 ## 3. DOS Install-Volume Packaging (`cmake/pack_boot_bundle.py`)
 
-Oasis32 DOS (`disks/dos/CMakeLists.txt`) uses `oasis32_add_install_bundle(...)` to combine the resident `"OA32"` kernel (`LBA 0..127`, `<= 64 KB`) with a read-only `OasisFS` v1 install volume starting at `LBA 128` (`OAFS_SUPER_FLAG_READONLY` set, `M < 65536`) into a single `dos.oa32_boot` bundle:
+Oasis32 DOS (`disks/dos/CMakeLists.txt`) uses `oasis32_add_install_bundle(...)` to combine the resident boot kernel (`LBA 0..127`, `<= 64 KB`) with a read-only `OasisFS` v1 install volume starting at `LBA 128` (`OAFS_SUPER_FLAG_READONLY` set, `M < 65536`) into a single `dos.oasis32-boot` bundle:
 
-- CMake emits a manifest via `file(GENERATE ...)` listing directories, static source files, and built `.oa32_exe` targets (mapped to extensionless paths under `/dos/bin/`).
-- `cmake/pack_boot_bundle.py` asserts `32 + payload_size <= 65,536`, zero-pads the kernel to `LBA 128`, constructs the read-only `OasisFS` volume in memory with real absolute LBAs starting at `128`, and asserts the bundle fits below `LBA 65536` (so writing `dos.oa32_boot` to SD preserves the user volume at `LBA 65536+`).
-- Because the BIOS serial writer streams OAXF chunks directly to SD (`boot_write_sd`) and the RAM serial loader drains trailing install-volume chunks cleanly (`boot_from_serial`), the same `dos.oa32_boot` works with both **Write disk from serial** and **Boot from serial**.
+- CMake emits a manifest via `file(GENERATE ...)` listing directories, static source files, and built `.oasis32-exe` targets (mapped to extensionless paths under `/dos/bin/`).
+- `cmake/pack_boot_bundle.py` asserts `32 + payload_size <= 65,536`, zero-pads the kernel to `LBA 128`, constructs the read-only `OasisFS` volume in memory with real absolute LBAs starting at `128`, and asserts the bundle fits below `LBA 65536` (so writing `dos.oasis32-boot` to SD preserves the user volume at `LBA 65536+`).
+- Because the BIOS serial writer streams OAXF chunks directly to SD (`boot_write_sd`) and the RAM serial loader drains trailing install-volume chunks cleanly (`boot_from_serial`), the same `dos.oasis32-boot` works with both **Write disk from serial** and **Boot from serial**.
 
 ---
 
@@ -102,10 +102,10 @@ Host-side Python CLI tools live in `tools/` and require Python 3 and `pyserial` 
 - **`tools/oaxf_send.py`**: Sends a local file to Oasis32 over OAXF (for BIOS **Boot from serial**, BIOS **Write disk from serial**, or DOS `dl <path>`).
   ```sh
   # Via CMake convenience target (builds + sends)
-  cmake --build build --target send_dos
+  cmake --build build --target send_dos-oasis32-boot
 
   # Or directly via the script
-  python3 tools/oaxf_send.py build/disks/dos/dos.oa32_boot --port COM3
+  python3 tools/oaxf_send.py build/disks/dos/dos.oasis32-boot --port COM3
   ```
 - **`tools/oaxf_recv.py`**: Receives a file sent from Oasis32 DOS (`ul <path>`) over OAXF and writes the exact received payload to disk.
   ```sh

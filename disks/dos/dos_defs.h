@@ -3,12 +3,11 @@
  * Oasis32 DOS — Internal Implementation Constants
  * ============================================================================
  * Private geometry, buffer sizes, and key-modifier masks for `disks/dos`.
- * Shared OS syscall / "OAEX" ABI definitions will live under `lib/dos/` once
- * Milestone 5 introduces the resident OS syscall interface.
+ * Shared OS syscall and DOS executable ABI definitions live under `lib/dos/`.
  *
  * RULE: Pure #define integer/hex expressions and C-style comments only.
  *
- * Reference: docs/DOS.md §5 & §8
+ * Reference: docs/helpfiles/dos.txt, docs/helpfiles/dos-abi.txt
  * ============================================================================
  */
 
@@ -64,9 +63,8 @@
 #define DOS_CURSOR_BLINK_FRAMES     30                  /* 0.5 s @ 60 Hz */
 
 /* ----------------------------------------------------------------------------
- * Disk Partition Map & Transient Program Area (docs/DOS.md §2 & §3.1)
+ * Disk Partition Map & Transient Program Area
  * ---------------------------------------------------------------------------- */
-#define DOS_OAEX_RAM_BASE           OAEX_RAM_BASE
 #define DOS_MIN_STACK_SIZE          4096        /* 4 KB minimum OS stack headroom */
 #define DOS_INSTALL_FS_SUPER_LBA    128         /* Install OAFS volume (64 KB) */
 #define DOS_INSTALL_FS_MAX_SECTORS  (DOS_USER_FS_SUPER_LBA - DOS_INSTALL_FS_SUPER_LBA)
@@ -78,7 +76,7 @@
 #define DOS_DISK_MOUNTED            1   /* Valid OasisFS mounted (live CWD) */
 #define DOS_DISK_UNFORMATTED        2   /* Card ready, no OAFS (<unformatted>) */
 #define DOS_DISK_ERROR              3   /* Init/open I/O error (<disk error>) */
-#define DOS_DISK_UNMOUNTED          4   /* Swapped while OAEX ran (<unmounted>) */
+#define DOS_DISK_UNMOUNTED          4   /* Swapped while DOS exe ran (<unmounted>) */
 
 /* ----------------------------------------------------------------------------
  * Command Line Tokenization Limits

@@ -1,0 +1,82 @@
+BOOT-FORMAT (Oasis32 Boot Image Binary Format)
+==============================================
+
+Oasis32 uses a single raw binary boot format for both bootable SD cards
+(starting at LBA 0) and serial transfers (conventionally .oasis32-boot on
+the host, or .boot on OasisFS). Non-bootable disks and OS-loaded executables
+(`help exe-format`) are not required to use this format.
+
+A boot image consists of a packed 32-byte little-endian header followed
+immediately by payload_size raw bytes at offset 0x20. Constants are defined
+in include/abi/boot_header.h, and the standard linker script template is
+include/ld/sd_payload.ld.S.
+
+
+1. HEADER LAYOUT (32 BYTES, LITTLE-ENDIAN)
+------------------------------------------
+
+  Offset  Constant                    Size  Type       Field
+  ------  --------------------------  ----  ---------  ----------------------
+  0x00    BOOT_HEADER_OFF_MAGIC        4 B  uint32_t   magic
+  0x04    BOOT_HEADER_OFF_LOAD_ADDR    4 B  uint32_t   load_addr
+  0x08    BOOT_HEADER_OFF_ENTRY_ADDR   4 B  uint32_t   entry_addr
+  0x0C    BOOT_HEADER_OFF_PAYLOAD_SZ   4 B  uint32_t   payload_size
+  0x10    BOOT_HEADER_OFF_CRC32        4 B  uint32_t   crc32
+  0x14    BOOT_HEADER_OFF_RESERVED    12 B  uint8[12]  reserved (zero)
+  0x20    BOOT_HEADER_OFF_PAYLOAD      var  uint8[]    payload
+
+Field Descriptions:
+- magic: BOOT_HEADER_MAGIC = 0x3233_414F (ASCII "OA32": 0x4F, 0x41, 0x33,
+  0x32).
+- load_addr: User SRAM address where payload byte 0 is copied.
+- entry_addr: User SRAM address jumped to after loading completes.
+- payload_size: Payload byte length (total image size minus 32).
+- crc32: IEEE 802.3 CRC-32 (polynomial 0xEDB8_8320, init 0xFFFF_FFFF, final
+  XOR 0xFFFF_FFFF) computed over the payload_size payload bytes.
+- reserved: Must be zero (0x00) in ABI 0.1.0.
+- payload: Raw bytes copied to [load_addr, load_addr + payload_size).
+
+Note: .bss is not encoded in the boot header; _start must zero it.
+
+
+2. SD CARD SECTOR MAPPING
+-------------------------
+
+On an SD card (512-byte sectors), a boot image starts at LBA 0 with no
+partition table or filesystem wrapper:
+
+  LBA 0 (512 B):  [ 32-byte Boot Header ][ Payload bytes 0..479 (<= 480 B) ]
+  LBA 1 (512 B):  [ Payload bytes 480..991                                 ]
+    ...
+  LBA N (512 B):  [ Remaining payload bytes ... ][ Zero-padded tail        ]
+  LBA N+1..end:   [ Untouched by BIOS -- free for OS data or filesystem    ]
+
+- Up to 480 payload bytes (BOOT_HEADER_LBA0_PAYLOAD_MAX = 512 - 32) share
+  LBA 0 with the header.
+- A boot image spans (32 + payload_size + 511) / 512 sectors. Trailing bytes
+  in the last sector are zero-padded when written and ignored on boot.
+- Sectors after LBA N are never read or modified by the bootloader.
+
+
+3. VALIDATION RULES
+-------------------
+
+Before jumping to entry_addr or writing a boot image to SD, the bootloader
+checks all of the following and halts with an error if any check fails:
+1. magic == BOOT_HEADER_MAGIC (0x3233_414F, ASCII "OA32").
+2. payload_size > 0.
+3. load_addr >= USER_RAM_BASE, load_addr < USER_STACK_TOP, and
+   payload_size <= USER_STACK_TOP - load_addr (no wrap-around).
+4. entry_addr >= USER_RAM_BASE, entry_addr < USER_STACK_TOP, and
+   (entry_addr & 1) == 0 (2-byte aligned).
+5. For SD operations, required sectors do not exceed reported card capacity.
+6. Computed IEEE 802.3 CRC-32 over the payload matches header crc32.
+
+
+SEE ALSO
+--------
+  `help boot`
+  `help exe-format`
+  `help memmap`
+  `help oaxf-format`
+  `help restart`

@@ -7,17 +7,17 @@ USAGE
 
 DESCRIPTION
 -----------
-Reboots Oasis32, or launches a standalone OA32 bare-metal boot image.
+Reboots Oasis32, or launches a standalone bare-metal boot image.
 
 - With no argument: invokes BIOS_SYS_REBOOT (`help bios-sys`), performing a
   full hardware reset of the machine.
-- With [image.boot]: validates the 32-byte OA32 header and file length of
-  the specified file (`help boot`), copies a loader trampoline into unused
-  Video RAM (SPRITE_PAT), overwrites User SRAM with the image payload,
+- With [image.boot]: validates the 32-byte boot header and file length of
+  the specified file (`help boot-format`), copies a loader trampoline into
+  unused Video RAM (SPRITE_PAT), overwrites User SRAM with the image payload,
   verifies its IEEE 802.3 CRC-32, resets peripherals, and jumps to the
   image's entry point.
 
-An OA32 image launched via `restart` takes over the entire 456 KB User SRAM
+A boot image launched via `restart` takes over the entire 456 KB User SRAM
 and does not return to Oasis32 DOS.
 
 EXAMPLES
@@ -28,12 +28,13 @@ EXAMPLES
 ERRORS
 ------
 If [image.boot] is given, prints an error if no volume is mounted, if the
-file does not exist or is a directory, or if the OA32 header or CRC-32 is
+file does not exist or is a directory, or if the boot header or CRC-32 is
 invalid.
 
 SEE ALSO
 --------
   `help commands`
   `help boot`
+  `help boot-format`
   `help dos`
   `help bios-sys`

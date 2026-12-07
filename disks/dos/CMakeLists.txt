@@ -15,8 +15,8 @@ oasis32_add_disk_executable(dos
         syscall.S
 )
 
-target_include_directories(dos_oa32_boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(dos_oa32_boot PRIVATE oasis32_dos_abi oasis32_oafs oasis32_oaxf oasis32_path oasis32_strings)
+target_include_directories(dos-oasis32-boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(dos-oasis32-boot PRIVATE oasis32_dos_abi oasis32_oafs oasis32_oaxf oasis32_path oasis32_strings)
 
 add_subdirectory(install/font)
 add_subdirectory(install/fontedit)
@@ -35,9 +35,9 @@ oasis32_add_install_bundle(
     FILES
         "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
         "/dos/helpfiles/help.txt|${CMAKE_CURRENT_SOURCE_DIR}/helpfiles/help.txt"
-        "/dos/bin/font|$<TARGET_FILE_DIR:font_oa32_exe>/font.oa32_exe"
-        "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit_oa32_exe>/fontedit.oa32_exe"
+        "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
+        "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
     DEPENDS
-        font_oa32_exe
-        fontedit_oa32_exe
+        font-oasis32-exe
+        fontedit-oasis32-exe
 )

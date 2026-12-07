@@ -19,7 +19,7 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
   `help format`     Format user OasisFS volume (preserves LBA 0..65535)
   `help unformat`   Zero boot header and superblocks (LBA 0, 128, 65536)
   `help install`    Copy /dos files from install volume to user volume
-  `help restart`    Reboot Oasis32, or launch an OA32 .boot image
+  `help restart`    Reboot Oasis32, or launch a .boot image
   `help help`       Display help topics
 
 INSTALLED COMMANDS (INSTALLED IN `/dos/bin/` with `install`)

@@ -11,13 +11,13 @@ filesystem (`help oafs-format`).
 
 Oasis32 DOS runs single-threaded in the bottom 64 KB of User SRAM
 (0x2000_0000-0x2000_FFFF), leaving 392 KB (0x2001_0000-0x2007_1FFF) for
-loaded OAEX programs (`help memmap`, `help dos-abi`).
+loaded executables (`help memmap`, `help dos-abi`, `help exe-format`).
 
 On an SD card, Oasis32 DOS uses three fixed regions:
 
   LBA Range         Sectors     Size       Contents
   ----------------  ----------  ---------  ----------------------------------
-  0..127            128         64 KB      Resident DOS kernel (OA32 image)
+  0..127            128         64 KB      Resident DOS kernel (boot image)
   128..65535        65,408      ~31.94 MB  Read-only install volume (OAFS v1)
   65536..card-1     remainder   rest       Read/write user volume (OAFS v1)
 
@@ -57,7 +57,7 @@ reverse-video status bar on row 57:
 - Command prompt (rows 58..59): accepts up to 127 characters with insert
   editing and a 16-entry command history. Pressing Up saves any in-progress
   draft; pressing Down past the newest entry restores it.
-- Type-ahead and response mode: while an OAEX program runs with the DOS UI
+- Type-ahead and response mode: while an executable runs with the DOS UI
   active, you can keep typing the next command (Enter is disabled). If the
   program enables response input mode (`help dos-abi`), DOS temporarily
   saves your type-ahead line, enables Enter for the program's prompt, and
@@ -75,7 +75,7 @@ Keyboard Controls (DOS UI Active):
   Up / Down             Browse 16-entry command history (preserves draft)
   Page Up / Page Down   Scroll console pane half a page (28 rows)
   Ctrl+Up / Ctrl+Down   Scroll console pane one line at a time
-  Enter                 Run non-empty command (disabled while OAEX runs)
+  Enter                 Run non-empty command (disabled while exe runs)
 
 
 3. COMMAND RESOLUTION AND EXECUTABLE TYPES
@@ -83,11 +83,12 @@ Keyboard Controls (DOS UI Active):
 
 DOS supports two executable formats:
 
-- OAEX (no extension on Oasis32): resident-OS executables loaded into
-  0x2001_0000+ that return cleanly to DOS via ret (`help dos-abi`).
-- OA32 (.boot extension on Oasis32): bare-metal take-over images launched
-  explicitly with `restart <path>` (`help restart`, `help boot`). They
-  overwrite User SRAM and never return.
+- Executables (no extension on Oasis32): resident-OS executables loaded into
+  0x2001_0000+ that return cleanly to DOS via ret (`help exe-format`,
+  `help dos-abi`).
+- Boot images (.boot extension on Oasis32): bare-metal take-over images
+  launched explicitly with `restart <path>` (`help restart`,
+  `help boot-format`). They overwrite User SRAM and never return.
 
 Command Lookup Order:
 - Bare command names (no '/'): checked in order:
@@ -99,8 +100,8 @@ Command Lookup Order:
 - Explicit paths (containing '/'): skip built-ins and PATH, resolving
   directly against CWD (or '/' if absolute).
 - First match stops: if the first matching entry is a directory or does not
-  have the OAEX magic header at offset 0, DOS reports an error rather than
-  continuing the search.
+  have a valid executable header (magic "OAEX") at offset 0, DOS reports an
+  error rather than continuing the search.
 
 
 4. DISK LIFECYCLE AND HOT-SWAP BEHAVIOR
@@ -116,9 +117,9 @@ and updates the row-57 separator bar:
   DISK_MOUNTED    /path/to/cwd   Initialized and opened at LBA 65536.
   DISK_UNFORMAT   <unformatted>  Card ready, but no OAFS superblock at 65536.
   DISK_ERROR      <disk error>   Init or open failed (ERR_IO / CORRUPT).
-  DISK_UNMOUNTED  <unmounted>    Card swapped while an OAEX program ran.
+  DISK_UNMOUNTED  <unmounted>    Card swapped while an executable ran.
 
-When an OAEX program returns, DOS always re-syncs disk state (re-opening the
+When an executable returns, DOS always re-syncs disk state (re-opening the
 volume and verifying that CWD still exists, falling back to "/" if not).
 
 

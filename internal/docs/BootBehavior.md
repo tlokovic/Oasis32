@@ -69,15 +69,15 @@ Our permanent, bare-metal RISC-V assembly firmware stored in QSPI Flash and exec
    * Keep low-level hardware-access routines permanently resident in XIP Flash so that SD-loaded software does not need to re-implement drivers for the display, keyboard/mouse, SD block I/O, serial port, timer, buzzer, or LEDs.
 3. **Startup Splash, Auto-Boot & Interactive Boot Menu:**
    * Display a 640×480 startup splash bitmap (framed by a 5-pixel white outer border to ensure reliable DVI monitor/capture-card signal lock-on), play the startup tune, and hold for 3 seconds.
-   * Immediately check for an inserted SD card (`GP6`) with a valid packed 32-byte `"OA32"` **Boot Image Header** at LBA 0; if present and valid, automatically attempt to boot from it.
-   * Otherwise (no disk inserted or invalid header), present a hybrid graphical/textual interactive boot menu on the 640×480 / 80×60 DVI display (controlled via USB keyboard `Up`/`Down` cursor keys and `Enter`), allowing the user to boot from an SD card (`Boot from disk`), write a raw binary `.oa32` disk image received over `UART0` to an SD card (`Write disk from serial`), or boot a raw binary `.oa32` disk image streamed directly into SRAM over `UART0` (`Boot from serial`).
-   * Perform the SD SPI initialization handshake, read and validate the packed 32-byte `"OA32"` **Boot Image Header**, copy the **Boot Payload** into User SRAM, verify its IEEE **CRC-32** checksum, synchronize the instruction stream (`fence.i`), and jump to the payload's entry point.
+   * Immediately check for an inserted SD card (`GP6`) with a valid packed 32-byte **Boot Image Header** (magic `"OA32"`) at LBA 0; if present and valid, automatically attempt to boot from it.
+   * Otherwise (no disk inserted or invalid header), present a hybrid graphical/textual interactive boot menu on the 640×480 / 80×60 DVI display (controlled via USB keyboard `Up`/`Down` cursor keys and `Enter`), allowing the user to boot from an SD card (`Boot from disk`), write a raw binary boot image (`.oasis32-boot`) received over `UART0` to an SD card (`Write disk from serial`), or boot a raw binary boot image streamed directly into SRAM over `UART0` (`Boot from serial`).
+   * Perform the SD SPI initialization handshake, read and validate the packed 32-byte **Boot Image Header**, copy the **Boot Payload** into User SRAM, verify its IEEE **CRC-32** checksum, synchronize the instruction stream (`fence.i`), and jump to the payload's entry point.
 
 ### 3.3 Stable ROM ABI (Application Binary Interface)
 Because software on SD cards is assembled and linked independently of the System ROM, it must be able to call resident BIOS routines without breaking if the System ROM is ever updated or bug-fixed. Oasis32 decouples callers from Flash addresses using a RISC-V **`ecall` trap dispatcher** (`a7` service ID, `a0–a5` arguments, `a0` return value). For the complete privilege, interrupt, and `ecall` runtime contract, see [ExecutionModel.md](ExecutionModel.md).
 
 ### 3.4 Bootable Disk Image Format
-Oasis32 uses a single, uniform raw binary **Disk Image Format** (`.oa32`) both when stored raw on an SD card (starting at **LBA 0**) and when transmitted raw over the serial port (`UART0`, 115,200 baud 8N1, no flow control).
+Oasis32 uses a single, uniform raw binary **Boot Image Format** (`.oasis32-boot` on the host) both when stored raw on an SD card (starting at **LBA 0**) and when transmitted raw over the serial port (`UART0`, 115,200 baud 8N1, no flow control).
 
 The image begins with a **packed 32-byte little-endian Boot Image Header**, followed immediately by the raw payload bytes at offset `0x20` (`32`):
 
@@ -92,7 +92,7 @@ The image begins with a **packed 32-byte little-endian Boot Image Header**, foll
 | `0x20` | `payload_size` bytes | `payload` | Raw Stage-2 payload bytes. On SD cards, the first up to 480 bytes share LBA 0 with the header, and subsequent bytes continue contiguously across LBA 1, LBA 2, etc. (trailing bytes in the final 512-byte sector are zero-padded when written). |
 
 ### 3.5 Startup Sequence, Boot Menu & Serial Transfer Workflow
-The startup splash and interactive boot menu render directly on the 640×480 / 80×60 DVI display using the resident `BIOS_BLK_TEXT` and `BIOS_BLK_INPUT` (CH9350 USB keyboard) services, while raw `.oa32` disk image transfers (`1` and `2`) stream over the debug serial port (`UART0`, 115,200 baud 8N1).
+The startup splash and interactive boot menu render directly on the 640×480 / 80×60 DVI display using the resident `BIOS_BLK_TEXT` and `BIOS_BLK_INPUT` (CH9350 USB keyboard) services, while raw boot image transfers (`1` and `2`) stream over the debug serial port (`UART0`, 115,200 baud 8N1).
 
 #### Startup Splash, Overlapped SD Probing & Automatic Boot
 On power-up or reset, after completing hardware initialization (POST):
@@ -116,17 +116,17 @@ When the boot menu is active, the System ROM copies the embedded 640×480 boot m
 ```
 
 * **Navigation & Highlighting:** The currently selected item (defaulting to `Boot from disk`) is highlighted using `TEXT_ATTR` reverse video starting 1 character to the left of the item text across a configurable highlight bar width. `Up` and `Down` cursor keys move the highlight with wrap-around; `Enter` clears both the background bitmap and text overlay and invokes the selected item.
-* **Static Items (No Live SD Polling):** All three menu items remain static and selectable regardless of whether an SD card is currently inserted or contains a valid `"OA32"` header. If the user selects an SD-dependent option when no valid disk is present, the loader reports a descriptive error message to both `UART0` and DVI and halts.
+* **Static Items (No Live SD Polling):** All three menu items remain static and selectable regardless of whether an SD card is currently inserted or contains a valid boot header. If the user selects an SD-dependent option when no valid disk is present, the loader reports a descriptive error message to both `UART0` and DVI and halts.
 
 #### Menu Options
 * **`Boot from disk`:**
-  * Initializes the SD card (if needed), reads LBA 0 and validates the `"OA32"` header, reads the payload bytes (starting at byte offset `32` of LBA 0, then continuing across LBA 1..N) into `load_addr`, verifies the payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`. If no disk is inserted or the header is invalid, prints an error to both `UART0` and DVI and halts.
+  * Initializes the SD card (if needed), reads LBA 0 and validates the boot header, reads the payload bytes (starting at byte offset `32` of LBA 0, then continuing across LBA 1..N) into `load_addr`, verifies the payload against `crc32`, executes `fence.i`, and jumps to `entry_addr`. If no disk is inserted or the header is invalid, prints an error to both `UART0` and DVI and halts.
 * **`Write disk from serial`:**
-  * Prints `"Write SD card from serial (OAXF): Transmit .oa32 file now"` over `UART0`, then receives the `.oa32` disk image via the BIOS-internal **OAXF v1** receiver (`oaxf_rx.S`, paired with `tools/oaxf_send.py` / CMake `send_<target>`) into a **User SRAM staging buffer first**, validates the 32-byte `"OA32"` header, `total_size == 32 + payload_size`, and `crc32`, and only then initializes the SD card and writes the raw image (header + payload, zero-padding the tail of the final 512-byte sector) to the SD card starting at LBA 0.
+  * Prints `"Write SD card from serial (OAXF): Transmit boot image now"` over `UART0`, then receives the boot image via the BIOS-internal **OAXF v1** receiver (`oaxf_rx.S`, paired with `tools/oaxf_send.py` / CMake `send_<target>`) into a **User SRAM staging buffer first**, validates the 32-byte boot header, `total_size == 32 + payload_size`, and `crc32`, and only then initializes the SD card and writes the raw image (header + payload, zero-padding the tail of the final 512-byte sector) to the SD card starting at LBA 0.
   * *Why buffer in SRAM first?* `UART0` has no hardware flow control (`CTS`/`RTS`) and only a 32-byte RX FIFO, whereas an SD card flash write (`CMD24`) can stall for 10–250 ms. Buffering the complete image in User SRAM before touching the SD card completely eliminates UART FIFO overrun risk for all bootable images that fit in User SRAM, while OAXF adds CRC-16 framing and stop-and-wait flow control.
   * Once the write completes, returns to the boot menu (or halts with an error message on both `UART0` and DVI if no disk is inserted or an I/O error occurs).
 * **`Boot from serial` (RAM-Only):**
-  * Prints `"Boot from serial (OAXF): Transmit .oa32 file now"` over `UART0`, then receives the `.oa32` disk image via **OAXF v1** into `USER_RAM_BASE` **without writing to the SD card**, validates the `"OA32"` header and `total_size == 32 + payload_size`, moves the payload to `load_addr`, verifies `crc32`, executes `fence.i`, and jumps to `entry_addr`.
+  * Prints `"Boot from serial (OAXF): Transmit boot image now"` over `UART0`, then receives the boot image via **OAXF v1** into `USER_RAM_BASE` **without writing to the SD card**, validates the boot header and `total_size == 32 + payload_size`, moves the payload to `load_addr`, verifies `crc32`, executes `fence.i`, and jumps to `entry_addr`.
   * Supports cancelling before the first byte arrives (`ESC`, which never collides with OAXF Start Packet byte 0 `'O'` = `0x4F`), automatic CRC-16 retries, and mid-transfer stall timeouts.
   * Supports rapid host-to-target edit-assemble-test iteration with zero SD card swapping or wear.
 
@@ -144,7 +144,7 @@ must print a descriptive error message to **both `UART0` (serial) and the DVI te
 Any software written to an SD card—ranging from tiny standalone graphics demos and games to a full operating system kernel, filesystem, and interactive shell.
 
 * **SRAM Execution:** Payloads are linked to execute from User SRAM (`0x2000_0000`–`0x2007_FFFF`, excluding the BIOS-reserved region). Because the bootloader writes the payload's machine code into SRAM via data stores before jumping to it, the bootloader executes RISC-V's `fence.i` instruction prior to transfer so the instruction fetch pipeline observes the newly written instructions.
-* **Development Workflow:** To run new software on the computer, assemble and link a payload targeting User SRAM on a host machine (automatically emitting the 32-byte `"OA32"` Boot Image Header with its patched CRC-32), and stream the raw `.oa32` binary over `UART0` (e.g., via Tera Term `Send file...` in Binary mode or a host serial tool)—using menu option `1` for instant RAM-only testing or menu option `2` to write a persistent boot disk onto an SD card.
+* **Development Workflow:** To run new software on the computer, assemble and link a payload targeting User SRAM on a host machine (automatically emitting the 32-byte Boot Image Header with its patched CRC-32), and stream the raw `.oasis32-boot` binary over `UART0` (e.g., via `tools/oaxf_send.py` or a CMake `send_<prog>-oasis32-boot` target)—using menu option `1` for instant RAM-only testing or menu option `2` to write a persistent boot disk onto an SD card.
 
 ---
 

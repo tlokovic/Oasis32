@@ -193,7 +193,7 @@ dos_cmd_exec:
     lbu     t1, 0(t0)
     beqz    t1, .Ldisp_builtins
     li      t2, PATH_SEP
-    beq     t1, t2, .Ldisp_oaex_path
+    beq     t1, t2, .Ldisp_exe_path
     addi    t0, t0, 1
     j       .Lchk_slash
 
@@ -202,7 +202,7 @@ dos_cmd_exec:
     la      s0, tbl_builtins
 .Ldisp_loop:
     lw      a1, 0(s0)                   /* command name */
-    beqz    a1, .Ldisp_oaex_bare
+    beqz    a1, .Ldisp_exe_bare
     la      a0, dos_argv_buf            /* argv[0] */
     call    str_eq
     bnez    a0, .Ldisp_found
@@ -215,16 +215,16 @@ dos_cmd_exec:
     jalr    ra, t0, 0
     j       .Lexec_ret
 
-.Ldisp_oaex_bare:
+.Ldisp_exe_bare:
     mv      a0, s1                      /* argc */
     li      a1, 0                       /* has_slash = 0 (search CWD, /bin, /dos/bin) */
-    call    dos_launch_oaex
+    call    dos_launch_exe
     j       .Lexec_ret
 
-.Ldisp_oaex_path:
+.Ldisp_exe_path:
     mv      a0, s1                      /* argc */
     li      a1, 1                       /* has_slash = 1 (explicit path) */
-    call    dos_launch_oaex
+    call    dos_launch_exe
 
 .Lexec_ret:
     lw      s1, 20(sp)
@@ -236,7 +236,7 @@ dos_cmd_exec:
 /* ============================================================================
  * Built-In: restart [path]
  *   With no arguments, reboots Oasis32 (`BIOS_SYS_REBOOT`).
- *   With `<path>`, validates the `.boot` `"OA32"` image and boots into it via
+ *   With `<path>`, validates the `.boot` boot image and boots into it via
  *   the VRAM trampoline (`dos_launch_boot_image`).
  * ============================================================================ */
 cmd_restart:
@@ -421,21 +421,21 @@ cmd_help:
  *   Recursively merges `/` from the read-only install `OasisFS` volume at
  *   `DOS_INSTALL_FS_SUPER_LBA` (128) onto the mounted user volume (`65536`),
  *   creating directories and overwriting matching files while preserving all
- *   other user files. Borrows transient scratch RAM at `DOS_OAEX_RAM_BASE`.
+ *   other user files. Borrows transient scratch RAM at `DOS_EXE_RAM_BASE`.
  * ============================================================================ */
-#define INST_SRC_DISK               (DOS_OAEX_RAM_BASE + 0x0000)
-#define INST_COPY_BUF               (DOS_OAEX_RAM_BASE + 0x0410)
+#define INST_SRC_DISK               (DOS_EXE_RAM_BASE + 0x0000)
+#define INST_COPY_BUF               (DOS_EXE_RAM_BASE + 0x0410)
 #define INST_COPY_BUF_SIZE          4096
-#define INST_PATH_BUF               (DOS_OAEX_RAM_BASE + 0x1410)
-#define INST_DIR_STACK              (DOS_OAEX_RAM_BASE + 0x1510)
+#define INST_PATH_BUF               (DOS_EXE_RAM_BASE + 0x1410)
+#define INST_DIR_STACK              (DOS_EXE_RAM_BASE + 0x1510)
 #define INST_MAX_DEPTH              16
 #define INST_FRAME_SIZE             32
 #define INST_FRAME_OFF_SRC          0
 #define INST_FRAME_OFF_DST          12
 #define INST_FRAME_OFF_PATH_LEN     24
-#define INST_TMP_SRC                (DOS_OAEX_RAM_BASE + 0x1710)
-#define INST_TMP_DST                (DOS_OAEX_RAM_BASE + 0x1720)
-#define INST_NAME_BUF               (DOS_OAEX_RAM_BASE + 0x1730)
+#define INST_TMP_SRC                (DOS_EXE_RAM_BASE + 0x1710)
+#define INST_TMP_DST                (DOS_EXE_RAM_BASE + 0x1720)
+#define INST_NAME_BUF               (DOS_EXE_RAM_BASE + 0x1730)
 
 cmd_install:
     addi    sp, sp, -48
@@ -458,7 +458,7 @@ cmd_install:
     call    dos_disk_ensure_mounted
     bltz    a0, .Linst_ret
 
-    /* Open install volume at LBA 128 into temporary src_disk at OAEX_RAM_BASE */
+    /* Open install volume at LBA 128 into temporary src_disk at DOS_EXE_RAM_BASE */
     li      a0, INST_SRC_DISK
     li      a1, DOS_INSTALL_FS_SUPER_LBA
     call    oafs_disk_open

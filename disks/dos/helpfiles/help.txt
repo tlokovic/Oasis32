@@ -11,7 +11,7 @@ Oasis32 DOS Built-In Commands:
   format [-f] [-label <l>]  Format user volume (preserves LBA 0..65535)
   unformat [-f]             Zero boot header & superblocks (0, 128, 65536)
   install                   Install /dos files from install volume
-  restart [image.boot]      Reboot Oasis32, or boot an OA32 .boot image
+  restart [image.boot]      Reboot Oasis32, or launch a .boot image
   df                        Display volume label and disk space stats
   cls                       Clear console screen and scrollback
   help                      Show this command summary

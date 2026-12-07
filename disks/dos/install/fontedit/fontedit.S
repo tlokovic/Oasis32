@@ -2,7 +2,7 @@
  * ============================================================================
  * Oasis32 DOS Utility — `fontedit` (Interactive 8x8 Font Editor)
  * ============================================================================
- * Packaged in the DOS install volume as `/dos/bin/fontedit` ("OAEX" executable).
+ * Packaged in the DOS install volume as `/dos/bin/fontedit` (DOS executable).
  *
  * Usage:
  *   fontedit <file>

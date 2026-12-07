@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 DOS — Entry Point & Interactive Shell Loop (`dos.oa32`)
+ * Oasis32 DOS — Entry Point & Interactive Shell Loop (boot image)
  * ============================================================================
  * Initializes the 80x60 split-pane UI, mounts the OasisFS volume on the SD
  * card (if present and formatted), polls hot-swap status at 60 Hz while idle
@@ -28,8 +28,8 @@ _start:
 
 dos_main:
     /* 0. Switch to private DOS OS stack inside the 64 KB resident window
-     *    (`sp = OAEX_RAM_BASE = 0x2001_0000`, growing downward; docs/DOS.md §2) */
-    li      sp, OAEX_RAM_BASE
+     *    (`sp = DOS_EXE_RAM_BASE = 0x2001_0000`, growing downward) */
+    li      sp, DOS_EXE_RAM_BASE
 
     /* 1. Zero `.bss` (`[__bss_start, __bss_end)`) per ProgrammersReference §3.3 */
     la      t0, __bss_start

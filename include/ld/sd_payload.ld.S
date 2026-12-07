@@ -3,19 +3,20 @@
  * Oasis32 Public ABI — Shared Disk Image Linker Script Template
  * ============================================================================
  * Preprocessed at build time via `gcc -E -P -x c` with include/ on the
- * include path so User SRAM bounds and "OA32" header constants come strictly
+ * include path so User SRAM bounds and boot header constants come strictly
  * from abi/memory_map.h and abi/boot_header.h.
  *
- * Layout trick (zero-boilerplate "OA32" header + exact SRAM addresses):
+ * Layout trick (zero-boilerplate boot header + exact SRAM addresses):
  *   - `.boot_header` is placed at LMA (USER_RAM_BASE - 32) = 0x1FFFFFE0 so
- *     `objcopy -Obinary` emits the 32-byte packed "OA32" header immediately
- *     followed (with zero padding) by the raw payload starting at offset 32.
+ *     `objcopy -Obinary` emits the 32-byte packed boot header (magic "OA32")
+ *     immediately followed (with zero padding) by the raw payload starting at
+ *     offset 32.
  *   - The `crc32` word at +0x10 is emitted as 0 by the linker and patched
- *     post-build by `cmake/patch_oa32_crc.py` inside `oasis32_add_disk_executable`.
+ *     post-build by `cmake/patch_image_crc.py` inside `oasis32_add_disk_executable`.
  *   - `.text`/`.rodata`/`.data`/`.bss` are linked directly at USER_RAM_BASE
  *     (0x20000000), so all runtime addresses and objdump listings match 1:1.
  *
- * Reference: docs/ProgrammersReference.md §2–§3, internal/docs/MemoryMap.md §2.1, internal/docs/BootBehavior.md §3.4 & §5.3
+ * Reference: docs/helpfiles/memmap.txt, docs/helpfiles/boot-format.txt, internal/docs/MemoryMap.md §2.1, internal/docs/BootBehavior.md §3.4 & §5.3
  * ============================================================================
  */
 
@@ -32,7 +33,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    /* Packed 32-byte "OA32" Boot Image Header (emitted at file offset 0) */
+    /* Packed 32-byte Boot Image Header (emitted at file offset 0) */
     .boot_header :
     {
         LONG(BOOT_HEADER_MAGIC);                /* +0x00: "OA32" (0x3233414F) */

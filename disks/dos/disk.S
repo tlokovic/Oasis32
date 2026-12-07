@@ -159,7 +159,7 @@ dos_disk_init:
 /* ============================================================================
  * Public: dos_disk_poll()
  *   Called from the 60 Hz shell idle loop (NEVER from dos_yield while an
- *   OAEX program is running). Detects card removal/insertion/swap via the
+ *   DOS executable is running). Detects card removal/insertion/swap via the
  *   non-blocking BIOS_SD_STATUS hardware removal latch.
  * ============================================================================ */
 .global dos_disk_poll
@@ -210,7 +210,7 @@ dos_disk_poll:
 
 /* ============================================================================
  * Public: dos_disk_check_removal_nonblocking()
- *   Safe for use inside OS syscalls while an "OAEX" program is running
+ *   Safe for use inside OS syscalls while a DOS executable is running
  *   (`docs/DOS.md §7.3`): queries non-blocking `BIOS_SD_STATUS` (NEVER calls
  *   `BIOS_SD_INIT`). If `SD_STATUS_READY == 0`, marks DOS unmounted/none,
  *   resets CWD to "/", and refreshes the separator bar when UI is enabled.
@@ -253,16 +253,16 @@ dos_disk_check_removal_nonblocking:
     ret
 
 /* ============================================================================
- * Public: dos_disk_resync_after_oaex()
- *   Called unconditionally when an "OAEX" program returns (`docs/DOS.md §7.3`):
+ * Public: dos_disk_resync_after_exe()
+ *   Called unconditionally when a DOS executable returns:
  *   re-syncs disk state even if `SD_STATUS_READY` stayed 1 (since an
- *   unsandboxed "OAEX" program may have mutated the volume or deleted CWD),
+ *   unsandboxed DOS executable may have mutated the volume or deleted CWD),
  *   verifies the saved CWD still exists as a directory (falling back to "/"),
  *   and redraws the separator bar.
  * ============================================================================ */
-.global dos_disk_resync_after_oaex
-.type   dos_disk_resync_after_oaex, @function
-dos_disk_resync_after_oaex:
+.global dos_disk_resync_after_exe
+.type   dos_disk_resync_after_exe, @function
+dos_disk_resync_after_exe:
     addi    sp, sp, -16
     sw      ra, 12(sp)
     sw      s0, 8(sp)                   /* was_mounted */
@@ -295,7 +295,7 @@ dos_disk_resync_after_oaex:
     andi    t0, a0, SD_STATUS_READY
     bnez    t0, .Ldr_open
 
-    /* Card was removed/re-inserted while OAEX ran -> drop saved CWD & init */
+    /* Card was removed/re-inserted while DOS exe ran -> drop saved CWD & init */
     li      s0, 0
     li      a7, BIOS_SD_INIT
     ecall

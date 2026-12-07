@@ -2,7 +2,7 @@
  * ============================================================================
  * Oasis32 DOS Utility — `font` (Custom Font Loader / Resetter)
  * ============================================================================
- * Packaged in the DOS install volume as `/dos/bin/font` ("OAEX" executable).
+ * Packaged in the DOS install volume as `/dos/bin/font` (DOS executable).
  *
  * Usage:
  *   font <file>     Validate a `.font` v1 file and load it into FONT_RAM.

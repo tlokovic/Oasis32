@@ -41,7 +41,7 @@ This document tracks cross-cutting engineering improvements, testability/decompo
   - **Two execution tiers inside `disks/test_suite`:**
     1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test`, `font_test`, `oaxf_test`, pure `oafs` validators, and pure DOS/BIOS seams. Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
     2. **Tier 2 — Destructive SD/hardware integration suites (safety-gated):** `oafs_sd_test` runs after Tier 1 *only* if the existing LBA-0 self-boot safety check (`verify_self_boot_image`) confirms the inserted SD card holds `test_suite`. Otherwise prints `[SKIP]` and exits cleanly with Tier 1 results without writing any sectors.
-  - **Swappable output sink (compile/link-time BIOS vs. DOS console):** Route all test output through a shared `test_harness` library backed by a compile/link-time selectable sink (`test_sink_bios.S` for raw BIOS console/serial in bootable `disks/test_suite`; future `test_sink_dos.S` for DOS console scrollback when running tests as `.oaex` executables inside DOS).
+  - **Swappable output sink (compile/link-time BIOS vs. DOS console):** Route all test output through a shared `test_harness` library backed by a compile/link-time selectable sink (`test_sink_bios.S` for raw BIOS console/serial in bootable `disks/test_suite`; future `test_sink_dos.S` for DOS console scrollback when running tests as DOS executables inside DOS).
   - Deduplicate the 3 copy-pasted assertion macro sets (`oafs_test.S:44-64`, `path_test.S:20-49`, `strings_test.S:16-45`) into `test_harness`, and remove `path_test.S`'s local `ptest_strcpy`/`ptest_strlen` copies.
 - [ ] **Add an ABI-checking call trampoline to the test harness**
   - All tests currently invoke functions via bare `call <fn>`, and most test functions only use `s0`–`s4` (leaving `s6`–`s11` unguarded).
@@ -73,7 +73,7 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
   - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
 - [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`, `cmd.S`)**
-  - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, OAEX_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
+  - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, DOS_EXE_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
   - `addi t0, s2, 495` (`cmd.S:1650-1658`, `cmd_dl` block count) wraps if `total_size > 0xFFFFFE10`.
 - [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
   - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
@@ -84,14 +84,14 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 - [ ] **`mv` command (rename / move files and directories)**
   - Support renaming files and directories (`mv <src> <dst>`).
-  - Note: `lib/oafs` already implements same-directory `oafs_dir_rename(dir_file, old_name, new_name)` (currently stripped from DOS by `--gc-sections`); decide during expansion whether `mv` starts as same-directory rename or also supports cross-directory moves (re-linking `head_lba` across directories, rejecting moving a directory into its own subtree), and whether it should be a DOS built-in or a cold `.oaex` utility backed by a rename/move syscall.
+  - Note: `lib/oafs` already implements same-directory `oafs_dir_rename(dir_file, old_name, new_name)` (currently stripped from DOS by `--gc-sections`); decide during expansion whether `mv` starts as same-directory rename or also supports cross-directory moves (re-linking `head_lba` across directories, rejecting moving a directory into its own subtree), and whether it should be a DOS built-in or a cold DOS executable backed by a rename/move syscall.
 - [ ] **Serial health counters & higher baud-rate support (`UART0` + OAXF + `sysinfo`)**
   - **BIOS `UART0` hardware error counters (USB DPRAM `0x5010_0400+`):** Inspect PL011 `UART_DR` bits `[11:8]` (`OE` overrun = software couldn't keep up, `FE` framing = wiring/baud noise, `BE` break) inside `uart0_read` / `uart0_try_read` (~2 instructions on the happy path; zero contention on Core 0) and accumulate per-boot counts.
   - **OAXF CRC/NAK retry counters:** Track BIOS boot/write-SD retries (`internal/bios/src/oaxf_rx.S`) in BIOS USB DPRAM, and optionally DOS `dl`/`ul` retries (`lib/oaxf`) in DOS state (plus host-side retry reporting in `oaxf_send.py`).
   - **Exposure & baud-rate upgrade path:** Expose the BIOS counters via a BIOS `ecall` for `sysinfo` to display, giving objective signal/timing telemetry before bumping `UART0` from `115,200` to `460,800` or `921,600` baud (`IBRD=8, FBRD=35` @ 126 MHz).
-- [ ] **`sysinfo` cold `.oaex` utility (on-machine version & memory layout inspector)**
-  - Implement `sysinfo.oaex` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
-  - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `OAEX_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo.oaex` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
+- [ ] **`sysinfo` cold DOS executable (on-machine version & memory layout inspector)**
+  - Implement `/dos/bin/sysinfo` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
+  - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `DOS_EXE_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
 - [ ] **Design expanded BIOS ABI calls for audio (`BIOS_BLK_AUDIO`, `0x60`–`0x6F`, see `docs/DigitalAudio.md`)**
   - Currently only `BIOS_AUDIO_TONE` (`0x60`, single square-wave piezo frequency) exists. Implement 8-bit PWM-DAC digital PCM playback (one-shot and/or streaming) per `docs/DigitalAudio.md`.
 
@@ -122,14 +122,14 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
     - [x] **Update top-level `README.md`:** Refresh documentation links and overview in root `README.md` to reflect the refactored `docs/helpfiles/` layout and `docs/Building.md`.
 - [ ] **Bulk-import helpfiles into the DOS install filesystem (`/dos/helpfiles/`)**
   - Update `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle`) to bulk-import `docs/helpfiles/` into `/dos/helpfiles/` (removing the old single `disks/dos/helpfiles/help.txt`) so adding a new topic requires no manual CMake list maintenance.
-- [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold `.oaex`, console-streaming first)**
+- [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold DOS executable, console-streaming first)**
   - Remove `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from `disks/dos/cmd.S` (reclaiming resident 64 KB `DOS_RAM`; no need to keep a minimal fallback just to steer users toward `install`).
-  - Implement `/dos/bin/help` as a lightweight cold `.oaex` packaged in the install filesystem:
+  - Implement `/dos/bin/help` as a lightweight cold DOS executable packaged in the install filesystem:
     - With no argument: resolve `/dos/helpfiles/toc.txt`.
     - With `<topic>`: validate `<topic>` (reject path separators / traversal) and resolve `/dos/helpfiles/<topic>.txt`; if missing, print a friendly error pointing to `help` and exit non-zero.
     - Initially stream the resolved file directly to the DOS console (`DOS_CONSOLE_PUTS`) and exit cleanly, so the full helpfiles bundle and topic lookup can be tested end-to-end before adding `page` and `/tmp/cmdq.txt`.
   - Update `docs/helpfiles/help.txt` and `docs/helpfiles/commands.txt` to reflect `help` as a `DOS installed tool`.
-- [ ] **`page` cold `.oaex` text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
+- [ ] **`page` cold DOS executable text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
   - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
   - **Wrapping modes:**
     - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
@@ -144,7 +144,7 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
 - [ ] **Add empty directories `/tmp` and `/bin` to the install filesystem**
   - Declare `/tmp` and `/bin` in `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle` `DIRS`) so `install` ensures both standard directories exist on the user volume without touching any existing files inside them.
 - [ ] **File-backed command queue (`/tmp/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
-  - Standard queue file at `/tmp/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any `"OAEX"` program (e.g., a compiler chaining `asm` + `rm`, or a cold `"OAEX"` script runner) can create or append lines to `/tmp/cmdq.txt` at any time.
+  - Standard queue file at `/tmp/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any DOS executable (e.g., a compiler chaining `asm` + `rm`, or a cold script runner) can create or append lines to `/tmp/cmdq.txt` at any time.
   - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/tmp/cmdq.txt`.
     - **On non-zero exit status:** Delete/clear `/tmp/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
     - **On zero exit status:** Pop the first non-empty line from `/tmp/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/tmp/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
@@ -165,17 +165,18 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
 
 Execute in three phases to minimize risk and keep verification crisp:
 
-- [ ] **Phase 1 — Code & ABI symbols (`DOS_EXE_*`) with bit-identical binary verification**
+- [x] **Phase 1 — Code & ABI symbols (`DOS_EXE_*`) with bit-identical binary verification**
   - Baseline SHA-256 hashes of all current built binaries (`oasis32_bios`, `dos`, `font`, `fontedit`, demos) before editing.
-  - Rename `OAEX_*` constants/symbols in `lib/dos/include/dos_abi.h` to `DOS_EXE_*` (e.g., `DOS_EXE_RAM_BASE`, `DOS_EXE_RAM_SIZE`, `DOS_EXE_HEADER_MAGIC`, `DOS_EXE_HEADER_OFF_*`), rename `lib/dos/ld/oaex_payload.ld.S` → `lib/dos/ld/dos_exe.ld.S` (and `.oaex_header` → `.dos_exe_header`), and update all callers in `disks/dos/` (`dos.ld.S`, `dos_defs.h`, `main.S`, `cmd.S`, `disk.S`, `launch.S`, `syscall.S`, `ui.S`) and `disks/**/CMakeLists.txt` / `.S` files.
+  - Rename `OAEX_*` constants/symbols in `lib/dos/include/dos_abi.h` to `DOS_EXE_*` (e.g., `DOS_EXE_RAM_BASE`, `DOS_EXE_RAM_SIZE`, `DOS_EXE_HEADER_MAGIC`, `DOS_EXE_HEADER_OFF_*`), rename `lib/dos/ld/oaex_payload.ld.S` → `lib/dos/ld/dos_exe.ld.S` (and `.oaex_header` → `.dos_exe_header`, `OAEX_HDR`/`OAEX_RAM` → `DOS_EXE_HDR`/`DOS_EXE_RAM`), and update all callers and internal DOS `dos_oaex_*` / `str_oaex_*` symbols (`dos_exe_*`) in `disks/dos/` (`dos.ld.S`, `dos_defs.h`, `main.S`, `cmd.S`, `disk.S`, `launch.S`, `syscall.S`, `ui.S`) and `disks/**/CMakeLists.txt` / `.S` files.
   - Clean up comments/labels in `include/abi/boot_header.h` (already uses `BOOT_HEADER_*`) and `internal/bios/src/bootloader.S`.
-  - Keep `"OA32"` and `"OAEX"` magic bytes and runtime logic unchanged; rebuild all targets and verify **byte-for-byte identical binary hashes** against baseline.
-- [ ] **Phase 2 — Host extensions, CMake targets & build scripts**
+  - Keep `"OA32"` and `"OAEX"` magic bytes, runtime strings, and runtime logic unchanged; rebuild all targets and verify **byte-for-byte identical binary hashes** against baseline.
+  - **Phase 1b (post-verification string cleanup):** Update user-facing `.asciz` strings in `disks/dos/launch.S` (remove `"OA32"` / `"OAEX"` from error messages) and `internal/bios/src/bootloader.S` (`".oa32"` → `".oasis32-boot"`, `"OA32 header"` → `"boot header"`), then rebuild and verify.
+- [x] **Phase 2 — Host extensions, CMake targets & build scripts**
   - Rename `cmake/patch_oa32_crc.py` → `cmake/patch_image_crc.py`.
-  - Update `cmake/oasis32.cmake`, `cmake/gen_size_report.py`, and `cmake/pack_boot_bundle.py` to emit `.oasis32-boot` and `.oasis32-exe`, name targets `<prog>-oasis32-boot` / `<prog>-oasis32-exe`, and name serial targets `send_<prog>-oasis32-boot` / `send_<prog>-oasis32-exe`.
+  - Update `cmake/oasis32.cmake` (keeping helper function names `oasis32_add_disk_executable` / `oasis32_add_dos_executable` and `include/ld/sd_payload.ld.S` as-is), `cmake/gen_size_report.py` (`OAEX_RAM` → `DOS_EXE_RAM`), and `cmake/pack_boot_bundle.py` to emit `.oasis32-boot` and `.oasis32-exe`, name targets `<prog>-oasis32-boot` / `<prog>-oasis32-exe`, and name serial targets `send_<prog>-oasis32-boot` / `send_<prog>-oasis32-exe`.
   - Update target references in `disks/dos/CMakeLists.txt` (`$<TARGET_FILE_DIR:...>`), `disks/paint_demo/CMakeLists.txt`, `disks/oafs_test/CMakeLists.txt`, `disks/dos/install/{font,fontedit}/CMakeLists.txt`, and any `.vscode/` tasks if present.
   - Clean rebuild from scratch and verify all targets, `.size.txt` reports, and `dos.oasis32-boot` bundle contents.
-- [ ] **Phase 3 — Documentation & `docs/helpfiles/`**
+- [x] **Phase 3 — Documentation & `docs/helpfiles/`**
   - Split dedicated `docs/helpfiles/boot-format.txt` (from `boot.txt` §1) and `docs/helpfiles/exe-format.txt` (from `dos-abi.txt` §1), keeping `boot.txt` and `dos-abi.txt` focused on behavior/runtime and cross-referencing the format docs via `` `help boot-format` `` and `` `help exe-format` ``.
   - Update `docs/helpfiles/toc.txt` and all helpfiles (`arch.txt`, `boot.txt`, `commands.txt`, `dos.txt`, `dos-abi.txt`, `memmap.txt`, `oafs-format.txt`, `restart.txt`, `unformat.txt`) to use "boot image / boot format" and "executable / executable format" (mentioning `"OA32"` and `"OAEX"` strictly as magic identifiers).
   - Update host/repo Markdown docs (`docs/Building.md`, `docs/README.md`, `docs/FutureWork.md`, `docs/SelfHosting.md`, `docs/Subprocess.md`, `README.md`, `internal/docs/BootBehavior.md`, `internal/docs/MemoryMap.md`, `disks/README.md`, `disks/oafs_test/README.md`).
@@ -209,9 +210,9 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
 
 ### `disks/dos` (Currently ZERO Automated Tests; Tight 64 KB RAM Budget)
-- [ ] **Unify & test OA32/OAEX header validation (`launch.S:158-186`, `455-484`)** — single pure leaf validator parameterized by magic, `min_ram_base`, and size rule. Improves safety *and* saves code bytes.
+- [ ] **Unify & test boot/executable header validation (`launch.S:158-186`, `455-484`)** — single pure leaf validator parameterized by magic, `min_ram_base`, and size rule. Improves safety *and* saves code bytes.
 - [ ] **Extract & test `argv` arena + 16-byte `user_sp` layout math (`launch.S:485-510, 554-579`)** — high blast radius (stack alignment & payload overlap).
-- [ ] **Export syscall validators as zero-cost internal testable seams (`syscall.S:38-77`)** — `dos_validate_ro_cstr` and `dos_validate_oaex_buf` are already pure leaves; unit-test wrap-around, `size == 0`, and `OAEX_RAM_BASE - 1` boundaries.
+- [ ] **Export syscall validators as zero-cost internal testable seams (`syscall.S:38-77`)** — `dos_validate_ro_cstr` and `dos_validate_exe_buf` are already pure leaves; unit-test wrap-around, `size == 0`, and `DOS_EXE_RAM_BASE - 1` boundaries.
 - [ ] **Unit-test `dos_crc32_update` (`launch.S:44-64`)** — already a pure leaf.
 - [ ] **Separate pure state mutations from VRAM rendering in interactive UI components:**
   - `prompt.S`: line-editor insert/backspace/delete + 16-entry circular history, duplicate suppression, draft save/restore, and response-mode state swap.
@@ -254,7 +255,7 @@ Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
 - [ ] **Move `dl` and `ul` out of the DOS kernel into the install filesystem (`/dos/bin/dl`, `/dos/bin/ul`)**
-  - `cmd_dl` and `cmd_ul` in `disks/dos/cmd.S` are the only callers of `lib/oaxf` in DOS. Externalizing them as cold `.oaex` utilities packaged in the install partition lets `disks/dos` drop its `oasis32_oaxf` link dependency completely—reclaiming `cmd_dl`, `cmd_ul`, `dos_print_oaxf_err`, their `.rodata` strings, `cmd_oaxf_sess` (`.bss`), and the entire linked `lib/oaxf` footprint from resident 64 KB `DOS_RAM`.
+  - `cmd_dl` and `cmd_ul` in `disks/dos/cmd.S` are the only callers of `lib/oaxf` in DOS. Externalizing them as cold DOS executables packaged in the install partition lets `disks/dos` drop its `oasis32_oaxf` link dependency completely—reclaiming `cmd_dl`, `cmd_ul`, `dos_print_oaxf_err`, their `.rodata` strings, `cmd_oaxf_sess` (`.bss`), and the entire linked `lib/oaxf` footprint from resident 64 KB `DOS_RAM`.
   - No bootstrap chicken-and-egg issue: `dl`/`ul` already require a mounted user volume, `install` remains a built-in, and BIOS serial boot/write-SD uses its own independent `oaxf_rx.S`.
 - [ ] **Move `help` out of the DOS kernel into `/dos/bin/help` (see Section 5)**
   - Reclaims `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from resident 64 KB `DOS_RAM` as part of the Comprehensive Help System in Section 5.
@@ -271,5 +272,5 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
 - **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `splash.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
-- **Hard real-time / special-ABI paths:** Core 1 scanline hot path (`video.S:core1_video_entry`), trap/IRQ entry glue (`abi_dispatch.S`), DOS VRAM PIC trampoline (`launch.S:dos_tramp_start..end`), and `dos_oaex_invoke`.
+- **Hard real-time / special-ABI paths:** Core 1 scanline hot path (`video.S:core1_video_entry`), trap/IRQ entry glue (`abi_dispatch.S`), DOS VRAM PIC trampoline (`launch.S:dos_tramp_start..end`), and `dos_exe_invoke`.
 - **Small specialized formatters & thin glue:** `main.S:boot_text_print_u8_dec`, `abi_dispatch.S:trap_print_hex32` (fault handler must not `ecall`), `disks/dos/main.S`, `syscall.S` dispatch table, `ui.S` key-event router, simple `cmd.S` built-ins (`cls`, `pwd`, `cd`, `mkdir`, `rmdir`, `rm`), and trivial inline bounds checks / leaf copy loops.

@@ -102,7 +102,7 @@
 /* ============================================================================
  * Disk Entry Point (_start) + Fixed-Offset Self-Identification Signature
  *   Uncompressed 4-byte `j` at offset +0x00 puts `demo_disk_magic` at exact
- *   offset +0x04 in User SRAM (= offset 0x24 in LBA 0 of the .oa32 disk).
+ *   offset +0x04 in User SRAM (= offset 0x24 in LBA 0 of the boot image).
  * ============================================================================ */
 .section .text.entry, "ax"
 .option push

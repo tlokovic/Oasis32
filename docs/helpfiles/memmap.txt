@@ -43,7 +43,7 @@ Top-Level Address Map:
   Reserved (High)   0x2008_0000-0xFFFF_FFFF  --         --           None
 
 BIOS-defined memory-map constants are defined in include/abi/memory_map.h;
-DOS-specific constants (such as OAEX_RAM_BASE) are defined in
+DOS-specific constants (such as DOS_EXE_RAM_BASE) are defined in
 lib/dos/include/dos_abi.h. Programs should reference these constants rather
 than hardcoding raw addresses.
 
@@ -94,7 +94,7 @@ fence.i must be executed after writing machine code before jumping to it.
 Oasis32 DOS Partitioning of User SRAM:
 
 When Oasis32 DOS is running, it reserves the bottom 64 KB of User SRAM for
-its resident kernel, filesystem context, and private OS stack. Transient OAEX
+its resident kernel, filesystem context, and private OS stack. Transient
 executables load above that window and use the remaining 392 KB:
 
   0x2007_2000  -- USER_STACK_TOP (= VIDEO_RAM_BASE) ------------------------
@@ -102,8 +102,8 @@ executables load above that window and use the remaining 392 KB:
                |                                                           |
                |         (Free RAM / User Heap grows up)                   |
                |                                                           |
-               |  Loaded OAEX Program (.text, .rodata, .data, .bss)        |
-  0x2001_0000  -- OAEX_RAM_BASE (= DOS OS Stack Top, 64 KB reservation) ----
+               |  Loaded Executable (.text, .rodata, .data, .bss)          |
+  0x2001_0000  -- DOS_EXE_RAM_BASE (= DOS OS Stack Top, 64 KB reservation) -
                |  Oasis32 DOS Resident Region (0x2000_0000-0x2000_FFFF)    |
                |    * DOS private stack (sp = 0x2001_0000, grows down)     |
                |    * Resident oafs_disk context (1,040 B) and OS state    |
@@ -113,10 +113,11 @@ executables load above that window and use the remaining 392 KB:
   Region             Address Range (Incl.)    Size    Owner
   -----------------  -----------------------  ------  ----------------------
   DOS Resident RAM   0x2000_0000-0x2000_FFFF   64 KB  DOS kernel & OS stack
-  OAEX Program Area  0x2001_0000-0x2007_1FFF  392 KB  Loaded OAEX program
+  Executable Area    0x2001_0000-0x2007_1FFF  392 KB  Loaded executable
   Public Video RAM   0x2007_2000-0x2007_FFFF   56 KB  Display / VRAM buffers
 
-See `help dos-abi` for OAEX header and runtime details.
+See `help exe-format` and `help dos-abi` for executable format and runtime
+details.
 
 Alignment Requirements:
 
@@ -211,12 +212,12 @@ and C-style comments (no GAS .equ directives, C types, or U/UL suffixes), so
 the same headers can be #include'd by both RISC-V .S files and preprocessed
 .ld.S linker script templates.
 
-The standard linker script include/ld/sd_payload.ld.S links standalone OA32
-programs at USER_RAM_BASE (0x2000_0000) and synthesizes the 32-byte OA32
-boot header in a .boot_header section at USER_RAM_BASE - 32 (0x1FFF_FFE0).
-Startup code should live in .section .text.entry, "ax" with a .global _start
-label. The .bss section is marked NOLOAD, so _start must zero [__bss_start,
-__bss_end) before reading uninitialized globals (see `help boot`).
+The standard linker script include/ld/sd_payload.ld.S links standalone boot
+images at USER_RAM_BASE (0x2000_0000) and synthesizes the 32-byte boot header
+in a .boot_header section at USER_RAM_BASE - 32 (0x1FFF_FFE0). Startup code
+should live in .section .text.entry, "ax" with a .global _start label. The
+.bss section is marked NOLOAD, so _start must zero [__bss_start, __bss_end)
+before reading uninitialized globals (see `help boot-format`).
 
 Exported Linker Symbols (sd_payload.ld.S):
 
@@ -231,7 +232,8 @@ Exported Linker Symbols (sd_payload.ld.S):
   __stack_top      USER_STACK_TOP (0x2007_2000)  Initial 16-byte aligned sp.
 
 Programs with specialized layouts may use a custom linker script as long as
-they respect User SRAM bounds and the OA32 header format (`help boot`).
+they respect User SRAM bounds and the boot header format
+(`help boot-format`).
 
 
 SEE ALSO

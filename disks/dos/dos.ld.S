@@ -7,14 +7,14 @@
  * strictly from `abi/memory_map.h`, `abi/boot_header.h`, `dos_abi.h`, and
  * `dos_defs.h`.
  *
- * Layout (same "OA32" header trick as `include/ld/sd_payload.ld.S`, constrained
- * to the 64 KB resident DOS RAM window [USER_RAM_BASE, OAEX_RAM_BASE)):
+ * Layout (same boot header trick as `include/ld/sd_payload.ld.S`, constrained
+ * to the 64 KB resident DOS RAM window [USER_RAM_BASE, DOS_EXE_RAM_BASE)):
  *   - `.boot_header` at LMA (USER_RAM_BASE - 32) = 0x1FFFFFE0
  *   - `.text`/`.rodata`/`.data`/`.bss` in `DOS_RAM` [0x20000000, 0x20010000)
- *   - Private DOS OS stack grows downward from `__stack_top = OAEX_RAM_BASE`
+ *   - Private DOS OS stack grows downward from `__stack_top = DOS_EXE_RAM_BASE`
  *   - Link-time ASSERT enforces at least `DOS_MIN_STACK_SIZE` (4 KB) headroom
  *
- * Reference: docs/DOS.md §2, docs/ProgrammersReference.md §2–§3
+ * Reference: docs/helpfiles/memmap.txt, docs/helpfiles/boot-format.txt
  * ============================================================================
  */
 
@@ -26,14 +26,14 @@
 MEMORY
 {
     BOOT_HDR (r)  : ORIGIN = (USER_RAM_BASE - BOOT_HEADER_SIZE), LENGTH = BOOT_HEADER_SIZE
-    DOS_RAM (rwx) : ORIGIN = USER_RAM_BASE, LENGTH = (OAEX_RAM_BASE - USER_RAM_BASE)
+    DOS_RAM (rwx) : ORIGIN = USER_RAM_BASE, LENGTH = (DOS_EXE_RAM_BASE - USER_RAM_BASE)
 }
 
 ENTRY(_start)
 
 SECTIONS
 {
-    /* Packed 32-byte "OA32" Boot Image Header (emitted at file offset 0) */
+    /* Packed 32-byte Boot Image Header (emitted at file offset 0) */
     .boot_header :
     {
         LONG(BOOT_HEADER_MAGIC);                /* +0x00: "OA32" (0x3233414F) */
@@ -82,9 +82,9 @@ SECTIONS
     } > DOS_RAM
 
     __payload_size   = __payload_end - __payload_start;
-    __stack_top      = OAEX_RAM_BASE;
+    __stack_top      = DOS_EXE_RAM_BASE;
     __min_stack_size = DOS_MIN_STACK_SIZE;
 
-    ASSERT(__bss_end + DOS_MIN_STACK_SIZE <= OAEX_RAM_BASE,
-           "Oasis32 DOS exceeded 64 KB resident RAM ceiling (less than DOS_MIN_STACK_SIZE stack headroom before OAEX_RAM_BASE)")
+    ASSERT(__bss_end + DOS_MIN_STACK_SIZE <= DOS_EXE_RAM_BASE,
+           "Oasis32 DOS exceeded 64 KB resident RAM ceiling (less than DOS_MIN_STACK_SIZE stack headroom before DOS_EXE_RAM_BASE)")
 }

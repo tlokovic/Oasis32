@@ -1,6 +1,6 @@
 # `oafs_test` — OasisFS (`OAFS`) Hardware Integration Test Suite
 
-`oafs_test` is a standalone bootable `"OA32"` disk image (`oafs_test.oa32`) that exercises the `oasis32_oafs` filesystem library (`lib/oafs/`) end-to-end on real Oasis32 SD hardware.
+`oafs_test` is a standalone boot image (`oafs_test.oasis32-boot`) that exercises the `oasis32_oafs` filesystem library (`lib/oafs/`) end-to-end on real Oasis32 SD hardware.
 
 It is designed around **black-box testing** of the public `OasisFS` API (`lib/oafs/include/oafs.h` + `include/abi/*`), without depending on `oafs_internal.h` or internal on-disk structures except for two targeted raw-sector checks (`LBA 0` self-boot verification and zeroing `LBA 2048` to test unformatted-media detection).
 
@@ -8,13 +8,13 @@ It is designed around **black-box testing** of the public `OasisFS` API (`lib/oa
 
 ## 1. Self-Boot Safety Gate & Startup Flow
 
-Because `oafs_test` formats and overwrites `LBA 2048+`, it **refuses to run unless it is itself the bootable `"OA32"` image installed at `LBA 0`**:
+Because `oafs_test` formats and overwrites `LBA 2048+`, it **refuses to run unless it is itself the boot image installed at `LBA 0`**:
 
-1. `oafs_test` embeds a unique 16-byte ASCII signature at a fixed offset inside its first 512 bytes (immediately after the `"OA32"` boot header).
+1. `oafs_test` embeds a unique 16-byte ASCII signature at a fixed offset inside its first 512 bytes (immediately after the 32-byte boot header).
 2. On boot, `oafs_test`:
    * Initializes the SD card (`BIOS_SD_INIT`).
    * Reads `LBA 0` into a scratch buffer (`BIOS_SD_READ`).
-   * Verifies `LBA 0` begins with `"OA32"` and contains the exact embedded `oafs_test` signature.
+   * Verifies `LBA 0` begins with the `"OA32"` boot magic and contains the exact embedded `oafs_test` signature.
 3. If the signature does not match (for example, if launched as a file from an existing OS volume or if the card was swapped), `oafs_test` prints a safety error, lights the Red LED, and halts without touching `LBA 2048+`.
 4. Once verified, the test suite **runs automatically** with no keypress gate.
 
