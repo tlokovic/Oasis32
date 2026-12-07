@@ -944,6 +944,17 @@ boot_write_sd:
 .Lws_done_ok:
     la      a0, str_msg_sd_write_ok
     call    boot_dual_puts
+
+    /* Pause 1 second so the success message is visible before returning */
+    li      a7, BIOS_TIME_US
+    ecall
+    mv      s0, a0                      /* s0 = start_us (32-bit wrap-safe) */
+    li      s1, 1000000                 /* 1,000,000 us = 1 second */
+.Lws_done_wait:
+    li      a7, BIOS_TIME_US
+    ecall
+    sub     t0, a0, s0
+    bltu    t0, s1, .Lws_done_wait
     j       write_sd_ret
 
 .Lws_sd_err_cancel:
@@ -1571,7 +1582,7 @@ str_msg_sd_writing:
     .asciz  "  CRC-32 verified. Writing image to SD Card...\n"
 
 str_msg_sd_write_ok:
-    .asciz  "  SD Card write complete.\n"
+    .asciz  "  Boot image written successfully to SD Card.  Returning to boot menu...\n"
 
 str_msg_cancelled:
     .asciz  "Cancelled.\n"
