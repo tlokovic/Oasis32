@@ -33,10 +33,12 @@ oasis32_add_install_bundle(
         /dos/helpfiles
         /dos/bin
     FILES
-        "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
-        "/dos/helpfiles/help.txt|${CMAKE_CURRENT_SOURCE_DIR}/helpfiles/help.txt"
         "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
+    TEXT_FILES
+        "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
+    GLOB_TEXT_FILES
+        "/dos/helpfiles|${OASIS32_ROOT}/docs/helpfiles/*.txt"
     DEPENDS
         font-oasis32-exe
         fontedit-oasis32-exe

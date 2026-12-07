@@ -281,19 +281,26 @@ endfunction()
 #     [LABEL <DOS_INSTALL>]
 #     [DIRS <abs_dir> ...]
 #     [FILES "<abs_dest>|<host_src>" ...]
+#     [TEXT_FILES "<abs_dest>|<host_src>" ...]
+#     [GLOB_FILES "<abs_dest_dir>|<host_glob>" ...]
+#     [GLOB_TEXT_FILES "<abs_dest_dir>|<host_glob>" ...]
 #     [DEPENDS <extra_target_or_file> ...]
 # )
 #
 # Declaratively packages a `KERNEL_ONLY` boot image together with a
 # read-only OasisFS install volume into `<target>.oasis32-boot` and creates
 # `<target>_bundle` (ALL) + `send_<target>-oasis32-boot`.
+#
+# `TEXT_FILES` and `GLOB_TEXT_FILES` normalize CRLF -> LF on pack; `FILES` and
+# `GLOB_FILES` pack raw bytes verbatim. Glob variants use `CONFIGURE_DEPENDS`
+# so adding, removing, or editing matched files triggers an incremental rebuild.
 # ----------------------------------------------------------------------------
 function(oasis32_add_install_bundle)
     cmake_parse_arguments(
         BUNDLE
         ""
         "TARGET;SUPER_LBA;MAX_END_LBA;LABEL"
-        "DIRS;FILES;DEPENDS"
+        "DIRS;FILES;TEXT_FILES;GLOB_FILES;GLOB_TEXT_FILES;DEPENDS"
         ${ARGN}
     )
 
@@ -326,19 +333,56 @@ function(oasis32_add_install_bundle)
     endforeach()
 
     set(_file_deps "")
-    foreach(_f IN LISTS BUNDLE_FILES)
-        string(APPEND _manifest_content "FILE ${_f}\n")
-        string(FIND "${_f}" "|" _sep_pos)
-        if (NOT _sep_pos EQUAL -1)
-            math(EXPR _src_start "${_sep_pos} + 1")
-            string(SUBSTRING "${_f}" ${_src_start} -1 _src_path)
-            # Only add plain paths (non-genex) directly to file DEPENDS;
-            # built-target genex outputs are tracked via BUNDLE_DEPENDS.
-            string(FIND "${_src_path}" "$<" _genex_pos)
-            if (_genex_pos EQUAL -1)
-                list(APPEND _file_deps "${_src_path}")
-            endif()
+    foreach(_kind IN ITEMS FILE TEXTFILE)
+        if (_kind STREQUAL "FILE")
+            set(_entries ${BUNDLE_FILES})
+        else()
+            set(_entries ${BUNDLE_TEXT_FILES})
         endif()
+        foreach(_f IN LISTS _entries)
+            string(APPEND _manifest_content "${_kind} ${_f}\n")
+            string(FIND "${_f}" "|" _sep_pos)
+            if (NOT _sep_pos EQUAL -1)
+                math(EXPR _src_start "${_sep_pos} + 1")
+                string(SUBSTRING "${_f}" ${_src_start} -1 _src_path)
+                # Only add plain paths (non-genex) directly to file DEPENDS;
+                # built-target genex outputs are tracked via BUNDLE_DEPENDS.
+                string(FIND "${_src_path}" "$<" _genex_pos)
+                if (_genex_pos EQUAL -1)
+                    list(APPEND _file_deps "${_src_path}")
+                endif()
+            endif()
+        endforeach()
+    endforeach()
+
+    foreach(_kind IN ITEMS FILE TEXTFILE)
+        if (_kind STREQUAL "FILE")
+            set(_globs ${BUNDLE_GLOB_FILES})
+        else()
+            set(_globs ${BUNDLE_GLOB_TEXT_FILES})
+        endif()
+        foreach(_g IN LISTS _globs)
+            string(FIND "${_g}" "|" _sep_pos)
+            if (_sep_pos EQUAL -1)
+                message(FATAL_ERROR "oasis32_add_install_bundle: expected '<abs_dest_dir>|<host_glob>', got '${_g}'")
+            endif()
+            string(SUBSTRING "${_g}" 0 ${_sep_pos} _dest_dir)
+            math(EXPR _glob_start "${_sep_pos} + 1")
+            string(SUBSTRING "${_g}" ${_glob_start} -1 _src_glob)
+            string(REGEX REPLACE "/+$" "" _dest_dir "${_dest_dir}")
+
+            file(GLOB _matched CONFIGURE_DEPENDS "${_src_glob}")
+            if (NOT _matched)
+                message(FATAL_ERROR "oasis32_add_install_bundle: glob '${_src_glob}' matched no files")
+            endif()
+            list(SORT _matched)
+
+            foreach(_src_file IN LISTS _matched)
+                get_filename_component(_fname "${_src_file}" NAME)
+                string(APPEND _manifest_content "${_kind} ${_dest_dir}/${_fname}|${_src_file}\n")
+                list(APPEND _file_deps "${_src_file}")
+            endforeach()
+        endforeach()
     endforeach()
 
     file(GENERATE OUTPUT "${_manifest_path}" CONTENT "${_manifest_content}")
