@@ -382,41 +382,6 @@ dos_print_banner:
     ret
 
 /* ============================================================================
- * Built-In: help
- *   Prints `/dos/helpfiles/help.txt` if mounted and present; otherwise prints
- *   a concise built-in fallback command summary.
- * ============================================================================ */
-cmd_help:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-
-    call    dos_disk_poll
-    la      t0, dos_disk_state
-    lw      t1, 0(t0)
-    li      t2, DOS_DISK_MOUNTED
-    bne     t1, t2, .Lhlp_fallback
-
-    la      a0, str_help_path
-    la      a1, cmd_file
-    call    dos_fs_open_path
-    bltz    a0, .Lhlp_fallback
-    andi    t0, a1, OAFS_FLAG_DIR
-    bnez    t0, .Lhlp_fallback
-
-    la      a0, cmd_file
-    call    dos_stream_file
-    bgez    a0, .Lhlp_ret
-
-.Lhlp_fallback:
-    la      a0, str_help_fallback
-    call    dos_console_puts
-
-.Lhlp_ret:
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
-    ret
-
-/* ============================================================================
  * Built-In: install
  *   Recursively merges `/` from the read-only install `OasisFS` volume at
  *   `DOS_INSTALL_FS_SUPER_LBA` (128) onto the mounted user volume (`65536`),
@@ -1925,7 +1890,6 @@ cmd_ul:
 .section .rodata
 
 str_cmd_cls:            .asciz "cls"
-str_cmd_help:           .asciz "help"
 str_cmd_pwd:            .asciz "pwd"
 str_cmd_df:             .asciz "df"
 str_cmd_cd:             .asciz "cd"
@@ -1944,7 +1908,6 @@ str_cmd_restart:        .asciz "restart"
 .balign 4
 tbl_builtins:
     .word   str_cmd_cls,      cmd_cls
-    .word   str_cmd_help,     cmd_help
     .word   str_cmd_pwd,      cmd_pwd
     .word   str_cmd_df,       cmd_df
     .word   str_cmd_cd,       cmd_cd
@@ -2045,11 +2008,6 @@ str_unf_ok:             .asciz "Unformat complete.\n"
 
 str_banner_path:        .asciz "/dos/assets/banner.txt"
 str_banner_fallback:    .asciz "Oasis32 DOS v1.0\n"
-str_help_path:          .asciz "/dos/helpfiles/help.txt"
-str_help_fallback:
-    .ascii "Commands: pwd, cd, ls, mkdir, rmdir, rm, cat, dl, ul, df, cls,\n"
-    .ascii "          format, unformat, install, restart [image.boot], help\n"
-    .asciz "Run 'install' to install /dos/helpfiles/help.txt for full help.\n"
 
 str_inst_pfx:           .asciz "Installing "
 str_inst_done1:         .asciz "Install complete ("

@@ -1,5 +1,5 @@
-help (DOS built-in tool)
-========================
+help (DOS installed tool)
+=========================
 
 USAGE
 -----
@@ -11,7 +11,7 @@ Displays Oasis32 on-system documentation from /dos/helpfiles.
 
 When run with no arguments, `help` shows the table of contents. When given a
 topic name (such as a command name or subsystem topic), it displays that
-topic's documentation.
+topic's documentation. Topic names are matched case-insensitively.
 
 EXAMPLES
 --------

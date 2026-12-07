@@ -1,0 +1,357 @@
+/*
+ * ============================================================================
+ * Oasis32 DOS Utility — `help` (On-System Documentation Viewer)
+ * ============================================================================
+ * Packaged in the DOS install volume as `/dos/bin/help` (DOS executable).
+ *
+ * Usage:
+ *   help            Display `/dos/helpfiles/toc.txt`.
+ *   help <topic>    Display `/dos/helpfiles/<topic>.txt` (case-insensitive).
+ *
+ * Streams the resolved helpfile to the DOS console via `DOS_CONSOLE_PUTS`.
+ * (Will later be switched to tail-call delegate to `page` via `/tmp/cmdq.txt`.)
+ *
+ * Reference: docs/helpfiles/help.txt, docs/helpfiles/dos-abi.txt
+ * ============================================================================
+ */
+
+#include "abi/memory_map.h"
+#include "abi/bios_abi.h"
+#include "abi/devices.h"
+#include "dos_abi.h"
+#include "oafs.h"
+#include "strings.h"
+
+.section .text.entry, "ax"
+.global _start
+.type   _start, @function
+_start:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+
+    mv      s0, a0                              /* s0 = argc */
+    mv      s1, a1                              /* s1 = argv */
+
+    /* Zero .bss */
+    la      t0, __bss_start
+    la      t1, __bss_end
+.Lbss_zero:
+    bgeu    t0, t1, .Lbss_done
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    j       .Lbss_zero
+.Lbss_done:
+
+    /* Parse arguments: argc == 1 (toc) or argc == 2 (topic) */
+    li      t0, 1
+    beq     s0, t0, .Larg_toc
+    li      t0, 2
+    bne     s0, t0, .Lusage
+
+    lw      s2, 4(s1)                           /* s2 = argv[1] (topic) */
+    j       .Lbuild_name
+
+.Larg_toc:
+    li      s2, 0                               /* NULL -> "toc.txt" */
+
+.Lbuild_name:
+    mv      a0, s2
+    la      a1, filename_buf
+    li      a2, OAFS_NAME_BUF_SIZE
+    call    help_build_filename
+    bltz    a0, .Lerr_invalid_topic
+
+    /* 1. Open user OasisFS volume */
+    la      a0, disk_ctx
+    li      a1, DOS_USER_FS_SUPER_LBA
+    call    oafs_disk_open
+    bltz    a0, .Lerr_disk
+
+    /* 2. Open root directory */
+    la      a0, disk_ctx
+    la      a1, dir_ctx
+    call    oafs_file_open_root
+    bltz    a0, .Lerr_disk
+
+    /* 3. Descend into /dos */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, str_dir_dos
+    call    oafs_dir_open
+    bltz    a0, .Lerr_not_installed
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lerr_not_installed
+    call    copy_file_to_dir
+
+    /* 4. Descend into /dos/helpfiles */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, str_dir_helpfiles
+    call    oafs_dir_open
+    bltz    a0, .Lerr_not_installed
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lerr_not_installed
+    call    copy_file_to_dir
+
+    /* 5. Open /dos/helpfiles/<topic>.txt */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, filename_buf
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lerr_topic_missing
+    bltz    a0, .Lerr_disk
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lerr_topic_missing
+
+    /* 6. Stream file contents to DOS console in 512-byte chunks */
+    li      s0, 0                               /* s0 = last byte printed */
+.Lread_loop:
+    la      a0, file_ctx
+    la      a1, io_buf
+    li      a2, SD_SECTOR_SIZE
+    call    oafs_file_read
+    bltz    a0, .Lerr_disk
+    beqz    a0, .Leof
+
+    /* NUL-terminate and replace any embedded NULs with space */
+    la      t0, io_buf
+    add     t1, t0, a0
+    sb      zero, 0(t1)
+    lbu     s0, -1(t1)
+    li      t2, 0x20                            /* ' ' */
+.Lsan_loop:
+    lbu     t3, 0(t0)
+    bnez    t3, 1f
+    sb      t2, 0(t0)
+1:
+    addi    t0, t0, 1
+    bltu    t0, t1, .Lsan_loop
+
+    la      a0, io_buf
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    j       .Lread_loop
+
+.Leof:
+    /* Ensure trailing newline if file was non-empty and lacked '\n' */
+    beqz    s0, .Lexit_ok
+    li      t0, 0x0A
+    beq     s0, t0, .Lexit_ok
+    la      a0, str_nl
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+
+.Lexit_ok:
+    li      a0, 0
+    j       .Lret
+
+.Lusage:
+    la      a0, str_usage
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    li      a0, 1
+    j       .Lret
+
+.Lerr_invalid_topic:
+    la      a0, str_err_invalid_pfx
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    mv      a0, s2
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    la      a0, str_err_hint
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    li      a0, 1
+    j       .Lret
+
+.Lerr_topic_missing:
+    beqz    s2, .Lerr_not_installed
+    la      a0, str_err_not_found_pfx
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    mv      a0, s2
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    la      a0, str_err_hint
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    li      a0, 1
+    j       .Lret
+
+.Lerr_not_installed:
+    la      a0, str_err_not_installed
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    li      a0, 1
+    j       .Lret
+
+.Lerr_disk:
+    la      a0, str_err_disk
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    li      a0, 1
+
+.Lret:
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size _start, . - _start
+
+/* ============================================================================
+ * Pure Helper: help_build_filename(a0 = topic_or_null, a1 = dst, a2 = dst_size)
+ *   -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+ *
+ * Validates `<topic>` and writes lowercase `<topic>.txt` (or `"toc.txt"` when
+ * `a0 == NULL`) into `dst`. Rejects empty strings, `"."`, `".."`, `'/'`,
+ * control/non-ASCII bytes, and names whose `<topic>.txt` exceeds `dst_size - 1`.
+ * ============================================================================ */
+.section .text.help_build_filename, "ax", @progbits
+.type   help_build_filename, @function
+help_build_filename:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    mv      s0, a1                              /* s0 = dst base */
+
+    /* Require dst != NULL and dst_size >= 8 (enough for "toc.txt\0") */
+    beqz    a1, .Lhbf_err
+    li      t0, 8
+    bltu    a2, t0, .Lhbf_err
+
+    /* NULL topic -> default "toc.txt" */
+    bnez    a0, .Lhbf_topic
+    mv      a0, s0
+    la      a1, str_default_toc
+    /* a2 already holds dst_size */
+    call    str_copy
+    bltz    a0, .Lhbf_err
+    li      a0, ERR_OK
+    j       .Lhbf_ret
+
+.Lhbf_topic:
+    /* Max topic length = dst_size - 5 (room for ".txt\0") */
+    addi    t4, a2, -5                          /* t4 = max_topic_len */
+    mv      t0, a0                              /* t0 = src cursor */
+    mv      t1, s0                              /* t1 = dst cursor */
+    li      t2, 0                               /* t2 = len */
+
+.Lhbf_scan:
+    lbu     t3, 0(t0)
+    beqz    t3, .Lhbf_scan_done
+
+    /* Reject length overflow */
+    bgeu    t2, t4, .Lhbf_err
+
+    /* Reject '/' (0x2F), control chars (< 0x20), and non-ASCII (> 0x7E) */
+    li      t5, 0x2F
+    beq     t3, t5, .Lhbf_err
+    li      t5, 0x20
+    bltu    t3, t5, .Lhbf_err
+    li      t5, 0x7E
+    bgtu    t3, t5, .Lhbf_err
+
+    sb      t3, 0(t1)
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    addi    t2, t2, 1
+    j       .Lhbf_scan
+
+.Lhbf_scan_done:
+    /* Reject empty string "" */
+    beqz    t2, .Lhbf_err
+
+    /* Reject "." and ".." */
+    li      t5, 0x2E                            /* '.' */
+    lbu     t3, 0(s0)
+    bne     t3, t5, .Lhbf_append_ext
+    li      t6, 1
+    beq     t2, t6, .Lhbf_err                   /* "." */
+    li      t6, 2
+    bne     t2, t6, .Lhbf_append_ext
+    lbu     t3, 1(s0)
+    beq     t3, t5, .Lhbf_err                   /* ".." */
+
+.Lhbf_append_ext:
+    /* Append ".txt\0" at t1 */
+    li      t3, '.'
+    sb      t3, 0(t1)
+    li      t3, 't'
+    sb      t3, 1(t1)
+    li      t3, 'x'
+    sb      t3, 2(t1)
+    li      t3, 't'
+    sb      t3, 3(t1)
+    sb      zero, 4(t1)
+
+    /* Lowercase in-place for case-insensitive topic lookup */
+    mv      a0, s0
+    call    str_tolower
+    bltz    a0, .Lhbf_err
+
+    li      a0, ERR_OK
+    j       .Lhbf_ret
+
+.Lhbf_err:
+    li      a0, ERR_INVALID_ARG
+
+.Lhbf_ret:
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size help_build_filename, . - help_build_filename
+
+/* ============================================================================
+ * Internal Helper: copy_file_to_dir()
+ *   Copies `file_ctx` -> `dir_ctx` (OAFS_FILE_SIZE = 12 bytes = 3 words).
+ * ============================================================================ */
+.section .text.copy_file_to_dir, "ax", @progbits
+.type   copy_file_to_dir, @function
+copy_file_to_dir:
+    la      t0, file_ctx
+    la      t1, dir_ctx
+    lw      t2, 0(t0)
+    sw      t2, 0(t1)
+    lw      t2, 4(t0)
+    sw      t2, 4(t1)
+    lw      t2, 8(t0)
+    sw      t2, 8(t1)
+    ret
+.size copy_file_to_dir, . - copy_file_to_dir
+
+/* ============================================================================
+ * Read-Only Strings
+ * ============================================================================ */
+.section .rodata
+str_dir_dos:            .asciz "dos"
+str_dir_helpfiles:      .asciz "helpfiles"
+str_default_toc:        .asciz "toc.txt"
+str_nl:                 .asciz "\n"
+
+str_usage:              .asciz "Usage: help [topic]\n"
+str_err_invalid_pfx:    .asciz "Invalid help topic: "
+str_err_not_found_pfx:  .asciz "Help topic not found: "
+str_err_hint:           .asciz "\nRun 'help' for the table of contents.\n"
+str_err_not_installed:  .asciz "Helpfiles not installed. Run 'install' first.\n"
+str_err_disk:           .asciz "Disk I/O error.\n"
+
+/* ============================================================================
+ * BSS Buffers
+ * ============================================================================ */
+.section .bss
+.balign 4
+disk_ctx:               .space OAFS_DISK_SIZE
+dir_ctx:                .space OAFS_FILE_SIZE
+file_ctx:               .space OAFS_FILE_SIZE
+filename_buf:           .space OAFS_NAME_BUF_SIZE
+.balign 4
+io_buf:                 .space SD_SECTOR_SIZE + 4

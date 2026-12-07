@@ -102,11 +102,11 @@ Goal: Make Oasis32 genuinely self-contained by shipping all user- and programmer
   - Add `TEXT_FILES`, `GLOB_FILES`, and `GLOB_TEXT_FILES` (`"<abs_dest_dir>|<host_glob>"`) support to `oasis32_add_install_bundle` in `cmake/oasis32.cmake` using sorted `file(GLOB ... CONFIGURE_DEPENDS)` so Ninja/CMake automatically rebuilds when helpfiles are added, edited, or removed while keeping the generated manifest explicit.
   - Add a `TEXTFILE <dest>|<src>` directive to `cmake/pack_boot_bundle.py` that normalizes `\r\n` → `\n` on pack (keeping `FILE` strictly binary-exact), ensuring installed `.txt` files on OasisFS are always pure LF regardless of host git `core.autocrlf` settings.
   - Update `disks/dos/CMakeLists.txt` to bulk-import `${OASIS32_ROOT}/docs/helpfiles/*.txt` into `/dos/helpfiles` via `GLOB_TEXT_FILES` (and `/dos/assets/banner.txt` via `TEXT_FILES`), and remove the superseded `disks/dos/helpfiles/help.txt`.
-- [ ] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold DOS executable, console-streaming first)**
+- [x] **Externalize `help` out of the DOS kernel into `/dos/bin/help` (cold DOS executable, console-streaming first)**
   - Remove `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from `disks/dos/cmd.S` (reclaiming resident 64 KB `DOS_RAM`; no need to keep a minimal fallback just to steer users toward `install`).
   - Implement `/dos/bin/help` as a lightweight cold DOS executable packaged in the install filesystem:
     - With no argument: resolve `/dos/helpfiles/toc.txt`.
-    - With `<topic>`: validate `<topic>` (reject path separators / traversal) and resolve `/dos/helpfiles/<topic>.txt`; if missing, print a friendly error pointing to `help` and exit non-zero.
+    - With `<topic>`: validate `<topic>` (reject empty, `.`, `..`, path separators `/`, or length > 43), lowercase it via `str_tolower` for case-insensitive matching, and resolve `/dos/helpfiles/<topic>.txt`; if missing, print a friendly error pointing to `help` and exit non-zero.
     - Initially stream the resolved file directly to the DOS console (`DOS_CONSOLE_PUTS`) and exit cleanly, so the full helpfiles bundle and topic lookup can be tested end-to-end before adding `page` and `/tmp/cmdq.txt`.
   - Update `docs/helpfiles/help.txt` and `docs/helpfiles/commands.txt` to reflect `help` as a `DOS installed tool`.
 - [ ] **`page` cold DOS executable text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
@@ -202,14 +202,14 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## 6. Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,016 B / 19.9%** slack above the 4 KB minimum stack).
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **13,380 B / 20.4%** slack above the 4 KB minimum stack).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
 - [ ] **Move `dl` and `ul` out of the DOS kernel into the install filesystem (`/dos/bin/dl`, `/dos/bin/ul`)**
   - `cmd_dl` and `cmd_ul` in `disks/dos/cmd.S` are the only callers of `lib/oaxf` in DOS. Externalizing them as cold DOS executables packaged in the install partition lets `disks/dos` drop its `oasis32_oaxf` link dependency completely—reclaiming `cmd_dl`, `cmd_ul`, `dos_print_oaxf_err`, their `.rodata` strings, `cmd_oaxf_sess` (`.bss`), and the entire linked `lib/oaxf` footprint from resident 64 KB `DOS_RAM`.
   - No bootstrap chicken-and-egg issue: `dl`/`ul` already require a mounted user volume, `install` remains a built-in, and BIOS serial boot/write-SD uses its own independent `oaxf_rx.S`.
-- [ ] **Move `help` out of the DOS kernel into `/dos/bin/help` (see Section 4)**
+- [x] **Move `help` out of the DOS kernel into `/dos/bin/help` (see Section 4)**
   - Reclaims `cmd_help`, `str_help_path`, `str_help_fallback`, and its `tbl_builtins` entry from resident 64 KB `DOS_RAM` as part of the Comprehensive Help System in Section 4.
 - [ ] **Disable OAFS debug logging in DOS (~2.2 KB reclaimable)**
   - Kept compiled in for now so toggling `_oafs_log_level` doesn't shift memory layout while `OAFS` changes soak. Once soaked, defining `OAFS_DISABLE_LOGGING` for a non-logging `oasis32_oafs` target reclaims `oafs_log.S` (311 B) + 29 `.rodata.oafs_log.*` strings (734 B) + inline `OAFS_LOG0/1/2` expansions (~1.15–1.2 KB `.text`).
