@@ -12,10 +12,12 @@ Oasis32's piezo buzzer is wired to **GP22 (`PWM3 A`)** (`internal/docs/Hardware.
 With **zero hardware changes**, the same `PWM3` slice can operate as an **8-bit PWM DAC** for digital PCM audio:
 
 - **PWM Carrier:** Configure `PWM3` with `DIV = 1.0`, `TOP = 255` (`126 MHz / 256 ≈ 492.2 kHz`). Because 492 kHz is far above human hearing (20 kHz) and above the piezo's mechanical response, the piezo element acts as a natural mechanical low-pass filter.
-- **Direct 8-Bit Duty Cycle:** Writing an unsigned 8-bit PCM sample (`0..255`, silence = `128`) into `PWM_CH3_CC` sets the instantaneous duty cycle (`0%..100%`) directly—no bit shifting or signed-to-unsigned conversion required.
-- **Zero-CPU DMA Pacing & Arbitrary Sample Rates:** An RP2350 DMA channel paced by a DMA fractional pacing timer (`rate = clk_sys * X / Y`) can feed `PWM_CH3_CC` automatically with zero CPU overhead. With `X = 1` and a single `divu` (`Y = 126,000,000 / sample_rate_hz`), **every sample rate from `2,000 Hz` to `48,000 Hz`** fits in 16-bit `Y` with `< 0.01%` pitch error:
+- **Direct 8-Bit Duty Cycle:** Writing an unsigned 8-bit PCM sample (`0..255`, silence = `128`) as a 32-bit word (`sw`) into `PWM_CH3_CC` sets the instantaneous duty cycle (`0%..100%`) directly—no bit shifting or signed-to-unsigned conversion required.
+- **Exact Sample-Rate Pacing (Interrupt-Driven, `< 0.8%` CPU):** An unused PWM slice (e.g., `PWM4`) configured with `DIV = 1.0` and `TOP = (126,000,000 / sample_rate_hz) - 1` generates an exact sample-rate IRQ. A ~20-instruction ISR loads the next 8-bit sample with `lbu` (zero-extending to 32 bits automatically) and stores it to `PWM_CH3_CC` with `sw`.
+  - **Why IRQ instead of RP2350 DMA:** `PWM_CH3_CC` is a 32-bit APB register (Channel A occupies bits `[15:0]`). Narrow 8-bit DMA writes replicate the byte across all four lanes (`0x42` → `0x4242_4242`, writing `0x4242` into `CC` instead of `0x0042`), which would force 16-bit sample buffers and break zero-copy 8-bit `.wav` playback. A `PWM4` IRQ avoids that pitfall, handles ring-buffer wrap and underrun/completion cleanly in one tiny ISR, and uses `< 0.8%` CPU at `22,050 Hz` (`~45` cycles out of `5,714` cycles per sample).
+  - With a single `divu` (`TOP = (126,000,000 / sample_rate_hz) - 1`), **every sample rate from `2,000 Hz` to `48,000 Hz`** fits in 16-bit `TOP` with `< 0.01%` pitch error:
 
-| Sample Rate | `Y = 126,000,000 / f_s` | Actual Rate | Pitch Error | SD Bandwidth (`OAFS` ≈ 700–950 KB/s) | Fits in 384 KB DOS RAM |
+| Sample Rate | `TOP + 1 = 126,000,000 / f_s` | Actual Rate | Pitch Error | SD Bandwidth (`OAFS` ≈ 700–950 KB/s) | Fits in 384 KB DOS RAM |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | `8,000 Hz` | `15,750` | `8,000.00 Hz` | `0.000%` | `8.0 KB/s` (~1%) | `~49 s` |
 | `11,025 Hz` | `11,429` | `11,024.59 Hz` | `-0.004%` | `11.0 KB/s` (~1.5%) | `~36 s` |
@@ -57,7 +59,7 @@ All new services live in the existing `BIOS_BLK_AUDIO` (`0x60`–`0x6F`) block a
 ### Mode 1: One-Shot Buffer Playback (`BIOS_AUDIO_PCM_PLAY`, `0x61`)
 Designed for sound effects and RAM-resident speech clips with **zero copying**:
 - Validates `[buf_ptr, buf_ptr + len)` lies completely within Public RAM (`[USER_RAM_BASE, VIDEO_RAM_BASE + VIDEO_RAM_SIZE)`), `len > 0`, and `4000 <= sample_rate_hz <= 48000`.
-- Configures DMA to stream `len` unsigned 8-bit samples directly from `buf_ptr` to `PWM_CH3_CC` at `sample_rate_hz`, returning immediately (`ERR_OK`).
+- Arms the sample-rate IRQ to stream `len` unsigned 8-bit samples directly from `buf_ptr` to `PWM_CH3_CC` at `sample_rate_hz`, returning immediately (`ERR_OK`).
 - When all `len` bytes have been played, playback stops automatically and `PWM_CH3_CC` is set to `0` (silent).
 - **Caller contract:** The caller must keep `[buf_ptr, buf_ptr + len)` intact in RAM while playback is active (check completion via `BIOS_AUDIO_PCM_STATUS` or cancel via `BIOS_AUDIO_PCM_STOP`).
 
@@ -69,14 +71,14 @@ Designed for real-time software synths, multi-voice trackers, and streaming arbi
   - `a0`: status bitmask (`AUDIO_PCM_ACTIVE`, `AUDIO_PCM_STREAMING`, `AUDIO_PCM_UNDERRUN`).
   - `a1`: bytes remaining (one-shot) or bytes currently queued in ring buffer (streaming).
   - `a2`: free bytes available to write in ring buffer (`0` in one-shot or idle mode).
-- **`BIOS_AUDIO_PCM_STOP` (`0x65`):** Immediately halts DMA/timer playback, clears the ring buffer, and silences `PWM3` (`CC = 0`).
+- **`BIOS_AUDIO_PCM_STOP` (`0x65`):** Immediately halts sample-rate IRQ playback, clears the ring buffer, and silences `PWM3` (`CC = 0`).
 
 ### Master Volume Control (`0x66`–`0x67`)
 A single BIOS-managed volume setting (`vol` in `0..255`, boot default `255`; `0` = mute) applies across both tone mode and PCM mode:
 
 - **In `BIOS_AUDIO_TONE` mode:** Scale pulse width via `CC = (period * vol) >> 9` (`0%..50%` duty cycle). Lowering `vol` reduces loudness (and subtly shifts timbre toward a narrower pulse wave).
 - **In PCM mode — Option A (Hardware `PWM_CH3_TOP` scaling, recommended for master volume):**
-  - Keep 8-bit DMA samples untouched (`CC` in `0..255`) and increase `TOP` (`TOP = (256 * 255 / vol) - 1`, capped so carrier stays ultrasonic, e.g., `TOP <= 4095` → `30.8 kHz` at ~6% volume; `vol == 0` silences PWM).
+  - Keep 8-bit samples untouched (`CC` in `0..255`) and increase `TOP` (`TOP = (256 * 255 / vol) - 1`, capped so carrier stays ultrasonic, e.g., `TOP <= 4095` → `30.8 kHz` at ~6% volume; `vol == 0` silences PWM).
   - **Pros:** Works identically on zero-copy one-shot `PCM_PLAY` and streaming `PCM_WRITE`, takes effect immediately on already-queued audio with a single register write, and preserves full 8-bit sample resolution at low volumes.
   - **Trade-off:** Changing `TOP` shifts the DC baseline (`128 / (TOP + 1)`), so abrupt volume steps can produce a faint click (fine for a master volume setting; less ideal for rapid per-millisecond fade envelopes).
 - **In PCM mode — Option B (Software midpoint scaling, streaming only):**
@@ -132,6 +134,6 @@ ffmpeg -i input.mp3 -ac 1 -ar 11025 -acodec pcm_u8 -fflags +bitexact out_11k.wav
 ## 4. Open Implementation Questions (BIOS Internals)
 
 Before implementing in `internal/bios/`:
-1. **DMA channel & pacing timer allocation:** Verify which RP2350 DMA channels and `DMA_TIMER0..3` registers are free alongside Core 1's HSTX video DMA (`internal/docs/VideoArchitecture.md`).
-2. **Ring-buffer RAM placement:** Decide whether the streaming ring buffer (e.g., 2 KB or 4 KB) lives in BIOS USB DPRAM (`0x5010_0400+`) or whether streaming uses caller-supplied double buffers (`BIOS_AUDIO_PCM_QUEUE(buf, len)`) to keep BIOS SRAM usage at zero.
-3. **BIOS flash / RAM budget:** Confirm whether both one-shot (`PCM_PLAY`) and streaming (`PCM_START`/`WRITE`) should be backed by a single unified DMA engine internally (e.g., one-shot is just a single-buffer DMA transfer without ring wrap).
+1. **Sample-rate IRQ source & priority:** Confirm `PWM4` (wrapping at `126 MHz / sample_rate_hz`) vs. `TIMER0_ALARM1` and wire its vector cleanly in `abi_dispatch.S` alongside UART1 HID and `TIMER0` key-repeat IRQs.
+2. **Ring-buffer RAM placement:** Allocate a 2 KB power-of-2 ring buffer in the unused tail of BIOS USB DPRAM (`0x5010_0000`–`0x5010_0FFF`, zero Main SRAM cost).
+3. **Unified ISR for both modes:** One-shot (`PCM_PLAY`) and streaming (`PCM_START`/`WRITE`) can share the same ~20-instruction ISR (branching on a single mode flag: linear pointer + remaining count vs. ring-buffer head/tail).
