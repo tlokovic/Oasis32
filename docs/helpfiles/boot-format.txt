@@ -1,10 +1,11 @@
 BOOT-FORMAT (Oasis32 Boot Image Binary Format)
 ==============================================
 
-Oasis32 uses a single raw binary boot format for both bootable SD cards
-(starting at LBA 0) and serial transfers (conventionally .oasis32-boot on
-the host, or .boot on OasisFS). Non-bootable disks and OS-loaded executables
-(`help exe-format`) are not required to use this format.
+Oasis32 bootable programs use a raw binary boot image format (conventionally
+.oasis32-boot on the host, or .boot on OasisFS), stored starting at LBA 0 on
+a bootable SD card or loaded from disk via `restart` (`help restart`).
+Non-bootable disks and OS-loaded executables (`help exe-format`) do not use
+this format.
 
 A boot image consists of a packed 32-byte little-endian header followed
 immediately by payload_size raw bytes at offset 0x20. Constants are defined
@@ -78,5 +79,4 @@ SEE ALSO
   `help boot`
   `help exe-format`
   `help memmap`
-  `help oaxf-format`
   `help restart`
