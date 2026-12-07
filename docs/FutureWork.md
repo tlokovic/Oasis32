@@ -144,11 +144,11 @@ Goal: Eliminate RP2350-specific `UART0` leaks outside `internal/`, consolidate t
 - [ ] **UART & OAXF error-counter visibility (telemetry before baud changes)**
   - **BIOS host-serial hardware error counters (USB DPRAM `0x5010_0400+`):** Inspect PL011 `UART_DR` bits `[11:8]` (`OE` overrun = software couldn't keep up, `FE` framing = wiring/baud noise, `BE` break) inside `uart0_read` / `uart0_try_read` (~2 instructions on the happy path; zero contention on Core 0) and accumulate per-boot counts.
   - **OAXF CRC/NAK retry counters:** Track BIOS boot/write-SD retries (`internal/bios/src/oaxf_rx.S`) in BIOS USB DPRAM, plus host-side retry reporting in `tools/oaxf_send.py` and `tools/oaxf_recv.py` (and optionally DOS `dl`/`ul` retries).
-  - **Exposure:** Expose the BIOS counters via a BIOS `ecall` (for `sysinfo` or a quick test tool to display), giving objective verification of zero framing/overrun errors and zero retries when testing higher baud rates.
+  - **Exposure (`/dos/bin/serialstat`):** Expose the BIOS counters via a BIOS `ecall` and add a dedicated cold DOS executable `/dos/bin/serialstat` (optionally with `--reset`/`--clear` to zero counters before a transfer test), giving objective verification of zero framing/overrun errors and zero retries when testing higher baud rates without waiting on `sysinfo`.
 - [ ] **Single source of truth for serial baud rate in code & higher-baud validation**
   - Define one authoritative `BIOS_SERIAL_BAUD` constant in `include/abi/bios_abi.h`.
   - Derive `IBRD`/`FBRD` in `internal/bios/include/bios_config.h` directly from `BIOS_SERIAL_BAUD` (at `clk_peri = 126 MHz`: `460,800` → `IBRD=17, FBRD=6`; `921,600` → `IBRD=8, FBRD=35`, both `-0.023%` error).
-  - Update `tools/oaxf_detect.py` to read `BIOS_SERIAL_BAUD` from `include/abi/bios_abi.h` as its `DEFAULT_BAUD` (keeping `--baud` as an explicit override), so BIOS and host tools stay in sync automatically with zero build-time arguments.
+  - Update `tools/oaxf_detect.py` to read `BIOS_SERIAL_BAUD` from `include/abi/bios_abi.h` resolved relative to `__file__` (`Path(__file__).resolve().parents[1] / "include/abi/bios_abi.h"`, independent of CWD/`argv[0]`), keeping `--baud` as an explicit override (and requiring `--baud` if run outside a repo checkout).
   - Empirically validate `460,800` and `921,600` using the error/retry counters from the previous milestone and settle on the fastest 100%-clean speed.
 - [ ] *(Optional — probably for later)* **OAXF baud-rate negotiation handshake**
   - Only needed if/when multiple flashed Oasis32 machines exist at different baud rates, or if we want raw serial terminals to remain at `115,200` while OAXF transfers step up to a higher speed (or add a BIOS boot-menu baud setting).
