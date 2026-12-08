@@ -205,9 +205,9 @@ A throwaway blocking PWM-DAC test (`BIOS_AUDIO_PCM_TEST` + `disks/audio_test/`) 
 - **Reference `BIOS_AUDIO_TONE(2000)` square wave:** Slightly louder than the 2 kHz sine (~2 dB, matching the `4/π` fundamental ratio of a square wave vs. sine wave).
 - **Triangle frequency sweep (`250 Hz` → `5 kHz`, 50% amp, 11-bit PWM):** All steps were audible, getting progressively louder with frequency. Most comfortable loudness was at **1.0–1.5 kHz**; everything **below 800 Hz** was quite quiet.
 - **Software volume ladder (`100%` → `3%` @ 2 kHz sine, 11-bit PWM):** Worked cleanly — **100%** was too loud, **50% and 25%** were comfortable, and **12% and below** were quite faint.
-- **3-voice chiptune test (initial mix at 12.5%/voice with 523–784 Hz harmony):** Confirmed the sweep findings — 12.5% per voice was too quiet, and the sub-800 Hz harmony voice disappeared below the 1–2 kHz lead.
+- **3-voice chiptune tests (both initial 12.5%/voice and retuned 25–31%/voice in the 1.0–2.1 kHz sweet spot):** Even when retuned into the piezo's resonant band, the bare piezo produced only clangy chimes with no discernible harmony or snare percussion.
 
 ### Conclusions
-1. **Bare piezo limitation is acoustic, not electronic:** The 12 mm piezo rolls off steeply below ~1.5 kHz (where most vocal fundamental energy resides) and resonates strongly around ~2–4 kHz. Speech and full-range music are not viable on the bare piezo without an external speaker/amp or the Section 5 line-out circuit.
-2. **Bare piezo *is* well-suited for PWM-DAC chiptunes, polyphony, and SFX:** Because full-scale 2 kHz PWM-DAC output is already slightly louder than needed, there is ample headroom for software-mixed multi-voice tones, volume envelopes, and sound effects within the piezo's resonant band.
-3. **Future PCM format note:** When targeting a real speaker/line-out, prefer **10–12-bit PWM** fed from signed 16-bit (or packed 12-bit) samples over 8-bit PCM for acceptable noise floor.
+1. **Bare piezo is for simple beeps only:** The 12 mm piezo rolls off steeply below ~800 Hz and distorts complex waveforms near resonance into clangy chimes. Neither speech nor polyphonic chiptunes are worthwhile on the bare piezo alone.
+2. **PWM-DAC works cleanly and is straightforward to drive:** Full-scale 11-bit PWM (`61.5 kHz` carrier) produced clean, loud sine output and smooth software volume scaling. Wiring up the 4-part passive RC filter + 3.5 mm TRS line-out jack (Section 5) or a small amp/speaker will unlock proper digital audio in a future hardware revision.
+3. **Future PCM format note:** When targeting a real speaker/line-out, prefer **10–12-bit PWM** fed from signed 16-bit (or packed 12-bit) samples over 8-bit PCM for an acceptable noise floor.
