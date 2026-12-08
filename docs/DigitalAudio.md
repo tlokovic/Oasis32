@@ -186,3 +186,25 @@ To replace (or supplement) the piezo with a standard **3.5 mm TRS line-out jack*
 - **DC-blocking capacitor (`C2 = 1 µF`–`10 µF`):** Removes the `~0.5 V` resting DC bias so the output swings symmetrically `±0.5 V` around `0 V`. Into a `10 kΩ` powered-speaker input, `1 µF` passes bass down to `~16 Hz`.
 - **Mono-to-stereo mirroring:** Tying TRS **Tip** and **Ring** together drives both stereo speaker inputs identically from the single mono output.
 - **Powered speakers vs. passive headphones:** This passive circuit is designed for high-impedance (`>= 10 kΩ`) powered speakers or line-in. To drive low-impedance (`16–32 Ω`) passive headphones directly, add a small headphone amp breakout (e.g., `MAX97220` or `TPA6130A2`) after `LINE_OUT`.
+
+---
+
+## 6. Results of Prototype Experiment
+
+A throwaway blocking PWM-DAC test (`BIOS_AUDIO_PCM_TEST` + `disks/audio_test/`) was run on real Oasis32 hardware with the stock **Adafruit #160 bare passive piezo** wired directly to `GP22` (`PWM3 A`):
+
+### Host Quality Observation (Bit Depth vs. Sample Rate)
+- A ~2.9 s spoken-word clip exported as **22,050 Hz unsigned 8-bit WAV** (`taskcrisis.wav`, 63,738 B) had an unacceptable quantization noise floor (~50 dB theoretical SNR) even on a clean desktop audio interface (Focusrite).
+- The same clip exported as **11,025 Hz signed 16-bit WAV** (`task16.wav`, 63,738 B — identical file size) sounded clean and natural. For speech, bit depth mattered far more than sample rate.
+- At `f_sys = 126 MHz`, raw 16-bit PWM is unusable (`1.92 kHz` audible carrier), but shifting signed 16-bit samples to **10-bit** (`123.0 kHz`, ~62 dB), **11-bit** (`61.5 kHz`, ~68 dB), or **12-bit** (`30.8 kHz`, ~74 dB) keeps the carrier ultrasonic while substantially lowering the noise floor.
+
+### On-Hardware Piezo Findings
+- **Original speech (`taskcrisis.wav` 8-bit @ 22,050 Hz; `task16.wav` 10/11/12-bit @ 11,025 Hz, 37% peak):** Barely audible even with an ear directly against the piezo; only a faint end-of-playback DC step click was clearly heard.
+- **4× digitally boosted/clamped speech (`task16.wav` @ 11-bit PWM):** Confirmably playing the speech with an ear next to the piezo, but still far too quiet to be usable.
+- **Full-scale ~2 kHz sine wave (22,050 Hz, 11-bit PWM):** Plenty loud (even slightly too loud), confirming the PWM-DAC hardware/software produces full 3.3 Vpp output cleanly.
+- **Reference `BIOS_AUDIO_TONE(2000)` square wave:** Slightly louder than the 2 kHz sine (~2 dB, matching the `4/π` fundamental ratio of a square wave vs. sine wave).
+
+### Conclusions
+1. **Bare piezo limitation is acoustic, not electronic:** The 12 mm piezo rolls off steeply below ~1.5 kHz (where most vocal fundamental energy resides) and resonates strongly around ~2–4 kHz. Speech and full-range music are not viable on the bare piezo without an external speaker/amp or the Section 5 line-out circuit.
+2. **Bare piezo *is* well-suited for PWM-DAC chiptunes, polyphony, and SFX:** Because full-scale 2 kHz PWM-DAC output is already slightly louder than needed, there is ample headroom for software-mixed multi-voice tones, volume envelopes, and sound effects within the piezo's resonant band.
+3. **Future PCM format note:** When targeting a real speaker/line-out, prefer **10–12-bit PWM** fed from signed 16-bit (or packed 12-bit) samples over 8-bit PCM for acceptable noise floor.
