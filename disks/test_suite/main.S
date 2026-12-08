@@ -84,6 +84,7 @@ test_suite_main:
     call    test_strings_unit
     call    test_path_unit
     call    test_font_unit
+    call    test_dos_util_unit
 
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive SD/hardware integration tests (safety-gated)
@@ -105,6 +106,7 @@ test_suite_main:
 
 .Lrun_tier2:
     call    test_oafs_sd
+    call    test_dos_tools_tier3
 
     la      a0, str_all_passed
     call    test_puts
@@ -212,9 +214,9 @@ str_skip_lba0_read:
 str_skip_not_self_boot:
     .asciz  "Tier 2 (SD/OAFS): LBA 0 is not test_suite boot image"
 str_all_passed:
-    .asciz  "\n=== ALL TESTS PASSED (TIER 1 + TIER 2) ===\n"
+    .asciz  "\n=== ALL TESTS PASSED (TIER 1 + TIER 2 + TIER 3) ===\n"
 str_tier1_passed:
-    .asciz  "\n=== TIER 1 PASSED (TIER 2 SKIPPED) ===\n"
+    .asciz  "\n=== TIER 1 PASSED (TIER 2 + TIER 3 SKIPPED) ===\n"
 
 
 /* ============================================================================

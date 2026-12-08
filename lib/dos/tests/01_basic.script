@@ -1,0 +1,45 @@
+# Tier 3.1: Basic files, dirs, touch, cat, ls, ls -l, cd/pwd, rm, rmdir
+pwd
+ls
+ls -l
+
+# touch: create empty, create with content, preserve existing, overwrite
+touch empty.txt
+touch greeting.txt Hello_Oasis32
+cat empty.txt
+cat greeting.txt
+touch greeting.txt
+cat greeting.txt
+touch greeting.txt Updated!
+cat greeting.txt
+
+# ls and ls -l on root and single files
+ls
+ls -l
+ls greeting.txt
+ls -l greeting.txt
+
+# mkdir, cd (relative, absolute, .., .), pwd
+mkdir alpha
+mkdir alpha/beta
+cd alpha
+pwd
+touch note.txt inside_alpha
+cd beta
+pwd
+touch ../sibling.txt from_beta
+cat ../note.txt
+ls ..
+cd ..
+pwd
+ls -l
+cd
+pwd
+
+# rm and rmdir
+rm alpha/sibling.txt
+rm alpha/note.txt
+rmdir alpha/beta
+rmdir alpha
+rm empty.txt
+ls -l

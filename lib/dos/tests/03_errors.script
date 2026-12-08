@@ -1,0 +1,55 @@
+# Tier 3.3: Error paths, guards, and non-zero exit statuses
+mkdir d1
+mkdir d1/sub
+mkdir d2
+touch f1.txt hello
+touch d1/inner.txt data
+
+# Usage errors
+ls -z
+ls a b
+rm
+mkdir
+rmdir
+cat
+touch
+touch a b c
+cp a
+mv a
+cd a b
+pwd extra
+
+# Not found errors
+ls /nope
+cat /nope
+rm /nope
+rmdir /nope
+cp /nope /x
+mv /nope /x
+cd /nope
+
+# Type mismatch errors
+cat d1
+rm d1
+rmdir f1.txt
+touch d1
+touch d1 hello
+cd f1.txt
+cp d1 /x
+
+# Exists / not-empty / self-copy / CWD / cross-dir dir guards
+mkdir d1
+rmdir d1
+cp f1.txt f1.txt
+cp d1/inner.txt d1
+mv d1 d2
+mv d1 d2/moved_d1
+mv / /x
+
+# CWD and ancestor guards
+cd d1/sub
+rmdir .
+mv /d1 /d1_renamed
+mv /d1/sub /d1/sub_renamed
+cd
+pwd

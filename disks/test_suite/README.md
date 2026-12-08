@@ -1,22 +1,27 @@
-# `test_suite` — Oasis32 Unified Two-Tier Test Suite
+# `test_suite` — Oasis32 Unified Three-Tier Test Suite
 
 `test_suite` is a standalone boot image (`test_suite.oasis32-boot`) that runs co-located subsystem tests across Oasis32 libraries and components using the shared test harness (`lib/test_harness/`).
 
 ---
 
-## 1. Two-Tier Execution Model & Safety Gate
+## 1. Three-Tier Execution Model & Safety Gate
 
 1. **Tier 1 — Pure RAM-Only Unit Tests (always runs first):**
    * `lib/strings/src/strings_test.S` (`test_strings_unit`)
    * `lib/path/src/path_test.S` (`test_path_unit`, hermetic A.1–A.5 only)
    * `lib/font/src/font_test.S` (`test_font_unit`)
+   * `lib/dos/src/dos_util_test.S` (`test_dos_util_unit`)
    * Performs **zero SD I/O** and completes in milliseconds. Safe to boot over serial `OAXF` even when a live Oasis32 DOS SD card is inserted.
 
 2. **Tier 2 — Destructive SD/Hardware Integration Tests (safety-gated):**
    * `lib/oafs/src/oafs_sd_test.S` (`test_oafs_sd`: Phases 1–6, Phase 7 `path` + `oafs` A.6 traversal, and Phase 9 multi-volume / read-only)
-   * Because Tier 2 formats and overwrites `LBA 2048+`, `main.S` embeds a 16-byte ASCII signature (`"OASIS_TEST_V1SIG"`) at a fixed offset inside its first 512 bytes (immediately after the 32-byte `"OA32"` boot header).
+   * Because Tiers 2 and 3 format and overwrite `LBA 2048+`, `main.S` embeds a 16-byte ASCII signature (`"OASIS_TEST_V1SIG"`) at a fixed offset inside its first 512 bytes (immediately after the 32-byte `"OA32"` boot header).
    * After Tier 1 finishes, `test_suite` initializes the SD card (`BIOS_SD_INIT`), reads `LBA 0`, and verifies both `"OA32"` magic and the exact embedded signature.
-   * If no SD card is present, `BIOS_SD_INIT` fails, or `LBA 0` does not match `test_suite`, Tier 2 is cleanly skipped (`[SKIP]`), a Tier-1-passed summary is printed, the **Green LED** lights, and the runner halts without writing any SD sectors.
+   * If no SD card is present, `BIOS_SD_INIT` fails, or `LBA 0` does not match `test_suite`, Tiers 2 and 3 are cleanly skipped (`[SKIP]`), a Tier-1-passed summary is printed, the **Green LED** lights, and the runner halts without writing any SD sectors.
+
+3. **Tier 3 — Script-Driven DOS File Tool Integration Tests (safety-gated):**
+   * `lib/dos/src/dos_tools_test.S` (`test_dos_tools_tier3`) executing plain-text `.script`/`.expect` transcripts under `lib/dos/tests/` via `.incbin`.
+   * Formats a fresh 256-sector OAFS volume at `LBA 2048` per test case, invokes `dos_tool_*` (`ls`, `rm`, `mkdir`, `rmdir`, `cat`, `touch`, `cp`, `mv`) plus runner-local `cd`/`pwd` through `test_abi_call`, captures output into a canary-guarded RAM buffer, and compares line-by-line against the golden transcript.
 
 ---
 

@@ -1,9 +1,23 @@
 # =============================================================================
-# Oasis32 Unified Two-Tier Test Suite (`disks/test_suite`)
+# Oasis32 Unified Three-Tier Test Suite (`disks/test_suite`)
 # =============================================================================
 # Links co-located subsystem `*_test.S` files (never linked into production
 # targets) against `oasis32_test_harness` and `oasis32_test_sink_bios`.
 # =============================================================================
+
+set(TIER3_DOS_SCRIPTS
+    "${CMAKE_SOURCE_DIR}/lib/dos/tests/01_basic.script"
+    "${CMAKE_SOURCE_DIR}/lib/dos/tests/01_basic.expect"
+    "${CMAKE_SOURCE_DIR}/lib/dos/tests/02_cp_mv.script"
+    "${CMAKE_SOURCE_DIR}/lib/dos/tests/02_cp_mv.expect"
+    "${CMAKE_SOURCE_DIR}/lib/dos/tests/03_errors.script"
+    "${CMAKE_SOURCE_DIR}/lib/dos/tests/03_errors.expect"
+)
+
+set_source_files_properties("${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S" PROPERTIES
+    COMPILE_OPTIONS "-Wa,-I${CMAKE_SOURCE_DIR}/lib/dos"
+    OBJECT_DEPENDS  "${TIER3_DOS_SCRIPTS}"
+)
 
 oasis32_add_disk_executable(test_suite
     main.S
@@ -11,8 +25,11 @@ oasis32_add_disk_executable(test_suite
     "${CMAKE_SOURCE_DIR}/lib/strings/src/strings_test.S"
     "${CMAKE_SOURCE_DIR}/lib/path/src/path_test.S"
     "${CMAKE_SOURCE_DIR}/lib/font/src/font_test.S"
+    "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_util_test.S"
     # Tier 2 — Destructive SD/hardware integration tests (safety-gated)
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_sd_test.S"
+    # Tier 3 — Script-driven DOS file tool integration tests (safety-gated)
+    "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S"
 )
 
 target_link_libraries(test_suite-oasis32-boot PRIVATE
@@ -22,4 +39,5 @@ target_link_libraries(test_suite-oasis32-boot PRIVATE
     oasis32_path
     oasis32_font
     oasis32_oafs
+    oasis32_dos_tools
 )
