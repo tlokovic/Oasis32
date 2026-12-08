@@ -109,16 +109,21 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
     - **`cp <src ...> <dst>`:** Implicitly recursive for directories (no `-r` flag; bounded depth 16; rejects copying a directory into its own subtree; into-directory and merge semantics) alongside fail-fast multi-source support.
     - **`mv <src ...> <dst>`:** Implicitly handles files and directories (no `-r` flag) via O(1) `oafs_dir_move` (rejecting moving `/`, `cwd`, ancestors of `cwd`, or moving a directory into its own subtree; into-directory semantics) alongside fail-fast multi-source support.
   - **Testing & Docs:** Add Tier 3 golden-transcript script tests covering recursion, cross-dir directory moves, multi-arg fail-fast, subtree-cycle rejection, overwrite/into-dir/merge semantics, and error cases. Update `docs/helpfiles/` (`rm.txt`, `cp.txt`, `mv.txt`, and `commands.txt`).
-- [ ] **Inject `yield_fn` into `dos_tool_*` impl functions for cooperative DOS UI responsiveness**
-  - Extend the `dos_tool_*` host-callbacks contract (either adding a `yield_fn` argument or passing a small read-only `dos_tool_ops` table in `a4` containing `{ puts_fn, yield_fn, ... }` so future hooks like `set_busy_fn` don't expand the register signature).
-  - In production (`dos_util_run_tool`), wire `yield_fn` to `DOS_SYS_YIELD` (`0x0100`); in `disks/test_suite` (`dos_tools_test.S`), wire `yield_fn` to a no-op stub.
+- [ ] **Switch `dos_tool_*` to a `dos_tool_ops` callback struct + add `yield_fn` cooperative yielding**
+  - Replace the raw `puts_fn` argument in `dos_tool_*` (`a4`) with a pointer to a small read-only `dos_tool_ops` struct (defined in `lib/dos/include/dos_tools.h`: initially `{ puts_fn (+0), yield_fn (+4) }`, cleanly extensible for `set_busy_fn` in the next task without expanding register arguments).
+  - In production (`dos_util_run_tool`), wire `puts_fn` to `DOS_CONSOLE_PUTS` and `yield_fn` to `DOS_SYS_YIELD` (`0x0100`); in `disks/test_suite` (`dos_tools_test.S`), wire `yield_fn` to a no-op stub.
   - Call `yield_fn` inside expensive loops (`dos_util_copy_file` per chunk, `cp_copy_tree` per entry, `rm_delete_tree` per entry, `ls` per entry, `cat` per chunk) so console scrollback and command-pane type-ahead stay responsive during long file operations.
-- [ ] **DOS busy-prompt syscall (`DOS_UI_SET_BUSY_PROMPT`) with rotating spinner (`| / - \`)**
-  - Add syscall `DOS_UI_SET_BUSY_PROMPT` (`0x0113` in `DOS_BLK_CONSOLE`): `a0 = label_cstr_or_0` -> `a0 = ERR_OK` or `< 0` (`NULL` or empty string clears busy mode and restores the normal `>` prompt; validate/copy a bounded label length in `DOS_RAM`).
-  - While busy mode is active, render the command-pane prompt as `<label> <spinner> ` (e.g. `copying / `) followed by live user type-ahead (with `dos_enter_enabled == 0` as usual while an executable is running). Advance `<spinner>` through `|`, `/`, `-`, `\` on a time-based cadence (e.g. every ~125 ms via `BIOS_TIME_US`) inside `dos_poll_ui` whenever the running program calls `DOS_SYS_YIELD`.
-  - Automatically clear busy mode in `disks/dos/launch.S` post-exit cleanup (alongside `dos_set_response_enabled(0, 0)` and `dos_set_gui_enabled(1)`) so a tool exiting early or on error never leaves a stuck busy prompt.
-  - Inject `set_busy_fn` into `dos_tool_*` (production: `DOS_UI_SET_BUSY_PROMPT`; `test_suite`: no-op) and wire it into `cp` (`"copying"`) and `rm -r` (`"removing"`).
-  - Update `docs/helpfiles/dos-abi.txt` (and `dos.txt` if appropriate).
+- [ ] **Always-on DOS busy spinner prompt (`| / - \`) while executables run + `DOS_UI_SET_BUSY_PROMPT` syscall**
+  - Clean 4-state DOS command-pane model (eliminating the ambiguous "normal `> ` prompt while a program is running" state):
+    1. **DOS UI off** (`dos_ui_enabled == 0`): full-screen program takeover.
+    2. **Shell idle** (`> `): no executable running; Enter executes commands.
+    3. **Program running — response mode** (`<prompt>: `): active while `DOS_RESPONSE_SET_ENABLED(1, ...)` is set; Enter submits input to the program.
+    4. **Program running — busy mode** (`<label> <spinner> `): automatic default whenever an executable is running, DOS UI is on, and response mode is off; Enter is disabled while live type-ahead remains buffered.
+  - `disks/dos/launch.S` automatically enables busy mode with `<exe_basename>` (from `argv[0]`) before `dos_exe_invoke` and clears it in post-exit cleanup (alongside `dos_set_response_enabled(0, 0)` and `dos_set_gui_enabled(1)`), so every DOS executable gets a live spinner automatically whenever it yields, and response mode temporarily overrides it and reverts cleanly to busy mode when disabled.
+  - Add syscall `DOS_UI_SET_BUSY_PROMPT` (`0x0113` in `DOS_BLK_CONSOLE`): `a0 = label_cstr_or_0` -> `a0 = ERR_OK` or `< 0` overrides the busy label (bounded copy in `DOS_RAM`), or reverts to `<exe_basename>` when `NULL`/empty.
+  - Advance `<spinner>` through `|`, `/`, `-`, `\` on a time-based cadence (e.g. ~125 ms via `BIOS_TIME_US`) inside `dos_poll_ui` whenever the running program calls `DOS_SYS_YIELD`.
+  - Add `set_busy_fn (+8)` to `dos_tool_ops` (production: `DOS_UI_SET_BUSY_PROMPT`; `test_suite`: no-op) for tools that want custom phase labels (e.g. `"copying"`, `"removing"`).
+  - Update `docs/helpfiles/dos-abi.txt` and `docs/helpfiles/dos.txt`.
 - [ ] **Multi-segment `*` wildcard globbing (`lib/glob`, integrated into `ls`, `rm`, `cp`, `mv`)**
   - **Program-side expansion (DOS/Windows model):** Shell continues passing `argv` verbatim (0 B resident DOS kernel impact). With RAM pressure removed from externalized `/dos/bin/*` tools, lift the earlier leaf-only restriction to support multi-segment wildcards (e.g., `/a/*/b/*`) up to a bounded wildcard depth (e.g., `GLOB_MAX_WILDCARDS = 4`).
   - **`lib/glob` (`oasis32_glob`, Tier 1 + Tier 2 tested):**
