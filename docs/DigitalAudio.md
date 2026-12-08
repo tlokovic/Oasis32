@@ -203,6 +203,9 @@ A throwaway blocking PWM-DAC test (`BIOS_AUDIO_PCM_TEST` + `disks/audio_test/`) 
 - **4× digitally boosted/clamped speech (`task16.wav` @ 11-bit PWM):** Confirmably playing the speech with an ear next to the piezo, but still far too quiet to be usable.
 - **Full-scale ~2 kHz sine wave (22,050 Hz, 11-bit PWM):** Plenty loud (even slightly too loud), confirming the PWM-DAC hardware/software produces full 3.3 Vpp output cleanly.
 - **Reference `BIOS_AUDIO_TONE(2000)` square wave:** Slightly louder than the 2 kHz sine (~2 dB, matching the `4/π` fundamental ratio of a square wave vs. sine wave).
+- **Triangle frequency sweep (`250 Hz` → `5 kHz`, 50% amp, 11-bit PWM):** All steps were audible, getting progressively louder with frequency. Most comfortable loudness was at **1.0–1.5 kHz**; everything **below 800 Hz** was quite quiet.
+- **Software volume ladder (`100%` → `3%` @ 2 kHz sine, 11-bit PWM):** Worked cleanly — **100%** was too loud, **50% and 25%** were comfortable, and **12% and below** were quite faint.
+- **3-voice chiptune test (initial mix at 12.5%/voice with 523–784 Hz harmony):** Confirmed the sweep findings — 12.5% per voice was too quiet, and the sub-800 Hz harmony voice disappeared below the 1–2 kHz lead.
 
 ### Conclusions
 1. **Bare piezo limitation is acoustic, not electronic:** The 12 mm piezo rolls off steeply below ~1.5 kHz (where most vocal fundamental energy resides) and resonates strongly around ~2–4 kHz. Speech and full-range music are not viable on the bare piezo without an external speaker/amp or the Section 5 line-out circuit.
