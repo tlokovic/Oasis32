@@ -28,8 +28,9 @@ On an SD card, Oasis32 DOS uses three fixed regions:
   holding the /dos tree (/dos/assets, /dos/helpfiles, /dos/bin). Upgrading
   DOS overwrites only LBA 0..M (M < 65536) and preserves the user volume.
 - User volume (LBA 65536+): the read/write OasisFS volume mounted at "/".
-  Running `install` (`help install`) copies /dos from the install volume
-  onto the user volume without touching /bin or other user files.
+  Formatting (`help format`) creates the user volume and populates /dos from
+  the install volume. Running `reinstall` (`help reinstall`) updates or
+  repairs /dos without touching /bin or other user files.
 
 
 2. SPLIT-PANE SHELL UI AND KEYBOARD CONTROLS

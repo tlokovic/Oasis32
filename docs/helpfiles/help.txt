@@ -24,4 +24,4 @@ SEE ALSO
 --------
   `help toc`
   `help commands`
-  `help install`
+  `help reinstall`

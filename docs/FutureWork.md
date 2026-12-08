@@ -71,10 +71,10 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 ## 3. Feature & Tooling TODOs
 
-- [ ] **`format` should also install `/dos/` (and rename `install` → `reinstall`)**
-  - Make `format` automatically run the `/dos/` installation pass immediately after formatting the user volume at LBA 65536, so every valid DOS-formatted disk always has `/dos/` populated.
+- [x] **`format` should also install `/dos/` (and rename `install` → `reinstall`)**
+  - Pre-flight validate the install volume at LBA 128 (`oafs_disk_open` + `sector_count <= DOS_INSTALL_FS_MAX_SECTORS`) *before* calling `oafs_disk_format`, so a missing or invalid install volume aborts cleanly without erasing LBA 65536 (running DOS via `Boot from serial` on a blank card is unsupported under this model).
+  - After formatting LBA 65536 and mounting, print `"Filesystem creation complete.\n"`, run the shared `/dos/` installation pass (printing per-entry `"Installing ..."` progress and `"Install complete (N files, M dirs).\n"`), and print `"Format complete.\n"` once installation succeeds.
   - Rename the `install` built-in to `reinstall` to reflect that it is only used to update or repair `/dos/` tools from a freshly written DOS kernel (never to create `/dos/` for the first time).
-  - Do not add a serial-boot fallback for missing LBA 128 install volumes: if LBA 128 has no install volume, `format` reports the error (running DOS via `Boot from serial` on a blank card is unsupported under this model).
   - Update `docs/helpfiles/` (`format.txt`, rename `install.txt` → `reinstall.txt`, `commands.txt`, `dos.txt`, `toc.txt`, and any `` `help install` `` references).
 - [ ] **Aggressively externalize DOS commands**
   - Add a `DOS_CONSOLE_CLEAR` (`0x0112`, in `DOS_BLK_CONSOLE`) syscall so `cls` can be externalized alongside the filesystem tools.

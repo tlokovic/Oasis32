@@ -343,7 +343,7 @@ str_usage:              .asciz "Usage: help [topic]\n"
 str_err_invalid_pfx:    .asciz "Invalid help topic: "
 str_err_not_found_pfx:  .asciz "Help topic not found: "
 str_err_hint:           .asciz "\nRun 'help' for the table of contents.\n"
-str_err_not_installed:  .asciz "Helpfiles not installed. Run 'install' first.\n"
+str_err_not_installed:  .asciz "Helpfiles not installed. Run 'reinstall' first.\n"
 str_err_disk:           .asciz "Disk I/O error.\n"
 
 /* ============================================================================

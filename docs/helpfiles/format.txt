@@ -8,8 +8,9 @@ USAGE
 DESCRIPTION
 -----------
 Formats the OasisFS user volume starting at LBA 65536 on the inserted SD
-card. The reserved system region (LBA 0..65535, containing the DOS kernel
-and install volume) is preserved untouched.
+card and installs the /dos directory tree from the read-only install volume
+at LBA 128..65535. The reserved system region (LBA 0..65535, containing the
+DOS kernel and install volume) is preserved untouched.
 
 OPTIONS
 -------
@@ -22,8 +23,11 @@ NOTES
 -----
 - Formatting erases all existing files and directories on the user volume
   (LBA 65536+).
-- After formatting a fresh card, run `install` (`help install`) to populate
-  the /dos directory tree.
+- `format` validates that a valid install volume exists at LBA 128 before
+  erasing the user volume. If no valid install volume is present, `format`
+  aborts without modifying LBA 65536.
+- To update or repair /dos later without erasing user files, use `reinstall`
+  (`help reinstall`).
 
 EXAMPLES
 --------
@@ -35,6 +39,6 @@ SEE ALSO
 --------
   `help commands`
   `help unformat`
-  `help install`
+  `help reinstall`
   `help df`
   `help oafs-format`

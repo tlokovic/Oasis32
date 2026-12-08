@@ -381,11 +381,11 @@ dos_print_banner:
     ret
 
 /* ============================================================================
- * Built-In: install
- *   Recursively merges `/` from the read-only install `OasisFS` volume at
- *   `DOS_INSTALL_FS_SUPER_LBA` (128) onto the mounted user volume (`65536`),
- *   creating directories and overwriting matching files while preserving all
- *   other user files. Borrows transient scratch RAM at `DOS_EXE_RAM_BASE`.
+ * Internal Helper: dos_open_install_vol() -> a0 = ERR_OK or < 0
+ *   Opens and validates the read-only install `OasisFS` volume at
+ *   `DOS_INSTALL_FS_SUPER_LBA` (128) into `INST_SRC_DISK` (transient scratch
+ *   RAM at `DOS_EXE_RAM_BASE`) and enforces `sector_count <= 65408`. Prints a
+ *   diagnostic to the DOS console on error.
  * ============================================================================ */
 #define INST_SRC_DISK               (DOS_EXE_RAM_BASE + 0x0000)
 #define INST_COPY_BUF               (DOS_EXE_RAM_BASE + 0x0410)
@@ -401,7 +401,60 @@ dos_print_banner:
 #define INST_TMP_DST                (INST_TMP_SRC + OAFS_FILE_SIZE)
 #define INST_NAME_BUF               (INST_TMP_DST + OAFS_FILE_SIZE)
 
-cmd_install:
+dos_open_install_vol:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    /* Open install volume at LBA 128 into temporary src_disk at DOS_EXE_RAM_BASE */
+    li      a0, INST_SRC_DISK
+    li      a1, DOS_INSTALL_FS_SUPER_LBA
+    call    oafs_disk_open
+    li      t0, OAFS_ERR_NOT_OAFS
+    beq     a0, t0, .Loiv_no_vol
+    bltz    a0, .Loiv_err
+
+    /* Enforce strict region isolation: sector_count <= 65408 */
+    li      a0, INST_SRC_DISK
+    li      a1, 0
+    call    oafs_disk_get_info
+    bltz    a0, .Loiv_err
+    li      t0, DOS_INSTALL_FS_MAX_SECTORS
+    bgtu    a1, t0, .Loiv_bad_bounds
+
+    li      a0, ERR_OK
+    j       .Loiv_ret
+
+.Loiv_no_vol:
+    la      a0, str_inst_no_vol
+    call    dos_console_puts
+    li      a0, OAFS_ERR_NOT_OAFS
+    j       .Loiv_ret
+
+.Loiv_bad_bounds:
+    la      a0, str_inst_bad_bnd
+    call    dos_console_puts
+    li      a0, ERR_INVALID_ARG
+    j       .Loiv_ret
+
+.Loiv_err:
+    mv      t0, a0
+    sw      t0, 8(sp)
+    call    dos_print_err
+    lw      a0, 8(sp)
+
+.Loiv_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Internal Helper: dos_do_install_opened() -> a0 = ERR_OK or < 0
+ *   Recursively merges `/` from the already-opened install volume at
+ *   `INST_SRC_DISK` onto the mounted user volume (`dos_oafs_disk`), creating
+ *   directories and overwriting matching files while preserving all other
+ *   user files. Prints progress and summary (or error message) to console.
+ * ============================================================================ */
+dos_do_install_opened:
     addi    sp, sp, -48
     sw      ra, 44(sp)
     sw      s0, 40(sp)                  /* depth (0..INST_MAX_DEPTH-1) */
@@ -411,32 +464,6 @@ cmd_install:
     sw      s4, 24(sp)                  /* child head_lba */
     sw      s5, 20(sp)                  /* child flags */
     sw      s6, 16(sp)                  /* new_path_len */
-
-    li      t0, 1
-    beq     a0, t0, .Linst_check_disk
-    la      a0, str_usage_install
-    call    dos_console_puts
-    j       .Linst_ret
-
-.Linst_check_disk:
-    call    dos_disk_ensure_mounted
-    bltz    a0, .Linst_ret
-
-    /* Open install volume at LBA 128 into temporary src_disk at DOS_EXE_RAM_BASE */
-    li      a0, INST_SRC_DISK
-    li      a1, DOS_INSTALL_FS_SUPER_LBA
-    call    oafs_disk_open
-    li      t0, OAFS_ERR_NOT_OAFS
-    beq     a0, t0, .Linst_no_vol
-    bltz    a0, .Linst_err
-
-    /* Enforce strict region isolation: sector_count <= 65408 */
-    li      a0, INST_SRC_DISK
-    li      a1, 0
-    call    oafs_disk_get_info
-    bltz    a0, .Linst_err
-    li      t0, DOS_INSTALL_FS_MAX_SECTORS
-    bgtu    a1, t0, .Linst_bad_bounds
 
     /* Seed depth-0 frame with root dirs of install & user volumes */
     li      s0, 0
@@ -632,27 +659,21 @@ cmd_install:
     call    dos_print_u32
     la      a0, str_inst_done3
     call    dos_console_puts
-    j       .Linst_ret
-
-.Linst_no_vol:
-    la      a0, str_inst_no_vol
-    call    dos_console_puts
-    j       .Linst_ret
-
-.Linst_bad_bounds:
-    la      a0, str_inst_bad_bnd
-    call    dos_console_puts
+    li      a0, ERR_OK
     j       .Linst_ret
 
 .Linst_conflict:
     la      a0, str_inst_conflict
     call    dos_console_puts
+    li      a0, OAFS_ERR_EXISTS
     j       .Linst_ret
 
 .Linst_path_long:
     li      a0, PATH_ERR_TOO_LONG
 .Linst_err:
+    mv      s0, a0
     call    dos_print_err
+    mv      a0, s0
 
 .Linst_ret:
     lw      s6, 16(sp)
@@ -664,6 +685,33 @@ cmd_install:
     lw      s0, 40(sp)
     lw      ra, 44(sp)
     addi    sp, sp, 48
+    ret
+
+/* ============================================================================
+ * Built-In: reinstall
+ *   Updates/repairs `/dos/` on the mounted user volume from the read-only
+ *   install volume at LBA 128.
+ * ============================================================================ */
+cmd_reinstall:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    li      t0, 1
+    beq     a0, t0, .Lreinst_check_disk
+    la      a0, str_usage_reinstall
+    call    dos_console_puts
+    j       .Lreinst_ret
+
+.Lreinst_check_disk:
+    call    dos_disk_ensure_mounted
+    bltz    a0, .Lreinst_ret
+    call    dos_open_install_vol
+    bltz    a0, .Lreinst_ret
+    call    dos_do_install_opened
+
+.Lreinst_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
 
 /* ============================================================================
@@ -1417,6 +1465,10 @@ cmd_format:
     bltz    a0, .Lfmt_err
 
 .Lfmt_call_oafs:
+    /* Pre-flight: require a valid install volume at LBA 128 before wiping LBA 65536 */
+    call    dos_open_install_vol
+    bltz    a0, .Lfmt_ret
+
     la      a0, dos_oafs_disk
     li      a1, DOS_USER_FS_SUPER_LBA
     li      a2, 0                       /* remainder of card */
@@ -1431,6 +1483,12 @@ cmd_format:
     call    dos_cwd_reset_root
     li      a0, DOS_DISK_MOUNTED
     call    dos_disk_set_state
+
+    la      a0, str_fmt_fs_ok
+    call    dos_console_puts
+
+    call    dos_do_install_opened
+    bltz    a0, .Lfmt_ret
 
     la      a0, str_fmt_ok
     call    dos_console_puts
@@ -1658,7 +1716,7 @@ str_cmd_rm:             .asciz "rm"
 str_cmd_cat:            .asciz "cat"
 str_cmd_format:         .asciz "format"
 str_cmd_unformat:       .asciz "unformat"
-str_cmd_install:        .asciz "install"
+str_cmd_reinstall:      .asciz "reinstall"
 str_cmd_restart:        .asciz "restart"
 
 .balign 4
@@ -1674,7 +1732,7 @@ tbl_builtins:
     .word   str_cmd_cat,      cmd_cat
     .word   str_cmd_format,   cmd_format
     .word   str_cmd_unformat, cmd_unformat
-    .word   str_cmd_install,  cmd_install
+    .word   str_cmd_reinstall, cmd_reinstall
     .word   str_cmd_restart,  cmd_restart
     .word   0, 0
 
@@ -1719,7 +1777,7 @@ str_usage_rm:           .asciz "Usage: rm <path>\n"
 str_usage_cat:          .asciz "Usage: cat <path>\n"
 str_usage_format:       .asciz "Usage: format [-f] [-label <name>]\n"
 str_usage_unformat:     .asciz "Usage: unformat [-f]\n"
-str_usage_install:      .asciz "Usage: install\n"
+str_usage_reinstall:    .asciz "Usage: reinstall\n"
 str_usage_restart:      .asciz "Usage: restart [image.boot]\n"
 
 str_df_label:           .asciz "Volume label: "
@@ -1733,6 +1791,7 @@ str_df_kb:              .asciz " KB)\n"
 str_fmt_ask_label:      .asciz "Enter volume label (max 31 chars, empty for none):\n"
 str_fmt_warn:           .asciz "WARNING: This will erase all OasisFS files on the SD card!\nType 'yes' to confirm:\n"
 str_fmt_cancelled:      .asciz "Format cancelled.\n"
+str_fmt_fs_ok:          .asciz "Filesystem creation complete.\n"
 str_fmt_ok:             .asciz "Format complete.\n"
 
 str_unf_warn:           .asciz "WARNING: This will zero LBA 0, 128, and 65536 (boot header & superblocks)!\nType 'yes' to confirm:\n"
