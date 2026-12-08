@@ -14,6 +14,7 @@
  */
 
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 
@@ -40,7 +41,7 @@ dos_tool_rmdir:
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
 
     li      t0, 2
     bne     s2, t0, .Lrmdir_usage

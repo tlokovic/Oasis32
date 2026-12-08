@@ -22,6 +22,7 @@
  */
 
 #include "abi/bios_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -159,13 +160,13 @@ t3_run_case:
     j       test_fail
 
 .Lrc_dispatch:
-    /* Call handler(t3_disk, t3_cwd, argc, t3_argv, t3_capture_puts) via ABI check */
+    /* Call handler(t3_disk, t3_cwd, argc, t3_argv, &t3_tool_ops) via ABI check */
     mv      t6, a0
     la      a0, t3_disk
     la      a1, t3_cwd
     mv      a2, s3                      /* argc */
     la      a3, t3_argv
-    la      a4, t3_capture_puts
+    la      a4, t3_tool_ops
     call    test_abi_call
 
     beqz    a0, .Lrc_line_loop
@@ -245,6 +246,15 @@ t3_capture_puts:
     mv      a2, t3
     j       test_fail
 .size t3_capture_puts, . - t3_capture_puts
+
+/* ============================================================================
+ * Internal: t3_noop_yield()
+ *   No-op `yield_fn` callback for Tier 3 script tests.
+ * ============================================================================ */
+.type   t3_noop_yield, @function
+t3_noop_yield:
+    ret
+.size t3_noop_yield, . - t3_noop_yield
 
 /* ============================================================================
  * Internal: t3_next_line(a0 = cursor, a1 = dst, a2 = dst_size)
@@ -470,7 +480,7 @@ t3_cmd_pwd:
     sw      s1, 4(sp)
 
     mv      s0, a1                      /* cwd */
-    mv      s1, a4                      /* puts_fn */
+    lw      s1, DOS_TOOL_OPS_OFF_PUTS(a4)
 
     li      t0, 1
     bne     a2, t0, .Lpwd_usage
@@ -514,7 +524,7 @@ t3_cmd_cd:
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
 
     li      t0, 2
     bgtu    s2, t0, .Lcd_usage
@@ -583,6 +593,11 @@ t3_cmd_cd:
  * Dispatch Table, Test Case Table & Embedded Plain-Text Scripts
  * ============================================================================ */
 .section .rodata
+
+.balign 4
+t3_tool_ops:
+    .word   t3_capture_puts
+    .word   t3_noop_yield
 
 .balign 4
 tbl_t3_cmds:

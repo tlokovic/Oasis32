@@ -16,6 +16,7 @@
  */
 
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -41,12 +42,14 @@ dos_tool_ls:
     sw      s5, 356(sp)                 /* long_mode (0 or 1) */
     sw      s6, 352(sp)                 /* path_arg / entry head_lba */
     sw      s7, 348(sp)                 /* entry flags */
+    sw      s8, 344(sp)                 /* yield_fn */
 
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
+    lw      s8, DOS_TOOL_OPS_OFF_YIELD(a4)
 
     li      s5, 0                       /* long_mode = 0 */
     la      s6, str_ls_dot              /* default path = "." */
@@ -119,6 +122,7 @@ dos_tool_ls:
     bltz    a0, .Lls_err
 
 .Lls_read_loop:
+    jalr    s8                          /* cooperative yield */
     mv      a0, sp                      /* file_ctx */
     addi    a1, sp, 288                 /* name_buf */
     call    oafs_dir_read
@@ -179,6 +183,7 @@ dos_tool_ls:
     li      a0, 1
 
 .Lls_ret:
+    lw      s8, 344(sp)
     lw      s7, 348(sp)
     lw      s6, 352(sp)
     lw      s5, 356(sp)

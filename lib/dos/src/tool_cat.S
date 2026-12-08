@@ -15,6 +15,7 @@
 
 #include "abi/devices.h"
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 
@@ -37,12 +38,14 @@ dos_tool_cat:
     sw      s3, 812(sp)                 /* argv */
     sw      s4, 808(sp)                 /* puts_fn */
     sw      s5, 804(sp)                 /* last_byte printed */
+    sw      s6, 800(sp)                 /* yield_fn */
 
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
+    lw      s6, DOS_TOOL_OPS_OFF_YIELD(a4)
 
     li      t0, 2
     bne     s2, t0, .Lcat_usage
@@ -88,6 +91,7 @@ dos_tool_cat:
 
     addi    a0, sp, 272                 /* io_buf */
     jalr    s4
+    jalr    s6                          /* cooperative yield */
     j       .Lcat_read_loop
 
 .Lcat_eof:
@@ -120,6 +124,7 @@ dos_tool_cat:
     li      a0, 1
 
 .Lcat_ret:
+    lw      s6, 800(sp)
     lw      s5, 804(sp)
     lw      s4, 808(sp)
     lw      s3, 812(sp)

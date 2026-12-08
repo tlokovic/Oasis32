@@ -21,6 +21,7 @@
  */
 
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -49,7 +50,7 @@ dos_tool_touch:
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
 
     li      t0, 2
     bltu    s2, t0, .Ltouch_usage

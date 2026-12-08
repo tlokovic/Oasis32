@@ -20,6 +20,7 @@
  */
 
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -46,12 +47,14 @@ dos_tool_rm:
     sw      s4, 360(sp)                 /* puts_fn */
     sw      s5, 356(sp)                 /* recursive (0 or 1) */
     sw      s6, 352(sp)                 /* arg index i */
+    sw      s7, 348(sp)                 /* yield_fn */
 
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
+    lw      s7, DOS_TOOL_OPS_OFF_YIELD(a4)
 
     li      t0, 2
     bltu    s2, t0, .Lrm_usage
@@ -127,6 +130,7 @@ dos_tool_rm:
     mv      a0, s0                      /* disk */
     addi    a1, sp, 16                  /* file_ctx (dir handle) */
     li      a2, 0                       /* depth = 0 */
+    mv      a3, s7                      /* yield_fn */
     call    rm_delete_tree
     bltz    a0, .Lrm_err
 
@@ -136,6 +140,7 @@ dos_tool_rm:
     call    oafs_dir_delete
     bltz    a0, .Lrm_err
 
+    jalr    s7                          /* cooperative yield */
     addi    s6, s6, 1
     j       .Lrm_arg_loop
 
@@ -169,6 +174,7 @@ dos_tool_rm:
     li      a0, 1
 
 .Lrm_ret:
+    lw      s7, 348(sp)
     lw      s6, 352(sp)
     lw      s5, 356(sp)
     lw      s4, 360(sp)
@@ -193,22 +199,25 @@ rm_delete_tree:
     /* Stack layout (96 B, 16-byte aligned):
      *   [ 0..15] child_ctx (16 B)
      *   [16..63] name_buf  (48 B)
-     *   [64..95] saved regs (ra, s0..s2)
+     *   [64..95] saved regs (ra, s0..s3)
      */
     addi    sp, sp, -96
     sw      ra, 92(sp)
     sw      s0, 88(sp)                  /* disk */
     sw      s1, 84(sp)                  /* dir_handle */
     sw      s2, 80(sp)                  /* depth */
+    sw      s3, 76(sp)                  /* yield_fn */
 
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
+    mv      s3, a3
 
     li      t0, RM_MAX_DEPTH
     bgeu    s2, t0, .Lrdt_too_deep
 
 .Lrdt_loop:
+    jalr    s3                          /* cooperative yield */
     mv      a0, s1
     call    oafs_dir_rewind
     bltz    a0, .Lrdt_ret
@@ -233,6 +242,7 @@ rm_delete_tree:
     mv      a0, s0
     mv      a1, sp                      /* child_ctx */
     addi    a2, s2, 1                   /* depth + 1 */
+    mv      a3, s3                      /* yield_fn */
     call    rm_delete_tree
     bltz    a0, .Lrdt_ret
 
@@ -251,6 +261,7 @@ rm_delete_tree:
     li      a0, PATH_ERR_TOO_LONG
 
 .Lrdt_ret:
+    lw      s3, 76(sp)
     lw      s2, 80(sp)
     lw      s1, 84(sp)
     lw      s0, 88(sp)

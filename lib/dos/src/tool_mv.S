@@ -26,6 +26,7 @@
  */
 
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -56,12 +57,14 @@ dos_tool_mv:
     sw      s6, 944(sp)                 /* dst_base_is_dir (0 or 1) */
     sw      s7, 940(sp)                 /* arg index i (1 .. argc-2) */
     sw      s8, 936(sp)                 /* dst_idx = argc - 1 */
+    sw      s9, 932(sp)                 /* yield_fn */
 
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
+    lw      s9, DOS_TOOL_OPS_OFF_YIELD(a4)
 
     li      t0, 3
     bltu    s2, t0, .Lmv_usage
@@ -213,6 +216,7 @@ dos_tool_mv:
     bltz    a0, .Lmv_err
 
 .Lmv_next_src:
+    jalr    s9                          /* cooperative yield */
     addi    s7, s7, 1
     j       .Lmv_src_loop
 
@@ -258,6 +262,7 @@ dos_tool_mv:
     li      a0, 1
 
 .Lmv_ret:
+    lw      s9, 932(sp)
     lw      s8, 936(sp)
     lw      s7, 940(sp)
     lw      s6, 944(sp)

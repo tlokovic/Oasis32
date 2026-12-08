@@ -26,6 +26,7 @@
  */
 
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -60,12 +61,14 @@ dos_tool_cp:
     sw      s7, 892(sp)                 /* arg index i (1 .. argc-2) */
     sw      s8, 888(sp)                 /* src_end = argc - 1 */
     sw      s9, 884(sp)                 /* src_flags */
+    sw      s10, 880(sp)                /* yield_fn */
 
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
-    mv      s4, a4
+    lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
+    lw      s10, DOS_TOOL_OPS_OFF_YIELD(a4)
 
     li      t0, 3
     bltu    s2, t0, .Lcp_usage
@@ -206,6 +209,7 @@ dos_tool_cp:
 .Lcp_do_file_copy:
     mv      a0, sp                      /* src_file */
     addi    a1, sp, 32                  /* dst_file */
+    mv      a2, s10                     /* yield_fn */
     call    dos_util_copy_file
     bltz    a0, .Lcp_err
     j       .Lcp_next_src
@@ -253,6 +257,7 @@ dos_tool_cp:
     mv      a1, sp                      /* src_file (src dir) */
     addi    a2, sp, 32                  /* dst_file (dst dir) */
     li      a3, 0                       /* depth = 0 */
+    mv      a4, s10                     /* yield_fn */
     call    cp_copy_tree
     li      t0, CP_ERR_IS_DIR
     beq     a0, t0, .Lcp_is_dir
@@ -312,6 +317,7 @@ dos_tool_cp:
     li      a0, 1
 
 .Lcp_ret:
+    lw      s10, 880(sp)
     lw      s9, 884(sp)
     lw      s8, 888(sp)
     lw      s7, 892(sp)
@@ -340,7 +346,7 @@ cp_copy_tree:
      *   [  0.. 15] src_child (16 B)
      *   [ 16.. 31] dst_child (16 B)
      *   [ 32.. 79] name_buf  (48 B)
-     *   [ 80..127] saved regs (ra, s0..s6)
+     *   [ 80..127] saved regs (ra, s0..s7)
      */
     addi    sp, sp, -128
     sw      ra, 124(sp)
@@ -351,11 +357,13 @@ cp_copy_tree:
     sw      s4, 104(sp)                 /* child_head_lba */
     sw      s5, 100(sp)                 /* child_flags */
     sw      s6, 96(sp)                  /* child_type */
+    sw      s7, 92(sp)                  /* yield_fn */
 
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
     mv      s3, a3
+    mv      s7, a4
 
     li      t0, CP_MAX_DEPTH
     bgeu    s3, t0, .Lcct_too_deep
@@ -365,6 +373,7 @@ cp_copy_tree:
     bltz    a0, .Lcct_ret
 
 .Lcct_loop:
+    jalr    s7                          /* cooperative yield */
     mv      a0, s1
     addi    a1, sp, 32                  /* name_buf */
     call    oafs_dir_read
@@ -422,6 +431,7 @@ cp_copy_tree:
 .Lcct_copy_file:
     mv      a0, sp                      /* src_child */
     addi    a1, sp, 16                  /* dst_child */
+    mv      a2, s7                      /* yield_fn */
     call    dos_util_copy_file
     bltz    a0, .Lcct_ret
     j       .Lcct_loop
@@ -448,6 +458,7 @@ cp_copy_tree:
     mv      a1, sp                      /* src_child */
     addi    a2, sp, 16                  /* dst_child */
     addi    a3, s3, 1                   /* depth + 1 */
+    mv      a4, s7                      /* yield_fn */
     call    cp_copy_tree
     bltz    a0, .Lcct_ret
     j       .Lcct_loop
@@ -468,6 +479,7 @@ cp_copy_tree:
     li      a0, CP_ERR_NOT_DIR
 
 .Lcct_ret:
+    lw      s7, 92(sp)
     lw      s6, 96(sp)
     lw      s5, 100(sp)
     lw      s4, 104(sp)

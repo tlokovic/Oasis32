@@ -20,6 +20,7 @@
 
 #include "abi/devices.h"
 #include "dos_abi.h"
+#include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -37,6 +38,20 @@ dos_util_console_puts:
     ecall
     ret
 .size dos_util_console_puts, . - dos_util_console_puts
+
+/* ============================================================================
+ * Public: dos_util_yield() -> a0 = ERR_OK
+ *   Default `yield_fn` callback for DOS executables: yields cooperatively to
+ *   the resident DOS UI via `DOS_SYS_YIELD`.
+ * ============================================================================ */
+.section .text.dos_util_yield, "ax", @progbits
+.global dos_util_yield
+.type   dos_util_yield, @function
+dos_util_yield:
+    li      a7, DOS_SYS_YIELD
+    ecall
+    ret
+.size dos_util_yield, . - dos_util_yield
 
 /* ============================================================================
  * Public: dos_util_putc(a0 = ch, a1 = puts_fn) -> a0 = puts_fn return
@@ -202,12 +217,12 @@ dos_util_run_tool:
     call    oafs_disk_open
     bltz    a0, .Lrt_err
 
-    /* Invoke impl_fn(disk, cwd, argc, argv, dos_util_console_puts) */
+    /* Invoke impl_fn(disk, cwd, argc, argv, &dos_util_default_ops) */
     mv      a0, sp
     addi    a1, sp, OAFS_DISK_SIZE
     mv      a2, s0
     mv      a3, s1
-    la      a4, dos_util_console_puts
+    la      a4, dos_util_default_ops
     jalr    s2
     j       .Lrt_ret
 
@@ -224,6 +239,12 @@ dos_util_run_tool:
     addi    sp, sp, 1328
     ret
 .size dos_util_run_tool, . - dos_util_run_tool
+
+.section .rodata.dos_util_run_tool, "a", @progbits
+.balign 4
+dos_util_default_ops:
+    .word   dos_util_console_puts
+    .word   dos_util_yield
 
 /* ============================================================================
  * Public: dos_util_walk_to_parent(a0 = disk_ptr, a1 = abs_path,
@@ -423,9 +444,11 @@ dos_util_mount_and_resolve:
 .size dos_util_mount_and_resolve, . - dos_util_mount_and_resolve
 
 /* ============================================================================
- * Public: dos_util_copy_file(a0 = src_file, a1 = dst_file) -> a0 = ERR_OK/<0
+ * Public: dos_util_copy_file(a0 = src_file, a1 = dst_file,
+ *                            a2 = yield_fn_or_0) -> a0 = ERR_OK or < 0
  *   Streams all remaining bytes from `src_file` into `dst_file` in 512-byte
- *   chunks using a stack buffer.
+ *   chunks using a stack buffer, calling `yield_fn` (if non-NULL) after each
+ *   chunk so the DOS UI stays responsive on large files.
  * ============================================================================ */
 .section .text.dos_util_copy_file, "ax", @progbits
 .global dos_util_copy_file
@@ -436,9 +459,11 @@ dos_util_copy_file:
     sw      ra, 540(sp)
     sw      s0, 536(sp)                 /* src_file */
     sw      s1, 532(sp)                 /* dst_file */
+    sw      s2, 528(sp)                 /* yield_fn_or_0 */
 
     mv      s0, a0
     mv      s1, a1
+    mv      s2, a2
 
 .Lcf_loop:
     mv      a0, s0
@@ -453,12 +478,15 @@ dos_util_copy_file:
     mv      a1, sp
     call    oafs_file_write
     bltz    a0, .Lcf_ret
+    beqz    s2, .Lcf_loop
+    jalr    s2
     j       .Lcf_loop
 
 .Lcf_ok:
     li      a0, ERR_OK
 
 .Lcf_ret:
+    lw      s2, 528(sp)
     lw      s1, 532(sp)
     lw      s0, 536(sp)
     lw      ra, 540(sp)
