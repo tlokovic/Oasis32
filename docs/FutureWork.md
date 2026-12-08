@@ -78,7 +78,7 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - Update `docs/helpfiles/` (`format.txt`, rename `install.txt` → `reinstall.txt`, `commands.txt`, `dos.txt`, `toc.txt`, and any `` `help install` `` references).
 - [ ] **Aggressively externalize DOS commands**
   - Add a `DOS_CONSOLE_CLEAR` (`0x0112`, in `DOS_BLK_CONSOLE`) syscall so `cls` can be externalized alongside the filesystem tools.
-  - Move `cls`, `ls`, `cat`, `df`, `mkdir`, `rmdir`, and `rm` out of resident `disks/dos/cmd.S` into cold DOS executables under `disks/dos/install/` (`/dos/bin/*`), reducing the resident DOS kernel to the 6 minimal built-ins: `format`, `reinstall`, `unformat`, `restart`, `cd`, and `pwd` (eliminating globbing from the kernel permanently).
+  - Move `cls`, `ls`, `cat`, `df`, `mkdir`, `rmdir`, and `rm` out of resident `disks/dos/cmd.S` into cold DOS executables under `disks/dos/install/` (`/dos/bin/*`), reducing the resident DOS kernel to the 6 minimal built-ins: `format`, `reinstall`, `unformat`, `restart`, `cd`, and `pwd` (eliminating globbing from the kernel permanently). Remember that externalized tools only use syscalls, not internal DOS state.
   - Record before/after resident DOS RAM savings via the build size report (`--gc-sections` will strip `oafs_dir_delete`, `oafs_disk_stat_space`, `oafs_file_stat`, and all externalized handlers/strings from resident DOS).
   - Update `docs/helpfiles/` (`dos-abi.txt`, `commands.txt`, and the 7 externalized command helpfiles from `DOS built-in tool` → `DOS installed tool`).
 - [ ] **`*` wildcard globbing (`lib/glob`, `lib/oafs` match, multi-arg `/dos/bin/ls` & `/dos/bin/rm`)**
