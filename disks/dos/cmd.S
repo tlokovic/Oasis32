@@ -209,9 +209,22 @@ dos_cmd_exec:
     j       .Ldisp_loop
 
 .Ldisp_found:
+    la      t1, dos_enter_enabled
+    sw      zero, 0(t1)
+    la      a0, dos_argv_buf            /* default busy label = built-in name */
+    call    dos_busy_enter
+
     lw      t0, 4(s0)                   /* handler fn ptr */
     mv      a0, s1                      /* pass argc in a0 */
     jalr    ra, t0, 0
+
+    li      a0, 0
+    li      a1, 0
+    call    dos_set_response_enabled
+    call    dos_busy_exit
+    li      t1, 1
+    la      t2, dos_enter_enabled
+    sw      t1, 0(t2)
     j       .Lexec_ret
 
 .Ldisp_exe_bare:
@@ -448,6 +461,8 @@ dos_do_install_opened:
     sw      s6, 16(sp)                  /* new_path_len */
 
     /* Seed depth-0 frame with root dirs of install & user volumes */
+    la      a0, str_busy_installing
+    call    dos_busy_set_label
     li      s0, 0
     li      s1, INST_DIR_STACK
     li      s2, 0                       /* files_installed */
@@ -917,6 +932,8 @@ cmd_format:
 
     /* 5. Initialize SD if needed and format OasisFS volume at LBA 65536+ */
 .Lfmt_do_format:
+    la      a0, str_busy_formatting
+    call    dos_busy_set_label
     li      a7, BIOS_SD_STATUS
     ecall
     andi    t0, a0, SD_STATUS_PRESENT
@@ -1167,6 +1184,8 @@ str_fmt_warn:           .asciz "WARNING: This will erase all OasisFS files on th
 str_fmt_cancelled:      .asciz "Format cancelled.\n"
 str_fmt_fs_ok:          .asciz "Filesystem creation complete.\n"
 str_fmt_ok:             .asciz "Format complete.\n"
+str_busy_formatting:    .asciz "formatting"
+str_busy_installing:    .asciz "installing"
 
 str_unf_warn:           .asciz "WARNING: This will zero LBA 0, 128, and 65536 (boot header & superblocks)!\nType 'yes' to confirm:\n"
 str_unf_cancelled:      .asciz "Unformat cancelled.\n"
