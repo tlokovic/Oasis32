@@ -5,19 +5,17 @@
  * Linked into `disks/test_suite` (never linked into production targets).
  * Safety-gated behind Tier 2's LBA-0 self-boot signature check.
  *
- * For each `(name, script, expect)` case in `tbl_tier3_cases`:
- *   1. Formats a fresh 256-sector OAFS volume at `LBA 2048` and resets `cwd`
- *      to `"/"`.
- *   2. Executes each non-blank, non-`#` line of `script`:
- *        - Echoes `> <line>\n` into the guarded RAM capture buffer.
- *        - Splits on ASCII spaces/tabs (no quotes) and dispatches `ls`, `rm`,
- *          `mkdir`, `rmdir`, `cat`, `touch`, `cp`, `mv`, `cd`, or `pwd`
- *          through `test_abi_call` (enforcing ILP32 register/stack ABI).
- *        - If the handler returns non-zero, appends DOS's
- *          `Exited with non-zero error status <N>\n` and continues.
- *   3. Verifies buffer canaries and compares the captured transcript line-by-
- *      line against `expect` (ignoring `\r`). On mismatch, prints the 1-based
- *      line number, expected line, and actual line, then halts via `test_fail`.
+ * Uses unified doctest-style `.script` files under `lib/dos/tests/`:
+ *   - Lines starting with `>` run the command on the rest of the line.
+ *   - Lines immediately following a command are its verbatim expected output
+ *     (blank lines and `#` lines inside output are hard-matched 1:1).
+ *   - Only after a command's captured output is fully matched (or before the
+ *     first command) are zero or more blank lines and `#` comments skipped
+ *     until the next `>` command or EOF.
+ *   - Non-zero exit codes append DOS's `Exited with non-zero error status <N>`
+ *     line to the command's captured output and continue running the script.
+ *   - Output is buffered one command at a time (`T3_CAP_BUF_SIZE = 4096 B`)
+ *     and every command is invoked via `test_abi_call` for ILP32 ABI checking.
  * ============================================================================
  */
 
@@ -30,7 +28,7 @@
 
 #define T3_TEST_SUPER_LBA       2048
 #define T3_TEST_SECTORS         256
-#define T3_CAP_BUF_SIZE         16384
+#define T3_CAP_BUF_SIZE         4096
 #define T3_LINE_BUF_SIZE        256
 #define T3_MAX_ARGS             16
 
@@ -50,10 +48,9 @@ test_dos_tools_tier3:
 .Lt3_case_loop:
     lw      a0, 0(s0)                   /* case name */
     beqz    a0, .Lt3_done
-    lw      a1, 4(s0)                   /* script ptr */
-    lw      a2, 8(s0)                   /* expect ptr */
+    lw      a1, 4(s0)                   /* unified script ptr */
     call    t3_run_case
-    addi    s0, s0, 12
+    addi    s0, s0, 8
     j       .Lt3_case_loop
 
 .Lt3_done:
@@ -64,7 +61,7 @@ test_dos_tools_tier3:
 .size test_dos_tools_tier3, . - test_dos_tools_tier3
 
 /* ============================================================================
- * Internal: t3_run_case(a0 = name, a1 = script, a2 = expect)
+ * Internal: t3_run_case(a0 = name, a1 = script)
  * ============================================================================ */
 .type   t3_run_case, @function
 t3_run_case:
@@ -72,12 +69,12 @@ t3_run_case:
     sw      ra, 28(sp)
     sw      s0, 24(sp)                  /* name */
     sw      s1, 20(sp)                  /* script cursor */
-    sw      s2, 16(sp)                  /* expect */
-    sw      s3, 12(sp)                  /* argc */
+    sw      s2, 16(sp)                  /* 1-based script line_num */
+    sw      s3, 12(sp)                  /* argc / actual output cursor */
 
     mv      s0, a0
     mv      s1, a1
-    mv      s2, a2
+    li      s2, 0
 
     /* Initialize guarded buffers */
     la      a0, tbl_t3_canaries
@@ -91,31 +88,31 @@ t3_run_case:
     TEST_CALL oafs_disk_format
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_t3_err_fmt
 
-    /* Reset cwd = "/" and capture buffer = "" */
+    /* Reset cwd = "/" */
     la      t0, t3_cwd
     li      t1, '/'
     sb      t1, 0(t0)
     sb      zero, 1(t0)
 
-    la      t0, t3_cap_len
-    sw      zero, 0(t0)
-    la      t0, t3_cap_buf
-    sb      zero, 0(t0)
-
-    /* Walk script line by line */
-.Lrc_line_loop:
-    lbu     t0, 0(s1)
-    beqz    t0, .Lrc_verify
-
-    /* Extract one line into t3_line_buf (stripping '\r') */
+    /* ------------------------------------------------------------------------
+     * Inter-command loop: skip blank / '#' lines until next '>' command or EOF
+     * ------------------------------------------------------------------------ */
+.Lrc_find_cmd:
     mv      a0, s1
     la      a1, t3_line_buf
     li      a2, T3_LINE_BUF_SIZE
     call    t3_next_line
-    mv      s1, a0                      /* advance script cursor */
+    beqz    a1, .Lrc_done               /* reached EOF cleanly */
+    mv      s1, a0
+    addi    s2, s2, 1                   /* 1-based line number */
 
-    /* Skip blank or '#' comment lines */
+    /* Command line starts with '>' at column 0 */
     la      t0, t3_line_buf
+    lbu     t1, 0(t0)
+    li      t2, '>'
+    beq     t1, t2, .Lrc_exec_cmd
+
+    /* Otherwise allow blank lines or '#' comment lines between commands */
 .Lrc_skip_ws:
     lbu     t1, 0(t0)
     li      t2, ' '
@@ -127,36 +124,41 @@ t3_run_case:
     addi    t0, t0, 1
     j       .Lrc_skip_ws
 2:
-    beqz    t1, .Lrc_line_loop
+    beqz    t1, .Lrc_find_cmd           /* blank line */
     li      t2, '#'
-    beq     t1, t2, .Lrc_line_loop
+    beq     t1, t2, .Lrc_find_cmd       /* comment line */
 
-    /* Echo "> <line>\n" into capture buffer */
-    la      a0, str_t3_prompt
-    call    t3_capture_puts
-    la      a0, t3_line_buf
-    call    t3_capture_puts
-    la      a0, str_t3_nl
-    call    t3_capture_puts
+    /* Unexpected non-command line after previous command output ended */
+    mv      a0, s0                      /* name */
+    mv      a1, s2                      /* line_num */
+    la      a2, t3_line_buf             /* expected */
+    la      a3, str_t3_no_more_out      /* actual */
+    j       t3_fail_mismatch
 
-    /* Tokenize t3_line_buf into t3_tok_buf + t3_argv */
-    la      a0, t3_line_buf
+    /* ------------------------------------------------------------------------
+     * Execute command (`t3_line_buf + 1`), capturing output into `t3_cap_buf`
+     * ------------------------------------------------------------------------ */
+.Lrc_exec_cmd:
+    la      t0, t3_cap_len
+    sw      zero, 0(t0)
+    la      t0, t3_cap_buf
+    sb      zero, 0(t0)
+
+    la      a0, t3_line_buf + 1
     la      a1, t3_tok_buf
     la      a2, t3_argv
     call    t3_split_ws
     mv      s3, a0                      /* argc */
-    beqz    s3, .Lrc_line_loop
+    beqz    s3, .Lrc_find_cmd
 
-    /* Lookup argv[0] in command dispatch table */
     la      t0, t3_argv
     lw      a0, 0(t0)                   /* argv[0] */
     call    t3_lookup_cmd
     bnez    a0, .Lrc_dispatch
 
-    /* Unknown command in test script -> fail immediately */
     la      a0, str_t3_err_cmd
-    li      a1, 0
-    li      a2, 1
+    mv      a1, s2
+    li      a2, 0
     j       test_fail
 
 .Lrc_dispatch:
@@ -169,10 +171,10 @@ t3_run_case:
     la      a4, t3_tool_ops
     call    test_abi_call
 
-    beqz    a0, .Lrc_line_loop
+    beqz    a0, .Lrc_verify_cmd
 
-    /* Non-zero exit status: emit DOS's message and continue script */
-    mv      s3, a0                      /* save exit status */
+    /* Non-zero exit status: emit DOS's message into capture buffer */
+    mv      s3, a0
     la      a0, str_t3_exit_nz
     call    t3_capture_puts
     bgez    s3, .Lrc_exit_pos
@@ -186,20 +188,53 @@ t3_run_case:
     call    dos_util_print_u32
     la      a0, str_t3_nl
     call    t3_capture_puts
-    j       .Lrc_line_loop
 
-.Lrc_verify:
-    /* Check buffer canaries before comparing transcript */
+    /* ------------------------------------------------------------------------
+     * Strict line-by-line verification of this command's captured output
+     * ------------------------------------------------------------------------ */
+.Lrc_verify_cmd:
+    la      s3, t3_cap_buf              /* actual output cursor */
+
+.Lrc_match_loop:
+    mv      a0, s3
+    la      a1, t3_act_line
+    li      a2, T3_LINE_BUF_SIZE
+    call    t3_next_line
+    beqz    a1, .Lrc_find_cmd           /* all actual output lines matched! */
+    mv      s3, a0
+
+    /* Read next script line verbatim (hard-matches blank & '#' lines) */
+    mv      a0, s1
+    la      a1, t3_exp_line
+    li      a2, T3_LINE_BUF_SIZE
+    call    t3_next_line
+    beqz    a1, .Lrc_exp_eof
+    mv      s1, a0
+    addi    s2, s2, 1
+
+    la      a0, t3_act_line
+    la      a1, t3_exp_line
+    call    str_eq
+    bnez    a0, .Lrc_match_loop
+
+    mv      a0, s0                      /* name */
+    mv      a1, s2                      /* line_num */
+    la      a2, t3_exp_line             /* expected */
+    la      a3, t3_act_line             /* actual */
+    j       t3_fail_mismatch
+
+.Lrc_exp_eof:
+    addi    s2, s2, 1
+    mv      a0, s0
+    mv      a1, s2
+    la      a2, str_t3_eof
+    la      a3, t3_act_line
+    j       t3_fail_mismatch
+
+.Lrc_done:
     la      a0, tbl_t3_canaries
     call    test_canary_check_table
 
-    /* Compare captured transcript against golden expect */
-    mv      a0, s0                      /* name */
-    la      a1, t3_cap_buf              /* actual */
-    mv      a2, s2                      /* expect */
-    call    t3_compare_transcript
-
-    /* Pass! */
     mv      a0, s0
     call    test_pass
 
@@ -213,8 +248,46 @@ t3_run_case:
 .size t3_run_case, . - t3_run_case
 
 /* ============================================================================
+ * Internal: t3_fail_mismatch(a0 = name, a1 = line_num, a2 = exp, a3 = got)
+ *   Prints detailed decimal line-number mismatch diagnostics and halts via
+ *   `test_fail`. Does not return.
+ * ============================================================================ */
+.type   t3_fail_mismatch, @function
+t3_fail_mismatch:
+    mv      s0, a0
+    mv      s1, a1
+    mv      s2, a2
+    mv      s3, a3
+
+    la      a0, str_t3_mm_hdr
+    call    test_puts
+    mv      a0, s0
+    call    test_puts
+    la      a0, str_t3_mm_line
+    call    test_puts
+    mv      a0, s1
+    la      a1, test_puts
+    call    dos_util_print_u32
+    la      a0, str_t3_mm_exp
+    call    test_puts
+    mv      a0, s2
+    call    test_puts
+    la      a0, str_t3_mm_got
+    call    test_puts
+    mv      a0, s3
+    call    test_puts
+    la      a0, str_t3_nl
+    call    test_puts
+
+    mv      a0, s0
+    mv      a1, s1
+    li      a2, 0
+    j       test_fail
+.size t3_fail_mismatch, . - t3_fail_mismatch
+
+/* ============================================================================
  * Internal: t3_capture_puts(a0 = cstr) -> a0 = ERR_OK
- *   Appends `cstr` into `t3_cap_buf` (guarded, 16 KB). Fails fatally on overflow.
+ *   Appends `cstr` into `t3_cap_buf` (guarded, 4 KB). Fails fatally on overflow.
  * ============================================================================ */
 .type   t3_capture_puts, @function
 t3_capture_puts:
@@ -248,18 +321,13 @@ t3_capture_puts:
 .size t3_capture_puts, . - t3_capture_puts
 
 /* ============================================================================
- * Internal: t3_noop_yield()
- *   No-op `yield_fn` callback for Tier 3 script tests.
+ * Internal: t3_noop_yield() / t3_noop_set_busy(a0) -> ERR_OK
  * ============================================================================ */
 .type   t3_noop_yield, @function
 t3_noop_yield:
     ret
 .size t3_noop_yield, . - t3_noop_yield
 
-/* ============================================================================
- * Internal: t3_noop_set_busy(a0 = label_or_0) -> a0 = ERR_OK
- *   No-op `set_busy_fn` callback for Tier 3 script tests.
- * ============================================================================ */
 .type   t3_noop_set_busy, @function
 t3_noop_set_busy:
     li      a0, ERR_OK
@@ -396,91 +464,7 @@ t3_lookup_cmd:
 .size t3_lookup_cmd, . - t3_lookup_cmd
 
 /* ============================================================================
- * Internal: t3_compare_transcript(a0 = name, a1 = actual, a2 = expect)
- *   Compares `actual` and `expect` line by line (ignoring '\r'). On mismatch,
- *   prints the failing line number plus expected vs actual line and halts via
- *   `test_fail`.
- * ============================================================================ */
-.type   t3_compare_transcript, @function
-t3_compare_transcript:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)                  /* name */
-    sw      s1, 20(sp)                  /* actual cursor */
-    sw      s2, 16(sp)                  /* expect cursor */
-    sw      s3, 12(sp)                  /* 1-based line_num */
-    sw      s4, 8(sp)                   /* actual had_line */
-
-    mv      s0, a0
-    mv      s1, a1
-    mv      s2, a2
-    li      s3, 1
-
-.Lct_loop:
-    mv      a0, s1
-    la      a1, t3_act_line
-    li      a2, T3_LINE_BUF_SIZE
-    call    t3_next_line
-    mv      s1, a0
-    mv      s4, a1                      /* actual had_line */
-
-    mv      a0, s2
-    la      a1, t3_exp_line
-    li      a2, T3_LINE_BUF_SIZE
-    call    t3_next_line
-    mv      s2, a0                      /* expect cursor */
-    mv      t0, a1                      /* expect had_line */
-
-    bne     s4, t0, .Lct_mismatch       /* one ended before the other */
-    beqz    s4, .Lct_ok                 /* both reached EOF together */
-
-    la      a0, t3_act_line
-    la      a1, t3_exp_line
-    call    str_eq
-    beqz    a0, .Lct_mismatch
-
-    addi    s3, s3, 1
-    j       .Lct_loop
-
-.Lct_mismatch:
-    la      a0, str_t3_mm_hdr
-    call    test_puts
-    mv      a0, s0
-    call    test_puts
-    la      a0, str_t3_mm_line
-    call    test_puts
-    mv      a0, s3
-    la      a1, test_puts
-    call    dos_util_print_u32
-    la      a0, str_t3_mm_exp
-    call    test_puts
-    la      a0, t3_exp_line
-    call    test_puts
-    la      a0, str_t3_mm_got
-    call    test_puts
-    la      a0, t3_act_line
-    call    test_puts
-    la      a0, str_t3_nl
-    call    test_puts
-
-    mv      a0, s0
-    mv      a1, s3
-    li      a2, 0
-    j       test_fail
-
-.Lct_ok:
-    lw      s4, 8(sp)
-    lw      s3, 12(sp)
-    lw      s2, 16(sp)
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
-    ret
-.size t3_compare_transcript, . - t3_compare_transcript
-
-/* ============================================================================
- * Runner-Local Built-In: t3_cmd_pwd(disk, cwd, argc, argv, puts_fn)
+ * Runner-Local Built-In: t3_cmd_pwd(disk, cwd, argc, argv, ops_ptr)
  * ============================================================================ */
 .type   t3_cmd_pwd, @function
 t3_cmd_pwd:
@@ -517,7 +501,7 @@ t3_cmd_pwd:
 .size t3_cmd_pwd, . - t3_cmd_pwd
 
 /* ============================================================================
- * Runner-Local Built-In: t3_cmd_cd(disk, cwd, argc, argv, puts_fn)
+ * Runner-Local Built-In: t3_cmd_cd(disk, cwd, argc, argv, ops_ptr)
  * ============================================================================ */
 .type   t3_cmd_cd, @function
 t3_cmd_cd:
@@ -600,7 +584,7 @@ t3_cmd_cd:
 .size t3_cmd_cd, . - t3_cmd_cd
 
 /* ============================================================================
- * Dispatch Table, Test Case Table & Embedded Plain-Text Scripts
+ * Dispatch Table, Test Case Table & Embedded Unified `.script` Files
  * ============================================================================ */
 .section .rodata
 
@@ -626,11 +610,11 @@ tbl_t3_cmds:
 
 .balign 4
 tbl_tier3_cases:
-    .word   str_case_01, script_01_basic,     expect_01_basic
-    .word   str_case_02, script_02_cp_mv,     expect_02_cp_mv
-    .word   str_case_03, script_03_errors,    expect_03_errors
-    .word   str_case_04, script_04_rec_multi, expect_04_rec_multi
-    .word   0,           0,                   0
+    .word   str_case_01, script_01_basic
+    .word   str_case_02, script_02_cp_mv
+    .word   str_case_03, script_03_errors
+    .word   str_case_04, script_04_rec_multi
+    .word   0,           0
 
 .balign 4
 tbl_t3_canaries:
@@ -657,7 +641,6 @@ str_case_03:            .asciz "Tier 3.3: error paths, guards, and non-zero exit
 str_case_04:            .asciz "Tier 3.4: recursive rm -r, cp, O(1) mv, multi-arg fail-fast"
 
 str_t3_vol_label:       .asciz "T3TEST"
-str_t3_prompt:          .asciz "> "
 str_t3_nl:              .asciz "\n"
 str_t3_exit_nz:         .asciz "Exited with non-zero error status "
 str_t3_usage_pwd:       .asciz "Usage: pwd\n"
@@ -671,6 +654,8 @@ str_t3_mm_hdr:          .asciz "\n[FAIL] Tier 3 transcript mismatch in "
 str_t3_mm_line:         .asciz " at line "
 str_t3_mm_exp:          .asciz "\n  exp: "
 str_t3_mm_got:          .asciz "\n  got: "
+str_t3_no_more_out:     .asciz "<no more output>"
+str_t3_eof:             .asciz "<EOF>"
 
 str_can_cap:            .asciz "t3_cap_buf canary"
 str_can_cwd:            .asciz "t3_cwd canary"
@@ -680,29 +665,17 @@ str_can_tok:            .asciz "t3_tok_buf canary"
 script_01_basic:
     .incbin "tests/01_basic.script"
     .byte   0
-expect_01_basic:
-    .incbin "tests/01_basic.expect"
-    .byte   0
 
 script_02_cp_mv:
     .incbin "tests/02_cp_mv.script"
-    .byte   0
-expect_02_cp_mv:
-    .incbin "tests/02_cp_mv.expect"
     .byte   0
 
 script_03_errors:
     .incbin "tests/03_errors.script"
     .byte   0
-expect_03_errors:
-    .incbin "tests/03_errors.expect"
-    .byte   0
 
 script_04_rec_multi:
     .incbin "tests/04_recursive_multi.script"
-    .byte   0
-expect_04_rec_multi:
-    .incbin "tests/04_recursive_multi.expect"
     .byte   0
 
 /* ============================================================================

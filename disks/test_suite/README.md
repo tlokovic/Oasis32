@@ -20,8 +20,8 @@
    * If no SD card is present, `BIOS_SD_INIT` fails, or `LBA 0` does not match `test_suite`, Tiers 2 and 3 are cleanly skipped (`[SKIP]`), a Tier-1-passed summary is printed, the **Green LED** lights, and the runner halts without writing any SD sectors.
 
 3. **Tier 3 — Script-Driven DOS File Tool Integration Tests (safety-gated):**
-   * `lib/dos/src/dos_tools_test.S` (`test_dos_tools_tier3`) executing plain-text `.script`/`.expect` transcripts under `lib/dos/tests/` via `.incbin`.
-   * Formats a fresh 256-sector OAFS volume at `LBA 2048` per test case, invokes `dos_tool_*` (`ls`, `rm`, `mkdir`, `rmdir`, `cat`, `touch`, `cp`, `mv`) plus runner-local `cd`/`pwd` through `test_abi_call`, captures output into a canary-guarded RAM buffer, and compares line-by-line against the golden transcript.
+   * `lib/dos/src/dos_tools_test.S` (`test_dos_tools_tier3`) executing unified doctest-style `.script` transcripts under `lib/dos/tests/` via `.incbin` (`>` lines run commands; following lines are verbatim expected output; blank/`#` lines are skipped between commands).
+   * Formats a fresh 256-sector OAFS volume at `LBA 2048` per test case, invokes `dos_tool_*` (`ls`, `rm`, `mkdir`, `rmdir`, `cat`, `touch`, `cp`, `mv`) plus runner-local `cd`/`pwd` through `test_abi_call`, captures one command's output at a time into a 4 KB canary-guarded RAM buffer, and verifies line-by-line immediately after each command.
 
 ---
 

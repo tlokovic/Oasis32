@@ -1,63 +1,152 @@
 # Tier 3.3: Error paths, guards, and non-zero exit statuses
-mkdir d1
-mkdir d1/sub
-mkdir d2
-touch f1.txt hello
-touch d1/inner.txt data
+> mkdir d1
+> mkdir d1/sub
+> mkdir d2
+> touch f1.txt hello
+> touch d1/inner.txt data
 
 # Usage errors
-ls -z
-ls a b
-rm
-rm -r
-rm -z f1.txt
-mkdir
-rmdir
-cat
-touch
-touch a b c
-cp a
-mv a
-cd a b
-pwd extra
+> ls -z
+Usage: ls [-l] [path]
+Exited with non-zero error status 1
+> ls a b
+Usage: ls [-l] [path]
+Exited with non-zero error status 1
+> rm
+Usage: rm [-r] <path ...>
+Exited with non-zero error status 1
+> rm -r
+Usage: rm [-r] <path ...>
+Exited with non-zero error status 1
+> rm -z f1.txt
+Usage: rm [-r] <path ...>
+Exited with non-zero error status 1
+> mkdir
+Usage: mkdir <path>
+Exited with non-zero error status 1
+> rmdir
+Usage: rmdir <path>
+Exited with non-zero error status 1
+> cat
+Usage: cat <path>
+Exited with non-zero error status 1
+> touch
+Usage: touch <path> [content]
+Exited with non-zero error status 1
+> touch a b c
+Usage: touch <path> [content]
+Exited with non-zero error status 1
+> cp a
+Usage: cp <src ...> <dst>
+Exited with non-zero error status 1
+> mv a
+Usage: mv <src ...> <dst>
+Exited with non-zero error status 1
+> cd a b
+Usage: cd [path]
+Exited with non-zero error status 1
+> pwd extra
+Usage: pwd
+Exited with non-zero error status 1
 
 # Not found errors
-ls /nope
-cat /nope
-rm /nope
-rmdir /nope
-cp /nope /x
-mv /nope /x
-cd /nope
+> ls /nope
+Not found.
+Exited with non-zero error status 1
+> cat /nope
+Not found.
+Exited with non-zero error status 1
+> rm /nope
+Not found.
+Exited with non-zero error status 1
+> rmdir /nope
+Not found.
+Exited with non-zero error status 1
+> cp /nope /x
+Not found.
+Exited with non-zero error status 1
+> mv /nope /x
+Not found.
+Exited with non-zero error status 1
+> cd /nope
+Not found.
+Exited with non-zero error status 1
 
 # Type mismatch & multi-arg destination errors
-cat d1
-rm d1
-rmdir f1.txt
-touch d1
-touch d1 hello
-cd f1.txt
-cp d1 f1.txt
-cp f1.txt d1/inner.txt f1.txt
-mv f1.txt d1/inner.txt f1.txt
+> cat d1
+Is a directory.
+Exited with non-zero error status 1
+> rm d1
+Is a directory (use 'rm -r' or 'rmdir').
+Exited with non-zero error status 1
+> rmdir f1.txt
+Not a directory (use 'rm' for files).
+Exited with non-zero error status 1
+> touch d1
+Is a directory.
+Exited with non-zero error status 1
+> touch d1 hello
+Is a directory.
+Exited with non-zero error status 1
+> cd f1.txt
+Not a directory.
+Exited with non-zero error status 1
+> cp d1 f1.txt
+Not a directory.
+Exited with non-zero error status 1
+> cp f1.txt d1/inner.txt f1.txt
+Destination must be a directory.
+Exited with non-zero error status 1
+> mv f1.txt d1/inner.txt f1.txt
+Destination must be a directory.
+Exited with non-zero error status 1
 
 # Exists / not-empty / self-copy / subtree-cycle / root guards
-mkdir d1
-rmdir d1
-cp f1.txt f1.txt
-cp d1/inner.txt d1
-cp d1 d1
-cp d1 d1/sub
-mv d1 d1/sub
-mv / /x
-rm -r /
+> mkdir d1
+Already exists.
+Exited with non-zero error status 1
+> rmdir d1
+Directory not empty.
+Exited with non-zero error status 1
+> cp f1.txt f1.txt
+Source and destination are the same file.
+Exited with non-zero error status 1
+> cp d1/inner.txt d1
+Source and destination are the same file.
+Exited with non-zero error status 1
+> cp d1 d1
+Cannot copy a directory into itself.
+Exited with non-zero error status 1
+> cp d1 d1/sub
+Cannot copy a directory into itself.
+Exited with non-zero error status 1
+> mv d1 d1/sub
+Cannot move a directory into itself.
+Exited with non-zero error status 1
+> mv / /x
+Invalid path or argument.
+Exited with non-zero error status 1
+> rm -r /
+Invalid path or argument.
+Exited with non-zero error status 1
 
 # CWD and ancestor guards
-cd d1/sub
-rmdir .
-rm -r /d1
-rm -r .
-mv /d1 /d1_renamed
-mv /d1/sub /d1/sub_renamed
-cd
-pwd
+> cd d1/sub
+> rmdir .
+Cannot remove current directory.
+Exited with non-zero error status 1
+> rm -r /d1
+Cannot remove current directory.
+Exited with non-zero error status 1
+> rm -r .
+Cannot remove current directory.
+Exited with non-zero error status 1
+> mv /d1 /d1_renamed
+Cannot move current directory.
+Exited with non-zero error status 1
+> mv /d1/sub /d1/sub_renamed
+Cannot move current directory.
+Exited with non-zero error status 1
+> cd
+> pwd
+/

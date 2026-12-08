@@ -124,6 +124,13 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - Advance `<spinner>` through `|`, `/`, `-`, `\` on a time-based cadence (e.g. ~125 ms via `BIOS_TIME_US`) inside `dos_poll_ui` whenever the running program calls `DOS_SYS_YIELD`.
   - Add `set_busy_fn (+8)` to `dos_tool_ops` (production: `DOS_UI_SET_BUSY_PROMPT`; `test_suite`: no-op) for tools that want custom phase labels (e.g. `"copying"`, `"removing"`).
   - Update `docs/helpfiles/dos-abi.txt` and `docs/helpfiles/dos.txt`.
+- [x] **Unify Tier 3 `.script`/`.expect` pairs into single interleaved `.script` transcript files**
+  - Eliminate separate `.expect` files (`lib/dos/tests/*.expect`) and combine commands + expected output into single `.script` files (doctest style):
+    - Lines starting with `> ` (or `>`) invoke the command; lines immediately following a command are the verbatim expected output of that command.
+    - **Strict output matching:** While the command's captured output still has lines remaining, match the next `.script` line verbatim (hard-matching blank lines and `#` lines inside output).
+    - **Inter-command trivia:** Only *after* a command's output is fully matched (or before the first command) are zero or more blank lines and `#` comment lines skipped until the next `>` command or EOF; any other unexpected line fails immediately with the 1-based `.script` line number, expected line, and actual line.
+  - Shrink `t3_cap_buf` from 16 KB to a single-command buffer (e.g. 2–4 KB) since output is verified and reset after each command (and no command echo is needed in the capture buffer).
+  - Convert `01_basic`, `02_cp_mv`, `03_errors`, and `04_recursive_multi` to the unified `.script` format and update `disks/test_suite/CMakeLists.txt` and `README.md`.
 - [ ] **Multi-segment `*` wildcard globbing (`lib/glob`, integrated into `ls`, `rm`, `cp`, `mv`)**
   - **Program-side expansion (DOS/Windows model):** Shell continues passing `argv` verbatim (0 B resident DOS kernel impact). With RAM pressure removed from externalized `/dos/bin/*` tools, lift the earlier leaf-only restriction to support multi-segment wildcards (e.g., `/a/*/b/*`) up to a bounded wildcard depth (e.g., `GLOB_MAX_WILDCARDS = 4`).
   - **`lib/glob` (`oasis32_glob`, Tier 1 + Tier 2 tested):**
