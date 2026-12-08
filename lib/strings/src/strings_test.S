@@ -24,6 +24,10 @@ test_strings_unit:
     sw      ra, 28(sp)
     sw      s0, 24(sp)
 
+    la      a0, stest_buf
+    li      a1, 64
+    call    test_canary_init
+
     /* ------------------------------------------------------------------------
      * 8.1 — str_len
      * ------------------------------------------------------------------------ */
@@ -81,23 +85,43 @@ test_strings_unit:
      * 8.3 — str_copy
      * ------------------------------------------------------------------------ */
     la      a0, stest_buf
+    li      a1, 6
+    call    test_canary_init
+
+    la      a0, stest_buf
     la      a1, str_s_hello
     li      a2, 6                       /* exact fit for "hello\0" */
     TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, 5, str_s8_cp_exact
+    la      a0, stest_buf
+    li      a1, 6
+    la      a2, str_s8_can_cp6
+    call    test_canary_check
     la      a0, stest_buf
     la      a1, str_s_hello
     la      a2, str_s8_cp_exact_str
     call    test_assert_streq
 
     la      a0, stest_buf
+    li      a1, 5
+    call    test_canary_init
+
+    la      a0, stest_buf
     la      a1, str_s_hello
     li      a2, 5                       /* off-by-one -> STR_ERR_TOO_LONG */
     TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_cp_long
+    la      a0, stest_buf
+    li      a1, 5
+    la      a2, str_s8_can_cp5
+    call    test_canary_check
     la      t0, stest_buf
     lbu     t0, 4(t0)                   /* must still NUL-terminate */
     TEST_ASSERT_EQ_IMM t0, 0, str_s8_cp_long_nul
+
+    la      a0, stest_buf
+    li      a1, 64
+    call    test_canary_init
 
     li      a0, 0
     la      a1, str_s_hello
@@ -173,21 +197,41 @@ test_strings_unit:
     la      a2, str_s8_dec42_str
     call    test_assert_streq
 
+    la      a0, stest_buf
+    li      a1, 11
+    call    test_canary_init
+
     li      a0, 0xFFFFFFFF              /* 4294967295 (10 digits) */
     la      a1, stest_buf
     li      a2, 11                      /* exact fit */
     TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, 10, str_s8_decmax_len
     la      a0, stest_buf
+    li      a1, 11
+    la      a2, str_s8_can_dec11
+    call    test_canary_check
+    la      a0, stest_buf
     la      a1, str_s_decmax
     la      a2, str_s8_decmax_str
     call    test_assert_streq
+
+    la      a0, stest_buf
+    li      a1, 10
+    call    test_canary_init
 
     li      a0, 0xFFFFFFFF
     la      a1, stest_buf
     li      a2, 10                      /* off-by-one -> STR_ERR_TOO_LONG */
     TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_dec_long
+    la      a0, stest_buf
+    li      a1, 10
+    la      a2, str_s8_can_dec10
+    call    test_canary_check
+
+    la      a0, stest_buf
+    li      a1, 64
+    call    test_canary_init
 
     li      a0, 7
     li      a1, 0
@@ -371,11 +415,23 @@ test_strings_unit:
     TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TRAILING_ESC, str_s8_tok_tr2
 
+    la      a0, stest_buf
+    li      a1, 5
+    call    test_canary_init
+
     la      a0, str_s_hello
     la      a1, stest_buf
     li      a2, 5                       /* "hello" needs 6 */
     TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_tok_long
+    la      a0, stest_buf
+    li      a1, 5
+    la      a2, str_s8_can_tok5
+    call    test_canary_check
+
+    la      a0, stest_buf
+    li      a1, 64
+    call    test_canary_init
 
     li      a0, 0
     la      a1, stest_buf
@@ -394,6 +450,11 @@ test_strings_unit:
     li      a2, 0
     TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_tok_zero
+
+    la      a0, stest_buf
+    li      a1, 64
+    la      a2, str_s8_can_buf
+    call    test_canary_check
 
     la      a0, str_pass_strings
     call    test_pass
@@ -520,11 +581,15 @@ str_s8_tok_long:        .asciz "tok too long"
 str_s8_tok_nullc:       .asciz "tok cursor=NULL"
 str_s8_tok_nullb:       .asciz "tok buf=NULL"
 str_s8_tok_zero:        .asciz "tok size=0"
+str_s8_can_cp6:         .asciz "canary: str_copy(6)"
+str_s8_can_cp5:         .asciz "canary: str_copy(5)"
+str_s8_can_dec11:       .asciz "canary: dec(11)"
+str_s8_can_dec10:       .asciz "canary: dec(10)"
+str_s8_can_tok5:        .asciz "canary: tok(5)"
+str_s8_can_buf:         .asciz "canary: stest_buf"
 
 /* ============================================================================
- * BSS Buffer
+ * BSS Buffer (guarded with 16-byte pre/post canaries)
  * ============================================================================ */
 .section .bss
-.balign 4
-stest_buf:
-    .space  64
+TEST_GUARDED_BUF stest_buf, 64

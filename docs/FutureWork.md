@@ -29,8 +29,10 @@ This document tracks cross-cutting engineering improvements, testability/decompo
     - Save caller's `ra`, `sp`, and `s0`–`s11` into a 4-frame static save stack in `.bss` (`4 × 56 B = 224 B`, immune to `sp` corruption and safely reentrant up to 4 levels deep with overflow check).
     - Preload `s0`–`s11` with 12 distinct 32-bit sentinels (`0xA5500000`..`0xA55B000B`) and assert all 12 plus `sp` return unchanged; for `TEST_ECALL`, also preload and assert `ra` (`0xA55E000E`) returns unchanged per the BIOS/OS `ecall` contract.
   - Convert library-under-test calls across `strings_test.S`, `path_test.S`, `font_test.S`, and `oafs_sd_test.S` to `TEST_CALL`, and direct BIOS syscalls in `oafs_sd_test.S` to `TEST_ECALL`.
-- [ ] **Add buffer guard/canary bytes around test output buffers**
-  - Output buffers in `oafs_sd_test.S`, `path_test.S`, and `strings_test.S` are adjacent `.space` blocks in `.bss` with no pre/post canaries to catch off-by-one or NUL-terminator overwrites.
+- [x] **Add buffer guard/canary bytes around test output buffers**
+  - Output buffers in `oafs_sd_test.S`, `path_test.S`, `strings_test.S`, and `font_test.S` are adjacent `.space` blocks in `.bss` with no pre/post canaries to catch off-by-one or NUL-terminator overwrites.
+  - Add `TEST_GUARDED_BUF name, size` (`16 B` pre-canary + `size` payload + `16 B` post-canary, 16-byte aligned, sentinel `0xDD`) in `lib/test_harness/include/test_harness.h`, plus `test_canary_init`, `test_canary_check`, `test_canary_init_table`, and `test_canary_check_table` in `lib/test_harness/src/test_canary.S`.
+  - Guard all `.bss` test buffers across `strings_test.S`, `path_test.S`, `font_test.S`, and `oafs_sd_test.S`, including tight runtime sub-buffer canary checks (`size = dst_size`) on exact-fit / `TOO_LONG` boundary tests in `strings_test.S` and `path_test.S`.
 - [ ] **Close edge-case gaps in existing tests**
   - `strings_test.S`: `str_copy` empty `""` / `dst_size == 1` / truncated prefix content; `str_toupper`/`str_tolower` ASCII boundary chars (`@`, `[`, `` ` ``, `{`, `0x80+`); `str_u32_to_dec` `dst_size == 1`/`2`, powers of 10, `0x7FFFFFFF`/`0x80000000`; `str_tokenize_next` exact-fit `out_size == len + 1`, `out_size == 1`, adjacent `""""`, trailing whitespace.
   - `path_test.S`: exact `PATH_MAX` (255-char) valid path, `dst_size == 1`, `src == NULL` on `path_normalize`, empty `""` and in-place aliasing on `path_resolve`, relative paths without leading `'/'` on `path_next_component`.

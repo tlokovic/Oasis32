@@ -51,14 +51,40 @@ test_oafs_sd:
     j       test_fail
 
 .Lrun_sd_phases:
+    la      a0, tbl_oafs_canaries
+    call    test_canary_init_table
+
     call    test_phase1_volume
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     call    test_phase2_file_io
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     call    test_phase3_directory
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     call    test_phase4_subdirs
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     call    test_phase5_no_space
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     call    test_phase6_invalid_args
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     call    test_phase7_path_oafs
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     call    test_phase9_multi_vol_ro
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
 
     lw      ra, 12(sp)
     addi    sp, sp, 16
@@ -2555,60 +2581,66 @@ str_a6_del_file:        .asciz "P7 A.6 delete file.txt"
 str_a6_del_p2:          .asciz "P7 A.6 delete /p1/p2"
 str_a6_del_p1:          .asciz "P7 A.6 delete /p1"
 
+/* --- Canary Table & Labels --- */
+str_o_can_disk_a:       .asciz "canary: disk_a"
+str_o_can_disk_b:       .asciz "canary: disk_b"
+str_o_can_root_file:    .asciz "canary: root_file"
+str_o_can_file_a:       .asciz "canary: file_a"
+str_o_can_file_b:       .asciz "canary: file_b"
+str_o_can_sub_file:     .asciz "canary: sub_file"
+str_o_can_pdir:         .asciz "canary: ptest_dir_file"
+str_o_can_pleaf:        .asciz "canary: ptest_leaf_file"
+str_o_can_ptmp:         .asciz "canary: ptest_tmp_file"
+str_o_can_pcomp:        .asciz "canary: ptest_comp_buf"
+str_o_can_pbuf_a:       .asciz "canary: ptest_buf_a"
+str_o_can_pbuf_b:       .asciz "canary: ptest_buf_b"
+str_o_can_scratch:      .asciz "canary: scratch_sector"
+str_o_can_io:           .asciz "canary: io_buf"
+str_o_can_name:         .asciz "canary: name_buf"
+str_o_can_label:        .asciz "canary: label_buf"
+
+.balign 4
+tbl_oafs_canaries:
+    .word   disk_a,          OAFS_DISK_SIZE,      str_o_can_disk_a
+    .word   disk_b,          OAFS_DISK_SIZE,      str_o_can_disk_b
+    .word   root_file,       OAFS_FILE_SIZE,      str_o_can_root_file
+    .word   file_a,          OAFS_FILE_SIZE,      str_o_can_file_a
+    .word   file_b,          OAFS_FILE_SIZE,      str_o_can_file_b
+    .word   sub_file,        OAFS_FILE_SIZE,      str_o_can_sub_file
+    .word   ptest_dir_file,  OAFS_FILE_SIZE,      str_o_can_pdir
+    .word   ptest_leaf_file, OAFS_FILE_SIZE,      str_o_can_pleaf
+    .word   ptest_tmp_file,  OAFS_FILE_SIZE,      str_o_can_ptmp
+    .word   ptest_comp_buf,  64,                  str_o_can_pcomp
+    .word   ptest_buf_a,     320,                 str_o_can_pbuf_a
+    .word   ptest_buf_b,     320,                 str_o_can_pbuf_b
+    .word   scratch_sector,  SD_SECTOR_SIZE,      str_o_can_scratch
+    .word   io_buf,          2048,                str_o_can_io
+    .word   name_buf,        OAFS_NAME_BUF_SIZE,  str_o_can_name
+    .word   label_buf,       OAFS_LABEL_BUF_SIZE, str_o_can_label
+    .word   0
+
 
 /* ============================================================================
- * Uninitialized Test Buffers (`.bss`, zeroed at startup)
+ * Uninitialized Test Buffers (`.bss`, guarded with 16-byte pre/post canaries)
  * ============================================================================ */
 .section .bss
 
-.balign 4
-disk_a:
-    .space  OAFS_DISK_SIZE
-.balign 4
-disk_b:
-    .space  OAFS_DISK_SIZE
+TEST_GUARDED_BUF disk_a,          OAFS_DISK_SIZE
+TEST_GUARDED_BUF disk_b,          OAFS_DISK_SIZE
 
-.balign 4
-root_file:
-    .space  OAFS_FILE_SIZE
-.balign 4
-file_a:
-    .space  OAFS_FILE_SIZE
-.balign 4
-file_b:
-    .space  OAFS_FILE_SIZE
-.balign 4
-sub_file:
-    .space  OAFS_FILE_SIZE
+TEST_GUARDED_BUF root_file,       OAFS_FILE_SIZE
+TEST_GUARDED_BUF file_a,          OAFS_FILE_SIZE
+TEST_GUARDED_BUF file_b,          OAFS_FILE_SIZE
+TEST_GUARDED_BUF sub_file,        OAFS_FILE_SIZE
 
-.balign 4
-ptest_dir_file:
-    .space  OAFS_FILE_SIZE
-.balign 4
-ptest_leaf_file:
-    .space  OAFS_FILE_SIZE
-.balign 4
-ptest_tmp_file:
-    .space  OAFS_FILE_SIZE
-.balign 4
-ptest_comp_buf:
-    .space  64
-.balign 4
-ptest_buf_a:
-    .space  320
-.balign 4
-ptest_buf_b:
-    .space  320
+TEST_GUARDED_BUF ptest_dir_file,  OAFS_FILE_SIZE
+TEST_GUARDED_BUF ptest_leaf_file, OAFS_FILE_SIZE
+TEST_GUARDED_BUF ptest_tmp_file,  OAFS_FILE_SIZE
+TEST_GUARDED_BUF ptest_comp_buf,  64
+TEST_GUARDED_BUF ptest_buf_a,     320
+TEST_GUARDED_BUF ptest_buf_b,     320
 
-.balign 4
-scratch_sector:
-    .space  SD_SECTOR_SIZE
-.balign 4
-io_buf:
-    .space  2048
-.balign 4
-name_buf:
-    .space  OAFS_NAME_BUF_SIZE
-.balign 4
-label_buf:
-    .space  OAFS_LABEL_BUF_SIZE
+TEST_GUARDED_BUF scratch_sector,  SD_SECTOR_SIZE
+TEST_GUARDED_BUF io_buf,          2048
+TEST_GUARDED_BUF name_buf,        OAFS_NAME_BUF_SIZE
+TEST_GUARDED_BUF label_buf,       OAFS_LABEL_BUF_SIZE

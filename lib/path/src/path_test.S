@@ -37,6 +37,9 @@ test_path_unit:
     sw      s3, 12(sp)
     sw      s4, 8(sp)
 
+    la      a0, tbl_path_canaries
+    call    test_canary_init_table
+
     /* ------------------------------------------------------------------------
      * A.1 — path_is_absolute
      * ------------------------------------------------------------------------ */
@@ -197,22 +200,39 @@ test_path_unit:
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a3_zero_sz
 
     /* Exact-fit dst_size == out_len + 1 ("/a/c" len 4, dst_size = 5) -> 4 */
+    la      a0, ptest_buf_a
+    li      a1, 5
+    call    test_canary_init
     la      a0, str_n_abs_mix
     la      a1, ptest_buf_a
     li      a2, 5
     TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, 4, str_a3_exact_fit
     la      a0, ptest_buf_a
+    li      a1, 5
+    la      a2, str_p_can_norm5
+    call    test_canary_check
+    la      a0, ptest_buf_a
     la      a1, str_exp_ac
     la      a2, str_a3_exact_str
     call    test_assert_streq
 
     /* Off-by-one dst_size == out_len ("/a/c" len 4, dst_size = 4) -> TOO_LONG */
+    la      a0, ptest_buf_a
+    li      a1, 4
+    call    test_canary_init
     la      a0, str_n_abs_mix
     la      a1, ptest_buf_a
     li      a2, 4
     TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a3_off_by_one
+    la      a0, ptest_buf_a
+    li      a1, 4
+    la      a2, str_p_can_norm4
+    call    test_canary_check
+    la      a0, ptest_buf_a
+    li      a1, 320
+    call    test_canary_init
 
     /* Output > PATH_MAX (255) even with dst_size = 300 -> PATH_ERR_TOO_LONG */
     /* Build 7 segments of "/<39 'x'>" = 7 * 40 = 280 chars in ptest_long_buf */
@@ -282,6 +302,9 @@ test_path_unit:
 
 .La4_extra:
     /* Exact-fit when base_abs ("/a/b/c", len 6) > resolved ("/x", len 2) */
+    la      a0, ptest_buf_a
+    li      a1, 3
+    call    test_canary_init
     la      a0, str_r_abc
     la      a1, str_r_up2_x
     la      a2, ptest_buf_a
@@ -289,9 +312,16 @@ test_path_unit:
     TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, 2, str_a4_shrink_len
     la      a0, ptest_buf_a
+    li      a1, 3
+    la      a2, str_p_can_res3
+    call    test_canary_check
+    la      a0, ptest_buf_a
     la      a1, str_exp_x
     la      a2, str_a4_shrink_str
     call    test_assert_streq
+    la      a0, ptest_buf_a
+    li      a1, 320
+    call    test_canary_init
 
     /* Relative base_abs -> ERR_INVALID_ARG */
     la      a0, str_r_rel_base
@@ -331,12 +361,22 @@ test_path_unit:
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_zero_sz
 
     /* dst_size too small: "/usr/bin/ls" (len 11) into dst_size = 11 -> TOO_LONG */
+    la      a0, ptest_buf_a
+    li      a1, 11
+    call    test_canary_init
     la      a0, str_r_usrbin
     la      a1, str_r_ls
     la      a2, ptest_buf_a
     li      a3, 11
     TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a4_small_dst
+    la      a0, ptest_buf_a
+    li      a1, 11
+    la      a2, str_p_can_res11
+    call    test_canary_check
+    la      a0, ptest_buf_a
+    li      a1, 320
+    call    test_canary_init
 
     /* Combined length > PATH_MAX (255): 240-byte base + 20-byte rel -> TOO_LONG */
     /* Truncate ptest_long_buf at 240 bytes (6 * 40) */
@@ -456,18 +496,35 @@ test_path_unit:
     call    test_assert_streq
 
     /* 47-char component: size 48 succeeds, size 47 -> TOO_LONG */
+    la      a0, ptest_comp_buf
+    li      a1, 48
+    call    test_canary_init
     la      a0, str_p_abs_47
     la      a1, ptest_comp_buf
     li      a2, 48
     TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_47_ok_cur
     TEST_ASSERT_EQ_IMM a1, 47, str_a5_47_ok_len
+    la      a0, ptest_comp_buf
+    li      a1, 48
+    la      a2, str_p_can_c48
+    call    test_canary_check
 
+    la      a0, ptest_comp_buf
+    li      a1, 47
+    call    test_canary_init
     la      a0, str_p_abs_47
     la      a1, ptest_comp_buf
     li      a2, 47
     TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a5_47_small
+    la      a0, ptest_comp_buf
+    li      a1, 47
+    la      a2, str_p_can_c47
+    call    test_canary_check
+    la      a0, ptest_comp_buf
+    li      a1, 64
+    call    test_canary_init
 
     /* 48-char component -> PATH_ERR_TOO_LONG */
     la      a0, str_p_abs_48
@@ -494,6 +551,9 @@ test_path_unit:
     li      a2, 0
     TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a5_zero_sz
+
+    la      a0, tbl_path_canaries
+    call    test_canary_check_table
 
     la      a0, str_pass_path
     call    test_pass
@@ -725,19 +785,30 @@ str_a5_null_cur:        .asciz "A.5 cursor=NULL"
 str_a5_null_dst:        .asciz "A.5 dst=NULL"
 str_a5_zero_sz:         .asciz "A.5 size=0"
 
+str_p_can_norm5:        .asciz "canary: path_normalize(5)"
+str_p_can_norm4:        .asciz "canary: path_normalize(4)"
+str_p_can_res3:         .asciz "canary: path_resolve(3)"
+str_p_can_res11:        .asciz "canary: path_resolve(11)"
+str_p_can_c48:          .asciz "canary: path_next_comp(48)"
+str_p_can_c47:          .asciz "canary: path_next_comp(47)"
+str_p_can_comp:         .asciz "canary: ptest_comp_buf"
+str_p_can_buf_a:        .asciz "canary: ptest_buf_a"
+str_p_can_buf_b:        .asciz "canary: ptest_buf_b"
+str_p_can_long:         .asciz "canary: ptest_long_buf"
+
+.balign 4
+tbl_path_canaries:
+    .word   ptest_comp_buf, 64,  str_p_can_comp
+    .word   ptest_buf_a,    320, str_p_can_buf_a
+    .word   ptest_buf_b,    320, str_p_can_buf_b
+    .word   ptest_long_buf, 320, str_p_can_long
+    .word   0
+
 /* ============================================================================
- * Uninitialized Test Buffers (`.bss`)
+ * Uninitialized Test Buffers (`.bss`, guarded with 16-byte pre/post canaries)
  * ============================================================================ */
 .section .bss
-.balign 4
-ptest_comp_buf:
-    .space  64
-.balign 4
-ptest_buf_a:
-    .space  320
-.balign 4
-ptest_buf_b:
-    .space  320
-.balign 4
-ptest_long_buf:
-    .space  320
+TEST_GUARDED_BUF ptest_comp_buf, 64
+TEST_GUARDED_BUF ptest_buf_a,    320
+TEST_GUARDED_BUF ptest_buf_b,    320
+TEST_GUARDED_BUF ptest_long_buf, 320

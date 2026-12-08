@@ -22,6 +22,10 @@ test_font_unit:
     sw      ra, 12(sp)
     sw      s0, 8(sp)
 
+    la      a0, font_test_buf
+    li      a1, (FONT_FILE_SIZE + 4)
+    call    test_canary_init
+
     /* ------------------------------------------------------------------------
      * 10.1 — font_write_header: NULL rejected
      * ------------------------------------------------------------------------ */
@@ -210,6 +214,11 @@ test_font_unit:
     TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_final_ok
 
+    la      a0, font_test_buf
+    li      a1, (FONT_FILE_SIZE + 4)
+    la      a2, str_f10_can_buf
+    call    test_canary_check
+
     la      a0, str_phase10_ok
     call    test_pass
 
@@ -251,7 +260,7 @@ str_f10_rsv_5:      .asciz "10.8 reserved[0] != 0"
 str_f10_rsv_6:      .asciz "10.8 reserved[1] != 0"
 str_f10_rsv_7:      .asciz "10.8 reserved[2] != 0"
 str_f10_final_ok:   .asciz "10.8 restored valid"
+str_f10_can_buf:    .asciz "canary: font_test_buf"
 
 .section .bss
-.balign 4
-font_test_buf:      .space (FONT_FILE_SIZE + 4)
+TEST_GUARDED_BUF font_test_buf, (FONT_FILE_SIZE + 4)
