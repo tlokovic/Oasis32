@@ -1,8 +1,8 @@
 /*
  * ============================================================================
- * Oasis32 Font Format Library (`oasis32_font`) — Phase 10 Unit Tests
+ * Oasis32 Font Format Library (`oasis32_font`) — Tier 1 Unit Tests
  * ============================================================================
- * Linked into `disks/oafs_test` (never linked into user tools).
+ * Linked into `disks/test_suite` (never linked into production targets).
  * Covers positive and negative cases for `font_write_header` and
  * `font_validate_buf`, including unaligned buffers, length boundaries,
  * bad magic bytes, unsupported versions, and non-zero reserved bytes.
@@ -11,23 +11,13 @@
 
 #include "abi/bios_abi.h"
 #include "font_format.h"
-
-.macro FASSERT_EQ_IMM got, imm, lbl
-    mv      t5, \got
-    li      t6, \imm
-    beq     t5, t6, 1f
-    la      a0, \lbl
-    mv      a1, t5
-    mv      a2, t6
-    j       test_fail
-1:
-.endm
+#include "test_harness.h"
 
 .section .text
 
-.global test_phase10_font
-.type   test_phase10_font, @function
-test_phase10_font:
+.global test_font_unit
+.type   test_font_unit, @function
+test_font_unit:
     addi    sp, sp, -16
     sw      ra, 12(sp)
     sw      s0, 8(sp)
@@ -37,7 +27,7 @@ test_phase10_font:
      * ------------------------------------------------------------------------ */
     li      a0, 0
     call    font_write_header
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_wh_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_wh_null
 
     /* ------------------------------------------------------------------------
      * 10.2 — font_write_header: valid aligned buffer + exact header bytes
@@ -45,24 +35,24 @@ test_phase10_font:
     la      s0, font_test_buf
     mv      a0, s0
     call    font_write_header
-    FASSERT_EQ_IMM a0, ERR_OK, str_f10_wh_ok
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_wh_ok
 
     lbu     t0, 0(s0)
-    FASSERT_EQ_IMM t0, 'F', str_f10_wh_b0
+    TEST_ASSERT_EQ_IMM t0, 'F', str_f10_wh_b0
     lbu     t0, 1(s0)
-    FASSERT_EQ_IMM t0, 'O', str_f10_wh_b1
+    TEST_ASSERT_EQ_IMM t0, 'O', str_f10_wh_b1
     lbu     t0, 2(s0)
-    FASSERT_EQ_IMM t0, 'N', str_f10_wh_b2
+    TEST_ASSERT_EQ_IMM t0, 'N', str_f10_wh_b2
     lbu     t0, 3(s0)
-    FASSERT_EQ_IMM t0, 'T', str_f10_wh_b3
+    TEST_ASSERT_EQ_IMM t0, 'T', str_f10_wh_b3
     lbu     t0, 4(s0)
-    FASSERT_EQ_IMM t0, FONT_FORMAT_VERSION, str_f10_wh_ver
+    TEST_ASSERT_EQ_IMM t0, FONT_FORMAT_VERSION, str_f10_wh_ver
     lbu     t0, 5(s0)
-    FASSERT_EQ_IMM t0, 0, str_f10_wh_r0
+    TEST_ASSERT_EQ_IMM t0, 0, str_f10_wh_r0
     lbu     t0, 6(s0)
-    FASSERT_EQ_IMM t0, 0, str_f10_wh_r1
+    TEST_ASSERT_EQ_IMM t0, 0, str_f10_wh_r1
     lbu     t0, 7(s0)
-    FASSERT_EQ_IMM t0, 0, str_f10_wh_r2
+    TEST_ASSERT_EQ_IMM t0, 0, str_f10_wh_r2
 
     /* ------------------------------------------------------------------------
      * 10.3 — font_validate_buf: valid buffer (zeros and arbitrary payload)
@@ -70,7 +60,7 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_OK, str_f10_val_ok
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_val_ok
 
     /* Fill payload with non-zero bytes and revalidate */
     li      t0, 0xA5
@@ -82,24 +72,24 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_OK, str_f10_val_payload
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_val_payload
 
     /* ------------------------------------------------------------------------
      * 10.4 — Unaligned buffer (+1 offset) succeeds for both functions
      * ------------------------------------------------------------------------ */
     addi    a0, s0, 1
     call    font_write_header
-    FASSERT_EQ_IMM a0, ERR_OK, str_f10_unalign_wh
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_unalign_wh
 
     addi    a0, s0, 1
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_OK, str_f10_unalign_val
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_unalign_val
 
     /* Restore valid header at aligned s0 for negative tests below */
     mv      a0, s0
     call    font_write_header
-    FASSERT_EQ_IMM a0, ERR_OK, str_f10_restore
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_restore
 
     /* ------------------------------------------------------------------------
      * 10.5 — Negative: NULL buffer & wrong lengths
@@ -107,27 +97,27 @@ test_phase10_font:
     li      a0, 0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_val_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_val_null
 
     mv      a0, s0
     li      a1, 0
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_0
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_0
 
     mv      a0, s0
     li      a1, FONT_HEADER_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_hdr
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_hdr
 
     mv      a0, s0
     li      a1, FONT_FILE_SIZE - 1
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_short
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_short
 
     mv      a0, s0
     li      a1, FONT_FILE_SIZE + 1
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_long
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_long
 
     /* ------------------------------------------------------------------------
      * 10.6 — Negative: each magic byte corrupted
@@ -137,7 +127,7 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b0
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b0
     li      t0, 'F'
     sb      t0, 0(s0)
 
@@ -146,7 +136,7 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b1
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b1
     li      t0, 'O'
     sb      t0, 1(s0)
 
@@ -155,7 +145,7 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b2
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b2
     li      t0, 'N'
     sb      t0, 2(s0)
 
@@ -164,7 +154,7 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b3
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b3
     li      t0, 'T'
     sb      t0, 3(s0)
 
@@ -175,14 +165,14 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_0
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_0
 
     li      t0, 2
     sb      t0, 4(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_2
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_2
 
     li      t0, FONT_FORMAT_VERSION
     sb      t0, 4(s0)
@@ -195,7 +185,7 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_5
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_5
     sb      zero, 5(s0)
 
     li      t0, 1
@@ -203,7 +193,7 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_6
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_6
     sb      zero, 6(s0)
 
     li      t0, 0x80
@@ -211,14 +201,14 @@ test_phase10_font:
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_7
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_7
     sb      zero, 7(s0)
 
     /* Final sanity check: restored buffer validates again */
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
     call    font_validate_buf
-    FASSERT_EQ_IMM a0, ERR_OK, str_f10_final_ok
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_final_ok
 
     la      a0, str_phase10_ok
     call    test_pass
@@ -227,10 +217,10 @@ test_phase10_font:
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
-.size test_phase10_font, . - test_phase10_font
+.size test_font_unit, . - test_font_unit
 
 .section .rodata
-str_phase10_ok:     .asciz "Phase 10: oasis32_font unit tests"
+str_phase10_ok:     .asciz "Tier 1: oasis32_font unit tests"
 str_f10_wh_null:    .asciz "10.1 font_write_header(NULL)"
 str_f10_wh_ok:      .asciz "10.2 font_write_header(buf)"
 str_f10_wh_b0:      .asciz "10.2 header[0] == 'F'"

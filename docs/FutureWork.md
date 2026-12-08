@@ -14,22 +14,23 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 ## 1. Test Harness Architecture & Assembly Safety Net
 
-- [ ] **Evolve `disks/oafs_test` into a unified `disks/test_suite` runner with subsystem tests**
-  - **Co-located unit tests (linked into `test_suite`, excluded from production targets):** Following the `lib/font/src/font_test.S` pattern, keep each subsystem's `*_test.S` alongside its implementation (`lib/<name>/`, `disks/dos/`, `internal/bios/`) and link them into `disks/test_suite`, which acts as the runner calling each subsystem's test entry point. Migrate existing `strings_test.S`, `path_test.S`, and `oafs_test.S` out of `disks/oafs_test/` into their respective `lib/` directories.
+- [x] **Evolve `disks/oafs_test` into a unified `disks/test_suite` runner with subsystem tests**
+  - **Co-located unit tests (linked into `test_suite`, excluded from production targets):** Following the `lib/font/src/font_test.S` pattern, keep each subsystem's `*_test.S` alongside its implementation (`lib/strings/src/strings_test.S`, `lib/path/src/path_test.S`, `lib/font/src/font_test.S`, `lib/oafs/src/oafs_sd_test.S`, and future `disks/dos/`, `internal/bios/` tests) and link them into `disks/test_suite` (replacing `disks/oafs_test/`), which acts as the runner calling each subsystem's test entry point.
   - **Two execution tiers inside `disks/test_suite`:**
-    1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test`, `font_test`, `oaxf_test`, pure `oafs` validators, and pure DOS/BIOS seams. Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
-    2. **Tier 2 — Destructive SD/hardware integration suites (safety-gated):** `oafs_sd_test` runs after Tier 1 *only* if the existing LBA-0 self-boot safety check (`verify_self_boot_image`) confirms the inserted SD card holds `test_suite`. Otherwise prints `[SKIP]` and exits cleanly with Tier 1 results without writing any sectors.
-  - **Swappable output sink (compile/link-time BIOS vs. DOS console):** Route all test output through a shared `test_harness` library backed by a compile/link-time selectable sink (`test_sink_bios.S` for raw BIOS console/serial in bootable `disks/test_suite`; future `test_sink_dos.S` for DOS console scrollback when running tests as DOS executables inside DOS).
-  - Deduplicate the 3 copy-pasted assertion macro sets (`oafs_test.S:44-64`, `path_test.S:20-49`, `strings_test.S:16-45`) into `test_harness`, and remove `path_test.S`'s local `ptest_strcpy`/`ptest_strlen` copies.
+    1. **Tier 1 — Pure RAM-only suites (always run first):** `strings_test`, `path_test` (hermetic A.1–A.5 only, zero `oasis32_oafs` dependency), `font_test`, and future pure suites (`oaxf_test`, pure `oafs` validators, pure DOS/BIOS seams). Zero SD I/O, finishes in milliseconds, safe to boot over serial OAXF even when a DOS SD card is inserted.
+    2. **Tier 2 — Destructive SD/hardware integration suites (safety-gated):** `oafs_sd_test` (including path A.6 OasisFS traversal integration) runs after Tier 1 *only* if `BIOS_SD_INIT` succeeds and the LBA-0 self-boot safety check (`verify_self_boot_image` with new 16-byte signature `"OASIS_TEST_V1SIG"`) confirms the inserted SD card holds `test_suite`. Otherwise prints `[SKIP]`, prints a Tier-1-passed summary, lights the Green LED, and halts cleanly without writing any sectors.
+  - **Swappable output sink (`lib/test_harness/`):** Route all test output and assertions through `lib/test_harness/` (`include/test_harness.h` with `TEST_ASSERT_EQ`/`TEST_ASSERT_EQ_IMM`/`TEST_ASSERT_NEZ`, `src/test_harness.S` as `oasis32_test_harness`) backed by a compile/link-time selectable sink (`src/test_sink_bios.S` as `oasis32_test_sink_bios` for raw BIOS console/serial/LEDs/halt in bootable `disks/test_suite`; future `test_sink_dos.S` for DOS console scrollback when running tests as DOS executables inside DOS).
+  - Deduplicate the 4 copy-pasted assertion macro sets (`oafs_test.S`, `path_test.S`, `strings_test.S`, `font_test.S`) into `test_harness.h`, and remove `path_test.S`'s local `ptest_strcpy`/`ptest_strlen` copies (use `lib/strings`).
+  - **Initial migration scope:** Migrate the existing suites (`strings`, `path`, `font` in Tier 1; `oafs` + path A.6 in Tier 2) onto `lib/test_harness` and `disks/test_suite`; ABI trampoline, buffer canaries, and new subsystem suites follow in subsequent items.
 - [ ] **Add an ABI-checking call trampoline to the test harness**
   - All tests currently invoke functions via bare `call <fn>`, and most test functions only use `s0`–`s4` (leaving `s6`–`s11` unguarded).
   - Add a shared trampoline that preloads `s0`–`s11` with sentinels and records `sp` before invoking the function under test, asserting all callee-saved registers and `sp` return unchanged.
 - [ ] **Add buffer guard/canary bytes around test output buffers**
-  - Output buffers in `oafs_test.S`, `path_test.S`, and `strings_test.S` are adjacent `.space` blocks in `.bss` with no pre/post canaries to catch off-by-one or NUL-terminator overwrites.
+  - Output buffers in `oafs_sd_test.S`, `path_test.S`, and `strings_test.S` are adjacent `.space` blocks in `.bss` with no pre/post canaries to catch off-by-one or NUL-terminator overwrites.
 - [ ] **Close edge-case gaps in existing tests**
   - `strings_test.S`: `str_copy` empty `""` / `dst_size == 1` / truncated prefix content; `str_toupper`/`str_tolower` ASCII boundary chars (`@`, `[`, `` ` ``, `{`, `0x80+`); `str_u32_to_dec` `dst_size == 1`/`2`, powers of 10, `0x7FFFFFFF`/`0x80000000`; `str_tokenize_next` exact-fit `out_size == len + 1`, `out_size == 1`, adjacent `""""`, trailing whitespace.
   - `path_test.S`: exact `PATH_MAX` (255-char) valid path, `dst_size == 1`, `src == NULL` on `path_normalize`, empty `""` and in-place aliasing on `path_resolve`, relative paths without leading `'/'` on `path_next_component`.
-  - `oafs_test.S`: `OAFS_ERR_CORRUPT` (currently 0 occurrences), `ERR_IO`/`ERR_NO_DEVICE` propagation, `oafs_file_seek` `INT32_MIN`/`INT32_MAX` overflow, exact 31-char `OAFS_LABEL_MAX_LEN`, zero-length read/write on writable file.
+  - `oafs_sd_test.S`: `OAFS_ERR_CORRUPT` (currently 0 occurrences), `ERR_IO`/`ERR_NO_DEVICE` propagation, `oafs_file_seek` `INT32_MIN`/`INT32_MAX` overflow, exact 31-char `OAFS_LABEL_MAX_LEN`, zero-length read/write on writable file.
 
 ---
 
@@ -42,7 +43,7 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - **Handle change (`lib/oafs`):** Add `head_lba` to `oafs_file` (growing from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat` and `oafs_file_seek(SEEK_END)` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
   - **Write amortization & crash ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`).
   - **Payoff:** Unlocks fast `ls -l` in DOS, instant `End` / byte-total stats in `page`, and $O(1)$ file deletion and truncation.
-  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`), `cmake/pack_boot_bundle.py`, `docs/Filesystem.md`, and `disks/oafs_test/`.
+  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`, `oafs_sd_test.S`), `cmake/pack_boot_bundle.py`, and `docs/helpfiles/oafs-format.txt`.
 - [ ] **`ls -l` long-listing support in `Oasis32 DOS`**
   - Leverage $O(1)$ `oafs_file_stat` (enabled by the `OAFS` half-ring above) to display per-entry byte sizes (and type/directory indicator) in `ls -l [path]`.
 - [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**

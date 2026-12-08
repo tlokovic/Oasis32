@@ -112,7 +112,7 @@ Oasis32/
 Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (`send_<target>`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
 
 * **[disks/dos](disks/dos):** Oasis32 DOS — resident shell, `OasisFS` file manager, serial file transfer, and launcher for both DOS-hosted programs and standalone bootable disk images.
-* **[disks/oafs_test](disks/oafs_test):** Hardware integration test suite covering the filesystem, path, and string libraries.
+* **[disks/test_suite](disks/test_suite):** Unified two-tier test suite (Tier 1 hermetic RAM-only unit tests for string, path, and font libraries; Tier 2 safety-gated SD/OasisFS hardware integration tests).
 * **[disks/hello_world](disks/hello_world):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
 * **[disks/paint_demo](disks/paint_demo):** An interactive paint program demonstrating keyboard, mouse, sprites, and bitmap graphics—built both as a standalone bootable disk image and as a DOS-hosted program.
 * **[disks/hardware_demo](disks/hardware_demo):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.

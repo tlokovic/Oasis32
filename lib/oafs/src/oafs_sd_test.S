@@ -1,33 +1,25 @@
 /*
  * ============================================================================
- * OasisFS (`OAFS`) Hardware Integration Test Suite (boot image)
+ * OasisFS (`OAFS`) Hardware Integration Test Suite — Tier 2 (`oafs_sd_test`)
  * ============================================================================
- * Standalone bootable black-box test disk for `oasis32_oafs` (`lib/oafs/`).
+ * Linked into `disks/test_suite` (never linked into production targets).
+ * Destructive SD hardware integration tests for `oasis32_oafs` (`lib/oafs/`),
+ * including end-to-end `oasis32_path` + `oasis32_oafs` traversal (A.6).
  *
- * Safety Gate:
- *   - Embeds a 16-byte signature (`oafs_test_sig`) inside LBA 0 immediately
- *     after the 32-byte boot header.
- *   - On boot, reads LBA 0 and refuses to run unless LBA 0 starts with "OA32"
- *     and matches `oafs_test_sig` byte-for-byte.
+ * Precondition:
+ *   - Caller (`disks/test_suite/main.S`) has initialized the SD card and
+ *     verified the LBA-0 self-boot safety signature.
  *
- * Output & LEDs:
- *   - Prints all status/assertion lines to both the 80x60 text console
- *     (`BIOS_TEXT_PUTS`) and the serial console (`BIOS_SERIAL_WRITE`).
- *   - LEDs: Blue = running, Green = all passed, Red = safety/test failure.
- *   - Enables `OAFS_LOG_ERROR` by default so unexpected internal errors dump
- *     diagnostics to serial automatically.
- *
- * Reference: disks/oafs_test/README.md, docs/Filesystem.md
+ * Reference: disks/test_suite/README.md, docs/helpfiles/oafs-api.txt
  * ============================================================================
  */
 
-#include "abi/memory_map.h"
-#include "abi/boot_header.h"
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "oafs.h"
+#include "path.h"
+#include "test_harness.h"
 
-#define OAFS_TEST_SIG_LEN       16
 #define OAFS_TEST_SUPER_LBA     2048
 #define OAFS_TEST_ROOT_LBA      2049
 #define OAFS_TEST_FIRST_FREE    2050
@@ -36,194 +28,42 @@
 #define OAFS_TEST_DIR_ENTRY_SZ  64
 #define OAFS_TEST_TAG_BASE      0xCAFE0000
 
-/* ----------------------------------------------------------------------------
- * Fail-Fast Assertion Macros
- *   Preserves a0-a4 on pass (clobbers only t5-t6).
- *   On failure, prints label, got, exp, lights Red LED, and halts.
- * ---------------------------------------------------------------------------- */
-.macro ASSERT_EQ got, exp, lbl
-    beq     \got, \exp, 1f
-    mv      t5, \got
-    mv      t6, \exp
-    la      a0, \lbl
-    mv      a1, t5
-    mv      a2, t6
-    j       test_fail
-1:
-.endm
-
-.macro ASSERT_EQ_IMM got, imm, lbl
-    mv      t5, \got
-    li      t6, \imm
-    beq     t5, t6, 1f
-    la      a0, \lbl
-    mv      a1, t5
-    mv      a2, t6
-    j       test_fail
-1:
-.endm
 
 /* ============================================================================
- * Entry Point & Embedded LBA-0 Self-Boot Signature
- * ============================================================================ */
-.section .text.entry, "ax"
-.global _start
-.type   _start, @function
-_start:
-    j       oafs_test_main
-    .balign 4
-oafs_test_sig:
-    .ascii  "OAFS_TEST_V1_SIG"                  /* 16 bytes at LBA 0 + 36 */
-
-
-/* ============================================================================
- * Main Entry & Test Runner
+ * Public Entry Point: test_oafs_sd()
+ *   Enables error-level OAFS serial logging and runs all Tier 2 SD phases.
  * ============================================================================ */
 .section .text
 
-oafs_test_main:
-    /* 1. Zero `.bss` (`[__bss_start, __bss_end)`) */
-    la      t0, __bss_start
-    la      t1, __bss_end
-.Lbss_zero:
-    bgeu    t0, t1, .Lbss_done
-    sw      zero, 0(t0)
-    addi    t0, t0, 4
-    j       .Lbss_zero
-.Lbss_done:
+.global test_oafs_sd
+.type   test_oafs_sd, @function
+test_oafs_sd:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
 
-    /* 2. Clear 640x480 bitmap framebuffer and 80x60 text overlay */
-    li      t0, VIDEO_FRAMEBUF_BASE
-    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
-.Lfb_clear:
-    sw      zero, 0(t0)
-    addi    t0, t0, 4
-    bltu    t0, t1, .Lfb_clear
-
-    li      a7, BIOS_TEXT_CLEAR
-    ecall
-
-    /* 3. Set Blue LED (running) and print banner */
-    li      a0, LED_BIT_BLUE
-    call    test_set_led
-
-    la      a0, str_banner
-    call    test_puts
-
-    /* 4. Initialize SD card */
-    li      a7, BIOS_SD_INIT
-    ecall
-    bgez    a0, .Lsd_ready
-    la      a1, str_err_sd_init
-    mv      a2, a0
-    mv      a0, a1
-    mv      a1, a2
-    li      a2, ERR_OK
-    j       test_fail
-
-.Lsd_ready:
-    /* 5. Self-boot safety gate: verify LBA 0 holds THIS bootable image */
-    call    verify_self_boot_image
-
-    /* 6. Enable error-level serial logging from `oasis32_oafs` */
+    /* Enable error-level serial logging from `oasis32_oafs` */
     li      a0, OAFS_LOG_ERROR
     call    oafs_set_log_level
-    beqz    a0, .Lrun_phases
+    beqz    a0, .Lrun_sd_phases
     mv      a1, a0
     la      a0, str_err_log_level
     li      a2, ERR_OK
     j       test_fail
 
-.Lrun_phases:
+.Lrun_sd_phases:
     call    test_phase1_volume
     call    test_phase2_file_io
     call    test_phase3_directory
     call    test_phase4_subdirs
     call    test_phase5_no_space
     call    test_phase6_invalid_args
-    call    test_phase7_path
-    call    test_phase8_strings
+    call    test_phase7_path_oafs
     call    test_phase9_multi_vol_ro
-    call    test_phase10_font
-
-    /* All phases passed! */
-    la      a0, str_all_passed
-    call    test_puts
-
-    li      a0, LED_BIT_GREEN
-    call    test_set_led
-
-.Lhalt_ok:
-    j       .Lhalt_ok
-
-
-/* ============================================================================
- * Self-Boot Safety Verification (`LBA 0`)
- * ============================================================================
- * Reads LBA 0 into `scratch_sector` and verifies:
- *   1. Bytes [0..3] == BOOT_HEADER_MAGIC ("OA32")
- *   2. Bytes [BOOT_HEADER_SIZE + (oafs_test_sig - _start) .. +15] match
- *      `oafs_test_sig` in RAM byte-for-byte.
- * Halts with Red LED if verification fails.
- * ---------------------------------------------------------------------------- */
-verify_self_boot_image:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-
-    li      a0, 0                               /* LBA 0 */
-    la      a1, scratch_sector
-    li      a7, BIOS_SD_READ
-    ecall
-    bgez    a0, .Lvsb_check_magic
-
-    mv      a1, a0
-    la      a0, str_err_lba0_read
-    li      a2, ERR_OK
-    j       test_fail
-
-.Lvsb_check_magic:
-    la      t0, scratch_sector
-    lw      t1, 0(t0)
-    li      t2, BOOT_HEADER_MAGIC
-    beq     t1, t2, .Lvsb_check_sig
-
-    la      a0, str_err_not_self_boot
-    mv      a1, t1
-    mv      a2, t2
-    j       test_fail
-
-.Lvsb_check_sig:
-    /* Compute exact byte offset of `oafs_test_sig` inside LBA 0 */
-    la      t1, oafs_test_sig
-    la      t2, _start
-    sub     t3, t1, t2                          /* offset within payload */
-    addi    t3, t3, BOOT_HEADER_SIZE            /* offset within LBA 0 */
-
-    la      t0, scratch_sector
-    add     t0, t0, t3                          /* t0 = &LBA0[sig_offset] */
-    li      t4, OAFS_TEST_SIG_LEN               /* 16 bytes */
-
-.Lvsb_cmp_loop:
-    lbu     t5, 0(t0)
-    lbu     t6, 0(t1)
-    bne     t5, t6, .Lvsb_sig_mismatch
-    addi    t0, t0, 1
-    addi    t1, t1, 1
-    addi    t4, t4, -1
-    bnez    t4, .Lvsb_cmp_loop
-
-    la      a0, str_self_boot_ok
-    call    test_pass
 
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
-
-.Lvsb_sig_mismatch:
-    la      a0, str_err_not_self_boot
-    mv      a1, t5
-    mv      a2, t6
-    j       test_fail
+.size test_oafs_sd, . - test_oafs_sd
 
 
 /* ============================================================================
@@ -244,23 +84,23 @@ test_phase1_volume:
     la      a1, scratch_sector
     li      a7, BIOS_SD_WRITE
     ecall
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_1_wr2048
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_1_wr2048
 
     li      a0, OAFS_TEST_ROOT_LBA
     la      a1, scratch_sector
     li      a7, BIOS_SD_WRITE
     ecall
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_1_wr2049
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_1_wr2049
 
     la      a0, disk_a
     li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, OAFS_ERR_NOT_OAFS, str_p1_1_open_unfmt
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_OAFS, str_p1_1_open_unfmt
 
     /* 1.2 Format (remainder of card) & metadata inspection */
     li      a7, BIOS_SD_CAPACITY
     ecall
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_cap
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_cap
     li      t0, OAFS_TEST_SUPER_LBA
     sub     s0, a1, t0                          /* s0 = expected sector_count */
 
@@ -269,7 +109,7 @@ test_phase1_volume:
     li      a2, 0                               /* 0 = remainder of card */
     la      a3, str_vol_label_1
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_fmt
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_fmt
 
     la      a0, label_buf
     li      a1, OAFS_LABEL_BUF_SIZE
@@ -278,12 +118,12 @@ test_phase1_volume:
     la      a0, disk_a
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_info_rc
-    ASSERT_EQ     a1, s0, str_p1_2_info_total
-    ASSERT_EQ_IMM a2, OAFS_TEST_ROOT_LBA, str_p1_2_info_root
-    ASSERT_EQ_IMM a3, 0, str_p1_2_info_free
-    ASSERT_EQ_IMM a4, OAFS_TEST_FIRST_FREE, str_p1_2_info_unch
-    ASSERT_EQ_IMM a5, 0, str_p1_2_info_flags
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_info_rc
+    TEST_ASSERT_EQ     a1, s0, str_p1_2_info_total
+    TEST_ASSERT_EQ_IMM a2, OAFS_TEST_ROOT_LBA, str_p1_2_info_root
+    TEST_ASSERT_EQ_IMM a3, 0, str_p1_2_info_free
+    TEST_ASSERT_EQ_IMM a4, OAFS_TEST_FIRST_FREE, str_p1_2_info_unch
+    TEST_ASSERT_EQ_IMM a5, 0, str_p1_2_info_flags
 
     la      a0, label_buf
     la      a1, str_vol_label_1
@@ -294,10 +134,10 @@ test_phase1_volume:
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_stat_rc
-    ASSERT_EQ     a1, s1, str_p1_2_stat_tot
-    ASSERT_EQ     a2, s1, str_p1_2_stat_unch
-    ASSERT_EQ_IMM a3, 0, str_p1_2_stat_free
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_stat_rc
+    TEST_ASSERT_EQ     a1, s1, str_p1_2_stat_tot
+    TEST_ASSERT_EQ     a2, s1, str_p1_2_stat_unch
+    TEST_ASSERT_EQ_IMM a3, 0, str_p1_2_stat_free
 
     /* 1.3 Persistence across fresh context (`disk_b`) */
     la      a0, disk_b
@@ -307,7 +147,7 @@ test_phase1_volume:
     la      a0, disk_b
     li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_3_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_3_open
 
     la      a0, label_buf
     li      a1, OAFS_LABEL_BUF_SIZE
@@ -316,12 +156,12 @@ test_phase1_volume:
     la      a0, disk_b
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_3_info_rc
-    ASSERT_EQ     a1, s0, str_p1_3_info_total
-    ASSERT_EQ_IMM a2, OAFS_TEST_ROOT_LBA, str_p1_3_info_root
-    ASSERT_EQ_IMM a3, 0, str_p1_3_info_free
-    ASSERT_EQ_IMM a4, OAFS_TEST_FIRST_FREE, str_p1_3_info_unch
-    ASSERT_EQ_IMM a5, 0, str_p1_3_info_flags
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_3_info_rc
+    TEST_ASSERT_EQ     a1, s0, str_p1_3_info_total
+    TEST_ASSERT_EQ_IMM a2, OAFS_TEST_ROOT_LBA, str_p1_3_info_root
+    TEST_ASSERT_EQ_IMM a3, 0, str_p1_3_info_free
+    TEST_ASSERT_EQ_IMM a4, OAFS_TEST_FIRST_FREE, str_p1_3_info_unch
+    TEST_ASSERT_EQ_IMM a5, 0, str_p1_3_info_flags
 
     la      a0, label_buf
     la      a1, str_vol_label_1
@@ -332,17 +172,17 @@ test_phase1_volume:
     la      a0, disk_a
     la      a1, str_lbl_bad_ctrl
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p1_4_bad_ctrl
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p1_4_bad_ctrl
 
     la      a0, disk_a
     la      a1, str_lbl_bad_hi
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p1_4_bad_hi
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p1_4_bad_hi
 
     la      a0, disk_a
     la      a1, str_lbl_bad_32
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p1_4_bad_32
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p1_4_bad_32
 
     /* Confirm previous label unchanged */
     la      a0, label_buf
@@ -352,7 +192,7 @@ test_phase1_volume:
     la      a0, disk_a
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_unch_rc
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_unch_rc
     la      a0, label_buf
     la      a1, str_vol_label_1
     la      a2, str_p1_4_unch_lbl
@@ -362,7 +202,7 @@ test_phase1_volume:
     la      a0, disk_a
     la      a1, str_vol_label_2
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_rename
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_rename
 
     la      a0, disk_b
     li      a1, OAFS_DISK_SIZE
@@ -371,7 +211,7 @@ test_phase1_volume:
     la      a0, disk_b
     li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_reopen
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_reopen
 
     la      a0, label_buf
     li      a1, OAFS_LABEL_BUF_SIZE
@@ -380,7 +220,7 @@ test_phase1_volume:
     la      a0, disk_b
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_reinfo
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_reinfo
     la      a0, label_buf
     la      a1, str_vol_label_2
     la      a2, str_p1_4_relbl
@@ -390,12 +230,12 @@ test_phase1_volume:
     la      a0, disk_a
     li      a1, 0
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_clear
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_clear
 
     la      a0, disk_a
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_clrinfo
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_clrinfo
     la      a0, label_buf
     la      a1, str_empty
     la      a2, str_p1_4_clrlbl
@@ -424,7 +264,7 @@ test_phase2_file_io:
     la      a0, disk_a
     la      a1, root_file
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_open_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_open_root
 
     la      a0, root_file
     la      a1, file_a
@@ -432,24 +272,24 @@ test_phase2_file_io:
     li      a3, 0
     li      a4, OAFS_TYPE_BIN
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_create
 
     la      a0, file_a
     call    oafs_file_tell
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_tell_rc
-    ASSERT_EQ_IMM a1, 0, str_p2_1_tell_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_tell_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_1_tell_cur
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_stat_rc
-    ASSERT_EQ_IMM a1, 0, str_p2_1_stat_sz
-    ASSERT_EQ_IMM a2, 1, str_p2_1_stat_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_stat_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_1_stat_sz
+    TEST_ASSERT_EQ_IMM a2, 1, str_p2_1_stat_blk
 
     la      a0, file_a
     la      a1, io_buf
     li      a2, 16
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, 0, str_p2_1_read_eof
+    TEST_ASSERT_EQ_IMM a0, 0, str_p2_1_read_eof
 
     /* 2.2 Exact 496-byte block boundary progression */
     la      a0, io_buf
@@ -463,18 +303,18 @@ test_phase2_file_io:
     la      a1, io_buf
     li      a2, 495
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 495, str_p2_2_wr495
+    TEST_ASSERT_EQ_IMM a0, 495, str_p2_2_wr495
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_st495_rc
-    ASSERT_EQ_IMM a1, 495, str_p2_2_st495_sz
-    ASSERT_EQ_IMM a2, 1, str_p2_2_st495_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_st495_rc
+    TEST_ASSERT_EQ_IMM a1, 495, str_p2_2_st495_sz
+    TEST_ASSERT_EQ_IMM a2, 1, str_p2_2_st495_blk
 
     la      a0, file_a
     call    oafs_file_tell
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_tl495_rc
-    ASSERT_EQ_IMM a1, 495, str_p2_2_tl495_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_tl495_rc
+    TEST_ASSERT_EQ_IMM a1, 495, str_p2_2_tl495_cur
 
     /* Write 1 byte (total 496) -> (496, 1 block) */
     la      a0, file_a
@@ -482,13 +322,13 @@ test_phase2_file_io:
     addi    a1, a1, 495
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 1, str_p2_2_wr496
+    TEST_ASSERT_EQ_IMM a0, 1, str_p2_2_wr496
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_st496_rc
-    ASSERT_EQ_IMM a1, 496, str_p2_2_st496_sz
-    ASSERT_EQ_IMM a2, 1, str_p2_2_st496_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_st496_rc
+    TEST_ASSERT_EQ_IMM a1, 496, str_p2_2_st496_sz
+    TEST_ASSERT_EQ_IMM a2, 1, str_p2_2_st496_blk
 
     /* Write 1 byte (total 497) -> (497, 2 blocks) */
     la      a0, file_a
@@ -496,13 +336,13 @@ test_phase2_file_io:
     addi    a1, a1, 496
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 1, str_p2_2_wr497
+    TEST_ASSERT_EQ_IMM a0, 1, str_p2_2_wr497
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_st497_rc
-    ASSERT_EQ_IMM a1, 497, str_p2_2_st497_sz
-    ASSERT_EQ_IMM a2, 2, str_p2_2_st497_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_2_st497_rc
+    TEST_ASSERT_EQ_IMM a1, 497, str_p2_2_st497_sz
+    TEST_ASSERT_EQ_IMM a2, 2, str_p2_2_st497_blk
 
     /* 2.3 Multi-block write (up to 1500 bytes -> 4 blocks) & odd-stride reads */
     la      a0, file_a
@@ -510,20 +350,20 @@ test_phase2_file_io:
     addi    a1, a1, 497
     li      a2, 1003
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 1003, str_p2_3_wr1500
+    TEST_ASSERT_EQ_IMM a0, 1003, str_p2_3_wr1500
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_3_st1500_rc
-    ASSERT_EQ_IMM a1, 1500, str_p2_3_st1500_sz
-    ASSERT_EQ_IMM a2, 4, str_p2_3_st1500_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_3_st1500_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_3_st1500_sz
+    TEST_ASSERT_EQ_IMM a2, 4, str_p2_3_st1500_blk
 
     la      a0, file_a
     li      a1, 0
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_3_seek0_rc
-    ASSERT_EQ_IMM a1, 0, str_p2_3_seek0_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_3_seek0_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_3_seek0_cur
 
     la      a0, io_buf
     li      a1, 1500
@@ -539,7 +379,7 @@ test_phase2_file_io:
     mv      a1, s1
     call    oafs_file_read
     lhu     t0, 0(s0)
-    ASSERT_EQ a0, t0, str_p2_3_read_chunk
+    TEST_ASSERT_EQ a0, t0, str_p2_3_read_chunk
     add     s1, s1, t0
     addi    s0, s0, 2
     j       .Lp2_3_read_loop
@@ -550,7 +390,7 @@ test_phase2_file_io:
     mv      a1, s1
     li      a2, 16
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, 0, str_p2_3_read_eof
+    TEST_ASSERT_EQ_IMM a0, 0, str_p2_3_read_eof
 
     /* Verify all 1500 bytes match p(i) */
     la      a0, io_buf
@@ -565,8 +405,8 @@ test_phase2_file_io:
     li      a1, 490
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_4_seek490_rc
-    ASSERT_EQ_IMM a1, 490, str_p2_4_seek490_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_4_seek490_rc
+    TEST_ASSERT_EQ_IMM a1, 490, str_p2_4_seek490_cur
 
     la      a0, io_buf
     li      a1, 490
@@ -578,20 +418,20 @@ test_phase2_file_io:
     la      a1, io_buf
     li      a2, 20
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 20, str_p2_4_wr20
+    TEST_ASSERT_EQ_IMM a0, 20, str_p2_4_wr20
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_4_st_rc
-    ASSERT_EQ_IMM a1, 1500, str_p2_4_st_sz
-    ASSERT_EQ_IMM a2, 4, str_p2_4_st_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_4_st_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_4_st_sz
+    TEST_ASSERT_EQ_IMM a2, 4, str_p2_4_st_blk
 
     la      a0, file_a
     li      a1, 480
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_4_seek480_rc
-    ASSERT_EQ_IMM a1, 480, str_p2_4_seek480_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_4_seek480_rc
+    TEST_ASSERT_EQ_IMM a1, 480, str_p2_4_seek480_cur
 
     la      a0, io_buf
     li      a1, 40
@@ -601,7 +441,7 @@ test_phase2_file_io:
     la      a1, io_buf
     li      a2, 40
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, 40, str_p2_4_rd40
+    TEST_ASSERT_EQ_IMM a0, 40, str_p2_4_rd40
 
     la      a0, io_buf
     li      a1, 480
@@ -631,79 +471,79 @@ test_phase2_file_io:
     li      a1, 496
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_set496_rc
-    ASSERT_EQ_IMM a1, 496, str_p2_5_set496_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_set496_rc
+    TEST_ASSERT_EQ_IMM a1, 496, str_p2_5_set496_cur
 
     la      a0, file_a
     li      a1, -1
     li      a2, OAFS_SEEK_CUR
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_curm1_rc
-    ASSERT_EQ_IMM a1, 495, str_p2_5_curm1_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_curm1_rc
+    TEST_ASSERT_EQ_IMM a1, 495, str_p2_5_curm1_cur
 
     la      a0, file_a
     li      a1, -10
     li      a2, OAFS_SEEK_END
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_endm10_rc
-    ASSERT_EQ_IMM a1, 1490, str_p2_5_endm10_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_endm10_rc
+    TEST_ASSERT_EQ_IMM a1, 1490, str_p2_5_endm10_cur
 
     la      a0, file_a
     li      a1, 0
     li      a2, OAFS_SEEK_END
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_end0_rc
-    ASSERT_EQ_IMM a1, 1500, str_p2_5_end0_cur
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_end0_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_end0_cur
 
     /* Clamping: SEEK_SET(-1) -> CLAMPED, 0 */
     la      a0, file_a
     li      a1, -1
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_setm1_rc
-    ASSERT_EQ_IMM a1, 0, str_p2_5_cl_setm1_cur
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_setm1_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_cl_setm1_cur
     la      a0, file_a
     call    oafs_file_tell
-    ASSERT_EQ_IMM a1, 0, str_p2_5_cl_setm1_tl
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_cl_setm1_tl
 
     /* Clamping: SEEK_CUR(-99999) -> CLAMPED, 0 */
     la      a0, file_a
     li      a1, -99999
     li      a2, OAFS_SEEK_CUR
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_curm_rc
-    ASSERT_EQ_IMM a1, 0, str_p2_5_cl_curm_cur
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_curm_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_cl_curm_cur
     la      a0, file_a
     call    oafs_file_tell
-    ASSERT_EQ_IMM a1, 0, str_p2_5_cl_curm_tl
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_cl_curm_tl
 
     /* Clamping: SEEK_SET(99999) -> CLAMPED, 1500 */
     la      a0, file_a
     li      a1, 99999
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_setp_rc
-    ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_setp_cur
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_setp_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_setp_cur
     la      a0, file_a
     call    oafs_file_tell
-    ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_setp_tl
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_setp_tl
 
     /* Clamping: SEEK_END(+5) -> CLAMPED, 1500 */
     la      a0, file_a
     li      a1, 5
     li      a2, OAFS_SEEK_END
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_endp_rc
-    ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_endp_cur
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_cl_endp_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_endp_cur
     la      a0, file_a
     call    oafs_file_tell
-    ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_endp_tl
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_endp_tl
 
     /* 2.6 Truncate & free-list recycling */
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_base_rc
-    ASSERT_EQ_IMM a3, 0, str_p2_6_base_free
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_base_rc
+    TEST_ASSERT_EQ_IMM a3, 0, str_p2_6_base_free
     mv      s0, a2                              /* s0 = baseline unchained_blocks */
 
     /* Truncate to 500 -> (500, 2 blocks), free_list_blocks == 2 */
@@ -711,59 +551,59 @@ test_phase2_file_io:
     li      a1, 500
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sk500
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sk500
 
     la      a0, file_a
     call    oafs_file_truncate
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_tr500
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_tr500
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_st500_rc
-    ASSERT_EQ_IMM a1, 500, str_p2_6_st500_sz
-    ASSERT_EQ_IMM a2, 2, str_p2_6_st500_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_st500_rc
+    TEST_ASSERT_EQ_IMM a1, 500, str_p2_6_st500_sz
+    TEST_ASSERT_EQ_IMM a2, 2, str_p2_6_st500_blk
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sp500_rc
-    ASSERT_EQ     a2, s0, str_p2_6_sp500_unch
-    ASSERT_EQ_IMM a3, 2, str_p2_6_sp500_free
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sp500_rc
+    TEST_ASSERT_EQ     a2, s0, str_p2_6_sp500_unch
+    TEST_ASSERT_EQ_IMM a3, 2, str_p2_6_sp500_free
 
     /* Truncate to 0 -> (0, 1 block), free_list_blocks == 3 */
     la      a0, file_a
     li      a1, 0
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sk0
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sk0
 
     la      a0, file_a
     call    oafs_file_truncate
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_tr0
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_tr0
 
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_st0_rc
-    ASSERT_EQ_IMM a1, 0, str_p2_6_st0_sz
-    ASSERT_EQ_IMM a2, 1, str_p2_6_st0_blk
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_st0_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_6_st0_sz
+    TEST_ASSERT_EQ_IMM a2, 1, str_p2_6_st0_blk
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sp0_rc
-    ASSERT_EQ     a2, s0, str_p2_6_sp0_unch
-    ASSERT_EQ_IMM a3, 3, str_p2_6_sp0_free
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sp0_rc
+    TEST_ASSERT_EQ     a2, s0, str_p2_6_sp0_unch
+    TEST_ASSERT_EQ_IMM a3, 3, str_p2_6_sp0_free
 
     /* Write 1000 bytes (needs 2 additional blocks) -> pops free list, unchained unchanged */
     la      a0, file_a
     la      a1, io_buf
     li      a2, 1000
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 1000, str_p2_6_wr1000
+    TEST_ASSERT_EQ_IMM a0, 1000, str_p2_6_wr1000
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sp1k_rc
-    ASSERT_EQ     a2, s0, str_p2_6_sp1k_unch
-    ASSERT_EQ_IMM a3, 1, str_p2_6_sp1k_free
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_sp1k_rc
+    TEST_ASSERT_EQ     a2, s0, str_p2_6_sp1k_unch
+    TEST_ASSERT_EQ_IMM a3, 1, str_p2_6_sp1k_free
 
     la      a0, str_pass_p2
     call    test_pass
@@ -799,7 +639,7 @@ test_phase3_directory:
     li      a3, 0
     li      a4, OAFS_TYPE_BIN
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_1_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_1_create
 
     li      t0, OAFS_TEST_TAG_BASE
     add     t0, t0, s1
@@ -810,7 +650,7 @@ test_phase3_directory:
     la      a1, io_buf
     li      a2, 4
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 4, str_p3_1_write
+    TEST_ASSERT_EQ_IMM a0, 4, str_p3_1_write
 
     addi    s0, s0, 4
     addi    s1, s1, 1
@@ -820,7 +660,7 @@ test_phase3_directory:
     /* 3.2 Forward iteration & in-loop oafs_file_open_lba */
     la      a0, root_file
     call    oafs_dir_rewind
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_rewind
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_rewind
 
     li      s0, 0                               /* total active entries seen */
     li      s1, 0                               /* bitmask of p3_names seen */
@@ -832,9 +672,9 @@ test_phase3_directory:
     call    oafs_dir_read
     li      t0, OAFS_ERR_NOT_FOUND
     beq     a0, t0, .Lp3_2_done
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_read_rc
-    ASSERT_EQ_IMM a2, OAFS_FLAG_USED, str_p3_2_flags
-    ASSERT_EQ_IMM a3, OAFS_TYPE_BIN, str_p3_2_type
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_read_rc
+    TEST_ASSERT_EQ_IMM a2, OAFS_FLAG_USED, str_p3_2_flags
+    TEST_ASSERT_EQ_IMM a3, OAFS_TYPE_BIN, str_p3_2_type
     mv      s3, a1                              /* s3 = head_lba */
     addi    s0, s0, 1
 
@@ -843,19 +683,19 @@ test_phase3_directory:
     la      a1, file_b
     mv      a2, s3
     call    oafs_file_open_lba
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_open_lba
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_open_lba
 
     /* Check if this is "stream.bin" from Phase 2 */
     la      a0, name_buf
     la      a1, str_name_stream
-    call    test_streq
+    call    str_eq
     beqz    a0, .Lp3_2_find_in_table
 
     addi    s2, s2, 1
     la      a0, file_b
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_stream_st
-    ASSERT_EQ_IMM a1, 1000, str_p3_2_stream_sz
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_2_stream_st
+    TEST_ASSERT_EQ_IMM a1, 1000, str_p3_2_stream_sz
     j       .Lp3_2_loop
 
 .Lp3_2_find_in_table:
@@ -871,7 +711,7 @@ test_phase3_directory:
     j       test_fail
 .Lp3_2_tbl_cmp:
     la      a0, name_buf
-    call    test_streq
+    call    str_eq
     bnez    a0, .Lp3_2_tbl_hit
     addi    s4, s4, 4
     addi    s5, s5, 1
@@ -886,19 +726,19 @@ test_phase3_directory:
     la      a1, io_buf
     li      a2, 4
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, 4, str_p3_2_tag_rd
+    TEST_ASSERT_EQ_IMM a0, 4, str_p3_2_tag_rd
 
     la      t0, io_buf
     lw      t0, 0(t0)
     li      t1, OAFS_TEST_TAG_BASE
     add     t1, t1, s5
-    ASSERT_EQ t0, t1, str_p3_2_tag_val
+    TEST_ASSERT_EQ t0, t1, str_p3_2_tag_val
     j       .Lp3_2_loop
 
 .Lp3_2_done:
-    ASSERT_EQ_IMM s0, 12, str_p3_2_count
-    ASSERT_EQ_IMM s2, 1, str_p3_2_stream_cnt
-    ASSERT_EQ_IMM s1, 0x7FF, str_p3_2_seen_mask
+    TEST_ASSERT_EQ_IMM s0, 12, str_p3_2_count
+    TEST_ASSERT_EQ_IMM s2, 1, str_p3_2_stream_cnt
+    TEST_ASSERT_EQ_IMM s1, 0x7FF, str_p3_2_seen_mask
 
     /* 3.3 Name & duplicate validation */
     la      a0, root_file
@@ -907,7 +747,7 @@ test_phase3_directory:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, OAFS_ERR_EXISTS, str_p3_3_dup
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_EXISTS, str_p3_3_dup
 
     la      a0, root_file
     li      a1, 0
@@ -915,7 +755,7 @@ test_phase3_directory:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_empty
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_empty
 
     la      a0, root_file
     li      a1, 0
@@ -923,7 +763,7 @@ test_phase3_directory:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_slash
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_slash
 
     la      a0, root_file
     li      a1, 0
@@ -931,7 +771,7 @@ test_phase3_directory:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_ctrl
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_ctrl
 
     la      a0, root_file
     li      a1, 0
@@ -939,29 +779,29 @@ test_phase3_directory:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_len48
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p3_3_len48
 
     /* 3.4 Tombstone hiding & slot reuse */
     la      a0, root_file
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_st_before
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_st_before
     mv      s0, a1                              /* s0 = dir_size_before (768) */
 
     /* Delete f3 and f6 (f6 is entry #7 straddling byte 496) */
     la      a0, root_file
     la      a1, str_f3
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_del_f3
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_del_f3
 
     la      a0, root_file
     la      a1, str_f6
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_del_f6
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_del_f6
 
     /* Rewind and iterate: verify tombstones hidden and count == 10 */
     la      a0, root_file
     call    oafs_dir_rewind
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_rewind
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_rewind
 
     li      s1, 0
 .Lp3_4_loop:
@@ -970,22 +810,22 @@ test_phase3_directory:
     call    oafs_dir_read
     li      t0, OAFS_ERR_NOT_FOUND
     beq     a0, t0, .Lp3_4_done
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_read
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_read
 
     la      a0, name_buf
     la      a1, str_f3
-    call    test_streq
-    ASSERT_EQ_IMM a0, 0, str_p3_4_tomb_f3
+    call    str_eq
+    TEST_ASSERT_EQ_IMM a0, 0, str_p3_4_tomb_f3
 
     la      a0, name_buf
     la      a1, str_f6
-    call    test_streq
-    ASSERT_EQ_IMM a0, 0, str_p3_4_tomb_f6
+    call    str_eq
+    TEST_ASSERT_EQ_IMM a0, 0, str_p3_4_tomb_f6
 
     addi    s1, s1, 1
     j       .Lp3_4_loop
 .Lp3_4_done:
-    ASSERT_EQ_IMM s1, 10, str_p3_4_count
+    TEST_ASSERT_EQ_IMM s1, 10, str_p3_4_count
 
     /* Create 2 new files -> must reuse tombstone slots (dir size unchanged) */
     la      a0, root_file
@@ -994,7 +834,7 @@ test_phase3_directory:
     li      a3, 0
     li      a4, OAFS_TYPE_BIN
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_cr1
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_cr1
 
     la      a0, root_file
     li      a1, 0
@@ -1002,72 +842,72 @@ test_phase3_directory:
     li      a3, 0
     li      a4, OAFS_TYPE_BIN
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_cr2
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_cr2
 
     la      a0, root_file
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_st_after
-    ASSERT_EQ     a1, s0, str_p3_4_reuse_sz
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_st_after
+    TEST_ASSERT_EQ     a1, s0, str_p3_4_reuse_sz
 
     /* 3.5 rename & set_type */
     la      a0, root_file
     la      a1, str_f0
     la      a2, str_f1
     call    oafs_dir_rename
-    ASSERT_EQ_IMM a0, OAFS_ERR_EXISTS, str_p3_5_ren_exists
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_EXISTS, str_p3_5_ren_exists
 
     la      a0, root_file
     la      a1, str_missing
     la      a2, str_f0_renamed
     call    oafs_dir_rename
-    ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p3_5_ren_missing
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p3_5_ren_missing
 
     la      a0, root_file
     la      a1, str_f0
     la      a2, str_f0
     call    oafs_dir_rename
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_ren_same
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_ren_same
 
     la      a0, root_file
     la      a1, str_f0
     la      a2, str_f0_renamed
     call    oafs_dir_rename
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_ren_ok
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_ren_ok
 
     la      a0, root_file
     la      a1, file_b
     la      a2, str_f0
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p3_5_old_gone
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p3_5_old_gone
 
     la      a0, root_file
     la      a1, file_b
     la      a2, str_f0_renamed
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_new_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_new_open
 
     la      a0, file_b
     la      a1, io_buf
     li      a2, 4
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, 4, str_p3_5_new_rd
+    TEST_ASSERT_EQ_IMM a0, 4, str_p3_5_new_rd
 
     la      t0, io_buf
     lw      t0, 0(t0)
-    ASSERT_EQ_IMM t0, OAFS_TEST_TAG_BASE, str_p3_5_new_tag
+    TEST_ASSERT_EQ_IMM t0, OAFS_TEST_TAG_BASE, str_p3_5_new_tag
 
     la      a0, root_file
     la      a1, str_f0_renamed
     li      a2, OAFS_TYPE_TEXT
     call    oafs_dir_set_type
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_set_type
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_set_type
 
     la      a0, root_file
     la      a1, file_b
     la      a2, str_f0_renamed
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_type_open
-    ASSERT_EQ_IMM a2, OAFS_TYPE_TEXT, str_p3_5_type_val
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_5_type_open
+    TEST_ASSERT_EQ_IMM a2, OAFS_TYPE_TEXT, str_p3_5_type_val
 
     la      a0, str_pass_p3
     call    test_pass
@@ -1094,7 +934,7 @@ test_phase4_subdirs:
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_0_stat
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_0_stat
     mv      s0, a1                              /* s0 = total_free_before */
 
     /* 4.1 Create subdirectory "sub" and open it */
@@ -1104,21 +944,21 @@ test_phase4_subdirs:
     li      a3, OAFS_FLAG_DIR
     li      a4, OAFS_TYPE_NONE
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_1_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_1_create
 
     la      a0, root_file
     la      a1, sub_file
     la      a2, str_sub
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_1_open
-    ASSERT_EQ_IMM a1, (OAFS_FLAG_USED | OAFS_FLAG_DIR), str_p4_1_flags
-    ASSERT_EQ_IMM a2, OAFS_TYPE_NONE, str_p4_1_type
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_1_open
+    TEST_ASSERT_EQ_IMM a1, (OAFS_FLAG_USED | OAFS_FLAG_DIR), str_p4_1_flags
+    TEST_ASSERT_EQ_IMM a2, OAFS_TYPE_NONE, str_p4_1_type
 
     /* 4.2 Empty subdirectory read -> NOT_FOUND */
     la      a0, sub_file
     li      a1, 0
     call    oafs_dir_read
-    ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p4_2_empty
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p4_2_empty
 
     /* 4.3 Create "hello.txt" (write "hello world") & nested subdir "deep" */
     la      a0, sub_file
@@ -1127,13 +967,13 @@ test_phase4_subdirs:
     li      a3, 0
     li      a4, OAFS_TYPE_TEXT
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_3_cr_hello
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_3_cr_hello
 
     la      a0, file_a
     la      a1, str_hello_world
     li      a2, 11
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 11, str_p4_3_wr_hello
+    TEST_ASSERT_EQ_IMM a0, 11, str_p4_3_wr_hello
 
     la      a0, sub_file
     li      a1, 0
@@ -1141,42 +981,42 @@ test_phase4_subdirs:
     li      a3, OAFS_FLAG_DIR
     li      a4, OAFS_TYPE_NONE
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_3_cr_deep
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_3_cr_deep
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_3_stat
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_3_stat
     mv      s1, a3                              /* s1 = free_list_after_create */
 
     /* 4.4 Deleting non-empty "sub" -> OAFS_ERR_NOT_EMPTY */
     la      a0, root_file
     la      a1, str_sub
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, OAFS_ERR_NOT_EMPTY, str_p4_4_not_empty
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_EMPTY, str_p4_4_not_empty
 
     /* 4.5 Delete "deep", "hello.txt", then "sub" */
     la      a0, sub_file
     la      a1, str_deep
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_5_del_deep
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_5_del_deep
 
     la      a0, sub_file
     la      a1, str_hello_txt
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_5_del_hello
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_5_del_hello
 
     la      a0, root_file
     la      a1, str_sub
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_5_del_sub
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_5_del_sub
 
     /* 4.6 Verify all 3 blocks returned to free_list_blocks */
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p4_6_stat
-    ASSERT_EQ     a1, s0, str_p4_6_tot_free
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p4_6_stat
+    TEST_ASSERT_EQ     a1, s0, str_p4_6_tot_free
     addi    t0, s1, 3
-    ASSERT_EQ     a3, t0, str_p4_6_free_list
+    TEST_ASSERT_EQ     a3, t0, str_p4_6_free_list
 
     la      a0, str_pass_p4
     call    test_pass
@@ -1200,17 +1040,17 @@ test_phase5_no_space:
     li      a2, 7
     la      a3, str_vol_tiny
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_1_fmt
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_1_fmt
 
     la      a0, disk_a
     la      a1, root_file
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_1_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_1_root
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_1_stat
-    ASSERT_EQ_IMM a1, 5, str_p5_1_free5
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_1_stat
+    TEST_ASSERT_EQ_IMM a1, 5, str_p5_1_free5
 
     /* 5.2 Create "a" and "b" (2 blocks -> 3 free), grow "a" to 4*496 = 1984 B */
     la      a0, root_file
@@ -1219,7 +1059,7 @@ test_phase5_no_space:
     li      a3, 0
     li      a4, OAFS_TYPE_BIN
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_2_cr_a
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_2_cr_a
 
     la      a0, root_file
     la      a1, file_b
@@ -1227,27 +1067,27 @@ test_phase5_no_space:
     li      a3, 0
     li      a4, OAFS_TYPE_BIN
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_2_cr_b
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_2_cr_b
 
     /* Write 4 * 496 = 1984 bytes into "a" (fills initial block + 3 new blocks) */
     la      a0, file_a
     la      a1, io_buf
     li      a2, (4 * OAFS_TEST_BLOCK_DATA)
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, (4 * OAFS_TEST_BLOCK_DATA), str_p5_2_wr_a
+    TEST_ASSERT_EQ_IMM a0, (4 * OAFS_TEST_BLOCK_DATA), str_p5_2_wr_a
 
     /* 5.3 Assert total_free_blocks == 0 */
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_3_stat
-    ASSERT_EQ_IMM a1, 0, str_p5_3_free0
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_3_stat
+    TEST_ASSERT_EQ_IMM a1, 0, str_p5_3_free0
 
     /* 5.4 Attempt to write 1 more byte to "a" -> OAFS_ERR_NO_SPACE */
     la      a0, file_a
     la      a1, io_buf
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p5_4_wr_nospc
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p5_4_wr_nospc
 
     /* 5.5 Attempt to create "c" -> OAFS_ERR_NO_SPACE (no block leak) */
     la      a0, root_file
@@ -1256,24 +1096,24 @@ test_phase5_no_space:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p5_5_cr_nospc
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p5_5_cr_nospc
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_5_stat
-    ASSERT_EQ_IMM a1, 0, str_p5_5_noleak
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_5_stat
+    TEST_ASSERT_EQ_IMM a1, 0, str_p5_5_noleak
 
     /* 5.6 Delete "b" -> free_list_blocks == 1, then create "c" -> ERR_OK, 0 free */
     la      a0, root_file
     la      a1, str_b
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_del_b
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_del_b
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_stat1
-    ASSERT_EQ_IMM a1, 1, str_p5_6_tot1
-    ASSERT_EQ_IMM a3, 1, str_p5_6_fl1
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_stat1
+    TEST_ASSERT_EQ_IMM a1, 1, str_p5_6_tot1
+    TEST_ASSERT_EQ_IMM a3, 1, str_p5_6_fl1
 
     la      a0, root_file
     li      a1, 0
@@ -1281,12 +1121,12 @@ test_phase5_no_space:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_cr_c
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_cr_c
 
     la      a0, disk_a
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_stat0
-    ASSERT_EQ_IMM a1, 0, str_p5_6_tot0
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_stat0
+    TEST_ASSERT_EQ_IMM a1, 0, str_p5_6_tot0
 
     la      a0, str_pass_p5
     call    test_pass
@@ -1307,25 +1147,25 @@ test_phase6_invalid_args:
     li      a0, 0
     li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_null
 
     la      a0, disk_b
     addi    a0, a0, 1
     li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_unal
 
     la      a0, disk_b
     li      a1, 0
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_lba0
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_open_lba0
 
     li      a0, 0
     li      a1, OAFS_TEST_SUPER_LBA
     li      a2, 0
     li      a3, 0
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_null
 
     la      a0, disk_b
     addi    a0, a0, 1
@@ -1333,230 +1173,230 @@ test_phase6_invalid_args:
     li      a2, 0
     li      a3, 0
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_unal
 
     la      a0, disk_b
     li      a1, 0
     li      a2, 4
     li      a3, 0
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_lba0
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_lba0
 
     la      a0, disk_b
     li      a1, OAFS_TEST_SUPER_LBA
     li      a2, 1
     li      a3, 0
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_cnt1
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_fmt_cnt1
 
     li      a0, 0
     li      a1, 0
     call    oafs_disk_set_flags
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_null
 
     la      a0, disk_a
     addi    a0, a0, 1
     li      a1, 0
     call    oafs_disk_set_flags
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_unal
 
     la      a0, disk_a
     li      a1, 0x02                            /* reserved superblock flag */
     call    oafs_disk_set_flags
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_rsvd
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_flg_rsvd
 
     li      a0, 0
     li      a1, 0
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_info_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_info_null
 
     la      a0, disk_a
     addi    a0, a0, 1
     li      a1, 0
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_info_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_info_unal
 
     li      a0, 0
     li      a1, 0
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_lbl_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_lbl_null
 
     la      a0, disk_a
     addi    a0, a0, 1
     li      a1, 0
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_lbl_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_lbl_unal
 
     li      a0, 0
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_stat_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_stat_null
 
     la      a0, disk_a
     addi    a0, a0, 1
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_stat_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_disk_stat_unal
 
     /* --- oafs_file_* NULL & unaligned (+1) pointers --- */
     li      a0, 0
     la      a1, file_b
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_dnull
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_dnull
 
     la      a0, disk_a
     li      a1, 0
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_fnull
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_fnull
 
     la      a0, disk_a
     addi    a0, a0, 1
     la      a1, file_b
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_dunal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_dunal
 
     la      a0, disk_a
     la      a1, file_b
     addi    a1, a1, 1
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_funal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_froot_funal
 
     li      a0, 0
     la      a1, file_b
     li      a2, OAFS_TEST_ROOT_LBA
     call    oafs_file_open_lba
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_dnull
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_dnull
 
     la      a0, disk_a
     li      a1, 0
     li      a2, OAFS_TEST_ROOT_LBA
     call    oafs_file_open_lba
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_fnull
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_fnull
 
     la      a0, disk_a
     addi    a0, a0, 1
     la      a1, file_b
     li      a2, OAFS_TEST_ROOT_LBA
     call    oafs_file_open_lba
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_dunal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_dunal
 
     la      a0, disk_a
     la      a1, file_b
     addi    a1, a1, 1
     li      a2, OAFS_TEST_ROOT_LBA
     call    oafs_file_open_lba
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_funal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_flba_funal
 
     li      a0, 0
     la      a1, io_buf
     li      a2, 1
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fread_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fread_null
 
     la      a0, file_a
     addi    a0, a0, 1
     la      a1, io_buf
     li      a2, 1
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fread_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fread_unal
 
     li      a0, 0
     la      a1, io_buf
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fwrite_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fwrite_null
 
     la      a0, file_a
     addi    a0, a0, 1
     la      a1, io_buf
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fwrite_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fwrite_unal
 
     li      a0, 0
     li      a1, 0
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fseek_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fseek_null
 
     la      a0, file_a
     addi    a0, a0, 1
     li      a1, 0
     li      a2, OAFS_SEEK_SET
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fseek_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fseek_unal
 
     li      a0, 0
     call    oafs_file_tell
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftell_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftell_null
 
     la      a0, file_a
     addi    a0, a0, 1
     call    oafs_file_tell
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftell_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftell_unal
 
     li      a0, 0
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fstat_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fstat_null
 
     la      a0, file_a
     addi    a0, a0, 1
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fstat_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_fstat_unal
 
     li      a0, 0
     call    oafs_file_truncate
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftrunc_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftrunc_null
 
     la      a0, file_a
     addi    a0, a0, 1
     call    oafs_file_truncate
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftrunc_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ftrunc_unal
 
     /* --- oafs_dir_* NULL & unaligned (+1) pointers --- */
     li      a0, 0
     call    oafs_dir_rewind
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drew_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drew_null
 
     la      a0, root_file
     addi    a0, a0, 1
     call    oafs_dir_rewind
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drew_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drew_unal
 
     li      a0, 0
     la      a1, name_buf
     call    oafs_dir_read
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drd_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drd_null
 
     la      a0, root_file
     addi    a0, a0, 1
     la      a1, name_buf
     call    oafs_dir_read
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drd_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_drd_unal
 
     li      a0, 0
     la      a1, file_b
     la      a2, str_a
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_dnull
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_dnull
 
     la      a0, root_file
     addi    a0, a0, 1
     la      a1, file_b
     la      a2, str_a
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_dunal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_dunal
 
     la      a0, root_file
     li      a1, 0
     la      a2, str_a
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_fnull
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_fnull
 
     la      a0, root_file
     la      a1, file_b
     addi    a1, a1, 1
     la      a2, str_a
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_funal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dopen_funal
 
     li      a0, 0
     li      a1, 0
@@ -1564,7 +1404,7 @@ test_phase6_invalid_args:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dcr_dnull
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dcr_dnull
 
     la      a0, root_file
     addi    a0, a0, 1
@@ -1573,7 +1413,7 @@ test_phase6_invalid_args:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dcr_dunal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dcr_dunal
 
     la      a0, root_file
     la      a1, file_b
@@ -1582,75 +1422,75 @@ test_phase6_invalid_args:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dcr_funal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dcr_funal
 
     li      a0, 0
     la      a1, str_a
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ddel_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ddel_null
 
     la      a0, root_file
     addi    a0, a0, 1
     la      a1, str_a
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ddel_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_ddel_unal
 
     li      a0, 0
     la      a1, str_a
     la      a2, str_b
     call    oafs_dir_rename
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dren_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dren_null
 
     la      a0, root_file
     addi    a0, a0, 1
     la      a1, str_a
     la      a2, str_b
     call    oafs_dir_rename
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dren_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dren_unal
 
     li      a0, 0
     la      a1, str_a
     li      a2, 0
     call    oafs_dir_set_type
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dtype_null
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dtype_null
 
     la      a0, root_file
     addi    a0, a0, 1
     la      a1, str_a
     li      a2, 0
     call    oafs_dir_set_type
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dtype_unal
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_dtype_unal
 
     /* --- Invalid whence, negative len, NULL buf with len>0, reserved flags, log level --- */
     la      a0, file_a
     li      a1, 0
     li      a2, 3
     call    oafs_file_seek
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_seek_whence
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_seek_whence
 
     la      a0, file_a
     la      a1, io_buf
     li      a2, 0x80000000
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_read_neglen
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_read_neglen
 
     la      a0, file_a
     li      a1, 0
     li      a2, 1
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_read_nullbuf
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_read_nullbuf
 
     la      a0, file_a
     la      a1, io_buf
     li      a2, 0x80000000
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_write_neglen
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_write_neglen
 
     la      a0, file_a
     li      a1, 0
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_write_nullbuf
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_write_nullbuf
 
     la      a0, root_file
     li      a1, 0
@@ -1658,11 +1498,11 @@ test_phase6_invalid_args:
     li      a3, 0x04                            /* reserved flag bit */
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_create_rsvd
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_create_rsvd
 
     li      a0, 4                               /* out-of-range log level */
     call    oafs_set_log_level
-    ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_log_range
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_log_range
 
     la      a0, str_pass_p6
     call    test_pass
@@ -1688,12 +1528,12 @@ test_phase9_multi_vol_ro:
     li      a2, 8
     la      a3, str_vol_one
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_fmt1
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_fmt1
 
     la      a0, disk_a
     la      a1, root_file
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_root1
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_root1
 
     la      a0, root_file
     la      a1, file_a
@@ -1701,13 +1541,13 @@ test_phase9_multi_vol_ro:
     li      a3, 0
     li      a4, OAFS_TYPE_TEXT
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_cr_v1
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_cr_v1
 
     la      a0, file_a
     la      a1, str_v1_data
     li      a2, 15                              /* "hello from vol1" */
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, 15, str_p9_1_wr_v1
+    TEST_ASSERT_EQ_IMM a0, 15, str_p9_1_wr_v1
 
     /* Format Vol 2 using disk_b (simultaneous second context) */
     la      a0, disk_b
@@ -1715,21 +1555,21 @@ test_phase9_multi_vol_ro:
     li      a2, 6
     la      a3, str_vol_two
     call    oafs_disk_format
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_fmt2
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_fmt2
 
     la      a0, disk_b
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_info2_rc
-    ASSERT_EQ_IMM a1, 6, str_p9_1_info2_cnt
-    ASSERT_EQ_IMM a2, (OAFS_TEST_VOL2_LBA + 1), str_p9_1_info2_root
-    ASSERT_EQ_IMM a5, 0, str_p9_1_info2_flg
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_1_info2_rc
+    TEST_ASSERT_EQ_IMM a1, 6, str_p9_1_info2_cnt
+    TEST_ASSERT_EQ_IMM a2, (OAFS_TEST_VOL2_LBA + 1), str_p9_1_info2_root
+    TEST_ASSERT_EQ_IMM a5, 0, str_p9_1_info2_flg
 
     /* 9.2 Enforce per-volume sector_count bounds on Vol 2 (4 data blocks) */
     la      a0, disk_b
     la      a1, root_file
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_root2
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_root2
 
     la      a0, root_file
     la      a1, file_b
@@ -1737,37 +1577,37 @@ test_phase9_multi_vol_ro:
     li      a3, 0
     li      a4, OAFS_TYPE_BIN
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_cr_v2
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_cr_v2
 
     /* Fill all 4 data blocks (1984 B) -> 0 free, next byte -> NO_SPACE */
     la      a0, file_b
     la      a1, io_buf
     li      a2, (4 * OAFS_TEST_BLOCK_DATA)
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, (4 * OAFS_TEST_BLOCK_DATA), str_p9_2_wr_full
+    TEST_ASSERT_EQ_IMM a0, (4 * OAFS_TEST_BLOCK_DATA), str_p9_2_wr_full
 
     la      a0, disk_b
     call    oafs_disk_stat_space
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_stat
-    ASSERT_EQ_IMM a1, 0, str_p9_2_free0
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_2_stat
+    TEST_ASSERT_EQ_IMM a1, 0, str_p9_2_free0
 
     la      a0, file_b
     la      a1, io_buf
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p9_2_nospc
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p9_2_nospc
 
     /* 9.3 Switch a single `oafs_disk` (`disk_a`) back and forth between volumes */
     la      a0, disk_a
     li      a1, OAFS_TEST_VOL2_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_sw_v2
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_sw_v2
 
     la      a0, disk_a
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_info
-    ASSERT_EQ_IMM a1, 6, str_p9_3_v2_cnt
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_info
+    TEST_ASSERT_EQ_IMM a1, 6, str_p9_3_v2_cnt
     la      a0, label_buf
     la      a1, str_vol_two
     la      a2, str_p9_3_v2_lbl
@@ -1776,36 +1616,36 @@ test_phase9_multi_vol_ro:
     la      a0, disk_a
     la      a1, root_file
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_root
 
     /* v1.txt must not exist on Vol 2; v2.txt must exist with size 1984 */
     la      a0, root_file
     la      a1, file_a
     la      a2, str_v1_txt
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p9_3_v2_nov1
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p9_3_v2_nov1
 
     la      a0, root_file
     la      a1, file_a
     la      a2, str_v2_txt
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_open
     la      a0, file_a
     call    oafs_file_stat
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_stat
-    ASSERT_EQ_IMM a1, (4 * OAFS_TEST_BLOCK_DATA), str_p9_3_v2_sz
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v2_stat
+    TEST_ASSERT_EQ_IMM a1, (4 * OAFS_TEST_BLOCK_DATA), str_p9_3_v2_sz
 
     /* Switch `disk_a` back to Vol 1 and verify v1.txt is intact */
     la      a0, disk_a
     li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_sw_v1
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_sw_v1
 
     la      a0, disk_a
     la      a1, label_buf
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_info
-    ASSERT_EQ_IMM a1, 8, str_p9_3_v1_cnt
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_info
+    TEST_ASSERT_EQ_IMM a1, 8, str_p9_3_v1_cnt
     la      a0, label_buf
     la      a1, str_vol_one
     la      a2, str_p9_3_v1_lbl
@@ -1814,13 +1654,13 @@ test_phase9_multi_vol_ro:
     la      a0, disk_a
     la      a1, root_file
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_root
 
     la      a0, root_file
     la      a1, file_a
     la      a2, str_v1_txt
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_3_v1_open
 
     la      a0, io_buf
     li      a1, 32
@@ -1830,7 +1670,7 @@ test_phase9_multi_vol_ro:
     la      a1, io_buf
     li      a2, 15
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, 15, str_p9_3_v1_rd
+    TEST_ASSERT_EQ_IMM a0, 15, str_p9_3_v1_rd
     la      a0, io_buf
     la      a1, str_v1_data
     la      a2, str_p9_3_v1_cmp
@@ -1840,13 +1680,13 @@ test_phase9_multi_vol_ro:
     la      a0, disk_a
     li      a1, OAFS_SUPER_FLAG_READONLY
     call    oafs_disk_set_flags
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_seal
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_seal
 
     la      a0, disk_a
     li      a1, 0
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_flg_rc
-    ASSERT_EQ_IMM a5, OAFS_SUPER_FLAG_READONLY, str_p9_4_flg_val
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_flg_rc
+    TEST_ASSERT_EQ_IMM a5, OAFS_SUPER_FLAG_READONLY, str_p9_4_flg_val
 
     /* Re-open Vol 1 into fresh `disk_b` to verify persistence */
     la      a0, disk_b
@@ -1856,25 +1696,25 @@ test_phase9_multi_vol_ro:
     la      a0, disk_b
     li      a1, OAFS_TEST_SUPER_LBA
     call    oafs_disk_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_reopen
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_reopen
 
     la      a0, disk_b
     li      a1, 0
     call    oafs_disk_get_info
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_reflg_rc
-    ASSERT_EQ_IMM a5, OAFS_SUPER_FLAG_READONLY, str_p9_4_reflg_val
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_reflg_rc
+    TEST_ASSERT_EQ_IMM a5, OAFS_SUPER_FLAG_READONLY, str_p9_4_reflg_val
 
     /* Reads still succeed on read-only volume */
     la      a0, disk_b
     la      a1, root_file
     call    oafs_file_open_root
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_ro_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_ro_root
 
     la      a0, root_file
     la      a1, file_a
     la      a2, str_v1_txt
     call    oafs_dir_open
-    ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_ro_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_4_ro_open
 
     la      a0, io_buf
     li      a1, 32
@@ -1883,7 +1723,7 @@ test_phase9_multi_vol_ro:
     la      a1, io_buf
     li      a2, 15
     call    oafs_file_read
-    ASSERT_EQ_IMM a0, 15, str_p9_4_ro_rd
+    TEST_ASSERT_EQ_IMM a0, 15, str_p9_4_ro_rd
     la      a0, io_buf
     la      a1, str_v1_data
     la      a2, str_p9_4_ro_cmp
@@ -1893,28 +1733,28 @@ test_phase9_multi_vol_ro:
     la      a0, disk_b
     la      a1, str_vol_label_2
     call    oafs_disk_set_label
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_lbl
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_lbl
 
     la      a0, disk_b
     li      a1, 0
     call    oafs_disk_set_flags
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_flg
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_flg
 
     la      a0, file_a
     la      a1, io_buf
     li      a2, 1
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_wr
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_wr
 
     la      a0, file_a
     la      a1, io_buf
     li      a2, 0
     call    oafs_file_write
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_wr0
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_wr0
 
     la      a0, file_a
     call    oafs_file_truncate
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_trunc
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_trunc
 
     la      a0, root_file
     li      a1, 0
@@ -1922,24 +1762,24 @@ test_phase9_multi_vol_ro:
     li      a3, 0
     li      a4, 0
     call    oafs_dir_create
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_cr
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_cr
 
     la      a0, root_file
     la      a1, str_v1_txt
     call    oafs_dir_delete
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_del
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_del
 
     la      a0, root_file
     la      a1, str_v1_txt
     la      a2, str_v2_txt
     call    oafs_dir_rename
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_ren
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_ren
 
     la      a0, root_file
     la      a1, str_v1_txt
     li      a2, OAFS_TYPE_BIN
     call    oafs_dir_set_type
-    ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_type
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_type
 
     la      a0, str_pass_p9
     call    test_pass
@@ -1950,242 +1790,231 @@ test_phase9_multi_vol_ro:
 
 
 /* ============================================================================
- * Test Harness Helpers (Dual Text + Serial Console, Hex Print, LEDs)
+ * Phase 7 (A.6) — End-to-End `oasis32_path` + `oasis32_oafs` Traversal
  * ============================================================================ */
 
-/* ----------------------------------------------------------------------------
- * test_puts
- *   Prints NUL-terminated string `a0` to both the 80x60 text console and the
- *   serial console (expanding '\n' to "\r\n" on serial).
- * ---------------------------------------------------------------------------- */
-test_puts:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-    sw      s0, 8(sp)
-    mv      s0, a0
-
-    /* Text console */
-    li      a7, BIOS_TEXT_PUTS
-    ecall
-
-    /* Serial console */
-.Ltp_ser_loop:
-    lbu     a0, 0(s0)
-    beqz    a0, .Ltp_done
-    li      t0, '\n'
-    bne     a0, t0, .Ltp_ser_emit
-    li      a0, '\r'
-    li      a7, BIOS_SERIAL_WRITE
-    ecall
-    li      a0, '\n'
-.Ltp_ser_emit:
-    li      a7, BIOS_SERIAL_WRITE
-    ecall
-    addi    s0, s0, 1
-    j       .Ltp_ser_loop
-
-.Ltp_done:
-    lw      s0, 8(sp)
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
-    ret
-
-
-/* ----------------------------------------------------------------------------
- * test_puthex32
- *   Prints `a0` as "0xXXXXXXXX" to both text and serial consoles.
- * ---------------------------------------------------------------------------- */
-test_puthex32:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)
-    sw      s1, 20(sp)
-    mv      s0, a0                              /* value */
-
-    /* Format "0xXXXXXXXX\0" into stack buffer `sp + 0..10` */
-    li      t0, '0'
-    sb      t0, 0(sp)
-    li      t0, 'x'
-    sb      t0, 1(sp)
-
-    addi    t1, sp, 2                           /* dst cursor */
-    li      s1, 8                               /* 8 nibbles */
-.Ltph_loop:
-    srli    t2, s0, 28
-    li      t3, 10
-    bltu    t2, t3, .Ltph_digit
-    addi    t2, t2, ('A' - 10)
-    j       .Ltph_store
-.Ltph_digit:
-    addi    t2, t2, '0'
-.Ltph_store:
-    sb      t2, 0(t1)
-    addi    t1, t1, 1
-    slli    s0, s0, 4
-    addi    s1, s1, -1
-    bnez    s1, .Ltph_loop
-
-    sb      zero, 0(t1)
-    mv      a0, sp
-    call    test_puts
-
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
-    ret
-
-
-/* ----------------------------------------------------------------------------
- * test_pass
- *   Prints "[PASS] <label>\n" where `a0` = label string.
- * ---------------------------------------------------------------------------- */
-.global test_pass
-test_pass:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-    sw      s0, 8(sp)
-    mv      s0, a0
-
-    la      a0, str_pass_pfx
-    call    test_puts
-    mv      a0, s0
-    call    test_puts
-    la      a0, str_nl
-    call    test_puts
-
-    lw      s0, 8(sp)
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
-    ret
-
-
-/* ----------------------------------------------------------------------------
- * test_fail (does not return)
- *   Prints "[FAIL] <label> got=0x... exp=0x...\n", lights Red LED, and halts.
- *   a0 = label string, a1 = actual value, a2 = expected value
- * ---------------------------------------------------------------------------- */
-.global test_fail
-test_fail:
+/* Internal Helper: ptest_walk_to_parent(a0=disk, a1=abs_path,
+ *                                       a2=out_parent_dir, a3=out_leaf_48) */
+ptest_walk_to_parent:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)                  /* disk */
+    sw      s1, 36(sp)                  /* cursor */
+    sw      s2, 32(sp)                  /* out_parent_dir */
+    sw      s3, 28(sp)                  /* out_leaf_48 */
     mv      s0, a0
     mv      s1, a1
     mv      s2, a2
+    mv      s3, a3
 
-    la      a0, str_fail_pfx
-    call    test_puts
     mv      a0, s0
-    call    test_puts
-    la      a0, str_got
-    call    test_puts
+    mv      a1, s2
+    call    oafs_file_open_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_open_root
+
+.Lwalk_loop:
     mv      a0, s1
-    call    test_puthex32
-    la      a0, str_exp
-    call    test_puts
-    mv      a0, s2
-    call    test_puthex32
-    la      a0, str_nl
-    call    test_puts
+    mv      a1, s3
+    li      a2, PATH_COMPONENT_BUF_SIZE
+    call    path_next_component
+    bltz    a0, .Lwalk_err
+    beqz    a0, .Lwalk_done             /* final component -> s2 is parent */
 
-    li      a0, LED_BIT_RED
-    call    test_set_led
+    /* Intermediate component: descend via oafs_dir_open */
+    mv      s1, a0                      /* advance cursor */
+    mv      a0, s2                      /* dir_file */
+    la      a1, ptest_tmp_file          /* out_file */
+    mv      a2, s3                      /* component name */
+    call    oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_descend_open
+    andi    t0, a1, OAFS_FLAG_DIR
+    TEST_ASSERT_NEZ t0, str_a6_descend_isdir
 
-.Lhalt_fail:
-    j       .Lhalt_fail
+    /* Copy 12-byte oafs_file handle ptest_tmp_file -> out_parent_dir */
+    la      t0, ptest_tmp_file
+    lw      t1, 0(t0)
+    lw      t2, 4(t0)
+    lw      t3, 8(t0)
+    sw      t1, 0(s2)
+    sw      t2, 4(s2)
+    sw      t3, 8(s2)
+    j       .Lwalk_loop
+
+.Lwalk_err:
+    mv      a1, a0
+    la      a0, str_a6_next_comp
+    li      a2, 0
+    j       test_fail
+
+.Lwalk_done:
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
 
 
-/* ----------------------------------------------------------------------------
- * test_set_led
- *   Sets the three status LEDs from a 3-bit mask in `a0` (LED_BIT_RED/GREEN/BLUE).
- * ---------------------------------------------------------------------------- */
-test_set_led:
+test_phase7_path_oafs:
     addi    sp, sp, -16
     sw      ra, 12(sp)
-    sw      s0, 8(sp)
-    mv      s0, a0
 
-    li      a0, LED_RED
-    andi    a1, s0, LED_BIT_RED
-    snez    a1, a1
-    li      a7, BIOS_LED_WRITE
-    ecall
+    /* Format disk_a (super_lba = 2048, remainder of card) */
+    la      a0, disk_a
+    li      a1, OAFS_TEST_SUPER_LBA
+    li      a2, 0
+    li      a3, 0
+    call    oafs_disk_format
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_format
 
-    li      a0, LED_GREEN
-    andi    a1, s0, LED_BIT_GREEN
-    snez    a1, a1
-    li      a7, BIOS_LED_WRITE
-    ecall
+    /* 1. Create "/p1" (dir) */
+    la      a0, str_a6_root
+    la      a1, str_a6_p1
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    TEST_ASSERT_EQ_IMM a0, 3, str_a6_res_p1
 
-    li      a0, LED_BLUE
-    andi    a1, s0, LED_BIT_BLUE
-    snez    a1, a1
-    li      a7, BIOS_LED_WRITE
-    ecall
+    la      a0, disk_a
+    la      a1, ptest_buf_a
+    la      a2, ptest_dir_file
+    la      a3, ptest_comp_buf
+    call    ptest_walk_to_parent
 
-    lw      s0, 8(sp)
+    la      a0, ptest_dir_file
+    li      a1, 0
+    la      a2, ptest_comp_buf
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_cr_p1
+
+    /* 2. Create "/p1/p2" (dir) */
+    la      a0, str_a6_abs_p1
+    la      a1, str_a6_p2
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    TEST_ASSERT_EQ_IMM a0, 6, str_a6_res_p2
+
+    la      a0, disk_a
+    la      a1, ptest_buf_a
+    la      a2, ptest_dir_file
+    la      a3, ptest_comp_buf
+    call    ptest_walk_to_parent
+
+    la      a0, ptest_dir_file
+    li      a1, 0
+    la      a2, ptest_comp_buf
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_cr_p2
+
+    /* 3. Create "/p1/p2/file.txt" and write "path-ok" (7 bytes) */
+    la      a0, str_a6_root
+    la      a1, str_a6_full_file
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    TEST_ASSERT_EQ_IMM a0, 15, str_a6_res_file
+
+    la      a0, disk_a
+    la      a1, ptest_buf_a
+    la      a2, ptest_dir_file
+    la      a3, ptest_comp_buf
+    call    ptest_walk_to_parent
+
+    la      a0, ptest_dir_file
+    la      a1, ptest_leaf_file
+    la      a2, ptest_comp_buf
+    li      a3, 0
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_cr_file
+
+    la      a0, ptest_leaf_file
+    la      a1, str_a6_payload
+    li      a2, 7
+    call    oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 7, str_a6_wr_file
+
+    /* 4. Resolve relative "../p2/./file.txt" from base "/p1/p2", open & read */
+    la      a0, str_a6_abs_p2
+    la      a1, str_a6_rel_lookup
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    TEST_ASSERT_EQ_IMM a0, 15, str_a6_res_rel
+
+    la      a0, disk_a
+    la      a1, ptest_buf_a
+    la      a2, ptest_dir_file
+    la      a3, ptest_comp_buf
+    call    ptest_walk_to_parent
+
+    la      a0, ptest_dir_file
+    la      a1, ptest_leaf_file
+    la      a2, ptest_comp_buf
+    call    oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_open_file
+
+    la      a0, ptest_leaf_file
+    la      a1, ptest_buf_b
+    li      a2, 7
+    call    oafs_file_read
+    TEST_ASSERT_EQ_IMM a0, 7, str_a6_rd_file
+    la      t0, ptest_buf_b
+    sb      zero, 7(t0)
+
+    la      a0, ptest_buf_b
+    la      a1, str_a6_payload
+    la      a2, str_a6_verify_data
+    call    test_assert_streq
+
+    /* 5. Clean up: delete "/p1/p2/file.txt", "/p1/p2", "/p1" */
+    la      a0, disk_a
+    la      a1, str_a6_full_file
+    la      a2, ptest_dir_file
+    la      a3, ptest_comp_buf
+    call    ptest_walk_to_parent
+    la      a0, ptest_dir_file
+    la      a1, ptest_comp_buf
+    call    oafs_dir_delete
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_del_file
+
+    la      a0, disk_a
+    la      a1, str_a6_abs_p2
+    la      a2, ptest_dir_file
+    la      a3, ptest_comp_buf
+    call    ptest_walk_to_parent
+    la      a0, ptest_dir_file
+    la      a1, ptest_comp_buf
+    call    oafs_dir_delete
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_del_p2
+
+    la      a0, disk_a
+    la      a1, str_a6_abs_p1
+    la      a2, ptest_dir_file
+    la      a3, ptest_comp_buf
+    call    ptest_walk_to_parent
+    la      a0, ptest_dir_file
+    la      a1, ptest_comp_buf
+    call    oafs_dir_delete
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a6_del_p1
+
+    la      a0, str_pass_p7_oafs
+    call    test_pass
+
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
 
 
-/* ----------------------------------------------------------------------------
- * test_memzero
- *   Zeroes `a1` bytes starting at `a0`.
- * ---------------------------------------------------------------------------- */
-test_memzero:
-    beqz    a1, .Ltmz_done
-.Ltmz_loop:
-    sb      zero, 0(a0)
-    addi    a0, a0, 1
-    addi    a1, a1, -1
-    bnez    a1, .Ltmz_loop
-.Ltmz_done:
-    ret
-
-
-/* ----------------------------------------------------------------------------
- * test_streq
- *   Compares NUL-terminated strings `a0` and `a1`.
- *   Returns `a0 = 1` if identical, `0` otherwise.
- * ---------------------------------------------------------------------------- */
-test_streq:
-.Ltse_loop:
-    lbu     t0, 0(a0)
-    lbu     t1, 0(a1)
-    bne     t0, t1, .Ltse_ne
-    beqz    t0, .Ltse_eq
-    addi    a0, a0, 1
-    addi    a1, a1, 1
-    j       .Ltse_loop
-.Ltse_eq:
-    li      a0, 1
-    ret
-.Ltse_ne:
-    li      a0, 0
-    ret
-
-
-/* ----------------------------------------------------------------------------
- * test_assert_streq
- *   Asserts NUL-terminated strings `a0` (actual) and `a1` (expected) match.
- *   On mismatch, halts via `test_fail(a2, actual_byte, expected_byte)`.
- * ---------------------------------------------------------------------------- */
-.global test_assert_streq
-test_assert_streq:
-.Ltase_loop:
-    lbu     t0, 0(a0)
-    lbu     t1, 0(a1)
-    bne     t0, t1, .Ltase_fail
-    beqz    t0, .Ltase_ok
-    addi    a0, a0, 1
-    addi    a1, a1, 1
-    j       .Ltase_loop
-.Ltase_ok:
-    ret
-.Ltase_fail:
-    mv      a0, a2
-    mv      a1, t0
-    mv      a2, t1
-    j       test_fail
+/* ============================================================================
+ * Local Pattern Generators / Verifiers
+ * ============================================================================ */
 
 
 /* ----------------------------------------------------------------------------
@@ -2249,46 +2078,25 @@ test_verify_pattern:
  * ============================================================================ */
 .section .rodata
 
-str_banner:
-    .asciz  "=== OasisFS (OAFS) Integration Test Suite ===\n"
-str_self_boot_ok:
-    .asciz  "Self-boot LBA 0 signature verified"
-str_all_passed:
-    .asciz  "\n=== ALL TESTS PASSED ===\n"
-str_pass_pfx:
-    .asciz  "[PASS] "
-str_fail_pfx:
-    .asciz  "[FAIL] "
-str_got:
-    .asciz  " got="
-str_exp:
-    .asciz  " exp="
-str_nl:
-    .asciz  "\n"
-
-str_err_sd_init:
-    .asciz  "BIOS_SD_INIT failed"
-str_err_lba0_read:
-    .asciz  "LBA 0 read failed"
-str_err_not_self_boot:
-    .asciz  "SAFETY HALT: LBA 0 is not oafs_test boot image"
 str_err_log_level:
     .asciz  "oafs_set_log_level failed"
 
 str_pass_p1:
-    .asciz  "Phase 1: Volume lifecycle"
+    .asciz  "Tier 2 / Phase 1: Volume lifecycle"
 str_pass_p2:
-    .asciz  "Phase 2: File stream I/O, boundaries, seek & truncate"
+    .asciz  "Tier 2 / Phase 2: File stream I/O, boundaries, seek & truncate"
 str_pass_p3:
-    .asciz  "Phase 3: Directory straddling, tombstones, rename & set_type"
+    .asciz  "Tier 2 / Phase 3: Directory straddling, tombstones, rename & set_type"
 str_pass_p4:
-    .asciz  "Phase 4: Subdirectories & OAFS_ERR_NOT_EMPTY"
+    .asciz  "Tier 2 / Phase 4: Subdirectories & OAFS_ERR_NOT_EMPTY"
 str_pass_p5:
-    .asciz  "Phase 5: Bounded tiny-volume OAFS_ERR_NO_SPACE & recovery"
+    .asciz  "Tier 2 / Phase 5: Bounded tiny-volume OAFS_ERR_NO_SPACE & recovery"
 str_pass_p6:
-    .asciz  "Phase 6: Negative argument validation sweep"
+    .asciz  "Tier 2 / Phase 6: Negative argument validation sweep"
+str_pass_p7_oafs:
+    .asciz  "Tier 2 / Phase 7: oasis32_path + oasis32_oafs traversal"
 str_pass_p9:
-    .asciz  "Phase 9: Multi-volume, switching, bounds & read-only"
+    .asciz  "Tier 2 / Phase 9: Multi-volume, switching, bounds & read-only"
 
 /* --- Test Data Tables --- */
 .balign 2
@@ -2717,6 +2525,36 @@ str_p9_4_ro_del:        .asciz "P9.4 RO dir_delete"
 str_p9_4_ro_ren:        .asciz "P9.4 RO dir_rename"
 str_p9_4_ro_type:       .asciz "P9.4 RO dir_set_type"
 
+/* --- Phase 7 (A.6) Path + OAFS Integration Strings & Labels --- */
+str_a6_root:            .asciz "/"
+str_a6_p1:              .asciz "p1"
+str_a6_p2:              .asciz "p2"
+str_a6_abs_p1:          .asciz "/p1"
+str_a6_abs_p2:          .asciz "/p1/p2"
+str_a6_full_file:       .asciz "/p1/p2/file.txt"
+str_a6_rel_lookup:      .asciz "../p2/./file.txt"
+str_a6_payload:         .asciz "path-ok"
+
+str_a6_format:          .asciz "P7 A.6 disk_format"
+str_a6_open_root:       .asciz "P7 A.6 open_root"
+str_a6_next_comp:       .asciz "P7 A.6 next_component"
+str_a6_descend_open:    .asciz "P7 A.6 descend dir_open"
+str_a6_descend_isdir:   .asciz "P7 A.6 descend is_dir"
+str_a6_res_p1:          .asciz "P7 A.6 resolve /p1"
+str_a6_cr_p1:           .asciz "P7 A.6 create /p1"
+str_a6_res_p2:          .asciz "P7 A.6 resolve /p1/p2"
+str_a6_cr_p2:           .asciz "P7 A.6 create /p1/p2"
+str_a6_res_file:        .asciz "P7 A.6 resolve file.txt"
+str_a6_cr_file:         .asciz "P7 A.6 create file.txt"
+str_a6_wr_file:         .asciz "P7 A.6 write file.txt"
+str_a6_res_rel:         .asciz "P7 A.6 resolve ../p2/./file.txt"
+str_a6_open_file:       .asciz "P7 A.6 open file.txt"
+str_a6_rd_file:         .asciz "P7 A.6 read file.txt"
+str_a6_verify_data:     .asciz "P7 A.6 verify payload"
+str_a6_del_file:        .asciz "P7 A.6 delete file.txt"
+str_a6_del_p2:          .asciz "P7 A.6 delete /p1/p2"
+str_a6_del_p1:          .asciz "P7 A.6 delete /p1"
+
 
 /* ============================================================================
  * Uninitialized Test Buffers (`.bss`, zeroed at startup)
@@ -2724,7 +2562,6 @@ str_p9_4_ro_type:       .asciz "P9.4 RO dir_set_type"
 .section .bss
 
 .balign 4
-.global disk_a
 disk_a:
     .space  OAFS_DISK_SIZE
 .balign 4
@@ -2743,6 +2580,25 @@ file_b:
 .balign 4
 sub_file:
     .space  OAFS_FILE_SIZE
+
+.balign 4
+ptest_dir_file:
+    .space  OAFS_FILE_SIZE
+.balign 4
+ptest_leaf_file:
+    .space  OAFS_FILE_SIZE
+.balign 4
+ptest_tmp_file:
+    .space  OAFS_FILE_SIZE
+.balign 4
+ptest_comp_buf:
+    .space  64
+.balign 4
+ptest_buf_a:
+    .space  320
+.balign 4
+ptest_buf_b:
+    .space  320
 
 .balign 4
 scratch_sector:
