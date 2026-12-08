@@ -58,11 +58,16 @@ reverse-video status bar on row 57:
 - Command prompt (rows 58..59): accepts up to 127 characters with insert
   editing and a 16-entry command history. Pressing Up saves any in-progress
   draft; pressing Down past the newest entry restores it.
-- Type-ahead and response mode: while an executable runs with the DOS UI
-  active, you can keep typing the next command (Enter is disabled). If the
-  program enables response input mode (`help dos-abi`), DOS temporarily
-  saves your type-ahead line, enables Enter for the program's prompt, and
-  restores your type-ahead line when response mode ends.
+- Busy prompt, type-ahead, and response mode: while an executable runs with
+  the DOS UI active, the prompt switches from `> ` to `<label> <spinner> `
+  (defaulting to the command's basename, with a rotating `| / - \` indicator
+  driven when the program yields; tools may override `<label>` via
+  `DOS_UI_SET_BUSY_PROMPT`). You can keep typing the next command while busy
+  (Enter is disabled). If the program enables response input mode
+  (`help dos-abi`), DOS temporarily saves your type-ahead line, switches to
+  the response prompt with Enter enabled, and restores the busy prompt and
+  saved type-ahead line when response mode ends. On program exit, DOS
+  restores the idle `> ` prompt automatically.
 
 Keyboard Controls (DOS UI Active):
 

@@ -577,11 +577,26 @@ dos_launch_exe:
     add     t0, s4, t0
     sw      zero, 0(t0)                 /* argv[argc] = NULL */
 
-    /* 6. Synchronize instruction fetch, disable shell Enter, and invoke */
+    /* 6. Synchronize instruction fetch, enter busy prompt, and invoke */
     fence.i
 
     la      t0, dos_enter_enabled
     sw      zero, 0(t0)
+
+    /* Default busy spinner label = basename(argv[0]) */
+    lw      t0, 0(s4)                   /* argv[0] */
+    mv      a0, t0
+    li      t2, PATH_SEP
+.Lx_base_scan:
+    lbu     t1, 0(t0)
+    beqz    t1, .Lx_base_done
+    bne     t1, t2, 1f
+    addi    a0, t0, 1
+1:
+    addi    t0, t0, 1
+    j       .Lx_base_scan
+.Lx_base_done:
+    call    dos_busy_enter
 
     mv      a0, s0                      /* argc */
     mv      a1, s4                      /* argv */
@@ -598,6 +613,8 @@ dos_launch_exe:
     li      a0, 0
     li      a1, 0
     call    dos_set_response_enabled
+
+    call    dos_busy_exit
 
     la      t0, dos_ui_enabled
     lw      t0, 0(t0)

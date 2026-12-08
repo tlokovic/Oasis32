@@ -49,6 +49,8 @@
 #define DOS_CMD_MAX_LEN             127
 #define DOS_CMD_BUF_SIZE            128
 #define DOS_PROMPT_PREFIX_MAX       32
+#define DOS_BUSY_LABEL_MAX          (DOS_PROMPT_PREFIX_MAX - 3) /* 29 + " | " = 32 */
+#define DOS_BUSY_SPIN_INTERVAL_US   125000                      /* 125 ms (~8 Hz) */
 #define DOS_HIST_ENTRIES            16                  /* power of 2 */
 #define DOS_HIST_MASK               (DOS_HIST_ENTRIES - 1)
 #define DOS_HIST_SIZE               (DOS_HIST_ENTRIES * DOS_CMD_BUF_SIZE) /* 2,048 B */

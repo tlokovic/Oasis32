@@ -113,7 +113,7 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - Replace the raw `puts_fn` argument in `dos_tool_*` (`a4`) with a pointer to a small read-only `dos_tool_ops` struct (defined in `lib/dos/include/dos_tools.h`: initially `{ puts_fn (+0), yield_fn (+4) }`, cleanly extensible for `set_busy_fn` in the next task without expanding register arguments).
   - In production (`dos_util_run_tool`), wire `puts_fn` to `DOS_CONSOLE_PUTS` and `yield_fn` to `DOS_SYS_YIELD` (`0x0100`); in `disks/test_suite` (`dos_tools_test.S`), wire `yield_fn` to a no-op stub.
   - Call `yield_fn` inside expensive loops (`dos_util_copy_file` per chunk, `cp_copy_tree` per entry, `rm_delete_tree` per entry, `ls` per entry, `cat` per chunk) so console scrollback and command-pane type-ahead stay responsive during long file operations.
-- [ ] **Always-on DOS busy spinner prompt (`| / - \`) while executables run + `DOS_UI_SET_BUSY_PROMPT` syscall**
+- [x] **Always-on DOS busy spinner prompt (`| / - \`) while executables run + `DOS_UI_SET_BUSY_PROMPT` syscall**
   - Clean 4-state DOS command-pane model (eliminating the ambiguous "normal `> ` prompt while a program is running" state):
     1. **DOS UI off** (`dos_ui_enabled == 0`): full-screen program takeover.
     2. **Shell idle** (`> `): no executable running; Enter executes commands.

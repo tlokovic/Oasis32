@@ -54,6 +54,20 @@ dos_util_yield:
 .size dos_util_yield, . - dos_util_yield
 
 /* ============================================================================
+ * Public: dos_util_set_busy(a0 = label_cstr_or_0) -> a0 = ERR_OK or < 0
+ *   Default `set_busy_fn` callback for DOS executables: overrides the busy
+ *   spinner prompt label via `DOS_UI_SET_BUSY_PROMPT` (NULL reverts to exe name).
+ * ============================================================================ */
+.section .text.dos_util_set_busy, "ax", @progbits
+.global dos_util_set_busy
+.type   dos_util_set_busy, @function
+dos_util_set_busy:
+    li      a7, DOS_UI_SET_BUSY_PROMPT
+    ecall
+    ret
+.size dos_util_set_busy, . - dos_util_set_busy
+
+/* ============================================================================
  * Public: dos_util_putc(a0 = ch, a1 = puts_fn) -> a0 = puts_fn return
  *   Prints a single ASCII character via `puts_fn(cstr)`.
  * ============================================================================ */
@@ -245,6 +259,7 @@ dos_util_run_tool:
 dos_util_default_ops:
     .word   dos_util_console_puts
     .word   dos_util_yield
+    .word   dos_util_set_busy
 
 /* ============================================================================
  * Public: dos_util_walk_to_parent(a0 = disk_ptr, a1 = abs_path,

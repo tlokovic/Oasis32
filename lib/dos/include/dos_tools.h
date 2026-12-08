@@ -9,8 +9,9 @@
  *     -> a0 = exit_code (0 on success, 1 on error)
  *
  * `ops_ptr` points to a 4-byte-aligned read-only `dos_tool_ops` table:
- *   +0x00  puts_fn(a0 = cstr) -> a0 = ERR_OK or < 0
- *   +0x04  yield_fn()         -> void (preserves ILP32 callee-saved regs)
+ *   +0x00  puts_fn(a0 = cstr)              -> a0 = ERR_OK or < 0
+ *   +0x04  yield_fn()                      -> void (preserves callee-saved)
+ *   +0x08  set_busy_fn(a0 = label_cstr|0)  -> a0 = ERR_OK or < 0
  * ============================================================================
  */
 
@@ -19,6 +20,7 @@
 
 #define DOS_TOOL_OPS_OFF_PUTS       0
 #define DOS_TOOL_OPS_OFF_YIELD      4
-#define DOS_TOOL_OPS_SIZE           8
+#define DOS_TOOL_OPS_OFF_SET_BUSY   8
+#define DOS_TOOL_OPS_SIZE           12
 
 #endif /* OASIS32_DOS_TOOLS_H */

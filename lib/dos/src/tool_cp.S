@@ -62,6 +62,7 @@ dos_tool_cp:
     sw      s8, 888(sp)                 /* src_end = argc - 1 */
     sw      s9, 884(sp)                 /* src_flags */
     sw      s10, 880(sp)                /* yield_fn */
+    sw      s11, 876(sp)                /* set_busy_fn */
 
     mv      s0, a0
     mv      s1, a1
@@ -69,6 +70,7 @@ dos_tool_cp:
     mv      s3, a3
     lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
     lw      s10, DOS_TOOL_OPS_OFF_YIELD(a4)
+    lw      s11, DOS_TOOL_OPS_OFF_SET_BUSY(a4)
 
     li      t0, 3
     bltu    s2, t0, .Lcp_usage
@@ -105,6 +107,8 @@ dos_tool_cp:
     beqz    s6, .Lcp_dst_not_dir
 
 .Lcp_loop_init:
+    la      a0, str_cp_busy
+    jalr    s11                         /* set busy prompt to "copying" */
     li      s7, 1                       /* i = 1 */
 
 .Lcp_src_loop:
@@ -317,6 +321,7 @@ dos_tool_cp:
     li      a0, 1
 
 .Lcp_ret:
+    lw      s11, 876(sp)
     lw      s10, 880(sp)
     lw      s9, 884(sp)
     lw      s8, 888(sp)
@@ -494,6 +499,7 @@ cp_copy_tree:
 
 .section .rodata.dos_tool_cp, "a", @progbits
 str_cp_usage:           .asciz "Usage: cp <src ...> <dst>\n"
+str_cp_busy:            .asciz "copying"
 str_cp_err_dst_dir:     .asciz "Destination must be a directory.\n"
 str_cp_err_dir:         .asciz "Is a directory.\n"
 str_cp_err_not_dir:     .asciz "Not a directory.\n"

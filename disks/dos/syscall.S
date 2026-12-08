@@ -97,6 +97,8 @@ dos_ecall_handler:
     beq     a7, t0, .Lsc_set_gui
     li      t0, DOS_CONSOLE_CLEAR
     beq     a7, t0, .Lsc_console_clear
+    li      t0, DOS_UI_SET_BUSY_PROMPT
+    beq     a7, t0, .Lsc_set_busy_prompt
     li      t0, DOS_RESPONSE_SET_ENABLED
     beq     a7, t0, .Lsc_resp_set
     li      t0, DOS_RESPONSE_READ
@@ -151,6 +153,17 @@ dos_ecall_handler:
     beqz    t0, .Lsc_ok
     call    dos_console_render
     j       .Lsc_ok
+
+/* --- 0x0113: DOS_UI_SET_BUSY_PROMPT(a0 = label_cstr|0) -> ERR_OK / < 0 --- */
+.Lsc_set_busy_prompt:
+    mv      s0, a0
+    beqz    s0, .Lsc_sbp_go
+    call    dos_validate_ro_cstr
+    beqz    a0, .Lsc_invalid
+.Lsc_sbp_go:
+    mv      a0, s0
+    call    dos_busy_set_label
+    j       .Lsc_ret
 
 /* --- 0x0120: DOS_RESPONSE_SET_ENABLED(a0 = enabled, a1 = prompt_cstr|0) --- */
 .Lsc_resp_set:

@@ -257,6 +257,16 @@ t3_noop_yield:
 .size t3_noop_yield, . - t3_noop_yield
 
 /* ============================================================================
+ * Internal: t3_noop_set_busy(a0 = label_or_0) -> a0 = ERR_OK
+ *   No-op `set_busy_fn` callback for Tier 3 script tests.
+ * ============================================================================ */
+.type   t3_noop_set_busy, @function
+t3_noop_set_busy:
+    li      a0, ERR_OK
+    ret
+.size t3_noop_set_busy, . - t3_noop_set_busy
+
+/* ============================================================================
  * Internal: t3_next_line(a0 = cursor, a1 = dst, a2 = dst_size)
  *           -> a0 = next_cursor, a1 = had_line (1 if cursor was not at NUL)
  *   Copies characters up to '\n' or NUL into `dst` (stripping '\r') and
@@ -598,6 +608,7 @@ t3_cmd_cd:
 t3_tool_ops:
     .word   t3_capture_puts
     .word   t3_noop_yield
+    .word   t3_noop_set_busy
 
 .balign 4
 tbl_t3_cmds:

@@ -891,11 +891,214 @@ dos_read_response:
     ret
 
 /* ============================================================================
+ * Public: dos_busy_enter(a0 = default_label_cstr_or_0)
+ *   Enters busy-spinner prompt mode (`<label> <spinner> `) before launching a
+ *   DOS executable. Copies `default_label_cstr` (clamped to DOS_BUSY_LABEL_MAX,
+ *   or "busy" if NULL/empty) into `dos_busy_default_label`, resets the spinner
+ *   timer, and renders the prompt.
+ * ============================================================================ */
+.global dos_busy_enter
+.type   dos_busy_enter, @function
+dos_busy_enter:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    /* Copy default label into dos_busy_default_label */
+    bnez    a0, 1f
+    la      a0, str_busy_fallback
+1:
+    lbu     t0, 0(a0)
+    bnez    t0, 2f
+    la      a0, str_busy_fallback
+2:
+    la      t0, dos_busy_default_label
+    li      t1, 0
+    li      t2, DOS_BUSY_LABEL_MAX
+3:
+    bgeu    t1, t2, 4f
+    lbu     t3, 0(a0)
+    beqz    t3, 4f
+    sb      t3, 0(t0)
+    addi    a0, a0, 1
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    j       3b
+4:
+    sb      zero, 0(t0)
+
+    /* Initialize busy state and spinner timestamp */
+    li      t0, 1
+    la      t1, dos_busy_active
+    sw      t0, 0(t1)
+    la      t1, dos_busy_spin_idx
+    sw      zero, 0(t1)
+
+    li      a7, BIOS_TIME_US
+    ecall
+    la      t1, dos_busy_last_us
+    sw      a0, 0(t1)
+
+    /* Format & render initial busy prompt using default label */
+    li      a0, 0
+    call    dos_busy_set_label
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Public: dos_busy_exit()
+ *   Exits busy-spinner mode on executable return and restores the idle `> `
+ *   shell prompt.
+ * ============================================================================ */
+.global dos_busy_exit
+.type   dos_busy_exit, @function
+dos_busy_exit:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    la      t0, dos_busy_active
+    sw      zero, 0(t0)
+
+    la      a0, str_default_prompt
+    call    dos_prompt_set_prefix
+    call    dos_prompt_render
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Public: dos_busy_set_label(a0 = label_cstr_or_0) -> a0 = ERR_OK
+ *   Formats `dos_busy_prefix_buf` as `<label> <spinner> ` (reverting to
+ *   `dos_busy_default_label` if `label` is NULL or empty). If busy mode is
+ *   active and response mode is inactive, updates and re-renders the prompt.
+ * ============================================================================ */
+.global dos_busy_set_label
+.type   dos_busy_set_label, @function
+dos_busy_set_label:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    beqz    a0, .Lbsl_use_default
+    lbu     t0, 0(a0)
+    bnez    t0, .Lbsl_copy
+.Lbsl_use_default:
+    la      a0, dos_busy_default_label
+
+.Lbsl_copy:
+    la      t0, dos_busy_prefix_buf
+    li      t1, 0
+    li      t2, DOS_BUSY_LABEL_MAX
+1:
+    bgeu    t1, t2, 2f
+    lbu     t3, 0(a0)
+    beqz    t3, 2f
+    sb      t3, 0(t0)
+    addi    a0, a0, 1
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    j       1b
+2:
+    /* Append " <spinner> \0" and record spinner column (t1 + 1) */
+    li      t3, ' '
+    sb      t3, 0(t0)
+
+    la      t4, dos_busy_spin_idx
+    lw      t4, 0(t4)
+    andi    t4, t4, 3
+    la      t5, str_busy_spinner
+    add     t5, t5, t4
+    lbu     t5, 0(t5)
+    sb      t5, 1(t0)
+
+    sb      t3, 2(t0)
+    sb      zero, 3(t0)
+
+    addi    t1, t1, 1
+    la      t4, dos_busy_spin_pos
+    sw      t1, 0(t4)
+
+    /* Apply immediately if busy mode is active and response mode is off */
+    la      t0, dos_busy_active
+    lw      t0, 0(t0)
+    beqz    t0, .Lbsl_done
+    la      t0, dos_resp_mode
+    lw      t0, 0(t0)
+    bnez    t0, .Lbsl_done
+
+    la      a0, dos_busy_prefix_buf
+    call    dos_prompt_set_prefix
+    call    dos_prompt_render
+
+.Lbsl_done:
+    li      a0, ERR_OK
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ============================================================================
+ * Public: dos_busy_tick()
+ *   Advances the rotating busy spinner (`|`, `/`, `-`, `\`) every
+ *   `DOS_BUSY_SPIN_INTERVAL_US` (125 ms) while an executable is running with
+ *   DOS UI enabled and response mode inactive. Leaf-fast when idle.
+ * ============================================================================ */
+.global dos_busy_tick
+.type   dos_busy_tick, @function
+dos_busy_tick:
+    la      t0, dos_ui_enabled
+    lw      t0, 0(t0)
+    beqz    t0, .Lbt_ret
+    la      t0, dos_busy_active
+    lw      t0, 0(t0)
+    beqz    t0, .Lbt_ret
+    la      t0, dos_resp_mode
+    lw      t0, 0(t0)
+    bnez    t0, .Lbt_ret
+
+    li      a7, BIOS_TIME_US
+    ecall
+    la      t0, dos_busy_last_us
+    lw      t1, 0(t0)
+    sub     t2, a0, t1                  /* unsigned wrap-safe elapsed us */
+    li      t3, DOS_BUSY_SPIN_INTERVAL_US
+    bltu    t2, t3, .Lbt_ret
+
+    sw      a0, 0(t0)                   /* update last_us */
+
+    la      t0, dos_busy_spin_idx
+    lw      t1, 0(t0)
+    addi    t1, t1, 1
+    andi    t1, t1, 3
+    sw      t1, 0(t0)
+
+    la      t2, str_busy_spinner
+    add     t2, t2, t1
+    lbu     t2, 0(t2)                   /* new spinner ASCII char */
+
+    la      t3, dos_busy_spin_pos
+    lw      t3, 0(t3)
+    la      t4, dos_busy_prefix_buf
+    add     t4, t4, t3
+    sb      t2, 0(t4)
+
+    li      t4, VIDEO_TEXT_BUF_BASE + (DOS_PROMPT_ROW * DOS_COLS)
+    add     t4, t4, t3
+    sb      t2, 0(t4)
+
+.Lbt_ret:
+    ret
+
+/* ============================================================================
  * Read-Only Defaults & State
  * ============================================================================ */
 .section .rodata
 str_default_prompt:
     .asciz  "> "
+str_busy_spinner:
+    .ascii  "|/-\\"
+str_busy_fallback:
+    .asciz  "busy"
 
 .section .bss
 .balign 4
@@ -938,6 +1141,19 @@ dos_resp_saved_cmd_buf:
 dos_resp_pending_buf:
     .space  DOS_CMD_BUF_SIZE
 dos_resp_prefix_buf:
+    .space  DOS_PROMPT_PREFIX_MAX + 4
+.balign 4
+dos_busy_active:
+    .word   0
+dos_busy_spin_idx:
+    .word   0
+dos_busy_spin_pos:
+    .word   0
+dos_busy_last_us:
+    .word   0
+dos_busy_default_label:
+    .space  DOS_BUSY_LABEL_MAX + 4
+dos_busy_prefix_buf:
     .space  DOS_PROMPT_PREFIX_MAX + 4
 dos_hist_buf:
     .space  DOS_HIST_SIZE

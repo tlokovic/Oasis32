@@ -263,6 +263,8 @@ dos_poll_ui:
     lw      t0, 0(t0)
     beqz    t0, .Lpoll_none
 
+    call    dos_busy_tick
+
 .Lpoll_loop:
     li      a7, BIOS_KEYBOARD_TRY_READ
     ecall

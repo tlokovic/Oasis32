@@ -81,6 +81,16 @@ DOS_CONSOLE_CLEAR (a7 = 0x0112)
             cursor to (0, 0). Redraws rows 0..56 immediately if the DOS UI
             is enabled; leaves Video RAM untouched if disabled.
 
+DOS_UI_SET_BUSY_PROMPT (a7 = 0x0113)
+  Inputs:   a0 = label_cstr (NUL-terminated string in Public RAM, or 0)
+  Outputs:  a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
+  Behavior: Overrides the busy spinner prompt label (`<label> <spinner> `,
+            up to 29 chars) displayed in the command pane while an executable
+            runs with the DOS UI enabled and response mode inactive. Passing
+            NULL or "" reverts to the default label (the executable basename).
+            The spinner (`|`, `/`, `-`, `\`) advances every ~125 ms whenever
+            the program yields via DOS_SYS_YIELD or DOS_CONSOLE_PUTS.
+
 DOS_RESPONSE_SET_ENABLED (a7 = 0x0120)
   Inputs:   a0 = enabled (0 = off, nonzero = on),
             a1 = prompt_cstr (optional custom prompt in Public RAM, or 0)
@@ -88,7 +98,7 @@ DOS_RESPONSE_SET_ENABLED (a7 = 0x0120)
   Behavior: Enables or disables response input mode in the command pane.
             Enabling saves the user's type-ahead line, sets the prompt
             prefix, and enables Enter (empty Enter allowed; responses are
-            not added to shell history). Disabling restores the shell prompt
+            not added to shell history). Disabling restores the busy prompt
             and saved type-ahead line.
 
 DOS_RESPONSE_READ (a7 = 0x0121)

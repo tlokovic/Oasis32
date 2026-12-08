@@ -48,6 +48,7 @@ dos_tool_rm:
     sw      s5, 356(sp)                 /* recursive (0 or 1) */
     sw      s6, 352(sp)                 /* arg index i */
     sw      s7, 348(sp)                 /* yield_fn */
+    sw      s8, 344(sp)                 /* set_busy_fn */
 
     mv      s0, a0
     mv      s1, a1
@@ -55,6 +56,7 @@ dos_tool_rm:
     mv      s3, a3
     lw      s4, DOS_TOOL_OPS_OFF_PUTS(a4)
     lw      s7, DOS_TOOL_OPS_OFF_YIELD(a4)
+    lw      s8, DOS_TOOL_OPS_OFF_SET_BUSY(a4)
 
     li      t0, 2
     bltu    s2, t0, .Lrm_usage
@@ -72,6 +74,8 @@ dos_tool_rm:
     li      s6, 2                       /* i = 2 */
     li      t0, 3
     bltu    s2, t0, .Lrm_usage          /* `rm -r` with no paths */
+    la      a0, str_rm_busy
+    jalr    s8                          /* set busy prompt to "removing" */
     j       .Lrm_arg_loop
 
 .Lrm_chk_unknown_flag:
@@ -174,6 +178,7 @@ dos_tool_rm:
     li      a0, 1
 
 .Lrm_ret:
+    lw      s8, 344(sp)
     lw      s7, 348(sp)
     lw      s6, 352(sp)
     lw      s5, 356(sp)
@@ -272,6 +277,7 @@ rm_delete_tree:
 
 .section .rodata.dos_tool_rm, "a", @progbits
 str_rm_flag_r:          .asciz "-r"
+str_rm_busy:            .asciz "removing"
 str_rm_usage:           .asciz "Usage: rm [-r] <path ...>\n"
 str_rm_err_dir:         .asciz "Is a directory (use 'rm -r' or 'rmdir').\n"
 str_rm_err_cwd:         .asciz "Cannot remove current directory.\n"
