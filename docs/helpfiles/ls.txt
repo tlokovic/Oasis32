@@ -3,7 +3,7 @@ ls ("list", DOS built-in tool)
 
 USAGE
 -----
-  ls [path]
+  ls [-l] [path]
 
 DESCRIPTION
 -----------
@@ -11,11 +11,19 @@ Lists the entries of a directory on the mounted OasisFS user volume.
 
 If [path] is omitted, `ls` lists the current working directory. If [path]
 refers to a directory, `ls` lists all active entries in that directory. If
-[path] refers to a regular file, `ls` prints the file's basename on a single
+[path] refers to a regular file, `ls` prints that file's entry on a single
 line.
 
 Both absolute paths (starting with '/') and paths relative to the current
 working directory are accepted, including '.' and '..' components.
+
+OPTIONS
+-------
+  -l    Long listing format. Displays a 1-character type indicator, a
+        10-column right-aligned byte size, and the entry name:
+          d   Directory (size column shows '-')
+          x   DOS executable (extensionless regular file with "OAEX" magic)
+          -   Other regular file
 
 OUTPUT
 ------
@@ -26,15 +34,17 @@ An empty directory produces no output.
 EXAMPLES
 --------
   ls                  List the current working directory
-  ls /dos/bin         List installed DOS executables
+  ls -l               Long-list the current working directory
+  ls -l /dos/bin      List installed DOS executables with byte sizes
   ls ..               List the parent directory
-  ls /dos/assets/banner.txt
-                      Confirm a single file exists and print its basename
+  ls -l /dos/assets/banner.txt
+                      Show type, byte size, and basename of a single file
 
 ERRORS
 ------
 Prints an error message if no formatted OasisFS volume is mounted, if [path]
-is invalid or does not exist, or if more than one path argument is supplied.
+is invalid or does not exist, or if an unknown flag or extra argument is
+supplied.
 
 SEE ALSO
 --------
@@ -42,3 +52,4 @@ SEE ALSO
   `help cd`
   `help pwd`
   `help paths`
+  `help exe-format`

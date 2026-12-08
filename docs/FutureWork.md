@@ -51,8 +51,11 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - **Payoff:** Unlocks fast `ls -l` in DOS, instant `End` / byte-total stats in `page`, and $O(1)$ file deletion and truncation.
   - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_internal.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`, `oafs_sd_test.S`), `cmake/pack_boot_bundle.py`, and `docs/helpfiles/oafs-format.txt` / `oafs-api.txt`.
   - **Additional test coverage (`oafs_sd_test.S`):** Raw `head.prev_lba` checks (1-block, 4-block, truncated to 2 and 1), `stat`/`SEEK_END` from head/mid/EOF cursors, backward `SEEK_CUR(-1)` clamping at byte 0 of a multi-block file, partial-append `OAFS_ERR_NO_SPACE` tail consistency, and `OAFS_ERR_CORRUPT` on `prev_lba == 0` or non-tail `head.prev_lba`.
-- [ ] **`ls -l` long-listing support in `Oasis32 DOS`**
-  - Leverage $O(1)$ `oafs_file_stat` (enabled by the `OAFS` half-ring above) to display per-entry byte sizes (and type/directory indicator) in `ls -l [path]`.
+- [x] **`ls -l` long-listing support in `Oasis32 DOS`**
+  - CLI syntax: `ls [-l] [path]` (accepting `ls`, `ls -l`, `ls <path>`, `ls -l <path>`; unknown `-*` flags or extra args print `Usage: ls [-l] [path]`).
+  - Leverage $O(1)$ `oafs_file_stat` (enabled by the `OAFS` half-ring above) to display per-entry long-format rows: `<type> <10-char right-aligned size>  <name>[/]` (no header/footer; empty dir produces no output).
+  - Type column: `d` for directories (with `-` in the size column, no extra SD read), `x` for extensionless regular files (no `'.'` in name) whose first 4 bytes match `DOS_EXE_HEADER_MAGIC` (`"OAEX"`, zero extra SD reads via `oafs_file_open_lba` sector cache hit), `-` for all other regular files.
+  - Update `docs/helpfiles/ls.txt` and `docs/helpfiles/commands.txt`.
 - [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
   - Active directory entry validation is duplicated 4× (`.Ldir_find_entry:90-98`, `oafs_dir_read:199-207`, `oafs_dir_create:442-454`, `oafs_dir_rename:822-827`) and has already drifted: `oafs_dir_create` and `oafs_dir_rename` omit the reserved-flag check (`~(OAFS_FLAG_USED | OAFS_FLAG_DIR)`) that the other two perform. Consolidate into one helper.
 - [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**

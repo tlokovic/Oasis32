@@ -7,7 +7,7 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
 ------------------------------------------
   `help pwd`        Print current working directory
   `help cd`         Change working directory
-  `help ls`         List directory entries (or single file)
+  `help ls`         List directory entries (`ls [-l] [path]`)
   `help mkdir`      Create a subdirectory
   `help rmdir`      Remove an empty subdirectory
   `help rm`         Delete a regular file
