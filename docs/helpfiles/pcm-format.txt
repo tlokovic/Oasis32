@@ -1,0 +1,76 @@
+PCM-FORMAT (Oasis32 8-Bit PCM Audio Format)
+===========================================
+
+The Oasis32 PCM audio format stores uncompressed 8-bit mono linear PCM audio
+samples for direct playback on Oasis32's 8-bit PWM audio output.
+Conventionally, files use the .oasis32-pcm extension on the host and .pcm on
+OasisFS.
+
+
+1. HEADER LAYOUT (16 BYTES, LITTLE-ENDIAN)
+------------------------------------------
+
+A .pcm v1 file consists of a 16-byte packed little-endian header followed
+immediately by raw 8-bit mono PCM sample bytes starting at offset +0x10:
+
+  Offset  Size  Type       Field        Value / Role
+  ------  ----  ---------  -----------  -------------------------------------
+  +0x00    4 B  uint32_t   magic        "OPCM" (0x4D43_504F little-endian)
+  +0x04    4 B  uint32_t   version      Format version (1 for v1)
+  +0x08    4 B  uint32_t   sample_rate  Sample rate in Hz (see below)
+  +0x0C    4 B  uint32_t   data_size    PCM payload size in bytes (> 0)
+  +0x10    var  int8[]     data         Raw signed 8-bit mono PCM samples
+
+Field Descriptions:
+- magic: 4-byte ASCII identifier "OPCM" (bytes 0x4F, 0x50, 0x43, 0x4D;
+  0x4D43_504F as a little-endian uint32_t).
+- version: Format version number; must be 1 in v1.
+- sample_rate: Playback rate in samples per second (Hz). Supported rates in
+  v1 are:
+    - 8000 Hz
+    - 11025 Hz
+    - 16000 Hz
+    - 22050 Hz
+- data_size: Length of the raw PCM sample payload in bytes. Because v1 is
+  8-bit mono (1 byte per sample), data_size also equals the total sample
+  count.
+- data: Raw PCM sample bytes, data_size bytes in length.
+
+Because the header is 16 bytes, sample data begins on a 4-byte-aligned offset
+(+0x10).
+
+
+2. SAMPLE ENCODING (+0x10..END)
+-------------------------------
+
+- Channels: 1 (mono only).
+- Bit depth: 8 bits per sample (1 byte per sample).
+- Representation: Signed 8-bit two's-complement linear PCM (-128..+127):
+    - 0x80 (-128) = minimum amplitude
+    - 0x00 (   0) = silence (center / zero-crossing)
+    - 0x7F (+127) = maximum amplitude
+- Playback duration: data_size / sample_rate seconds.
+- Total file size: 16 + data_size bytes.
+
+Signed zero-centered samples simplify mixing, volume scaling, and silence
+handling (zero-filled buffers are silent), and convert to Oasis32's 8-bit
+PWM duty cycle (0..255) by adding 128 after optional scaling.
+
+
+3. VALIDATION RULES
+-------------------
+
+A reader validating a .pcm v1 file must reject it unless all of the
+following hold:
+1. file_size >= 16.
+2. magic == 0x4D43_504F (ASCII "OPCM").
+3. version == 1.
+4. sample_rate is one of 8000, 11025, 16000, or 22050.
+5. data_size > 0 and file_size == 16 + data_size (without 32-bit overflow).
+
+
+SEE ALSO
+--------
+  `help bios-audio`
+  `help img-format`
+  `help font-format`

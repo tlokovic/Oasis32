@@ -1,0 +1,96 @@
+IMG-FORMAT (Oasis32 1bpp Image Binary Format)
+=============================================
+
+The Oasis32 image format stores an uncompressed 1-bit-per-pixel monochrome
+bitmap matching the native pixel layout of Oasis32 Video RAM (`help video`).
+Conventionally, files use the .oasis32-img extension on the host and .img on
+OasisFS.
+
+
+1. HEADER LAYOUT (16 BYTES, LITTLE-ENDIAN)
+------------------------------------------
+
+An .img v1 file consists of a 16-byte packed little-endian header followed
+immediately by packed 1bpp pixel data starting at offset +0x10:
+
+  Offset  Size  Type       Field       Value / Role
+  ------  ----  ---------  ----------  --------------------------------------
+  +0x00    4 B  uint32_t   magic       "OIMG" (0x474D_494F little-endian)
+  +0x04    4 B  uint32_t   version     Format version (1 for v1)
+  +0x08    4 B  uint32_t   width       Image width in pixels (> 0)
+  +0x0C    4 B  uint32_t   height      Image height in pixels (> 0)
+  +0x10    var  uint8[]    data        Packed 1bpp row-major pixel data
+
+Field Descriptions:
+- magic: 4-byte ASCII identifier "OIMG" (bytes 0x4F, 0x49, 0x4D, 0x47;
+  0x474D_494F as a little-endian uint32_t).
+- version: Format version number; must be 1 in v1.
+- width: Image width in pixels. Any positive 32-bit unsigned value (> 0).
+- height: Image height in pixels. Any positive 32-bit unsigned value (> 0).
+- data: Raw packed bitmap bytes, row_bytes * height bytes in length.
+
+Because the header is 16 bytes, pixel data begins on a 4-byte-aligned offset
+(+0x10).
+
+
+2. PIXEL DATA ENCODING (+0x10..END)
+-----------------------------------
+
+Pixel data matches Oasis32 FRAMEBUF (`help video`) directly so whole bytes
+and aligned 32-bit words can be copied into Video RAM without bit reversal
+or polarity inversion:
+
+- Row order: Top-to-bottom (row 0 = top, row height - 1 = bottom), stored in
+  row-major order.
+- Row stride: Each row starts on a fresh byte boundary:
+    row_bytes = (width + 7) >> 3
+  Total pixel payload size is row_bytes * height bytes, and total file size
+  is 16 + row_bytes * height bytes.
+- Bit order (LSB-left): Within each byte, bit 0 (0x01) is the leftmost pixel
+  and bit 7 (0x80) is the rightmost pixel. Because Oasis32 is little-endian,
+  within any aligned 32-bit word bit 0 is leftmost and bit 31 is rightmost.
+- Polarity: 1 = white (lit), 0 = black (dark), matching FRAMEBUF, FONT_RAM,
+  and SPRITE_PAT.
+- Row tail padding: If width is not a multiple of 8, the unused high bits
+  (bits (width & 7)..7) of the last byte in each row must be set to 0.
+
+  Byte (x >> 3):   bit 0  bit 1  bit 2  bit 3  bit 4  bit 5  bit 6  bit 7
+                  +------+------+------+------+------+------+------+------+
+  Pixel X:        | 8c+0 | 8c+1 | 8c+2 | 8c+3 | 8c+4 | 8c+5 | 8c+6 | 8c+7 |
+                  +------+------+------+------+------+------+------+------+
+                   left                                              right
+
+Pixel Addressing Within data (0 <= x < width, 0 <= y < height):
+  byte_offset = y * row_bytes + (x >> 3)
+  bit_mask    = 1 << (x & 7)
+
+Full-Screen Example (640x480):
+- width = 640, height = 480, row_bytes = 80 (20 32-bit words).
+- Pixel data is 38,400 bytes (0x9600), matching VIDEO_FRAMEBUF_SIZE exactly.
+- Total file size is 38,416 bytes (0x9610). The payload can be streamed or
+  copied directly into VIDEO_FRAMEBUF_BASE (0x2007_2000) as 9,600 32-bit
+  words with no conversion.
+
+
+3. VALIDATION RULES
+-------------------
+
+A reader validating an .img v1 file must reject it unless all of the
+following hold:
+1. file_size >= 16.
+2. magic == 0x474D_494F (ASCII "OIMG").
+3. version == 1.
+4. width > 0 and height > 0.
+5. row_bytes = (width + 7) >> 3 and payload_size = row_bytes * height do not
+   overflow 32-bit unsigned arithmetic, and file_size == 16 + payload_size.
+
+Writers must zero all unused trailing bits in the final byte of each row
+when (width & 7) != 0.
+
+
+SEE ALSO
+--------
+  `help video`
+  `help font-format`
+  `help pcm-format`
+  `help memmap`
