@@ -485,6 +485,11 @@ oafs_dir_create:
     li      a1, SD_SECTOR_SIZE
     call    _oafs_memzero
 
+    /* Half-ring head invariant: 1-block file/dir points prev_lba -> self */
+    lw      t0, OAFS_FILE_OFF_DISK(s0)
+    addi    t0, t0, OAFS_DISK_OFF_SECTOR_BUF
+    sw      s7, OAFS_BLK_OFF_PREV_LBA(t0)
+
     lw      a0, OAFS_FILE_OFF_DISK(s0)
     mv      a1, s7
     call    _oafs_cache_flush
@@ -527,6 +532,7 @@ oafs_dir_create:
     sw      t0, OAFS_FILE_OFF_DISK(s1)
     sw      s7, OAFS_FILE_OFF_CUR_LBA(s1)
     sw      zero, OAFS_FILE_OFF_CURSOR(s1)
+    sw      s7, OAFS_FILE_OFF_HEAD_LBA(s1)
 
 .Ldc_ok:
     OAFS_LOG2 OAFS_LOG_OPS, "dir_create OK head/slot=", s7, s6
@@ -539,6 +545,7 @@ oafs_dir_create:
     /* Reclaim newly allocated block so failed creates never leak storage */
     lw      a0, OAFS_FILE_OFF_DISK(s0)
     mv      a1, s7
+    mv      a2, s7
     call    _oafs_free_chain
     j       .Ldc_rewind_exit
 
@@ -620,8 +627,8 @@ oafs_dir_delete:
 
     /* Stack layout (112 B, 16-byte aligned):
      *   0..63  : 64-byte entry_buf
-     *   64..75 : 12-byte temporary `oafs_file` (for subdir emptiness check)
-     *   80..107: saved s0-s5, ra
+     *   64..79 : 16-byte temporary `oafs_file` (for subdir emptiness check)
+     *   84..108: saved s0-s5, ra
      */
     addi    sp, sp, -112
     sw      ra, 108(sp)
@@ -694,11 +701,24 @@ oafs_dir_delete:
     mv      s5, a0
     bltz    s5, .Ldd_rewind_exit
 
-    /* Splice target's block chain onto `free_list_lba` */
+    /* Splice target's block chain onto `free_list_lba` in O(1) via `head.prev_lba` */
+    lw      a0, OAFS_FILE_OFF_DISK(s0)
+    mv      a1, s3
+    call    _oafs_read_block
+    mv      s5, a0
+    bltz    s5, .Ldd_rewind_exit
+    lw      t0, OAFS_BLK_OFF_FILE_OFFSET(a1)
+    bnez    t0, .Ldd_corrupt
+    lw      a2, OAFS_BLK_OFF_PREV_LBA(a1)       /* tail_lba */
+
     lw      a0, OAFS_FILE_OFF_DISK(s0)
     mv      a1, s3
     call    _oafs_free_chain
     mv      s5, a0
+    j       .Ldd_rewind_exit
+
+.Ldd_corrupt:
+    li      s5, OAFS_ERR_CORRUPT
     j       .Ldd_rewind_exit
 
 .Ldd_not_empty:

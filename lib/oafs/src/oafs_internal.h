@@ -68,11 +68,12 @@
 #define OAFS_NO_CACHED_LBA                  0xFFFFFFFF
 
 /* ----------------------------------------------------------------------------
- * Private `oafs_file` Runtime Context Offsets (12 bytes)
+ * Private `oafs_file` Runtime Context Offsets (16 bytes)
  * ---------------------------------------------------------------------------- */
 #define OAFS_FILE_OFF_DISK          0x00
 #define OAFS_FILE_OFF_CUR_LBA       0x04
 #define OAFS_FILE_OFF_CURSOR        0x08
+#define OAFS_FILE_OFF_HEAD_LBA      0x0C
 
 /* ----------------------------------------------------------------------------
  * Internal String Validation Modes (`_oafs_validate_copy_str`)

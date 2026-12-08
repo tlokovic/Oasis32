@@ -389,7 +389,7 @@ walk_to_parent:
     andi    t0, a1, OAFS_FLAG_DIR
     beqz    t0, .Lwtp_not_found
 
-    /* Copy tmp_file -> out_dir (OAFS_FILE_SIZE = 12 bytes = 3 words) */
+    /* Copy tmp_file -> out_dir (OAFS_FILE_SIZE = 16 bytes = 4 words) */
     la      t0, tmp_file
     lw      t1, 0(t0)
     sw      t1, 0(s1)
@@ -397,6 +397,8 @@ walk_to_parent:
     sw      t1, 4(s1)
     lw      t1, 8(t0)
     sw      t1, 8(s1)
+    lw      t1, 12(t0)
+    sw      t1, 12(s1)
     j       .Lwtp_loop
 
 .Lwtp_ok:

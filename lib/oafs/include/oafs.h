@@ -24,7 +24,7 @@
  * Opaque Runtime Context Sizes (4-byte aligned in Public RAM)
  * ---------------------------------------------------------------------------- */
 #define OAFS_DISK_SIZE              1040
-#define OAFS_FILE_SIZE              12
+#define OAFS_FILE_SIZE              16
 
 /* ----------------------------------------------------------------------------
  * Public Volume & Directory Limits

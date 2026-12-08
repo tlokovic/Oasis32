@@ -152,9 +152,10 @@ def assign_lbas(node: DirNode | FileNode, next_lba: int) -> int:
 
 def pack_chain(head_lba: int, payload: bytes) -> list[bytes]:
     cnt = blocks_needed(len(payload))
+    tail_lba = head_lba + cnt - 1
     sectors: list[bytes] = []
     for i in range(cnt):
-        prev_lba = 0 if i == 0 else (head_lba + i - 1)
+        prev_lba = tail_lba if i == 0 else (head_lba + i - 1)
         next_lba = 0 if i == cnt - 1 else (head_lba + i + 1)
         file_offset = i * OAFS_BLOCK_DATA_SIZE
         chunk = payload[file_offset : file_offset + OAFS_BLOCK_DATA_SIZE]

@@ -28,10 +28,11 @@ oafs_disk (OAFS_DISK_SIZE = 1,040 B = 0x410):
 Calling oafs_disk_open or oafs_disk_format on an existing oafs_disk switches
 it cleanly to another volume, invalidating all oafs_file handles on it.
 
-oafs_file (OAFS_FILE_SIZE = 12 B):
+oafs_file (OAFS_FILE_SIZE = 16 B):
   0x00     4 B  disk        Pointer to owning oafs_disk (must outlive handle)
   0x04     4 B  cur_lba     LBA of block containing current cursor
   0x08     4 B  cursor      Current logical byte offset in file
+  0x0C     4 B  head_lba    Head block LBA of file/dir (for O(1) tail access)
 
 Aliasing rules (multiple readers OR single writer):
 - Multiple read-only handles may read the same file or directory concurrently.

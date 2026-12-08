@@ -104,7 +104,7 @@ _start:
     andi    t0, a1, OAFS_FLAG_DIR
     beqz    t0, .Lul_not_found
 
-    /* Copy file_ctx -> dir_ctx (OAFS_FILE_SIZE = 12 bytes = 3 words) */
+    /* Copy file_ctx -> dir_ctx (OAFS_FILE_SIZE = 16 bytes = 4 words) */
     la      t0, file_ctx
     la      t1, dir_ctx
     lw      t2, 0(t0)
@@ -113,6 +113,8 @@ _start:
     sw      t2, 4(t1)
     lw      t2, 8(t0)
     sw      t2, 8(t1)
+    lw      t2, 12(t0)
+    sw      t2, 12(t1)
     j       .Lul_walk
 
 .Lul_opened:

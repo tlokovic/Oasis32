@@ -202,7 +202,7 @@ _start:
     andi    t0, a1, OAFS_FLAG_DIR
     beqz    t0, .Lerr_parent_missing
 
-    /* Copy tmp_file_ctx -> parent_dir_ctx (12 bytes) */
+    /* Copy tmp_file_ctx -> parent_dir_ctx (16 bytes = 4 words) */
     la      t0, tmp_file_ctx
     la      t1, parent_dir_ctx
     lw      t2, 0(t0)
@@ -211,6 +211,8 @@ _start:
     sw      t2, 4(t1)
     lw      t2, 8(t0)
     sw      t2, 8(t1)
+    lw      t2, 12(t0)
+    sw      t2, 12(t1)
     j       .Lwalk_parent
 
 .Lwalk_at_target:

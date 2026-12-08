@@ -228,10 +228,13 @@ oafs_disk_format:
 
     addi    s4, s1, 1                           /* s4 = data_lba = super_lba + 1 */
 
-    /* Step 1: Zero `sector_buf` (empty root dir block) and flush to data_lba */
+    /* Step 1: Zero `sector_buf` (empty root dir block) and set half-ring prev_lba -> self */
     addi    a0, s0, OAFS_DISK_OFF_SECTOR_BUF
     li      a1, SD_SECTOR_SIZE
     call    _oafs_memzero
+
+    addi    t0, s0, OAFS_DISK_OFF_SECTOR_BUF
+    sw      s4, OAFS_BLK_OFF_PREV_LBA(t0)
 
     mv      a0, s0
     mv      a1, s4

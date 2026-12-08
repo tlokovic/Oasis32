@@ -312,7 +312,7 @@ help_build_filename:
 
 /* ============================================================================
  * Internal Helper: copy_file_to_dir()
- *   Copies `file_ctx` -> `dir_ctx` (OAFS_FILE_SIZE = 12 bytes = 3 words).
+ *   Copies `file_ctx` -> `dir_ctx` (OAFS_FILE_SIZE = 16 bytes = 4 words).
  * ============================================================================ */
 .section .text.copy_file_to_dir, "ax", @progbits
 .type   copy_file_to_dir, @function
@@ -325,6 +325,8 @@ copy_file_to_dir:
     sw      t2, 4(t1)
     lw      t2, 8(t0)
     sw      t2, 8(t1)
+    lw      t2, 12(t0)
+    sw      t2, 12(t1)
     ret
 .size copy_file_to_dir, . - copy_file_to_dir
 

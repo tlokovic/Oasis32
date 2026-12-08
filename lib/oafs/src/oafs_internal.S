@@ -224,14 +224,9 @@ _oafs_read_block:
     lw      t5, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
     li      t6, OAFS_BLOCK_DATA_SIZE            /* t6 = 496 */
 
-    /* Check prev_lba and head file_offset */
-    beqz    t0, .Lrb_check_head_off
+    /* Every active block must have an in-range prev_lba (head points to tail) */
     bltu    t0, t4, .Lrb_corrupt
     bgeu    t0, t5, .Lrb_corrupt
-    j       .Lrb_check_used
-
-.Lrb_check_head_off:
-    bnez    t2, .Lrb_corrupt                    /* head block must start at 0 */
 
 .Lrb_check_used:
     bgtu    t3, t6, .Lrb_corrupt                /* bytes_used must be <= 496 */
@@ -388,21 +383,20 @@ _oafs_alloc_block:
 /* ----------------------------------------------------------------------------
  * _oafs_free_chain
  *
- * Splices an entire block chain starting at `head_lba` onto the front of
- * `superblock.free_list_lba` (OasisFS §7.3):
- *   1. Walks from `head_lba` to tail `T` (`T.next_lba == 0`), capping hops at
- *      `first_unchained_lba - data_lba` to guard against corrupt cycles.
- *   2. Sets `T.next_lba = old_free` (and `T.prev_lba = 0` if `head_lba == T`),
- *      then flushes `T`.
- *   3. If `old_free != 0`, sets `old_free.prev_lba = T` and flushes `old_free`.
- *   4. If `head_lba != T`, ensures `head_lba.prev_lba = 0` (needed when
- *      detaching a trailing chain during `oafs_file_truncate`) and flushes.
- *   5. Updates `superblock.free_list_lba = head_lba` and flushes superblock
+ * Splices an existing block chain `[first_lba .. tail_lba]` onto the front of
+ * `superblock.free_list_lba` in O(1) without walking the chain:
+ *   1. Validates `first_lba` and `tail_lba` are in `[data_lba, first_unchained)`.
+ *   2. Reads `tail_lba`, verifies `tail.next_lba == 0`, sets `tail.next_lba =
+ *      old_free` (and `tail.prev_lba = 0` if `first_lba == tail_lba`), flushes.
+ *   3. If `old_free != 0`, sets `old_free.prev_lba = tail_lba` and flushes.
+ *   4. If `first_lba != tail_lba`, clears `first_lba.prev_lba = 0` and flushes.
+ *   5. Updates `superblock.free_list_lba = first_lba` and flushes superblock
  *      (rolling back in-memory superblock on flush error).
  *
  * Arguments:
- *   a0 = disk     (valid `oafs_disk *`)
- *   a1 = head_lba (first block of chain to reclaim)
+ *   a0 = disk      (valid `oafs_disk *`)
+ *   a1 = first_lba (first block of chain to reclaim)
+ *   a2 = tail_lba  (last block of chain to reclaim; must have next_lba == 0)
  * Returns:
  *   a0 = ERR_OK (0), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
  * ---------------------------------------------------------------------------- */
@@ -415,39 +409,29 @@ _oafs_free_chain:
     sw      s0, 24(sp)
     sw      s1, 20(sp)
     sw      s2, 16(sp)
-    sw      s3, 12(sp)
     sw      s4, 8(sp)
 
     mv      s0, a0                              /* s0 = disk */
-    mv      s1, a1                              /* s1 = head_lba */
-    mv      s2, a1                              /* s2 = cur_lba (walks to tail T) */
+    mv      s1, a1                              /* s1 = first_lba */
+    mv      s2, a2                              /* s2 = tail_lba */
 
-    /* Cycle guard: chain cannot exceed total chained blocks on volume */
-    lw      s3, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
+    /* Validate both endpoints lie in [data_lba, first_unchained_lba) */
     lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
-    bltu    s3, t0, .Lfc_corrupt
-    sub     s3, s3, t0                          /* s3 = remaining hop budget */
-
-.Lfc_walk:
-    beqz    s3, .Lfc_corrupt                    /* cycle detected */
-    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
-    bltu    s2, t0, .Lfc_corrupt
     lw      t1, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
+    bltu    s1, t0, .Lfc_corrupt
+    bgeu    s1, t1, .Lfc_corrupt
+    bltu    s2, t0, .Lfc_corrupt
     bgeu    s2, t1, .Lfc_corrupt
 
+    /* Read tail block and verify it is actually a tail (next_lba == 0) */
     mv      a0, s0
     mv      a1, s2
     call    _oafs_cache_read
     bltz    a0, .Lfc_done
 
     lw      t0, OAFS_BLK_OFF_NEXT_LBA(a1)
-    beqz    t0, .Lfc_found_tail                 /* s2 = tail T; a1 = &sector_buf(T) */
+    bnez    t0, .Lfc_corrupt
 
-    mv      s2, t0
-    addi    s3, s3, -1
-    j       .Lfc_walk
-
-.Lfc_found_tail:
     OAFS_LOG2 OAFS_LOG_OPS, "free_chain head/tail=", s1, s2
     /* Link tail T -> old_free (s4) while T is already resident in sector_buf */
     lw      s4, OAFS_SUPER_OFF_FREE_LIST_LBA(s0)
@@ -480,7 +464,7 @@ _oafs_free_chain:
     bltz    a0, .Lfc_done
 
 .Lfc_fix_head:
-    /* For multi-block chains, ensure head_lba.prev_lba == 0 (e.g. truncate) */
+    /* For multi-block chains, clear first_lba.prev_lba (tail ptr or kept block) */
     beq     s1, s2, .Lfc_update_super
     mv      a0, s0
     mv      a1, s1
@@ -506,12 +490,11 @@ _oafs_free_chain:
     j       .Lfc_done
 
 .Lfc_corrupt:
-    OAFS_LOG2 OAFS_LOG_ERROR, "free_chain CORRUPT head/cur=", s1, s2
+    OAFS_LOG2 OAFS_LOG_ERROR, "free_chain CORRUPT head/tail=", s1, s2
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfc_done:
     lw      s4, 8(sp)
-    lw      s3, 12(sp)
     lw      s2, 16(sp)
     lw      s1, 20(sp)
     lw      s0, 24(sp)

@@ -393,13 +393,13 @@ dos_print_banner:
 #define INST_PATH_BUF               (DOS_EXE_RAM_BASE + 0x1410)
 #define INST_DIR_STACK              (DOS_EXE_RAM_BASE + 0x1510)
 #define INST_MAX_DEPTH              16
-#define INST_FRAME_SIZE             32
 #define INST_FRAME_OFF_SRC          0
-#define INST_FRAME_OFF_DST          12
-#define INST_FRAME_OFF_PATH_LEN     24
-#define INST_TMP_SRC                (DOS_EXE_RAM_BASE + 0x1710)
-#define INST_TMP_DST                (DOS_EXE_RAM_BASE + 0x1720)
-#define INST_NAME_BUF               (DOS_EXE_RAM_BASE + 0x1730)
+#define INST_FRAME_OFF_DST          OAFS_FILE_SIZE
+#define INST_FRAME_OFF_PATH_LEN     (2 * OAFS_FILE_SIZE)
+#define INST_FRAME_SIZE             (2 * OAFS_FILE_SIZE + 4)
+#define INST_TMP_SRC                (INST_DIR_STACK + INST_MAX_DEPTH * INST_FRAME_SIZE)
+#define INST_TMP_DST                (INST_TMP_SRC + OAFS_FILE_SIZE)
+#define INST_NAME_BUF               (INST_TMP_DST + OAFS_FILE_SIZE)
 
 cmd_install:
     addi    sp, sp, -48

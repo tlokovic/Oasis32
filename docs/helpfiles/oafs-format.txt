@@ -69,7 +69,8 @@ sector_count):
 
   Offset  Size   Type         Field        Description
   ------  -----  -----------  -----------  ----------------------------------
-  0x00      4 B  uint32_t     prev_lba     Previous LBA in chain (0 = head)
+  0x00      4 B  uint32_t     prev_lba     Prev LBA; on head (offset 0),
+                                           stores tail_lba (self if 1 block)
   0x04      4 B  uint32_t     next_lba     Next LBA in chain (0 = tail)
   0x08      4 B  uint32_t     file_offset  Logical byte offset (mult of 496)
   0x0C      4 B  uint32_t     bytes_used   Valid payload bytes (0..496)
@@ -77,16 +78,18 @@ sector_count):
 
 Chain Invariants:
 1. Every active file or directory owns at least one block (head_lba != 0).
-   An empty file/dir is one block with prev=0, next=0, offset=0, used=0.
-   A file's head_lba never changes for its lifetime.
+   An empty file/dir is one block with prev=head_lba, next=0, offset=0,
+   used=0. A file's head_lba never changes for its lifetime.
 2. Interior blocks (next_lba != 0) must have bytes_used == 496. Only the tail
    block (next_lba == 0) may have 0 <= bytes_used <= 496.
-3. Head block has file_offset == 0; each next block has file_offset + 496.
+3. Head block has file_offset == 0 and prev_lba == tail_lba (half-ring tail
+   pointer for O(1) stat, SEEK_END, truncate, and delete); each next block
+   has file_offset + 496.
 4. Doubly-linked symmetry: if A.next_lba == B (B != 0), then B.prev_lba == A,
-   and both lie in [data_lba, first_unchained_lba).
+   and all active prev_lba/next_lba lie in [data_lba, first_unchained_lba).
 5. Logical file length is tail.file_offset + tail.bytes_used.
-6. Free-list blocks maintain valid prev_lba/next_lba; file_offset,
-   bytes_used, and data are ignored.
+6. Free-list blocks maintain plain doubly-linked prev_lba/next_lba (head has
+   prev_lba == 0); file_offset, bytes_used, and data are ignored.
 
 
 4. DIRECTORY FILES AND 64-BYTE ENTRY FORMAT

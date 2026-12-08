@@ -311,6 +311,7 @@ test_phase2_file_io:
     sw      ra, 12(sp)
     sw      s0, 8(sp)                           /* chunk ptr / baseline unchained */
     sw      s1, 4(sp)                           /* read dst offset */
+    sw      s2, 0(sp)                           /* stream.bin head_lba */
 
     /* 2.1 Empty file baseline */
     la      a0, disk_a
@@ -330,6 +331,17 @@ test_phase2_file_io:
     TEST_CALL oafs_file_tell
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_tell_rc
     TEST_ASSERT_EQ_IMM a1, 0, str_p2_1_tell_cur
+    mv      s2, a2                              /* s2 = stream.bin head_lba */
+
+    /* Half-ring check (1-block): raw head.prev_lba == head_lba */
+    mv      a0, s2
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_READ
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_hr_rd
+    la      t0, scratch_sector
+    lw      t0, 0(t0)
+    TEST_ASSERT_EQ t0, s2, str_p2_1_hr_self
 
     la      a0, file_a
     TEST_CALL oafs_file_stat
@@ -652,6 +664,60 @@ test_phase2_file_io:
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_rw0_stat
     TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_rw0_sz
 
+    /* Half-ring checks on 4-block file (cursor currently at EOF = 1500) */
+    la      a0, file_a
+    TEST_CALL oafs_file_tell
+    mv      s1, a2                              /* s1 = tail_lba */
+    mv      a0, s2                              /* head_lba */
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_READ
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_rd
+    la      t0, scratch_sector
+    lw      t0, 0(t0)
+    TEST_ASSERT_EQ t0, s1, str_p2_5_hr_tail
+
+    /* O(1) stat & backward seek clamp from head (byte 0) and mid-file (byte 500) */
+    la      a0, file_a
+    li      a1, 0
+    li      a2, OAFS_SEEK_SET
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_sk0
+
+    la      a0, file_a
+    TEST_CALL oafs_file_stat
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_st0_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_hr_st0_sz
+    TEST_ASSERT_EQ_IMM a2, 4, str_p2_5_hr_st0_blk
+
+    /* SEEK_CUR(-1) at byte 0 of multi-block file must clamp to 0 (not wrap via head.prev_lba) */
+    la      a0, file_a
+    li      a1, -1
+    li      a2, OAFS_SEEK_CUR
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_hr_wrap_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_hr_wrap_cur
+
+    /* SEEK_END(0) from head jumps straight to 1500 */
+    la      a0, file_a
+    li      a1, 0
+    li      a2, OAFS_SEEK_END
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_end_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_hr_end_cur
+
+    /* O(1) stat from mid-file (500) */
+    la      a0, file_a
+    li      a1, 500
+    li      a2, OAFS_SEEK_SET
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_sk500
+    la      a0, file_a
+    TEST_CALL oafs_file_stat
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_st5_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_hr_st5_sz
+    TEST_ASSERT_EQ_IMM a2, 4, str_p2_5_hr_st5_blk
+
     /* 2.6 Truncate & free-list recycling */
     la      a0, disk_a
     TEST_CALL oafs_disk_stat_space
@@ -682,6 +748,19 @@ test_phase2_file_io:
     TEST_ASSERT_EQ     a2, s0, str_p2_6_sp500_unch
     TEST_ASSERT_EQ_IMM a3, 2, str_p2_6_sp500_free
 
+    /* Half-ring check after truncate to 2 blocks: head.prev_lba == cur_lba */
+    la      a0, file_a
+    TEST_CALL oafs_file_tell
+    mv      s1, a2
+    mv      a0, s2
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_READ
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_hr2_rd
+    la      t0, scratch_sector
+    lw      t0, 0(t0)
+    TEST_ASSERT_EQ t0, s1, str_p2_6_hr2_tail
+
     /* Truncate to 0 -> (0, 1 block), free_list_blocks == 3 */
     la      a0, file_a
     li      a1, 0
@@ -692,6 +771,16 @@ test_phase2_file_io:
     la      a0, file_a
     TEST_CALL oafs_file_truncate
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_tr0
+
+    /* Half-ring check after truncate to 1 block: head.prev_lba == head_lba (self) */
+    mv      a0, s2
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_READ
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_hr1_rd
+    la      t0, scratch_sector
+    lw      t0, 0(t0)
+    TEST_ASSERT_EQ t0, s2, str_p2_6_hr1_self
 
     la      a0, file_a
     TEST_CALL oafs_file_stat
@@ -721,6 +810,7 @@ test_phase2_file_io:
     la      a0, str_pass_p2
     call    test_pass
 
+    lw      s2, 0(sp)
     lw      s1, 4(sp)
     lw      s0, 8(sp)
     lw      ra, 12(sp)
@@ -1240,6 +1330,45 @@ test_phase5_no_space:
     TEST_CALL oafs_disk_stat_space
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_6_stat0
     TEST_ASSERT_EQ_IMM a1, 0, str_p5_6_tot0
+
+    /* 5.7 Partial-append OAFS_ERR_NO_SPACE still updates head.prev_lba */
+    la      a0, root_file
+    la      a1, str_c
+    TEST_CALL oafs_dir_delete
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_7_del_c
+
+    la      a0, file_a
+    li      a1, 0
+    li      a2, OAFS_SEEK_END
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_7_sk_end
+
+    /* 1 free block remains: writing 1000 B appends 1 block (496 B), then NO_SPACE */
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 1000
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p5_7_partial
+
+    /* O(1) stat & SEEK_END from byte 0 must see the 5th block (5 * 496 = 2480) */
+    la      a0, file_a
+    TEST_CALL oafs_file_stat
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_7_stat_rc
+    TEST_ASSERT_EQ_IMM a1, (5 * OAFS_TEST_BLOCK_DATA), str_p5_7_stat_sz
+    TEST_ASSERT_EQ_IMM a2, 5, str_p5_7_stat_blk
+
+    la      a0, file_a
+    li      a1, 0
+    li      a2, OAFS_SEEK_SET
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_7_sk0
+
+    la      a0, file_a
+    li      a1, 0
+    li      a2, OAFS_SEEK_END
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_7_end_rc
+    TEST_ASSERT_EQ_IMM a1, (5 * OAFS_TEST_BLOCK_DATA), str_p5_7_end_cur
 
     la      a0, str_pass_p5
     call    test_pass
@@ -1895,7 +2024,7 @@ test_phase9_multi_vol_ro:
     TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_type
 
     /* 9.5 OAFS_ERR_CORRUPT via raw sector corruption (block header & superblock) */
-    /* Corrupt root block's bytes_used (offset 0x0C) to 497 (> 496) */
+    /* 9.5a Corrupt root block's prev_lba (offset 0x00) to 0 (invalid under half-ring) */
     li      a0, OAFS_TEST_ROOT_LBA
     la      a1, scratch_sector
     li      a7, BIOS_SD_READ
@@ -1903,6 +2032,31 @@ test_phase9_multi_vol_ro:
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_rd_root
 
     la      t0, scratch_sector
+    sw      zero, 0x00(t0)
+
+    li      a0, OAFS_TEST_ROOT_LBA
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_WRITE
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_wr_prev0
+
+    la      a0, disk_b
+    li      a1, OAFS_DISK_SIZE
+    call    test_memzero
+    la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
+    TEST_CALL oafs_disk_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_open0
+
+    la      a0, disk_b
+    la      a1, root_file
+    TEST_CALL oafs_file_open_root
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CORRUPT, str_p9_5_corrupt_prev0
+
+    /* 9.5b Restore prev_lba and corrupt bytes_used (offset 0x0C) to 497 (> 496) */
+    la      t0, scratch_sector
+    li      t1, OAFS_TEST_ROOT_LBA
+    sw      t1, 0x00(t0)
     li      t1, 497
     sw      t1, 0x0C(t0)
 
@@ -1999,14 +2153,16 @@ ptest_walk_to_parent:
     andi    t0, a1, OAFS_FLAG_DIR
     TEST_ASSERT_NEZ t0, str_a6_descend_isdir
 
-    /* Copy 12-byte oafs_file handle ptest_tmp_file -> out_parent_dir */
+    /* Copy 16-byte oafs_file handle ptest_tmp_file -> out_parent_dir */
     la      t0, ptest_tmp_file
     lw      t1, 0(t0)
     lw      t2, 4(t0)
     lw      t3, 8(t0)
+    lw      t4, 12(t0)
     sw      t1, 0(s2)
     sw      t2, 4(s2)
     sw      t3, 8(s2)
+    sw      t4, 12(s2)
     j       .Lwalk_loop
 
 .Lwalk_err:
@@ -2721,6 +2877,38 @@ str_p9_5_corrupt_blk:   .asciz "P9.5 open_root corrupt blk"
 str_p9_5_rd_sb:         .asciz "P9.5 raw read superblock"
 str_p9_5_wr_sb:         .asciz "P9.5 raw write corrupt sb"
 str_p9_5_corrupt_sb:    .asciz "P9.5 open corrupt sb"
+str_p2_1_hr_rd:         .asciz "P2.1 half-ring read head"
+str_p2_1_hr_self:       .asciz "P2.1 head.prev == self"
+str_p2_5_hr_rd:         .asciz "P2.5 half-ring read head"
+str_p2_5_hr_tail:       .asciz "P2.5 head.prev == tail"
+str_p2_5_hr_sk0:        .asciz "P2.5 seek 0"
+str_p2_5_hr_st0_rc:     .asciz "P2.5 stat@0 rc"
+str_p2_5_hr_st0_sz:     .asciz "P2.5 stat@0 sz"
+str_p2_5_hr_st0_blk:    .asciz "P2.5 stat@0 blk"
+str_p2_5_hr_wrap_rc:    .asciz "P2.5 SEEK_CUR(-1)@0 rc"
+str_p2_5_hr_wrap_cur:   .asciz "P2.5 SEEK_CUR(-1)@0 cur"
+str_p2_5_hr_end_rc:     .asciz "P2.5 SEEK_END(0)@0 rc"
+str_p2_5_hr_end_cur:    .asciz "P2.5 SEEK_END(0)@0 cur"
+str_p2_5_hr_sk500:      .asciz "P2.5 seek 500"
+str_p2_5_hr_st5_rc:     .asciz "P2.5 stat@500 rc"
+str_p2_5_hr_st5_sz:     .asciz "P2.5 stat@500 sz"
+str_p2_5_hr_st5_blk:    .asciz "P2.5 stat@500 blk"
+str_p2_6_hr2_rd:        .asciz "P2.6 trunc2 read head"
+str_p2_6_hr2_tail:      .asciz "P2.6 trunc2 head.prev"
+str_p2_6_hr1_rd:        .asciz "P2.6 trunc1 read head"
+str_p2_6_hr1_self:      .asciz "P2.6 trunc1 head.prev == self"
+str_p5_7_del_c:         .asciz "P5.7 delete c"
+str_p5_7_sk_end:        .asciz "P5.7 seek end"
+str_p5_7_partial:       .asciz "P5.7 partial write NO_SPACE"
+str_p5_7_stat_rc:       .asciz "P5.7 stat after partial rc"
+str_p5_7_stat_sz:       .asciz "P5.7 stat after partial sz"
+str_p5_7_stat_blk:      .asciz "P5.7 stat after partial blk"
+str_p5_7_sk0:           .asciz "P5.7 seek 0"
+str_p5_7_end_rc:        .asciz "P5.7 SEEK_END after partial rc"
+str_p5_7_end_cur:       .asciz "P5.7 SEEK_END after partial cur"
+str_p9_5_wr_prev0:      .asciz "P9.5 raw write prev=0"
+str_p9_5_open0:         .asciz "P9.5 reopen for prev=0"
+str_p9_5_corrupt_prev0: .asciz "P9.5 open_root prev=0 corrupt"
 
 /* --- Phase 7 (A.6) Path + OAFS Integration Strings & Labels --- */
 str_a6_root:            .asciz "/"

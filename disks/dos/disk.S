@@ -461,14 +461,16 @@ dos_fs_walk_to_parent:
     andi    t0, a1, OAFS_FLAG_DIR
     beqz    t0, .Lwtp_invalid           /* intermediate is a file, not dir */
 
-    /* Copy 12-byte oafs_file handle dos_fs_tmp_file -> out_parent_dir */
+    /* Copy 16-byte oafs_file handle dos_fs_tmp_file -> out_parent_dir */
     la      t0, dos_fs_tmp_file
     lw      t1, 0(t0)
     lw      t2, 4(t0)
     lw      t3, 8(t0)
+    lw      t4, 12(t0)
     sw      t1, 0(s1)
     sw      t2, 4(s1)
     sw      t3, 8(s1)
+    sw      t4, 12(s1)
     j       .Lwtp_loop
 
 .Lwtp_ok:

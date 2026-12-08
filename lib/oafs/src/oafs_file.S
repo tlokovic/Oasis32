@@ -103,14 +103,15 @@ oafs_file_open_lba:
     call    _oafs_read_block
     bltz    a0, .Lfol_done
 
-    /* Head block must have prev_lba == 0 (which guarantees file_offset == 0) */
-    lw      t0, OAFS_BLK_OFF_PREV_LBA(a1)
+    /* Head block must have file_offset == 0 (prev_lba holds half-ring tail_lba) */
+    lw      t0, OAFS_BLK_OFF_FILE_OFFSET(a1)
     bnez    t0, .Lfol_corrupt
 
     /* Populate `file` handle */
     sw      s0, OAFS_FILE_OFF_DISK(s1)
     sw      s2, OAFS_FILE_OFF_CUR_LBA(s1)
     sw      zero, OAFS_FILE_OFF_CURSOR(s1)
+    sw      s2, OAFS_FILE_OFF_HEAD_LBA(s1)
     li      a0, ERR_OK
     j       .Lfol_done
 
@@ -164,10 +165,9 @@ oafs_file_tell:
 /* ----------------------------------------------------------------------------
  * oafs_file_stat
  *
- * Walks forward from `file->cur_lba` to the tail block (without modifying
- * `file->cursor` or `file->cur_lba`) and computes total logical file length
- * and total block count. Caps hops at `first_unchained_lba - data_lba` to guard
- * against corrupt cycles.
+ * Computes total logical file length and total block count in O(1) via the
+ * half-ring tail pointer (`head.prev_lba = tail_lba`), without modifying
+ * `file->cursor` or `file->cur_lba`.
  *
  * Arguments:
  *   a0 = file (valid `oafs_file *`)
@@ -190,36 +190,34 @@ oafs_file_stat:
     andi    t0, t1, 3
     bnez    t0, .Lfst_invalid
 
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)
-    sw      s1, 20(sp)
-    sw      s2, 16(sp)
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
 
     mv      s0, t1                              /* s0 = disk */
-    lw      s1, OAFS_FILE_OFF_CUR_LBA(a0)       /* s1 = walk_lba */
+    lw      s1, OAFS_FILE_OFF_HEAD_LBA(a0)      /* s1 = head_lba */
 
-    /* Cycle guard: remaining hops <= total chained blocks */
-    lw      s2, OAFS_SUPER_OFF_FIRST_UNCHAINED_LBA(s0)
-    lw      t0, OAFS_DISK_OFF_DATA_LBA(s0)
-    bltu    s2, t0, .Lfst_corrupt
-    sub     s2, s2, t0                          /* s2 = hop_budget */
-
-.Lfst_walk:
-    beqz    s2, .Lfst_corrupt
+    /* Read head block and follow half-ring tail pointer `head.prev_lba` */
     mv      a0, s0
     mv      a1, s1
     call    _oafs_read_block
     bltz    a0, .Lfst_done
 
-    lw      t0, OAFS_BLK_OFF_NEXT_LBA(a1)
-    beqz    t0, .Lfst_found_tail
+    lw      t0, OAFS_BLK_OFF_FILE_OFFSET(a1)
+    bnez    t0, .Lfst_corrupt
+    lw      t1, OAFS_BLK_OFF_PREV_LBA(a1)       /* t1 = tail_lba */
 
-    mv      s1, t0
-    addi    s2, s2, -1
-    j       .Lfst_walk
+    beq     t1, s1, .Lfst_found_tail            /* 1-block file: head == tail */
+    mv      a0, s0
+    mv      a1, t1
+    call    _oafs_read_block
+    bltz    a0, .Lfst_done
 
 .Lfst_found_tail:
+    lw      t0, OAFS_BLK_OFF_NEXT_LBA(a1)
+    bnez    t0, .Lfst_corrupt                   /* tail must have next_lba == 0 */
+
     lw      t1, OAFS_BLK_OFF_FILE_OFFSET(a1)
     lw      t2, OAFS_BLK_OFF_BYTES_USED(a1)
     add     a1, t1, t2                          /* a1 = size_bytes */
@@ -235,11 +233,10 @@ oafs_file_stat:
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfst_done:
-    lw      s2, 16(sp)
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
 
 .Lfst_invalid:
@@ -453,12 +450,14 @@ oafs_file_write:
     sw      s5, 20(sp)
     sw      s6, 16(sp)
     sw      s7, 12(sp)
+    sw      s8,  8(sp)
 
     mv      s0, a0                              /* s0 = file */
     mv      s1, t1                              /* s1 = disk */
     mv      s2, a1                              /* s2 = src_ptr */
     mv      s3, a2                              /* s3 = remaining */
     mv      s4, zero                            /* s4 = total_written */
+    mv      s8, zero                            /* s8 = new_tail_lba (0 = none) */
 
 .Lfw_loop:
     beqz    s3, .Lfw_ok
@@ -522,7 +521,8 @@ oafs_file_write:
     call    _oafs_cache_flush
     bltz    a0, .Lfw_done
 
-    /* Advance `file->cur_lba` to `new_lba` and re-enter loop */
+    /* Advance `file->cur_lba` to `new_lba`, record `new_tail_lba` in `s8`, and re-enter loop */
+    mv      s8, s6
     sw      s6, OAFS_FILE_OFF_CUR_LBA(s0)
     j       .Lfw_loop
 
@@ -590,6 +590,29 @@ oafs_file_write:
     li      a0, OAFS_ERR_CORRUPT
 
 .Lfw_done:
+    /* Amortized half-ring update: if 1+ blocks were appended, update head.prev_lba once */
+    beqz    s8, .Lfw_epilogue
+    mv      s4, a0                              /* preserve return status / bytes_written */
+    lw      s5, OAFS_FILE_OFF_HEAD_LBA(s0)
+    mv      a0, s1
+    mv      a1, s5
+    call    _oafs_cache_read
+    bltz    a0, .Lfw_head_err
+    sw      s8, OAFS_BLK_OFF_PREV_LBA(a1)
+    mv      a0, s1
+    mv      a1, s5
+    call    _oafs_cache_flush
+    bltz    a0, .Lfw_head_err
+    mv      a0, s4
+    j       .Lfw_epilogue
+
+.Lfw_head_err:
+    /* Preserve earlier error (e.g. NO_SPACE) if one already occurred */
+    bgez    s4, .Lfw_epilogue
+    mv      a0, s4
+
+.Lfw_epilogue:
+    lw      s8,  8(sp)
     lw      s7, 12(sp)
     lw      s6, 16(sp)
     lw      s5, 20(sp)
@@ -693,18 +716,27 @@ oafs_file_seek:
     li      t0, OAFS_SEEK_CUR
     beq     s3, t0, .Lfk_whence_cur
 
-    /* --- OAFS_SEEK_END: walk forward to tail block first --- */
-.Lfk_walk_to_end:
-    lw      t0, OAFS_BLK_OFF_NEXT_LBA(a1)
-    beqz    t0, .Lfk_at_end
-    beqz    s5, .Lfk_corrupt
-    addi    s5, s5, -1
-    mv      s4, t0
+    /* --- OAFS_SEEK_END: jump to tail in O(1) via `head.prev_lba` --- */
+    lw      s4, OAFS_FILE_OFF_HEAD_LBA(s0)
     mv      a0, s1
     mv      a1, s4
     call    _oafs_read_block
     bltz    a0, .Lfk_done
-    j       .Lfk_walk_to_end
+
+    lw      t0, OAFS_BLK_OFF_FILE_OFFSET(a1)
+    bnez    t0, .Lfk_corrupt
+    lw      t1, OAFS_BLK_OFF_PREV_LBA(a1)       /* t1 = tail_lba */
+    beq     t1, s4, .Lfk_end_check_tail
+
+    mv      s4, t1
+    mv      a0, s1
+    mv      a1, s4
+    call    _oafs_read_block
+    bltz    a0, .Lfk_done
+
+.Lfk_end_check_tail:
+    lw      t0, OAFS_BLK_OFF_NEXT_LBA(a1)
+    bnez    t0, .Lfk_corrupt
 
 .Lfk_at_end:
     lw      t0, OAFS_BLK_OFF_FILE_OFFSET(a1)
@@ -887,6 +919,8 @@ oafs_file_truncate:
     sw      s1, 20(sp)
     sw      s2, 16(sp)
     sw      s3, 12(sp)
+    sw      s4,  8(sp)
+    sw      s5,  4(sp)
 
     mv      s0, a0                              /* s0 = file */
     mv      s1, t1                              /* s1 = disk */
@@ -921,15 +955,39 @@ oafs_file_truncate:
     sw      t4, OAFS_BLK_OFF_BYTES_USED(a1)
     sw      zero, OAFS_BLK_OFF_NEXT_LBA(a1)
 
+    /* If truncating back to 1 block (cur_lba == head_lba), also update head.prev_lba = self */
+    lw      s5, OAFS_FILE_OFF_HEAD_LBA(s0)
+    bne     s2, s5, .Lftr_flush_cur
+    lw      s4, OAFS_BLK_OFF_PREV_LBA(a1)       /* s4 = old tail_lba */
+    sw      s2, OAFS_BLK_OFF_PREV_LBA(a1)       /* head.prev_lba = self */
+
+.Lftr_flush_cur:
     mv      a0, s1
     mv      a1, s2
     call    _oafs_cache_flush
     bltz    a0, .Lftr_done
 
-    /* Reclaim detached trailing blocks if any */
+    /* Reclaim detached trailing blocks in O(1) if any */
     beqz    s3, .Lftr_ok
+
+    beq     s2, s5, .Lftr_free_tail             /* s4 already holds old tail_lba */
     mv      a0, s1
-    mv      a1, s3
+    mv      a1, s5
+    call    _oafs_read_block
+    bltz    a0, .Lftr_done
+    lw      t0, OAFS_BLK_OFF_FILE_OFFSET(a1)
+    bnez    t0, .Lftr_corrupt
+    lw      s4, OAFS_BLK_OFF_PREV_LBA(a1)       /* s4 = old tail_lba */
+    sw      s2, OAFS_BLK_OFF_PREV_LBA(a1)       /* head.prev_lba = new tail (cur_lba) */
+    mv      a0, s1
+    mv      a1, s5
+    call    _oafs_cache_flush
+    bltz    a0, .Lftr_done
+
+.Lftr_free_tail:
+    mv      a0, s1
+    mv      a1, s3                              /* first_lba = old_next_lba */
+    mv      a2, s4                              /* tail_lba  = old tail_lba */
     call    _oafs_free_chain
     j       .Lftr_done
 
@@ -943,6 +1001,8 @@ oafs_file_truncate:
     li      a0, OAFS_ERR_CORRUPT
 
 .Lftr_done:
+    lw      s5,  4(sp)
+    lw      s4,  8(sp)
     lw      s3, 12(sp)
     lw      s2, 16(sp)
     lw      s1, 20(sp)

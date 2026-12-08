@@ -44,12 +44,13 @@ This document tracks cross-cutting engineering improvements, testability/decompo
 
 High-priority foundational changes plus concrete bugs, drift, or overflow hazards spotted during codebase audit:
 
-- [ ] **`OAFS` half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
-  - **Breaking On-disk change:** On every file/directory head block (`file_offset == 0`), store `prev_lba = tail_lba` (pointing to itself for a 1-block chain) while keeping `tail.next_lba = 0` as the universal EOF sentinel. Interior blocks (`file_offset > 0`) keep normal `prev_lba` links; backward seek stops at `file_offset == 0` without following `head.prev_lba`. Free-list chains remain plain singly/doubly-linked lists from `free_list_lba`.
-  - **Handle change (`lib/oafs`):** Add `head_lba` to `oafs_file` (growing from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat` and `oafs_file_seek(SEEK_END)` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
-  - **Write amortization & crash ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`).
+- [x] **`OAFS` half-ring tail pointer (`head.prev_lba = tail_lba`) for $O(1)$ `stat`, `SEEK_END`, `delete`, and `truncate`**
+  - **Breaking On-disk change:** On every file/directory head block (`file_offset == 0`), store `prev_lba = tail_lba` (pointing to itself for a 1-block chain) while keeping `tail.next_lba = 0` as the universal EOF sentinel. Interior blocks (`file_offset > 0`) keep normal `prev_lba` links; every active block now has `data_lba <= prev_lba < first_unchained_lba` (never `0`); backward seek stops at `file_offset == 0` without following `head.prev_lba`. Free-list chains remain plain doubly-linked lists from `free_list_lba`.
+  - **Handle change (`lib/oafs`):** Add `head_lba` at `+0x0C` to `oafs_file` (growing `OAFS_FILE_SIZE` from 12 B → 16 B, exact `ILP32` stack alignment) so `oafs_file_stat`, `oafs_file_seek(SEEK_END)`, and `oafs_file_truncate` are $O(1)$ from *any* cursor position without bit-packing `bytes_used`.
+  - **Write amortization & error ordering:** When `oafs_file_write` appends one or more blocks, update `head.prev_lba` **once at the end of the write call** (after linking `old_tail.next_lba`), including on partial-append `OAFS_ERR_NO_SPACE`. Pass `(disk, first_lba, tail_lba)` directly to `_oafs_free_chain` so both `oafs_dir_delete` and `oafs_file_truncate` are $O(1)$ with no chain walk.
   - **Payoff:** Unlocks fast `ls -l` in DOS, instant `End` / byte-total stats in `page`, and $O(1)$ file deletion and truncation.
-  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`, `oafs_sd_test.S`), `cmake/pack_boot_bundle.py`, and `docs/helpfiles/oafs-format.txt`.
+  - **Touchpoints:** `lib/oafs/` (`oafs.h`, `oafs_internal.h`, `oafs_disk.S`, `oafs_file.S`, `oafs_dir.S`, `oafs_internal.S`, `oafs_sd_test.S`), `cmake/pack_boot_bundle.py`, and `docs/helpfiles/oafs-format.txt` / `oafs-api.txt`.
+  - **Additional test coverage (`oafs_sd_test.S`):** Raw `head.prev_lba` checks (1-block, 4-block, truncated to 2 and 1), `stat`/`SEEK_END` from head/mid/EOF cursors, backward `SEEK_CUR(-1)` clamping at byte 0 of a multi-block file, partial-append `OAFS_ERR_NO_SPACE` tail consistency, and `OAFS_ERR_CORRUPT` on `prev_lba == 0` or non-tail `head.prev_lba`.
 - [ ] **`ls -l` long-listing support in `Oasis32 DOS`**
   - Leverage $O(1)$ `oafs_file_stat` (enabled by the `OAFS` half-ring above) to display per-entry byte sizes (and type/directory indicator) in `ls -l [path]`.
 - [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
