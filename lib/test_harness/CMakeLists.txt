@@ -9,6 +9,7 @@
 
 add_library(oasis32_test_harness STATIC
     src/test_harness.S
+    src/test_abi_call.S
 )
 
 target_include_directories(oasis32_test_harness

@@ -22,9 +22,13 @@ This document tracks cross-cutting engineering improvements, testability/decompo
   - **Swappable output sink (`lib/test_harness/`):** Route all test output and assertions through `lib/test_harness/` (`include/test_harness.h` with `TEST_ASSERT_EQ`/`TEST_ASSERT_EQ_IMM`/`TEST_ASSERT_NEZ`, `src/test_harness.S` as `oasis32_test_harness`) backed by a compile/link-time selectable sink (`src/test_sink_bios.S` as `oasis32_test_sink_bios` for raw BIOS console/serial/LEDs/halt in bootable `disks/test_suite`; future `test_sink_dos.S` for DOS console scrollback when running tests as DOS executables inside DOS).
   - Deduplicate the 4 copy-pasted assertion macro sets (`oafs_test.S`, `path_test.S`, `strings_test.S`, `font_test.S`) into `test_harness.h`, and remove `path_test.S`'s local `ptest_strcpy`/`ptest_strlen` copies (use `lib/strings`).
   - **Initial migration scope:** Migrate the existing suites (`strings`, `path`, `font` in Tier 1; `oafs` + path A.6 in Tier 2) onto `lib/test_harness` and `disks/test_suite`; ABI trampoline, buffer canaries, and new subsystem suites follow in subsequent items.
-- [ ] **Add an ABI-checking call trampoline to the test harness**
+- [x] **Add an ABI-checking call trampoline to the test harness**
   - All tests currently invoke functions via bare `call <fn>`, and most test functions only use `s0`–`s4` (leaving `s6`–`s11` unguarded).
-  - Add a shared trampoline that preloads `s0`–`s11` with sentinels and records `sp` before invoking the function under test, asserting all callee-saved registers and `sp` return unchanged.
+  - Add `TEST_CALL fn` (`test_abi_call`) and `TEST_ECALL` (`test_abi_ecall`) in `lib/test_harness/src/test_abi_call.S` + `test_harness.h`:
+    - Leave `a0`–`a7` completely untouched on entry and return (using `t6` for `fn`, `t0`–`t5` for bookkeeping).
+    - Save caller's `ra`, `sp`, and `s0`–`s11` into a 4-frame static save stack in `.bss` (`4 × 56 B = 224 B`, immune to `sp` corruption and safely reentrant up to 4 levels deep with overflow check).
+    - Preload `s0`–`s11` with 12 distinct 32-bit sentinels (`0xA5500000`..`0xA55B000B`) and assert all 12 plus `sp` return unchanged; for `TEST_ECALL`, also preload and assert `ra` (`0xA55E000E`) returns unchanged per the BIOS/OS `ecall` contract.
+  - Convert library-under-test calls across `strings_test.S`, `path_test.S`, `font_test.S`, and `oafs_sd_test.S` to `TEST_CALL`, and direct BIOS syscalls in `oafs_sd_test.S` to `TEST_ECALL`.
 - [ ] **Add buffer guard/canary bytes around test output buffers**
   - Output buffers in `oafs_sd_test.S`, `path_test.S`, and `strings_test.S` are adjacent `.space` blocks in `.bss` with no pre/post canaries to catch off-by-one or NUL-terminator overwrites.
 - [ ] **Close edge-case gaps in existing tests**

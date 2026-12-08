@@ -26,7 +26,7 @@ test_font_unit:
      * 10.1 — font_write_header: NULL rejected
      * ------------------------------------------------------------------------ */
     li      a0, 0
-    call    font_write_header
+    TEST_CALL font_write_header
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_wh_null
 
     /* ------------------------------------------------------------------------
@@ -34,7 +34,7 @@ test_font_unit:
      * ------------------------------------------------------------------------ */
     la      s0, font_test_buf
     mv      a0, s0
-    call    font_write_header
+    TEST_CALL font_write_header
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_wh_ok
 
     lbu     t0, 0(s0)
@@ -59,7 +59,7 @@ test_font_unit:
      * ------------------------------------------------------------------------ */
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_val_ok
 
     /* Fill payload with non-zero bytes and revalidate */
@@ -71,24 +71,24 @@ test_font_unit:
     sb      t0, 0(t1)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_val_payload
 
     /* ------------------------------------------------------------------------
      * 10.4 — Unaligned buffer (+1 offset) succeeds for both functions
      * ------------------------------------------------------------------------ */
     addi    a0, s0, 1
-    call    font_write_header
+    TEST_CALL font_write_header
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_unalign_wh
 
     addi    a0, s0, 1
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_unalign_val
 
     /* Restore valid header at aligned s0 for negative tests below */
     mv      a0, s0
-    call    font_write_header
+    TEST_CALL font_write_header
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_restore
 
     /* ------------------------------------------------------------------------
@@ -96,27 +96,27 @@ test_font_unit:
      * ------------------------------------------------------------------------ */
     li      a0, 0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_val_null
 
     mv      a0, s0
     li      a1, 0
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_0
 
     mv      a0, s0
     li      a1, FONT_HEADER_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_hdr
 
     mv      a0, s0
     li      a1, FONT_FILE_SIZE - 1
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_short
 
     mv      a0, s0
     li      a1, FONT_FILE_SIZE + 1
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_long
 
     /* ------------------------------------------------------------------------
@@ -126,7 +126,7 @@ test_font_unit:
     sb      t0, 0(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b0
     li      t0, 'F'
     sb      t0, 0(s0)
@@ -135,7 +135,7 @@ test_font_unit:
     sb      t0, 1(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b1
     li      t0, 'O'
     sb      t0, 1(s0)
@@ -144,7 +144,7 @@ test_font_unit:
     sb      t0, 2(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b2
     li      t0, 'N'
     sb      t0, 2(s0)
@@ -153,7 +153,7 @@ test_font_unit:
     sb      t0, 3(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_magic_b3
     li      t0, 'T'
     sb      t0, 3(s0)
@@ -164,14 +164,14 @@ test_font_unit:
     sb      zero, 4(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_0
 
     li      t0, 2
     sb      t0, 4(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_2
 
     li      t0, FONT_FORMAT_VERSION
@@ -184,7 +184,7 @@ test_font_unit:
     sb      t0, 5(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_5
     sb      zero, 5(s0)
 
@@ -192,7 +192,7 @@ test_font_unit:
     sb      t0, 6(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_6
     sb      zero, 6(s0)
 
@@ -200,14 +200,14 @@ test_font_unit:
     sb      t0, 7(s0)
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_rsv_7
     sb      zero, 7(s0)
 
     /* Final sanity check: restored buffer validates again */
     mv      a0, s0
     li      a1, FONT_FILE_SIZE
-    call    font_validate_buf
+    TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_final_ok
 
     la      a0, str_phase10_ok

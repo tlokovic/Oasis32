@@ -35,5 +35,5 @@
 ## 3. Adding a New Subsystem Test
 
 1. Place `<subsystem>_test.S` alongside its implementation (e.g., `lib/<name>/src/<name>_test.S`). Do **not** add it to the production `add_library(...)` target.
-2. `#include "test_harness.h"` for `TEST_ASSERT_EQ`, `TEST_ASSERT_EQ_IMM`, `TEST_ASSERT_NEZ`, and call `test_pass` at the end of your exported entry point.
+2. `#include "test_harness.h"` for `TEST_ASSERT_EQ`, `TEST_ASSERT_EQ_IMM`, `TEST_ASSERT_NEZ`, `TEST_CALL <fn>` (enforces ILP32 `sp` + `s0`–`s11` preservation), and `TEST_ECALL` (additionally enforces `ra` preservation across `ecall`), and call `test_pass` at the end of your exported entry point.
 3. Add the `*_test.S` source file to `disks/test_suite/CMakeLists.txt` and invoke its entry point from `disks/test_suite/main.S` in Tier 1 (pure RAM) or Tier 2 (destructive SD/hardware).

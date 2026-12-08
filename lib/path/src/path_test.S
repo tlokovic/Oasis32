@@ -41,31 +41,31 @@ test_path_unit:
      * A.1 — path_is_absolute
      * ------------------------------------------------------------------------ */
     la      a0, str_p_root
-    call    path_is_absolute
+    TEST_CALL path_is_absolute
     TEST_ASSERT_EQ_IMM a0, 1, str_a1_root
 
     la      a0, str_p_ab
-    call    path_is_absolute
+    TEST_CALL path_is_absolute
     TEST_ASSERT_EQ_IMM a0, 1, str_a1_ab
 
     la      a0, str_p_rel_a
-    call    path_is_absolute
+    TEST_CALL path_is_absolute
     TEST_ASSERT_EQ_IMM a0, 0, str_a1_rel
 
     la      a0, str_p_dot
-    call    path_is_absolute
+    TEST_CALL path_is_absolute
     TEST_ASSERT_EQ_IMM a0, 0, str_a1_dot
 
     la      a0, str_p_dotdot
-    call    path_is_absolute
+    TEST_CALL path_is_absolute
     TEST_ASSERT_EQ_IMM a0, 0, str_a1_dotdot
 
     la      a0, str_p_empty
-    call    path_is_absolute
+    TEST_CALL path_is_absolute
     TEST_ASSERT_EQ_IMM a0, 0, str_a1_empty
 
     li      a0, 0
-    call    path_is_absolute
+    TEST_CALL path_is_absolute
     TEST_ASSERT_EQ_IMM a0, 0, str_a1_null
 
     /* ------------------------------------------------------------------------
@@ -76,7 +76,7 @@ test_path_unit:
 .La2_abs_loop:
     lw      a0, 0(s0)
     beqz    a0, .La2_rel_start
-    call    path_validate
+    TEST_CALL path_validate
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a2_val_abs_rc
     TEST_ASSERT_EQ_IMM a1, 1, str_a2_val_abs_flag
     addi    s0, s0, 4
@@ -88,7 +88,7 @@ test_path_unit:
 .La2_rel_loop:
     lw      a0, 0(s0)
     beqz    a0, .La2_inv_start
-    call    path_validate
+    TEST_CALL path_validate
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a2_val_rel_rc
     TEST_ASSERT_EQ_IMM a1, 0, str_a2_val_rel_flag
     addi    s0, s0, 4
@@ -97,7 +97,7 @@ test_path_unit:
 .La2_inv_start:
     /* NULL -> ERR_INVALID_ARG */
     li      a0, 0
-    call    path_validate
+    TEST_CALL path_validate
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a2_null
 
     /* Table of invalid paths -> ERR_INVALID_ARG */
@@ -105,7 +105,7 @@ test_path_unit:
 .La2_inv_loop:
     lw      a0, 0(s0)
     beqz    a0, .La2_long_start
-    call    path_validate
+    TEST_CALL path_validate
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a2_invalid
     addi    s0, s0, 4
     j       .La2_inv_loop
@@ -116,7 +116,7 @@ test_path_unit:
 .La2_long_loop:
     lw      a0, 0(s0)
     beqz    a0, .La3_start
-    call    path_validate
+    TEST_CALL path_validate
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a2_too_long
     addi    s0, s0, 4
     j       .La2_long_loop
@@ -135,7 +135,7 @@ test_path_unit:
     mv      a0, s1
     la      a1, ptest_buf_a
     li      a2, PATH_BUF_SIZE
-    call    path_normalize
+    TEST_CALL path_normalize
     mv      s3, a0                      /* got len */
 
     mv      a0, s2
@@ -166,7 +166,7 @@ test_path_unit:
     la      a0, ptest_buf_a
     la      a1, ptest_buf_a
     li      a2, PATH_BUF_SIZE
-    call    path_normalize
+    TEST_CALL path_normalize
     mv      s3, a0
 
     mv      a0, s2
@@ -186,21 +186,21 @@ test_path_unit:
     la      a0, str_p_ab
     li      a1, 0
     li      a2, PATH_BUF_SIZE
-    call    path_normalize
+    TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a3_null_dst
 
     /* dst_size == 0 -> ERR_INVALID_ARG */
     la      a0, str_p_ab
     la      a1, ptest_buf_a
     li      a2, 0
-    call    path_normalize
+    TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a3_zero_sz
 
     /* Exact-fit dst_size == out_len + 1 ("/a/c" len 4, dst_size = 5) -> 4 */
     la      a0, str_n_abs_mix
     la      a1, ptest_buf_a
     li      a2, 5
-    call    path_normalize
+    TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, 4, str_a3_exact_fit
     la      a0, ptest_buf_a
     la      a1, str_exp_ac
@@ -211,7 +211,7 @@ test_path_unit:
     la      a0, str_n_abs_mix
     la      a1, ptest_buf_a
     li      a2, 4
-    call    path_normalize
+    TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a3_off_by_one
 
     /* Output > PATH_MAX (255) even with dst_size = 300 -> PATH_ERR_TOO_LONG */
@@ -236,20 +236,20 @@ test_path_unit:
     la      a0, ptest_long_buf
     la      a1, ptest_buf_b
     li      a2, 300
-    call    path_normalize
+    TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a3_gt_pathmax
 
     /* Invalid src propagation */
     la      a0, str_p_empty
     la      a1, ptest_buf_a
     li      a2, PATH_BUF_SIZE
-    call    path_normalize
+    TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a3_prop_inv
 
     la      a0, str_p_abs_48
     la      a1, ptest_buf_a
     li      a2, PATH_BUF_SIZE
-    call    path_normalize
+    TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a3_prop_long
 
     /* ------------------------------------------------------------------------
@@ -266,7 +266,7 @@ test_path_unit:
     mv      a1, s2
     la      a2, ptest_buf_a
     li      a3, PATH_BUF_SIZE
-    call    path_resolve
+    TEST_CALL path_resolve
     mv      s4, a0
     mv      a0, s3
     call    str_len
@@ -286,7 +286,7 @@ test_path_unit:
     la      a1, str_r_up2_x
     la      a2, ptest_buf_a
     li      a3, 3                       /* exact fit for "/x\0" */
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, 2, str_a4_shrink_len
     la      a0, ptest_buf_a
     la      a1, str_exp_x
@@ -298,7 +298,7 @@ test_path_unit:
     la      a1, str_r_ls
     la      a2, ptest_buf_a
     li      a3, PATH_BUF_SIZE
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_rel_base
 
     /* NULL / empty / zero dst_size -> ERR_INVALID_ARG */
@@ -306,28 +306,28 @@ test_path_unit:
     la      a1, str_r_ls
     la      a2, ptest_buf_a
     li      a3, PATH_BUF_SIZE
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_null_base
 
     la      a0, str_p_root
     li      a1, 0
     la      a2, ptest_buf_a
     li      a3, PATH_BUF_SIZE
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_null_path
 
     la      a0, str_p_root
     la      a1, str_r_ls
     li      a2, 0
     li      a3, PATH_BUF_SIZE
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_null_dst
 
     la      a0, str_p_root
     la      a1, str_r_ls
     la      a2, ptest_buf_a
     li      a3, 0
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_zero_sz
 
     /* dst_size too small: "/usr/bin/ls" (len 11) into dst_size = 11 -> TOO_LONG */
@@ -335,7 +335,7 @@ test_path_unit:
     la      a1, str_r_ls
     la      a2, ptest_buf_a
     li      a3, 11
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a4_small_dst
 
     /* Combined length > PATH_MAX (255): 240-byte base + 20-byte rel -> TOO_LONG */
@@ -346,7 +346,7 @@ test_path_unit:
     la      a1, str_r_20chars
     la      a2, ptest_buf_b
     li      a3, 300
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a4_gt_pathmax
 
     /* Overlong component in base_abs or path -> PATH_ERR_TOO_LONG */
@@ -354,14 +354,14 @@ test_path_unit:
     la      a1, str_r_ls
     la      a2, ptest_buf_a
     li      a3, PATH_BUF_SIZE
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a4_base_48
 
     la      a0, str_p_root
     la      a1, str_p_rel_48
     la      a2, ptest_buf_a
     li      a3, PATH_BUF_SIZE
-    call    path_resolve
+    TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a4_path_48
 
     /* ------------------------------------------------------------------------
@@ -371,7 +371,7 @@ test_path_unit:
     la      a0, str_r_abc
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_NEZ a0, str_a5_abc_1_cur
     TEST_ASSERT_EQ_IMM a1, 1, str_a5_abc_1_len
     mv      s0, a0
@@ -383,7 +383,7 @@ test_path_unit:
     mv      a0, s0
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_NEZ a0, str_a5_abc_2_cur
     TEST_ASSERT_EQ_IMM a1, 1, str_a5_abc_2_len
     mv      s0, a0
@@ -395,7 +395,7 @@ test_path_unit:
     mv      a0, s0
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_abc_3_cur
     TEST_ASSERT_EQ_IMM a1, 1, str_a5_abc_3_len
     la      a0, ptest_comp_buf
@@ -407,7 +407,7 @@ test_path_unit:
     la      a0, str_c_slash_foo
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_foo_cur
     TEST_ASSERT_EQ_IMM a1, 3, str_a5_foo_len
     la      a0, ptest_comp_buf
@@ -419,7 +419,7 @@ test_path_unit:
     la      a0, str_p_root
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_root_cur
     TEST_ASSERT_EQ_IMM a1, 0, str_a5_root_len
     la      t0, ptest_comp_buf
@@ -429,7 +429,7 @@ test_path_unit:
     la      a0, str_p_empty
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_empty_cur
     TEST_ASSERT_EQ_IMM a1, 0, str_a5_empty_len
 
@@ -437,7 +437,7 @@ test_path_unit:
     la      a0, str_c_slashes
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_NEZ a0, str_a5_sl_1_cur
     mv      s0, a0
     la      a0, ptest_comp_buf
@@ -448,7 +448,7 @@ test_path_unit:
     mv      a0, s0
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_sl_2_cur
     la      a0, ptest_comp_buf
     la      a1, str_c_b
@@ -459,40 +459,40 @@ test_path_unit:
     la      a0, str_p_abs_47
     la      a1, ptest_comp_buf
     li      a2, 48
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_47_ok_cur
     TEST_ASSERT_EQ_IMM a1, 47, str_a5_47_ok_len
 
     la      a0, str_p_abs_47
     la      a1, ptest_comp_buf
     li      a2, 47
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a5_47_small
 
     /* 48-char component -> PATH_ERR_TOO_LONG */
     la      a0, str_p_abs_48
     la      a1, ptest_comp_buf
     li      a2, 64
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a5_48_long
 
     /* NULL / zero size -> ERR_INVALID_ARG */
     li      a0, 0
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a5_null_cur
 
     la      a0, str_p_ab
     li      a1, 0
     li      a2, PATH_COMPONENT_BUF_SIZE
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a5_null_dst
 
     la      a0, str_p_ab
     la      a1, ptest_comp_buf
     li      a2, 0
-    call    path_next_component
+    TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a5_zero_sz
 
     la      a0, str_pass_path

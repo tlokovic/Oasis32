@@ -28,15 +28,15 @@ test_strings_unit:
      * 8.1 — str_len
      * ------------------------------------------------------------------------ */
     li      a0, 0
-    call    str_len
+    TEST_CALL str_len
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_len_null
 
     la      a0, str_s_empty
-    call    str_len
+    TEST_CALL str_len
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_len_empty
 
     la      a0, str_s_hello
-    call    str_len
+    TEST_CALL str_len
     TEST_ASSERT_EQ_IMM a0, 5, str_s8_len_hello
 
     /* ------------------------------------------------------------------------
@@ -44,37 +44,37 @@ test_strings_unit:
      * ------------------------------------------------------------------------ */
     la      a0, str_s_abc
     la      a1, str_s_abc2
-    call    str_eq
+    TEST_CALL str_eq
     TEST_ASSERT_EQ_IMM a0, 1, str_s8_eq_same
 
     la      a0, str_s_abc
     la      a1, str_s_abd
-    call    str_eq
+    TEST_CALL str_eq
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_eq_diff
 
     la      a0, str_s_abc
     la      a1, str_s_ab
-    call    str_eq
+    TEST_CALL str_eq
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_eq_prefix
 
     la      a0, str_s_empty
     la      a1, str_s_empty2
-    call    str_eq
+    TEST_CALL str_eq
     TEST_ASSERT_EQ_IMM a0, 1, str_s8_eq_empty
 
     li      a0, 0
     li      a1, 0
-    call    str_eq
+    TEST_CALL str_eq
     TEST_ASSERT_EQ_IMM a0, 1, str_s8_eq_null2
 
     li      a0, 0
     la      a1, str_s_empty
-    call    str_eq
+    TEST_CALL str_eq
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_eq_null_l
 
     la      a0, str_s_empty
     li      a1, 0
-    call    str_eq
+    TEST_CALL str_eq
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_eq_null_r
 
     /* ------------------------------------------------------------------------
@@ -83,7 +83,7 @@ test_strings_unit:
     la      a0, stest_buf
     la      a1, str_s_hello
     li      a2, 6                       /* exact fit for "hello\0" */
-    call    str_copy
+    TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, 5, str_s8_cp_exact
     la      a0, stest_buf
     la      a1, str_s_hello
@@ -93,7 +93,7 @@ test_strings_unit:
     la      a0, stest_buf
     la      a1, str_s_hello
     li      a2, 5                       /* off-by-one -> STR_ERR_TOO_LONG */
-    call    str_copy
+    TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_cp_long
     la      t0, stest_buf
     lbu     t0, 4(t0)                   /* must still NUL-terminate */
@@ -102,40 +102,40 @@ test_strings_unit:
     li      a0, 0
     la      a1, str_s_hello
     li      a2, 16
-    call    str_copy
+    TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_cp_null_d
 
     la      a0, stest_buf
     li      a1, 0
     li      a2, 16
-    call    str_copy
+    TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_cp_null_s
 
     la      a0, stest_buf
     la      a1, str_s_hello
     li      a2, 0
-    call    str_copy
+    TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_cp_zero
 
     /* ------------------------------------------------------------------------
      * 8.4 — str_toupper / str_tolower
      * ------------------------------------------------------------------------ */
     li      a0, 0
-    call    str_toupper
+    TEST_CALL str_toupper
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_up_null
 
     li      a0, 0
-    call    str_tolower
+    TEST_CALL str_tolower
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_lo_null
 
     la      a0, stest_buf
     la      a1, str_s_mixed
     li      a2, 64
-    call    str_copy
+    TEST_CALL str_copy
     TEST_ASSERT_EQ_IMM a0, 11, str_s8_case_cp
 
     la      a0, stest_buf
-    call    str_toupper
+    TEST_CALL str_toupper
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_s8_up_rc
     la      a0, stest_buf
     la      a1, str_s_upper
@@ -143,7 +143,7 @@ test_strings_unit:
     call    test_assert_streq
 
     la      a0, stest_buf
-    call    str_tolower
+    TEST_CALL str_tolower
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_s8_lo_rc
     la      a0, stest_buf
     la      a1, str_s_lower
@@ -156,7 +156,7 @@ test_strings_unit:
     li      a0, 0
     la      a1, stest_buf
     li      a2, 16
-    call    str_u32_to_dec
+    TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, 1, str_s8_dec0_len
     la      a0, stest_buf
     la      a1, str_s_dec0
@@ -166,7 +166,7 @@ test_strings_unit:
     li      a0, 42
     la      a1, stest_buf
     li      a2, 16
-    call    str_u32_to_dec
+    TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, 2, str_s8_dec42_len
     la      a0, stest_buf
     la      a1, str_s_dec42
@@ -176,7 +176,7 @@ test_strings_unit:
     li      a0, 0xFFFFFFFF              /* 4294967295 (10 digits) */
     la      a1, stest_buf
     li      a2, 11                      /* exact fit */
-    call    str_u32_to_dec
+    TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, 10, str_s8_decmax_len
     la      a0, stest_buf
     la      a1, str_s_decmax
@@ -186,19 +186,19 @@ test_strings_unit:
     li      a0, 0xFFFFFFFF
     la      a1, stest_buf
     li      a2, 10                      /* off-by-one -> STR_ERR_TOO_LONG */
-    call    str_u32_to_dec
+    TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_dec_long
 
     li      a0, 7
     li      a1, 0
     li      a2, 16
-    call    str_u32_to_dec
+    TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_dec_null
 
     li      a0, 7
     la      a1, stest_buf
     li      a2, 0
-    call    str_u32_to_dec
+    TEST_CALL str_u32_to_dec
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_dec_zero
 
     /* ------------------------------------------------------------------------
@@ -208,20 +208,20 @@ test_strings_unit:
     la      a0, str_s_empty
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, ERR_EMPTY, str_s8_tok_empty
 
     la      a0, str_s_ws_only
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, ERR_EMPTY, str_s8_tok_ws
 
     /* Multi-token with spaces & tabs: "  ls   -l\t/docs  " */
     la      a0, str_s_tok_basic
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_b1_cur
     TEST_ASSERT_EQ_IMM a1, 2, str_s8_tok_b1_len
     mv      s0, a0
@@ -233,7 +233,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_b2_cur
     TEST_ASSERT_EQ_IMM a1, 2, str_s8_tok_b2_len
     mv      s0, a0
@@ -245,7 +245,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_b3_cur
     TEST_ASSERT_EQ_IMM a1, 5, str_s8_tok_b3_len
     la      a0, stest_buf
@@ -257,7 +257,7 @@ test_strings_unit:
     la      a0, str_s_tok_quoted
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_q1_cur
     mv      s0, a0
     la      a0, stest_buf
@@ -268,7 +268,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_q2_cur
     mv      s0, a0
     la      a0, stest_buf
@@ -279,7 +279,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_q3_cur
     TEST_ASSERT_EQ_IMM a1, 13, str_s8_tok_q3_len
     la      a0, stest_buf
@@ -291,7 +291,7 @@ test_strings_unit:
     la      a0, str_s_tok_emptyq
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_eq1_cur
     TEST_ASSERT_EQ_IMM a1, 0, str_s8_tok_eq1_len
     mv      s0, a0
@@ -303,7 +303,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_eq2_cur
     TEST_ASSERT_EQ_IMM a1, 3, str_s8_tok_eq2_len
     mv      s0, a0
@@ -311,7 +311,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_eq3_cur
     TEST_ASSERT_EQ_IMM a1, 0, str_s8_tok_eq3_len
     la      a0, stest_buf
@@ -323,7 +323,7 @@ test_strings_unit:
     la      a0, str_s_tok_esc
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_e1_cur
     mv      s0, a0
     la      a0, stest_buf
@@ -334,7 +334,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_e2_cur
     mv      s0, a0
     la      a0, stest_buf
@@ -345,7 +345,7 @@ test_strings_unit:
     mv      a0, s0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_e3_cur
     la      a0, stest_buf
     la      a1, str_s_exp_foobar
@@ -356,43 +356,43 @@ test_strings_unit:
     la      a0, str_s_tok_unclosed
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_UNCLOSED_QUOTE, str_s8_tok_uncl
 
     la      a0, str_s_tok_trail1
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TRAILING_ESC, str_s8_tok_tr1
 
     la      a0, str_s_tok_trail2
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TRAILING_ESC, str_s8_tok_tr2
 
     la      a0, str_s_hello
     la      a1, stest_buf
     li      a2, 5                       /* "hello" needs 6 */
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_tok_long
 
     li      a0, 0
     la      a1, stest_buf
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_tok_nullc
 
     la      a0, str_s_hello
     li      a1, 0
     li      a2, 64
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_tok_nullb
 
     la      a0, str_s_hello
     la      a1, stest_buf
     li      a2, 0
-    call    str_tokenize_next
+    TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_s8_tok_zero
 
     la      a0, str_pass_strings
