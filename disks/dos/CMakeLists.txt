@@ -36,6 +36,7 @@ add_subdirectory(install/touch)
 add_subdirectory(install/ul)
 
 # Audit on-system helpfiles (pure ASCII, <= 80 cols, zero dangling/orphan links)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
 file(GLOB DOS_HELPFILES CONFIGURE_DEPENDS "${OASIS32_ROOT}/docs/helpfiles/*.txt")
 set(_helpfiles_audit_stamp "${CMAKE_CURRENT_BINARY_DIR}/helpfiles_audit.stamp")
 add_custom_command(
