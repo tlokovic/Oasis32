@@ -1,5 +1,5 @@
-mkdir ("make directory", DOS built-in tool)
-===========================================
+mkdir ("make directory", DOS installed tool)
+============================================
 
 USAGE
 -----

@@ -76,8 +76,9 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - After formatting LBA 65536 and mounting, print `"Filesystem creation complete.\n"`, run the shared `/dos/` installation pass (printing per-entry `"Installing ..."` progress and `"Install complete (N files, M dirs).\n"`), and print `"Format complete.\n"` once installation succeeds.
   - Rename the `install` built-in to `reinstall` to reflect that it is only used to update or repair `/dos/` tools from a freshly written DOS kernel (never to create `/dos/` for the first time).
   - Update `docs/helpfiles/` (`format.txt`, rename `install.txt` → `reinstall.txt`, `commands.txt`, `dos.txt`, `toc.txt`, and any `` `help install` `` references).
-- [ ] **Aggressively externalize DOS commands**
-  - Add a `DOS_CONSOLE_CLEAR` (`0x0112`, in `DOS_BLK_CONSOLE`) syscall so `cls` can be externalized alongside the filesystem tools.
+- [x] **Aggressively externalize DOS commands**
+  - Add a `DOS_CONSOLE_CLEAR` (`0x0112`, in `DOS_BLK_CONSOLE`) syscall: takes no arguments, returns `ERR_OK (0)`, clears the 200-row scrollback ring buffer (`dos_console_init`), and redraws rows 0..56 (`dos_console_render`) when `dos_ui_enabled != 0`.
+  - Add a small public-ABI static helper library `oasis32_dos_util` under `lib/dos/` (per-function `.text.<fn>` sections for `--gc-sections`, 0 B resident DOS RAM): path traversal (`dos_util_walk_to_parent`, `dos_util_open_path`), `dos_util_mount_and_resolve`, `dos_util_print_err`, `dos_util_putc`, and `dos_util_print_u32`.
   - Move `cls`, `ls`, `cat`, `df`, `mkdir`, `rmdir`, and `rm` out of resident `disks/dos/cmd.S` into cold DOS executables under `disks/dos/install/` (`/dos/bin/*`), reducing the resident DOS kernel to the 6 minimal built-ins: `format`, `reinstall`, `unformat`, `restart`, `cd`, and `pwd` (eliminating globbing from the kernel permanently). Remember that externalized tools only use syscalls, not internal DOS state.
   - Record before/after resident DOS RAM savings via the build size report (`--gc-sections` will strip `oafs_dir_delete`, `oafs_disk_stat_space`, `oafs_file_stat`, and all externalized handlers/strings from resident DOS).
   - Update `docs/helpfiles/` (`dos-abi.txt`, `commands.txt`, and the 7 externalized command helpfiles from `DOS built-in tool` → `DOS installed tool`).
@@ -229,7 +230,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## 6. Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **16,312 B / 24.9%** slack above the 4 KB minimum stack).
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **18,228 B / 27.8%** slack above the 4 KB minimum stack).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 

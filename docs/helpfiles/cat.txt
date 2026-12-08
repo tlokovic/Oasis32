@@ -1,5 +1,5 @@
-cat ("concatenate", DOS built-in tool)
-======================================
+cat ("concatenate", DOS installed tool)
+=======================================
 
 USAGE
 -----

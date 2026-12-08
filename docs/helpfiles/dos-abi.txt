@@ -74,6 +74,13 @@ DOS_SET_GUI_ENABLED (a7 = 0x0111)
   Behavior: Hands display/input ownership to the executable (0), or restores
             and redraws the split-pane DOS UI from resident state.
 
+DOS_CONSOLE_CLEAR (a7 = 0x0112)
+  Inputs:   None
+  Outputs:  a0 = ERR_OK (0)
+  Behavior: Clears the 200-line scrollback buffer and resets the console
+            cursor to (0, 0). Redraws rows 0..56 immediately if the DOS UI
+            is enabled; leaves Video RAM untouched if disabled.
+
 DOS_RESPONSE_SET_ENABLED (a7 = 0x0120)
   Inputs:   a0 = enabled (0 = off, nonzero = on),
             a1 = prompt_cstr (optional custom prompt in Public RAM, or 0)

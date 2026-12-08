@@ -6,3 +6,17 @@ target_include_directories(oasis32_dos_abi INTERFACE
 )
 
 target_link_libraries(oasis32_dos_abi INTERFACE oasis32_abi)
+
+# Oasis32 DOS Cold-Tool Utility Library (strictly public ABI, --gc-sections friendly)
+add_library(oasis32_dos_util STATIC
+    src/dos_util.S
+)
+
+target_compile_options(oasis32_dos_util PRIVATE ${OASIS32_ASM_FLAGS})
+
+target_link_libraries(oasis32_dos_util PUBLIC
+    oasis32_dos_abi
+    oasis32_oafs
+    oasis32_path
+    oasis32_strings
+)

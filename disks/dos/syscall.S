@@ -11,6 +11,7 @@
  *   0x0100  DOS_SYS_YIELD
  *   0x0110  DOS_CONSOLE_PUTS
  *   0x0111  DOS_SET_GUI_ENABLED
+ *   0x0112  DOS_CONSOLE_CLEAR
  *   0x0120  DOS_RESPONSE_SET_ENABLED
  *   0x0121  DOS_RESPONSE_READ
  *   0x0122  DOS_RESPONSE_TRY_READ
@@ -94,6 +95,8 @@ dos_ecall_handler:
     beq     a7, t0, .Lsc_console_puts
     li      t0, DOS_SET_GUI_ENABLED
     beq     a7, t0, .Lsc_set_gui
+    li      t0, DOS_CONSOLE_CLEAR
+    beq     a7, t0, .Lsc_console_clear
     li      t0, DOS_RESPONSE_SET_ENABLED
     beq     a7, t0, .Lsc_resp_set
     li      t0, DOS_RESPONSE_READ
@@ -139,6 +142,15 @@ dos_ecall_handler:
 .Lsc_set_gui:
     call    dos_set_gui_enabled
     j       .Lsc_ret
+
+/* --- 0x0112: DOS_CONSOLE_CLEAR() -> ERR_OK --- */
+.Lsc_console_clear:
+    call    dos_console_init
+    la      t0, dos_ui_enabled
+    lw      t0, 0(t0)
+    beqz    t0, .Lsc_ok
+    call    dos_console_render
+    j       .Lsc_ok
 
 /* --- 0x0120: DOS_RESPONSE_SET_ENABLED(a0 = enabled, a1 = prompt_cstr|0) --- */
 .Lsc_resp_set:

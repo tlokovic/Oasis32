@@ -1,5 +1,5 @@
-rm ("remove", DOS built-in tool)
-================================
+rm ("remove", DOS installed tool)
+=================================
 
 USAGE
 -----

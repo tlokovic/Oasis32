@@ -1,5 +1,5 @@
-rmdir ("remove directory", DOS built-in tool)
-=============================================
+rmdir ("remove directory", DOS installed tool)
+==============================================
 
 USAGE
 -----

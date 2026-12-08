@@ -7,13 +7,6 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
 ------------------------------------------
   `help pwd`        Print current working directory
   `help cd`         Change working directory
-  `help ls`         List directory entries (`ls [-l] [path]`)
-  `help mkdir`      Create a subdirectory
-  `help rmdir`      Remove an empty subdirectory
-  `help rm`         Delete a regular file
-  `help cat`        Print contents of a regular file to the console
-  `help df`         Display volume label and disk space statistics
-  `help cls`        Clear console output and scrollback buffer
   `help format`     Format user OasisFS volume and install /dos
   `help unformat`   Zero boot header and superblocks (LBA 0, 128, 65536)
   `help reinstall`  Re-copy /dos files from install volume to user volume
@@ -21,10 +14,17 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
 
 INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
 ---------------------------------------------
+  `help cat`        Print contents of a regular file to the console
+  `help cls`        Clear console output and scrollback buffer
+  `help df`         Display volume label and disk space statistics
   `help dl`         Receive a file over serial OAXF
   `help font`       Load a custom .font file into FONT_RAM, or reset font
   `help fontedit`   Interactive 8x8 bitmap font editor
   `help help`       Display on-system help topics
+  `help ls`         List directory entries (`ls [-l] [path]`)
+  `help mkdir`      Create a subdirectory
+  `help rm`         Delete a regular file
+  `help rmdir`      Remove an empty subdirectory
   `help serialstat` Display or reset BIOS serial health counters
   `help ul`         Send a file over serial OAXF
 

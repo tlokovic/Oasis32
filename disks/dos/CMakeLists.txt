@@ -18,10 +18,17 @@ oasis32_add_disk_executable(dos
 target_include_directories(dos-oasis32-boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(dos-oasis32-boot PRIVATE oasis32_dos_abi oasis32_oafs oasis32_path oasis32_strings)
 
+add_subdirectory(install/cat)
+add_subdirectory(install/cls)
+add_subdirectory(install/df)
 add_subdirectory(install/dl)
 add_subdirectory(install/font)
 add_subdirectory(install/fontedit)
 add_subdirectory(install/help)
+add_subdirectory(install/ls)
+add_subdirectory(install/mkdir)
+add_subdirectory(install/rm)
+add_subdirectory(install/rmdir)
 add_subdirectory(install/serialstat)
 add_subdirectory(install/ul)
 
@@ -37,10 +44,17 @@ oasis32_add_install_bundle(
         /dos/helpfiles
         /dos/bin
     FILES
+        "/dos/bin/cat|$<TARGET_FILE_DIR:cat-oasis32-exe>/cat.oasis32-exe"
+        "/dos/bin/cls|$<TARGET_FILE_DIR:cls-oasis32-exe>/cls.oasis32-exe"
+        "/dos/bin/df|$<TARGET_FILE_DIR:df-oasis32-exe>/df.oasis32-exe"
         "/dos/bin/dl|$<TARGET_FILE_DIR:dl-oasis32-exe>/dl.oasis32-exe"
         "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
         "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
+        "/dos/bin/ls|$<TARGET_FILE_DIR:ls-oasis32-exe>/ls.oasis32-exe"
+        "/dos/bin/mkdir|$<TARGET_FILE_DIR:mkdir-oasis32-exe>/mkdir.oasis32-exe"
+        "/dos/bin/rm|$<TARGET_FILE_DIR:rm-oasis32-exe>/rm.oasis32-exe"
+        "/dos/bin/rmdir|$<TARGET_FILE_DIR:rmdir-oasis32-exe>/rmdir.oasis32-exe"
         "/dos/bin/serialstat|$<TARGET_FILE_DIR:serialstat-oasis32-exe>/serialstat.oasis32-exe"
         "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
     TEXT_FILES
@@ -48,10 +62,17 @@ oasis32_add_install_bundle(
     GLOB_TEXT_FILES
         "/dos/helpfiles|${OASIS32_ROOT}/docs/helpfiles/*.txt"
     DEPENDS
+        cat-oasis32-exe
+        cls-oasis32-exe
+        df-oasis32-exe
         dl-oasis32-exe
         font-oasis32-exe
         fontedit-oasis32-exe
         help-oasis32-exe
+        ls-oasis32-exe
+        mkdir-oasis32-exe
+        rm-oasis32-exe
+        rmdir-oasis32-exe
         serialstat-oasis32-exe
         ul-oasis32-exe
 )

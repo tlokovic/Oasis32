@@ -1,5 +1,5 @@
-cls ("clear screen", DOS built-in tool)
-=======================================
+cls ("clear screen", DOS installed tool)
+========================================
 
 USAGE
 -----

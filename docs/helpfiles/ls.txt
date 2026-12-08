@@ -1,5 +1,5 @@
-ls ("list", DOS built-in tool)
-==============================
+ls ("list", DOS installed tool)
+===============================
 
 USAGE
 -----

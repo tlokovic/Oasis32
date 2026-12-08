@@ -1,5 +1,5 @@
-df ("disk free", DOS built-in tool)
-===================================
+df ("disk free", DOS installed tool)
+====================================
 
 USAGE
 -----
