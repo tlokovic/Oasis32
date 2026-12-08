@@ -1,0 +1,41 @@
+touch (DOS installed tool)
+==========================
+
+USAGE
+-----
+  touch <path> [content]
+
+DESCRIPTION
+-----------
+Ensures a regular file exists at <path> on the mounted OasisFS user volume,
+or writes text content to it. The parent directory of <path> must already
+exist.
+
+When [content] is omitted:
+  - If <path> does not exist, creates a new empty regular file (0 bytes).
+  - If <path> already exists as a regular file, leaves its contents
+    unchanged.
+
+When [content] is provided:
+  - Creates <path> if absent, or truncates an existing regular file to 0
+    bytes, then writes the exact bytes of [content] with no trailing newline.
+  - Use double quotes to pass content containing spaces.
+
+EXAMPLES
+--------
+  touch notes.txt
+  touch hello.txt "Hello, Oasis32!"
+  touch /tmp/empty.txt ""
+
+ERRORS
+------
+Prints an error message if no formatted volume is mounted, if the parent
+directory does not exist, if <path> is an existing directory, if the disk is
+full, or if the argument count is not 1 or 2.
+
+SEE ALSO
+--------
+  `help commands`
+  `help cat`
+  `help rm`
+  `help paths`

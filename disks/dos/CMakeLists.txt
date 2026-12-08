@@ -20,6 +20,7 @@ target_link_libraries(dos-oasis32-boot PRIVATE oasis32_dos_abi oasis32_oafs oasi
 
 add_subdirectory(install/cat)
 add_subdirectory(install/cls)
+add_subdirectory(install/cp)
 add_subdirectory(install/df)
 add_subdirectory(install/dl)
 add_subdirectory(install/font)
@@ -27,9 +28,11 @@ add_subdirectory(install/fontedit)
 add_subdirectory(install/help)
 add_subdirectory(install/ls)
 add_subdirectory(install/mkdir)
+add_subdirectory(install/mv)
 add_subdirectory(install/rm)
 add_subdirectory(install/rmdir)
 add_subdirectory(install/serialstat)
+add_subdirectory(install/touch)
 add_subdirectory(install/ul)
 
 # Package resident kernel (LBA 0..127) + read-only OAFS install volume (LBA 128..65535)
@@ -46,6 +49,7 @@ oasis32_add_install_bundle(
     FILES
         "/dos/bin/cat|$<TARGET_FILE_DIR:cat-oasis32-exe>/cat.oasis32-exe"
         "/dos/bin/cls|$<TARGET_FILE_DIR:cls-oasis32-exe>/cls.oasis32-exe"
+        "/dos/bin/cp|$<TARGET_FILE_DIR:cp-oasis32-exe>/cp.oasis32-exe"
         "/dos/bin/df|$<TARGET_FILE_DIR:df-oasis32-exe>/df.oasis32-exe"
         "/dos/bin/dl|$<TARGET_FILE_DIR:dl-oasis32-exe>/dl.oasis32-exe"
         "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
@@ -53,9 +57,11 @@ oasis32_add_install_bundle(
         "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
         "/dos/bin/ls|$<TARGET_FILE_DIR:ls-oasis32-exe>/ls.oasis32-exe"
         "/dos/bin/mkdir|$<TARGET_FILE_DIR:mkdir-oasis32-exe>/mkdir.oasis32-exe"
+        "/dos/bin/mv|$<TARGET_FILE_DIR:mv-oasis32-exe>/mv.oasis32-exe"
         "/dos/bin/rm|$<TARGET_FILE_DIR:rm-oasis32-exe>/rm.oasis32-exe"
         "/dos/bin/rmdir|$<TARGET_FILE_DIR:rmdir-oasis32-exe>/rmdir.oasis32-exe"
         "/dos/bin/serialstat|$<TARGET_FILE_DIR:serialstat-oasis32-exe>/serialstat.oasis32-exe"
+        "/dos/bin/touch|$<TARGET_FILE_DIR:touch-oasis32-exe>/touch.oasis32-exe"
         "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
     TEXT_FILES
         "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
@@ -64,6 +70,7 @@ oasis32_add_install_bundle(
     DEPENDS
         cat-oasis32-exe
         cls-oasis32-exe
+        cp-oasis32-exe
         df-oasis32-exe
         dl-oasis32-exe
         font-oasis32-exe
@@ -71,8 +78,10 @@ oasis32_add_install_bundle(
         help-oasis32-exe
         ls-oasis32-exe
         mkdir-oasis32-exe
+        mv-oasis32-exe
         rm-oasis32-exe
         rmdir-oasis32-exe
         serialstat-oasis32-exe
+        touch-oasis32-exe
         ul-oasis32-exe
 )

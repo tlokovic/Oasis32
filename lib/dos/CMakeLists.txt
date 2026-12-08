@@ -20,3 +20,21 @@ target_link_libraries(oasis32_dos_util PUBLIC
     oasis32_path
     oasis32_strings
 )
+
+# Oasis32 DOS Testable File Tool Implementations (stateless, sink-aware, --gc-sections friendly)
+add_library(oasis32_dos_tools STATIC
+    src/tool_ls.S
+    src/tool_rm.S
+    src/tool_mkdir.S
+    src/tool_rmdir.S
+    src/tool_cat.S
+    src/tool_touch.S
+    src/tool_cp.S
+    src/tool_mv.S
+)
+
+target_compile_options(oasis32_dos_tools PRIVATE ${OASIS32_ASM_FLAGS})
+
+target_link_libraries(oasis32_dos_tools PUBLIC
+    oasis32_dos_util
+)

@@ -3,5 +3,5 @@ oasis32_add_dos_executable(ls
 )
 
 target_link_libraries(ls-oasis32-exe PRIVATE
-    oasis32_dos_util
+    oasis32_dos_tools
 )

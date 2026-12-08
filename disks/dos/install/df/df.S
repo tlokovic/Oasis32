@@ -67,6 +67,7 @@ _start:
     li      a7, DOS_CONSOLE_PUTS
     ecall
     li      a0, 0x0A
+    la      a1, dos_util_console_puts
     call    dos_util_putc
 
     /* Total line */
@@ -95,6 +96,7 @@ _start:
     j       .Lret
 
 .Lerr:
+    la      a1, dos_util_console_puts
     call    dos_util_print_err
     li      a0, 1
 
@@ -121,11 +123,13 @@ print_stat_row:
     li      a7, DOS_CONSOLE_PUTS
     ecall
     mv      a0, s0
+    la      a1, dos_util_console_puts
     call    dos_util_print_u32
     la      a0, str_df_blks
     li      a7, DOS_CONSOLE_PUTS
     ecall
     srli    a0, s0, 1
+    la      a1, dos_util_console_puts
     call    dos_util_print_u32
     la      a0, str_df_kb
     li      a7, DOS_CONSOLE_PUTS

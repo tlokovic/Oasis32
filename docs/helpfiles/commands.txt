@@ -16,6 +16,7 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
 ---------------------------------------------
   `help cat`        Print contents of a regular file to the console
   `help cls`        Clear console output and scrollback buffer
+  `help cp`         Copy a regular file
   `help df`         Display volume label and disk space statistics
   `help dl`         Receive a file over serial OAXF
   `help font`       Load a custom .font file into FONT_RAM, or reset font
@@ -23,9 +24,11 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
   `help help`       Display on-system help topics
   `help ls`         List directory entries (`ls [-l] [path]`)
   `help mkdir`      Create a subdirectory
+  `help mv`         Move or rename a file or directory
   `help rm`         Delete a regular file
   `help rmdir`      Remove an empty subdirectory
   `help serialstat` Display or reset BIOS serial health counters
+  `help touch`      Create an empty file or write text content to a file
   `help ul`         Send a file over serial OAXF
 
 SEE ALSO
