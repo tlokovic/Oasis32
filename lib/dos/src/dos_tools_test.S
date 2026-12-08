@@ -614,6 +614,7 @@ tbl_tier3_cases:
     .word   str_case_02, script_02_cp_mv
     .word   str_case_03, script_03_errors
     .word   str_case_04, script_04_rec_multi
+    .word   str_case_05, script_05_glob
     .word   0,           0
 
 .balign 4
@@ -639,6 +640,7 @@ str_case_01:            .asciz "Tier 3.1: basic files, dirs, touch, cat, ls, cd/
 str_case_02:            .asciz "Tier 3.2: cp & mv (same-dir, into-dir, cross-dir, overwrite)"
 str_case_03:            .asciz "Tier 3.3: error paths, guards, and non-zero exit statuses"
 str_case_04:            .asciz "Tier 3.4: recursive rm -r, cp, O(1) mv, multi-arg fail-fast"
+str_case_05:            .asciz "Tier 3.5: multi-segment '*' wildcard globbing (ls, rm, cp, mv)"
 
 str_t3_vol_label:       .asciz "T3TEST"
 str_t3_nl:              .asciz "\n"
@@ -676,6 +678,10 @@ script_03_errors:
 
 script_04_rec_multi:
     .incbin "tests/04_recursive_multi.script"
+    .byte   0
+
+script_05_glob:
+    .incbin "tests/05_glob.script"
     .byte   0
 
 /* ============================================================================

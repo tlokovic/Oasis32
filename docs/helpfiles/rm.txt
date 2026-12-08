@@ -18,10 +18,15 @@ directories and all of their contents recursively (up to 16 levels deep).
 `rm -r` refuses to delete "/", the current working directory, or any ancestor
 of the current working directory.
 
+Wildcards: each <path> may contain `*` wildcards in up to 4 path segments
+(`help glob-api`). An unmatched wildcard fails immediately and stops
+execution.
+
 EXAMPLES
 --------
   rm old_notes.txt scratch.bin
-  rm -r /tmp/build_out
+  rm *.tmp
+  rm -r /tmp/build_*
 
 ERRORS
 ------
@@ -36,3 +41,4 @@ SEE ALSO
   `help rmdir`
   `help ls`
   `help paths`
+  `help glob-api`

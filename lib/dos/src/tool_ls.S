@@ -3,20 +3,23 @@
  * Oasis32 DOS File Tool Library — `dos_tool_ls` (List Directory Entries)
  * ============================================================================
  * Signature:
- *   dos_tool_ls(a0 = disk, a1 = cwd, a2 = argc, a3 = argv, a4 = puts_fn)
+ *   dos_tool_ls(a0 = disk, a1 = cwd, a2 = argc, a3 = argv, a4 = ops_ptr)
  *     -> a0 = exit_code (0 or 1)
  *
  * Usage:
  *   ls [-l] [path]
  *
- * Stateless (stack-allocated scratch buffers, zero .data/.bss) and strictly
- * public-ABI so it can run both in `/dos/bin/ls` and `disks/test_suite`.
+ * Supports multi-segment `*` wildcards via `oasis32_glob`: prints each matched
+ * entry directly (without descending into matched directories) and fails with
+ * `No matches found for '<pattern>'` if a wildcard matches 0 entries.
+ *
  * Reference: docs/helpfiles/ls.txt
  * ============================================================================
  */
 
 #include "dos_abi.h"
 #include "dos_tools.h"
+#include "glob.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -25,24 +28,27 @@
 .global dos_tool_ls
 .type   dos_tool_ls, @function
 dos_tool_ls:
-    /* Stack layout (384 B, 16-byte aligned):
+    /* Stack layout (976 B, 16-byte aligned):
      *   [  0.. 15] file_ctx  (OAFS_FILE_SIZE = 16 B)
      *   [ 16.. 31] child_ctx (OAFS_FILE_SIZE = 16 B)
      *   [ 32..287] path_buf  (PATH_BUF_SIZE = 256 B)
      *   [288..335] name_buf  (PATH_COMPONENT_BUF_SIZE = 48 B)
-     *   [336..383] saved regs (ra, s0..s7)
+     *   [336..927] glob_ctx  (GLOB_CTX_SIZE = 592 B)
+     *   [928..975] saved regs (ra, s0..s10 = 12 words = 48 B)
      */
-    addi    sp, sp, -384
-    sw      ra, 380(sp)
-    sw      s0, 376(sp)                 /* disk */
-    sw      s1, 372(sp)                 /* cwd */
-    sw      s2, 368(sp)                 /* argc */
-    sw      s3, 364(sp)                 /* argv */
-    sw      s4, 360(sp)                 /* puts_fn */
-    sw      s5, 356(sp)                 /* long_mode (0 or 1) */
-    sw      s6, 352(sp)                 /* path_arg / entry head_lba */
-    sw      s7, 348(sp)                 /* entry flags */
-    sw      s8, 344(sp)                 /* yield_fn */
+    addi    sp, sp, -976
+    sw      ra, 972(sp)
+    sw      s0, 968(sp)                 /* disk */
+    sw      s1, 964(sp)                 /* cwd */
+    sw      s2, 960(sp)                 /* argc / raw pattern (glob mode) */
+    sw      s3, 956(sp)                 /* argv */
+    sw      s4, 952(sp)                 /* puts_fn */
+    sw      s5, 948(sp)                 /* long_mode (0 or 1) */
+    sw      s6, 944(sp)                 /* path_arg / entry head_lba */
+    sw      s7, 940(sp)                 /* entry flags */
+    sw      s8, 936(sp)                 /* yield_fn */
+    sw      s9, 932(sp)                 /* matched_count (glob mode) */
+    sw      s10, 928(sp)                /* show_full_path (glob mode) */
 
     mv      s0, a0
     mv      s1, a1
@@ -82,6 +88,14 @@ dos_tool_ls:
     lw      s6, 8(s3)                   /* argv[2] */
 
 .Lls_open:
+    /* Check whether path_arg contains '*' wildcard */
+    mv      a0, s6
+    call    glob_has_wildcard
+    bnez    a0, .Lls_glob
+
+    /* --------------------------------------------------------------------
+     * Literal path mode (0 wildcards)
+     * -------------------------------------------------------------------- */
     mv      a0, s1                      /* cwd */
     mv      a1, s6                      /* raw path */
     addi    a2, sp, 32                  /* path_buf */
@@ -167,6 +181,95 @@ dos_tool_ls:
     bltz    a0, .Lls_err
     j       .Lls_read_loop
 
+    /* --------------------------------------------------------------------
+     * Wildcard glob mode: print each matched entry directly (no descent)
+     * -------------------------------------------------------------------- */
+.Lls_glob:
+    mv      s2, s6                      /* s2 = raw pattern for error msg */
+    li      s9, 0                       /* matched_count = 0 */
+
+    /* Show full path if raw pattern contains '/', else basename */
+    li      s10, 0
+    mv      t0, s2
+    li      t1, PATH_SEP
+1:
+    lbu     t2, 0(t0)
+    beqz    t2, 2f
+    bne     t2, t1, 3f
+    li      s10, 1
+    j       2f
+3:
+    addi    t0, t0, 1
+    j       1b
+2:
+    addi    a0, sp, 336                 /* glob_ctx */
+    mv      a1, s0                      /* disk */
+    mv      a2, s1                      /* cwd */
+    mv      a3, s2                      /* raw pattern */
+    call    glob_open
+    bltz    a0, .Lls_err
+
+.Lls_glob_loop:
+    jalr    s8                          /* cooperative yield */
+    addi    a0, sp, 336                 /* glob_ctx */
+    addi    a1, sp, 32                  /* path_buf */
+    li      a2, PATH_BUF_SIZE
+    call    glob_next
+    bltz    a0, .Lls_err
+    beqz    a0, .Lls_glob_done
+
+    addi    s9, s9, 1
+    mv      s7, a1                      /* entry_flags */
+    mv      s6, a3                      /* entry_head_lba */
+
+    /* Choose display string: full path_buf (s10 != 0) or basename (s10 == 0) */
+    addi    a0, sp, 32
+    bnez    s10, .Lls_glob_disp_ready
+    call    dos_util_path_basename
+
+.Lls_glob_disp_ready:
+    bnez    s5, .Lls_glob_long
+
+    jalr    s4
+    andi    t0, s7, OAFS_FLAG_DIR
+    beqz    t0, 4f
+    li      a0, PATH_SEP
+    mv      a1, s4
+    call    dos_util_putc
+4:
+    li      a0, 0x0A
+    mv      a1, s4
+    call    dos_util_putc
+    j       .Lls_glob_loop
+
+.Lls_glob_long:
+    mv      s3, a0                      /* save disp_name across open_lba */
+    andi    t0, s7, OAFS_FLAG_DIR
+    bnez    t0, .Lls_glob_long_print
+
+    mv      a0, s0                      /* disk */
+    addi    a1, sp, 16                  /* child_ctx */
+    mv      a2, s6                      /* head_lba */
+    call    oafs_file_open_lba
+    bltz    a0, .Lls_err
+
+.Lls_glob_long_print:
+    mv      a0, s3                      /* disp_name */
+    mv      a1, s7                      /* flags */
+    addi    a2, sp, 16                  /* child_ctx */
+    mv      a3, s4                      /* puts_fn */
+    call    ls_print_long_entry
+    bltz    a0, .Lls_err
+    j       .Lls_glob_loop
+
+.Lls_glob_done:
+    bnez    s9, .Lls_ok
+    mv      a0, s2                      /* raw pattern */
+    mv      a1, s4                      /* puts_fn */
+    call    dos_util_print_no_matches
+    li      a0, 1
+    j       .Lls_ret
+
 .Lls_ok:
     li      a0, 0
     j       .Lls_ret
@@ -183,17 +286,19 @@ dos_tool_ls:
     li      a0, 1
 
 .Lls_ret:
-    lw      s8, 344(sp)
-    lw      s7, 348(sp)
-    lw      s6, 352(sp)
-    lw      s5, 356(sp)
-    lw      s4, 360(sp)
-    lw      s3, 364(sp)
-    lw      s2, 368(sp)
-    lw      s1, 372(sp)
-    lw      s0, 376(sp)
-    lw      ra, 380(sp)
-    addi    sp, sp, 384
+    lw      s10, 928(sp)
+    lw      s9, 932(sp)
+    lw      s8, 936(sp)
+    lw      s7, 940(sp)
+    lw      s6, 944(sp)
+    lw      s5, 948(sp)
+    lw      s4, 952(sp)
+    lw      s3, 956(sp)
+    lw      s2, 960(sp)
+    lw      s1, 964(sp)
+    lw      s0, 968(sp)
+    lw      ra, 972(sp)
+    addi    sp, sp, 976
     ret
 .size dos_tool_ls, . - dos_tool_ls
 
@@ -202,8 +307,6 @@ dos_tool_ls:
  *                                      a2 = file_or_0, a3 = puts_fn)
  *   Prints one long-format `ls -l` row:
  *     `<type> <10-char right-aligned size>  <name>[/]\n`
- *   where <type> is 'd' (dir, size '-'), 'x' (extensionless file with "OAEX"
- *   magic), or '-' (other regular file). Returns ERR_OK or < 0 on OAFS error.
  * ============================================================================ */
 .section .text.ls_print_long_entry, "ax", @progbits
 .type   ls_print_long_entry, @function
@@ -238,8 +341,20 @@ ls_print_long_entry:
 .Llsle_file:
     li      s3, '-'
 
-    /* If name has no '.', peek first 4 bytes (head block is already cached!) */
+    /* Scan basename (after last '/', if any) for '.' */
     mv      t0, s0
+    mv      t3, s0                      /* basename start */
+    li      t1, PATH_SEP
+1:
+    lbu     t2, 0(t0)
+    beqz    t2, 2f
+    bne     t2, t1, 3f
+    addi    t3, t0, 1
+3:
+    addi    t0, t0, 1
+    j       1b
+2:
+    mv      t0, t3
     li      t1, '.'
 .Llsle_dot_scan:
     lbu     t2, 0(t0)

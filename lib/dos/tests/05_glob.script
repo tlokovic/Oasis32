@@ -1,0 +1,100 @@
+# Tier 3.5: Multi-segment '*' wildcard globbing across ls, rm, cp, mv
+> mkdir a
+> mkdir a/sub
+> mkdir b
+> mkdir b/sub
+> touch top.txt top_data
+> touch a/1.txt a1_data
+> touch a/2.log a2_log
+> touch a/sub/x.txt ax_data
+> touch a/sub/y.txt ay_data
+> touch b/1.txt b1_data
+> touch b/sub/z.txt bz_data
+
+# ls with single-segment wildcard (prints basenames; dirs printed as name/ without descending)
+> cd a
+> ls *
+sub/
+1.txt
+2.log
+> ls *.txt
+1.txt
+> ls -l *.txt
+-          7  1.txt
+
+# ls with multi-segment wildcard (prints full paths)
+> cd
+> ls /*/1.txt
+/a/1.txt
+/b/1.txt
+> ls -l /*/sub/*.txt
+-          7  /a/sub/x.txt
+-          7  /a/sub/y.txt
+-          7  /b/sub/z.txt
+
+# cp with single-match glob to non-dir destination
+> cp a/*.log /single_copy.log
+> cat /single_copy.log
+a2_log
+
+# cp with multi-segment glob into existing directory
+> mkdir collected
+> cp /*/sub/*.txt collected
+> ls collected
+x.txt
+y.txt
+z.txt
+> cat collected/z.txt
+bz_data
+
+# cp/mv multi-match glob to non-dir destination must fail cleanly without overwriting
+> cp /*/sub/*.txt /single_copy.log
+Destination must be a directory.
+Exited with non-zero error status 1
+> mv /*/sub/*.txt /single_copy.log
+Destination must be a directory.
+Exited with non-zero error status 1
+> cat /single_copy.log
+a2_log
+
+# mv with multi-segment glob into existing directory (O(1) mutation-safe)
+> mkdir moved
+> mv /*/sub/*.txt moved
+> ls a/sub
+> ls b/sub
+> ls moved
+x.txt
+y.txt
+z.txt
+
+# rm with wildcard (regular files, then recursive -r with wildcard)
+> rm moved/*.txt
+> ls moved
+> mkdir dir_one
+> mkdir dir_two
+> touch dir_one/f.txt one
+> touch dir_two/f.txt two
+> rm dir_*
+Is a directory (use 'rm -r' or 'rmdir').
+Exited with non-zero error status 1
+> rm -r dir_*
+> ls dir_*
+No matches found for 'dir_*'
+Exited with non-zero error status 1
+
+# Unmatched wildcard errors across all 4 tools & max-wildcard bound
+> ls *.nope
+No matches found for '*.nope'
+Exited with non-zero error status 1
+> rm *.nope
+No matches found for '*.nope'
+Exited with non-zero error status 1
+> cp *.nope moved
+No matches found for '*.nope'
+Exited with non-zero error status 1
+> mv *.nope moved
+No matches found for '*.nope'
+Exited with non-zero error status 1
+> ls /*/*/*/*/*
+Too many wildcards (max 4).
+Exited with non-zero error status 1

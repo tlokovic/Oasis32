@@ -16,6 +16,7 @@ target_compile_options(oasis32_dos_util PRIVATE ${OASIS32_ASM_FLAGS})
 
 target_link_libraries(oasis32_dos_util PUBLIC
     oasis32_dos_abi
+    oasis32_glob
     oasis32_oafs
     oasis32_path
     oasis32_strings

@@ -23,10 +23,15 @@ onto an existing directory, moving "/", moving the current working directory
 or any of its ancestors, or moving a directory into its own subtree are all
 rejected.
 
+Wildcards: each <src> may contain `*` wildcards in up to 4 path segments
+(`help glob-api`); <dst> is not wildcard-expanded. If a wildcard matches more
+than one entry, <dst> must be an existing directory. An unmatched wildcard
+fails immediately.
+
 EXAMPLES
 --------
   mv draft.txt final.txt
-  mv a.txt b.txt subdir /archive
+  mv *.txt /archive
   mv old_dir new_dir
 
 ERRORS
@@ -44,3 +49,4 @@ SEE ALSO
   `help rm`
   `help rmdir`
   `help paths`
+  `help glob-api`

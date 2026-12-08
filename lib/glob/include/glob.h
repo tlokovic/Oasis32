@@ -34,6 +34,6 @@
 /* ----------------------------------------------------------------------------
  * Glob-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
  * ---------------------------------------------------------------------------- */
-#define GLOB_ERR_TOO_MANY_WILDCARDS (-16)
+#define GLOB_ERR_TOO_MANY_WILDCARDS (-24)
 
 #endif /* OASIS32_LIB_GLOB_H */

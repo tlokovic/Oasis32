@@ -10,6 +10,7 @@ set(TIER3_DOS_SCRIPTS
     "${CMAKE_SOURCE_DIR}/lib/dos/tests/02_cp_mv.script"
     "${CMAKE_SOURCE_DIR}/lib/dos/tests/03_errors.script"
     "${CMAKE_SOURCE_DIR}/lib/dos/tests/04_recursive_multi.script"
+    "${CMAKE_SOURCE_DIR}/lib/dos/tests/05_glob.script"
 )
 
 set_source_files_properties("${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S" PROPERTIES

@@ -20,7 +20,7 @@ See `help paths` and `help oafs-api` for path normalization and OasisFS rules.
   `.` and `..` collapse syntactically before matching begins.
 - Up to `GLOB_MAX_WILDCARDS` (4) path segments in a pattern may contain `*`.
   Patterns with more than 4 wildcard segments fail with
-  `GLOB_ERR_TOO_MANY_WILDCARDS` (-16).
+  `GLOB_ERR_TOO_MANY_WILDCARDS` (-24).
 - Intermediate wildcard segments match directories only (`OAFS_FLAG_DIR`).
   Leaf segments match both regular files and directories.
 
@@ -60,7 +60,7 @@ glob_open
   Inputs:   a0 = ctx (out, 592 B, 4-byte aligned), a1 = disk (`oafs_disk *`),
             a2 = cwd (normalized absolute path), a3 = raw_pattern
   Outputs:  a0 = ERR_OK (0), ERR_INVALID_ARG (-2), PATH_ERR_TOO_LONG (-16),
-            GLOB_ERR_TOO_MANY_WILDCARDS (-16), or OAFS/BIOS I/O error (< 0)
+            GLOB_ERR_TOO_MANY_WILDCARDS (-24), or OAFS/BIOS I/O error (< 0)
   Notes:    Resolves `raw_pattern` against `cwd` and walks any leading literal
             directory prefix. A missing leading directory is not an error;
             `glob_next` simply returns 0 (no matches).

@@ -22,10 +22,15 @@ Copying a directory onto an existing directory merges its contents into the
 target directory. Copying a directory onto itself or into its own subtree is
 rejected.
 
+Wildcards: each <src> may contain `*` wildcards in up to 4 path segments
+(`help glob-api`); <dst> is not wildcard-expanded. If a wildcard matches more
+than one entry, <dst> must be an existing directory. An unmatched wildcard
+fails immediately.
+
 EXAMPLES
 --------
   cp notes.txt backup.txt
-  cp a.txt b.txt /archive
+  cp *.txt /archive
   cp project project_bak
 
 ERRORS
@@ -42,3 +47,4 @@ SEE ALSO
   `help mv`
   `help rm`
   `help paths`
+  `help glob-api`

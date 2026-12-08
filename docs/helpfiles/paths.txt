@@ -91,8 +91,21 @@ Resolution Examples:
   "/"          "."              "/"
 
 
+4. WILDCARD PATTERNS
+--------------------
+
+The DOS shell passes arguments verbatim; tools that support wildcard expansion
+(`ls`, `rm`, `cp`, `mv`) expand `*` via `oasis32_glob` (`help glob-api`):
+- `*` matches zero or more characters within a single path component.
+- Up to 4 path segments in a pattern may contain `*` (e.g. `/*/sub/*.txt`).
+- `.` and `..` are normalized before wildcard traversal.
+- Intermediate wildcard segments match directories only; leaf wildcards match
+  both files and directories.
+
+
 SEE ALSO
 --------
   `help paths-api`
+  `help glob-api`
   `help oafs-format`
   `help dos`

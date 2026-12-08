@@ -21,6 +21,7 @@
 #include "abi/devices.h"
 #include "dos_abi.h"
 #include "dos_tools.h"
+#include "glob.h"
 #include "oafs.h"
 #include "path.h"
 #include "strings.h"
@@ -140,6 +141,8 @@ dos_util_err_str:
     beq     a0, t0, .Les_io
     li      t0, PATH_ERR_TOO_LONG
     beq     a0, t0, .Les_too_long
+    li      t0, GLOB_ERR_TOO_MANY_WILDCARDS
+    beq     a0, t0, .Les_too_many_wc
 
     la      a0, str_du_err_invalid
     ret
@@ -170,6 +173,9 @@ dos_util_err_str:
 .Les_too_long:
     la      a0, str_du_err_too_long
     ret
+.Les_too_many_wc:
+    la      a0, str_du_err_too_many_wc
+    ret
 .size dos_util_err_str, . - dos_util_err_str
 
 /* ============================================================================
@@ -193,6 +199,39 @@ dos_util_print_err:
     addi    sp, sp, 16
     ret
 .size dos_util_print_err, . - dos_util_print_err
+
+/* ============================================================================
+ * Public: dos_util_print_no_matches(a0 = raw_pattern, a1 = puts_fn)
+ *   Prints `No matches found for '<raw_pattern>'\n` via `puts_fn`.
+ * ============================================================================ */
+.section .text.dos_util_print_no_matches, "ax", @progbits
+.global dos_util_print_no_matches
+.type   dos_util_print_no_matches, @function
+dos_util_print_no_matches:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+    mv      s0, a0
+    mv      s1, a1
+
+    la      a0, str_du_no_match_pfx
+    jalr    s1
+    mv      a0, s0
+    jalr    s1
+    la      a0, str_du_no_match_sfx
+    jalr    s1
+
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size dos_util_print_no_matches, . - dos_util_print_no_matches
+
+.section .rodata.dos_util_print_no_matches, "a", @progbits
+str_du_no_match_pfx:    .asciz "No matches found for '"
+str_du_no_match_sfx:    .asciz "'\n"
 
 /* ============================================================================
  * Public: dos_util_run_tool(a0 = argc, a1 = argv, a2 = impl_fn)
@@ -644,4 +683,5 @@ str_du_err_read_only:   .asciz "Volume is read-only.\n"
 str_du_err_no_dev:      .asciz "No disk inserted.\n"
 str_du_err_io:          .asciz "Disk I/O error.\n"
 str_du_err_too_long:    .asciz "Path or name too long.\n"
+str_du_err_too_many_wc: .asciz "Too many wildcards (max 4).\n"
 str_du_err_invalid:     .asciz "Invalid path or argument.\n"

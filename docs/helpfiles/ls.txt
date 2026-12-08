@@ -17,6 +17,12 @@ line.
 Both absolute paths (starting with '/') and paths relative to the current
 working directory are accepted, including '.' and '..' components.
 
+Wildcards: [path] may contain `*` wildcards in up to 4 path segments
+(`help glob-api`). When a wildcard is used, `ls` prints each matched entry
+directly without descending into matched directories (printing full paths if
+[path] contains '/', or basenames otherwise). An unmatched wildcard fails with
+an error.
+
 OPTIONS
 -------
   -l    Long listing format. Displays a 1-character type indicator, a
@@ -39,6 +45,8 @@ EXAMPLES
   ls ..               List the parent directory
   ls -l /dos/assets/banner.txt
                       Show type, byte size, and basename of a single file
+  ls *.txt            List matching entries in the current directory
+  ls -l /*/sub/*.txt  Long-list matching entries across subdirectories
 
 ERRORS
 ------
@@ -52,4 +60,5 @@ SEE ALSO
   `help cd`
   `help pwd`
   `help paths`
+  `help glob-api`
   `help exe-format`
