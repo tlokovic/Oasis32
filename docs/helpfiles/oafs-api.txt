@@ -172,6 +172,10 @@ oafs_dir_rename
   Inputs:   a0 = dir_file, a1 = old_name_cstr, a2 = new_name_cstr
   Outputs:  a0 = ERR_OK or < 0 (same name is a no-op)
 
+oafs_dir_move
+  Inputs:   a0 = src_dir, a1 = old_name_cstr, a2 = dst_dir, a3 = new_name_cstr
+  Outputs:  a0 = ERR_OK or < 0 (O(1) re-link; delegates to rename if same dir)
+
 oafs_dir_set_type
   Inputs:   a0 = dir_file, a1 = name_cstr, a2 = file_type (FourCC)
   Outputs:  a0 = ERR_OK or < 0

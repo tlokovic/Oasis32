@@ -86,6 +86,10 @@ test_oafs_sd:
     la      a0, tbl_oafs_canaries
     call    test_canary_check_table
 
+    call    test_phase10_dir_move
+    la      a0, tbl_oafs_canaries
+    call    test_canary_check_table
+
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
@@ -2113,6 +2117,213 @@ test_phase9_multi_vol_ro:
 
 
 /* ============================================================================
+ * Phase 10 — O(1) Cross-Directory `oafs_dir_move`
+ * ============================================================================ */
+test_phase10_dir_move:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)                           /* free blocks before moves */
+
+    /* Format a clean 64-sector volume at LBA 2048 */
+    la      a0, disk_a
+    li      a1, OAFS_TEST_SUPER_LBA
+    li      a2, 64
+    li      a3, 0
+    TEST_CALL oafs_disk_format
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_fmt
+
+    la      a0, disk_a
+    la      a1, root_file
+    TEST_CALL oafs_file_open_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_root
+
+    /* Create /d1 (file_a) and /d2 (file_b) */
+    la      a0, root_file
+    la      a1, file_a
+    la      a2, str_p10_d1
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_mk_d1
+
+    la      a0, root_file
+    la      a1, file_b
+    la      a2, str_p10_d2
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_mk_d2
+
+    /* Create /d1/f.txt with OAFS_TYPE_TEXT and payload "moved_ok" */
+    la      a0, file_a
+    la      a1, sub_file
+    la      a2, str_p10_f
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_mk_f
+
+    la      a0, sub_file
+    la      a1, str_p10_payload
+    li      a2, 8
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 8, str_p10_wr_f
+
+    /* Create /d1/sub and /d1/sub/child.txt ("deep") */
+    la      a0, file_a
+    la      a1, sub_file
+    la      a2, str_p10_sub
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_mk_sub
+
+    la      a0, sub_file
+    la      a1, ptest_leaf_file
+    la      a2, str_p10_child
+    li      a3, 0
+    li      a4, OAFS_TYPE_NONE
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_mk_child
+
+    la      a0, ptest_leaf_file
+    la      a1, str_p10_deep
+    li      a2, 4
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 4, str_p10_wr_child
+
+    /* Record free blocks before O(1) moves */
+    la      a0, disk_a
+    TEST_CALL oafs_disk_stat_space
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_stat0
+    mv      s0, a1
+
+    /* 10.1 Cross-dir file move: /d1/f.txt -> /d2/g.txt */
+    la      a0, file_a
+    la      a1, str_p10_f
+    la      a2, file_b
+    la      a3, str_p10_g
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_mv_f
+
+    /* Verify /d1/f.txt is gone */
+    la      a0, file_a
+    la      a1, sub_file
+    la      a2, str_p10_f
+    TEST_CALL oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p10_old_f_gone
+
+    /* Verify /d2/g.txt exists with OAFS_TYPE_TEXT and "moved_ok" */
+    la      a0, file_b
+    la      a1, sub_file
+    la      a2, str_p10_g
+    TEST_CALL oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_open_g
+    TEST_ASSERT_EQ_IMM a2, OAFS_TYPE_TEXT, str_p10_g_type
+
+    la      a0, sub_file
+    la      a1, io_buf
+    li      a2, 16
+    TEST_CALL oafs_file_read
+    TEST_ASSERT_EQ_IMM a0, 8, str_p10_rd_g
+    la      t0, io_buf
+    sb      zero, 8(t0)
+    mv      a0, t0
+    la      a1, str_p10_payload
+    la      a2, str_p10_g_data
+    call    test_assert_streq
+
+    /* 10.2 Cross-dir dir move: /d1/sub -> /d2/sub_mv */
+    la      a0, file_a
+    la      a1, str_p10_sub
+    la      a2, file_b
+    la      a3, str_p10_sub_mv
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_mv_sub
+
+    /* Verify zero new blocks were allocated (O(1) re-link) */
+    la      a0, disk_a
+    TEST_CALL oafs_disk_stat_space
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_stat1
+    TEST_ASSERT_EQ a1, s0, str_p10_o1_blocks
+
+    /* Verify /d2/sub_mv/child.txt still reads "deep" */
+    la      a0, file_b
+    la      a1, sub_file
+    la      a2, str_p10_sub_mv
+    TEST_CALL oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_open_submv
+
+    la      a0, sub_file
+    la      a1, ptest_leaf_file
+    la      a2, str_p10_child
+    TEST_CALL oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_open_child
+
+    la      a0, ptest_leaf_file
+    la      a1, io_buf
+    li      a2, 16
+    TEST_CALL oafs_file_read
+    TEST_ASSERT_EQ_IMM a0, 4, str_p10_rd_child
+    la      t0, io_buf
+    sb      zero, 4(t0)
+    mv      a0, t0
+    la      a1, str_p10_deep
+    la      a2, str_p10_child_data
+    call    test_assert_streq
+
+    /* 10.3 Same-dir delegation: /d2/g.txt -> /d2/h.txt */
+    la      a0, file_b
+    la      a1, str_p10_g
+    la      a2, file_b
+    la      a3, str_p10_h
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_same_dir
+
+    /* 10.4 Error cases: EXISTS, NOT_FOUND, move-into-self, READ_ONLY */
+    la      a0, file_b
+    la      a1, str_p10_h
+    la      a2, file_b
+    la      a3, str_p10_sub_mv
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_EXISTS, str_p10_exists
+
+    la      a0, file_a
+    la      a1, str_p10_f
+    la      a2, file_b
+    la      a3, str_p10_f
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_FOUND, str_p10_not_found
+
+    la      a0, file_b
+    la      a1, str_p10_sub_mv
+    la      a2, sub_file
+    la      a3, str_p10_sub_mv
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p10_into_self
+
+    la      a0, disk_a
+    li      a1, OAFS_SUPER_FLAG_READONLY
+    TEST_CALL oafs_disk_set_flags
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_set_ro
+
+    la      a0, file_b
+    la      a1, str_p10_h
+    la      a2, file_a
+    la      a3, str_p10_h
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p10_ro
+
+    la      a0, str_pass_p10
+    call    test_pass
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+
+/* ============================================================================
  * Phase 7 (A.6) — End-to-End `oasis32_path` + `oasis32_oafs` Traversal
  * ============================================================================ */
 
@@ -2939,6 +3150,48 @@ str_a6_verify_data:     .asciz "P7 A.6 verify payload"
 str_a6_del_file:        .asciz "P7 A.6 delete file.txt"
 str_a6_del_p2:          .asciz "P7 A.6 delete /p1/p2"
 str_a6_del_p1:          .asciz "P7 A.6 delete /p1"
+
+/* --- Phase 10 (`oafs_dir_move`) Strings --- */
+str_pass_p10:           .asciz "Tier 2 / Phase 10: O(1) cross-directory oafs_dir_move"
+str_p10_d1:             .asciz "d1"
+str_p10_d2:             .asciz "d2"
+str_p10_f:              .asciz "f.txt"
+str_p10_g:              .asciz "g.txt"
+str_p10_h:              .asciz "h.txt"
+str_p10_sub:            .asciz "sub"
+str_p10_sub_mv:         .asciz "sub_mv"
+str_p10_child:          .asciz "child.txt"
+str_p10_payload:        .asciz "moved_ok"
+str_p10_deep:           .asciz "deep"
+str_p10_fmt:            .asciz "P10 format"
+str_p10_root:           .asciz "P10 open root"
+str_p10_mk_d1:          .asciz "P10 mkdir d1"
+str_p10_mk_d2:          .asciz "P10 mkdir d2"
+str_p10_mk_f:           .asciz "P10 create f.txt"
+str_p10_wr_f:           .asciz "P10 write f.txt"
+str_p10_mk_sub:         .asciz "P10 mkdir sub"
+str_p10_mk_child:       .asciz "P10 create child.txt"
+str_p10_wr_child:       .asciz "P10 write child.txt"
+str_p10_stat0:          .asciz "P10 stat before"
+str_p10_mv_f:           .asciz "P10 move f.txt -> d2/g.txt"
+str_p10_old_f_gone:     .asciz "P10 d1/f.txt gone"
+str_p10_open_g:         .asciz "P10 open d2/g.txt"
+str_p10_g_type:         .asciz "P10 d2/g.txt file_type"
+str_p10_rd_g:           .asciz "P10 read d2/g.txt"
+str_p10_g_data:         .asciz "P10 d2/g.txt data"
+str_p10_mv_sub:         .asciz "P10 move sub -> d2/sub_mv"
+str_p10_stat1:          .asciz "P10 stat after"
+str_p10_o1_blocks:      .asciz "P10 O(1) zero extra blocks"
+str_p10_open_submv:     .asciz "P10 open d2/sub_mv"
+str_p10_open_child:     .asciz "P10 open d2/sub_mv/child.txt"
+str_p10_rd_child:       .asciz "P10 read child.txt"
+str_p10_child_data:     .asciz "P10 child.txt data"
+str_p10_same_dir:       .asciz "P10 same-dir move delegation"
+str_p10_exists:         .asciz "P10 move OAFS_ERR_EXISTS"
+str_p10_not_found:      .asciz "P10 move OAFS_ERR_NOT_FOUND"
+str_p10_into_self:      .asciz "P10 move dir into self"
+str_p10_set_ro:         .asciz "P10 seal read-only"
+str_p10_ro:             .asciz "P10 move OAFS_ERR_READ_ONLY"
 
 /* --- Canary Table & Labels --- */
 str_o_can_disk_a:       .asciz "canary: disk_a"

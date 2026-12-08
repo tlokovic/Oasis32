@@ -1057,3 +1057,235 @@ oafs_dir_set_type:
 .Ldst_invalid_early:
     li      a0, ERR_INVALID_ARG
     ret
+
+
+/* ----------------------------------------------------------------------------
+ * oafs_dir_move
+ *
+ * Moves active entry `old_name_cstr` from `src_dir` to `dst_dir` under
+ * `new_name_cstr` in O(1) without copying data blocks (re-links `head_lba`,
+ * `flags`, and `file_type`). If `src_dir` and `dst_dir` refer to the same
+ * directory (`head_lba`), delegates directly to `oafs_dir_rename`.
+ *
+ * Crash-safe write order: inserts the new entry into `dst_dir` first (reusing
+ * a tombstone or appending a block), then tombstones `src_dir`'s slot so
+ * `OAFS_ERR_NO_SPACE` leaves `src_dir` untouched. Rewinds both handles.
+ *
+ * Arguments:
+ *   a0 = src_dir       (valid `oafs_file *`)
+ *   a1 = old_name_cstr (NUL-terminated ASCII filename)
+ *   a2 = dst_dir       (valid `oafs_file *` on the same `oafs_disk`)
+ *   a3 = new_name_cstr (NUL-terminated ASCII filename)
+ * Returns:
+ *   a0 = ERR_OK (0), OAFS_ERR_NOT_FOUND (-17), OAFS_ERR_EXISTS (-18),
+ *        OAFS_ERR_NO_SPACE (-19), OAFS_ERR_READ_ONLY (-23),
+ *        ERR_INVALID_ARG (-2), OAFS_ERR_CORRUPT (-22), or BIOS error (< 0)
+ * ---------------------------------------------------------------------------- */
+.section .text.oafs_dir_move, "ax", @progbits
+.global oafs_dir_move
+.type   oafs_dir_move, @function
+oafs_dir_move:
+    beqz    a0, .Ldmv_invalid_early
+    andi    t0, a0, 3
+    bnez    t0, .Ldmv_invalid_early
+    beqz    a2, .Ldmv_invalid_early
+    andi    t0, a2, 3
+    bnez    t0, .Ldmv_invalid_early
+
+    lw      t1, OAFS_FILE_OFF_DISK(a0)
+    beqz    t1, .Ldmv_invalid_early
+    andi    t0, t1, 3
+    bnez    t0, .Ldmv_invalid_early
+    lw      t2, OAFS_FILE_OFF_DISK(a2)
+    bne     t1, t2, .Ldmv_invalid_early         /* must be on same volume */
+
+    /* Reject mutations on read-only volumes */
+    lw      t0, OAFS_SUPER_OFF_FLAGS(t1)
+    andi    t0, t0, OAFS_SUPER_FLAG_READONLY
+    bnez    t0, .Ldmv_read_only
+
+    /* Same directory? Delegate directly to oafs_dir_rename */
+    lw      t0, OAFS_FILE_OFF_HEAD_LBA(a0)
+    lw      t1, OAFS_FILE_OFF_HEAD_LBA(a2)
+    bne     t0, t1, .Ldmv_cross
+    mv      a2, a3
+    tail    oafs_dir_rename
+
+.Ldmv_cross:
+    /* Stack layout (176 B, 16-byte aligned):
+     *   0..63   : src_entry (64 B, reused for writing into dst_dir)
+     *   64..127 : scan_entry (64 B, reused as 4-byte zero buf for tombstone)
+     *   128..175: saved ra, s0..s7
+     */
+    addi    sp, sp, -176
+    sw      ra, 172(sp)
+    sw      s0, 168(sp)                         /* src_dir */
+    sw      s1, 164(sp)                         /* old_name_cstr */
+    sw      s2, 160(sp)                         /* dst_dir */
+    sw      s3, 156(sp)                         /* new_name_cstr */
+    sw      s4, 152(sp)                         /* src_slot_offset */
+    sw      s5, 148(sp)                         /* dst scan_offset */
+    sw      s6, 144(sp)                         /* dst target_slot_offset */
+    sw      s7, 140(sp)                         /* status */
+
+    mv      s0, a0
+    mv      s1, a1
+    mv      s2, a2
+    mv      s3, a3
+
+    /* Validate both names */
+    mv      a0, s1
+    mv      a1, zero
+    li      a2, OAFS_NAME_BUF_SIZE
+    li      a3, OAFS_STR_MODE_NAME
+    call    _oafs_validate_copy_str
+    bltz    a0, .Ldmv_done
+
+    mv      a0, s3
+    mv      a1, zero
+    li      a2, OAFS_NAME_BUF_SIZE
+    li      a3, OAFS_STR_MODE_NAME
+    call    _oafs_validate_copy_str
+    bltz    a0, .Ldmv_done
+
+    /* 1. Locate active entry in src_dir -> src_entry at sp */
+    mv      a0, s0
+    mv      a1, s1
+    mv      a2, sp
+    call    .Ldir_find_entry
+    mv      s7, a0
+    bltz    s7, .Ldmv_rewind_exit
+    mv      s4, a1                              /* s4 = src_slot_offset */
+
+    /* Reject moving a directory directly into itself */
+    lw      t0, OAFS_ENTRY_OFF_HEAD_LBA(sp)
+    lw      t1, OAFS_FILE_OFF_HEAD_LBA(s2)
+    beq     t0, t1, .Ldmv_invalid_arg
+
+    /* 2. Scan dst_dir for duplicate new_name and first tombstone slot */
+    mv      a0, s2
+    call    oafs_dir_rewind
+    mv      s7, a0
+    bltz    s7, .Ldmv_rewind_exit
+
+    mv      s5, zero                            /* s5 = scan_offset */
+    li      s6, -1                              /* s6 = first_tombstone */
+
+.Ldmv_scan_loop:
+    mv      a0, s2
+    addi    a1, sp, 64                          /* scan_entry */
+    li      a2, OAFS_ENTRY_SIZE
+    call    oafs_file_read
+    mv      s7, a0
+    bltz    s7, .Ldmv_rewind_exit
+    beqz    a0, .Ldmv_scan_done
+    li      t0, OAFS_ENTRY_SIZE
+    bne     a0, t0, .Ldmv_corrupt
+
+    lw      t0, (64 + OAFS_ENTRY_OFF_FLAGS)(sp)
+    andi    t1, t0, OAFS_FLAG_USED
+    bnez    t1, .Ldmv_check_dup
+
+    li      t1, -1
+    bne     s6, t1, .Ldmv_scan_next
+    mv      s6, s5
+    j       .Ldmv_scan_next
+
+.Ldmv_check_dup:
+    lbu     t1, (64 + OAFS_ENTRY_OFF_NAME + OAFS_NAME_MAX_LEN)(sp)
+    bnez    t1, .Ldmv_corrupt
+    addi    a0, sp, (64 + OAFS_ENTRY_OFF_NAME)
+    mv      a1, s3
+    call    _oafs_streq
+    bnez    a0, .Ldmv_exists
+
+.Ldmv_scan_next:
+    addi    s5, s5, OAFS_ENTRY_SIZE
+    j       .Ldmv_scan_loop
+
+.Ldmv_scan_done:
+    li      t0, -1
+    bne     s6, t0, .Ldmv_write_dst
+    mv      s6, s5                              /* append at EOF */
+
+.Ldmv_write_dst:
+    /* Overwrite name field in src_entry with zero-padded new_name */
+    mv      a0, s3
+    addi    a1, sp, OAFS_ENTRY_OFF_NAME
+    li      a2, OAFS_NAME_BUF_SIZE
+    li      a3, OAFS_STR_MODE_NAME
+    call    _oafs_validate_copy_str
+
+    /* Crash-safe step 1: write entry into dst_dir FIRST */
+    mv      a0, s2
+    mv      a1, s6
+    li      a2, OAFS_SEEK_SET
+    call    oafs_file_seek
+    mv      s7, a0
+    bltz    s7, .Ldmv_rewind_exit
+
+    mv      a0, s2
+    mv      a1, sp
+    li      a2, OAFS_ENTRY_SIZE
+    call    oafs_file_write
+    mv      s7, a0
+    bltz    s7, .Ldmv_rewind_exit
+
+    /* Crash-safe step 2: tombstone old slot in src_dir (zero flags word) */
+    mv      a0, s0
+    mv      a1, s4
+    li      a2, OAFS_SEEK_SET
+    call    oafs_file_seek
+    mv      s7, a0
+    bltz    s7, .Ldmv_rewind_exit
+
+    sw      zero, 64(sp)
+    mv      a0, s0
+    addi    a1, sp, 64
+    li      a2, 4
+    call    oafs_file_write
+    mv      s7, a0
+    bltz    s7, .Ldmv_rewind_exit
+
+    li      s7, ERR_OK
+    j       .Ldmv_rewind_exit
+
+.Ldmv_exists:
+    li      s7, OAFS_ERR_EXISTS
+    j       .Ldmv_rewind_exit
+
+.Ldmv_corrupt:
+    li      s7, OAFS_ERR_CORRUPT
+    j       .Ldmv_rewind_exit
+
+.Ldmv_invalid_arg:
+    li      s7, ERR_INVALID_ARG
+
+.Ldmv_rewind_exit:
+    mv      a0, s0
+    call    oafs_dir_rewind
+    mv      a0, s2
+    call    oafs_dir_rewind
+    mv      a0, s7
+
+.Ldmv_done:
+    lw      s7, 140(sp)
+    lw      s6, 144(sp)
+    lw      s5, 148(sp)
+    lw      s4, 152(sp)
+    lw      s3, 156(sp)
+    lw      s2, 160(sp)
+    lw      s1, 164(sp)
+    lw      s0, 168(sp)
+    lw      ra, 172(sp)
+    addi    sp, sp, 176
+    ret
+
+.Ldmv_read_only:
+    li      a0, OAFS_ERR_READ_ONLY
+    ret
+
+.Ldmv_invalid_early:
+    li      a0, ERR_INVALID_ARG
+    ret
+.size oafs_dir_move, . - oafs_dir_move

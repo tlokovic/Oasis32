@@ -3,32 +3,38 @@ cp ("copy", DOS installed tool)
 
 USAGE
 -----
-  cp <src> <dst>
+  cp <src ...> <dst>
 
 DESCRIPTION
 -----------
-Copies a single regular file from <src> to <dst> on the mounted OasisFS user
-volume, preserving its advisory file type tag.
+Copies one or more regular files or directory trees to <dst> on the mounted
+OasisFS user volume, preserving advisory file type tags on regular files.
+Directory sources are copied recursively (up to 16 levels deep; no `-r` flag
+is required). Multiple sources are processed left to right and execution stops
+immediately on the first error.
 
-If <dst> is an existing directory, copies <src> into <dst>/<basename>, where
-<basename> is the final component of <src>. If the destination path already
-exists as a regular file, it is overwritten without prompting.
+If <dst> is an existing directory, each <src> is copied into <dst>/<basename>,
+where <basename> is the final component of <src>. When multiple sources are
+given, <dst> must be an existing directory.
 
-`cp` does not copy directories.
+Existing regular files at the destination are overwritten without prompting.
+Copying a directory onto an existing directory merges its contents into the
+target directory. Copying a directory onto itself or into its own subtree is
+rejected.
 
 EXAMPLES
 --------
   cp notes.txt backup.txt
-  cp notes.txt /archive
-  cp /dos/assets/banner.txt /tmp/banner.txt
+  cp a.txt b.txt /archive
+  cp project project_bak
 
 ERRORS
 ------
-Prints an error message if no formatted volume is mounted, if <src> does not
-exist or is a directory, if <src> and the resolved destination refer to the
-same file, if the destination parent directory does not exist, if the resolved
-destination is an existing directory, if the disk is full, or if the argument
-count is not 2.
+Prints an error message and exits non-zero if no formatted volume is mounted,
+if a source does not exist, if multiple sources are given and <dst> is not an
+existing directory, if a source and destination refer to the same file, if a
+directory would be copied into itself, on a file/directory type mismatch, if
+the disk is full, or if fewer than 2 arguments are given.
 
 SEE ALSO
 --------

@@ -1,25 +1,25 @@
 /*
  * ============================================================================
- * Oasis32 DOS File Tool Library — `dos_tool_mv` (Move / Rename Entry)
+ * Oasis32 DOS File Tool Library — `dos_tool_mv` (Move / Rename Entries)
  * ============================================================================
  * Signature:
  *   dos_tool_mv(a0 = disk, a1 = cwd, a2 = argc, a3 = argv, a4 = puts_fn)
  *     -> a0 = exit_code (0 or 1)
  *
  * Usage:
- *   mv <src> <dst>
+ *   mv <src ...> <dst>
  *
- * Behavior (non-recursive v1):
- *   - Self-move (`src == dst`) is a no-op (exit 0).
- *   - If `<src>` is a regular file and `<dst>` is an existing directory,
- *     moves into `<dst>/<basename(src)>`.
- *   - Within the same parent directory: uses `oafs_dir_rename` (supporting
- *     files—overwriting an existing target file—and directories, while
- *     guarding against moving `cwd` or an ancestor of `cwd` and rejecting
- *     overwriting an existing entry with a directory).
- *   - Across different parent directories: moves regular files via
- *     copy-then-delete (preserving `file_type`); rejects cross-dir directory
- *     moves until cross-dir `head_lba` re-linking is added.
+ * Behavior:
+ *   - Moves or renames one or more files or directories in O(1) via
+ *     `oafs_dir_move` (no `-r` flag; fail-fast on first error).
+ *   - Self-move (`src == dst`) is a silent no-op.
+ *   - If `<dst>` is an existing directory, moves each `<src>` into
+ *     `<dst>/<basename(src)>`. With multiple sources, `<dst>` must be an
+ *     existing directory.
+ *   - Overwrites an existing target regular file when moving a regular file;
+ *     rejects overwriting an existing entry with a directory, overwriting a
+ *     directory with a file, moving `/`, moving `cwd` or an ancestor of `cwd`,
+ *     or moving a directory into its own subtree.
  *
  * Reference: docs/helpfiles/mv.txt
  * ============================================================================
@@ -34,27 +34,28 @@
 .global dos_tool_mv
 .type   dos_tool_mv, @function
 dos_tool_mv:
-    /* Stack layout (720 B, 16-byte aligned):
-     *   [  0.. 15] src_file (16 B)
-     *   [ 16.. 31] src_dir  (16 B)
-     *   [ 32.. 47] dst_dir  (16 B)
-     *   [ 48.. 63] dst_file (16 B)
-     *   [ 64..319] src_abs  (256 B)
-     *   [320..575] dst_abs  (256 B)
-     *   [576..623] src_leaf (48 B)
-     *   [624..671] dst_leaf (48 B)
-     *   [672..719] saved regs (ra, s0..s7)
+    /* Stack layout (976 B, 16-byte aligned):
+     *   [  0.. 15] tmp_file     (16 B)
+     *   [ 16.. 31] src_dir      (16 B)
+     *   [ 32.. 47] dst_dir      (16 B)
+     *   [ 48..303] src_abs      (256 B)
+     *   [304..559] dst_base_abs (256 B)
+     *   [560..815] dst_abs      (256 B)
+     *   [816..863] src_leaf     (48 B)
+     *   [864..911] dst_leaf     (48 B)
+     *   [912..975] saved regs (ra, s0..s8)
      */
-    addi    sp, sp, -720
-    sw      ra, 716(sp)
-    sw      s0, 712(sp)                 /* disk */
-    sw      s1, 708(sp)                 /* cwd */
-    sw      s2, 704(sp)                 /* argc */
-    sw      s3, 700(sp)                 /* argv */
-    sw      s4, 696(sp)                 /* puts_fn */
-    sw      s5, 692(sp)                 /* src_flags */
-    sw      s6, 688(sp)                 /* src_type */
-    sw      s7, 684(sp)                 /* dst_leaf ptr (same-dir path) */
+    addi    sp, sp, -976
+    sw      ra, 972(sp)
+    sw      s0, 968(sp)                 /* disk */
+    sw      s1, 964(sp)                 /* cwd */
+    sw      s2, 960(sp)                 /* argc */
+    sw      s3, 956(sp)                 /* argv */
+    sw      s4, 952(sp)                 /* puts_fn */
+    sw      s5, 948(sp)                 /* src_flags */
+    sw      s6, 944(sp)                 /* dst_base_is_dir (0 or 1) */
+    sw      s7, 940(sp)                 /* arg index i (1 .. argc-2) */
+    sw      s8, 936(sp)                 /* dst_idx = argc - 1 */
 
     mv      s0, a0
     mv      s1, a1
@@ -63,189 +64,157 @@ dos_tool_mv:
     mv      s4, a4
 
     li      t0, 3
-    bne     s2, t0, .Lmv_usage
+    bltu    s2, t0, .Lmv_usage
 
-    /* Resolve src and dst against cwd */
+    addi    s8, s2, -1                  /* dst_idx = argc - 1 */
+
+    /* Resolve destination (argv[argc - 1]) into dst_base_abs */
+    slli    t0, s8, 2
+    add     t0, s3, t0
+    lw      a1, 0(t0)
     mv      a0, s1                      /* cwd */
-    lw      a1, 4(s3)                   /* argv[1] (src) */
-    addi    a2, sp, 64                  /* src_abs */
+    addi    a2, sp, 304                 /* dst_base_abs */
     li      a3, PATH_BUF_SIZE
     call    path_resolve
     bltz    a0, .Lmv_err
 
-    mv      a0, s1                      /* cwd */
-    lw      a1, 8(s3)                   /* argv[2] (dst) */
-    addi    a2, sp, 320                 /* dst_abs */
-    li      a3, PATH_BUF_SIZE
-    call    path_resolve
-    bltz    a0, .Lmv_err
-
-    /* Walk to src parent (also rejects src == "/") */
+    /* Probe dst_base_abs to determine if it is an existing directory */
+    li      s6, 0                       /* dst_base_is_dir = 0 */
     mv      a0, s0                      /* disk */
-    addi    a1, sp, 64                  /* src_abs */
+    addi    a1, sp, 304                 /* dst_base_abs */
+    mv      a2, sp                      /* tmp_file */
+    call    dos_util_open_path
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lmv_chk_multi
+    bltz    a0, .Lmv_err
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lmv_chk_multi
+    li      s6, 1                       /* dst_base_is_dir = 1 */
+
+.Lmv_chk_multi:
+    li      t0, 3
+    beq     s2, t0, .Lmv_loop_init
+    beqz    s6, .Lmv_dst_not_dir
+
+.Lmv_loop_init:
+    li      s7, 1                       /* i = 1 */
+
+.Lmv_src_loop:
+    bgeu    s7, s8, .Lmv_ok
+
+    /* Resolve argv[i] into src_abs */
+    slli    t0, s7, 2
+    add     t0, s3, t0
+    lw      a1, 0(t0)
+    mv      a0, s1                      /* cwd */
+    addi    a2, sp, 48                  /* src_abs */
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lmv_err
+
+    /* Walk to src parent (also rejects src_abs == "/") */
+    mv      a0, s0                      /* disk */
+    addi    a1, sp, 48                  /* src_abs */
     addi    a2, sp, 16                  /* src_dir */
-    addi    a3, sp, 576                 /* src_leaf */
+    addi    a3, sp, 816                 /* src_leaf */
     call    dos_util_walk_to_parent
     bltz    a0, .Lmv_err
 
-    /* Open src entry in src_dir */
+    /* Verify src exists and record src_flags */
     addi    a0, sp, 16                  /* src_dir */
-    mv      a1, sp                      /* src_file */
-    addi    a2, sp, 576                 /* src_leaf */
+    mv      a1, sp                      /* tmp_file */
+    addi    a2, sp, 816                 /* src_leaf */
     call    oafs_dir_open
     bltz    a0, .Lmv_err
     mv      s5, a1                      /* src_flags */
-    mv      s6, a2                      /* src_type */
 
-    /* Self-move check #1: src_abs == dst_abs -> no-op */
-    addi    a0, sp, 64                  /* src_abs */
-    addi    a1, sp, 320                 /* dst_abs */
+    /* Self-move check #1: src_abs == dst_base_abs -> silent no-op */
+    addi    a0, sp, 48                  /* src_abs */
+    addi    a1, sp, 304                 /* dst_base_abs */
     call    str_eq
-    bnez    a0, .Lmv_ok
+    bnez    a0, .Lmv_next_src
 
-    /* Probe dst: if existing directory, resolve into-directory for files */
-    mv      a0, s0                      /* disk */
-    addi    a1, sp, 320                 /* dst_abs */
-    addi    a2, sp, 48                  /* dst_file */
-    call    dos_util_open_path
-    li      t0, OAFS_ERR_NOT_FOUND
-    beq     a0, t0, .Lmv_check_parent
-    bltz    a0, .Lmv_err
-    andi    t0, a1, OAFS_FLAG_DIR
-    beqz    t0, .Lmv_check_parent
+    /* Compute final dst_abs */
+    beqz    s6, .Lmv_dst_exact
 
-    /* dst is an existing directory */
-    andi    t0, s5, OAFS_FLAG_DIR
-    bnez    t0, .Lmv_cross_dir_err      /* cannot move dir into another dir yet */
-
-    addi    a0, sp, 64                  /* src_abs */
-    call    dos_util_path_basename
-    mv      a1, a0                      /* basename(src) */
-    addi    a0, sp, 320                 /* base = dst_abs */
-    addi    a2, sp, 320                 /* out = dst_abs (in-place safe) */
+    /* Into-directory: dst_abs = path_resolve(dst_base_abs, src_leaf) */
+    addi    a0, sp, 304                 /* dst_base_abs */
+    addi    a1, sp, 816                 /* src_leaf */
+    addi    a2, sp, 560                 /* dst_abs */
     li      a3, PATH_BUF_SIZE
     call    path_resolve
     bltz    a0, .Lmv_err
 
     /* Self-move check #2 (e.g. `mv /d/f /d` -> dst_abs == /d/f) */
-    addi    a0, sp, 64                  /* src_abs */
-    addi    a1, sp, 320                 /* dst_abs */
+    addi    a0, sp, 48                  /* src_abs */
+    addi    a1, sp, 560                 /* dst_abs */
     call    str_eq
-    bnez    a0, .Lmv_ok
+    bnez    a0, .Lmv_next_src
+    j       .Lmv_guards
 
-.Lmv_check_parent:
-    addi    a0, sp, 64                  /* src_abs */
-    addi    a1, sp, 320                 /* dst_abs */
-    call    dos_util_path_same_parent
-    beqz    a0, .Lmv_cross_dir
+.Lmv_dst_exact:
+    addi    a0, sp, 560                 /* dst_abs */
+    addi    a1, sp, 304                 /* dst_base_abs */
+    li      a2, PATH_BUF_SIZE
+    call    str_copy
+    bltz    a0, .Lmv_err
 
-    /* --------------------------------------------------------------------
-     * Same-parent rename via `oafs_dir_rename` (O(1))
-     * -------------------------------------------------------------------- */
-    addi    a0, sp, 320                 /* dst_abs */
-    call    dos_util_path_basename
-    mv      s7, a0                      /* s7 = dst_leaf cstr */
-
+.Lmv_guards:
     andi    t0, s5, OAFS_FLAG_DIR
-    beqz    t0, .Lmv_same_file
+    beqz    t0, .Lmv_walk_dst
 
-    /* Renaming a directory: guard against moving CWD or an ancestor of CWD */
-    addi    a0, sp, 64                  /* src_abs */
+    /* Directory guard #1: reject moving CWD or any ancestor of CWD */
+    addi    a0, sp, 48                  /* src_abs */
     mv      a1, s1                      /* cwd */
     call    dos_util_path_is_same_or_ancestor
     bnez    a0, .Lmv_is_cwd
 
-    /* Do not overwrite an existing entry with a directory */
-    addi    a0, sp, 16                  /* src_dir */
-    addi    a1, sp, 48                  /* dst_file */
-    mv      a2, s7                      /* dst_leaf */
-    call    oafs_dir_open
-    beqz    a0, .Lmv_exists
-    li      t0, OAFS_ERR_NOT_FOUND
-    bne     a0, t0, .Lmv_err
-    j       .Lmv_do_rename
+    /* Directory guard #2: reject moving directory into its own subtree */
+    addi    a0, sp, 48                  /* src_abs */
+    addi    a1, sp, 560                 /* dst_abs */
+    call    dos_util_path_is_same_or_ancestor
+    bnez    a0, .Lmv_into_self
 
-.Lmv_same_file:
-    /* Renaming a regular file: overwrite existing regular file if present */
-    addi    a0, sp, 16                  /* src_dir */
-    addi    a1, sp, 48                  /* dst_file */
-    mv      a2, s7                      /* dst_leaf */
-    call    oafs_dir_open
-    li      t0, OAFS_ERR_NOT_FOUND
-    beq     a0, t0, .Lmv_do_rename
-    bltz    a0, .Lmv_err
-    andi    t0, a1, OAFS_FLAG_DIR
-    bnez    t0, .Lmv_is_dir
-
-    addi    a0, sp, 16                  /* src_dir */
-    mv      a1, s7                      /* dst_leaf */
-    call    oafs_dir_delete
-    bltz    a0, .Lmv_err
-
-.Lmv_do_rename:
-    addi    a0, sp, 16                  /* src_dir */
-    addi    a1, sp, 576                 /* src_leaf */
-    mv      a2, s7                      /* dst_leaf */
-    call    oafs_dir_rename
-    bltz    a0, .Lmv_err
-    j       .Lmv_ok
-
-    /* --------------------------------------------------------------------
-     * Cross-directory move: copy-then-delete for regular files
-     * -------------------------------------------------------------------- */
-.Lmv_cross_dir:
-    andi    t0, s5, OAFS_FLAG_DIR
-    bnez    t0, .Lmv_cross_dir_err
-
+.Lmv_walk_dst:
     mv      a0, s0                      /* disk */
-    addi    a1, sp, 320                 /* dst_abs */
+    addi    a1, sp, 560                 /* dst_abs */
     addi    a2, sp, 32                  /* dst_dir */
-    addi    a3, sp, 624                 /* dst_leaf */
+    addi    a3, sp, 864                 /* dst_leaf */
     call    dos_util_walk_to_parent
     bltz    a0, .Lmv_err
 
+    /* Probe target entry in dst_dir */
     addi    a0, sp, 32                  /* dst_dir */
-    addi    a1, sp, 48                  /* dst_file */
-    addi    a2, sp, 624                 /* dst_leaf */
+    mv      a1, sp                      /* tmp_file */
+    addi    a2, sp, 864                 /* dst_leaf */
     call    oafs_dir_open
     li      t0, OAFS_ERR_NOT_FOUND
-    beq     a0, t0, .Lmv_cross_create
+    beq     a0, t0, .Lmv_do_move
     bltz    a0, .Lmv_err
 
+    /* Target exists */
+    andi    t0, s5, OAFS_FLAG_DIR
+    bnez    t0, .Lmv_exists             /* cannot overwrite entry with dir */
     andi    t0, a1, OAFS_FLAG_DIR
-    bnez    t0, .Lmv_is_dir
+    bnez    t0, .Lmv_is_dir             /* cannot overwrite dir with file */
 
-    addi    a0, sp, 48                  /* dst_file (cursor == 0) */
-    call    oafs_file_truncate
-    bltz    a0, .Lmv_err
-
+    /* Overwrite existing regular file by deleting target first */
     addi    a0, sp, 32                  /* dst_dir */
-    addi    a1, sp, 624                 /* dst_leaf */
-    mv      a2, s6                      /* src_type */
-    call    oafs_dir_set_type
-    bltz    a0, .Lmv_err
-    j       .Lmv_cross_copy
-
-.Lmv_cross_create:
-    addi    a0, sp, 32                  /* dst_dir */
-    addi    a1, sp, 48                  /* dst_file */
-    addi    a2, sp, 624                 /* dst_leaf */
-    li      a3, 0                       /* regular file */
-    mv      a4, s6                      /* src_type */
-    call    oafs_dir_create
-    bltz    a0, .Lmv_err
-
-.Lmv_cross_copy:
-    mv      a0, sp                      /* src_file */
-    addi    a1, sp, 48                  /* dst_file */
-    call    dos_util_copy_file
-    bltz    a0, .Lmv_err
-
-    /* Copy succeeded: remove source entry */
-    addi    a0, sp, 16                  /* src_dir */
-    addi    a1, sp, 576                 /* src_leaf */
+    addi    a1, sp, 864                 /* dst_leaf */
     call    oafs_dir_delete
     bltz    a0, .Lmv_err
+
+.Lmv_do_move:
+    addi    a0, sp, 16                  /* src_dir */
+    addi    a1, sp, 816                 /* src_leaf */
+    addi    a2, sp, 32                  /* dst_dir */
+    addi    a3, sp, 864                 /* dst_leaf */
+    call    oafs_dir_move
+    bltz    a0, .Lmv_err
+
+.Lmv_next_src:
+    addi    s7, s7, 1
+    j       .Lmv_src_loop
 
 .Lmv_ok:
     li      a0, 0
@@ -253,6 +222,12 @@ dos_tool_mv:
 
 .Lmv_usage:
     la      a0, str_mv_usage
+    jalr    s4
+    li      a0, 1
+    j       .Lmv_ret
+
+.Lmv_dst_not_dir:
+    la      a0, str_mv_err_dst_dir
     jalr    s4
     li      a0, 1
     j       .Lmv_ret
@@ -269,8 +244,8 @@ dos_tool_mv:
     li      a0, 1
     j       .Lmv_ret
 
-.Lmv_cross_dir_err:
-    la      a0, str_mv_err_cross_dir
+.Lmv_into_self:
+    la      a0, str_mv_err_self_dir
     jalr    s4
     li      a0, 1
     j       .Lmv_ret
@@ -283,21 +258,23 @@ dos_tool_mv:
     li      a0, 1
 
 .Lmv_ret:
-    lw      s7, 684(sp)
-    lw      s6, 688(sp)
-    lw      s5, 692(sp)
-    lw      s4, 696(sp)
-    lw      s3, 700(sp)
-    lw      s2, 704(sp)
-    lw      s1, 708(sp)
-    lw      s0, 712(sp)
-    lw      ra, 716(sp)
-    addi    sp, sp, 720
+    lw      s8, 936(sp)
+    lw      s7, 940(sp)
+    lw      s6, 944(sp)
+    lw      s5, 948(sp)
+    lw      s4, 952(sp)
+    lw      s3, 956(sp)
+    lw      s2, 960(sp)
+    lw      s1, 964(sp)
+    lw      s0, 968(sp)
+    lw      ra, 972(sp)
+    addi    sp, sp, 976
     ret
 .size dos_tool_mv, . - dos_tool_mv
 
 .section .rodata.dos_tool_mv, "a", @progbits
-str_mv_usage:           .asciz "Usage: mv <src> <dst>\n"
+str_mv_usage:           .asciz "Usage: mv <src ...> <dst>\n"
+str_mv_err_dst_dir:     .asciz "Destination must be a directory.\n"
 str_mv_err_dir:         .asciz "Is a directory.\n"
 str_mv_err_cwd:         .asciz "Cannot move current directory.\n"
-str_mv_err_cross_dir:   .asciz "Cannot move directory across directories.\n"
+str_mv_err_self_dir:    .asciz "Cannot move a directory into itself.\n"

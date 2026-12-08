@@ -600,10 +600,11 @@ tbl_t3_cmds:
 
 .balign 4
 tbl_tier3_cases:
-    .word   str_case_01, script_01_basic,  expect_01_basic
-    .word   str_case_02, script_02_cp_mv,  expect_02_cp_mv
-    .word   str_case_03, script_03_errors, expect_03_errors
-    .word   0,           0,                0
+    .word   str_case_01, script_01_basic,     expect_01_basic
+    .word   str_case_02, script_02_cp_mv,     expect_02_cp_mv
+    .word   str_case_03, script_03_errors,    expect_03_errors
+    .word   str_case_04, script_04_rec_multi, expect_04_rec_multi
+    .word   0,           0,                   0
 
 .balign 4
 tbl_t3_canaries:
@@ -627,6 +628,7 @@ str_cmd_pwd:            .asciz "pwd"
 str_case_01:            .asciz "Tier 3.1: basic files, dirs, touch, cat, ls, cd/pwd, rm/rmdir"
 str_case_02:            .asciz "Tier 3.2: cp & mv (same-dir, into-dir, cross-dir, overwrite)"
 str_case_03:            .asciz "Tier 3.3: error paths, guards, and non-zero exit statuses"
+str_case_04:            .asciz "Tier 3.4: recursive rm -r, cp, O(1) mv, multi-arg fail-fast"
 
 str_t3_vol_label:       .asciz "T3TEST"
 str_t3_prompt:          .asciz "> "
@@ -668,6 +670,13 @@ script_03_errors:
     .byte   0
 expect_03_errors:
     .incbin "tests/03_errors.expect"
+    .byte   0
+
+script_04_rec_multi:
+    .incbin "tests/04_recursive_multi.script"
+    .byte   0
+expect_04_rec_multi:
+    .incbin "tests/04_recursive_multi.expect"
     .byte   0
 
 /* ============================================================================

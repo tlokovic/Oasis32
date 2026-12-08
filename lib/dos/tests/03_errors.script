@@ -9,6 +9,8 @@ touch d1/inner.txt data
 ls -z
 ls a b
 rm
+rm -r
+rm -z f1.txt
 mkdir
 rmdir
 cat
@@ -28,27 +30,33 @@ cp /nope /x
 mv /nope /x
 cd /nope
 
-# Type mismatch errors
+# Type mismatch & multi-arg destination errors
 cat d1
 rm d1
 rmdir f1.txt
 touch d1
 touch d1 hello
 cd f1.txt
-cp d1 /x
+cp d1 f1.txt
+cp f1.txt d1/inner.txt f1.txt
+mv f1.txt d1/inner.txt f1.txt
 
-# Exists / not-empty / self-copy / CWD / cross-dir dir guards
+# Exists / not-empty / self-copy / subtree-cycle / root guards
 mkdir d1
 rmdir d1
 cp f1.txt f1.txt
 cp d1/inner.txt d1
-mv d1 d2
-mv d1 d2/moved_d1
+cp d1 d1
+cp d1 d1/sub
+mv d1 d1/sub
 mv / /x
+rm -r /
 
 # CWD and ancestor guards
 cd d1/sub
 rmdir .
+rm -r /d1
+rm -r .
 mv /d1 /d1_renamed
 mv /d1/sub /d1/sub_renamed
 cd

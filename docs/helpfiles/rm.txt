@@ -3,25 +3,32 @@ rm ("remove", DOS installed tool)
 
 USAGE
 -----
-  rm <path>
+  rm [-r] <path ...>
 
 DESCRIPTION
 -----------
-Deletes a regular file at <path> on the mounted OasisFS user volume and
-reclaims its data blocks onto the volume free list.
+Deletes one or more entries on the mounted OasisFS user volume and reclaims
+their data blocks onto the volume free list. Arguments are processed left to
+right and execution stops immediately on the first error.
 
-`rm` does not remove directories; use `rmdir` (`help rmdir`) for empty
-subdirectories.
+Without `-r`, `rm` removes regular files only and rejects directories. Use
+`rmdir` (`help rmdir`) for empty subdirectories, or pass `-r` to remove
+directories and all of their contents recursively (up to 16 levels deep).
+
+`rm -r` refuses to delete "/", the current working directory, or any ancestor
+of the current working directory.
 
 EXAMPLES
 --------
-  rm old_notes.txt
-  rm /tmp/scratch.bin
+  rm old_notes.txt scratch.bin
+  rm -r /tmp/build_out
 
 ERRORS
 ------
-Prints an error message if no formatted volume is mounted, if <path> does
-not exist, if <path> is a directory, or if the argument count is not 1.
+Prints an error message and exits non-zero if no formatted volume is mounted,
+if a path does not exist, if a path is a directory without `-r`, if `-r`
+targets "/" or the current working directory (or an ancestor), or if no paths
+or an unknown flag are given.
 
 SEE ALSO
 --------

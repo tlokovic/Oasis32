@@ -1,0 +1,68 @@
+> mkdir tree
+> mkdir tree/sub
+> mkdir tree/sub/deep
+> touch tree/root.txt root_val
+> touch tree/sub/mid.txt mid_val
+> touch tree/sub/deep/leaf.txt leaf_val
+> cp tree tree_copy
+> ls -l tree_copy
+d          -  sub/
+-          8  root.txt
+> ls -l tree_copy/sub
+d          -  deep/
+-          7  mid.txt
+> cat tree_copy/sub/deep/leaf.txt
+leaf_val
+> mkdir box
+> cp tree box
+> ls box
+tree/
+> touch tree/sub/mid.txt updated_mid
+> touch tree/extra.txt extra_val
+> cp tree box
+> ls box/tree
+sub/
+root.txt
+extra.txt
+> cat box/tree/sub/mid.txt
+updated_mid
+> cat box/tree/extra.txt
+extra_val
+> mkdir archive
+> mv tree_copy archive
+> ls archive
+tree_copy/
+> cat archive/tree_copy/sub/deep/leaf.txt
+leaf_val
+> mv archive/tree_copy /moved_tree
+> ls archive
+> cat /moved_tree/root.txt
+root_val
+> touch a.txt aaa
+> touch b.txt bbb
+> mkdir multi_dst
+> cp a.txt b.txt tree/sub multi_dst
+> ls multi_dst
+a.txt
+b.txt
+sub/
+> cat multi_dst/sub/mid.txt
+updated_mid
+> mkdir mv_dst
+> mv a.txt b.txt /moved_tree mv_dst
+> ls mv_dst
+a.txt
+b.txt
+moved_tree/
+> cat mv_dst/moved_tree/sub/deep/leaf.txt
+leaf_val
+> touch del1.txt x
+> touch keep.txt stay
+> rm del1.txt /missing keep.txt
+Not found.
+Exited with non-zero error status 1
+> cat keep.txt
+stay
+> rm -r tree box archive multi_dst mv_dst
+> rm keep.txt
+> ls

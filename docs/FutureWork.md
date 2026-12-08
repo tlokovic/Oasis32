@@ -97,14 +97,18 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
   - **Dispatched commands:** Directly invokes all 8 impl functions (`ls`, `rm`, `mkdir`, `rmdir`, `cat`, `touch`, `cp`, `mv`) through `TEST_CALL` (enforcing ILP32 ABI register/stack preservation) plus tiny runner-local `cd` (updates a 256-byte `cwd` buffer) and `pwd` helpers.
   - **Golden-transcript verification:** Echoes `> <line>\n` into a `TEST_GUARDED_BUF`-protected RAM capture sink before dispatching; if a command returns non-zero, prints `Exited with non-zero error status <N>\n` (matching DOS) to the same sink and continues running the script. At the end of each script, compares accumulated sink output against the expected transcript (ignoring `\r`); on mismatch, prints the failing 1-based line number plus expected vs. actual line and fails fatally via `test_fail` (fail-fast, no recovery).
   - **Initial coverage:** Plain-text script test cases covering `touch`, `ls`, `ls -l`, `cat`, `mkdir`, `rmdir`, `rm`, non-recursive `cp`, non-recursive `mv`, `cd`/`pwd`, relative paths, and error cases.
-- [ ] **Recursive file operations & multi-arg support (`rm -r`, `cp -r`, `mv -r`)**
+- [x] **Side-quest: Add O(1) `oafs_dir_move(src_dir, old_name, dst_dir, new_name)` to `lib/oafs`**
+  - Re-links an active directory entry (`head_lba`, `flags`, `file_type`) from `src_dir` to `dst_dir` in O(1) without copying data blocks. Delegates to `oafs_dir_rename` when `src_dir->head_lba == dst_dir->head_lba`.
+  - Crash-safe write order: insert into `dst_dir` first (reusing tombstone or appending a block), then tombstone `src_dir`'s slot so `OAFS_ERR_NO_SPACE` leaves `src_dir` untouched.
+  - Add Tier 2 tests in `lib/oafs/src/oafs_sd_test.S` and document in `docs/helpfiles/oafs-api.txt`.
+- [x] **Recursive file operations & multi-arg support (`rm -r`, recursive `cp`, cross-dir `mv`)**
   - Implement before wildcard globbing so single-path recursion, cross-directory moves, and multi-arg edge cases are isolated and verified first (globbing then layers cleanly on top as an outer expansion loop).
-  - First-generation tools overwrite existing target files by default without prompting or requiring `-f` (interactive overwrite prompting and `-f` can be added later).
+  - First-generation tools overwrite existing target files by default without prompting or requiring `-f` (interactive overwrite prompting and `-f` can be added later). Multi-arg commands are **fail-fast** (stop immediately on the first failing argument and exit 1); for multi-source `cp`/`mv`, `<dst>` must be an existing directory.
   - Extend the testable impl functions for `rm`, `cp`, and `mv`:
-    - **`rm -r <path ...>`:** Recursive directory tree removal alongside multi-arg support.
-    - **`cp [-r] <src ...> <dst>`:** Recursive directory copy (rejecting copying a directory into its own subtree) and multi-source into-directory semantics.
-    - **`mv [-r] <src ...> <dst>`:** Recursive `-r` directory moves, cross-directory `head_lba` re-linking (rejecting moving a directory into its own subtree), and multi-source into-directory semantics.
-  - **Testing & Docs:** Add Tier 3 golden-transcript script tests covering recursion, subtree-cycle rejection, overwrite/into-dir semantics, and error cases. Update `docs/helpfiles/` (`rm.txt`, `cp.txt`, `mv.txt`, and `commands.txt`).
+    - **`rm [-r] <path ...>`:** `-r` required for recursive directory tree removal (bounded depth 16; rejects `/`, `cwd`, and ancestors of `cwd`) alongside fail-fast multi-arg support.
+    - **`cp <src ...> <dst>`:** Implicitly recursive for directories (no `-r` flag; bounded depth 16; rejects copying a directory into its own subtree; into-directory and merge semantics) alongside fail-fast multi-source support.
+    - **`mv <src ...> <dst>`:** Implicitly handles files and directories (no `-r` flag) via O(1) `oafs_dir_move` (rejecting moving `/`, `cwd`, ancestors of `cwd`, or moving a directory into its own subtree; into-directory semantics) alongside fail-fast multi-source support.
+  - **Testing & Docs:** Add Tier 3 golden-transcript script tests covering recursion, cross-dir directory moves, multi-arg fail-fast, subtree-cycle rejection, overwrite/into-dir/merge semantics, and error cases. Update `docs/helpfiles/` (`rm.txt`, `cp.txt`, `mv.txt`, and `commands.txt`).
 - [ ] **Multi-segment `*` wildcard globbing (`lib/glob`, integrated into `ls`, `rm`, `cp`, `mv`)**
   - **Program-side expansion (DOS/Windows model):** Shell continues passing `argv` verbatim (0 B resident DOS kernel impact). With RAM pressure removed from externalized `/dos/bin/*` tools, lift the earlier leaf-only restriction to support multi-segment wildcards (e.g., `/a/*/b/*`) up to a bounded wildcard depth (e.g., `GLOB_MAX_WILDCARDS = 4`).
   - **`lib/glob` (`oasis32_glob`, Tier 1 + Tier 2 tested):**

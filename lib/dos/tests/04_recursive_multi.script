@@ -1,0 +1,57 @@
+# Tier 3.4: Recursive rm -r, recursive cp, O(1) cross-dir mv, multi-arg fail-fast
+mkdir tree
+mkdir tree/sub
+mkdir tree/sub/deep
+touch tree/root.txt root_val
+touch tree/sub/mid.txt mid_val
+touch tree/sub/deep/leaf.txt leaf_val
+
+# Recursive cp to new directory
+cp tree tree_copy
+ls -l tree_copy
+ls -l tree_copy/sub
+cat tree_copy/sub/deep/leaf.txt
+
+# Recursive cp into existing directory + merge overwrite
+mkdir box
+cp tree box
+ls box
+touch tree/sub/mid.txt updated_mid
+touch tree/extra.txt extra_val
+cp tree box
+ls box/tree
+cat box/tree/sub/mid.txt
+cat box/tree/extra.txt
+
+# O(1) cross-dir directory mv (into-dir and cross-dir rename)
+mkdir archive
+mv tree_copy archive
+ls archive
+cat archive/tree_copy/sub/deep/leaf.txt
+mv archive/tree_copy /moved_tree
+ls archive
+cat /moved_tree/root.txt
+
+# Multi-arg cp and mv (files + dirs into directory)
+touch a.txt aaa
+touch b.txt bbb
+mkdir multi_dst
+cp a.txt b.txt tree/sub multi_dst
+ls multi_dst
+cat multi_dst/sub/mid.txt
+
+mkdir mv_dst
+mv a.txt b.txt /moved_tree mv_dst
+ls mv_dst
+cat mv_dst/moved_tree/sub/deep/leaf.txt
+
+# Fail-fast multi-arg rm (stops on /missing, leaves keep.txt intact)
+touch del1.txt x
+touch keep.txt stay
+rm del1.txt /missing keep.txt
+cat keep.txt
+
+# Recursive rm -r on nested trees and multi-arg rm -r
+rm -r tree box archive multi_dst mv_dst
+rm keep.txt
+ls
