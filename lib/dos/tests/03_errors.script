@@ -39,8 +39,26 @@ Exited with non-zero error status 1
 > cp a
 Usage: cp <src ...> <dst>
 Exited with non-zero error status 1
+> cp -r d1 d2
+Usage: cp <src ...> <dst>
+Exited with non-zero error status 1
 > mv a
 Usage: mv <src ...> <dst>
+Exited with non-zero error status 1
+> mv -r d1 d2
+Usage: mv <src ...> <dst>
+Exited with non-zero error status 1
+> mkdir -p d3
+Usage: mkdir <path>
+Exited with non-zero error status 1
+> rmdir -p d1
+Usage: rmdir <path>
+Exited with non-zero error status 1
+> cat -n f1.txt
+Usage: cat <path>
+Exited with non-zero error status 1
+> touch -c f1.txt
+Usage: touch <path> [content]
 Exited with non-zero error status 1
 > cd a b
 Usage: cd [path]

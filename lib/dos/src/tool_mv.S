@@ -65,6 +65,12 @@ dos_tool_mv:
     li      t0, 3
     bltu    s2, t0, .Lmv_usage
 
+    /* Reject leading unknown '-' flags */
+    lw      t0, 4(s3)
+    lbu     t0, 0(t0)
+    li      t1, '-'
+    beq     t0, t1, .Lmv_usage
+
     addi    s8, s2, -1                  /* dst_idx = argc - 1 */
 
     /* Resolve destination (argv[argc - 1]) into dst_base_abs */

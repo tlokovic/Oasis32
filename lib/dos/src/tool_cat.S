@@ -50,6 +50,11 @@ dos_tool_cat:
     li      t0, 2
     bne     s2, t0, .Lcat_usage
 
+    lw      t0, 4(s3)
+    lbu     t0, 0(t0)
+    li      t1, '-'
+    beq     t0, t1, .Lcat_usage
+
     mv      a0, s1                      /* cwd */
     lw      a1, 4(s3)                   /* argv[1] */
     addi    a2, sp, 16                  /* path_buf */
