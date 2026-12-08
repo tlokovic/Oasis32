@@ -716,14 +716,17 @@ cmd_pwd:
     ret
 
 /* ============================================================================
- * Built-In: cd <path>
+ * Built-In: cd [path]
+ *   With no argument, changes to the root directory (`/`).
  * ============================================================================ */
 cmd_cd:
     addi    sp, sp, -16
     sw      ra, 12(sp)
+    sw      s0, 8(sp)                   /* argc */
+    mv      s0, a0
 
     li      t0, 2
-    beq     a0, t0, .Lcd_check_disk
+    bleu    s0, t0, .Lcd_check_disk
     la      a0, str_usage_cd
     call    dos_console_puts
     j       .Lcd_ret
@@ -732,6 +735,13 @@ cmd_cd:
     call    dos_disk_ensure_mounted
     bltz    a0, .Lcd_ret
 
+    li      t0, 1
+    bne     s0, t0, .Lcd_with_arg
+    call    dos_cwd_reset_root
+    call    dos_ui_render_sep
+    j       .Lcd_ret
+
+.Lcd_with_arg:
     li      a0, 1
     call    dos_argv_ptr
     mv      a1, a0
@@ -765,6 +775,7 @@ cmd_cd:
     call    dos_print_err
 
 .Lcd_ret:
+    lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
@@ -1145,7 +1156,7 @@ str_err_invalid:        .asciz "Invalid path or argument.\n"
 str_err_not_dir:        .asciz "Not a directory.\n"
 str_err_label_long:     .asciz "Label too long (max 31 chars).\n"
 
-str_usage_cd:           .asciz "Usage: cd <path>\n"
+str_usage_cd:           .asciz "Usage: cd [path]\n"
 str_usage_format:       .asciz "Usage: format [-f] [-label <name>]\n"
 str_usage_unformat:     .asciz "Usage: unformat [-f]\n"
 str_usage_reinstall:    .asciz "Usage: reinstall\n"
