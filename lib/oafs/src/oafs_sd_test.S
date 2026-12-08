@@ -252,6 +252,32 @@ test_phase1_volume:
     la      a2, str_p1_4_relbl
     call    test_assert_streq
 
+    /* Exact 31-char OAFS_LABEL_MAX_LEN label succeeds and persists */
+    la      a0, disk_a
+    la      a1, str_lbl_ok_31
+    TEST_CALL oafs_disk_set_label
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_lbl31_set
+
+    la      a0, disk_b
+    li      a1, OAFS_DISK_SIZE
+    call    test_memzero
+    la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
+    TEST_CALL oafs_disk_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_lbl31_open
+
+    la      a0, label_buf
+    li      a1, OAFS_LABEL_BUF_SIZE
+    call    test_memzero
+    la      a0, disk_b
+    la      a1, label_buf
+    TEST_CALL oafs_disk_get_info
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_4_lbl31_info
+    la      a0, label_buf
+    la      a1, str_lbl_ok_31
+    la      a2, str_p1_4_lbl31_str
+    call    test_assert_streq
+
     /* Clear label with NULL (0) and verify empty string */
     la      a0, disk_a
     li      a1, 0
@@ -564,6 +590,67 @@ test_phase2_file_io:
     la      a0, file_a
     TEST_CALL oafs_file_tell
     TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_cl_endp_tl
+
+    /* INT32_MIN (0x80000000) & INT32_MAX (0x7FFFFFFF) across SET/CUR/END */
+    la      a0, file_a
+    li      a1, 0x80000000
+    li      a2, OAFS_SEEK_SET
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_imin_set_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_imin_set_cur
+
+    la      a0, file_a
+    li      a1, 0x7FFFFFFF
+    li      a2, OAFS_SEEK_SET
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_imax_set_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_imax_set_cur
+
+    la      a0, file_a
+    li      a1, 0x80000000
+    li      a2, OAFS_SEEK_CUR
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_imin_cur_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_imin_cur_cur
+
+    la      a0, file_a
+    li      a1, 0x7FFFFFFF
+    li      a2, OAFS_SEEK_CUR
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_imax_cur_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_imax_cur_cur
+
+    la      a0, file_a
+    li      a1, 0x80000000
+    li      a2, OAFS_SEEK_END
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_imin_end_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_p2_5_imin_end_cur
+
+    la      a0, file_a
+    li      a1, 0x7FFFFFFF
+    li      a2, OAFS_SEEK_END
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CLAMPED, str_p2_5_imax_end_rc
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_imax_end_cur
+
+    /* Zero-length read & write on writable file -> 0 bytes, size/cursor unchanged */
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 0
+    TEST_CALL oafs_file_read
+    TEST_ASSERT_EQ_IMM a0, 0, str_p2_5_rd0
+
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 0
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 0, str_p2_5_wr0
+
+    la      a0, file_a
+    TEST_CALL oafs_file_stat
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_rw0_stat
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_rw0_sz
 
     /* 2.6 Truncate & free-list recycling */
     la      a0, disk_a
@@ -1807,6 +1894,62 @@ test_phase9_multi_vol_ro:
     TEST_CALL oafs_dir_set_type
     TEST_ASSERT_EQ_IMM a0, OAFS_ERR_READ_ONLY, str_p9_4_ro_type
 
+    /* 9.5 OAFS_ERR_CORRUPT via raw sector corruption (block header & superblock) */
+    /* Corrupt root block's bytes_used (offset 0x0C) to 497 (> 496) */
+    li      a0, OAFS_TEST_ROOT_LBA
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_READ
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_rd_root
+
+    la      t0, scratch_sector
+    li      t1, 497
+    sw      t1, 0x0C(t0)
+
+    li      a0, OAFS_TEST_ROOT_LBA
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_WRITE
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_wr_root
+
+    /* Reopen into fresh disk_b (cold sector cache) and open root -> OAFS_ERR_CORRUPT */
+    la      a0, disk_b
+    li      a1, OAFS_DISK_SIZE
+    call    test_memzero
+    la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
+    TEST_CALL oafs_disk_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_open1
+
+    la      a0, disk_b
+    la      a1, root_file
+    TEST_CALL oafs_file_open_root
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_CORRUPT, str_p9_5_corrupt_blk
+
+    /* Corrupt superblock root_dir_lba (offset 0x10) to 0 -> OAFS_ERR_NOT_OAFS */
+    li      a0, OAFS_TEST_SUPER_LBA
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_READ
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_rd_sb
+
+    la      t0, scratch_sector
+    sw      zero, 0x10(t0)
+
+    li      a0, OAFS_TEST_SUPER_LBA
+    la      a1, scratch_sector
+    li      a7, BIOS_SD_WRITE
+    TEST_ECALL
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_wr_sb
+
+    la      a0, disk_b
+    li      a1, OAFS_DISK_SIZE
+    call    test_memzero
+    la      a0, disk_b
+    li      a1, OAFS_TEST_SUPER_LBA
+    TEST_CALL oafs_disk_open
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_OAFS, str_p9_5_corrupt_sb
+
     la      a0, str_pass_p9
     call    test_pass
 
@@ -2550,6 +2693,34 @@ str_p9_4_ro_cr:         .asciz "P9.4 RO dir_create"
 str_p9_4_ro_del:        .asciz "P9.4 RO dir_delete"
 str_p9_4_ro_ren:        .asciz "P9.4 RO dir_rename"
 str_p9_4_ro_type:       .asciz "P9.4 RO dir_set_type"
+str_lbl_ok_31:          .asciz "0123456789012345678901234567890"
+str_p1_4_lbl31_set:     .asciz "P1.4 set 31-char label"
+str_p1_4_lbl31_open:    .asciz "P1.4 reopen 31-char label"
+str_p1_4_lbl31_info:    .asciz "P1.4 info 31-char label"
+str_p1_4_lbl31_str:     .asciz "P1.4 verify 31-char label"
+str_p2_5_imin_set_rc:   .asciz "P2.5 SEEK_SET(INT32_MIN) rc"
+str_p2_5_imin_set_cur:  .asciz "P2.5 SEEK_SET(INT32_MIN) cur"
+str_p2_5_imax_set_rc:   .asciz "P2.5 SEEK_SET(INT32_MAX) rc"
+str_p2_5_imax_set_cur:  .asciz "P2.5 SEEK_SET(INT32_MAX) cur"
+str_p2_5_imin_cur_rc:   .asciz "P2.5 SEEK_CUR(INT32_MIN) rc"
+str_p2_5_imin_cur_cur:  .asciz "P2.5 SEEK_CUR(INT32_MIN) cur"
+str_p2_5_imax_cur_rc:   .asciz "P2.5 SEEK_CUR(INT32_MAX) rc"
+str_p2_5_imax_cur_cur:  .asciz "P2.5 SEEK_CUR(INT32_MAX) cur"
+str_p2_5_imin_end_rc:   .asciz "P2.5 SEEK_END(INT32_MIN) rc"
+str_p2_5_imin_end_cur:  .asciz "P2.5 SEEK_END(INT32_MIN) cur"
+str_p2_5_imax_end_rc:   .asciz "P2.5 SEEK_END(INT32_MAX) rc"
+str_p2_5_imax_end_cur:  .asciz "P2.5 SEEK_END(INT32_MAX) cur"
+str_p2_5_rd0:           .asciz "P2.5 file_read(0) writable"
+str_p2_5_wr0:           .asciz "P2.5 file_write(0) writable"
+str_p2_5_rw0_stat:      .asciz "P2.5 stat after 0-len rw"
+str_p2_5_rw0_sz:        .asciz "P2.5 size after 0-len rw"
+str_p9_5_rd_root:       .asciz "P9.5 raw read root"
+str_p9_5_wr_root:       .asciz "P9.5 raw write corrupt root"
+str_p9_5_open1:         .asciz "P9.5 reopen for corrupt blk"
+str_p9_5_corrupt_blk:   .asciz "P9.5 open_root corrupt blk"
+str_p9_5_rd_sb:         .asciz "P9.5 raw read superblock"
+str_p9_5_wr_sb:         .asciz "P9.5 raw write corrupt sb"
+str_p9_5_corrupt_sb:    .asciz "P9.5 open corrupt sb"
 
 /* --- Phase 7 (A.6) Path + OAFS Integration Strings & Labels --- */
 str_a6_root:            .asciz "/"

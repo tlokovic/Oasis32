@@ -115,9 +115,40 @@ test_strings_unit:
     li      a1, 5
     la      a2, str_s8_can_cp5
     call    test_canary_check
+    la      a0, stest_buf
+    la      a1, str_s_hell              /* must hold truncated prefix "hell\0" */
+    la      a2, str_s8_cp_trunc_str
+    call    test_assert_streq
+
+    /* Empty string "" and dst_size == 1 */
+    la      a0, stest_buf
+    li      a1, 1
+    call    test_canary_init
+    la      a0, stest_buf
+    la      a1, str_s_empty
+    li      a2, 1
+    TEST_CALL str_copy
+    TEST_ASSERT_EQ_IMM a0, 0, str_s8_cp_empty_1
+    la      a0, stest_buf
+    li      a1, 1
+    la      a2, str_s8_can_cp1e
+    call    test_canary_check
     la      t0, stest_buf
-    lbu     t0, 4(t0)                   /* must still NUL-terminate */
-    TEST_ASSERT_EQ_IMM t0, 0, str_s8_cp_long_nul
+    lbu     t0, 0(t0)
+    TEST_ASSERT_EQ_IMM t0, 0, str_s8_cp_empty_nul
+
+    la      a0, stest_buf
+    la      a1, str_s_hello
+    li      a2, 1                       /* dst_size == 1 on non-empty -> TOO_LONG + "" */
+    TEST_CALL str_copy
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_cp_sz1_long
+    la      a0, stest_buf
+    li      a1, 1
+    la      a2, str_s8_can_cp1l
+    call    test_canary_check
+    la      t0, stest_buf
+    lbu     t0, 0(t0)
+    TEST_ASSERT_EQ_IMM t0, 0, str_s8_cp_sz1_nul
 
     la      a0, stest_buf
     li      a1, 64
@@ -172,6 +203,29 @@ test_strings_unit:
     la      a0, stest_buf
     la      a1, str_s_lower
     la      a2, str_s8_lo_str
+    call    test_assert_streq
+
+    /* ASCII boundary chars ('@', '[', '`', '{', 0x80, 0xFF) must be untouched */
+    la      a0, stest_buf
+    la      a1, str_s_bounds
+    li      a2, 64
+    TEST_CALL str_copy
+    TEST_ASSERT_EQ_IMM a0, 6, str_s8_bnd_cp
+
+    la      a0, stest_buf
+    TEST_CALL str_toupper
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_s8_bnd_up_rc
+    la      a0, stest_buf
+    la      a1, str_s_bounds
+    la      a2, str_s8_bnd_up_str
+    call    test_assert_streq
+
+    la      a0, stest_buf
+    TEST_CALL str_tolower
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_s8_bnd_lo_rc
+    la      a0, stest_buf
+    la      a1, str_s_bounds
+    la      a2, str_s8_bnd_lo_str
     call    test_assert_streq
 
     /* ------------------------------------------------------------------------
@@ -229,9 +283,91 @@ test_strings_unit:
     la      a2, str_s8_can_dec10
     call    test_canary_check
 
+    /* dst_size == 1 (always TOO_LONG) & dst_size == 2 (exact fit for single digit) */
+    la      a0, stest_buf
+    li      a1, 1
+    call    test_canary_init
+    li      a0, 0
+    la      a1, stest_buf
+    li      a2, 1
+    TEST_CALL str_u32_to_dec
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_dec_sz1
+    la      a0, stest_buf
+    li      a1, 1
+    la      a2, str_s8_can_dec1
+    call    test_canary_check
+
+    la      a0, stest_buf
+    li      a1, 2
+    call    test_canary_init
+    li      a0, 9
+    la      a1, stest_buf
+    li      a2, 2
+    TEST_CALL str_u32_to_dec
+    TEST_ASSERT_EQ_IMM a0, 1, str_s8_dec_sz2_ok
+    la      a0, stest_buf
+    li      a1, 2
+    la      a2, str_s8_can_dec2
+    call    test_canary_check
+    la      a0, stest_buf
+    la      a1, str_s_dec9
+    la      a2, str_s8_dec_sz2_str
+    call    test_assert_streq
+
+    li      a0, 10
+    la      a1, stest_buf
+    li      a2, 2                       /* "10" needs 3 -> TOO_LONG */
+    TEST_CALL str_u32_to_dec
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_dec_sz2_10
+    la      a0, stest_buf
+    li      a1, 2
+    la      a2, str_s8_can_dec2_10
+    call    test_canary_check
+
     la      a0, stest_buf
     li      a1, 64
     call    test_canary_init
+
+    /* Powers of 10 & signed 32-bit boundary (0x7FFFFFFF / 0x80000000) */
+    li      a0, 10
+    la      a1, stest_buf
+    li      a2, 16
+    TEST_CALL str_u32_to_dec
+    TEST_ASSERT_EQ_IMM a0, 2, str_s8_dec10_len
+    la      a0, stest_buf
+    la      a1, str_s_dec10
+    la      a2, str_s8_dec10_str
+    call    test_assert_streq
+
+    li      a0, 1000000000              /* 10^9 (10 digits) */
+    la      a1, stest_buf
+    li      a2, 16
+    TEST_CALL str_u32_to_dec
+    TEST_ASSERT_EQ_IMM a0, 10, str_s8_dec1e9_len
+    la      a0, stest_buf
+    la      a1, str_s_dec1e9
+    la      a2, str_s8_dec1e9_str
+    call    test_assert_streq
+
+    li      a0, 0x7FFFFFFF              /* 2147483647 */
+    la      a1, stest_buf
+    li      a2, 16
+    TEST_CALL str_u32_to_dec
+    TEST_ASSERT_EQ_IMM a0, 10, str_s8_deci32max_len
+    la      a0, stest_buf
+    la      a1, str_s_deci32max
+    la      a2, str_s8_deci32max_str
+    call    test_assert_streq
+
+    li      a0, 0x80000000              /* 2147483648 (unsigned!) */
+    la      a1, stest_buf
+    li      a2, 16
+    TEST_CALL str_u32_to_dec
+    TEST_ASSERT_EQ_IMM a0, 10, str_s8_deci32min_len
+    la      a0, stest_buf
+    la      a1, str_s_deci32min
+    la      a2, str_s8_deci32min_str
+    call    test_assert_streq
 
     li      a0, 7
     li      a1, 0
@@ -429,9 +565,77 @@ test_strings_unit:
     la      a2, str_s8_can_tok5
     call    test_canary_check
 
+    /* Exact-fit out_size == len + 1 ("hello" in 6 bytes) */
+    la      a0, stest_buf
+    li      a1, 6
+    call    test_canary_init
+    la      a0, str_s_hello
+    la      a1, stest_buf
+    li      a2, 6
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_fit_cur
+    TEST_ASSERT_EQ_IMM a1, 5, str_s8_tok_fit_len
+    la      a0, stest_buf
+    li      a1, 6
+    la      a2, str_s8_can_tok6
+    call    test_canary_check
+    la      a0, stest_buf
+    la      a1, str_s_hello
+    la      a2, str_s8_tok_fit_str
+    call    test_assert_streq
+
+    /* out_size == 1: empty quotes "" fits, non-empty "hello" -> TOO_LONG */
+    la      a0, stest_buf
+    li      a1, 1
+    call    test_canary_init
+    la      a0, str_s_tok_qempty
+    la      a1, stest_buf
+    li      a2, 1
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_sz1_ok_cur
+    TEST_ASSERT_EQ_IMM a1, 0, str_s8_tok_sz1_ok_len
+    la      a0, stest_buf
+    li      a1, 1
+    la      a2, str_s8_can_tok1_ok
+    call    test_canary_check
+
+    la      a0, str_s_hello
+    la      a1, stest_buf
+    li      a2, 1
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_TOO_LONG, str_s8_tok_sz1_long
+    la      a0, stest_buf
+    li      a1, 1
+    la      a2, str_s8_can_tok1_long
+    call    test_canary_check
+
     la      a0, stest_buf
     li      a1, 64
     call    test_canary_init
+
+    /* Adjacent empty quotes '""""' -> single empty token "" */
+    la      a0, str_s_tok_quadq
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_qq_cur
+    TEST_ASSERT_EQ_IMM a1, 0, str_s8_tok_qq_len
+    la      a0, stest_buf
+    la      a1, str_s_empty
+    la      a2, str_s8_tok_qq_str
+    call    test_assert_streq
+
+    /* Trailing whitespace after single token -> next_cursor == 0 */
+    la      a0, str_s_tok_trail_ws
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_tws_cur
+    TEST_ASSERT_EQ_IMM a1, 5, str_s8_tok_tws_len
+    la      a0, stest_buf
+    la      a1, str_s_hello
+    la      a2, str_s8_tok_tws_str
+    call    test_assert_streq
 
     li      a0, 0
     la      a1, stest_buf
@@ -475,6 +679,8 @@ str_pass_strings:       .asciz "Tier 1: oasis32_strings unit tests"
 str_s_empty:            .asciz ""
 str_s_empty2:           .asciz ""
 str_s_hello:            .asciz "hello"
+str_s_hell:             .asciz "hell"
+str_s_bounds:           .byte  '@', '[', '`', '{', 0x80, 0xFF, 0x00
 str_s_abc:              .asciz "abc"
 str_s_abc2:             .asciz "abc"
 str_s_abd:              .asciz "abd"
@@ -483,7 +689,12 @@ str_s_mixed:            .asciz "Yes_123!@zA"
 str_s_upper:            .asciz "YES_123!@ZA"
 str_s_lower:            .asciz "yes_123!@za"
 str_s_dec0:             .asciz "0"
+str_s_dec9:             .asciz "9"
+str_s_dec10:            .asciz "10"
 str_s_dec42:            .asciz "42"
+str_s_dec1e9:           .asciz "1000000000"
+str_s_deci32max:        .asciz "2147483647"
+str_s_deci32min:        .asciz "2147483648"
 str_s_decmax:           .asciz "4294967295"
 
 str_s_ws_only:          .asciz "   \t  "
@@ -507,6 +718,9 @@ str_s_exp_foobar:       .asciz "foobar baz"
 str_s_tok_unclosed:     .asciz "\"unclosed"
 str_s_tok_trail1:       .asciz "abc\\"
 str_s_tok_trail2:       .asciz "\"abc\\"
+str_s_tok_qempty:       .asciz "\"\""
+str_s_tok_quadq:        .asciz "\"\"\"\""
+str_s_tok_trail_ws:     .asciz "hello   \t  "
 
 /* --- Assertion Labels --- */
 str_s8_len_null:        .asciz "str_len(NULL)"
@@ -587,6 +801,48 @@ str_s8_can_dec11:       .asciz "canary: dec(11)"
 str_s8_can_dec10:       .asciz "canary: dec(10)"
 str_s8_can_tok5:        .asciz "canary: tok(5)"
 str_s8_can_buf:         .asciz "canary: stest_buf"
+str_s8_cp_trunc_str:    .asciz "str_copy trunc prefix"
+str_s8_cp_empty_1:      .asciz "str_copy '' size=1"
+str_s8_cp_empty_nul:    .asciz "str_copy '' nul"
+str_s8_can_cp1e:        .asciz "canary: str_copy('',1)"
+str_s8_cp_sz1_long:     .asciz "str_copy 'hello' size=1"
+str_s8_cp_sz1_nul:      .asciz "str_copy size=1 nul"
+str_s8_can_cp1l:        .asciz "canary: str_copy(1)"
+str_s8_bnd_cp:          .asciz "bounds copy"
+str_s8_bnd_up_rc:       .asciz "bounds toupper rc"
+str_s8_bnd_up_str:      .asciz "bounds toupper str"
+str_s8_bnd_lo_rc:       .asciz "bounds tolower rc"
+str_s8_bnd_lo_str:      .asciz "bounds tolower str"
+str_s8_dec_sz1:         .asciz "dec size=1"
+str_s8_can_dec1:        .asciz "canary: dec(1)"
+str_s8_dec_sz2_ok:      .asciz "dec(9) size=2"
+str_s8_can_dec2:        .asciz "canary: dec(2)"
+str_s8_dec_sz2_str:     .asciz "dec(9) str"
+str_s8_dec_sz2_10:      .asciz "dec(10) size=2"
+str_s8_can_dec2_10:     .asciz "canary: dec(10,2)"
+str_s8_dec10_len:       .asciz "dec(10) len"
+str_s8_dec10_str:       .asciz "dec(10) str"
+str_s8_dec1e9_len:      .asciz "dec(1e9) len"
+str_s8_dec1e9_str:      .asciz "dec(1e9) str"
+str_s8_deci32max_len:   .asciz "dec(INT32_MAX) len"
+str_s8_deci32max_str:   .asciz "dec(INT32_MAX) str"
+str_s8_deci32min_len:   .asciz "dec(0x80000000) len"
+str_s8_deci32min_str:   .asciz "dec(0x80000000) str"
+str_s8_tok_fit_cur:     .asciz "tok exact fit cur"
+str_s8_tok_fit_len:     .asciz "tok exact fit len"
+str_s8_tok_fit_str:     .asciz "tok exact fit str"
+str_s8_can_tok6:        .asciz "canary: tok(6)"
+str_s8_tok_sz1_ok_cur:  .asciz "tok '' size=1 cur"
+str_s8_tok_sz1_ok_len:  .asciz "tok '' size=1 len"
+str_s8_can_tok1_ok:     .asciz "canary: tok('',1)"
+str_s8_tok_sz1_long:    .asciz "tok 'hello' size=1"
+str_s8_can_tok1_long:   .asciz "canary: tok(1)"
+str_s8_tok_qq_cur:      .asciz "tok quad quotes cur"
+str_s8_tok_qq_len:      .asciz "tok quad quotes len"
+str_s8_tok_qq_str:      .asciz "tok quad quotes str"
+str_s8_tok_tws_cur:     .asciz "tok trail ws cur"
+str_s8_tok_tws_len:     .asciz "tok trail ws len"
+str_s8_tok_tws_str:     .asciz "tok trail ws str"
 
 /* ============================================================================
  * BSS Buffer (guarded with 16-byte pre/post canaries)

@@ -33,10 +33,10 @@ This document tracks cross-cutting engineering improvements, testability/decompo
   - Output buffers in `oafs_sd_test.S`, `path_test.S`, `strings_test.S`, and `font_test.S` are adjacent `.space` blocks in `.bss` with no pre/post canaries to catch off-by-one or NUL-terminator overwrites.
   - Add `TEST_GUARDED_BUF name, size` (`16 B` pre-canary + `size` payload + `16 B` post-canary, 16-byte aligned, sentinel `0xDD`) in `lib/test_harness/include/test_harness.h`, plus `test_canary_init`, `test_canary_check`, `test_canary_init_table`, and `test_canary_check_table` in `lib/test_harness/src/test_canary.S`.
   - Guard all `.bss` test buffers across `strings_test.S`, `path_test.S`, `font_test.S`, and `oafs_sd_test.S`, including tight runtime sub-buffer canary checks (`size = dst_size`) on exact-fit / `TOO_LONG` boundary tests in `strings_test.S` and `path_test.S`.
-- [ ] **Close edge-case gaps in existing tests**
+- [x] **Close edge-case gaps in existing tests**
   - `strings_test.S`: `str_copy` empty `""` / `dst_size == 1` / truncated prefix content; `str_toupper`/`str_tolower` ASCII boundary chars (`@`, `[`, `` ` ``, `{`, `0x80+`); `str_u32_to_dec` `dst_size == 1`/`2`, powers of 10, `0x7FFFFFFF`/`0x80000000`; `str_tokenize_next` exact-fit `out_size == len + 1`, `out_size == 1`, adjacent `""""`, trailing whitespace.
-  - `path_test.S`: exact `PATH_MAX` (255-char) valid path, `dst_size == 1`, `src == NULL` on `path_normalize`, empty `""` and in-place aliasing on `path_resolve`, relative paths without leading `'/'` on `path_next_component`.
-  - `oafs_sd_test.S`: `OAFS_ERR_CORRUPT` (currently 0 occurrences), `ERR_IO`/`ERR_NO_DEVICE` propagation, `oafs_file_seek` `INT32_MIN`/`INT32_MAX` overflow, exact 31-char `OAFS_LABEL_MAX_LEN`, zero-length read/write on writable file.
+  - `path_test.S`: exact `PATH_MAX` (255-char) valid path, `dst_size == 1`, `src == NULL` on `path_normalize`, empty `""` and in-place aliasing (`dst == base_abs`, `dst == path`) on `path_resolve`, relative paths without leading `'/'` on `path_next_component`.
+  - `oafs_sd_test.S`: `OAFS_ERR_CORRUPT` (corrupted block magic + `bytes_used > 496` via raw `BIOS_SD_WRITE`), `oafs_file_seek` `INT32_MIN`/`INT32_MAX` clamping across `SET`/`CUR`/`END`, exact 31-char `OAFS_LABEL_MAX_LEN`, zero-length read/write on writable file. *(Deferred `ERR_IO`/`ERR_NO_DEVICE` propagation to the Section 5 `lib/oafs` mock block-device seam.)*
 
 ---
 

@@ -199,6 +199,30 @@ test_path_unit:
     TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a3_zero_sz
 
+    /* src == NULL -> ERR_INVALID_ARG */
+    li      a0, 0
+    la      a1, ptest_buf_a
+    li      a2, PATH_BUF_SIZE
+    TEST_CALL path_normalize
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a3_null_src
+
+    /* dst_size == 1 -> PATH_ERR_TOO_LONG (even "/" needs 2 bytes) */
+    la      a0, ptest_buf_a
+    li      a1, 1
+    call    test_canary_init
+    la      a0, str_p_root
+    la      a1, ptest_buf_a
+    li      a2, 1
+    TEST_CALL path_normalize
+    TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a3_sz1
+    la      a0, ptest_buf_a
+    li      a1, 1
+    la      a2, str_p_can_norm1
+    call    test_canary_check
+    la      a0, ptest_buf_a
+    li      a1, 320
+    call    test_canary_init
+
     /* Exact-fit dst_size == out_len + 1 ("/a/c" len 4, dst_size = 5) -> 4 */
     la      a0, ptest_buf_a
     li      a1, 5
@@ -258,6 +282,34 @@ test_path_unit:
     li      a2, 300
     TEST_CALL path_normalize
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a3_gt_pathmax
+
+    /* Exact PATH_MAX (255-char) valid path: truncate ptest_long_buf at 255 */
+    la      t0, ptest_long_buf
+    sb      zero, 255(t0)               /* 6*(40) + "/<14 'x'>" = 255 chars */
+    la      a0, ptest_long_buf
+    TEST_CALL path_validate
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a3_exact_255_val
+    TEST_ASSERT_EQ_IMM a1, 1, str_a3_exact_255_abs
+
+    la      a0, ptest_buf_b
+    li      a1, PATH_BUF_SIZE           /* 256 bytes exact fit for 255 + NUL */
+    call    test_canary_init
+    la      a0, ptest_long_buf
+    la      a1, ptest_buf_b
+    li      a2, PATH_BUF_SIZE
+    TEST_CALL path_normalize
+    TEST_ASSERT_EQ_IMM a0, PATH_MAX, str_a3_exact_255_len
+    la      a0, ptest_buf_b
+    li      a1, PATH_BUF_SIZE
+    la      a2, str_p_can_255
+    call    test_canary_check
+    la      a0, ptest_buf_b
+    la      a1, ptest_long_buf
+    la      a2, str_a3_exact_255_str
+    call    test_assert_streq
+    la      a0, ptest_buf_b
+    li      a1, 320
+    call    test_canary_init
 
     /* Invalid src propagation */
     la      a0, str_p_empty
@@ -359,6 +411,70 @@ test_path_unit:
     li      a3, 0
     TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_zero_sz
+
+    /* Empty base_abs or empty path -> ERR_INVALID_ARG */
+    la      a0, str_p_empty
+    la      a1, str_r_ls
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_empty_base
+
+    la      a0, str_p_root
+    la      a1, str_p_empty
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_empty_path
+
+    /* dst_size == 1 -> PATH_ERR_TOO_LONG */
+    la      a0, ptest_buf_a
+    li      a1, 1
+    call    test_canary_init
+    la      a0, str_p_root
+    la      a1, str_p_dot
+    la      a2, ptest_buf_a
+    li      a3, 1
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a4_sz1
+    la      a0, ptest_buf_a
+    li      a1, 1
+    la      a2, str_p_can_res1
+    call    test_canary_check
+    la      a0, ptest_buf_a
+    li      a1, 320
+    call    test_canary_init
+
+    /* In-place aliasing: dst == base_abs and dst == path */
+    la      a0, ptest_buf_a
+    la      a1, str_r_usrbin
+    li      a2, PATH_BUF_SIZE
+    call    str_copy
+    la      a0, ptest_buf_a
+    la      a1, str_r_up_lib_oafs
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, 13, str_a4_alias_base_len
+    la      a0, ptest_buf_a
+    la      a1, str_r_usrlib_oafs
+    la      a2, str_a4_alias_base_str
+    call    test_assert_streq
+
+    la      a0, ptest_buf_a
+    la      a1, str_r_up_lib_oafs
+    li      a2, PATH_BUF_SIZE
+    call    str_copy
+    la      a0, str_r_usrbin
+    la      a1, ptest_buf_a
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, 13, str_a4_alias_path_len
+    la      a0, ptest_buf_a
+    la      a1, str_r_usrlib_oafs
+    la      a2, str_a4_alias_path_str
+    call    test_assert_streq
 
     /* dst_size too small: "/usr/bin/ls" (len 11) into dst_size = 11 -> TOO_LONG */
     la      a0, ptest_buf_a
@@ -551,6 +667,42 @@ test_path_unit:
     li      a2, 0
     TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a5_zero_sz
+
+    /* Relative path without leading '/': "a/b/c" */
+    la      a0, str_p_rel_abc
+    la      a1, ptest_comp_buf
+    li      a2, PATH_COMPONENT_BUF_SIZE
+    TEST_CALL path_next_component
+    TEST_ASSERT_NEZ a0, str_a5_rel_1_cur
+    TEST_ASSERT_EQ_IMM a1, 1, str_a5_rel_1_len
+    mv      s0, a0
+    la      a0, ptest_comp_buf
+    la      a1, str_p_rel_a
+    la      a2, str_a5_rel_1_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, ptest_comp_buf
+    li      a2, PATH_COMPONENT_BUF_SIZE
+    TEST_CALL path_next_component
+    TEST_ASSERT_NEZ a0, str_a5_rel_2_cur
+    TEST_ASSERT_EQ_IMM a1, 1, str_a5_rel_2_len
+    mv      s0, a0
+    la      a0, ptest_comp_buf
+    la      a1, str_c_b
+    la      a2, str_a5_rel_2_str
+    call    test_assert_streq
+
+    mv      a0, s0
+    la      a1, ptest_comp_buf
+    li      a2, PATH_COMPONENT_BUF_SIZE
+    TEST_CALL path_next_component
+    TEST_ASSERT_EQ_IMM a0, 0, str_a5_rel_3_cur
+    TEST_ASSERT_EQ_IMM a1, 1, str_a5_rel_3_len
+    la      a0, ptest_comp_buf
+    la      a1, str_c_c
+    la      a2, str_a5_rel_3_str
+    call    test_assert_streq
 
     la      a0, tbl_path_canaries
     call    test_canary_check_table
@@ -795,6 +947,31 @@ str_p_can_comp:         .asciz "canary: ptest_comp_buf"
 str_p_can_buf_a:        .asciz "canary: ptest_buf_a"
 str_p_can_buf_b:        .asciz "canary: ptest_buf_b"
 str_p_can_long:         .asciz "canary: ptest_long_buf"
+str_a3_null_src:        .asciz "A.3 normalize src=NULL"
+str_a3_sz1:             .asciz "A.3 normalize size=1"
+str_p_can_norm1:        .asciz "canary: path_normalize(1)"
+str_a3_exact_255_val:   .asciz "A.3 validate 255-char"
+str_a3_exact_255_abs:   .asciz "A.3 validate 255 abs"
+str_a3_exact_255_len:   .asciz "A.3 normalize 255 len"
+str_a3_exact_255_str:   .asciz "A.3 normalize 255 str"
+str_p_can_255:          .asciz "canary: path_normalize(256)"
+str_a4_empty_base:      .asciz "A.4 resolve base=''"
+str_a4_empty_path:      .asciz "A.4 resolve path=''"
+str_a4_sz1:             .asciz "A.4 resolve size=1"
+str_p_can_res1:         .asciz "canary: path_resolve(1)"
+str_a4_alias_base_len:  .asciz "A.4 alias base len"
+str_a4_alias_base_str:  .asciz "A.4 alias base str"
+str_a4_alias_path_len:  .asciz "A.4 alias path len"
+str_a4_alias_path_str:  .asciz "A.4 alias path str"
+str_a5_rel_1_cur:       .asciz "A.5 'a/b/c' 1 cur"
+str_a5_rel_1_len:       .asciz "A.5 'a/b/c' 1 len"
+str_a5_rel_1_str:       .asciz "A.5 'a/b/c' 1 str"
+str_a5_rel_2_cur:       .asciz "A.5 'a/b/c' 2 cur"
+str_a5_rel_2_len:       .asciz "A.5 'a/b/c' 2 len"
+str_a5_rel_2_str:       .asciz "A.5 'a/b/c' 2 str"
+str_a5_rel_3_cur:       .asciz "A.5 'a/b/c' 3 cur"
+str_a5_rel_3_len:       .asciz "A.5 'a/b/c' 3 len"
+str_a5_rel_3_str:       .asciz "A.5 'a/b/c' 3 str"
 
 .balign 4
 tbl_path_canaries:
