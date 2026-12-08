@@ -497,6 +497,8 @@ boot_from_serial:
     call    boot_oaxf_begin
     bltz    a0, boot_fatal_oaxf_err
     mv      s4, a0                      /* s4 = total_size */
+    la      a0, str_dvi_receiving
+    call    boot_dvi_puts
     li      s5, 0                       /* s5 = bytes buffered into USER_RAM_BASE */
     li      s6, 0                       /* s6 = resident_len (0 until hdr valid) */
 
@@ -710,6 +712,8 @@ boot_write_sd:
     call    boot_oaxf_begin
     bltz    a0, boot_fatal_oaxf_err
     mv      s3, a0                      /* s3 = total_size */
+    la      a0, str_dvi_receiving
+    call    boot_dvi_puts
 
     /* Phase A: Buffer resident `32 + payload_size` bytes into USER_RAM_BASE */
     li      s4, 0                       /* s4 = buffered */
@@ -1574,6 +1578,9 @@ str_uart_write_sd:
 
 str_dvi_write_sd:
     .asciz  "\n\n  Write SD card from serial (OAXF): Transmit boot image (or ESC to cancel)...\n"
+
+str_dvi_receiving:
+    .asciz  "  Receiving...\n"
 
 str_msg_sd_boot:
     .asciz  "\n\n  Booting from SD Card...\n"
