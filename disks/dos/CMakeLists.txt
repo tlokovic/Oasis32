@@ -35,6 +35,22 @@ add_subdirectory(install/serialstat)
 add_subdirectory(install/touch)
 add_subdirectory(install/ul)
 
+# Audit on-system helpfiles (pure ASCII, <= 80 cols, zero dangling/orphan links)
+file(GLOB DOS_HELPFILES CONFIGURE_DEPENDS "${OASIS32_ROOT}/docs/helpfiles/*.txt")
+set(_helpfiles_audit_stamp "${CMAKE_CURRENT_BINARY_DIR}/helpfiles_audit.stamp")
+add_custom_command(
+    OUTPUT "${_helpfiles_audit_stamp}"
+    COMMAND ${Python3_EXECUTABLE} "${OASIS32_ROOT}/cmake/audit_helpfiles.py"
+        "${OASIS32_ROOT}/docs/helpfiles"
+        --stamp "${_helpfiles_audit_stamp}"
+    DEPENDS
+        "${OASIS32_ROOT}/cmake/audit_helpfiles.py"
+        ${DOS_HELPFILES}
+    COMMENT "Auditing docs/helpfiles/*.txt (ASCII, <= 80 cols, links, reachability)"
+    VERBATIM
+)
+add_custom_target(dos_audit_helpfiles DEPENDS "${_helpfiles_audit_stamp}")
+
 # Package resident kernel (LBA 0..127) + read-only OAFS install volume (LBA 128..65535)
 oasis32_add_install_bundle(
     TARGET dos
@@ -68,6 +84,7 @@ oasis32_add_install_bundle(
     GLOB_TEXT_FILES
         "/dos/helpfiles|${OASIS32_ROOT}/docs/helpfiles/*.txt"
     DEPENDS
+        dos_audit_helpfiles
         cat-oasis32-exe
         cls-oasis32-exe
         cp-oasis32-exe
