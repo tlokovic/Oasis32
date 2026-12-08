@@ -131,18 +131,16 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
     - **Inter-command trivia:** Only *after* a command's output is fully matched (or before the first command) are zero or more blank lines and `#` comment lines skipped until the next `>` command or EOF; any other unexpected line fails immediately with the 1-based `.script` line number, expected line, and actual line.
   - Shrink `t3_cap_buf` from 16 KB to a single-command buffer (e.g. 2–4 KB) since output is verified and reset after each command (and no command echo is needed in the capture buffer).
   - Convert `01_basic`, `02_cp_mv`, `03_errors`, and `04_recursive_multi` to the unified `.script` format and update `disks/test_suite/CMakeLists.txt` and `README.md`.
-- [ ] **Multi-segment `*` wildcard globbing (`lib/glob`, integrated into `ls`, `rm`, `cp`, `mv`)**
-  - **Program-side expansion (DOS/Windows model):** Shell continues passing `argv` verbatim (0 B resident DOS kernel impact). With RAM pressure removed from externalized `/dos/bin/*` tools, lift the earlier leaf-only restriction to support multi-segment wildcards (e.g., `/a/*/b/*`) up to a bounded wildcard depth (e.g., `GLOB_MAX_WILDCARDS = 4`).
-  - **`lib/glob` (`oasis32_glob`, Tier 1 + Tier 2 tested):**
-    - **Tier 1 (pure RAM):** Single-component `*` matcher (`glob_match(pat, name)`, `glob_has_wildcard(s)`) via the iterative two-pointer algorithm, unit-tested in `lib/glob/src/glob_test.S`.
-    - **Tier 2 (OAFS traversal):** Bounded-depth backtracking traversal state (~24 B per wildcard level: `oafs_file` 16 B + pattern cursor + materialized path length, ~96 B for 4 levels; non-wildcard intermediate segments need no backtracking frame), integration-tested in `disks/test_suite`.
-  - **Open design questions to finalize during expansion:**
-    - Pull iterator (`glob_open`/`glob_next`, ergonomic in assembly and matching `oafs_dir_read`) vs. push callback (`glob_walk`).
-    - Running `path_resolve` before globbing (so `..`/`.` collapse syntactically before traversal).
-    - Ensuring intermediate wildcards match directories only (`OAFS_FLAG_DIR`) while leaf wildcards match files and directories.
-    - Unmatched-glob error behavior (fail with a distinct error vs. per-command handling).
-    - Mutation safety during iteration (opening a separate parent handle per yielded path vs. `tell`/`seek` cursor resume).
-  - **Tool integration, Testing & Docs:** Wire `lib/glob` into `ls`, `rm`, `cp`, and `mv`; add Tier 3 script tests combining multi-segment globs with `-r`, multi-arg, and error cases. Update `docs/helpfiles/` (`ls.txt`, `rm.txt`, `cp.txt`, `mv.txt`, `commands.txt`, `paths.txt`, and add `glob-api.txt` linked from `toc.txt`).
+- [x] **Side-quest: Implement & test `lib/glob` (`oasis32_glob`) multi-segment `*` wildcard library**
+  - **Scope (`*`-only, zero `.bss`, depends only on `oasis32_oafs`, `oasis32_path`, `oasis32_strings`):**
+    - Pure Tier 1 helpers (`lib/glob/src/glob_match.S`): `glob_has_wildcard(s) -> 0|1` and iterative two-pointer `glob_match(pat, str) -> 0|1`.
+    - Bounded-depth OAFS pull iterator (`lib/glob/src/glob_walk.S`): `glob_open(ctx, disk, cwd, raw_pattern) -> ERR_OK|<0` (runs `path_resolve` upfront, enforces `GLOB_MAX_WILDCARDS = 4`) and `glob_next(ctx, out_path, out_size) -> 1|0|<0` (also returning `a1 = flags`, `a2 = file_type`, `a3 = head_lba`).
+    - Intermediate wildcard segments match directories only (`OAFS_FLAG_DIR`); leaf segments match files and directories. Each wildcard frame stores `(dir_head_lba, dir_cursor, pat_off, out_len)` (16 B/frame) and re-opens + seeks on resume so caller mutations (`rm`/`mv`) during iteration are 100% safe.
+  - **Testing & Docs:** Add Tier 1 `lib/glob/src/glob_test.S` (`test_glob_unit`) and Tier 2 `lib/glob/src/glob_sd_test.S` (`test_glob_sd`, including mutation-during-iteration tests) wired into `disks/test_suite`; add `docs/helpfiles/glob-api.txt` linked from `toc.txt`.
+- [ ] **Integrate `lib/glob` into `ls`, `rm`, `cp`, `mv` + Tier 3 script tests & docs**
+  - **Program-side expansion (0 B resident DOS kernel impact):** Wire `oasis32_glob` into `dos_tool_ls`, `dos_tool_rm`, `dos_tool_cp`, and `dos_tool_mv` (also supporting `ls [-l] <glob>` printing each matched entry directly without descending into matched directories).
+  - **Unmatched wildcard error:** When a wildcard argument matches 0 entries, fail immediately with `"No matches found for '<pattern>'\n"` and exit 1 (fail-fast).
+  - **Testing & Docs:** Add unified Tier 3 `.script` tests combining multi-segment `*` globs with `-r`, multi-arg, and error cases. Update `docs/helpfiles/` (`ls.txt`, `rm.txt`, `cp.txt`, `mv.txt`, `commands.txt`, `paths.txt`).
 - [ ] **`sysinfo` cold DOS executable (on-machine version & memory layout inspector)**
   - Implement `/dos/bin/sysinfo` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
   - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `DOS_EXE_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.

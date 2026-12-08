@@ -1,0 +1,85 @@
+glob-api ("wildcard globbing", lib/glob RISC-V Library API)
+===========================================================
+
+Library: oasis32_glob (lib/glob/, public header lib/glob/include/glob.h).
+Depends strictly on public libraries (`oasis32_oafs`, `oasis32_path`,
+`oasis32_strings`) with zero `.data` or `.bss`. Calling convention: RISC-V
+ILP32 (`a0`-`a3` inputs, `a0` primary status, secondary outputs in `a1`-`a3`
+where noted; `s0`-`s11`/`sp`/`gp`/`tp` preserved).
+
+See `help paths` and `help oafs-api` for path normalization and OasisFS rules.
+
+
+1. WILDCARD SYNTAX AND LIMITS
+-----------------------------
+
+- Only `*` (0x2A, matching zero or more of any character within a single path
+  component) is treated as a wildcard. All other characters (including `?`)
+  are matched literally.
+- Patterns are resolved against `cwd` via `path_resolve` before traversal, so
+  `.` and `..` collapse syntactically before matching begins.
+- Up to `GLOB_MAX_WILDCARDS` (4) path segments in a pattern may contain `*`.
+  Patterns with more than 4 wildcard segments fail with
+  `GLOB_ERR_TOO_MANY_WILDCARDS` (-16).
+- Intermediate wildcard segments match directories only (`OAFS_FLAG_DIR`).
+  Leaf segments match both regular files and directories.
+
+
+2. OPAQUE CONTEXT STRUCTURE
+---------------------------
+
+Callers allocate a 4-byte-aligned `glob_ctx` in Public RAM (stack or `.bss`):
+
+  GLOB_CTX_SIZE = 592 B (0x250, 16-byte aligned)
+
+Each active wildcard level stores `(dir_head_lba, dir_cursor, pat_off,
+out_len)` (16 B) and re-opens + seeks on resume, so callers may safely delete
+or move yielded entries between `glob_next` calls without invalidating the
+iterator.
+
+
+3. PURE MATCHING FUNCTIONS (glob_match.S)
+-----------------------------------------
+
+glob_has_wildcard
+  Inputs:   a0 = str (NUL-terminated string, or 0)
+  Outputs:  a0 = 1 if '*' appears anywhere in `str`, else 0
+  Notes:    Pure leaf function (zero stack).
+
+glob_match
+  Inputs:   a0 = pat (NUL-terminated pattern), a1 = str (NUL-terminated name)
+  Outputs:  a0 = 1 if `str` matches `pat`, else 0
+  Notes:    Iterative two-pointer `*` matcher. Pure leaf function (zero stack,
+            zero recursion). Returns 0 if either pointer is NULL.
+
+
+4. OAFS PULL ITERATOR (glob_walk.S)
+-----------------------------------
+
+glob_open
+  Inputs:   a0 = ctx (out, 592 B, 4-byte aligned), a1 = disk (`oafs_disk *`),
+            a2 = cwd (normalized absolute path), a3 = raw_pattern
+  Outputs:  a0 = ERR_OK (0), ERR_INVALID_ARG (-2), PATH_ERR_TOO_LONG (-16),
+            GLOB_ERR_TOO_MANY_WILDCARDS (-16), or OAFS/BIOS I/O error (< 0)
+  Notes:    Resolves `raw_pattern` against `cwd` and walks any leading literal
+            directory prefix. A missing leading directory is not an error;
+            `glob_next` simply returns 0 (no matches).
+
+glob_next
+  Inputs:   a0 = ctx, a1 = out_path (dst buffer), a2 = out_size (bytes)
+  Outputs:  a0 = 1 (match yielded), 0 (no more matches), or < 0 (error)
+            a1 = entry flags (`OAFS_FLAG_*`, valid when a0 == 1)
+            a2 = file_type FourCC (valid when a0 == 1)
+            a3 = entry head_lba (valid when a0 == 1)
+  Notes:    Writes the normalized absolute path of the next match into
+            `out_path`. Returns `PATH_ERR_TOO_LONG` if the matched path does
+            not fit in `out_size`. Literal patterns (0 wildcards) yield 1
+            match if the path exists, else 0.
+
+
+SEE ALSO
+--------
+  `help oafs-api`
+  `help paths-api`
+  `help paths`
+  `help toc`

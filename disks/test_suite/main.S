@@ -85,6 +85,7 @@ test_suite_main:
     call    test_path_unit
     call    test_font_unit
     call    test_dos_util_unit
+    call    test_glob_unit
 
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive SD/hardware integration tests (safety-gated)
@@ -106,6 +107,7 @@ test_suite_main:
 
 .Lrun_tier2:
     call    test_oafs_sd
+    call    test_glob_sd
     call    test_dos_tools_tier3
 
     la      a0, str_all_passed

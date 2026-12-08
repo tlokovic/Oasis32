@@ -40,6 +40,7 @@ FORMATS, PROTOCOLS & LIBRARIES
   `help oaxf-api`        lib/oaxf RISC-V serial transfer library API
   `help paths`           Path syntax, normalization, and resolution rules
   `help paths-api`       lib/path RISC-V path library API
+  `help glob-api`        lib/glob RISC-V wildcard globbing library API
   `help font-format`     Custom .font binary format and lib/font API
   `help img-format`      1bpp monochrome .img binary format (magic "OIMG")
   `help pcm-format`      8-bit mono .pcm audio binary format (magic "OPCM")

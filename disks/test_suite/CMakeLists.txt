@@ -24,8 +24,10 @@ oasis32_add_disk_executable(test_suite
     "${CMAKE_SOURCE_DIR}/lib/path/src/path_test.S"
     "${CMAKE_SOURCE_DIR}/lib/font/src/font_test.S"
     "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_util_test.S"
+    "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_test.S"
     # Tier 2 — Destructive SD/hardware integration tests (safety-gated)
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_sd_test.S"
+    "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_sd_test.S"
     # Tier 3 — Script-driven DOS file tool integration tests (safety-gated)
     "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S"
 )
@@ -36,6 +38,7 @@ target_link_libraries(test_suite-oasis32-boot PRIVATE
     oasis32_strings
     oasis32_path
     oasis32_font
+    oasis32_glob
     oasis32_oafs
     oasis32_dos_tools
 )

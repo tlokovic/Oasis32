@@ -3,6 +3,7 @@
 
 add_subdirectory(dos)
 add_subdirectory(font)
+add_subdirectory(glob)
 add_subdirectory(oafs)
 add_subdirectory(oaxf)
 add_subdirectory(path)
