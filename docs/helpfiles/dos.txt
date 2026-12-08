@@ -62,12 +62,12 @@ reverse-video status bar on row 57:
   the DOS UI active, the prompt switches from `> ` to `<label> <spinner> `
   (defaulting to the command's basename, with a rotating `| / - \` indicator
   driven when the program yields; tools may override `<label>` via
-  `DOS_UI_SET_BUSY_PROMPT`). You can keep typing the next command while busy
-  (Enter is disabled). If the program enables response input mode
-  (`help dos-abi`), DOS temporarily saves your type-ahead line, switches to
-  the response prompt with Enter enabled, and restores the busy prompt and
-  saved type-ahead line when response mode ends. On program exit, DOS
-  restores the idle `> ` prompt automatically.
+  `DOS_UI_SET_BUSY_PROMPT`). You can keep typing while busy (Enter is
+  disabled). If the program enables response input mode (`help dos-abi`), DOS
+  switches to the response prompt with Enter enabled and shares the live
+  type-ahead buffer so you can type answers ahead of a prompt, then restores
+  the busy prompt when response mode ends. On program exit, DOS restores the
+  idle `> ` prompt automatically.
 
 Keyboard Controls (DOS UI Active):
 

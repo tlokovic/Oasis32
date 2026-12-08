@@ -645,12 +645,13 @@ dos_prompt_take_cmd:
 
 /* ============================================================================
  * Public: dos_set_response_enabled(a0 = enabled, a1 = prompt_cstr) -> ERR_OK
- *   Enables or disables interactive response-input mode (`docs/DOS.md §5.1`):
- *     - Enabling saves the user's in-progress shell type-ahead line & prompt
- *       prefix, optionally sets a custom prompt prefix (`a1 != 0`), clears
- *       the edit pane, and enables Enter (with empty Enter allowed & no
- *       shell history pollution).
- *     - Disabling restores the saved prompt prefix & type-ahead line.
+ *   Enables or disables interactive response-input mode:
+ *     - Enabling saves the current prompt prefix, optionally sets a custom
+ *       prompt prefix (`a1 != 0`), shares the live type-ahead edit buffer
+ *       (`dos_cmd_buf`), and enables Enter (empty Enter allowed; responses
+ *       are not added to shell history).
+ *     - Disabling restores the saved prompt prefix (keeping any live
+ *       type-ahead in `dos_cmd_buf`).
  * ============================================================================ */
 .global dos_set_response_enabled
 .type   dos_set_response_enabled, @function
@@ -667,39 +668,23 @@ dos_set_response_enabled:
     lw      t1, 0(t0)
     bnez    t1, .Lsre_set_pfx           /* already in response mode */
 
-    /* Save current shell type-ahead state */
+    /* Save current prompt prefix only (share live type-ahead edit buffer) */
     la      t2, dos_prompt_prefix_ptr
     lw      t2, 0(t2)
     la      t3, dos_resp_saved_prefix_ptr
     sw      t2, 0(t3)
 
-    la      a0, dos_resp_saved_cmd_buf
-    la      a1, dos_cmd_buf
-    call    dos_strcpy_len
-
-    la      t2, dos_cmd_len
-    lw      t2, 0(t2)
-    la      t3, dos_resp_saved_cmd_len
-    sw      t2, 0(t3)
-
-    la      t2, dos_cmd_cursor
-    lw      t2, 0(t2)
-    la      t3, dos_resp_saved_cmd_cursor
-    sw      t2, 0(t3)
-
+    li      t1, -1
     la      t2, dos_hist_pos
-    lw      t2, 0(t2)
-    la      t3, dos_resp_saved_hist_pos
-    sw      t2, 0(t3)
+    sw      t1, 0(t2)                   /* exit history browsing */
 
     li      t1, 1
-    la      t0, dos_resp_mode
     sw      t1, 0(t0)
     la      t0, dos_resp_pending_ready
     sw      zero, 0(t0)
 
 .Lsre_set_pfx:
-    beqz    s0, .Lsre_clear_edit
+    beqz    s0, .Lsre_render
     /* Copy caller's custom prefix into resident buffer (<= 32 chars + NUL) */
     la      t0, dos_resp_prefix_buf
     mv      t1, s0
@@ -719,8 +704,8 @@ dos_set_response_enabled:
     la      a0, dos_resp_prefix_buf
     call    dos_prompt_set_prefix
 
-.Lsre_clear_edit:
-    call    dos_prompt_clear
+.Lsre_render:
+    call    dos_prompt_render
     li      a0, ERR_OK
     j       .Lsre_ret
 
@@ -733,30 +718,10 @@ dos_set_response_enabled:
     la      t0, dos_resp_pending_ready
     sw      zero, 0(t0)
 
-    /* Restore saved shell prompt prefix and type-ahead line */
+    /* Restore saved prompt prefix (keep live type-ahead buffer intact) */
     la      t0, dos_resp_saved_prefix_ptr
     lw      a0, 0(t0)
     call    dos_prompt_set_prefix
-
-    la      a0, dos_cmd_buf
-    la      a1, dos_resp_saved_cmd_buf
-    call    dos_strcpy_len
-
-    la      t0, dos_resp_saved_cmd_len
-    lw      t0, 0(t0)
-    la      t1, dos_cmd_len
-    sw      t0, 0(t1)
-
-    la      t0, dos_resp_saved_cmd_cursor
-    lw      t0, 0(t0)
-    la      t1, dos_cmd_cursor
-    sw      t0, 0(t1)
-
-    la      t0, dos_resp_saved_hist_pos
-    lw      t0, 0(t0)
-    la      t1, dos_hist_pos
-    sw      t0, 0(t1)
-
     call    dos_prompt_render
 
 .Lsre_ok:
@@ -1121,12 +1086,6 @@ dos_resp_mode:
     .word   0
 dos_resp_saved_prefix_ptr:
     .word   0
-dos_resp_saved_cmd_len:
-    .word   0
-dos_resp_saved_cmd_cursor:
-    .word   0
-dos_resp_saved_hist_pos:
-    .word   0
 .global dos_resp_pending_ready
 dos_resp_pending_ready:
     .word   0
@@ -1135,8 +1094,6 @@ dos_resp_pending_len:
 dos_cmd_buf:
     .space  DOS_CMD_BUF_SIZE
 dos_draft_buf:
-    .space  DOS_CMD_BUF_SIZE
-dos_resp_saved_cmd_buf:
     .space  DOS_CMD_BUF_SIZE
 dos_resp_pending_buf:
     .space  DOS_CMD_BUF_SIZE

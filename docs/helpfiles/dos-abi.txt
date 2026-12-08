@@ -96,10 +96,10 @@ DOS_RESPONSE_SET_ENABLED (a7 = 0x0120)
             a1 = prompt_cstr (optional custom prompt in Public RAM, or 0)
   Outputs:  a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
   Behavior: Enables or disables response input mode in the command pane.
-            Enabling saves the user's type-ahead line, sets the prompt
-            prefix, and enables Enter (empty Enter allowed; responses are
-            not added to shell history). Disabling restores the busy prompt
-            and saved type-ahead line.
+            Enabling switches the prompt prefix, shares the live type-ahead
+            edit buffer, and enables Enter (empty Enter allowed; responses
+            are not added to shell history). Disabling restores the busy
+            prompt while keeping any live type-ahead in the edit buffer.
 
 DOS_RESPONSE_READ (a7 = 0x0121)
   Inputs:   a0 = dst_buf (in [DOS_EXE_RAM_BASE, USER_STACK_TOP)),
