@@ -71,9 +71,29 @@ High-priority foundational changes plus concrete bugs, drift, or overflow hazard
 
 ## 3. Feature & Tooling TODOs
 
+- [ ] **`format` should also install `/dos/` (and rename `install` → `reinstall`)**
+  - Make `format` automatically run the `/dos/` installation pass immediately after formatting the user volume at LBA 65536, so every valid DOS-formatted disk always has `/dos/` populated.
+  - Rename the `install` built-in to `reinstall` to reflect that it is only used to update or repair `/dos/` tools from a freshly written DOS kernel (never to create `/dos/` for the first time).
+  - Do not add a serial-boot fallback for missing LBA 128 install volumes: if LBA 128 has no install volume, `format` reports the error (running DOS via `Boot from serial` on a blank card is unsupported under this model).
+  - Update `docs/helpfiles/` (`format.txt`, rename `install.txt` → `reinstall.txt`, `commands.txt`, `dos.txt`, `toc.txt`, and any `` `help install` `` references).
+- [ ] **Aggressively externalize DOS commands**
+  - Add a `DOS_CONSOLE_CLEAR` (`0x0112`, in `DOS_BLK_CONSOLE`) syscall so `cls` can be externalized alongside the filesystem tools.
+  - Move `cls`, `ls`, `cat`, `df`, `mkdir`, `rmdir`, and `rm` out of resident `disks/dos/cmd.S` into cold DOS executables under `disks/dos/install/` (`/dos/bin/*`), reducing the resident DOS kernel to the 6 minimal built-ins: `format`, `reinstall`, `unformat`, `restart`, `cd`, and `pwd` (eliminating globbing from the kernel permanently).
+  - Record before/after resident DOS RAM savings via the build size report (`--gc-sections` will strip `oafs_dir_delete`, `oafs_disk_stat_space`, `oafs_file_stat`, and all externalized handlers/strings from resident DOS).
+  - Update `docs/helpfiles/` (`dos-abi.txt`, `commands.txt`, and the 7 externalized command helpfiles from `DOS built-in tool` → `DOS installed tool`).
+- [ ] **`*` wildcard globbing (`lib/glob`, `lib/oafs` match, multi-arg `/dos/bin/ls` & `/dos/bin/rm`)**
+  - **Program-side expansion (DOS/Windows model):** Shell continues passing tokenized/quote-resolved `argv` verbatim (keeping `DOS_MAX_ARGS = 8` bounded and enabling $O(1)$-RAM streaming expansion). Because `ls` and `rm` are cold `/dos/bin/*` executables, resident DOS never links `lib/glob` (0 B kernel RAM impact).
+  - **`lib/glob` (`oasis32_glob`, Tier 1 pure unit-tested):** Zero-state, `*`-only single-component matcher (`glob_match(pat, name)`, `glob_has_wildcard(s)`) using the iterative two-pointer algorithm (arbitrary number of `*`s like `a*b*c*d`, zero recursion, $O(N \cdot M)$ worst-case, ~120–160 B `.text`). Add `lib/glob/src/glob_test.S` to `disks/test_suite` Tier 1.
+  - **`lib/oafs` (`oafs_dir_read_match`, Tier 2 integration-tested):** Filtered directory-iteration helper wrapping `oafs_dir_read` + `glob_match` (keeps `lib/oafs` decoupled from `lib/path`; `--gc-sections` strips it from targets that don't use it). Keep `oafs_dir_delete` strictly literal; mutating callers (`rm`, future `rm -r` / `mv` / `cp`) iterate safely across rewinds via `oafs_file_tell` before mutating and `oafs_file_seek(saved_cursor, OAFS_SEEK_SET)` after (safe because OAFS directory slots are fixed 64 B and never compacted on delete). Add Tier 2 tests in `oafs_sd_test.S`.
+  - **Leaf-only globbing + multi-arg support in `/dos/bin/ls` and `/dos/bin/rm`:**
+    - Wildcards allowed only in the final path component (error if an intermediate component contains `*`). Error out immediately on a non-matched glob arg.
+    - `ls [-l] [path ...]`: flat behavior for globs (list matched entries `name` / `dir/` without descending into matched directories); concrete directory args list their contents (with a `path:` header when 2+ args are given, preserving single-arg output).
+    - `rm <path ...>`: multi-arg + leaf-only globs using `oafs_dir_read_match` + `tell`/`seek` resume (decide during expansion whether a glob matching a subdirectory skips it with a notice or errors out).
+  - **Forward compatibility:** Streaming leaf-only `oafs_dir_read_match` + `tell`/`seek` extends cleanly to upcoming cold tools `rm -r`, `cp [-r]`, and `mv [-r]` (where multi-source/glob `cp`/`mv` require an existing destination directory and invoke the single-item routine per match).
+  - **Docs:** Update `docs/helpfiles/ls.txt`, `rm.txt`, `commands.txt`, `oafs-api.txt`, `paths.txt`, and add `glob-api.txt` (linked from `toc.txt`).
 - [ ] **`mv` command (rename / move files and directories)**
-  - Support renaming files and directories (`mv <src> <dst>`).
-  - Note: `lib/oafs` already implements same-directory `oafs_dir_rename(dir_file, old_name, new_name)` (currently stripped from DOS by `--gc-sections`); decide during expansion whether `mv` starts as same-directory rename or also supports cross-directory moves (re-linking `head_lba` across directories, rejecting moving a directory into its own subtree), and whether it should be a DOS built-in or a cold DOS executable backed by a rename/move syscall.
+  - Implement `/dos/bin/mv` as a cold DOS executable supporting renaming/moving files and directories (`mv [-r] <src ...> <dst>`).
+  - Note: `lib/oafs` already implements same-directory `oafs_dir_rename(dir_file, old_name, new_name)`; decide during expansion whether `mv` starts as same-directory rename or also supports cross-directory moves (re-linking `head_lba` across directories, rejecting moving a directory into its own subtree).
 - [ ] **`sysinfo` cold DOS executable (on-machine version & memory layout inspector)**
   - Implement `/dos/bin/sysinfo` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
   - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `DOS_EXE_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
