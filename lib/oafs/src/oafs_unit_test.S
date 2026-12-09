@@ -201,7 +201,7 @@ str_ou_bad_dir_res:     .asciz "oafs_unit: bad_flag_dir_res"
 str_ou_nonul_file:      .asciz "oafs_unit: nonul_file"
 str_ou_nonul_dir:       .asciz "oafs_unit: nonul_dir"
 str_ou_canary:          .asciz "oafs_unit: canary"
-str_ou_pass:            .asciz "oafs_unit (Tier 1)"
+str_ou_pass:            .asciz "Tier 1 (oasis32_oafs): _oafs_validate_dir_entry"
 
 
 /* ============================================================================

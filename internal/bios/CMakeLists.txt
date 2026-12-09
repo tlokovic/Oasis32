@@ -40,6 +40,7 @@ oasis32_add_bios_executable(oasis32_bios
     src/uart0.S
     src/input.S
     src/sd.S
+    src/sd_csd.S
     src/font.S
     src/video.S
     src/text.S

@@ -17,9 +17,9 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 - [x] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
   - Consolidated all 5 directory-entry scan/validation sites (`.Ldir_find_entry`, `oafs_dir_read`, `oafs_dir_create`, `oafs_dir_rename`, `oafs_dir_move`) into pure leaf helper `_oafs_validate_dir_entry` (`0` = tombstone, `1` = valid active entry with reserved flag bits `== 0` and `name[47] == 0`, `-22` = `OAFS_ERR_CORRUPT`), closing the missing reserved-flag check in `create`, `rename`, and `move`.
   - Added Tier 1 RAM-only unit test suite `lib/oafs/src/oafs_unit_test.S` (`test_oafs_unit`) wired into `disks/test_suite/`.
-- [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
-  - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
-  - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
+- [x] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S` → `sd_csd.S`)**
+  - Extracted pure leaf `sd_parse_csd_sectors(csd16_ptr) -> sectors` into `internal/bios/src/sd_csd.S` (zero hardware headers), rejecting NULL, reserved `CSD_STRUCTURE >= 2` (Table 5-3), and CSD v1.0 `READ_BL_LEN` outside `9..11` (Table 5-8), and clamping CSD v2.0 `C_SIZE == 0x3FFFFF` to `0xFFFFFFFF`.
+  - Added Tier 1 RAM-only unit tests in `internal/bios/src/sd_csd_test.S` (`test_sd_csd_unit`) wired into `disks/test_suite/`.
 - [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`)**
   - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, DOS_EXE_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
 - [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
@@ -115,8 +115,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Decouple `hid_process_kbd` (L319–490) from direct `TIMER0_BASE` MMIO pokes (return repeat action for ISR glue to apply) and pass `state_ptr` in `a0`.
   - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
   - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
-- [ ] **`sd.S` — Extract CSD parser:**
-  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in `BUGS_AND_DRIFT`.
+- [x] **`sd.S` — Extract CSD parser:** Extracted pure leaf `sd_parse_csd_sectors` into `internal/bios/src/sd_csd.S` with Tier 1 unit tests (`sd_csd_test.S`) and fixed all CSD v1/v2 edge cases.
 - [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
   - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
   - Replace 7 inline 8-instruction byte-copy loops with `boot_memmove`.

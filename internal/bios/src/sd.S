@@ -568,47 +568,10 @@ sd_init:
     call    sd_deselect_and_clock
     beqz    s1, 13f
 
-    /* Parse CSD v2.0 vs CSD v1.0 (sd-physical-layer-simplified-spec.pdf §5.3) */
-    lbu     t0, 0(sp)
-    srli    t0, t0, 6                       /* CSD_STRUCTURE = csd[0][7:6] */
-    li      t1, 1
-    bne     t0, t1, csd_v1
-
-    /* CSD v2.0: blocks = (((csd[7]&0x3F)<<16 | csd[8]<<8 | csd[9]) + 1) * 1024 */
-    lbu     t0, 7(sp)
-    andi    t0, t0, 0x3F
-    slli    t0, t0, 16
-    lbu     t1, 8(sp)
-    slli    t1, t1, 8
-    or      t0, t0, t1
-    lbu     t1, 9(sp)
-    or      t0, t0, t1
-    addi    t0, t0, 1
-    slli    s0, t0, 10
-    j       13f
-
-csd_v1:
-    lbu     t0, 5(sp)
-    andi    t0, t0, 0x0F                    /* READ_BL_LEN */
-    lbu     t1, 6(sp)
-    andi    t1, t1, 0x03
-    slli    t1, t1, 10
-    lbu     t2, 7(sp)
-    slli    t2, t2, 2
-    or      t1, t1, t2
-    lbu     t2, 8(sp)
-    srli    t2, t2, 6
-    or      t1, t1, t2                      /* C_SIZE */
-    addi    t1, t1, 1
-    lbu     t2, 9(sp)
-    andi    t2, t2, 0x03
-    slli    t2, t2, 1
-    lbu     t3, 10(sp)
-    srli    t3, t3, 7
-    or      t2, t2, t3                      /* C_SIZE_MULT */
-    add     t0, t0, t2
-    addi    t0, t0, -7
-    sll     s0, t1, t0
+    /* Parse CSD v2.0 vs CSD v1.0 (sd_csd.S) */
+    mv      a0, sp
+    call    sd_parse_csd_sectors
+    mv      s0, a0
     j       13f
 12:
     call    sd_deselect_and_clock
