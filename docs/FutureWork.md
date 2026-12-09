@@ -9,7 +9,7 @@ This document tracks remaining engineering improvements, testability/decompositi
 **Recommended sequence** (tackle incrementally, with manual verification after each step):
 1. **Latent bugs** (Section 1): Fix the 4 remaining small bugs / validation drift items.
 2. **Help system completion & command queue** (Section 2): Add `page`, `/tmp` + `/bin` dirs, `/tmp/cmdq.txt`, and wire `/dos/bin/help` to tail-call delegate to `page`.
-3. **Remaining features & tooling** (Section 3): Add `sysinfo` and expanded BIOS digital audio ABI, pulling opportunistically from **Section 4** whenever modifying a subsystem.
+3. **Remaining features & tooling** (Section 3): Add `sysinfo` and expanded BIOS digital audio ABI, plus the Windows serial console & OAXF companion (Section 4), pulling opportunistically from **Section 5** whenever modifying a subsystem.
 
 ---
 
@@ -73,7 +73,33 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
 
 ---
 
-## 4. Subsystem Decomposition & Testability (Opportunistic)
+## 4. Host Serial Console & OAXF Companion (`tools/oasis_term.py`)
+
+A lightweight Windows desktop serial terminal + OAXF transfer companion (`Python` + `pyserial` + stdlib `tkinter` + `tkinterdnd2`) that replaces PuTTY for Oasis32 development and coexists seamlessly with CMake `send_*` targets:
+
+- [ ] **Extract shared OAXF transfer core (`tools/oaxf_core.py`)**
+  - Factor the OAXF v1 send/receive state machines and CRC-16 out of `tools/oaxf_send.py` and `tools/oaxf_recv.py` into `tools/oaxf_core.py`, accepting an already-open `serial.Serial` handle, cancellation hook, and progress/stats callbacks.
+  - Keep `oaxf_send.py` and `oaxf_recv.py` as thin CLI wrappers with identical behavior; unit-test framing, CRC, retries, and cancel paths against an in-memory mock serial stream.
+- [ ] **CP437 terminal window, auto-reconnect, right-click menu & status bar (`tools/oasis_term.py`)**
+  - Resizable `tkinter` window with a monospace CP437 `Text` widget (`BIOS_SERIAL_BAUD`, 8N1, no flow control, no local echo; `\r`/`\n`/`\t`/`\b` handled as control chars, other bytes decoded/encoded via Python's `cp437` codec).
+  - Dedicated serial worker thread feeding a thread-safe queue drained by the GUI on a ~30–60 Hz timer so 921,600 baud bursts never stall widget redraws.
+  - Auto-detect the CP2102N port via `tools/oaxf_detect.py`, auto-reconnect cleanly on USB unplug/replug, and provide a manual Disconnect/Reconnect toggle as an escape hatch for external tools.
+  - Right-click context menu on the terminal (starting with **Clear terminal**).
+  - Bottom status bar showing port, baud rate, current state (Disconnected / Terminal / Sending / Receiving / Waiting to Save), cumulative bytes sent/received, and TX/RX retry counts.
+- [ ] **Drag-and-drop OAXF Send (`tkinterdnd2`)**
+  - Dropping a file onto the window switches the serial worker from Terminal mode to OAXF Send via `oaxf_core`, logs status/progress in the terminal, updates status-bar counters, and returns to Terminal mode (reporting a clean error if Oasis32 is not listening).
+- [ ] **Auto-detected OAXF Receive with RAM buffering & native Save As dialog**
+  - Sliding-window detector in the RX stream watching for a valid 12-byte Start Packet (`"OAXF"` + `total_size` + `flags == 0` + `crc16`), with a short (~150 ms) timeout so literal `"OAXF"` in debug output flushes normally to the terminal.
+  - On valid Start Packet: immediately reply `OAXF_CTRL_READY` (`0x06`) and stream the payload into an in-memory buffer on the worker thread while opening the native Windows Save As dialog (`tkinter.filedialog.asksaveasfilename`)—avoiding Oasis32's 5-second `OAXF_CTRL_TIMEOUT_US` Start Packet timeout so the user can pick a filename at leisure.
+  - On **Save**: write the buffer to the chosen path (waiting for transfer completion if still streaming) and log `"OAXF Receive: wrote <file>..."`. On **Cancel**: send `OAXF_CTRL_CANCEL` (`0x18`) if still receiving and discard the buffer.
+  - While a received file is still buffered/unsaved, reject any new incoming OAXF Start Packet with `OAXF_CTRL_CANCEL` (`0x18`) and log a notice in the terminal.
+- [ ] **Localhost TCP proxy for `oaxf_send.py` (CMake `send_*` coexistence)**
+  - Run a loopback TCP listener (`127.0.0.1:<port>`, stdlib `socket`) inside `oasis_term.py` that accepts delegated send requests (`path`, `chunk_size`), executes them over the already-open serial handle without dropping the port, logs the transfer in the terminal, and streams progress + exit status back to the caller.
+  - Update `tools/oaxf_send.py` to try the proxy first and fall back transparently to opening the serial port directly when `oasis_term.py` is not running.
+
+---
+
+## 5. Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
@@ -136,7 +162,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ---
 
-## 5. Additional Memory Savings (If Needed)
+## 6. Additional Memory Savings (If Needed)
 
 Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **17,848 B / 27.2%** slack above the 4 KB minimum stack).
 
@@ -151,7 +177,7 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 ---
 
-## 6. Intentionally Kept Inline / Out of Scope
+## 7. Intentionally Kept Inline / Out of Scope
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
 - **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
