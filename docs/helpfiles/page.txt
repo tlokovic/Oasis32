@@ -1,0 +1,51 @@
+page (DOS installed tool)
+=========================
+
+USAGE
+-----
+  page [--wrap | --wordwrap] <file>
+
+DESCRIPTION
+-----------
+Opens a regular file in a fullscreen 80x60 interactive text pager (rows
+0..58 for the file viewport, reverse-video row 59 for the status bar).
+Validates that <file> exists and is a regular file before leaving the DOS
+shell. Supports files larger than RAM via a 64 KB sliding window over
+OasisFS.
+
+OPTIONS
+-------
+  (default)    Truncate lines at column 80 with horizontal scrolling.
+  --wrap       Hard-wrap lines by character at column 80.
+  --wordwrap   Wrap lines on whitespace (space/tab) at column 80, falling
+               back to character wrap for words longer than 80 columns.
+
+CONTROLS
+--------
+  Up / Down           Scroll 1 visual row
+  Page Up / Down      Scroll half screen (29 visual rows)
+  Left / Right        Scroll 1 column horizontally (default mode only)
+  Shift+Left / Right  Scroll 8 columns horizontally (default mode only)
+  Home / End          Jump to top / bottom of file
+  Esc                 Quit and return to Oasis32 DOS
+
+DISPLAY NOTES
+-------------
+- Status bar (row 59) shows the filename argument verbatim on the left
+  (left-truncated with "..." if long) and "N of M, Q%" on the right, where
+  N is the last visible byte on screen and M is total file size.
+- Special characters: '\n' ends a line (no visible glyph), '\t' renders as
+  CP437 0x1A (right arrow), '\r' renders as 0x19 (down arrow), and other
+  non-printable bytes render as '?'.
+
+EXAMPLES
+--------
+  page readme.txt
+  page --wordwrap /dos/helpfiles/dos.txt
+  page --wrap notes.txt
+
+SEE ALSO
+--------
+  `help commands`
+  `help cat`
+  `help help`

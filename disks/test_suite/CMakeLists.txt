@@ -29,6 +29,8 @@ oasis32_add_disk_executable(test_suite
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_unit_test.S"
     "${CMAKE_SOURCE_DIR}/internal/bios/src/sd_csd.S"
     "${CMAKE_SOURCE_DIR}/internal/bios/src/sd_csd_test.S"
+    "${CMAKE_SOURCE_DIR}/disks/dos/install/page/page_layout.S"
+    "${CMAKE_SOURCE_DIR}/disks/dos/install/page/page_layout_test.S"
     # Tier 2 — Destructive SD/hardware integration tests (safety-gated)
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_sd_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_sd_test.S"

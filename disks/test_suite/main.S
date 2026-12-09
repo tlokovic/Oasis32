@@ -88,6 +88,7 @@ test_suite_main:
     call    test_glob_unit
     call    test_oafs_unit
     call    test_sd_csd_unit
+    call    test_page_layout_unit
 
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive disk/hardware integration tests (safety-gated)

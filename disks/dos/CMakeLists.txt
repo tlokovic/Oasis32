@@ -29,6 +29,7 @@ add_subdirectory(install/help)
 add_subdirectory(install/ls)
 add_subdirectory(install/mkdir)
 add_subdirectory(install/mv)
+add_subdirectory(install/page)
 add_subdirectory(install/rm)
 add_subdirectory(install/rmdir)
 add_subdirectory(install/serialstat)
@@ -76,6 +77,7 @@ oasis32_add_install_bundle(
         "/dos/bin/ls|$<TARGET_FILE_DIR:ls-oasis32-exe>/ls.oasis32-exe"
         "/dos/bin/mkdir|$<TARGET_FILE_DIR:mkdir-oasis32-exe>/mkdir.oasis32-exe"
         "/dos/bin/mv|$<TARGET_FILE_DIR:mv-oasis32-exe>/mv.oasis32-exe"
+        "/dos/bin/page|$<TARGET_FILE_DIR:page-oasis32-exe>/page.oasis32-exe"
         "/dos/bin/rm|$<TARGET_FILE_DIR:rm-oasis32-exe>/rm.oasis32-exe"
         "/dos/bin/rmdir|$<TARGET_FILE_DIR:rmdir-oasis32-exe>/rmdir.oasis32-exe"
         "/dos/bin/serialstat|$<TARGET_FILE_DIR:serialstat-oasis32-exe>/serialstat.oasis32-exe"
@@ -99,6 +101,7 @@ oasis32_add_install_bundle(
         ls-oasis32-exe
         mkdir-oasis32-exe
         mv-oasis32-exe
+        page-oasis32-exe
         rm-oasis32-exe
         rmdir-oasis32-exe
         serialstat-oasis32-exe

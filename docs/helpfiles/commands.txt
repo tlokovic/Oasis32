@@ -25,6 +25,7 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
   `help ls`         List directory entries (`ls [-l] [path]`)
   `help mkdir`      Create a subdirectory
   `help mv`         Move or rename files or directories (`mv <src ...> <dst>`)
+  `help page`       Interactive fullscreen text file pager (Esc to quit)
   `help rm`         Delete files or directory trees (`rm [-r] <path ...>`)
   `help rmdir`      Remove an empty subdirectory
   `help serialstat` Display or reset BIOS serial health counters

@@ -38,18 +38,24 @@ Code drift, doc/code mismatches, naming inconsistencies, and small non-behaviora
 
 On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and `/dos/bin/help` currently streams topics to the console. Remaining steps to finish the interactive viewing pipeline:
 
-- [ ] **`page` cold DOS executable text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
-  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>` *(note: revisit a shared CLI argument-parsing library across tools)*. Validate that `<file>` exists and is a regular file before disabling the DOS GUI; on error, print a message to the DOS console and exit non-zero.
+- [x] **`page` pure layout, wrapping & status-bar core (`disks/dos/install/page/page_layout.S` + Tier 1 unit tests)**
+  - Pure zero-I/O, zero-`.bss` routines testable in `disks/test_suite` Tier 1:
+    - `page_render_row(buf, buf_len, row_start, mode, hscroll, out_row80)` -> `next_row_offset` (`truncate`, `--wrap`, `--wordwrap`; `\n` ends line without drawing a glyph and an immediately following `\n` after an exact 80-col wrapped row is consumed; `\t` → `0x1A`, `\r` → `0x19`, other non-printable → `'?'`).
+    - `page_prev_row(buf, buf_len, row_start, mode)` -> `prev_row_offset` (scans back to preceding `\n` and wraps forward to find exact previous visual-row start).
+    - `page_format_status(out_row80, filename_cstr, shown_bytes, total_bytes)` (verbatim filename with left/right truncation, overflow-safe `N of M, Q%`, `0 of 0, 100%` for 0-byte files).
+  - Add Tier 1 unit tests (`page_layout_test.S`) wired into `disks/test_suite/`.
+- [x] **`page` cold DOS executable text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
+  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>`. Validates that `<file>` exists and is a regular file before disabling the DOS GUI; on error, prints a message to the DOS console and exits non-zero.
   - **Wrapping modes:**
-    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling.
+    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling (`1` col per press; `Shift+Left`/`Shift+Right` `8` cols).
     - **`--wrap`:** Hard-wrap by character at column 80.
     - **`--wordwrap`:** Wrap on whitespace at column 80.
   - **UI (80×60 text mode, DOS GUI disabled):**
-    - **Rows 0–58 (59 rows):** Scrollable file viewport.
-    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (`argv[1]`, not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (so page 1 shows the percentage already on screen and EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat`).
-  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (horizontal scroll in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
-  - **Special character glyphs (all defined as configurable constants):** `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), `\n` → `0x1B` (27, left arrow at line end), other non-printable bytes → `'?'`.
-  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
+    - **Rows 0–58 (59 rows):** Scrollable file viewport. Standard `less` EOF clamping (stop scrolling down once the last visual row reaches row 58; `<= 59`-row files do not scroll).
+    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (`0 of 0, 100%` for 0-byte files; EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat`).
+  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (`1` col; `Shift+Left`/`Right` `8` cols in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
+  - **Special character glyphs (configurable constants in `page_layout.h`):** `\n` ends line (no visible glyph so 80-col helpfiles don't wrap onto extra lines), `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), other non-printable bytes → `'?'`.
+  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported, delegating visual-row breaks to `page_layout.S`.
 - [ ] **Add empty directories `/tmp` and `/bin` to the install filesystem**
   - Declare `/tmp` and `/bin` in `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle` `DIRS`) so `format`/`reinstall` ensures both standard directories exist on the user volume without touching any existing files inside them.
 - [ ] **File-backed command queue (`/tmp/cmdq.txt`) in `Oasis32 DOS` (see `docs/future/Subprocess.md`)**
