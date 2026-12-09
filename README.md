@@ -23,8 +23,8 @@ Oasis32 comes with a complete [on-system ASCII reference manual](docs/helpfiles/
 * **Zero-Overhead 640×480 @ 60 Hz Monochrome HDMI Video:** Dedicated Core 1 video coprocessor compositing a 1bpp bitmap framebuffer, 80×60 CP437 text overlay, customizable 8×8 font, and 16 masked hardware sprites with no mode switching (see [Video Capabilities](#video-capabilities) below).
 * **Clean `ecall` BIOS ABI:** Flash-resident BIOS isolates RP2350 hardware behind stable syscalls for USB keyboard/mouse, hot-swappable SD card block I/O, 921,600 baud USB-C serial, text console, microsecond timer, VSYNC, status LEDs, piezo audio, and an extensible OS syscall hook.
 * **Classic Removable-Disk Boot Model:** No built-in OS—insert an SD card with a bootable image to launch standalone demos, utilities, games, or an OS directly.
-* **`OasisFS` & `Oasis32 DOS`:** Custom block-chained hierarchical filesystem (`lib/oafs`, ~1 KB write-through RAM footprint) paired with a split-pane resident DOS shell (`disks/dos`), file/disk utilities, live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
-* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards via CMake `send_*` targets, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console (`tools/oasis_term.py`) with auto-reconnect, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so CMake `send_*` targets coexist seamlessly with an open terminal.
+* **`OasisFS` & `Oasis32 DOS`:** Custom hierarchical filesystem (`lib/oafs`) paired with a split-pane resident DOS shell (`disks/dos`), file/disk utilities, live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
+* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards via CMake `send_*` targets, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`tools/oasis_term.py`](docs/OasisTerm.md)) with auto-reconnect, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so CMake `send_*` targets coexist seamlessly with an open terminal.
 * **Built-In Automated Testing:** On-device two-tier test suite ([`disks/test_suite`](disks/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS` integration tests, plus host-side Python unit tests for `oaxf_core` and `oasis_term`.
 
 ## Video Capabilities
@@ -81,6 +81,7 @@ Oasis32/
     * **The RISC-V ELF psABI Specification (ILP32):** [PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
 * **Host tooling & project roadmaps (Markdown)**
   * [docs/Building.md](docs/Building.md) — Host-side cross-compiling, CMake/CLI workflows, DOS install-bundle packaging, and `tools/oaxf_*.py` serial transfer tools.
+  * [docs/OasisTerm.md](docs/OasisTerm.md) — Host desktop CP437 serial console (`tools/oasis_term.py`), drag-and-drop OAXF send, auto-receive, and CMake TCP proxy usage.
   * [docs/FutureWork.md](docs/FutureWork.md), [docs/SelfHosting.md](docs/SelfHosting.md), [docs/Subprocess.md](docs/Subprocess.md) — Roadmaps and design notes.
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
