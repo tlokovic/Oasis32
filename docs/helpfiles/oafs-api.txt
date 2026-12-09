@@ -187,8 +187,8 @@ oafs_dir_set_type
 oafs_set_log_level
   Inputs:   a0 = level (0=NONE, 1=ERROR, 2=OPS, 3=IO)
   Outputs:  a0 = ERR_OK or ERR_INVALID_ARG
-  Notes:    Controls serial debug output (BIOS_SERIAL_WRITE). No-op when
-            lib/oafs is built with OAFS_DISABLE_LOGGING.
+  Notes:    Controls serial debug output (BIOS_SERIAL_WRITE). Default is
+            OAFS_LOG_NONE (0). No-op when built with OAFS_DISABLE_LOGGING.
 
 
 SEE ALSO

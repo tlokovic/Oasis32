@@ -22,8 +22,8 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
   - Added Tier 1 RAM-only unit tests in `internal/bios/src/sd_csd_test.S` (`test_sd_csd_unit`) wired into `disks/test_suite/`.
 - [x] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`)**
   - Fixed `payload_size + 32` wrap-around via overflow-free `file_size - 32` subtraction and unified both boot-image (`"OA32"`) and DOS-executable (`"OAEX"`) header validation into pure leaf `dos_validate_img_header(hdr_ptr, file_size, is_exe)` (`lib/dos/src/dos_img_hdr.S`), with 20 Tier 1 unit tests in `lib/dos/src/dos_util_test.S`.
-- [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
-  - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
+- [x] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
+  - Set `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_NONE (0)` in `lib/oafs/include/oafs.h` (matching `oafs_log.S:11`) and documented the default in `docs/helpfiles/oafs-api.txt` so DOS and cold tools stay silent on serial unless a caller opts in via `oafs_set_log_level`.
 
 ---
 
