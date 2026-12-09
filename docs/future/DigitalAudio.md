@@ -1,7 +1,7 @@
 # Oasis32 Digital PCM Audio — BIOS ABI & File Format Proposal
 
 **Status:** Design proposal (not yet implemented).  
-**Related:** [`docs/helpfiles/bios-audio.txt`](helpfiles/bios-audio.txt), [`docs/FutureWork.md`](FutureWork.md)
+**Related:** [`docs/helpfiles/bios-audio.txt`](../helpfiles/bios-audio.txt), [`TASKS.md`](../../TASKS.md)
 
 ---
 

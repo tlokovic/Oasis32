@@ -1,6 +1,9 @@
 PCM-FORMAT (Oasis32 8-Bit PCM Audio Format)
 ===========================================
 
+[STATUS: SPECULATIVE -- This format is a future design draft and is not yet
+implemented or bundled into the on-system Oasis32 helpfiles.]
+
 The Oasis32 PCM audio format stores uncompressed 8-bit mono linear PCM audio
 samples for direct playback on Oasis32's 8-bit PWM audio output.
 Conventionally, files use the .oasis32-pcm extension on the host and .pcm on

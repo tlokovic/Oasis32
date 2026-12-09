@@ -430,7 +430,8 @@ trap_fault:
     j       1b
 .size trap_fault, . - trap_fault
 
-/* trap_print_hex32(a0 = uint32_t): prints 8 uppercase hex digits via uart0_write */
+/* trap_print_hex32(a0 = uint32_t): prints 8 uppercase hex digits via uart0_write
+ * (called from fault handler; must stay direct MMIO and must not ecall) */
 .type trap_print_hex32, @function
 trap_print_hex32:
     addi    sp, sp, -16

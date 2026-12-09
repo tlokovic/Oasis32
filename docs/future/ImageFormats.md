@@ -1,7 +1,7 @@
 # Oasis32 1bpp Image Format Options
 
 **Status:** Design notes (not yet implemented).  
-**Related:** [`docs/helpfiles/video.txt`](helpfiles/video.txt), [`docs/DigitalAudio.md`](DigitalAudio.md)
+**Related:** [`docs/helpfiles/video.txt`](../helpfiles/video.txt), [`docs/future/DigitalAudio.md`](DigitalAudio.md)
 
 ---
 

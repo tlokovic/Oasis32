@@ -33,7 +33,7 @@
 #include "strings.h"
 
 /* ----------------------------------------------------------------------------
- * 80x60 UI Geometry Constants (matching docs/FutureWork.md mockup)
+ * 80x60 UI Geometry Constants
  * ---------------------------------------------------------------------------- */
 #define PICKER_BOX_X            13
 #define PICKER_BOX_Y            6

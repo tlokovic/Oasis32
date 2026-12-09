@@ -1,17 +1,12 @@
-# Oasis32 Future Work & Cleanup Roadmap
+# Oasis32 In-Flight Task Tracking
 
-This document tracks remaining engineering improvements, testability/decomposition refactorings, code-size optimizations, latent bugs, and upcoming features across the codebase—ordered in recommended execution sequence.
+This document tracks ongoing and upcoming engineering improvements,
+testability/decomposition refactorings, code-size optimizations, latent bugs, and upcoming features for Oasis32.
 
-**Guiding priorities:** **Reliability/Testability > Code Size (512 KB RAM total; 64 KB DOS budget) >> Code Reuse.**
+Our guiding priorities are Reliability/Testability first, RAM code size a
+close second, runtime third, and code reuse a distant fourth.
 
 *(For completed test-suite architecture and conventions, see `disks/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
-
-**Recommended sequence** (tackle incrementally, with manual verification after each step):
-1. **Latent bugs** (Section 1): Fix the 4 remaining small bugs / validation drift items.
-2. **Help system completion & command queue** (Section 2): Add `page`, `/tmp` + `/bin` dirs, `/tmp/cmdq.txt`, and wire `/dos/bin/help` to tail-call delegate to `page`.
-3. **Remaining features & tooling** (Section 3): Add `sysinfo` and expanded BIOS digital audio ABI, plus the Windows serial console & OAXF companion (Section 4), pulling opportunistically from **Section 5** whenever modifying a subsystem.
-
----
 
 ## 1. Latent Bugs & Validation Drift
 
@@ -51,7 +46,7 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
   - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported. When scrolling backward, scan back to the preceding `\n` within the window and wrap forward to determine exact visual-row breaks (falling back to the window boundary for pathologically long lines with no `\n`).
 - [ ] **Add empty directories `/tmp` and `/bin` to the install filesystem**
   - Declare `/tmp` and `/bin` in `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle` `DIRS`) so `format`/`reinstall` ensures both standard directories exist on the user volume without touching any existing files inside them.
-- [ ] **File-backed command queue (`/tmp/cmdq.txt`) in `Oasis32 DOS` (see `docs/Subprocess.md`)**
+- [ ] **File-backed command queue (`/tmp/cmdq.txt`) in `Oasis32 DOS` (see `docs/future/Subprocess.md`)**
   - Standard queue file at `/tmp/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any DOS executable (e.g., a compiler chaining `asm` + `rm`, or a cold script runner) can create or append lines to `/tmp/cmdq.txt` at any time.
   - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/tmp/cmdq.txt`.
     - **On non-zero exit status:** Delete/clear `/tmp/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
@@ -72,8 +67,8 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
 - [ ] **`sysinfo` cold DOS executable (on-machine version & memory layout inspector)**
   - Implement `/dos/bin/sysinfo` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
   - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `DOS_EXE_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
-- [ ] **Design expanded BIOS ABI calls for audio (`BIOS_BLK_AUDIO`, `0x60`–`0x6F`, see `docs/DigitalAudio.md`)**
-  - Currently only `BIOS_AUDIO_TONE` (`0x60`, single square-wave piezo frequency) exists. Implement 8-bit PWM-DAC digital PCM playback (one-shot and/or streaming) per `docs/DigitalAudio.md`.
+- [ ] **Design expanded BIOS ABI calls for audio (`BIOS_BLK_AUDIO`, `0x60`–`0x6F`, see `docs/future/DigitalAudio.md`)**
+  - Currently only `BIOS_AUDIO_TONE` (`0x60`, single square-wave piezo frequency) exists. Implement 8-bit PWM-DAC digital PCM playback (one-shot and/or streaming) per `docs/future/DigitalAudio.md`.
 
 ---
 
@@ -195,12 +190,3 @@ When working on RAM/code-size changes, be sure to use the build-time size report
   - `launch_io_buf` (512 B) + `launch_path_buf` (256 B) and `cmd_io_buf` (516 B) + `cmd_path_buf` (256 B) are never live simultaneously.
 - [ ] **Revisit DOS scrollback buffer size (`dos_sb_buf`)**
   - Total DOS `.bss` is ~23.5 KB (`dos_sb_buf` alone is 16,000 B = 200 × 80 rows).
-
----
-
-## 7. Intentionally Kept Inline / Out of Scope
-
-Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
-- **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
-- **Hard real-time / special-ABI paths:** Core 1 scanline hot path (`video.S:core1_video_entry`), trap/IRQ entry glue (`abi_dispatch.S`), DOS VRAM PIC trampoline (`launch.S:dos_tramp_start..end`), and `dos_exe_invoke`.
-- **Small specialized formatters & thin glue:** `main.S:boot_text_print_u8_dec`, `abi_dispatch.S:trap_print_hex32` (fault handler must not `ecall`), `disks/dos/main.S`, `syscall.S` dispatch table, `ui.S` key-event router, simple `cmd.S` built-ins (`pwd`, `cd`, `restart`), and trivial inline bounds checks / leaf copy loops.

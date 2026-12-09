@@ -1,6 +1,9 @@
 IMG-FORMAT (Oasis32 1bpp Image Binary Format)
 =============================================
 
+[STATUS: SPECULATIVE -- This format is a future design draft and is not yet
+implemented or bundled into the on-system Oasis32 helpfiles.]
+
 The Oasis32 image format stores an uncompressed 1-bit-per-pixel monochrome
 bitmap matching the native pixel layout of Oasis32 Video RAM (`help video`).
 Conventionally, files use the .oasis32-img extension on the host and .img on

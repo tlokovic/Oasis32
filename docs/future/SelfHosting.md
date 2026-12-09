@@ -121,5 +121,5 @@ From `internal/bios/include/bios_config.h`, `SPI0` runs at **12.60 MHz** (`126 M
    - Establish a standard scratch directory (e.g., `/tmp`) for editor spill files and compiler intermediate `.s` outputs so working directories stay clean.
 4. **Optional `oafs_file_seek_lba` Helper in `lib/oafs` (defer until needed):**
    - Only needed if the editor adopts a piece-table + sparse-LBA-index design; `oafs_file_open_lba` currently requires `prev_lba == 0 && file_offset == 0`.
-5. **High-Payoff Items in `docs/FutureWork.md`:**
+5. **High-Payoff Items in `TASKS.md`:**
    - **Unified `disks/test_suite` + ABI-checking trampoline (Section 1):** Fast RAM-only unit tests will be invaluable once building lexers, expression evaluators, symbol tables, and RV32 encoders in assembly.

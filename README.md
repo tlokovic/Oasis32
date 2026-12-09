@@ -82,7 +82,8 @@ Oasis32/
 * **Host tooling & project roadmaps (Markdown)**
   * [docs/Building.md](docs/Building.md) — Host-side cross-compiling, CMake/CLI workflows, DOS install-bundle packaging, and `tools/oaxf_*.py` serial transfer tools.
   * [docs/OasisTerm.md](docs/OasisTerm.md) — Host desktop CP437 serial console (`tools/oasis_term.py`), drag-and-drop OAXF send, auto-receive, and CMake TCP proxy usage.
-  * [docs/FutureWork.md](docs/FutureWork.md), [docs/SelfHosting.md](docs/SelfHosting.md), [docs/Subprocess.md](docs/Subprocess.md) — Roadmaps and design notes.
+  * [TASKS.md](TASKS.md) — In-flight engineering tasks, bugs, and upcoming features.
+  * [docs/future/](docs/future/) — Speculative/future design notes ([SelfHosting.md](docs/future/SelfHosting.md), [Subprocess.md](docs/future/Subprocess.md), [DigitalAudio.md](docs/future/DigitalAudio.md), [ImageFormats.md](docs/future/ImageFormats.md)).
 * **Internal documentation (for working on the hardware or BIOS)**
   * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
   * [internal/docs/BootBehavior.md](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.

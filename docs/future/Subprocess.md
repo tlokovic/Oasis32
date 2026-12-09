@@ -23,7 +23,7 @@ This document surveys the main architectural options that fit Oasis32's single-r
 - On each line, DOS performs argument substitution, invokes the command through its normal launcher, and aborts on non-zero exit status if configured.
 
 ### Trade-Offs
-- **Minimal batch scripts (CP/M / early `.BAT` level):** Fits comfortably inside the 64 KB DOS budget (~1–2 KB code + <1 KB `.bss`), especially after reclaiming RAM per `docs/FutureWork.md`.
+- **Minimal batch scripts (CP/M / early `.BAT` level):** Fits comfortably inside the 64 KB DOS budget (~1–2 KB code + <1 KB `.bss`), especially after reclaiming RAM per `TASKS.md`.
 - **Moderate scripting (variables, conditionals, loops, string ops):** Quickly adds 5–10+ KB of resident code and `.bss`. Every added feature permanently taxes resident DOS RAM (potentially forcing the DOS reservation above 64 KB).
 - **Delegation limitation:** A user program cannot invoke a script or another program; the user must remember to run a top-level wrapper script (e.g., `build foo.m`) instead of invoking the compiler directly.
 
