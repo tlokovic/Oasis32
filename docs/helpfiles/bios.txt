@@ -33,7 +33,7 @@ Stack, Pointer, and Concurrency Rules:
   BIOS_SYS_SET_OS_ECALL_HANDLER must lie within User SRAM [0x2000_0000,
   0x2007_2000). Out-of-range pointers return ERR_INVALID_ARG (-2).
 - Background I/O: display refresh and keyboard/mouse capture remain active
-  during all BIOS calls, including blocking waits and SD block I/O.
+  during all BIOS calls, including blocking waits and disk block I/O.
 
 
 2. RETURN VALUES AND ERROR CODES
@@ -59,8 +59,8 @@ Standard Error Codes (include/abi/bios_abi.h):
                           User SRAM.
   ERR_EMPTY           -3  Non-blocking read found no data/event available.
   ERR_BUSY            -4  Non-blocking write could not proceed (buffer full).
-  ERR_IO              -5  Hardware/peripheral I/O error (e.g., SD timeout or
-                          CRC failure).
+  ERR_IO              -5  Hardware/peripheral I/O error (e.g., disk timeout
+                          or CRC failure).
   ERR_NO_DEVICE       -6  Removable device absent or not yet initialized.
 
 Exceptions to the Signed Return Convention:
@@ -89,7 +89,7 @@ IDs in any block (including 0x90-0xFF) return ERR_UNSUPPORTED (-1).
   0x10-0x1F  BIOS_BLK_SERIAL  Serial Port       `help bios-serial`
   0x20-0x2F  BIOS_BLK_VIDEO   Video / VSYNC     `help bios-video`
   0x30-0x3F  BIOS_BLK_INPUT   Keyboard & Mouse  `help bios-input`
-  0x40-0x4F  BIOS_BLK_SD      SD Card Storage   `help bios-sd`
+  0x40-0x4F  BIOS_BLK_SD      Disk Storage      `help bios-sd`
   0x50-0x5F  BIOS_BLK_TIME    Monotonic Timer   `help bios-time`
   0x60-0x6F  BIOS_BLK_AUDIO   Piezo Audio       `help bios-audio`
   0x70-0x7F  BIOS_BLK_LED     Status LEDs       `help bios-led`

@@ -7,9 +7,9 @@ USAGE
 
 DESCRIPTION
 -----------
-Formats the OasisFS user volume starting at LBA 65536 on the inserted SD
-card and installs the /dos directory tree from the read-only install volume
-at LBA 128..65535. The reserved system region (LBA 0..65535, containing the
+Formats the OasisFS user volume starting at LBA 65536 on the inserted disk
+and installs the /dos directory tree from the read-only install volume at
+LBA 128..65535. The reserved system region (LBA 0..65535, containing the
 DOS kernel and install volume) is preserved untouched.
 
 OPTIONS

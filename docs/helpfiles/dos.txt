@@ -13,16 +13,16 @@ Oasis32 DOS runs single-threaded in the bottom 64 KB of User SRAM
 (0x2000_0000-0x2000_FFFF), leaving 392 KB (0x2001_0000-0x2007_1FFF) for
 loaded executables (`help memmap`, `help dos-abi`, `help exe-format`).
 
-On an SD card, Oasis32 DOS uses three fixed regions:
+On a disk, Oasis32 DOS uses three fixed regions:
 
   LBA Range         Sectors     Size       Contents
   ----------------  ----------  ---------  ----------------------------------
   0..127            128         64 KB      Resident DOS kernel (boot image)
   128..65535        65,408      ~31.94 MB  Read-only install volume (OAFS v1)
-  65536..card-1     remainder   rest       Read/write user volume (OAFS v1)
+  65536..disk-1     remainder   rest       Read/write user volume (OAFS v1)
 
 - Resident kernel (LBA 0..127): contains the shell core and built-in
-  commands so a blank or unformatted SD card can always be formatted and
+  commands so a blank or unformatted disk can always be formatted and
   bootstrapped.
 - Install volume (LBA 128..65535): a standard read-only OasisFS volume
   holding the /dos tree (/dos/assets, /dos/helpfiles, /dos/bin). Upgrading

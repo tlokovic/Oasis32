@@ -925,7 +925,7 @@ dos_tramp_start:
 13:
     j       13b
 
-str_tr_sd:          .asciz "\r\nOasis32 DOS ERROR: SD read failed while loading .boot image.\r\n"
+str_tr_sd:          .asciz "\r\nOasis32 DOS ERROR: Disk read failed while loading .boot image.\r\n"
 str_tr_chain:       .asciz "\r\nOasis32 DOS ERROR: Corrupt OasisFS chain while loading .boot image.\r\n"
 str_tr_crc:         .asciz "\r\nOasis32 DOS ERROR: CRC-32 mismatch while loading .boot image.\r\n"
 str_tr_reboot:      .asciz "\nPress any key to reboot...\n"

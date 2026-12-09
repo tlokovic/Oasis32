@@ -3,7 +3,7 @@ BOOT-FORMAT (Oasis32 Boot Image Binary Format)
 
 Oasis32 bootable programs use a raw binary boot image format (conventionally
 .oasis32-boot on the host, or .boot on OasisFS), stored starting at LBA 0 on
-a bootable SD card or loaded from disk via `restart` (`help restart`).
+a bootable disk or loaded from disk via `restart` (`help restart`).
 Non-bootable disks and OS-loaded executables (`help exe-format`) do not use
 this format.
 
@@ -40,10 +40,10 @@ Field Descriptions:
 Note: .bss is not encoded in the boot header; _start must zero it.
 
 
-2. SD CARD SECTOR MAPPING
--------------------------
+2. DISK SECTOR MAPPING
+----------------------
 
-On an SD card (512-byte sectors), a boot image starts at LBA 0 with no
+On a disk (512-byte sectors), a boot image starts at LBA 0 with no
 partition table or filesystem wrapper:
 
   LBA 0 (512 B):  [ 32-byte Boot Header ][ Payload bytes 0..479 (<= 480 B) ]
@@ -62,7 +62,7 @@ partition table or filesystem wrapper:
 3. VALIDATION RULES
 -------------------
 
-Before jumping to entry_addr or writing a boot image to SD, the bootloader
+Before jumping to entry_addr or writing a boot image to disk, the bootloader
 checks all of the following and halts with an error if any check fails:
 1. magic == BOOT_HEADER_MAGIC (0x3233_414F, ASCII "OA32").
 2. payload_size > 0.
@@ -70,7 +70,7 @@ checks all of the following and halts with an error if any check fails:
    payload_size <= USER_STACK_TOP - load_addr (no wrap-around).
 4. entry_addr >= USER_RAM_BASE, entry_addr < USER_STACK_TOP, and
    (entry_addr & 1) == 0 (2-byte aligned).
-5. For SD operations, required sectors do not exceed reported card capacity.
+5. For disk operations, required sectors do not exceed reported disk capacity.
 6. Computed IEEE 802.3 CRC-32 over the payload matches header crc32.
 
 

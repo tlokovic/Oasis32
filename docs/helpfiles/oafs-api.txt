@@ -49,7 +49,7 @@ Aliasing rules (multiple readers OR single writer):
   ERR_OK                  0  Success (from bios_abi.h)
   ERR_INVALID_ARG        -2  Bad pointer/align, filename/label, flags, whence
   ERR_IO                 -5  BIOS_SD_READ or BIOS_SD_WRITE failed
-  ERR_NO_DEVICE          -6  No SD card seated or card not initialized
+  ERR_NO_DEVICE          -6  No disk seated or disk not initialized
   OAFS_ERR_NOT_OAFS     -16  Superblock failed magic, version, or bounds check
   OAFS_ERR_NOT_FOUND    -17  No matching entry, or directory iteration EOF
   OAFS_ERR_EXISTS       -18  Active entry with that name already exists

@@ -2,7 +2,7 @@ OASIS32 BOOT PROCESS AND BOOTLOADER
 ===================================
 
 Oasis32 boots standalone programs packaged in the boot image format
-(`help boot-format`, magic "OA32") from either an SD card (starting at LBA 0)
+(`help boot-format`, magic "OA32") from either a disk (starting at LBA 0)
 or the serial port (via OAXF v1; `help oaxf-protocol`).
 
 
@@ -11,12 +11,12 @@ or the serial port (via OAXF v1; `help oaxf-protocol`).
 
 Startup Sequence (Power-On / Reset):
 
-- Bootable disk inserted: if an SD card with a valid boot header at LBA 0 is
+- Bootable disk inserted: if a disk with a valid boot header at LBA 0 is
   present, the bootloader loads the payload, verifies its CRC-32, and
   launches it automatically after the startup hold window unless F1 is
   pressed. Tapping F1 during startup switches to the interactive boot menu
   after the hold window completes.
-- No disk or non-bootable disk: if no card is inserted or LBA 0 does not
+- No disk or non-bootable disk: if no disk is inserted or LBA 0 does not
   start with a valid boot header, the system enters the interactive boot
   menu.
 - Boot error: if a boot disk has an invalid header, fails to read, or fails
@@ -28,14 +28,14 @@ Interactive Boot Menu:
 Use Up/Down arrow keys to highlight an option and press Enter:
 
 - Boot from disk: loads, verifies, and launches the boot image from the
-  inserted SD card (useful if a card was inserted after reaching the menu).
+  inserted disk (useful if a disk was inserted after reaching the menu).
 - Write disk from serial: receives a boot image over the serial port
   (`help bios-serial`) via OAXF v1 (`help oaxf-protocol`), validates its
   header and CRC-32, and writes it raw starting at LBA 0 (zero-padding the
   final sector). Returns to the boot menu on success.
 - Boot from serial: receives a boot image over the serial port via OAXF v1
   directly into User SRAM, verifies its header and CRC-32, and launches it
-  without touching the SD card.
+  without touching the disk.
 
 Before the first byte of a serial transfer arrives, press ESC on either the
 Oasis32 keyboard or the serial terminal to cancel back to the menu. Once a
@@ -88,10 +88,10 @@ Peripheral and BIOS Handoff State:
   Serial Port      Active (`help bios-serial`); drain stray RX if needed
   Timer & VSYNC    Free-running since hardware reset (not reset to 0)
 
-SD Card State (Boot-Path Dependent):
-- Booted from SD: card is seated and initialized (SD_STATUS_PRESENT and
+Disk State (Boot-Path Dependent):
+- Booted from disk: disk is seated and initialized (SD_STATUS_PRESENT and
   SD_STATUS_READY are set).
-- Booted over serial: a card may or may not be inserted or initialized.
+- Booted over serial: a disk may or may not be inserted or initialized.
 - Portable programs should check BIOS_SD_STATUS and call BIOS_SD_INIT if
   SD_STATUS_READY is clear (`help bios-sd`).
 

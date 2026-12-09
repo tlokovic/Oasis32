@@ -1180,7 +1180,7 @@ str_usage_reinstall:    .asciz "Usage: reinstall\n"
 str_usage_restart:      .asciz "Usage: restart [image.boot]\n"
 
 str_fmt_ask_label:      .asciz "Enter volume label (max 31 chars, empty for none):\n"
-str_fmt_warn:           .asciz "WARNING: This will erase all OasisFS files on the SD card!\nType 'yes' to confirm:\n"
+str_fmt_warn:           .asciz "WARNING: This will erase all OasisFS files on the disk!\nType 'yes' to confirm:\n"
 str_fmt_cancelled:      .asciz "Format cancelled.\n"
 str_fmt_fs_ok:          .asciz "Filesystem creation complete.\n"
 str_fmt_ok:             .asciz "Format complete.\n"

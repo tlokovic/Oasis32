@@ -8,7 +8,7 @@ headers or padding the tail.
 
 All multi-byte integers are little-endian. The sender initiates the transfer
 with a Start Packet; the receiver paces every packet with a single control
-byte (preventing serial RX overruns during slow SD writes).
+byte (preventing serial RX overruns during slow disk writes).
 
 
 1. CONTROL CODES (RECEIVER -> SENDER)
@@ -63,7 +63,7 @@ with OAFS_BLOCK_DATA_SIZE (`help oafs-format`).
      |  +-- Loop while remaining > 0 -----------+  |
      |  | <-- Data Packet (seq, len, data, crc) |  |
      |  |     [validate seq, len, crc16]        |  |
-     |  |     [write chunk to RAM / SD / OAFS]  |  |
+     |  |     [write chunk to RAM / disk / OAFS]|  |
      |  | --> READY (next) / RETRY / CANCEL ----|  |
      |  +---------------------------------------+  |
      |                                             |

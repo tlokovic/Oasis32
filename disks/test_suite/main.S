@@ -89,15 +89,23 @@ test_suite_main:
     call    test_oafs_unit
 
     /* ------------------------------------------------------------------------
-     * Tier 2: Destructive SD/hardware integration tests (safety-gated)
+     * Tier 2: Destructive disk/hardware integration tests (safety-gated)
      * ------------------------------------------------------------------------ */
     li      a7, BIOS_SD_INIT
     ecall
     bgez    a0, .Lsd_ready
 
-    la      a0, str_skip_no_sd
+    li      t0, ERR_NO_DEVICE
+    bne     a0, t0, .Lsd_init_fail
+    la      a0, str_skip_no_disk
     call    test_skip
     j       .Ltier1_only_done
+
+.Lsd_init_fail:
+    mv      a1, a0
+    la      a0, str_fail_disk_init
+    li      a2, ERR_OK
+    j       test_fail
 
 .Lsd_ready:
     call    verify_self_boot_image
@@ -137,7 +145,8 @@ test_suite_main:
  *
  * Returns:
  *   a0 = 1 if verified (prints `[PASS] ...`)
- *   a0 = 0 if not verified or read failed (prints `[SKIP] ...`, never writes)
+ *   a0 = 0 if LBA 0 is not a test_suite image (prints `[SKIP] ...`, never writes)
+ *   (Hard-fails via `test_fail` on `BIOS_SD_READ` hardware/I/O error.)
  * ============================================================================ */
 verify_self_boot_image:
     addi    sp, sp, -16
@@ -149,10 +158,10 @@ verify_self_boot_image:
     ecall
     bgez    a0, .Lvsb_check_magic
 
-    la      a0, str_skip_lba0_read
-    call    test_skip
-    li      a0, 0
-    j       .Lvsb_ret
+    mv      a1, a0
+    la      a0, str_fail_lba0_read
+    li      a2, ERR_OK
+    j       test_fail
 
 .Lvsb_check_magic:
     la      t0, lba0_sector
@@ -210,12 +219,14 @@ str_banner:
     .asciz  "=== Oasis32 Unified Test Suite ===\n"
 str_self_boot_ok:
     .asciz  "Tier 2 gate: Self-boot LBA 0 signature verified"
-str_skip_no_sd:
-    .asciz  "Tier 2 (SD/OAFS): no SD card / BIOS_SD_INIT failed"
-str_skip_lba0_read:
-    .asciz  "Tier 2 (SD/OAFS): LBA 0 read failed"
+str_skip_no_disk:
+    .asciz  "Tier 2 (disk/OAFS): no disk detected"
+str_fail_disk_init:
+    .asciz  "Tier 2 (disk/OAFS): BIOS_SD_INIT"
+str_fail_lba0_read:
+    .asciz  "Tier 2 (disk/OAFS): LBA 0 read"
 str_skip_not_self_boot:
-    .asciz  "Tier 2 (SD/OAFS): LBA 0 is not test_suite boot image"
+    .asciz  "Tier 2 (disk/OAFS): LBA 0 is not test_suite boot image"
 str_all_passed:
     .asciz  "\n=== ALL TESTS PASSED (TIER 1 + TIER 2 + TIER 3) ===\n"
 str_tier1_passed:

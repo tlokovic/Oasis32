@@ -1599,22 +1599,22 @@ str_dvi_boot_serial:
     .asciz  "\n\n  Boot from serial (OAXF): Transmit boot image now (or ESC to cancel)...\n"
 
 str_uart_write_sd:
-    .asciz  "\nWrite SD card from serial (OAXF): Transmit boot image now\n"
+    .asciz  "\nWrite disk from serial (OAXF): Transmit boot image now\n"
 
 str_dvi_write_sd:
-    .asciz  "\n\n  Write SD card from serial (OAXF): Transmit boot image (or ESC to cancel)...\n"
+    .asciz  "\n\n  Write disk from serial (OAXF): Transmit boot image (or ESC to cancel)...\n"
 
 str_dvi_receiving:
     .asciz  "  Receiving...\n"
 
 str_msg_sd_boot:
-    .asciz  "\n\n  Booting from SD Card...\n"
+    .asciz  "\n\n  Booting from disk...\n"
 
 str_msg_sd_writing:
-    .asciz  "  CRC-32 verified. Writing image to SD Card...\n"
+    .asciz  "  CRC-32 verified. Writing image to disk...\n"
 
 str_msg_sd_write_ok:
-    .asciz  "  Boot image written successfully to SD Card.  Returning to boot menu...\n"
+    .asciz  "  Boot image written successfully to disk.  Returning to boot menu...\n"
 
 str_msg_cancelled:
     .asciz  "Cancelled.\n"
@@ -1626,16 +1626,16 @@ str_err_halted:
     .asciz  "\n  System halted. Press Reset to restart.\n"
 
 str_err_sd_init:
-    .asciz  "SD card initialization failed."
+    .asciz  "Disk initialization failed."
 
 str_err_sd_read:
-    .asciz  "SD card read error."
+    .asciz  "Disk read error."
 
 str_err_sd_write:
-    .asciz  "SD card write error."
+    .asciz  "Disk write error."
 
 str_err_sd_capacity:
-    .asciz  "Disk image exceeds SD card capacity."
+    .asciz  "Disk image exceeds disk capacity."
 
 str_err_serial_timeout:
     .asciz  "Serial transfer timed out."

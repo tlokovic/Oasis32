@@ -17,7 +17,7 @@ See `help oaxf-protocol` for the OAXF v1 wire protocol and packet formats.
 Instead of callbacks, lib/oaxf uses a turn-based blocking API:
 - Receiving (recv_begin -> loop recv_chunk): each call leaves the sender
   paused waiting for READY while the caller checks total_size or writes the
-  received chunk to RAM/SD/OAFS. The next oaxf_recv_chunk sends READY before
+  received chunk to RAM/disk/OAFS. The next oaxf_recv_chunk sends READY before
   reading the next packet (or sends final READY and returns 0 when
   remaining == 0). On any error, call oaxf_recv_cancel to transmit CANCEL.
 - Sending (send_begin -> loop send_chunk): caller pushes 1..496-byte chunks
