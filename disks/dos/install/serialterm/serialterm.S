@@ -554,7 +554,7 @@ st_render_viewport:
 /* ============================================================================
  * Internal: st_render_status_bar()
  *   Draws row 59 in reverse video:
- *     Left   (col 1)  : "921600 8N1, no flow"
+ *     Left   (col 1)  : "921600 8N1, no flow control"
  *     Center (col 35) : "[SCROLLED]" (only when st_sb_scroll > 0)
  *     Right  (col 55) : "serialterm (ESC to exit)"
  * ============================================================================ */
