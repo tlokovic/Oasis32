@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import io
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -14,8 +16,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import oaxf_core
 import oaxf_detect
 import oasis_term
+from test_oaxf_core import make_paired_serial
 
 
 class TestDetectPort(unittest.TestCase):
@@ -130,6 +134,25 @@ class TestEncodingAndFormatting(unittest.TestCase):
         self.assertEqual(oasis_term.format_byte_count(1023), "1023 B")
         self.assertEqual(oasis_term.format_byte_count(1024), "1.0 KiB")
         self.assertEqual(oasis_term.format_byte_count(1024 * 1024), "1.00 MiB")
+
+    def test_parse_drop_paths(self) -> None:
+        self.assertEqual(oasis_term.parse_drop_paths(""), [])
+        self.assertEqual(
+            oasis_term.parse_drop_paths(r"C:\tmp\foo.txt"),
+            [r"C:\tmp\foo.txt"],
+        )
+        self.assertEqual(
+            oasis_term.parse_drop_paths(r"{C:\My Docs\foo bar.txt}"),
+            [r"C:\My Docs\foo bar.txt"],
+        )
+        self.assertEqual(
+            oasis_term.parse_drop_paths(r"{C:\a b\1.bin} C:\c\2.bin"),
+            [r"C:\a b\1.bin", r"C:\c\2.bin"],
+        )
+        self.assertEqual(
+            oasis_term.parse_drop_paths("ignored", splitlist_fn=lambda _s: ("x", "y")),
+            ["x", "y"],
+        )
 
 
 class _MockSerial:
@@ -321,6 +344,192 @@ class TestSerialWorker(unittest.TestCase):
             self.assertEqual(len(handles), 2)
         finally:
             worker.stop()
+
+    def test_send_file_success_and_retry_accounting(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        seen = {"writes": 0}
+
+        def corrupt_first_start(raw: bytes) -> bytes:
+            seen["writes"] += 1
+            if seen["writes"] == 1:
+                mutated = bytearray(raw)
+                mutated[-1] ^= 0xFF
+                return bytes(mutated)
+            return raw
+
+        host_ep, dev_ep = make_paired_serial(a_to_b=corrupt_first_start)
+        host_ep.close = lambda: None  # type: ignore[attr-defined]
+
+        payload = b"Oasis32 drag-and-drop OAXF payload!\n" * 40
+        rx_sink = io.BytesIO()
+        rx_exc: list[BaseException] = []
+
+        def device_rx() -> None:
+            try:
+                total, _ = oaxf_core.recv_start_packet(
+                    dev_ep, drain_idle_s=0.01, poll_slice_s=0.01
+                )
+                oaxf_core.recv_payload(
+                    dev_ep, total, rx_sink, drain_idle_s=0.01, poll_slice_s=0.01
+                )
+            except BaseException as exc:  # pragma: no cover
+                rx_exc.append(exc)
+
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(payload)
+            tmp_path = tmp.name
+
+        rx_thread = threading.Thread(target=device_rx, daemon=True)
+        rx_thread.start()
+
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: host_ep,
+            reconnect_interval_s=0.05,
+        )
+        worker.start()
+        try:
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                    for k, v in evs
+                ),
+            )
+            worker.request_send_file(tmp_path, chunk_size=200)
+            events = self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "notice" and "OAXF Send: sent " in str(v) for k, v in evs
+                ),
+                timeout=5.0,
+            )
+            # Ensure worker returned cleanly to TERMINAL with updated counters.
+            stats_events = [v for k, v in events if k == "stats"]
+            final_stats = stats_events[-1]
+            if final_stats.state != oasis_term.WorkerState.TERMINAL:  # type: ignore[union-attr]
+                more = self._drain_until(
+                    ev_q,
+                    lambda evs: any(
+                        k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                        for k, v in evs
+                    ),
+                )
+                final_stats = [v for k, v in more if k == "stats"][-1]
+
+            self.assertEqual(final_stats.state, oasis_term.WorkerState.TERMINAL)  # type: ignore[union-attr]
+            self.assertEqual(final_stats.tx_bytes, len(payload))  # type: ignore[union-attr]
+            self.assertEqual(final_stats.tx_retries, 1)  # type: ignore[union-attr]
+        finally:
+            worker.stop()
+            rx_thread.join(timeout=3.0)
+            os.unlink(tmp_path)
+
+        if rx_exc:
+            raise rx_exc[0]
+        self.assertEqual(rx_sink.getvalue(), payload)
+
+    def test_send_file_timeout_returns_to_terminal_without_drop(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        ser = _MockSerial()
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: ser,
+            reconnect_interval_s=0.05,
+        )
+        worker._ctrl_timeout_s = 0.08
+        worker.start()
+
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(b"hello")
+            tmp_path = tmp.name
+
+        try:
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                    for k, v in evs
+                ),
+            )
+            worker.request_send_file(tmp_path)
+            events = self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "notice" and "OAXF Send failed: timed out" in str(v)
+                    for k, v in evs
+                ),
+                timeout=3.0,
+            )
+            self.assertFalse(ser.closed)
+            # Verify return to TERMINAL state
+            if not any(
+                k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                for k, v in events[-2:]
+            ):
+                self._drain_until(
+                    ev_q,
+                    lambda evs: any(
+                        k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                        for k, v in evs
+                    ),
+                )
+        finally:
+            worker.stop()
+            os.unlink(tmp_path)
+
+    def test_send_file_local_cancel(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        ser = _MockSerial()
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: ser,
+            reconnect_interval_s=0.05,
+        )
+        worker._ctrl_timeout_s = 5.0
+        worker.start()
+
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(b"cancel me")
+            tmp_path = tmp.name
+
+        try:
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                    for k, v in evs
+                ),
+            )
+            worker.request_send_file(tmp_path)
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "stats" and v.state == oasis_term.WorkerState.SENDING  # type: ignore[union-attr]
+                    for k, v in evs
+                ),
+            )
+            worker.request_cancel_transfer()
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "notice" and "cancelled locally" in str(v) for k, v in evs
+                ),
+                timeout=3.0,
+            )
+            self.assertFalse(ser.closed)
+        finally:
+            worker.stop()
+            os.unlink(tmp_path)
 
 
 if __name__ == "__main__":

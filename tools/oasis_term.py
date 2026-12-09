@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import queue
 import sys
 import threading
@@ -20,6 +21,14 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Callable
 
+from oaxf_core import (
+    CTRL_TIMEOUT_S,
+    OAXF_MAX_CHUNK,
+    OAXF_MAX_RETRIES,
+    OAXF_MAX_SIZE,
+    OaxfError,
+    send_bytes,
+)
 from oaxf_detect import (
     DEFAULT_BAUD,
     detect_oasis32_port,
@@ -54,6 +63,7 @@ class TermStats:
     baud: int = 0
     state: WorkerState = WorkerState.DISCONNECTED
     manual_disconnect: bool = False
+    progress_pct: int | None = None
     rx_bytes: int = 0
     tx_bytes: int = 0
     tx_retries: int = 0
@@ -154,6 +164,43 @@ def format_byte_count(count: int) -> str:
     return f"{count / (1024 * 1024):.2f} MiB"
 
 
+def parse_drop_paths(
+    raw: str,
+    splitlist_fn: Callable[[str], tuple[str, ...] | list[str]] | None = None,
+) -> list[str]:
+    """Parse a tkinterdnd2 `<<Drop>>` payload into a list of file paths.
+
+    Handles Tcl brace-wrapped paths containing spaces (e.g. `{C:\\My Docs\\a.txt}`).
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    if splitlist_fn is not None:
+        return [str(p) for p in splitlist_fn(raw) if str(p)]
+
+    paths: list[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        while i < n and raw[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if raw[i] == "{":
+            end = raw.find("}", i + 1)
+            if end == -1:
+                paths.append(raw[i + 1 :])
+                break
+            paths.append(raw[i + 1 : end])
+            i = end + 1
+        else:
+            start = i
+            while i < n and not raw[i].isspace():
+                i += 1
+            paths.append(raw[start:i])
+    return [p for p in paths if p]
+
+
 class SerialWorker:
     """Dedicated background thread managing the serial port and worker state."""
 
@@ -180,8 +227,11 @@ class SerialWorker:
         self._stats = TermStats(baud=baud)
         self._ser = None
         self._stop_requested = False
+        self._cancel_transfer = threading.Event()
         self._last_error: str | None = None
         self._next_reconnect_at: float = 0.0
+        self._ctrl_timeout_s: float = CTRL_TIMEOUT_S
+        self._max_retries: int = OAXF_MAX_RETRIES
         self._thread = threading.Thread(
             target=self._run,
             name="oasis-serial-worker",
@@ -192,6 +242,7 @@ class SerialWorker:
         self._thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
+        self._cancel_transfer.set()
         self._cmds.put(("stop", None))
         if self._thread.is_alive():
             self._thread.join(timeout=timeout)
@@ -200,7 +251,14 @@ class SerialWorker:
         if data:
             self._cmds.put(("tx", data))
 
+    def request_send_file(self, path: str, chunk_size: int = OAXF_MAX_CHUNK) -> None:
+        self._cmds.put(("send_file", (path, chunk_size)))
+
+    def request_cancel_transfer(self) -> None:
+        self._cancel_transfer.set()
+
     def request_disconnect(self) -> None:
+        self._cancel_transfer.set()
         self._cmds.put(("disconnect", None))
 
     def request_reconnect(self) -> None:
@@ -264,6 +322,113 @@ class SerialWorker:
                 return
             self._stats.tx_bytes += len(data)
             self._emit_stats()
+            return
+
+        if cmd == "send_file":
+            path, chunk_size = payload  # type: ignore[misc]
+            self._handle_send_file(str(path), int(chunk_size))
+            return
+
+    def _drain_serial_rx_before_oaxf(self) -> None:
+        """Discard any pending terminal RX bytes before starting an OAXF send."""
+        if self._ser is None:
+            return
+        reset_fn = getattr(self._ser, "reset_input_buffer", None)
+        if callable(reset_fn):
+            reset_fn()
+            return
+        waiting = getattr(self._ser, "in_waiting", 0) or 0
+        if waiting > 0:
+            self._ser.read(int(waiting))
+
+    def _handle_send_file(self, path: str, chunk_size: int) -> None:
+        if self._ser is None:
+            self._emit_notice("cannot send file while disconnected")
+            return
+        if self._stats.state != WorkerState.TERMINAL:
+            self._emit_notice(f"cannot send file while {self._stats.state.value}")
+            return
+        if not os.path.isfile(path):
+            self._emit_notice(f"OAXF Send failed: file not found: {path}")
+            return
+        if not (1 <= chunk_size <= OAXF_MAX_CHUNK):
+            self._emit_notice(f"OAXF Send failed: invalid chunk size {chunk_size}")
+            return
+
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as exc:
+            self._emit_notice(f"OAXF Send failed: could not read {path}: {exc}")
+            return
+
+        total = len(data)
+        if total > OAXF_MAX_SIZE:
+            self._emit_notice(f"OAXF Send failed: file too large ({total} bytes)")
+            return
+
+        name = os.path.basename(path)
+        self._cancel_transfer.clear()
+        self._stats.state = WorkerState.SENDING
+        self._stats.progress_pct = 0
+        self._emit_notice(f"OAXF Send: {name} ({total} bytes)...")
+        self._emit_stats()
+
+        last_done = 0
+        last_emitted_pct = -1
+
+        def on_progress(done: int, tot: int) -> None:
+            nonlocal last_done, last_emitted_pct
+            delta = done - last_done
+            if delta > 0:
+                self._stats.tx_bytes += delta
+                last_done = done
+            pct = 100 if tot == 0 else int((done * 100) / tot)
+            self._stats.progress_pct = pct
+            if pct != last_emitted_pct or done == tot:
+                last_emitted_pct = pct
+                self._emit_stats()
+
+        def on_retry(label: str, attempt: int, _reason: str) -> None:
+            self._stats.tx_retries += 1
+            self._emit_notice(f"OAXF Send retry #{attempt} during {label}")
+            self._emit_stats()
+
+        dropped = False
+        try:
+            self._drain_serial_rx_before_oaxf()
+            stats = send_bytes(
+                self._ser,
+                data,
+                chunk_size=chunk_size,
+                max_retries=self._max_retries,
+                ctrl_timeout_s=self._ctrl_timeout_s,
+                on_progress=on_progress,
+                on_retry=on_retry,
+                cancel_check=self._cancel_transfer.is_set,
+                clock=self._clock,
+            )
+            rate = (stats.total_bytes / stats.elapsed_s) if stats.elapsed_s > 0 else 0.0
+            self._emit_notice(
+                f"OAXF Send: sent {name} ({stats.total_bytes} bytes in "
+                f"{stats.elapsed_s:.2f} s, {rate:.0f} B/s, {stats.retries} retries)"
+            )
+        except OaxfError as exc:
+            self._emit_notice(f"OAXF Send failed: {exc}")
+        except Exception as exc:
+            dropped = True
+            self._stats.progress_pct = None
+            self._handle_serial_drop(exc)
+        finally:
+            self._cancel_transfer.clear()
+            if not dropped and self._ser is not None:
+                try:
+                    self._ser.timeout = SERIAL_READ_TIMEOUT_S
+                except Exception:
+                    pass
+                self._stats.state = WorkerState.TERMINAL
+                self._stats.progress_pct = None
+                self._emit_stats()
 
     def _drain_commands(self, wait_timeout: float = 0.0) -> None:
         if wait_timeout > 0.0:
@@ -372,12 +537,16 @@ class OasisTermApp:
         *,
         explicit_port: str | None = None,
         baud: int,
+        dnd_files_token: str | None = None,
     ) -> None:
         import tkinter as tk
+        from tkinter import filedialog
 
         self._tk = tk
+        self._filedialog = filedialog
         self._root = root
         self._baud = baud
+        self._dnd_files_token = dnd_files_token
         self._decoder = TerminalDecoder()
         self._cursor_col = 0
         self._events: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -391,6 +560,7 @@ class OasisTermApp:
         self._build_widgets()
         self._build_context_menu()
         self._bind_events()
+        self._setup_dnd()
 
         self._worker = SerialWorker(explicit_port, baud, self._events)
         self._worker.start()
@@ -468,7 +638,25 @@ class OasisTermApp:
         self._menu.add_command(label="Paste", command=self._paste_clipboard)
         self._menu.add_command(label="Clear terminal", command=self._clear_terminal)
         self._menu.add_separator()
+        self._menu.add_command(label="Send file...", command=self._send_file_dialog)
+        self._menu.add_command(label="Cancel transfer", command=self._cancel_transfer)
+        self._menu.add_separator()
         self._menu.add_command(label="Disconnect", command=self._toggle_connection)
+        self._menu_toggle_idx = 7
+
+    def _setup_dnd(self) -> None:
+        if self._dnd_files_token is None:
+            self._events.put(
+                (
+                    "notice",
+                    "[oasis_term: drag-and-drop unavailable (tkinterdnd2 not installed); "
+                    "use right-click -> Send file...]",
+                )
+            )
+            return
+        for widget in (self._root, self._text):
+            widget.drop_target_register(self._dnd_files_token)
+            widget.dnd_bind("<<Drop>>", self._on_drop)
 
     def _bind_events(self) -> None:
         self._text.bind("<KeyPress>", self._on_key_press)
@@ -516,14 +704,50 @@ class OasisTermApp:
         else:
             self._worker.request_disconnect()
 
+    def _send_file_dialog(self) -> None:
+        path = self._filedialog.askopenfilename(title="Send File via OAXF")
+        if path:
+            self._initiate_send_file(path)
+
+    def _cancel_transfer(self) -> None:
+        self._worker.request_cancel_transfer()
+
+    def _initiate_send_file(self, path: str) -> None:
+        if not os.path.isfile(path):
+            self._events.put(("notice", f"[oasis_term: not a regular file: {path}]"))
+            return
+        self._worker.request_send_file(path)
+
+    def _on_drop(self, event) -> str:
+        paths = parse_drop_paths(getattr(event, "data", ""), self._root.tk.splitlist)
+        if not paths:
+            return "break"
+        if len(paths) > 1:
+            self._events.put(
+                (
+                    "notice",
+                    f"[oasis_term: drop a single file at a time (got {len(paths)} items)]",
+                )
+            )
+            return "break"
+        self._initiate_send_file(paths[0])
+        return "break"
+
     def _on_right_click(self, event) -> str:
         tk = self._tk
         self._menu.entryconfigure(
             "Copy",
             state=tk.NORMAL if self._has_selection() else tk.DISABLED,
         )
+        can_send = self._stats.state == WorkerState.TERMINAL
+        in_transfer = self._stats.state in (WorkerState.SENDING, WorkerState.RECEIVING)
+        self._menu.entryconfigure("Send file...", state=tk.NORMAL if can_send else tk.DISABLED)
+        self._menu.entryconfigure(
+            "Cancel transfer",
+            state=tk.NORMAL if in_transfer else tk.DISABLED,
+        )
         toggle_label = "Reconnect" if self._stats.manual_disconnect else "Disconnect"
-        self._menu.entryconfigure(4, label=toggle_label)
+        self._menu.entryconfigure(self._menu_toggle_idx, label=toggle_label)
         try:
             self._menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -616,6 +840,11 @@ class OasisTermApp:
         port_label = stats.port if stats.port else "—"
         if stats.state == WorkerState.DISCONNECTED and stats.manual_disconnect:
             state_label = "Disconnected (Manual)"
+        elif (
+            stats.progress_pct is not None
+            and stats.state in (WorkerState.SENDING, WorkerState.RECEIVING)
+        ):
+            state_label = f"{stats.state.value} ({stats.progress_pct}%)"
         else:
             state_label = stats.state.value
         self._status_left.configure(
@@ -699,8 +928,21 @@ def main() -> None:
 
     import tkinter as tk
 
-    root = tk.Tk()
-    OasisTermApp(root, explicit_port=args.port, baud=baud)
+    dnd_files_token: str | None = None
+    try:
+        from tkinterdnd2 import DND_FILES, TkinterDnD  # type: ignore
+
+        root = TkinterDnD.Tk()
+        dnd_files_token = DND_FILES
+    except ImportError:
+        root = tk.Tk()
+
+    OasisTermApp(
+        root,
+        explicit_port=args.port,
+        baud=baud,
+        dnd_files_token=dnd_files_token,
+    )
     root.mainloop()
 
 

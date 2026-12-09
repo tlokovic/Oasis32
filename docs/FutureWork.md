@@ -92,8 +92,10 @@ A lightweight Windows desktop serial terminal + OAXF transfer companion (`Python
   - Extract a non-exiting `detect_oasis32_port` helper in `tools/oaxf_detect.py` for CP2102N auto-detection and ~1 s auto-reconnect polling on USB unplug/replug; manual **Disconnect / Reconnect** pauses/resumes auto-reconnect as an escape hatch for external tools.
   - Right-click context menu on the terminal (**Copy**, **Paste**, **Clear terminal**, **Disconnect / Reconnect**), plus `Ctrl+C` (copy if selection, else send `0x03`) and `Ctrl+V` paste.
   - Bottom status bar showing port, baud rate, current state, cumulative bytes sent/received, and TX/RX retry counts.
-- [ ] **Drag-and-drop OAXF Send (`tkinterdnd2`)**
-  - Dropping a file onto the window switches the serial worker from Terminal mode to OAXF Send via `oaxf_core`, logs status/progress in the terminal, updates status-bar counters, and returns to Terminal mode (reporting a clean error if Oasis32 is not listening).
+- [x] **Drag-and-drop OAXF Send (`tkinterdnd2`)**
+  - Dropping a single file onto the window (with `tkinterdnd2` when installed, plus a right-click **Send file...** fallback and **Cancel transfer** menu item) switches the serial worker from `Terminal` to `Sending`, drains pending RX bytes, and runs `oaxf_core.send_bytes(...)`.
+  - Updates live status-bar progress (`State: Sending (N%)`), `TX:` byte counter, and `tx_retries`; logs transfer start, retries, completion stats, or clean errors (e.g., 5 s timeout if Oasis32 is not listening) in the terminal and returns to `Terminal` mode without dropping the COM port.
+  - Unit-test drop-path parsing and `SerialWorker.request_send_file` (success, retry counter, timeout recovery, and local cancel) against a mock OAXF receiver in `tools/test_oasis_term.py`.
 - [ ] **Auto-detected OAXF Receive with RAM buffering & native Save As dialog**
   - Sliding-window detector in the RX stream watching for a valid 12-byte Start Packet (`"OAXF"` + `total_size` + `flags == 0` + `crc16`), with a short (~150 ms) timeout so literal `"OAXF"` in debug output flushes normally to the terminal.
   - On valid Start Packet: immediately reply `OAXF_CTRL_READY` (`0x06`) and stream the payload into an in-memory buffer on the worker thread while opening the native Windows Save As dialog (`tkinter.filedialog.asksaveasfilename`)—avoiding Oasis32's 5-second `OAXF_CTRL_TIMEOUT_US` Start Packet timeout so the user can pick a filename at leisure.
