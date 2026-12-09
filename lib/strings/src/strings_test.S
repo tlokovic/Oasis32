@@ -499,7 +499,8 @@ test_strings_unit:
     la      a2, str_s8_tok_eq3_str
     call    test_assert_streq
 
-    /* Backslash escapes & adjacent quotes: a\ b "c\"d\\e" foo"bar baz" */
+    /* Unquoted literal backslash, quoted escapes & adjacent quotes:
+     *   a\b "c\"d\\e\n\r\t\x1a\xFF" foo"bar baz" */
     la      a0, str_s_tok_esc
     la      a1, stest_buf
     li      a2, 64
@@ -507,7 +508,7 @@ test_strings_unit:
     TEST_ASSERT_NEZ a0, str_s8_tok_e1_cur
     mv      s0, a0
     la      a0, stest_buf
-    la      a1, str_s_exp_a_sp_b
+    la      a1, str_s_exp_a_bs_b
     la      a2, str_s8_tok_e1_str
     call    test_assert_streq
 
@@ -516,6 +517,7 @@ test_strings_unit:
     li      a2, 64
     TEST_CALL str_tokenize_next
     TEST_ASSERT_NEZ a0, str_s8_tok_e2_cur
+    TEST_ASSERT_EQ_IMM a1, 10, str_s8_tok_e2_len
     mv      s0, a0
     la      a0, stest_buf
     la      a1, str_s_exp_cde
@@ -532,24 +534,59 @@ test_strings_unit:
     la      a2, str_s8_tok_e3_str
     call    test_assert_streq
 
-    /* Error cases: unclosed quote, trailing escape, too long, invalid args */
+    /* Unquoted trailing backslash is literal "abc\\" (no escaping outside quotes) */
+    la      a0, str_s_tok_trail1
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_tr1
+    la      a0, stest_buf
+    la      a1, str_s_tok_trail1
+    la      a2, str_s8_tok_tr1_str
+    call    test_assert_streq
+
+    /* Error cases: unclosed quote, trailing escape in quotes, bad escapes */
     la      a0, str_s_tok_unclosed
     la      a1, stest_buf
     li      a2, 64
     TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_UNCLOSED_QUOTE, str_s8_tok_uncl
 
-    la      a0, str_s_tok_trail1
-    la      a1, stest_buf
-    li      a2, 64
-    TEST_CALL str_tokenize_next
-    TEST_ASSERT_EQ_IMM a0, STR_ERR_TRAILING_ESC, str_s8_tok_tr1
-
     la      a0, str_s_tok_trail2
     la      a1, stest_buf
     li      a2, 64
     TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_TRAILING_ESC, str_s8_tok_tr2
+
+    la      a0, str_s_tok_bad_q
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_q
+
+    la      a0, str_s_tok_bad_sp
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_sp
+
+    la      a0, str_s_tok_bad_x00
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_x00
+
+    la      a0, str_s_tok_bad_x1
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_x1
+
+    la      a0, str_s_tok_bad_xgg
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_xgg
 
     la      a0, stest_buf
     li      a1, 5
@@ -710,20 +747,32 @@ str_s_exp_mydisk:       .asciz "My Oasis Disk"
 
 str_s_tok_emptyq:       .asciz "\"\" foo \"\""
 
-str_s_tok_esc:          .asciz "a\\ b \"c\\\"d\\\\e\" foo\"bar baz\""
-str_s_exp_a_sp_b:       .asciz "a b"
-str_s_exp_cde:          .asciz "c\"d\\e"
+str_s_tok_esc:          .asciz "a\\b \"c\\\"d\\\\e\\n\\r\\t\\x1a\\xFF\" foo\"bar baz\""
+str_s_exp_a_bs_b:       .asciz "a\\b"
+str_s_exp_cde:          .asciz "c\"d\\e\n\r\t\x1a\xFF"
 str_s_exp_foobar:       .asciz "foobar baz"
 
 str_s_tok_unclosed:     .asciz "\"unclosed"
 str_s_tok_trail1:       .asciz "abc\\"
 str_s_tok_trail2:       .asciz "\"abc\\"
+str_s_tok_bad_q:        .asciz "\"\\q\""
+str_s_tok_bad_sp:       .asciz "\"\\ \""
+str_s_tok_bad_x00:      .asciz "\"\\x00\""
+str_s_tok_bad_x1:       .asciz "\"\\x1\""
+str_s_tok_bad_xgg:      .asciz "\"\\xGG\""
 str_s_tok_qempty:       .asciz "\"\""
 str_s_tok_quadq:        .asciz "\"\"\"\""
 str_s_tok_trail_ws:     .asciz "hello   \t  "
 
 /* --- Assertion Labels --- */
 str_s8_len_null:        .asciz "str_len(NULL)"
+str_s8_tok_e2_len:      .asciz "tok esc2 len"
+str_s8_tok_tr1_str:     .asciz "tok unquoted bs str"
+str_s8_tok_bad_q:       .asciz "tok bad esc \\q"
+str_s8_tok_bad_sp:      .asciz "tok bad esc \\ "
+str_s8_tok_bad_x00:     .asciz "tok bad esc \\x00"
+str_s8_tok_bad_x1:      .asciz "tok bad esc \\x1"
+str_s8_tok_bad_xgg:     .asciz "tok bad esc \\xGG"
 str_s8_len_empty:       .asciz "str_len('')"
 str_s8_len_hello:       .asciz "str_len('hello')"
 str_s8_eq_same:         .asciz "str_eq same"

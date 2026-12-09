@@ -169,6 +169,8 @@ dos_cmd_exec:
     beq     a0, t0, .Ltok_err_quote
     li      t0, STR_ERR_TRAILING_ESC
     beq     a0, t0, .Ltok_err_esc
+    li      t0, STR_ERR_BAD_ESCAPE
+    beq     a0, t0, .Ltok_err_badesc
     la      a0, str_err_arg_long
     call    dos_console_puts
     j       .Lexec_ret_err
@@ -178,6 +180,10 @@ dos_cmd_exec:
     j       .Lexec_ret_err
 .Ltok_err_esc:
     la      a0, str_err_trailing_esc
+    call    dos_console_puts
+    j       .Lexec_ret_err
+.Ltok_err_badesc:
+    la      a0, str_err_bad_esc
     call    dos_console_puts
     j       .Lexec_ret_err
 
@@ -1167,6 +1173,7 @@ str_err_too_many_args:  .asciz "Error: too many arguments (max 8).\n"
 str_err_arg_long:       .asciz "Error: argument too long.\n"
 str_err_unclosed_q:     .asciz "Syntax error: unclosed double quote.\n"
 str_err_trailing_esc:   .asciz "Syntax error: trailing backslash.\n"
+str_err_bad_esc:        .asciz "Syntax error: invalid escape sequence.\n"
 
 str_err_not_found:      .asciz "Not found.\n"
 str_err_exists:         .asciz "Already exists.\n"

@@ -83,6 +83,13 @@ Keyboard Controls (DOS UI Active):
   Ctrl+Up / Ctrl+Down   Scroll console pane one line at a time
   Enter                 Run non-empty command (disabled while exe runs)
 
+Quoting and Escaping:
+- Arguments are split on spaces and tabs. Use double quotes ("...") to
+  include spaces or escape sequences. Outside quotes, '\' is literal.
+- Inside double quotes, strictly these C-style escapes are supported:
+  \\ (backslash), \" (quote), \n (LF), \r (CR), \t (tab), and \xHH (two hex
+  digits, 0x01..0xFF; \x00 is rejected). Any other \ sequence is an error.
+
 
 3. COMMAND RESOLUTION AND EXECUTABLE TYPES
 ------------------------------------------

@@ -268,13 +268,11 @@ str_tokenize_next:
 
     bnez    t5, .Ltok_in_quote
 
-    /* Outside quotes */
+    /* Outside quotes (no backslash escaping; use "..." for spaces/escapes) */
     beq     t0, t3, .Ltok_end_scan      /* ' ' ends token */
     beq     t0, t4, .Ltok_end_scan      /* '\t' ends token */
     li      t6, 0x22                    /* '"' */
     beq     t0, t6, .Ltok_open_quote
-    li      t6, 0x5C                    /* '\' */
-    beq     t0, t6, .Ltok_escape
     j       .Ltok_emit
 
 .Ltok_open_quote:
@@ -295,9 +293,59 @@ str_tokenize_next:
     j       .Ltok_loop
 
 .Ltok_escape:
+    /* Strict C-style & \xHH escapes inside quotes only */
     addi    a0, a0, 1
     lbu     t0, 0(a0)
     beqz    t0, .Ltok_trailing_esc
+    li      t6, 0x5C                    /* '\\' -> '\' */
+    beq     t0, t6, .Ltok_emit
+    li      t6, 0x22                    /* '\"' -> '"' */
+    beq     t0, t6, .Ltok_emit
+    li      t6, 'n'
+    beq     t0, t6, .Ltok_esc_n
+    li      t6, 'r'
+    beq     t0, t6, .Ltok_esc_r
+    li      t6, 't'
+    beq     t0, t6, .Ltok_esc_t
+    li      t6, 'x'
+    beq     t0, t6, .Ltok_esc_hex
+    j       .Ltok_bad_escape
+
+.Ltok_esc_n:
+    li      t0, 0x0A
+    j       .Ltok_emit
+.Ltok_esc_r:
+    li      t0, 0x0D
+    j       .Ltok_emit
+.Ltok_esc_t:
+    li      t0, 0x09
+    j       .Ltok_emit
+
+.Ltok_esc_hex:
+    li      a3, 0                       /* accumulated byte */
+    li      a5, 2                       /* strictly 2 hex digits */
+.Ltok_hex_loop:
+    addi    a0, a0, 1
+    lbu     t0, 0(a0)
+    beqz    t0, .Ltok_bad_escape
+    addi    t6, t0, -'0'
+    li      a4, 10
+    bltu    t6, a4, .Ltok_hex_got
+    addi    t6, t0, -'A'
+    li      a4, 6
+    bltu    t6, a4, .Ltok_hex_af
+    addi    t6, t0, -'a'
+    bltu    t6, a4, .Ltok_hex_af
+    j       .Ltok_bad_escape
+.Ltok_hex_af:
+    addi    t6, t6, 10
+.Ltok_hex_got:
+    slli    a3, a3, 4
+    or      a3, a3, t6
+    addi    a5, a5, -1
+    bnez    a5, .Ltok_hex_loop
+    beqz    a3, .Ltok_bad_escape        /* reject \x00 (NUL) */
+    mv      t0, a3
 
 .Ltok_emit:
     bgeu    t2, t1, .Ltok_too_long
@@ -347,5 +395,10 @@ str_tokenize_next:
 
 .Ltok_trailing_esc:
     li      a0, STR_ERR_TRAILING_ESC
+    li      a1, 0
+    ret
+
+.Ltok_bad_escape:
+    li      a0, STR_ERR_BAD_ESCAPE
     li      a1, 0
     ret

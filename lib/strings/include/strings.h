@@ -21,11 +21,14 @@
  *   str_tokenize_next(a0=cursor, a1=out_buf, a2=out_size)
  *       -> a0=next_cursor (>0 if more tokens, 0 if last token, <0 on error/empty)
  *          a1=token_len (>=0 on success, including 0 for empty quotes "")
- *       Supports double quotes ("...") and backslash escapes (\" \\ \ ).
+ *       Supports double quotes ("...") with strict C-style escapes inside
+ *       quotes (\\ \" \n \r \t \xHH, rejecting \x00); outside quotes, '\' is
+ *       a literal character.
  *       Returns ERR_EMPTY (-3) when only whitespace/NUL remains,
  *       STR_ERR_TOO_LONG (-16) if token >= out_size,
  *       STR_ERR_UNCLOSED_QUOTE (-17) on unterminated double quote,
- *       STR_ERR_TRAILING_ESC (-18) on trailing unescaped backslash.
+ *       STR_ERR_TRAILING_ESC (-18) on trailing backslash inside quotes,
+ *       STR_ERR_BAD_ESCAPE (-19) on invalid escape sequence or \x00.
  * ============================================================================
  */
 
@@ -38,5 +41,6 @@
 #define STR_ERR_TOO_LONG            (-16)
 #define STR_ERR_UNCLOSED_QUOTE      (-17)
 #define STR_ERR_TRAILING_ESC        (-18)
+#define STR_ERR_BAD_ESCAPE          (-19)
 
 #endif /* OASIS32_LIB_STRINGS_H */

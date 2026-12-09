@@ -22,8 +22,11 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 Short-term feature and tooling additions:
 
-- [ ] **Control-character escape syntax in DOS shell or `touch` (`\n`, `\t`, etc.)**
-  - Currently `str_tokenize_next` performs shell-style literal backslash escaping (`\x` → `x`, so `\n` becomes `n`). Consider adding `$'...'` ANSI-C quoting in the tokenizer or a `-e` flag in `touch` when multi-line inline strings are needed.
+- [x] **Strict C-style & hex escape sequences inside quotes in `str_tokenize_next` (`lib/strings/`)**
+  - Outside quotes: no backslash escape processing (use `"..."` for spaces and escapes).
+  - Inside `"..."`: allow strictly `\\`, `\"`, `\n` (`0x0A`), `\r` (`0x0D`), `\t` (`0x09`), and `\xHH` (2 hex digits `0-9`/`a-f`/`A-F`, rejecting `0x00`).
+  - Trailing `\` inside quotes returns `STR_ERR_TRAILING_ESC (-18)`; any other `\c`, truncated/non-hex `\x`, or `\x00` returns `STR_ERR_BAD_ESCAPE (-19)` with a syntax error message in `disks/dos/cmd.S`.
+  - Update Tier 1 unit tests in `lib/strings/src/strings_test.S` and update `docs/helpfiles/dos.txt`.
 
 ---
 
@@ -97,7 +100,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **18,836 B / 28.7%** slack above the 4 KB minimum stack).
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **18,640 B / 28.4%** slack above the 4 KB minimum stack).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
