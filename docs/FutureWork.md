@@ -26,6 +26,10 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
   - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, DOS_EXE_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
 - [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
   - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
+- [ ] **Stale UART0 RX FIFO bytes poison `dl` / `ul` (`disks/dos/install/dl/dl.S`, `ul/ul.S`, `lib/oaxf/src/oaxf_recv.S`)**
+  - Neither `dl` nor `ul` drains stale bytes from the 32-byte PL011 UART0 RX FIFO before starting an OAXF session. Any leftover bytes (e.g., a timed-out `oaxf_send.py` Start Packet sent while Oasis32 wasn't listening, or stray terminal keystrokes once `oasis_term.py` is running) are immediately consumed as byte 0 of a Start Packet (in `dl`) or as the first control response (in `ul`).
+  - Additionally, `.Lrc_cancel_retries` in `lib/oaxf/src/oaxf_recv.S` aborts without draining trailing packet bytes, so a rejected packet leaves its tail in the RX FIFO to poison the *next* `dl`/`ul` invocation.
+  - Drain pending UART0 RX bytes (`BIOS_SERIAL_TRY_READ` until `ERR_EMPTY`) before starting `dl` and `ul` (and evaluate draining on cancel paths in `lib/oaxf/src/oaxf_recv.S`).
 
 ---
 
@@ -77,9 +81,11 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
 
 A lightweight Windows desktop serial terminal + OAXF transfer companion (`Python` + `pyserial` + stdlib `tkinter` + `tkinterdnd2`) that replaces PuTTY for Oasis32 development and coexists seamlessly with CMake `send_*` targets:
 
-- [ ] **Extract shared OAXF transfer core (`tools/oaxf_core.py`)**
-  - Factor the OAXF v1 send/receive state machines and CRC-16 out of `tools/oaxf_send.py` and `tools/oaxf_recv.py` into `tools/oaxf_core.py`, accepting an already-open `serial.Serial` handle, cancellation hook, and progress/stats callbacks.
-  - Keep `oaxf_send.py` and `oaxf_recv.py` as thin CLI wrappers with identical behavior; unit-test framing, CRC, retries, and cancel paths against an in-memory mock serial stream.
+- [x] **Extract shared OAXF transfer core (`tools/oaxf_core.py`)**
+  - Factor the OAXF v1 protocol constants, table-driven CRC-16/CCITT-FALSE, pure packet encode/parse helpers (`encode_start_packet`, `parse_start_packet`, `encode_data_packet`), and send/receive state machines out of `tools/oaxf_send.py` and `tools/oaxf_recv.py` into `tools/oaxf_core.py` (duck-typing `ser` with no `pyserial` import and leaving buffer resets to callers).
+  - Use a two-phase receive API (`recv_start_packet` + `recv_payload`, plus `send_cancel`) so `oaxf_recv.py` can check `--max-size` and open its output file before sending `READY` and `oasis_term.py` can jump straight into `recv_payload` after its sliding-window Start Packet detector matches.
+  - Expose structured exceptions (`OaxfError` / `OaxfTimeoutError` / `OaxfCancelledError` / `OaxfRetryLimitError` / `OaxfProtocolError`), `OaxfTransferStats`, and optional `on_progress`, `on_retry`, and `cancel_check` callbacks.
+  - Keep `oaxf_send.py` and `oaxf_recv.py` as thin CLI wrappers with identical behavior; unit-test framing, CRC, retries, timeouts, and cancel paths against an in-memory mock serial stream in `tools/test_oaxf_core.py` (`unittest`).
 - [ ] **CP437 terminal window, auto-reconnect, right-click menu & status bar (`tools/oasis_term.py`)**
   - Resizable `tkinter` window with a monospace CP437 `Text` widget (`BIOS_SERIAL_BAUD`, 8N1, no flow control, no local echo; `\r`/`\n`/`\t`/`\b` handled as control chars, other bytes decoded/encoded via Python's `cp437` codec).
   - Dedicated serial worker thread feeding a thread-safe queue drained by the GUI on a ~30–60 Hz timer so 921,600 baud bursts never stall widget redraws.
