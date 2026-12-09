@@ -32,6 +32,7 @@ add_subdirectory(install/mv)
 add_subdirectory(install/rm)
 add_subdirectory(install/rmdir)
 add_subdirectory(install/serialstat)
+add_subdirectory(install/serialterm)
 add_subdirectory(install/touch)
 add_subdirectory(install/ul)
 
@@ -78,6 +79,7 @@ oasis32_add_install_bundle(
         "/dos/bin/rm|$<TARGET_FILE_DIR:rm-oasis32-exe>/rm.oasis32-exe"
         "/dos/bin/rmdir|$<TARGET_FILE_DIR:rmdir-oasis32-exe>/rmdir.oasis32-exe"
         "/dos/bin/serialstat|$<TARGET_FILE_DIR:serialstat-oasis32-exe>/serialstat.oasis32-exe"
+        "/dos/bin/serialterm|$<TARGET_FILE_DIR:serialterm-oasis32-exe>/serialterm.oasis32-exe"
         "/dos/bin/touch|$<TARGET_FILE_DIR:touch-oasis32-exe>/touch.oasis32-exe"
         "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
     TEXT_FILES
@@ -100,6 +102,7 @@ oasis32_add_install_bundle(
         rm-oasis32-exe
         rmdir-oasis32-exe
         serialstat-oasis32-exe
+        serialterm-oasis32-exe
         touch-oasis32-exe
         ul-oasis32-exe
 )

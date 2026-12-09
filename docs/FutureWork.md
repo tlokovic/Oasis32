@@ -103,6 +103,15 @@ A lightweight Windows desktop serial terminal + OAXF transfer companion (`Python
   - On **Save**: write the buffer to the chosen path (immediately if already complete, or automatically on completion if still streaming) and log `"OAXF Receive: wrote <file>..."`. On **Cancel**: send `OAXF_CTRL_CANCEL` (`0x18`) if still receiving and discard the buffer.
   - While a received file is buffered/unsaved (`Waiting to Save`), keep normal terminal RX flowing and reject any new incoming OAXF Start Packet with `OAXF_CTRL_CANCEL` (`0x18`) and a notice in the terminal.
   - Unit-test `StartPacketDetector` and `SerialWorker` auto-receive flows (save after completion, save while streaming, cancel while streaming, 64 MiB cap rejection, and second-transfer rejection while unsaved) in `tools/test_oasis_term.py`.
+- [x] **`serialterm` cold DOS executable (fullscreen Oasis32 serial terminal, `/dos/bin/serialterm`)**
+  - Packaged in the DOS install volume (`disks/dos/install/serialterm/`, registered in `disks/dos/CMakeLists.txt`), using strictly public BIOS and DOS ABIs.
+  - **Entry / exit:** Accepts no arguments (reject extra args with usage message before leaving DOS GUI). Disables DOS GUI (`DOS_SET_GUI_ENABLED(0)`), clears the 80×60 BIOS text console (`BIOS_TEXT_CLEAR`, blank screen, no banner), resets text attribute to normal, enables a blinking hardware cursor (`BIOS_TEXT_SET_CURSOR_STATE`), drains stale keyboard events (`BIOS_KEYBOARD_FLUSH`, leaving stale UART0 RX bytes to print), and restores the DOS GUI (`DOS_SET_GUI_ENABLED(1)`) on `Esc` before returning 0.
+  - **RX path (Serial → Screen):** Tightly drains `BIOS_SERIAL_TRY_READ` and passes every received byte directly to `BIOS_TEXT_PUTC` (which handles `\n`, `\r`, `\b`, wrapping, scrolling, and raw CP437 glyphs).
+  - **TX path (Keyboard → Serial, no local echo):** Polls `BIOS_KEYBOARD_TRY_READ` on press/repeat events (`KEY_EVENT_MAKE` / `KEY_EVENT_REPEAT`):
+    - `KEY_ESC` → quit back to DOS.
+    - `KEY_ENTER` / `KEY_KP_ENTER` → `\n` (`0x0A`), `KEY_BACKSPACE` → `\b` (`0x08`), `KEY_TAB` → `\t` (`0x09`).
+    - Printable keys translated via `BIOS_KEYBOARD_KEYCODE_TO_ASCII` (ASCII subset of CP437; ignores non-printable keys) and transmitted via `BIOS_SERIAL_WRITE`.
+  - **On-system docs:** Add `docs/helpfiles/serialterm.txt` and register `serialterm` in `docs/helpfiles/toc.txt` and `docs/helpfiles/commands.txt`.
 - [ ] **Localhost TCP proxy for `oaxf_send.py` (CMake `send_*` coexistence)**
   - Run a loopback TCP listener (`127.0.0.1:<port>`, stdlib `socket`) inside `oasis_term.py` that accepts delegated send requests (`path`, `chunk_size`), executes them over the already-open serial handle without dropping the port, logs the transfer in the terminal, and streams progress + exit status back to the caller.
   - Update `tools/oaxf_send.py` to try the proxy first and fall back transparently to opening the serial port directly when `oasis_term.py` is not running.

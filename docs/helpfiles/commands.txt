@@ -28,6 +28,7 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
   `help rm`         Delete files or directory trees (`rm [-r] <path ...>`)
   `help rmdir`      Remove an empty subdirectory
   `help serialstat` Display or reset BIOS serial health counters
+  `help serialterm` Fullscreen 80x60 serial terminal (Esc to quit)
   `help touch`      Create an empty file or write text content to a file
   `help ul`         Send a file over serial OAXF
 

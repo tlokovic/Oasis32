@@ -1,0 +1,36 @@
+serialterm ("serial terminal", DOS installed tool)
+==================================================
+
+USAGE
+-----
+  serialterm
+
+DESCRIPTION
+-----------
+Opens a fullscreen 80x60 serial terminal connected directly to the BIOS serial
+port (921600 8N1, no flow control, no local echo).
+
+On entry, `serialterm` disables the DOS split-pane GUI, clears the BIOS text
+console, and enables a blinking hardware cursor. Any bytes already queued in
+the serial receive buffer are displayed as received.
+
+  Serial RX -> Screen   Every byte received via BIOS_SERIAL_TRY_READ is passed
+                        raw to BIOS_TEXT_PUTC (CP437 glyphs plus \n, \r, \b,
+                        wrapping, and auto-scroll).
+  Keyboard -> Serial TX Press and repeat events are translated to ASCII/CP437
+                        (Enter -> \n, Backspace -> \b, Tab -> \t, printable
+                        keys via BIOS_KEYBOARD_KEYCODE_TO_ASCII) and sent via
+                        BIOS_SERIAL_WRITE without local echo.
+  Exit                  Press Esc to restore the DOS GUI and return to DOS.
+
+EXAMPLES
+--------
+  serialterm
+
+SEE ALSO
+--------
+  `help bios-serial`
+  `help bios-text`
+  `help bios-input`
+  `help serialstat`
+  `help commands`
