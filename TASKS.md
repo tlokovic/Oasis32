@@ -22,11 +22,7 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 Short-term feature and tooling additions:
 
-- [x] **Strict C-style & hex escape sequences inside quotes in `str_tokenize_next` (`lib/strings/`)**
-  - Outside quotes: no backslash escape processing (use `"..."` for spaces and escapes).
-  - Inside `"..."`: allow strictly `\\`, `\"`, `\n` (`0x0A`), `\r` (`0x0D`), `\t` (`0x09`), and `\xHH` (2 hex digits `0-9`/`a-f`/`A-F`, rejecting `0x00`).
-  - Trailing `\` inside quotes returns `STR_ERR_TRAILING_ESC (-18)`; any other `\c`, truncated/non-hex `\x`, or `\x00` returns `STR_ERR_BAD_ESCAPE (-19)` with a syntax error message in `disks/dos/cmd.S`.
-  - Update Tier 1 unit tests in `lib/strings/src/strings_test.S` and update `docs/helpfiles/dos.txt`.
+*(None currently.)*
 
 ---
 
