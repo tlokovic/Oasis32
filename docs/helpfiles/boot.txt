@@ -13,7 +13,9 @@ Startup Sequence (Power-On / Reset):
 
 - Bootable disk inserted: if an SD card with a valid boot header at LBA 0 is
   present, the bootloader loads the payload, verifies its CRC-32, and
-  launches it automatically without stopping at the menu.
+  launches it automatically after the startup hold window unless F1 is
+  pressed. Tapping F1 during startup switches to the interactive boot menu
+  after the hold window completes.
 - No disk or non-bootable disk: if no card is inserted or LBA 0 does not
   start with a valid boot header, the system enters the interactive boot
   menu.

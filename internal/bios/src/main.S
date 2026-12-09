@@ -3,14 +3,17 @@
  * Oasis32 BIOS — Main Entry Point, Auto-Boot & Hybrid Boot Menu
  * ============================================================================
  * Startup sequence (internal/docs/BootBehavior.md §3.5):
- *   1. Display 640x480 splash bitmap with 5 px white border, play startup
- *      tune, hold 3 seconds, clear framebuffer.
+ *   1. Display 640x480 boot menu background bitmap with 5 px white border,
+ *      play startup tune, and hold for at least SPLASH_TIME_MINIMUM_US (6 s)
+ *      for reliable DVI/HDMI display lock-on.
  *   2. Attempt automatic SD boot (boot_auto_sd): if a card with a valid
- *      boot header is seated, boot immediately; otherwise fall through to
- *      the interactive hybrid graphical/textual boot menu.
- *   3. In the boot menu, draw `internal/bios/assets/boot_menu_background.bmp` into
- *      VIDEO_FRAMEBUF_BASE and overlay the BIOS version + three static items
- *      with TEXT_ATTR reverse-video highlighting:
+ *      boot header is seated, load & verify it and launch after the minimum
+ *      hold time unless F1 is pressed; otherwise fall through to the
+ *      interactive hybrid graphical/textual boot menu.
+ *   3. In the boot menu, keep `internal/bios/assets/boot_menu_background.bmp`
+ *      (with its 5 px white border) in VIDEO_FRAMEBUF_BASE and overlay the
+ *      BIOS version + three static items with TEXT_ATTR reverse-video
+ *      highlighting:
  *        - Boot from disk
  *        - Write disk from serial
  *        - Boot from serial
@@ -27,9 +30,9 @@
 #include "abi/devices.h"
 #include "abi/keycodes.h"
 
-#define SPLASH_TIME_MINIMUM_US      3000000 /* Min 3 s on splash for DVI lock-on */
-#define BOOT_SPLASH_MSG_COL         2       /* X (col) of splash status message */
-#define BOOT_SPLASH_MSG_ROW         57      /* Y (row) of splash status message */
+#define SPLASH_TIME_MINIMUM_US      6000000 /* Min 6 s on splash for DVI lock-on */
+#define BOOT_SPLASH_MSG_COL         4       /* X (col) of splash status message */
+#define BOOT_SPLASH_MSG_ROW         43      /* Y (row) of splash status message */
 
 /* ----------------------------------------------------------------------------
  * Hybrid Boot Menu Layout Parameters (80x60 text grid coordinates)
@@ -51,9 +54,10 @@
 .global bios_main
 .type bios_main, @function
 bios_main:
-    /* 1. Startup splash: display embedded 640x480 bitmap, record start time,
-     *    play startup tune, and overlap SD probing/auto-boot with the minimum
-     *    3 s DVI lock-on hold time (SPLASH_TIME_MINIMUM_US). */
+    /* 1. Startup screen: display embedded 640x480 boot menu background with
+     *    5 px white border, record start time, play startup tune, and overlap
+     *    SD probing/auto-boot with the minimum DVI lock-on hold time
+     *    (SPLASH_TIME_MINIMUM_US). */
     li      a0, 0
     li      a1, 0
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
@@ -66,7 +70,8 @@ bios_main:
     li      a7, BIOS_TEXT_CLEAR
     ecall
 
-    call    boot_draw_splash
+    call    boot_draw_boot_bg
+    call    boot_draw_version
 
     /* Record splash start timestamp before tune & SD probing */
     li      a7, BIOS_TIME_US
@@ -75,16 +80,21 @@ bios_main:
 
     call    play_startup_tune
 
-    /* 2. Splash-time SD probing & automatic boot attempt.
-     *    - Prints status on the splash screen at (BOOT_SPLASH_MSG_COL, ROW).
-     *    - Guarantees at least SPLASH_TIME_MINIMUM_US total time on splash
+    /* 2. Startup SD probing & automatic boot attempt.
+     *    - Prints status on the boot background at (BOOT_SPLASH_MSG_COL, ROW).
+     *    - Guarantees at least SPLASH_TIME_MINIMUM_US total time on screen
      *      across all paths (boot menu, successful boot, or fatal error).
-     *    - Returns only when no bootable disk is present. */
+     *    - Returns when no bootable disk is present or when F1 is pressed. */
     mv      a0, s0
     call    boot_auto_sd
 
+    /* Background and BIOS version are already on screen; clear status row */
+    call    boot_clear_splash_row
+    j       boot_menu_draw_overlay
+
 boot_menu_draw:
-    /* Hide hardware cursor, reset text attribute, clear text, flush keys */
+    /* Redraw 640x480 boot menu background + white border and BIOS version
+     * when returning from a menu action (boot_menu_select clears the screen). */
     li      a0, 0
     li      a1, 0
     li      a7, BIOS_TEXT_SET_CURSOR_STATE
@@ -97,44 +107,13 @@ boot_menu_draw:
     li      a7, BIOS_TEXT_CLEAR
     ecall
 
+    call    boot_draw_boot_bg
+    call    boot_draw_version
+
+boot_menu_draw_overlay:
+    /* Flush any buffered keystrokes before entering interactive menu */
     li      a7, BIOS_KEYBOARD_FLUSH
     ecall
-
-    /* Draw 640x480 boot menu background bitmap into VIDEO_FRAMEBUF_BASE */
-    la      a0, bios_boot_menu_bg_fb
-    call    boot_copy_framebuf
-
-    /* Draw "BIOS v<MAJOR>.<MINOR>.<PATCH>" at (BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW) */
-    li      a0, BOOT_MENU_VER_COL
-    li      a1, BOOT_MENU_VER_ROW
-    li      a7, BIOS_TEXT_SET_CURSOR_POS
-    ecall
-
-    la      a0, str_bios_ver_prefix
-    call    boot_text_puts
-
-    li      a7, BIOS_SYS_VERSION
-    ecall
-    mv      s0, a0                      /* s0 = (maj << 16) | (min << 8) | pat */
-
-    srli    a0, s0, 16
-    andi    a0, a0, 0xFF
-    call    boot_text_print_u8_dec
-
-    li      a0, '.'
-    li      a7, BIOS_TEXT_PUTC
-    ecall
-
-    srli    a0, s0, 8
-    andi    a0, a0, 0xFF
-    call    boot_text_print_u8_dec
-
-    li      a0, '.'
-    li      a7, BIOS_TEXT_PUTC
-    ecall
-
-    andi    a0, s0, 0xFF
-    call    boot_text_print_u8_dec
 
     /* Default selection to item 0 ("Boot from disk") and draw all items */
     li      s2, 0                       /* s2 = selected item index (0..2) */
@@ -399,23 +378,24 @@ boot_copy_framebuf:
 .size boot_copy_framebuf, . - boot_copy_framebuf
 
 /* ----------------------------------------------------------------------------
- * boot_draw_splash():
- *   Copies the 38,400-byte (9,600-word) Flash-resident splash bitmap
- *   (`bios_splash_fb` from `internal/bios/src/splash.S`) into VIDEO_FRAMEBUF_BASE,
- *   then overlays a 5-pixel white outer border (0,0)-(639,479) to aid
- *   DVI monitor/capture-card active-frame lock-on after reset.
+ * boot_draw_boot_bg():
+ *   Copies the 38,400-byte (9,600-word) Flash-resident boot menu background
+ *   (`bios_boot_menu_bg_fb` from `internal/bios/src/boot_menu_background.S`)
+ *   into VIDEO_FRAMEBUF_BASE, then overlays a 5-pixel white outer border
+ *   (0,0)-(639,479) to aid DVI monitor/capture-card active-frame lock-on
+ *   after reset.
  * ---------------------------------------------------------------------------- */
 #define BOOT_SPLASH_BORDER_PX       5
 #define BOOT_SPLASH_BORDER_LEFT     0x1F    /* LSB-left x = 0..4   (bits 0..4) */
 #define BOOT_SPLASH_BORDER_RIGHT    0xF8    /* LSB-left x = 635..639 (bits 3..7) */
 
-.type boot_draw_splash, @function
-boot_draw_splash:
+.type boot_draw_boot_bg, @function
+boot_draw_boot_bg:
     addi    sp, sp, -16
     sw      ra, 12(sp)
 
-    /* 1. Copy 38,400-byte splash bitmap from XIP Flash to VIDEO_FRAMEBUF_BASE */
-    la      a0, bios_splash_fb
+    /* 1. Copy 38,400-byte boot background bitmap from Flash to VIDEO_FRAMEBUF_BASE */
+    la      a0, bios_boot_menu_bg_fb
     call    boot_copy_framebuf
 
     /* 2. Top 5 rows (y = 0..4) and bottom 5 rows (y = 475..479): all white */
@@ -447,7 +427,7 @@ boot_draw_splash:
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
-.size boot_draw_splash, . - boot_draw_splash
+.size boot_draw_boot_bg, . - boot_draw_boot_bg
 
 /* ----------------------------------------------------------------------------
  * boot_clear_framebuf():
@@ -490,9 +470,98 @@ boot_clear_screen:
 .size boot_clear_screen, . - boot_clear_screen
 
 /* ----------------------------------------------------------------------------
+ * boot_draw_version():
+ *   Prints "BIOS v<MAJOR>.<MINOR>.<PATCH>" at (BOOT_MENU_VER_COL,
+ *   BOOT_MENU_VER_ROW) in normal polarity.
+ * ---------------------------------------------------------------------------- */
+.type boot_draw_version, @function
+boot_draw_version:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    li      a0, BOOT_MENU_VER_COL
+    li      a1, BOOT_MENU_VER_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    la      a0, str_bios_ver_prefix
+    call    boot_text_puts
+
+    li      a7, BIOS_SYS_VERSION
+    ecall
+    mv      s0, a0                      /* s0 = (maj << 16) | (min << 8) | pat */
+
+    srli    a0, s0, 16
+    andi    a0, a0, 0xFF
+    call    boot_text_print_u8_dec
+
+    li      a0, '.'
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+
+    srli    a0, s0, 8
+    andi    a0, a0, 0xFF
+    call    boot_text_print_u8_dec
+
+    li      a0, '.'
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+
+    andi    a0, s0, 0xFF
+    call    boot_text_print_u8_dec
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size boot_draw_version, . - boot_draw_version
+
+/* ----------------------------------------------------------------------------
+ * boot_clear_splash_row():
+ *   Clears the startup status message row (BOOT_SPLASH_MSG_ROW, columns
+ *   BOOT_SPLASH_MSG_COL..77) with spaces without disturbing the BIOS version.
+ * ---------------------------------------------------------------------------- */
+#define BOOT_SPLASH_MSG_CLEAR_COLS  (78 - BOOT_SPLASH_MSG_COL)
+
+.type boot_clear_splash_row, @function
+boot_clear_splash_row:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    li      a0, BOOT_SPLASH_MSG_COL
+    li      a1, BOOT_SPLASH_MSG_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    li      s0, BOOT_SPLASH_MSG_CLEAR_COLS
+1:
+    li      a0, ' '
+    li      a7, BIOS_TEXT_PUTC
+    ecall
+    addi    s0, s0, -1
+    bnez    s0, 1b
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size boot_clear_splash_row, . - boot_clear_splash_row
+
+/* ----------------------------------------------------------------------------
  * boot_splash_print_msg(a0 = NUL-terminated string pointer in Flash or RAM)
- *   Prints a status message onto the splash screen at
- *   (BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW) in normal polarity.
+ *   Clears the startup status row and prints a status message onto the
+ *   startup screen at (BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW) in normal
+ *   polarity, leaving the BIOS version header intact.
  * ---------------------------------------------------------------------------- */
 .global boot_splash_print_msg
 .type boot_splash_print_msg, @function
@@ -503,9 +572,7 @@ boot_splash_print_msg:
 
     mv      s0, a0
 
-    li      a0, TEXT_ATTR_NORMAL
-    li      a7, BIOS_TEXT_SET_ATTR
-    ecall
+    call    boot_clear_splash_row
 
     li      a0, BOOT_SPLASH_MSG_COL
     li      a1, BOOT_SPLASH_MSG_ROW
@@ -548,6 +615,68 @@ boot_splash_wait_min:
     addi    sp, sp, 16
     ret
 .size boot_splash_wait_min, . - boot_splash_wait_min
+
+/* ----------------------------------------------------------------------------
+ * boot_splash_wait_min_or_f1(a0 = splash_start_us, a1 = f1_msg_ptr) -> a0
+ *   Waits until at least SPLASH_TIME_MINIMUM_US microseconds have elapsed
+ *   since splash_start_us while polling BIOS_KEYBOARD_TRY_READ for a KEY_F1
+ *   key-down event. On the first KEY_F1 key-down, replaces the startup status
+ *   message with f1_msg_ptr and continues waiting out SPLASH_TIME_MINIMUM_US.
+ *   Returns a0 = 1 if F1 was pressed, 0 otherwise.
+ * ---------------------------------------------------------------------------- */
+.global boot_splash_wait_min_or_f1
+.type boot_splash_wait_min_or_f1, @function
+boot_splash_wait_min_or_f1:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+
+    mv      s0, a0                      /* s0 = splash_start_us */
+    li      s1, SPLASH_TIME_MINIMUM_US
+    mv      s2, a1                      /* s2 = f1_msg_ptr */
+    li      s3, 0                       /* s3 = f1_pressed flag */
+
+1:
+    /* Drain any queued keyboard events, checking for KEY_F1 key-down */
+2:
+    li      a7, BIOS_KEYBOARD_TRY_READ
+    ecall
+    bltz    a0, 3f                      /* ERR_EMPTY -> check elapsed time */
+
+    bnez    s3, 2b                      /* Already triggered -> keep draining */
+
+    li      t0, KEY_EVENT_DOWN_BIT
+    and     t0, a0, t0
+    beqz    t0, 2b                      /* Ignore key-up */
+
+    andi    t1, a0, KEY_EVENT_CODE_MASK
+    li      t0, KEY_F1
+    bne     t1, t0, 2b
+
+    /* First F1 press detected: update status message and keep waiting */
+    li      s3, 1
+    mv      a0, s2
+    call    boot_splash_print_msg
+    j       2b
+
+3:
+    li      a7, BIOS_TIME_US
+    ecall
+    sub     t0, a0, s0
+    bltu    t0, s1, 1b
+
+    mv      a0, s3
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size boot_splash_wait_min_or_f1, . - boot_splash_wait_min_or_f1
 
 .section .rodata
 

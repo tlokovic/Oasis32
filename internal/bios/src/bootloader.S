@@ -68,26 +68,36 @@
 
 /* ----------------------------------------------------------------------------
  * boot_auto_sd(a0 = splash_start_us):
- *   Called while the startup splash screen is displayed. Overlaps SD card
- *   probing, boot header inspection, and payload loading with the minimum
- *   splash hold time (SPLASH_TIME_MINIMUM_US):
- *   - No card present          -> prints splash msg, waits min time, returns
- *   - Card without "OA32" magic-> prints splash msg, waits min time, returns
- *   - Card with "OA32" magic   -> prints "Booting from disk...", validates
- *                                 header, loads payload, verifies CRC-32;
- *                                 waits min splash time on BOTH success and
- *                                 error paths (clearing splash before fatal
- *                                 error halt).
- *   - SD init / LBA 0 read err -> waits min splash time, clears splash, halts
+ *   Called while the startup screen is displayed. Overlaps SD card probing,
+ *   boot header inspection, and payload loading with the minimum hold time
+ *   (SPLASH_TIME_MINIMUM_US):
+ *   - No card present          -> prints status msg, waits min time, returns
+ *   - Card without "OA32" magic-> prints status msg, waits min time, returns
+ *   - Card with "OA32" magic   -> prints "Booting from disk (or press F1 for
+ *                                 boot menu)...", validates header, loads
+ *                                 payload, verifies CRC-32; waits min time
+ *                                 while polling F1. If F1 is pressed, changes
+ *                                 message to "F1 pressed, going to boot
+ *                                 menu...", finishes waiting, and returns to
+ *                                 the boot menu. On fatal error, waits min
+ *                                 time, clears screen, and halts.
+ *   - SD init / LBA 0 read err -> waits min time, clears screen, halts
  * ---------------------------------------------------------------------------- */
 .section .text.boot_auto_sd, "ax", @progbits
 .global boot_auto_sd
 .type boot_auto_sd, @function
 boot_auto_sd:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-    sw      s7, 8(sp)
-    sw      s8, 4(sp)
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+    sw      s4, 24(sp)
+    sw      s5, 20(sp)
+    sw      s6, 16(sp)
+    sw      s7, 12(sp)
+    sw      s8, 8(sp)
 
     li      s7, 1                       /* s7 = splash hold active */
     mv      s8, a0                      /* s8 = splash_start_us */
@@ -149,10 +159,17 @@ auto_non_bootable:
     call    boot_splash_wait_min
 
 auto_return_to_menu:
-    lw      s8, 4(sp)
-    lw      s7, 8(sp)
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
+    lw      s8, 8(sp)
+    lw      s7, 12(sp)
+    lw      s6, 16(sp)
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
     ret
 
 auto_sd_init_err:
@@ -301,7 +318,9 @@ boot_from_sd:
  * boot_sd_load_from_lba0 (internal tail-entry, LBA 0 already at USER_RAM_BASE):
  *   Copies payload bytes from LBA 0 (offset 32..511) and LBA 1..N into
  *   [load_addr, load_addr + payload_size), verifies IEEE CRC-32, and launches.
- *   Never returns.
+ *   When entered from boot_auto_sd (s7 == 1), polls for F1 during the minimum
+ *   splash hold and jumps to auto_return_to_menu if F1 was pressed.
+ *   Otherwise never returns.
  *
  *   Register plan:
  *     s0 = load_addr
@@ -413,10 +432,13 @@ sd_load_verify:
     call    boot_crc32
     bne     a0, s3, sd_load_crc_err
 
-    /* If booting from splash screen, ensure minimum splash hold elapsed */
+    /* If booting from startup screen, wait minimum hold time while polling F1 */
     beqz    s7, 1f
     mv      a0, s8
-    call    boot_splash_wait_min
+    la      a1, str_splash_f1_pressed
+    call    boot_splash_wait_min_or_f1
+    beqz    a0, 1f
+    j       auto_return_to_menu
 1:
     /* Launch payload at entry_addr (s1) */
     mv      a0, s1
@@ -1565,7 +1587,10 @@ str_splash_non_bootable:
     .asciz  "Non-bootable disk detected, going to boot menu..."
 
 str_splash_booting:
-    .asciz  "Booting from disk..."
+    .asciz  "Booting from disk (or press F1 for boot menu)..."
+
+str_splash_f1_pressed:
+    .asciz  "F1 pressed, going to boot menu..."
 
 str_uart_boot_serial:
     .asciz  "\nBoot from serial (OAXF): Transmit boot image now\n"

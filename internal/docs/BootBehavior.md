@@ -67,10 +67,10 @@ Our permanent, bare-metal RISC-V assembly firmware stored in QSPI Flash and exec
    * Initialize core peripherals: DVI/HSTX video output, `UART0` (debug serial), `UART1` (CH9350 keyboard/mouse), `SPI0` (SD card), `PWM` (piezo buzzer), `TIMER0`, and status LEDs.
 2. **Resident BIOS / HAL Services:**
    * Keep low-level hardware-access routines permanently resident in XIP Flash so that SD-loaded software does not need to re-implement drivers for the display, keyboard/mouse, SD block I/O, serial port, timer, buzzer, or LEDs.
-3. **Startup Splash, Auto-Boot & Interactive Boot Menu:**
-   * Display a 640×480 startup splash bitmap (framed by a 5-pixel white outer border to ensure reliable DVI monitor/capture-card signal lock-on), play the startup tune, and hold for 3 seconds.
-   * Immediately check for an inserted SD card (`GP6`) with a valid packed 32-byte **Boot Image Header** (magic `"OA32"`) at LBA 0; if present and valid, automatically attempt to boot from it.
-   * Otherwise (no disk inserted or invalid header), present a hybrid graphical/textual interactive boot menu on the 640×480 / 80×60 DVI display (controlled via USB keyboard `Up`/`Down` cursor keys and `Enter`), allowing the user to boot from an SD card (`Boot from disk`), write a raw binary boot image (`.oasis32-boot`) received over `UART0` to an SD card (`Write disk from serial`), or boot a raw binary boot image streamed directly into SRAM over `UART0` (`Boot from serial`).
+3. **Startup Screen, Auto-Boot & Interactive Boot Menu:**
+   * Display the 640×480 boot menu background bitmap (`internal/bios/assets/boot_menu_background.bmp`, framed by a programmatically drawn 5-pixel white outer border to ensure reliable DVI/HDMI monitor and capture-card signal lock-on), play the startup tune, and hold for at least `SPLASH_TIME_MINIMUM_US` (currently 6 seconds).
+   * Immediately check for an inserted SD card (`GP6`) with a valid packed 32-byte **Boot Image Header** (magic `"OA32"`) at LBA 0; if present and valid, automatically attempt to boot from it unless the user presses `F1` during the startup window.
+   * Otherwise (no disk inserted, invalid header, or `F1` pressed), clear the status text and present the hybrid graphical/textual interactive boot menu over the already-displayed background on the 640×480 / 80×60 DVI display (controlled via USB keyboard `Up`/`Down` cursor keys and `Enter`), allowing the user to boot from an SD card (`Boot from disk`), write a raw binary boot image (`.oasis32-boot`) received over `UART0` to an SD card (`Write disk from serial`), or boot a raw binary boot image streamed directly into SRAM over `UART0` (`Boot from serial`).
    * Perform the SD SPI initialization handshake, read and validate the packed 32-byte **Boot Image Header**, copy the **Boot Payload** into User SRAM, verify its IEEE **CRC-32** checksum, synchronize the instruction stream (`fence.i`), and jump to the payload's entry point.
 
 ### 3.3 Stable ROM ABI (Application Binary Interface)
@@ -94,18 +94,20 @@ The image begins with a **packed 32-byte little-endian Boot Image Header**, foll
 ### 3.5 Startup Sequence, Boot Menu & Serial Transfer Workflow
 The startup splash and interactive boot menu render directly on the 640×480 / 80×60 DVI display using the resident `BIOS_BLK_TEXT` and `BIOS_BLK_INPUT` (CH9350 USB keyboard) services, while raw boot image transfers (`1` and `2`) stream over the debug serial port (`UART0`, 115,200 baud 8N1).
 
-#### Startup Splash, Overlapped SD Probing & Automatic Boot
+#### Startup Screen, Overlapped SD Probing & Automatic Boot
 On power-up or reset, after completing hardware initialization (POST):
-1. **Splash Screen & Minimum Hold Timer:** The System ROM copies the embedded 640×480 splash bitmap into `FRAMEBUF` with a 5-pixel white outer border `(0,0)–(639,479)` (critical for reliable DVI monitor and capture-card active-frame lock-on), records the splash start timestamp (`BIOS_TIME_US`), and plays the startup tune on the piezo buzzer. Across **all** exit paths (boot menu, successful auto-boot, and fatal errors), the System ROM guarantees at least `SPLASH_TIME_MINIMUM_US` (3 seconds) total elapsed time on the splash screen before clearing or transitioning.
-2. **Overlapped SD Probing & Status Feedback:** While the splash screen remains displayed, the System ROM checks SD card presence (`GP6`), initializes the card if seated, reads LBA 0, and overlays status text directly on the splash screen (at configurable coordinates, default `COL = 1, ROW = 58`):
-   * **No disk inserted:** Prints `"No disk detected, going to boot menu..."`, waits until `SPLASH_TIME_MINIMUM_US` has elapsed, clears the splash screen, and enters the interactive boot menu.
-   * **Disk inserted, no `"OA32"` magic:** Prints `"Non-bootable disk detected, going to boot menu..."`, waits until `SPLASH_TIME_MINIMUM_US` has elapsed, clears the splash screen, and enters the interactive boot menu.
-   * **Disk inserted with `"OA32"` magic:** Prints `"Booting from disk..."` and immediately validates the remaining header fields (`load_addr`, `entry_addr`, `payload_size`, SD capacity), copies the payload into User SRAM, and verifies its IEEE `crc32`:
-     * On success, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed on the splash screen, then performs a clean handoff (`fence.i`) and jumps to `entry_addr`.
-     * On an invalid header field, SD init/read error, or CRC-32 checksum mismatch, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed on the splash screen, then clears the splash screen, prints a descriptive error message to **both serial and the DVI display**, and **halts**.
+1. **Boot Background & Minimum Hold Timer:** The System ROM copies the embedded 640×480 boot menu background bitmap (`internal/bios/assets/boot_menu_background.bmp`) into `FRAMEBUF` with a programmatically drawn 5-pixel white outer border `(0,0)–(639,479)` (critical for reliable DVI/HDMI monitor and capture-card active-frame lock-on), draws the BIOS version (`BIOS v<MAJOR>.<MINOR>.<PATCH>`), records the startup timestamp (`BIOS_TIME_US`), and plays the startup tune on the piezo buzzer. Across **all** exit paths (boot menu, successful auto-boot, `F1` menu override, and fatal errors), the System ROM guarantees at least `SPLASH_TIME_MINIMUM_US` (currently 6 seconds) total elapsed time on the startup screen before transitioning or clearing.
+2. **Overlapped SD Probing & Status Feedback:** While the boot background and BIOS version remain displayed, the System ROM checks SD card presence (`GP6`), initializes the card if seated, reads LBA 0, and overlays status text directly on the screen (at configurable coordinates, default `COL = 2, ROW = 43`):
+   * **No disk inserted:** Prints `"No disk detected, going to boot menu..."`, waits until `SPLASH_TIME_MINIMUM_US` has elapsed, clears the status row, and enters the interactive boot menu.
+   * **Disk inserted, no `"OA32"` magic:** Prints `"Non-bootable disk detected, going to boot menu..."`, waits until `SPLASH_TIME_MINIMUM_US` has elapsed, clears the status row, and enters the interactive boot menu.
+   * **Disk inserted with `"OA32"` magic:** Prints `"Booting from disk (or press F1 for boot menu)..."` and immediately validates the remaining header fields (`load_addr`, `entry_addr`, `payload_size`, SD capacity), copies the payload into User SRAM, and verifies its IEEE `crc32`:
+     * On success, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed while polling `BIOS_KEYBOARD_TRY_READ` for a `KEY_F1` key-down event.
+       * If `F1` is pressed during the startup window, replaces the status message with `"F1 pressed, going to boot menu..."`, finishes waiting until `SPLASH_TIME_MINIMUM_US` has elapsed, clears the status row, and enters the interactive boot menu.
+       * Otherwise, performs a clean handoff (`fence.i`) and jumps to `entry_addr`.
+     * On an invalid header field, SD init/read error, or CRC-32 checksum mismatch, waits until at least `SPLASH_TIME_MINIMUM_US` has elapsed, then clears the screen, prints a descriptive error message to **both serial and the DVI display**, and **halts**.
 
 #### Interactive Hybrid Graphical/Textual Boot Menu
-When the boot menu is active, the System ROM copies the embedded 640×480 boot menu background bitmap (`internal/bios/assets/boot_menu_background.bmp`) into `FRAMEBUF`, hides the hardware cursor, and overlays the BIOS version (`Bios v<MAJOR>.<MINOR>.<PATCH>`) and three static menu items via `BIOS_BLK_TEXT`:
+When entering the boot menu from startup, `internal/bios/assets/boot_menu_background.bmp` (with its 5-pixel white outer border) and `BIOS v<MAJOR>.<MINOR>.<PATCH>` are already on screen, so the System ROM simply clears the status row, flushes keyboard events, and overlays the three static menu items and navigation hint via `BIOS_BLK_TEXT` (redrawing the background, border, and version only when returning from a menu action that cleared the screen):
 
 ```text
   Bios v0.1.0
@@ -182,7 +184,7 @@ Oasis32/
     ├── docs/                    # Internal hardware & BIOS architecture docs
     └── bios/                    # Stage-1 System ROM (Flash-resident)
         ├── CMakeLists.txt
-        ├── assets/              # Embedded 1 bpp boot bitmaps (splash, menu background)
+        ├── assets/              # Embedded 1 bpp boot menu background bitmap
         ├── include/             # PRIVATE TO BIOS (never exposed to disks/)
         │   ├── hw/              # RP2350 silicon register maps & Oasis32 pin wiring
         │   ├── bios_ram.h       # Private BIOS SRAM buffers, driver state, DMA blocks

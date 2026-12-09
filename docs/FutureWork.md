@@ -154,6 +154,6 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 ## 6. Intentionally Kept Inline / Out of Scope
 
 Audited and deliberately **not** candidates for extraction (abstraction would hurt code size, timing, or clarity):
-- **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `splash.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
+- **BIOS linear hardware bringup & thin MMIO drivers:** `boot.S`, `clocks.S`, `timer.S`, `leds.S`, `piezo.S`, `uart0.S`, `sys.S`, `font.S`, `boot_menu_background.S`, `startup_tune.S`, `sd_spi_*`.
 - **Hard real-time / special-ABI paths:** Core 1 scanline hot path (`video.S:core1_video_entry`), trap/IRQ entry glue (`abi_dispatch.S`), DOS VRAM PIC trampoline (`launch.S:dos_tramp_start..end`), and `dos_exe_invoke`.
 - **Small specialized formatters & thin glue:** `main.S:boot_text_print_u8_dec`, `abi_dispatch.S:trap_print_hex32` (fault handler must not `ecall`), `disks/dos/main.S`, `syscall.S` dispatch table, `ui.S` key-event router, simple `cmd.S` built-ins (`pwd`, `cd`, `restart`), and trivial inline bounds checks / leaf copy loops.
