@@ -35,43 +35,6 @@ Code drift, doc/code mismatches, naming inconsistencies, and small non-behaviora
 
 ---
 
-## PAGED_HELP: Pager, Command Queue & Help System Completion
-
-On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and `/dos/bin/help` currently streams topics to the console. Remaining steps to finish the interactive viewing pipeline:
-
-- [x] **`page` pure layout, wrapping & status-bar core (`disks/dos/install/page/page_layout.S` + Tier 1 unit tests)**
-  - Pure zero-I/O, zero-`.bss` routines testable in `disks/test_suite` Tier 1:
-    - `page_render_row(buf, buf_len, row_start, mode, hscroll, out_row80)` -> `next_row_offset` (`truncate`, `--wrap`, `--wordwrap`; `\n` ends line without drawing a glyph and an immediately following `\n` after an exact 80-col wrapped row is consumed; `\t` → `0x1A`, `\r` → `0x19`, other non-printable → `'?'`).
-    - `page_prev_row(buf, buf_len, row_start, mode)` -> `prev_row_offset` (scans back to preceding `\n` and wraps forward to find exact previous visual-row start).
-    - `page_format_status(out_row80, filename_cstr, shown_bytes, total_bytes)` (verbatim filename with left/right truncation, overflow-safe `N of M, Q%`, `0 of 0, 100%` for 0-byte files).
-  - Add Tier 1 unit tests (`page_layout_test.S`) wired into `disks/test_suite/`.
-- [x] **`page` cold DOS executable text pager utility (`/dos/bin/page`, Unix `less`-style with optional wrapping)**
-  - **CLI & pre-flight validation:** `page [--wrap | --wordwrap] <file>`. Validates that `<file>` exists and is a regular file before disabling the DOS GUI; on error, prints a message to the DOS console and exits non-zero.
-  - **Wrapping modes:**
-    - **Default (truncate):** Lines extend past column 80 with `Left`/`Right` horizontal scrolling (`1` col per press; `Shift+Left`/`Shift+Right` `8` cols).
-    - **`--wrap`:** Hard-wrap by character at column 80.
-    - **`--wordwrap`:** Wrap on whitespace at column 80.
-  - **UI (80×60 text mode, DOS GUI disabled):**
-    - **Rows 0–58 (59 rows):** Scrollable file viewport. Standard `less` EOF clamping (stop scrolling down once the last visual row reaches row 58; `<= 59`-row files do not scroll).
-    - **Row 59 (reverse-video status bar):** Displays the filename argument verbatim as passed (not normalized) and byte position `N of M, Q%`, where `N` is the last visible byte on screen (`0 of 0, 100%` for 0-byte files; EOF reaches `100%`) and `M` is total file size (via `oafs_file_stat`).
-  - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (`1` col; `Shift+Left`/`Right` `8` cols in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
-  - **Special character glyphs (configurable constants in `page_layout.h`):** `\n` ends line (no visible glyph so 80-col helpfiles don't wrap onto extra lines), `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), other non-printable bytes → `'?'`.
-  - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported, delegating visual-row breaks to `page_layout.S`.
-- [x] **Add empty directories `/tmp` and `/bin` to the install filesystem**
-  - Declared `/bin` and `/tmp` in `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle` `DIRS`) and updated `docs/helpfiles/reinstall.txt`.
-- [x] **File-backed command queue (`/sys/cmdqueue`) in `Oasis32 DOS` (see `docs/future/Subprocess.md`)**
-  - Add `/sys` to the install volume (`disks/dos/CMakeLists.txt` `DIRS`) and standardize the queue path at `/sys/cmdqueue` (`DOS_CMDQUEUE_PATH` in `dos_abi.h`; one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any DOS executable (e.g., `help`, a compiler chaining `asm` + `rm`, or a cold script runner) can create or append lines to `/sys/cmdqueue` at any time.
-  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/sys/cmdqueue`.
-    - **On non-zero exit status:** Delete/clear `/sys/cmdqueue` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
-    - **On zero exit status:** Pop the first non-empty line from `/sys/cmdqueue` (rewriting/shifting the remaining lines, or deleting `/sys/cmdqueue` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
-  - **Safety & edge cases:** Missing or empty `/sys/cmdqueue` is a silent no-op; ignore blank/whitespace-only lines; clear any stale `/sys/cmdqueue` on fresh boot/mount and only drain after an interactive command executes; allow `Esc` key abort between queued steps so a runaway queue can be interrupted without hardware reset.
-- [x] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/sys/cmdqueue`**
-  - Updated `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue` (creating `/sys` if missing) and updated `docs/helpfiles/help.txt`.
-- [ ] *(Future / stretch — not needed initially)* **Interactive topic hyperlinks in `help`**
-  - Someday replace tail-call delegation to `page` with a dedicated `help` viewer that lets the user select/click `help <other_topic>` references as hyperlinks, with a "back to previous topic" history key.
-
----
-
 ## DECOMPOSITION: Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
