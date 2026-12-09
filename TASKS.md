@@ -10,20 +10,19 @@ close second, runtime third, and code reuse a distant fourth.
 
 *(For completed test-suite architecture and conventions, see `disks/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
 
-## BUGS_AND_DRIFT: Latent Bugs & Validation Drift
+## BUGS: Known & Latent Bugs
 
-Concrete bugs, drift, or overflow hazards spotted during codebase audit:
+Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
-- [x] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
-  - Consolidated all 5 directory-entry scan/validation sites (`.Ldir_find_entry`, `oafs_dir_read`, `oafs_dir_create`, `oafs_dir_rename`, `oafs_dir_move`) into pure leaf helper `_oafs_validate_dir_entry` (`0` = tombstone, `1` = valid active entry with reserved flag bits `== 0` and `name[47] == 0`, `-22` = `OAFS_ERR_CORRUPT`), closing the missing reserved-flag check in `create`, `rename`, and `move`.
-  - Added Tier 1 RAM-only unit test suite `lib/oafs/src/oafs_unit_test.S` (`test_oafs_unit`) wired into `disks/test_suite/`.
-- [x] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S` → `sd_csd.S`)**
-  - Extracted pure leaf `sd_parse_csd_sectors(csd16_ptr) -> sectors` into `internal/bios/src/sd_csd.S` (zero hardware headers), rejecting NULL, reserved `CSD_STRUCTURE >= 2` (Table 5-3), and CSD v1.0 `READ_BL_LEN` outside `9..11` (Table 5-8), and clamping CSD v2.0 `C_SIZE == 0x3FFFFF` to `0xFFFFFFFF`.
-  - Added Tier 1 RAM-only unit tests in `internal/bios/src/sd_csd_test.S` (`test_sd_csd_unit`) wired into `disks/test_suite/`.
-- [x] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`)**
-  - Fixed `payload_size + 32` wrap-around via overflow-free `file_size - 32` subtraction and unified both boot-image (`"OA32"`) and DOS-executable (`"OAEX"`) header validation into pure leaf `dos_validate_img_header(hdr_ptr, file_size, is_exe)` (`lib/dos/src/dos_img_hdr.S`), with 20 Tier 1 unit tests in `lib/dos/src/dos_util_test.S`.
-- [x] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
-  - Set `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_NONE (0)` in `lib/oafs/include/oafs.h` (matching `oafs_log.S:11`) and documented the default in `docs/helpfiles/oafs-api.txt` so DOS and cold tools stay silent on serial unless a caller opts in via `oafs_set_log_level`.
+*(None currently.)*
+
+---
+
+## CLEANUPS: Drift, Hygiene & Minor Polish
+
+Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
+
+*(None currently.)*
 
 ---
 
