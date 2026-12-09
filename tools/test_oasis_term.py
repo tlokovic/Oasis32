@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import oaxf_core
 import oaxf_detect
+import oaxf_send
 import oasis_term
 from test_oaxf_core import make_paired_serial
 
@@ -80,6 +81,16 @@ class TestDetectPort(unittest.TestCase):
             )
         self.assertIsNone(dev)
         self.assertIn("multiple CP210x", err or "")
+
+    def test_resolve_proxy_port(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OASIS32_PROXY_PORT", None)
+            self.assertEqual(oaxf_detect.resolve_proxy_port(), 15668)
+            self.assertEqual(oaxf_detect.resolve_proxy_port(0), 0)
+            self.assertEqual(oaxf_detect.resolve_proxy_port(19999), 19999)
+        with patch.dict(os.environ, {"OASIS32_PROXY_PORT": "17777"}, clear=False):
+            self.assertEqual(oaxf_detect.resolve_proxy_port(), 17777)
+            self.assertEqual(oaxf_detect.resolve_proxy_port(18888), 18888)
 
 
 class TestTerminalDecoder(unittest.TestCase):
@@ -734,6 +745,150 @@ class TestSerialWorker(unittest.TestCase):
             )
         finally:
             worker.stop()
+
+
+class TestProxyServer(unittest.TestCase):
+    def _wait_state(
+        self,
+        ev_q: queue.Queue[tuple[str, object]],
+        target: oasis_term.WorkerState,
+        timeout: float = 2.0,
+    ) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                k, v = ev_q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if k == "stats" and v.state == target:  # type: ignore[union-attr]
+                return
+        self.fail(f"worker did not reach state {target}")
+
+    def test_proxy_send_end_to_end_with_retry_streaming(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        seen = {"writes": 0}
+
+        def corrupt_first(raw: bytes) -> bytes:
+            seen["writes"] += 1
+            if seen["writes"] == 1:
+                m = bytearray(raw)
+                m[-1] ^= 0xFF
+                return bytes(m)
+            return raw
+
+        host_ep, dev_ep = make_paired_serial(a_to_b=corrupt_first)
+        host_ep.close = lambda: None  # type: ignore[attr-defined]
+
+        payload = b"CMake send_target via oasis_term proxy!\n" * 30
+        rx_sink = io.BytesIO()
+        rx_exc: list[BaseException] = []
+
+        def device_rx() -> None:
+            try:
+                total, _ = oaxf_core.recv_start_packet(
+                    dev_ep, drain_idle_s=0.01, poll_slice_s=0.01
+                )
+                oaxf_core.recv_payload(
+                    dev_ep, total, rx_sink, drain_idle_s=0.01, poll_slice_s=0.01
+                )
+            except BaseException as exc:  # pragma: no cover
+                rx_exc.append(exc)
+
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(payload)
+            tmp_path = tmp.name
+
+        rx_thread = threading.Thread(target=device_rx, daemon=True)
+        rx_thread.start()
+
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: host_ep,
+            reconnect_interval_s=0.05,
+        )
+        worker.start()
+        proxy = oasis_term.OasisProxyServer(worker, port=0)
+        bound_port = proxy.start()
+
+        starts: list[tuple[str, int, int]] = []
+        retries: list[tuple[str, int, str]] = []
+        try:
+            self._wait_state(ev_q, oasis_term.WorkerState.TERMINAL)
+            handled, stats, err = oaxf_send.send_via_proxy(
+                tmp_path,
+                chunk_size=200,
+                port=bound_port,
+                on_start=lambda p, b, t: starts.append((p, b, t)),
+                on_retry=lambda lbl, att, rsn: retries.append((lbl, att, rsn)),
+            )
+            self.assertTrue(handled)
+            self.assertIsNone(err)
+            assert stats is not None
+            self.assertEqual(stats.total_bytes, len(payload))
+            self.assertEqual(stats.retries, 1)
+            self.assertEqual(starts, [("COM3", 921600, len(payload))])
+            self.assertEqual(len(retries), 1)
+        finally:
+            proxy.stop()
+            worker.stop()
+            rx_thread.join(timeout=3.0)
+            os.unlink(tmp_path)
+
+        if rx_exc:
+            raise rx_exc[0]
+        self.assertEqual(rx_sink.getvalue(), payload)
+
+    def test_proxy_error_and_manual_disconnect_fallback(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        ser = _MockSerial()
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: ser,
+            reconnect_interval_s=0.05,
+        )
+        worker._ctrl_timeout_s = 0.08
+        worker.start()
+        proxy = oasis_term.OasisProxyServer(worker, port=0)
+        bound_port = proxy.start()
+
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(b"proxy test")
+            tmp_path = tmp.name
+
+        try:
+            self._wait_state(ev_q, oasis_term.WorkerState.TERMINAL)
+
+            # 1. Timeout propagates error with handled=True
+            handled, stats, err = oaxf_send.send_via_proxy(tmp_path, port=bound_port)
+            self.assertTrue(handled)
+            self.assertIsNone(stats)
+            self.assertIn("timed out", err or "")
+
+            # 2. Manual disconnect -> proxy signals transparent fallback (handled=False)
+            worker.request_disconnect()
+            self._wait_state(ev_q, oasis_term.WorkerState.DISCONNECTED)
+            handled, stats, err = oaxf_send.send_via_proxy(tmp_path, port=bound_port)
+            self.assertFalse(handled)
+            self.assertIsNone(stats)
+            self.assertIsNone(err)
+        finally:
+            proxy.stop()
+            worker.stop()
+            os.unlink(tmp_path)
+
+        # 3. Proxy stopped -> transparent fallback (handled=False)
+        handled, stats, err = oaxf_send.send_via_proxy(
+            __file__, port=bound_port, connect_timeout_s=0.05
+        )
+        self.assertFalse(handled)
+        self.assertIsNone(stats)
+        self.assertIsNone(err)
 
 
 if __name__ == "__main__":

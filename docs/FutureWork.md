@@ -112,9 +112,11 @@ A lightweight Windows desktop serial terminal + OAXF transfer companion (`Python
     - `KEY_ENTER` / `KEY_KP_ENTER` → `\n` (`0x0A`), `KEY_BACKSPACE` → `\b` (`0x08`), `KEY_TAB` → `\t` (`0x09`).
     - Printable keys translated via `BIOS_KEYBOARD_KEYCODE_TO_ASCII` (ASCII subset of CP437; ignores non-printable keys) and transmitted via `BIOS_SERIAL_WRITE`.
   - **On-system docs:** Add `docs/helpfiles/serialterm.txt` and register `serialterm` in `docs/helpfiles/toc.txt` and `docs/helpfiles/commands.txt`.
-- [ ] **Localhost TCP proxy for `oaxf_send.py` (CMake `send_*` coexistence)**
-  - Run a loopback TCP listener (`127.0.0.1:<port>`, stdlib `socket`) inside `oasis_term.py` that accepts delegated send requests (`path`, `chunk_size`), executes them over the already-open serial handle without dropping the port, logs the transfer in the terminal, and streams progress + exit status back to the caller.
-  - Update `tools/oaxf_send.py` to try the proxy first and fall back transparently to opening the serial port directly when `oasis_term.py` is not running.
+- [x] **Localhost TCP proxy for `oaxf_send.py` (CMake `send_*` coexistence) & blinking terminal cursor**
+  - Run a loopback TCP listener (`127.0.0.1:15668` by default, overridable via `OASIS32_PROXY_PORT` or `--proxy-port`, `0` to disable; stdlib `socket` + NDJSON) inside `oasis_term.py` that accepts delegated send requests (`path`, `chunk_size`), executes them over the already-open serial handle via `SerialWorker`, logs the transfer in the terminal, and streams `start`/`retry`/`done` events + exit status back to the caller (replying `fallback: true` when manually disconnected, and cancelling on client socket close).
+  - Update `tools/oaxf_send.py` to try the proxy first (~150 ms connect timeout, unless `--direct` or explicit `--port`/`--baud` override) and fall back transparently to opening the serial port directly when `oasis_term.py` is not running.
+  - Enable Tk's built-in blinking block cursor (`blockcursor=True`) at the terminal insertion point while keeping the `Text` widget read-only to user edits.
+  - Unit-test the proxy server + client end-to-end on an ephemeral loopback port (happy path, retry streaming, error propagation, and transparent fallback) in `tools/test_oasis_term.py`.
 
 ---
 

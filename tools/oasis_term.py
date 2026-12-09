@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import queue
+import socket
 import sys
 import threading
 import time
@@ -40,10 +42,13 @@ from oaxf_core import (
 )
 from oaxf_detect import (
     DEFAULT_BAUD,
+    DEFAULT_PROXY_HOST,
+    DEFAULT_PROXY_PORT,
     detect_oasis32_port,
     import_pyserial,
     open_serial_handle,
     resolve_baud,
+    resolve_proxy_port,
 )
 
 MAX_SCROLLBACK_LINES = 5000
@@ -372,8 +377,14 @@ class SerialWorker:
         if data:
             self._cmds.put(("tx", data))
 
-    def request_send_file(self, path: str, chunk_size: int = OAXF_MAX_CHUNK) -> None:
-        self._cmds.put(("send_file", (path, chunk_size)))
+    def request_send_file(
+        self,
+        path: str,
+        chunk_size: int = OAXF_MAX_CHUNK,
+        *,
+        event_sink: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
+        self._cmds.put(("send_file", (path, chunk_size, event_sink)))
 
     def request_cancel_transfer(self) -> None:
         with self._recv_lock:
@@ -464,8 +475,8 @@ class SerialWorker:
             return
 
         if cmd == "send_file":
-            path, chunk_size = payload  # type: ignore[misc]
-            self._handle_send_file(str(path), int(chunk_size))
+            path, chunk_size, event_sink = payload  # type: ignore[misc]
+            self._handle_send_file(str(path), int(chunk_size), event_sink=event_sink)
             return
 
         if cmd == "save_received":
@@ -682,30 +693,76 @@ class SerialWorker:
         if waiting > 0:
             self._ser.read(int(waiting))
 
-    def _handle_send_file(self, path: str, chunk_size: int) -> None:
+    @staticmethod
+    def _emit_proxy(
+        event_sink: Callable[[dict[str, object]], None] | None,
+        msg: dict[str, object],
+    ) -> None:
+        if event_sink is not None:
+            try:
+                event_sink(msg)
+            except Exception:
+                pass
+
+    def _handle_send_file(
+        self,
+        path: str,
+        chunk_size: int,
+        *,
+        event_sink: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
         if self._ser is None:
             self._emit_notice("cannot send file while disconnected")
+            if self._stats.manual_disconnect:
+                self._emit_proxy(
+                    event_sink,
+                    {
+                        "type": "done",
+                        "ok": False,
+                        "fallback": True,
+                        "error": "oasis_term is manually disconnected",
+                    },
+                )
+            else:
+                self._emit_proxy(
+                    event_sink,
+                    {
+                        "type": "done",
+                        "ok": False,
+                        "error": "oasis_term is disconnected from Oasis32",
+                    },
+                )
             return
         if self._stats.state != WorkerState.TERMINAL:
-            self._emit_notice(f"cannot send file while {self._stats.state.value}")
+            msg = f"cannot send file while {self._stats.state.value}"
+            self._emit_notice(msg)
+            self._emit_proxy(event_sink, {"type": "done", "ok": False, "error": msg})
             return
         if not os.path.isfile(path):
-            self._emit_notice(f"OAXF Send failed: file not found: {path}")
+            msg = f"file not found: {path}"
+            self._emit_notice(f"OAXF Send failed: {msg}")
+            self._emit_proxy(event_sink, {"type": "done", "ok": False, "error": msg})
             return
         if not (1 <= chunk_size <= OAXF_MAX_CHUNK):
-            self._emit_notice(f"OAXF Send failed: invalid chunk size {chunk_size}")
+            msg = f"invalid chunk size {chunk_size}"
+            self._emit_notice(f"OAXF Send failed: {msg}")
+            self._emit_proxy(event_sink, {"type": "done", "ok": False, "error": msg})
             return
 
         try:
             with open(path, "rb") as f:
                 data = f.read()
         except OSError as exc:
-            self._emit_notice(f"OAXF Send failed: could not read {path}: {exc}")
+            msg = f"could not read {path}: {exc}"
+            self._emit_notice(f"OAXF Send failed: {msg}")
+            self._emit_proxy(event_sink, {"type": "done", "ok": False, "error": msg})
             return
 
         total = len(data)
         if total > OAXF_MAX_SIZE:
-            self._emit_notice(f"OAXF Send failed: file too large ({total} bytes)")
+            msg = f"file too large ({total} bytes)"
+            self._emit_notice(f"OAXF Send failed: {msg}")
+            self._emit_proxy(event_sink, {"type": "done", "ok": False, "error": msg})
             return
 
         name = os.path.basename(path)
@@ -714,6 +771,15 @@ class SerialWorker:
         self._stats.progress_pct = 0
         self._emit_notice(f"OAXF Send: {name} ({total} bytes)...")
         self._emit_stats()
+        self._emit_proxy(
+            event_sink,
+            {
+                "type": "start",
+                "port": self._stats.port,
+                "baud": self._stats.baud,
+                "total_bytes": total,
+            },
+        )
 
         last_done = 0
         last_emitted_pct = -1
@@ -730,10 +796,19 @@ class SerialWorker:
                 last_emitted_pct = pct
                 self._emit_stats()
 
-        def on_retry(label: str, attempt: int, _reason: str) -> None:
+        def on_retry(label: str, attempt: int, reason: str) -> None:
             self._stats.tx_retries += 1
             self._emit_notice(f"OAXF Send retry #{attempt} during {label}")
             self._emit_stats()
+            self._emit_proxy(
+                event_sink,
+                {
+                    "type": "retry",
+                    "label": label,
+                    "attempt": attempt,
+                    "reason": reason,
+                },
+            )
 
         dropped = False
         try:
@@ -754,12 +829,34 @@ class SerialWorker:
                 f"OAXF Send: sent {name} ({stats.total_bytes} bytes in "
                 f"{stats.elapsed_s:.2f} s, {rate:.0f} B/s, {stats.retries} retries)"
             )
+            self._emit_proxy(
+                event_sink,
+                {
+                    "type": "done",
+                    "ok": True,
+                    "total_bytes": stats.total_bytes,
+                    "elapsed_s": stats.elapsed_s,
+                    "retries": stats.retries,
+                },
+            )
         except OaxfError as exc:
             self._emit_notice(f"OAXF Send failed: {exc}")
+            self._emit_proxy(
+                event_sink,
+                {"type": "done", "ok": False, "error": str(exc)},
+            )
         except Exception as exc:
             dropped = True
             self._stats.progress_pct = None
             self._handle_serial_drop(exc)
+            self._emit_proxy(
+                event_sink,
+                {
+                    "type": "done",
+                    "ok": False,
+                    "error": f"serial transfer failed: {exc}",
+                },
+            )
         finally:
             self._cancel_transfer.clear()
             if not dropped and self._ser is not None:
@@ -881,6 +978,142 @@ class SerialWorker:
                     self._emit_stats()
 
 
+class OasisProxyServer:
+    """Loopback TCP NDJSON server delegating `oaxf_send.py` requests to `SerialWorker`."""
+
+    def __init__(
+        self,
+        worker: SerialWorker,
+        *,
+        host: str = DEFAULT_PROXY_HOST,
+        port: int = DEFAULT_PROXY_PORT,
+    ) -> None:
+        self._worker = worker
+        self._host = host
+        self._requested_port = port
+        self._sock: socket.socket | None = None
+        self._stop_evt = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.port: int = 0
+
+    def start(self) -> int:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind((self._host, self._requested_port))
+            sock.listen(4)
+            sock.settimeout(0.2)
+        except OSError:
+            sock.close()
+            raise
+        self._sock = sock
+        self.port = int(sock.getsockname()[1])
+        self._thread = threading.Thread(
+            target=self._serve,
+            name="oasis-proxy-server",
+            daemon=True,
+        )
+        self._thread.start()
+        return self.port
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop_evt.set()
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+    def _serve(self) -> None:
+        while not self._stop_evt.is_set():
+            sock = self._sock
+            if sock is None:
+                break
+            try:
+                conn, _addr = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                self._handle_client(conn)
+
+    @staticmethod
+    def _send_json_line(conn: socket.socket, obj: dict[str, object]) -> bool:
+        raw = (json.dumps(obj) + "\n").encode("utf-8")
+        try:
+            conn.sendall(raw)
+            return True
+        except OSError:
+            return False
+
+    def _handle_client(self, conn: socket.socket) -> None:
+        conn.settimeout(2.0)
+        buf = bytearray()
+        while b"\n" not in buf and len(buf) < 65536:
+            try:
+                chunk = conn.recv(4096)
+            except OSError:
+                return
+            if not chunk:
+                return
+            buf.extend(chunk)
+
+        line = bytes(buf.split(b"\n", 1)[0])
+        try:
+            req = json.loads(line.decode("utf-8"))
+        except Exception:
+            self._send_json_line(
+                conn, {"type": "done", "ok": False, "error": "invalid JSON request"}
+            )
+            return
+
+        if not isinstance(req, dict) or req.get("cmd") != "send":
+            self._send_json_line(
+                conn, {"type": "done", "ok": False, "error": "unsupported proxy command"}
+            )
+            return
+
+        path = req.get("path")
+        chunk_size = req.get("chunk_size", OAXF_MAX_CHUNK)
+        if not isinstance(path, str) or not isinstance(chunk_size, int):
+            self._send_json_line(
+                conn, {"type": "done", "ok": False, "error": "invalid send parameters"}
+            )
+            return
+
+        done_evt = threading.Event()
+        send_lock = threading.Lock()
+
+        def event_sink(msg: dict[str, object]) -> None:
+            with send_lock:
+                ok = self._send_json_line(conn, msg)
+            if not ok:
+                self._worker.request_cancel_transfer()
+            if msg.get("type") == "done":
+                done_evt.set()
+
+        self._worker.request_send_file(path, chunk_size, event_sink=event_sink)
+
+        # Monitor socket for early client disconnect (e.g. Ctrl+C in oaxf_send.py).
+        conn.settimeout(0.1)
+        while not done_evt.is_set() and not self._stop_evt.is_set():
+            try:
+                peek = conn.recv(1)
+                if peek == b"":
+                    self._worker.request_cancel_transfer()
+                    break
+            except socket.timeout:
+                continue
+            except OSError:
+                self._worker.request_cancel_transfer()
+                break
+        done_evt.wait(timeout=2.0)
+
+
 class OasisTermApp:
     """Tkinter CP437 serial console window."""
 
@@ -899,6 +1132,7 @@ class OasisTermApp:
         explicit_port: str | None = None,
         baud: int,
         dnd_files_token: str | None = None,
+        proxy_port: int = DEFAULT_PROXY_PORT,
     ) -> None:
         import tkinter as tk
         from tkinter import filedialog
@@ -913,6 +1147,7 @@ class OasisTermApp:
         self._last_save_dir: str | None = None
         self._events: queue.Queue[tuple[str, object]] = queue.Queue()
         self._stats = TermStats(baud=baud)
+        self._proxy: OasisProxyServer | None = None
 
         self._root.title("Oasis32 Serial Console")
         self._root.geometry("920x600")
@@ -926,6 +1161,25 @@ class OasisTermApp:
 
         self._worker = SerialWorker(explicit_port, baud, self._events)
         self._worker.start()
+
+        if proxy_port > 0:
+            proxy = OasisProxyServer(self._worker, port=proxy_port)
+            try:
+                bound_port = proxy.start()
+                self._proxy = proxy
+                self._events.put(
+                    (
+                        "notice",
+                        f"[oasis_term: OAXF send proxy listening on {DEFAULT_PROXY_HOST}:{bound_port}]",
+                    )
+                )
+            except OSError as exc:
+                self._events.put(
+                    (
+                        "notice",
+                        f"[oasis_term: OAXF send proxy disabled (port {proxy_port}: {exc})]",
+                    )
+                )
 
         self._root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._root.after(GUI_POLL_INTERVAL_MS, self._poll_events)
@@ -944,7 +1198,10 @@ class OasisTermApp:
             term_frame,
             bg=self.BG_TERM,
             fg=self.FG_TERM,
-            insertbackground=self.FG_NOTICE,
+            insertbackground=self.FG_TERM,
+            blockcursor=True,
+            insertontime=550,
+            insertofftime=550,
             selectbackground=self.BG_SELECT,
             selectforeground=self.FG_TERM,
             font=("Consolas", 10),
@@ -955,7 +1212,7 @@ class OasisTermApp:
             padx=6,
             pady=4,
             yscrollcommand=self._scrollbar.set,
-            state=tk.DISABLED,
+            state=tk.NORMAL,
         )
         self._text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._scrollbar.config(command=self._text.yview)
@@ -1026,8 +1283,20 @@ class OasisTermApp:
         self._text.bind("<Control-C>", self._on_ctrl_c)
         self._text.bind("<Control-v>", self._on_ctrl_v)
         self._text.bind("<Control-V>", self._on_ctrl_v)
+        self._text.bind("<<Paste>>", lambda _e: "break")
+        self._text.bind("<<Cut>>", lambda _e: "break")
+        self._text.bind("<<Clear>>", lambda _e: "break")
+        self._text.bind("<Button-2>", lambda _e: "break")
         self._text.bind("<Button-3>", self._on_right_click)
         self._text.bind("<Button-1>", lambda _e: self._text.focus_set())
+        self._text.bind("<ButtonRelease-1>", self._on_left_release)
+
+    def _sync_cursor_mark(self) -> None:
+        last_line = int(self._text.index("end-1c").split(".")[0])
+        self._text.mark_set(self._tk.INSERT, f"{last_line}.{self._cursor_col}")
+
+    def _on_left_release(self, _event) -> None:
+        self._root.after_idle(self._sync_cursor_mark)
 
     def _has_selection(self) -> bool:
         try:
@@ -1054,11 +1323,10 @@ class OasisTermApp:
 
     def _clear_terminal(self) -> None:
         tk = self._tk
-        self._text.configure(state=tk.NORMAL)
         self._text.delete("1.0", tk.END)
-        self._text.configure(state=tk.DISABLED)
         self._decoder.reset()
         self._cursor_col = 0
+        self._sync_cursor_mark()
 
     def _toggle_connection(self) -> None:
         if self._stats.manual_disconnect:
@@ -1255,25 +1523,22 @@ class OasisTermApp:
             pending_save_prompts: list[tuple[int, int]] = []
             at_bottom = self._text.yview()[1] >= 0.999
 
-            self._text.configure(state=tk.NORMAL)
-            try:
-                for kind, payload in batch:
-                    if kind == "rx":
-                        ops = self._decoder.feed(payload)  # type: ignore[arg-type]
-                        self._apply_rx_ops(ops)
-                        text_dirty = True
-                    elif kind == "notice":
-                        self._append_notice(str(payload))
-                        text_dirty = True
-                    elif kind == "stats":
-                        latest_stats = payload  # type: ignore[assignment]
-                    elif kind == "recv_started":
-                        tid, total_sz = payload  # type: ignore[misc]
-                        pending_save_prompts.append((int(tid), int(total_sz)))
-                if text_dirty:
-                    self._trim_scrollback()
-            finally:
-                self._text.configure(state=tk.DISABLED)
+            for kind, payload in batch:
+                if kind == "rx":
+                    ops = self._decoder.feed(payload)  # type: ignore[arg-type]
+                    self._apply_rx_ops(ops)
+                    text_dirty = True
+                elif kind == "notice":
+                    self._append_notice(str(payload))
+                    text_dirty = True
+                elif kind == "stats":
+                    latest_stats = payload  # type: ignore[assignment]
+                elif kind == "recv_started":
+                    tid, total_sz = payload  # type: ignore[misc]
+                    pending_save_prompts.append((int(tid), int(total_sz)))
+            if text_dirty:
+                self._trim_scrollback()
+                self._sync_cursor_mark()
 
             if text_dirty and at_bottom:
                 self._text.see(tk.END)
@@ -1291,6 +1556,8 @@ class OasisTermApp:
         self._root.after(GUI_POLL_INTERVAL_MS, self._poll_events)
 
     def _on_close(self) -> None:
+        if self._proxy is not None:
+            self._proxy.stop()
         self._worker.stop()
         self._root.destroy()
 
@@ -1310,8 +1577,18 @@ def main() -> None:
         default=DEFAULT_BAUD,
         help=f"Baud rate (default: {DEFAULT_BAUD})",
     )
+    parser.add_argument(
+        "--proxy-port",
+        type=int,
+        default=None,
+        help=(
+            f"Loopback TCP port for oaxf_send.py delegation "
+            f"(default: $OASIS32_PROXY_PORT or {DEFAULT_PROXY_PORT}; 0 to disable)"
+        ),
+    )
     args = parser.parse_args()
     baud = resolve_baud(args.baud)
+    proxy_port = resolve_proxy_port(args.proxy_port)
 
     # Verify pyserial upfront with a clear install hint before opening the window.
     import_pyserial()
@@ -1332,6 +1609,7 @@ def main() -> None:
         explicit_port=args.port,
         baud=baud,
         dnd_files_token=dnd_files_token,
+        proxy_port=proxy_port,
     )
     root.mainloop()
 

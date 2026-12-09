@@ -17,6 +17,25 @@ from pathlib import Path
 CP210X_VID = 0x10C4
 CP210X_PID = 0xEA60
 
+DEFAULT_PROXY_HOST = "127.0.0.1"
+DEFAULT_PROXY_PORT = 15668
+
+
+def resolve_proxy_port(port_arg: int | None = None) -> int:
+    """Resolve the localhost TCP proxy port (CLI arg > $OASIS32_PROXY_PORT > 15668).
+
+    Returns 0 if the proxy is explicitly disabled.
+    """
+    if port_arg is not None:
+        return port_arg
+    env_val = os.environ.get("OASIS32_PROXY_PORT")
+    if env_val:
+        try:
+            return int(env_val)
+        except ValueError:
+            pass
+    return DEFAULT_PROXY_PORT
+
 _BIOS_ABI_HEADER = Path(__file__).resolve().parents[1] / "include" / "abi" / "bios_abi.h"
 _BAUD_RE = re.compile(r"^\s*#define\s+BIOS_SERIAL_BAUD\s+(\d+)\b", re.MULTILINE)
 
