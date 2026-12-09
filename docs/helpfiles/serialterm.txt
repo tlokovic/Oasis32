@@ -10,18 +10,28 @@ DESCRIPTION
 Opens a fullscreen 80x60 serial terminal connected directly to the BIOS serial
 port (921600 8N1, no flow control, no local echo).
 
-On entry, `serialterm` disables the DOS split-pane GUI, clears the BIOS text
-console, and enables a blinking hardware cursor. Any bytes already queued in
-the serial receive buffer are displayed as received.
+On entry, `serialterm` disables the DOS split-pane GUI and renders directly to
+the 80x60 text overlay:
 
-  Serial RX -> Screen   Every byte received via BIOS_SERIAL_TRY_READ is passed
-                        raw to BIOS_TEXT_PUTC (CP437 glyphs plus \n, \r, \b,
-                        wrapping, and auto-scroll).
-  Keyboard -> Serial TX Press and repeat events are translated to ASCII/CP437
+  Rows 0-58   Scrollable terminal viewport backed by a 512-row scrollback ring
+              buffer. Every byte received via BIOS_SERIAL_TRY_READ is written
+              as a CP437 glyph (handling \n, \r, \b, \t, wrapping, and
+              scroll-pinning when viewing history). Stale RX bytes are left to
+              print on entry.
+  Row 59      Reverse-video status bar displaying the serial parameters on the
+              left ("921600 8N1, no flow"), "[SCROLLED]" in the center when
+              viewing history, and "serialterm (ESC to exit)" on the right.
+
+CONTROLS
+--------
+  Page Up / Page Down   Scroll half a screen (29 rows) through the 512-row
+                        scrollback buffer. Hardware cursor hides while
+                        scrolled up and resumes at the live bottom.
+  Esc                   Restore the DOS GUI and exit back to DOS.
+  Other keys            Press and repeat events are translated to ASCII/CP437
                         (Enter -> \n, Backspace -> \b, Tab -> \t, printable
                         keys via BIOS_KEYBOARD_KEYCODE_TO_ASCII) and sent via
                         BIOS_SERIAL_WRITE without local echo.
-  Exit                  Press Esc to restore the DOS GUI and return to DOS.
 
 EXAMPLES
 --------
