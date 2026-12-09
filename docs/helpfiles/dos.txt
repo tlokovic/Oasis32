@@ -129,6 +129,21 @@ When an executable returns, DOS always re-syncs disk state (re-opening the
 volume and verifying that CWD still exists, falling back to "/" if not).
 
 
+5. COMMAND QUEUE (/sys/cmdqueue)
+--------------------------------
+
+Any DOS executable can chain follow-up commands by creating or appending
+'\n'-terminated command lines (<= 127 chars each) to /sys/cmdqueue
+(DOS_CMDQUEUE_PATH in lib/dos/include/dos_abi.h):
+- On zero exit status: DOS pops the first non-empty line (skipping blank or
+  whitespace-only lines), rewrites or deletes /sys/cmdqueue, echoes and
+  dispatches the command, and repeats until the queue is empty.
+- On non-zero exit status: DOS deletes /sys/cmdqueue and stops draining so
+  downstream commands do not run after a failure.
+- Safety: stale /sys/cmdqueue files are cleared on boot/mount, and pressing
+  Esc between queued steps aborts and clears the queue.
+
+
 SEE ALSO
 --------
   `help commands`

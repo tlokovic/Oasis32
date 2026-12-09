@@ -397,6 +397,79 @@ test_dos_util_unit:
     la      a2, str_lbl_ih_canary
     call    test_canary_check
 
+    /* ------------------------------------------------------------------------
+     * 6. dos_cmdq_pop_line (/sys/cmdqueue line popper)
+     * ------------------------------------------------------------------------ */
+    la      s0, dos_ut_cmdq
+    mv      a0, s0
+    li      a1, 16
+    call    test_canary_init
+
+    /* 6.1 Empty buffer -> (0, 0) */
+    la      a0, str_cq_ws_only
+    li      a1, 0
+    mv      a2, s0
+    li      a3, 16
+    TEST_CALL dos_cmdq_pop_line
+    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_cq_empty_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_lbl_cq_empty_off
+
+    /* 6.2 Whitespace-only lines -> (0, len) */
+    la      a0, str_cq_ws_only
+    li      a1, 9
+    mv      a2, s0
+    li      a3, 16
+    TEST_CALL dos_cmdq_pop_line
+    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_cq_ws_rc
+    TEST_ASSERT_EQ_IMM a1, 9, str_lbl_cq_ws_off
+
+    /* 6.3 Leading blanks + CRLF + 2nd line without trailing '\n' (len 18) */
+    la      a0, str_cq_multi
+    li      a1, 18
+    mv      a2, s0
+    li      a3, 16
+    TEST_CALL dos_cmdq_pop_line
+    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_cq_m1_rc
+    TEST_ASSERT_EQ_IMM a1, 10, str_lbl_cq_m1_off
+    mv      a0, s0
+    la      a1, str_cq_exp_ls
+    la      a2, str_lbl_cq_m1_str
+    call    test_assert_streq
+
+    /* Pop 2nd line from remaining slice (buf + 10, len = 8) */
+    la      a0, str_cq_multi
+    addi    a0, a0, 10
+    li      a1, 8
+    mv      a2, s0
+    li      a3, 16
+    TEST_CALL dos_cmdq_pop_line
+    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_cq_m2_rc
+    TEST_ASSERT_EQ_IMM a1, 8, str_lbl_cq_m2_off
+    mv      a0, s0
+    la      a1, str_cq_exp_pwd
+    la      a2, str_lbl_cq_m2_str
+    call    test_assert_streq
+
+    /* 6.4 Exact capacity fit (len 15 with cap 16) -> 1; overflow (len 16) -> -1 */
+    la      a0, str_cq_15
+    li      a1, 15
+    mv      a2, s0
+    li      a3, 16
+    TEST_CALL dos_cmdq_pop_line
+    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_cq_fit_rc
+
+    la      a0, str_cq_16
+    li      a1, 16
+    mv      a2, s0
+    li      a3, 16
+    TEST_CALL dos_cmdq_pop_line
+    TEST_ASSERT_EQ_IMM a0, -1, str_lbl_cq_ovf_rc
+
+    mv      a0, s0
+    li      a1, 16
+    la      a2, str_lbl_cq_canary
+    call    test_canary_check
+
     la      a0, str_pass_dos_util
     call    test_pass
 
@@ -407,7 +480,7 @@ test_dos_util_unit:
 .size test_dos_util_unit, . - test_dos_util_unit
 
 .section .rodata
-str_pass_dos_util:      .asciz "Tier 1 (dos_util): err_str, path utils, img_hdr"
+str_pass_dos_util:      .asciz "Tier 1 (dos_util): err_str, path utils, img_hdr, cmdq"
 
 str_exp_not_found:      .asciz "Not found.\n"
 str_exp_exists:         .asciz "Already exists.\n"
@@ -489,6 +562,26 @@ str_lbl_ih_exe_rng_dos: .asciz "img_hdr: exe range dos_ram"
 str_lbl_ih_exe_ent_end: .asciz "img_hdr: exe entry end"
 str_lbl_ih_exe_ent_lo:  .asciz "img_hdr: exe entry lo"
 str_lbl_ih_canary:      .asciz "img_hdr: canary"
+str_cq_ws_only:         .ascii "  \n\t\r\n   "
+str_cq_multi:           .ascii " \n\nls -l\r\n  \ncat x"
+str_cq_exp_ls:          .asciz "ls -l"
+str_cq_exp_pwd:         .asciz "cat x"
+str_cq_15:              .ascii "123456789012345"
+str_cq_16:              .ascii "1234567890123456"
+str_lbl_cq_empty_rc:    .asciz "cmdq: empty rc"
+str_lbl_cq_empty_off:   .asciz "cmdq: empty off"
+str_lbl_cq_ws_rc:       .asciz "cmdq: ws rc"
+str_lbl_cq_ws_off:      .asciz "cmdq: ws off"
+str_lbl_cq_m1_rc:       .asciz "cmdq: multi1 rc"
+str_lbl_cq_m1_off:      .asciz "cmdq: multi1 off"
+str_lbl_cq_m1_str:      .asciz "cmdq: multi1 str"
+str_lbl_cq_m2_rc:       .asciz "cmdq: multi2 rc"
+str_lbl_cq_m2_off:      .asciz "cmdq: multi2 off"
+str_lbl_cq_m2_str:      .asciz "cmdq: multi2 str"
+str_lbl_cq_fit_rc:      .asciz "cmdq: exact fit"
+str_lbl_cq_ovf_rc:      .asciz "cmdq: overflow"
+str_lbl_cq_canary:      .asciz "cmdq: canary"
 
 .section .bss
     TEST_GUARDED_BUF dos_ut_hdr, BOOT_HEADER_SIZE
+    TEST_GUARDED_BUF dos_ut_cmdq, 16

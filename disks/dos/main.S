@@ -67,7 +67,32 @@ dos_main:
 .Lmain_exec:
     la      a0, dos_cmd_submit_buf
     call    dos_cmd_exec
+
+    /* Drain `/sys/cmdqueue` after command completes (abort on non-zero or Esc) */
+.Lmain_drain:
+    bnez    a0, .Lmain_drain_abort
+
+    la      a0, dos_cmd_submit_buf
+    call    dos_cmdq_pop
+    blez    a0, .Lmain_loop
+
+    call    dos_cmdq_check_esc
+    bnez    a0, .Lmain_drain_esc
+
+    la      a0, dos_cmd_submit_buf
+    call    dos_cmd_exec
+    j       .Lmain_drain
+
+.Lmain_drain_esc:
+    la      a0, str_cmdq_aborted
+    call    dos_console_puts
+.Lmain_drain_abort:
+    call    dos_cmdq_clear
     j       .Lmain_loop
+
+.section .rodata
+str_cmdq_aborted:
+    .asciz  "Command queue aborted (Esc).\n"
 
 /* ============================================================================
  * BSS State

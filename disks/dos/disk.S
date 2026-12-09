@@ -139,6 +139,7 @@ dos_disk_mount_now:
 .Ldmn_ok:
     li      a0, DOS_DISK_MOUNTED
     call    dos_disk_set_state
+    call    dos_cmdq_clear              /* drop any stale /sys/cmdqueue on mount */
     li      a0, ERR_OK
 
 .Ldmn_ret:

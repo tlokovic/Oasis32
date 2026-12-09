@@ -1,0 +1,126 @@
+/*
+ * ============================================================================
+ * Oasis32 DOS — Pure Command Queue Line Popper (`dos_cmdq_pop_line`)
+ * ============================================================================
+ * Pure leaf helper with zero OAFS/BIOS dependencies so it can be unit-tested
+ * directly in Tier 1 RAM-only tests (`lib/dos/src/dos_util_test.S`).
+ *
+ * Scans a raw byte buffer representing `/sys/cmdqueue`, skips leading blank or
+ * whitespace-only lines, strips trailing '\r' (CRLF tolerant), and copies the
+ * first non-empty command line into `out_cmd` (NUL-terminated).
+ * ============================================================================
+ */
+
+/* ----------------------------------------------------------------------------
+ * dos_cmdq_pop_line(a0 = buf, a1 = len, a2 = out_cmd, a3 = out_cap)
+ *
+ * Arguments:
+ *   a0 = buf     (pointer to queue bytes)
+ *   a1 = len     (byte count in buf)
+ *   a2 = out_cmd (destination buffer for NUL-terminated command line)
+ *   a3 = out_cap (capacity of out_cmd including NUL; e.g. 128 -> max 127 chars)
+ *
+ * Returns:
+ *   a0 =  1  if a non-empty command line was copied to out_cmd
+ *         0  if buf is empty or contains only blank/whitespace lines
+ *        -1  if the first non-empty line exceeds out_cap - 1 bytes
+ *   a1 = next_off (byte offset in buf immediately after the consumed line)
+ *
+ * Pure leaf: clobbers a0-a1, t0-t6; preserves sp, ra, s0-s11.
+ * ---------------------------------------------------------------------------- */
+.section .text.dos_cmdq_pop_line, "ax", @progbits
+.global dos_cmdq_pop_line
+.type   dos_cmdq_pop_line, @function
+dos_cmdq_pop_line:
+    li      t0, 0                           /* t0 = pos */
+
+.Lcq_line_loop:
+    bgeu    t0, a1, .Lcq_empty
+
+    /* 1. Find line_end (first '\n' or len) and next_off */
+    mv      t1, t0                          /* t1 = line_end */
+    li      t2, '\n'
+.Lcq_find_nl:
+    bgeu    t1, a1, .Lcq_no_nl
+    add     t3, a0, t1
+    lbu     t4, 0(t3)
+    beq     t4, t2, .Lcq_found_nl
+    addi    t1, t1, 1
+    j       .Lcq_find_nl
+
+.Lcq_found_nl:
+    addi    t5, t1, 1                       /* t5 = next_off = line_end + 1 */
+    j       .Lcq_strip_cr
+
+.Lcq_no_nl:
+    mv      t5, t1                          /* t5 = next_off = len */
+
+.Lcq_strip_cr:
+    /* Strip single trailing '\r' if present */
+    bleu    t1, t0, .Lcq_check_ws
+    add     t3, a0, t1
+    lbu     t4, -1(t3)
+    li      t2, '\r'
+    bne     t4, t2, .Lcq_check_ws
+    addi    t1, t1, -1
+
+.Lcq_check_ws:
+    /* Check if [t0, t1) contains at least one non-space/non-tab byte */
+    mv      t2, t0
+.Lcq_ws_loop:
+    bgeu    t2, t1, .Lcq_skip_blank
+    add     t3, a0, t2
+    lbu     t4, 0(t3)
+    li      t6, ' '
+    beq     t4, t6, .Lcq_ws_next
+    li      t6, '\t'
+    bne     t4, t6, .Lcq_have_line
+.Lcq_ws_next:
+    addi    t2, t2, 1
+    j       .Lcq_ws_loop
+
+.Lcq_skip_blank:
+    mv      t0, t5                          /* pos = next_off */
+    j       .Lcq_line_loop
+
+.Lcq_have_line:
+    /* Non-empty line at [t0, t1): verify length <= out_cap - 1 */
+    sub     t2, t1, t0                      /* t2 = line_len */
+    beqz    a3, .Lcq_too_long
+    bgeu    t2, a3, .Lcq_too_long
+
+    /* Copy [t0, t1) to out_cmd[0..line_len-1] and NUL-terminate */
+    li      t3, 0
+.Lcq_copy:
+    bgeu    t3, t2, .Lcq_copy_done
+    add     t4, a0, t0
+    add     t4, t4, t3
+    lbu     t6, 0(t4)
+    add     t4, a2, t3
+    sb      t6, 0(t4)
+    addi    t3, t3, 1
+    j       .Lcq_copy
+
+.Lcq_copy_done:
+    add     t4, a2, t2
+    sb      zero, 0(t4)
+    li      a0, 1
+    mv      a1, t5
+    ret
+
+.Lcq_too_long:
+    beqz    a3, 1f
+    sb      zero, 0(a2)
+1:
+    li      a0, -1
+    mv      a1, t5
+    ret
+
+.Lcq_empty:
+    beqz    a3, 2f
+    sb      zero, 0(a2)
+2:
+    li      a0, 0
+    mv      a1, a1                          /* next_off = len */
+    ret
+.size dos_cmdq_pop_line, . - dos_cmdq_pop_line

@@ -162,7 +162,7 @@ dos_cmd_exec:
 .Ltok_too_many:
     la      a0, str_err_too_many_args
     call    dos_console_puts
-    j       .Lexec_ret
+    j       .Lexec_ret_err
 
 .Ltok_err:
     li      t0, STR_ERR_UNCLOSED_QUOTE
@@ -171,18 +171,18 @@ dos_cmd_exec:
     beq     a0, t0, .Ltok_err_esc
     la      a0, str_err_arg_long
     call    dos_console_puts
-    j       .Lexec_ret
+    j       .Lexec_ret_err
 .Ltok_err_quote:
     la      a0, str_err_unclosed_q
     call    dos_console_puts
-    j       .Lexec_ret
+    j       .Lexec_ret_err
 .Ltok_err_esc:
     la      a0, str_err_trailing_esc
     call    dos_console_puts
-    j       .Lexec_ret
+    j       .Lexec_ret_err
 
 .Ltok_done:
-    beqz    s1, .Lexec_ret              /* whitespace-only line -> quiet */
+    beqz    s1, .Lexec_ret_ok           /* whitespace-only line -> quiet */
     la      t0, dos_argc
     sw      s1, 0(t0)
 
@@ -225,7 +225,7 @@ dos_cmd_exec:
     li      t1, 1
     la      t2, dos_enter_enabled
     sw      t1, 0(t2)
-    j       .Lexec_ret
+    j       .Lexec_ret_ok
 
 .Ldisp_exe_bare:
     mv      a0, s1                      /* argc */
@@ -237,6 +237,14 @@ dos_cmd_exec:
     mv      a0, s1                      /* argc */
     li      a1, 1                       /* has_slash = 1 (explicit path) */
     call    dos_launch_exe
+    j       .Lexec_ret
+
+.Lexec_ret_ok:
+    li      a0, 0
+    j       .Lexec_ret
+
+.Lexec_ret_err:
+    li      a0, 1
 
 .Lexec_ret:
     lw      s1, 20(sp)
@@ -1202,6 +1210,213 @@ str_inst_done3:         .asciz " dirs).\n"
 str_inst_no_vol:        .asciz "No install volume found at LBA 128.\n"
 str_inst_bad_bnd:       .asciz "Install volume exceeds reserved region.\n"
 str_inst_conflict:      .asciz "Install conflict: file/directory type mismatch.\n"
+
+str_dir_sys:            .asciz "sys"
+str_cmdqueue_name:      .asciz "cmdqueue"
+str_cmdq_too_long:      .asciz "Command queue error: line exceeds 127 chars.\n"
+
+/* ============================================================================
+ * File-Backed Command Queue (`/sys/cmdqueue`) Helpers
+ * ============================================================================ */
+.section .text
+
+/* ----------------------------------------------------------------------------
+ * Public: dos_cmdq_clear()
+ *   Deletes `/sys/cmdqueue` if the user volume is mounted and the file exists.
+ *   Silent no-op if unmounted, `/sys` missing, or `/sys/cmdqueue` missing.
+ * ---------------------------------------------------------------------------- */
+.global dos_cmdq_clear
+.type   dos_cmdq_clear, @function
+dos_cmdq_clear:
+    la      t0, dos_disk_state
+    lw      t0, 0(t0)
+    li      t1, DOS_DISK_MOUNTED
+    bne     t0, t1, .Lcqc_ret_early
+
+    /* Stack (48 B, 16-byte aligned):
+     *   0..15  : root_ctx (16 B)
+     *   16..31 : sys_ctx  (16 B)
+     *   44     : ra
+     */
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+
+    la      a0, dos_oafs_disk
+    mv      a1, sp
+    call    oafs_file_open_root
+    bltz    a0, .Lcqc_done
+
+    mv      a0, sp
+    addi    a1, sp, 16
+    la      a2, str_dir_sys
+    call    oafs_dir_open
+    bltz    a0, .Lcqc_done
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lcqc_done
+
+    addi    a0, sp, 16
+    la      a1, str_cmdqueue_name
+    call    oafs_dir_delete
+
+.Lcqc_done:
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+.Lcqc_ret_early:
+    ret
+
+/* ----------------------------------------------------------------------------
+ * Public: dos_cmdq_check_esc() -> a0 = 1 if Esc key-down is queued, 0 else
+ *   Drains pending keyboard events between queued commands.
+ * ---------------------------------------------------------------------------- */
+.global dos_cmdq_check_esc
+.type   dos_cmdq_check_esc, @function
+dos_cmdq_check_esc:
+    addi    sp, sp, -16
+    sw      s0, 12(sp)
+    li      s0, 0
+.Lce_loop:
+    li      a7, BIOS_KEYBOARD_TRY_READ
+    ecall
+    bltz    a0, .Lce_done
+    li      t0, KEY_EVENT_DOWN_BIT
+    and     t0, a0, t0
+    beqz    t0, .Lce_loop
+    andi    t1, a0, KEY_EVENT_CODE_MASK
+    li      t0, KEY_ESC
+    bne     t1, t0, .Lce_loop
+    li      s0, 1
+    j       .Lce_loop
+.Lce_done:
+    mv      a0, s0
+    lw      s0, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+/* ----------------------------------------------------------------------------
+ * Public: dos_cmdq_pop(a0 = out_cmd128) -> a0 = 1 (popped), 0 (empty), -1 (err)
+ *   Reads `/sys/cmdqueue` (up to 1,024 B on stack), pops the first non-empty
+ *   command line via `dos_cmdq_pop_line`, and either rewrites/truncates the
+ *   remaining lines or deletes `/sys/cmdqueue` once empty or on line error.
+ * ---------------------------------------------------------------------------- */
+.global dos_cmdq_pop
+.type   dos_cmdq_pop, @function
+dos_cmdq_pop:
+    la      t0, dos_disk_state
+    lw      t0, 0(t0)
+    li      t1, DOS_DISK_MOUNTED
+    bne     t0, t1, .Lcqp_none_early
+
+    /* Stack (1088 B, 16-byte aligned):
+     *   0..1023   : qbuf (1024 B)
+     *   1024..1039: sys_ctx  (16 B)
+     *   1040..1055: qfile_ctx (16 B)
+     *   1056..1087: saved s0-s3, ra
+     */
+    addi    sp, sp, -1088
+    sw      ra, 1084(sp)
+    sw      s0, 1080(sp)                /* out_cmd128 */
+    sw      s1, 1076(sp)                /* total_read */
+    sw      s2, 1072(sp)                /* next_off */
+    sw      s3, 1068(sp)                /* pop status */
+
+    mv      s0, a0
+
+    /* Open /sys */
+    la      a0, dos_oafs_disk
+    addi    a1, sp, 1040                /* temp root_ctx */
+    call    oafs_file_open_root
+    bltz    a0, .Lcqp_none
+
+    addi    a0, sp, 1040
+    addi    a1, sp, 1024                /* sys_ctx */
+    la      a2, str_dir_sys
+    call    oafs_dir_open
+    bltz    a0, .Lcqp_none
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lcqp_none
+
+    /* Open /sys/cmdqueue */
+    addi    a0, sp, 1024
+    addi    a1, sp, 1040                /* qfile_ctx */
+    la      a2, str_cmdqueue_name
+    call    oafs_dir_open
+    bltz    a0, .Lcqp_none
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lcqp_none
+
+    /* Read up to 1024 bytes into qbuf */
+    li      s1, 0
+.Lcqp_read_loop:
+    li      t0, 1024
+    bgeu    s1, t0, .Lcqp_read_done
+    sub     a2, t0, s1
+    addi    a0, sp, 1040
+    add     a1, sp, s1
+    call    oafs_file_read
+    blez    a0, .Lcqp_read_done
+    add     s1, s1, a0
+    j       .Lcqp_read_loop
+
+.Lcqp_read_done:
+    mv      a0, sp
+    mv      a1, s1
+    mv      a2, s0
+    li      a3, DOS_CMD_BUF_SIZE
+    call    dos_cmdq_pop_line
+    mv      s3, a0                      /* status: 1, 0, or -1 */
+    mv      s2, a1                      /* next_off */
+
+    beqz    s3, .Lcqp_delete_ret        /* empty/whitespace -> delete & return 0 */
+    bltz    s3, .Lcqp_too_long          /* >127 chars -> print, delete & return -1 */
+
+    /* Popped a line (s3 == 1): delete if no bytes remain, else rewrite tail */
+    sub     t0, s1, s2                  /* rem = total_read - next_off */
+    beqz    t0, .Lcqp_delete_ret
+
+    addi    a0, sp, 1040
+    li      a1, 0
+    li      a2, OAFS_SEEK_SET
+    call    oafs_file_seek
+    bltz    a0, .Lcqp_delete_ret
+
+    addi    a0, sp, 1040
+    add     a1, sp, s2
+    sub     a2, s1, s2
+    call    oafs_file_write
+    bltz    a0, .Lcqp_delete_ret
+
+    addi    a0, sp, 1040
+    call    oafs_file_truncate
+    j       .Lcqp_ret
+
+.Lcqp_too_long:
+    la      a0, str_cmdq_too_long
+    call    dos_console_puts
+
+.Lcqp_delete_ret:
+    addi    a0, sp, 1024                /* sys_ctx */
+    la      a1, str_cmdqueue_name
+    call    oafs_dir_delete
+    j       .Lcqp_ret
+
+.Lcqp_none:
+    li      s3, 0
+
+.Lcqp_ret:
+    mv      a0, s3
+    lw      s3, 1068(sp)
+    lw      s2, 1072(sp)
+    lw      s1, 1076(sp)
+    lw      s0, 1080(sp)
+    lw      ra, 1084(sp)
+    addi    sp, sp, 1088
+    ret
+
+.Lcqp_none_early:
+    li      a0, 0
+    ret
+
+.section .rodata
 
 /* ============================================================================
  * Command Scratch Buffers (`.bss`)

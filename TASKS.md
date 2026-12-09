@@ -22,7 +22,8 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 Short-term feature and tooling additions:
 
-*(None currently.)*
+- [ ] **Control-character escape syntax in DOS shell or `touch` (`\n`, `\t`, etc.)**
+  - Currently `str_tokenize_next` performs shell-style literal backslash escaping (`\x` → `x`, so `\n` becomes `n`). Consider adding `$'...'` ANSI-C quoting in the tokenizer or a `-e` flag in `touch` when multi-line inline strings are needed.
 
 ---
 
@@ -56,16 +57,16 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
   - **Controls:** `Up`/`Down` (1 visual row), `Page Up`/`Page Down` (half screen), `Left`/`Right` (`1` col; `Shift+Left`/`Right` `8` cols in default mode), `Home`/`End` (top/bottom of file), `Esc` (quit and restore DOS GUI).
   - **Special character glyphs (configurable constants in `page_layout.h`):** `\n` ends line (no visible glyph so 80-col helpfiles don't wrap onto extra lines), `\t` → `0x1A` (26, right arrow), `\r` → `0x19` (25, down arrow), other non-printable bytes → `'?'`.
   - **Streaming & backward paging:** Maintain a multi-block sliding RAM window (e.g., 32–64 KB) over `OAFS` so files larger than RAM are supported, delegating visual-row breaks to `page_layout.S`.
-- [ ] **Add empty directories `/tmp` and `/bin` to the install filesystem**
-  - Declare `/tmp` and `/bin` in `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle` `DIRS`) so `format`/`reinstall` ensures both standard directories exist on the user volume without touching any existing files inside them.
-- [ ] **File-backed command queue (`/tmp/cmdq.txt`) in `Oasis32 DOS` (see `docs/future/Subprocess.md`)**
-  - Standard queue file at `/tmp/cmdq.txt` (one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any DOS executable (e.g., a compiler chaining `asm` + `rm`, or a cold script runner) can create or append lines to `/tmp/cmdq.txt` at any time.
-  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/tmp/cmdq.txt`.
-    - **On non-zero exit status:** Delete/clear `/tmp/cmdq.txt` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
-    - **On zero exit status:** Pop the first non-empty line from `/tmp/cmdq.txt` (rewriting/shifting the remaining lines, or deleting `/tmp/cmdq.txt` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
-  - **Safety & edge cases:** Missing or empty `/tmp/cmdq.txt` is a silent no-op; ignore blank/whitespace-only lines; guard against stale `/tmp/cmdq.txt` on fresh boot/mount (only drain after an interactive command executes, or delete/ignore on boot) and allow `Esc`/key abort between queued steps so a runaway queue can be interrupted without hardware reset.
-- [ ] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/tmp/cmdq.txt`**
-  - Once `page` and `/tmp/cmdq.txt` are in place, update `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/tmp/cmdq.txt` instead of streaming to the console so users can scroll freely beyond the console scrollback buffer.
+- [x] **Add empty directories `/tmp` and `/bin` to the install filesystem**
+  - Declared `/bin` and `/tmp` in `disks/dos/CMakeLists.txt` (`oasis32_add_install_bundle` `DIRS`) and updated `docs/helpfiles/reinstall.txt`.
+- [x] **File-backed command queue (`/sys/cmdqueue`) in `Oasis32 DOS` (see `docs/future/Subprocess.md`)**
+  - Add `/sys` to the install volume (`disks/dos/CMakeLists.txt` `DIRS`) and standardize the queue path at `/sys/cmdqueue` (`DOS_CMDQUEUE_PATH` in `dos_abi.h`; one fully resolved DOS command line per `\n`-terminated line; `<= 127` chars per line). Any DOS executable (e.g., `help`, a compiler chaining `asm` + `rm`, or a cold script runner) can create or append lines to `/sys/cmdqueue` at any time.
+  - **Drain semantics:** Whenever a command/program completes (and the user volume is mounted), DOS checks for `/sys/cmdqueue`.
+    - **On non-zero exit status:** Delete/clear `/sys/cmdqueue` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
+    - **On zero exit status:** Pop the first non-empty line from `/sys/cmdqueue` (rewriting/shifting the remaining lines, or deleting `/sys/cmdqueue` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
+  - **Safety & edge cases:** Missing or empty `/sys/cmdqueue` is a silent no-op; ignore blank/whitespace-only lines; clear any stale `/sys/cmdqueue` on fresh boot/mount and only drain after an interactive command executes; allow `Esc` key abort between queued steps so a runaway queue can be interrupted without hardware reset.
+- [ ] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/sys/cmdqueue`**
+  - Once `page` and `/sys/cmdqueue` are in place, update `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue` instead of streaming to the console so users can scroll freely beyond the console scrollback buffer.
 - [ ] *(Future / stretch — not needed initially)* **Interactive topic hyperlinks in `help`**
   - Someday replace tail-call delegation to `page` with a dedicated `help` viewer that lets the user select/click `help <other_topic>` references as hyperlinks, with a "back to previous topic" history key.
 
@@ -133,7 +134,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **19,868 B / 30.3%** slack above the 4 KB minimum stack).
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **18,836 B / 28.7%** slack above the 4 KB minimum stack).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 

@@ -72,4 +72,9 @@
 #define DOS_GET_CWD                 0x0130      /* (a0=dst, a1=size) -> len / < 0 */
 #define DOS_SET_CWD                 0x0131      /* (a0=path_cstr) -> ERR_OK / < 0 */
 
+/* ----------------------------------------------------------------------------
+ * File-Backed Command Queue Path
+ * ---------------------------------------------------------------------------- */
+#define DOS_CMDQUEUE_PATH           "/sys/cmdqueue"
+
 #endif /* OASIS32_DOS_ABI_H */

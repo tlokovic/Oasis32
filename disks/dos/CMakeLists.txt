@@ -61,6 +61,9 @@ oasis32_add_install_bundle(
     MAX_END_LBA 65536
     LABEL "DOS_INSTALL"
     DIRS
+        /bin
+        /sys
+        /tmp
         /dos
         /dos/assets
         /dos/helpfiles

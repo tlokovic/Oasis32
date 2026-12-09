@@ -11,10 +11,10 @@ Copies the read-only install OasisFS volume (located at LBA 128..65535 in the
 DOS boot image) onto the mounted read/write user volume (LBA 65536+).
 
 `reinstall` walks the install volume recursively starting at "/", creating
-missing directories (such as /dos, /dos/assets, /dos/helpfiles, /dos/bin)
-and creating or overwriting matching files on the user volume. Existing user
-files and directories outside the install tree (including /bin) are left
-untouched.
+missing standard directories (/bin, /sys, /tmp, /dos, /dos/assets,
+/dos/helpfiles, /dos/bin) and creating or overwriting matching files on the
+user volume. Existing user files (including any files inside /bin, /sys,
+and /tmp) are left untouched.
 
 Because `format` (`help format`) automatically installs /dos when creating a
 new volume, `reinstall` is used to update /dos after upgrading the Oasis32

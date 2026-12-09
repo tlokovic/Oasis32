@@ -11,6 +11,7 @@ target_link_libraries(oasis32_dos_abi INTERFACE oasis32_abi)
 add_library(oasis32_dos_util STATIC
     src/dos_util.S
     src/dos_img_hdr.S
+    src/dos_cmdq.S
 )
 
 target_compile_options(oasis32_dos_util PRIVATE ${OASIS32_ASM_FLAGS})

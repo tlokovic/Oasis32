@@ -602,7 +602,7 @@ dos_launch_exe:
     call    dos_disk_resync_after_exe
 
     /* Print non-zero exit status if a0 != 0 */
-    beqz    s5, .Lx_ret
+    beqz    s5, .Lx_ret_ok
     la      a0, str_exe_exit_nz
     call    dos_console_puts
     bgez    s5, .Lx_print_pos
@@ -614,40 +614,47 @@ dos_launch_exe:
     call    dos_print_u32
     li      a0, 0x0A
     call    dos_console_putc
-    j       .Lx_ret
+    j       .Lx_ret_err
 
 .Lx_is_dir:
     la      a0, str_exe_is_dir
     call    dos_console_puts
-    j       .Lx_ret
+    j       .Lx_ret_err
 
 .Lx_bad_magic:
     la      a0, str_exe_bad_magic
     call    dos_console_puts
-    j       .Lx_ret
+    j       .Lx_ret_err
 
 .Lx_bad_size:
     la      a0, str_exe_bad_size
     call    dos_console_puts
-    j       .Lx_ret
+    j       .Lx_ret_err
 
 .Lx_bad_range:
     la      a0, str_exe_bad_range
     call    dos_console_puts
-    j       .Lx_ret
+    j       .Lx_ret_err
 
 .Lx_bad_entry:
     la      a0, str_exe_bad_entry
     call    dos_console_puts
-    j       .Lx_ret
+    j       .Lx_ret_err
 
 .Lx_bad_crc:
     la      a0, str_exe_bad_crc
     call    dos_console_puts
-    j       .Lx_ret
+    j       .Lx_ret_err
 
 .Lx_err:
     call    dos_print_err
+
+.Lx_ret_err:
+    li      a0, 1
+    j       .Lx_ret
+
+.Lx_ret_ok:
+    li      a0, 0
 
 .Lx_ret:
     lw      s7, 12(sp)
