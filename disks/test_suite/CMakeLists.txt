@@ -42,7 +42,7 @@ target_link_libraries(test_suite-oasis32-boot PRIVATE
     oasis32_strings
     oasis32_path
     oasis32_font
+    oasis32_oafs_log
     oasis32_glob
-    oasis32_oafs
     oasis32_dos_tools
 )
