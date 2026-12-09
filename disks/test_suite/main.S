@@ -86,6 +86,7 @@ test_suite_main:
     call    test_font_unit
     call    test_dos_util_unit
     call    test_glob_unit
+    call    test_oafs_unit
 
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive SD/hardware integration tests (safety-gated)

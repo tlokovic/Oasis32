@@ -39,6 +39,48 @@
 .section .text
 
 /* ============================================================================
+ * Internal Helper: _oafs_validate_dir_entry
+ * ============================================================================
+ * Classifies and validates a 64-byte on-disk directory entry slot.
+ * Exported as an internal testable seam for Tier 1 unit tests.
+ *
+ * Arguments:
+ *   a0 = entry_buf (4-byte-aligned pointer to 64-byte directory entry)
+ * Returns:
+ *   a0 = 0                     if tombstone (`OAFS_FLAG_USED == 0`)
+ *        1                     if valid active entry (`USED == 1`, reserved
+ *                              flag bits == 0, and `name[47] == 0`)
+ *        OAFS_ERR_CORRUPT (-22) if active entry violates invariants
+ * Clobbers:
+ *   a0, t0, t1 (pure leaf)
+ * ---------------------------------------------------------------------------- */
+.section .text._oafs_validate_dir_entry, "ax", @progbits
+.global _oafs_validate_dir_entry
+.type   _oafs_validate_dir_entry, @function
+_oafs_validate_dir_entry:
+    lw      t0, OAFS_ENTRY_OFF_FLAGS(a0)
+    andi    t1, t0, OAFS_FLAG_USED
+    beqz    t1, .Lvde_tombstone
+
+    /* Active entry: reject reserved flag bits and unterminated 48-byte name */
+    andi    t1, t0, ~(OAFS_FLAG_USED | OAFS_FLAG_DIR)
+    bnez    t1, .Lvde_corrupt
+    lbu     t1, (OAFS_ENTRY_OFF_NAME + OAFS_NAME_MAX_LEN)(a0)
+    bnez    t1, .Lvde_corrupt
+
+    li      a0, 1
+    ret
+
+.Lvde_tombstone:
+    li      a0, 0
+    ret
+
+.Lvde_corrupt:
+    li      a0, OAFS_ERR_CORRUPT
+    ret
+.size _oafs_validate_dir_entry, . - _oafs_validate_dir_entry
+
+/* ============================================================================
  * Private Local Helper: .Ldir_find_entry
  * ============================================================================
  * Rewinds `dir_file` and scans 64-byte slots for an active (`USED`) entry
@@ -87,16 +129,11 @@
     li      t0, OAFS_ENTRY_SIZE
     bne     a0, t0, .Lfe_corrupt
 
-    /* Skip tombstones (USED == 0) */
-    lw      t0, OAFS_ENTRY_OFF_FLAGS(s2)
-    andi    t1, t0, OAFS_FLAG_USED
-    beqz    t1, .Lfe_next
-
-    /* Sanity-check reserved flag bits and NUL termination of on-disk name */
-    andi    t1, t0, ~(OAFS_FLAG_USED | OAFS_FLAG_DIR)
-    bnez    t1, .Lfe_corrupt
-    lbu     t1, (OAFS_ENTRY_OFF_NAME + OAFS_NAME_MAX_LEN)(s2)
-    bnez    t1, .Lfe_corrupt
+    /* Classify/validate slot (0 = tombstone, 1 = active, <0 = corrupt) */
+    mv      a0, s2
+    call    _oafs_validate_dir_entry
+    bltz    a0, .Lfe_corrupt
+    beqz    a0, .Lfe_next
 
     addi    a0, s2, OAFS_ENTRY_OFF_NAME
     mv      a1, s1
@@ -198,16 +235,11 @@ oafs_dir_read:
     li      t0, OAFS_ENTRY_SIZE
     bne     a0, t0, .Ldr_corrupt
 
-    /* Skip tombstones */
-    lw      t0, OAFS_ENTRY_OFF_FLAGS(sp)
-    andi    t1, t0, OAFS_FLAG_USED
-    beqz    t1, .Ldr_loop
-
-    /* Validate active entry invariants */
-    andi    t1, t0, ~(OAFS_FLAG_USED | OAFS_FLAG_DIR)
-    bnez    t1, .Ldr_corrupt
-    lbu     t1, (OAFS_ENTRY_OFF_NAME + OAFS_NAME_MAX_LEN)(sp)
-    bnez    t1, .Ldr_corrupt
+    /* Classify/validate slot (0 = tombstone, 1 = active, <0 = corrupt) */
+    mv      a0, sp
+    call    _oafs_validate_dir_entry
+    bltz    a0, .Ldr_corrupt
+    beqz    a0, .Ldr_loop
 
     /* Copy 48-byte NUL-terminated name if requested */
     beqz    s1, .Ldr_ret_ok
@@ -444,9 +476,10 @@ oafs_dir_create:
     li      t0, OAFS_ENTRY_SIZE
     bne     a0, t0, .Ldc_corrupt
 
-    lw      t0, OAFS_ENTRY_OFF_FLAGS(sp)
-    andi    t1, t0, OAFS_FLAG_USED
-    bnez    t1, .Ldc_check_dup
+    mv      a0, sp
+    call    _oafs_validate_dir_entry
+    bltz    a0, .Ldc_corrupt
+    bnez    a0, .Ldc_check_dup
 
     /* Tombstone slot: remember the first one encountered */
     li      t1, -1
@@ -455,8 +488,6 @@ oafs_dir_create:
     j       .Ldc_scan_next
 
 .Ldc_check_dup:
-    lbu     t1, (OAFS_ENTRY_OFF_NAME + OAFS_NAME_MAX_LEN)(sp)
-    bnez    t1, .Ldc_corrupt
     addi    a0, sp, OAFS_ENTRY_OFF_NAME
     mv      a1, s2
     call    _oafs_streq
@@ -846,12 +877,10 @@ oafs_dir_rename:
     li      t0, OAFS_ENTRY_SIZE
     bne     a0, t0, .Ldrn_corrupt
 
-    lw      t0, OAFS_ENTRY_OFF_FLAGS(sp)
-    andi    t1, t0, OAFS_FLAG_USED
-    beqz    t1, .Ldrn_scan_next
-
-    lbu     t1, (OAFS_ENTRY_OFF_NAME + OAFS_NAME_MAX_LEN)(sp)
-    bnez    t1, .Ldrn_corrupt
+    mv      a0, sp
+    call    _oafs_validate_dir_entry
+    bltz    a0, .Ldrn_corrupt
+    beqz    a0, .Ldrn_scan_next
 
     addi    a0, sp, OAFS_ENTRY_OFF_NAME
     mv      a1, s1
@@ -1182,9 +1211,10 @@ oafs_dir_move:
     li      t0, OAFS_ENTRY_SIZE
     bne     a0, t0, .Ldmv_corrupt
 
-    lw      t0, (64 + OAFS_ENTRY_OFF_FLAGS)(sp)
-    andi    t1, t0, OAFS_FLAG_USED
-    bnez    t1, .Ldmv_check_dup
+    addi    a0, sp, 64                          /* scan_entry */
+    call    _oafs_validate_dir_entry
+    bltz    a0, .Ldmv_corrupt
+    bnez    a0, .Ldmv_check_dup
 
     li      t1, -1
     bne     s6, t1, .Ldmv_scan_next
@@ -1192,8 +1222,6 @@ oafs_dir_move:
     j       .Ldmv_scan_next
 
 .Ldmv_check_dup:
-    lbu     t1, (64 + OAFS_ENTRY_OFF_NAME + OAFS_NAME_MAX_LEN)(sp)
-    bnez    t1, .Ldmv_corrupt
     addi    a0, sp, (64 + OAFS_ENTRY_OFF_NAME)
     mv      a1, s3
     call    _oafs_streq

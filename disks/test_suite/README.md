@@ -11,6 +11,8 @@
    * `lib/path/src/path_test.S` (`test_path_unit`, hermetic A.1–A.5 only)
    * `lib/font/src/font_test.S` (`test_font_unit`)
    * `lib/dos/src/dos_util_test.S` (`test_dos_util_unit`)
+   * `lib/glob/src/glob_test.S` (`test_glob_unit`)
+   * `lib/oafs/src/oafs_unit_test.S` (`test_oafs_unit`)
    * Performs **zero SD I/O** and completes in milliseconds. Safe to boot over serial `OAXF` even when a live Oasis32 DOS SD card is inserted.
 
 2. **Tier 2 — Destructive SD/Hardware Integration Tests (safety-gated):**

@@ -14,8 +14,9 @@ close second, runtime third, and code reuse a distant fourth.
 
 Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 
-- [ ] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
-  - Active directory entry validation is duplicated 4× (`.Ldir_find_entry`, `oafs_dir_read`, `oafs_dir_create`, `oafs_dir_rename`) and has already drifted: `oafs_dir_create` and `oafs_dir_rename` omit the reserved-flag check (`~(OAFS_FLAG_USED | OAFS_FLAG_DIR)`) that the other two perform. Consolidate into one helper.
+- [x] **OAFS directory-entry validation drift (`lib/oafs/src/oafs_dir.S`)**
+  - Consolidated all 5 directory-entry scan/validation sites (`.Ldir_find_entry`, `oafs_dir_read`, `oafs_dir_create`, `oafs_dir_rename`, `oafs_dir_move`) into pure leaf helper `_oafs_validate_dir_entry` (`0` = tombstone, `1` = valid active entry with reserved flag bits `== 0` and `name[47] == 0`, `-22` = `OAFS_ERR_CORRUPT`), closing the missing reserved-flag check in `create`, `rename`, and `move`.
+  - Added Tier 1 RAM-only unit test suite `lib/oafs/src/oafs_unit_test.S` (`test_oafs_unit`) wired into `disks/test_suite/`.
 - [ ] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S:585-626`)**
   - Unknown `CSD_STRUCTURE >= 2` falls through to `csd_v1` (L589).
   - In `csd_v1`, `READ_BL_LEN + C_SIZE_MULT - 7` (L623–625) can go negative on malformed CSD bytes, causing `sll` to shift by a garbage low-5-bit count.
@@ -90,7 +91,6 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Isolate `oafs_file_seek` signed/unsigned target, wrap, and clamping math (`oafs_file.S:684-756, 798-808`).
 - [ ] **Deduplicate internal invariants:**
   - Canonical Cursor Invariant check (copied 3× in `oafs_file.S:308-320, 466-481, 892-904`).
-  - Active directory entry validation (copied 4× in `oafs_dir.S`, see `BUGS_AND_DRIFT`).
   - LBA range check (`data_lba <= lba < first_unchained_lba`, repeated ~8×).
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
