@@ -155,34 +155,23 @@ dos_launch_boot_image:
     li      t0, BOOT_HEADER_SIZE
     bne     a0, t0, .Llo_bad_size
 
-    la      t0, launch_hdr_buf
-    lw      t1, BOOT_HEADER_OFF_MAGIC(t0)
-    li      t2, BOOT_HEADER_MAGIC
-    bne     t1, t2, .Llo_bad_magic
-
-    lw      s1, BOOT_HEADER_OFF_LOAD_ADDR(t0)
-    lw      s2, BOOT_HEADER_OFF_ENTRY_ADDR(t0)
-    lw      s3, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
-    lw      s4, BOOT_HEADER_OFF_CRC32(t0)
-
-    /* payload_size > 0 and file_size >= 32 + payload_size (allows bundled images) */
-    beqz    s3, .Llo_bad_size
-    addi    t1, s3, BOOT_HEADER_SIZE
-    bltu    s5, t1, .Llo_bad_size
-
-    /* load_addr in [USER_RAM_BASE, USER_STACK_TOP) and no wrap-around */
-    li      t1, USER_RAM_BASE
-    bltu    s1, t1, .Llo_bad_range
-    li      t2, USER_STACK_TOP
-    bgeu    s1, t2, .Llo_bad_range
-    sub     t3, t2, s1                  /* max allowed payload_size */
-    bgtu    s3, t3, .Llo_bad_range
-
-    /* entry_addr in [USER_RAM_BASE, USER_STACK_TOP) and 2-byte aligned */
-    bltu    s2, t1, .Llo_bad_entry
-    bgeu    s2, t2, .Llo_bad_entry
-    andi    t3, s2, 1
-    bnez    t3, .Llo_bad_entry
+    la      a0, launch_hdr_buf
+    mv      a1, s5                      /* file_size */
+    li      a2, 0                       /* 0 = boot image ("OA32") */
+    call    dos_validate_img_header
+    beqz    a0, 1f
+    li      t0, 1
+    beq     a0, t0, .Llo_bad_magic
+    li      t0, 2
+    beq     a0, t0, .Llo_bad_size
+    li      t0, 3
+    beq     a0, t0, .Llo_bad_range
+    j       .Llo_bad_entry
+1:
+    mv      s1, a1                      /* s1 = load_addr */
+    mv      s2, a2                      /* s2 = entry_addr */
+    mv      s3, a3                      /* s3 = payload_size */
+    mv      s4, a4                      /* s4 = crc32 */
 
     /* 5. Pre-flight IEEE 802.3 CRC-32 check before vacating User SRAM */
     mv      s5, s3                      /* remaining payload bytes */
@@ -452,35 +441,23 @@ dos_launch_exe:
     li      t0, DOS_EXE_HEADER_SIZE
     bne     a0, t0, .Lx_bad_size
 
-    la      t0, launch_hdr_buf
-    lw      t1, DOS_EXE_HEADER_OFF_MAGIC(t0)
-    li      t2, DOS_EXE_HEADER_MAGIC
-    bne     t1, t2, .Lx_bad_magic
-
-    lw      s1, DOS_EXE_HEADER_OFF_LOAD_ADDR(t0)
-    lw      s2, DOS_EXE_HEADER_OFF_ENTRY_ADDR(t0)
-    lw      s3, DOS_EXE_HEADER_OFF_PAYLOAD_SZ(t0)
-    lw      s4, DOS_EXE_HEADER_OFF_CRC32(t0)
-
-    /* payload_size > 0 and exact file_size == 32 + payload_size */
-    beqz    s3, .Lx_bad_size
-    addi    t1, s3, DOS_EXE_HEADER_SIZE
-    bne     s6, t1, .Lx_bad_size
-
-    /* [load_addr, load_addr + payload_size) ⊆ [DOS_EXE_RAM_BASE, USER_STACK_TOP) */
-    li      t1, DOS_EXE_RAM_BASE
-    bltu    s1, t1, .Lx_bad_range
-    li      t2, USER_STACK_TOP
-    bgeu    s1, t2, .Lx_bad_range
-    sub     t3, t2, s1                  /* max allowed payload_size */
-    bgtu    s3, t3, .Lx_bad_range
-
-    /* entry_addr 2-byte aligned and within [load_addr, load_addr + payload_size) */
-    bltu    s2, s1, .Lx_bad_entry
-    add     t3, s1, s3                  /* load_end */
-    bgeu    s2, t3, .Lx_bad_entry
-    andi    t4, s2, 1
-    bnez    t4, .Lx_bad_entry
+    la      a0, launch_hdr_buf
+    mv      a1, s6                      /* file_size */
+    li      a2, 1                       /* 1 = DOS executable ("OAEX") */
+    call    dos_validate_img_header
+    beqz    a0, 1f
+    li      t0, 1
+    beq     a0, t0, .Lx_bad_magic
+    li      t0, 2
+    beq     a0, t0, .Lx_bad_size
+    li      t0, 3
+    beq     a0, t0, .Lx_bad_range
+    j       .Lx_bad_entry
+1:
+    mv      s1, a1                      /* s1 = load_addr */
+    mv      s2, a2                      /* s2 = entry_addr */
+    mv      s3, a3                      /* s3 = payload_size */
+    mv      s4, a4                      /* s4 = crc32 */
 
     /* 4. Compute packed argv arena + NULL-terminated pointer table below USER_STACK_TOP */
     li      s6, 0                       /* i = 0 */

@@ -16,7 +16,7 @@ oasis32_add_disk_executable(dos
 )
 
 target_include_directories(dos-oasis32-boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(dos-oasis32-boot PRIVATE oasis32_dos_abi oasis32_oafs oasis32_path oasis32_strings)
+target_link_libraries(dos-oasis32-boot PRIVATE oasis32_dos_abi oasis32_dos_util oasis32_oafs oasis32_path oasis32_strings)
 
 add_subdirectory(install/cat)
 add_subdirectory(install/cls)

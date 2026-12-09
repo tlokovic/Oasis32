@@ -20,8 +20,8 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 - [x] **SD CSD v1/v2 parser edge cases (`internal/bios/src/sd.S` → `sd_csd.S`)**
   - Extracted pure leaf `sd_parse_csd_sectors(csd16_ptr) -> sectors` into `internal/bios/src/sd_csd.S` (zero hardware headers), rejecting NULL, reserved `CSD_STRUCTURE >= 2` (Table 5-3), and CSD v1.0 `READ_BL_LEN` outside `9..11` (Table 5-8), and clamping CSD v2.0 `C_SIZE == 0x3FFFFF` to `0xFFFFFFFF`.
   - Added Tier 1 RAM-only unit tests in `internal/bios/src/sd_csd_test.S` (`test_sd_csd_unit`) wired into `disks/test_suite/`.
-- [ ] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`)**
-  - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, DOS_EXE_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
+- [x] **32-bit unsigned wrap-around hazards in DOS (`disks/dos/launch.S`)**
+  - Fixed `payload_size + 32` wrap-around via overflow-free `file_size - 32` subtraction and unified both boot-image (`"OA32"`) and DOS-executable (`"OAEX"`) header validation into pure leaf `dos_validate_img_header(hdr_ptr, file_size, is_exe)` (`lib/dos/src/dos_img_hdr.S`), with 20 Tier 1 unit tests in `lib/dos/src/dos_util_test.S`.
 - [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
   - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
 
@@ -95,7 +95,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
 
 ### `disks/dos` (Currently ZERO Automated Tests; Tight 64 KB RAM Budget)
-- [ ] **Unify & test boot/executable header validation (`launch.S:158-186`, `455-484`)** — single pure leaf validator parameterized by magic, `min_ram_base`, and size rule. Improves safety *and* saves code bytes.
+- [x] **Unify & test boot/executable header validation (`launch.S` → `lib/dos/src/dos_img_hdr.S`)** — unified into pure leaf `dos_validate_img_header` with Tier 1 unit tests in `dos_util_test.S`.
 - [ ] **Extract & test `argv` arena + 16-byte `user_sp` layout math (`launch.S:485-510, 554-579`)** — high blast radius (stack alignment & payload overlap).
 - [ ] **Export syscall validators as zero-cost internal testable seams (`syscall.S:38-77`)** — `dos_validate_ro_cstr` and `dos_validate_exe_buf` are already pure leaves; unit-test wrap-around, `size == 0`, and `DOS_EXE_RAM_BASE - 1` boundaries.
 - [ ] **Unit-test `dos_crc32_update` (`launch.S:44-64`)** — already a pure leaf.

@@ -11,7 +11,10 @@
  * ============================================================================
  */
 
+#include "abi/memory_map.h"
 #include "abi/bios_abi.h"
+#include "abi/boot_header.h"
+#include "dos_abi.h"
 #include "oafs.h"
 #include "path.h"
 #include "test_harness.h"
@@ -23,6 +26,7 @@
 test_dos_util_unit:
     addi    sp, sp, -16
     sw      ra, 12(sp)
+    sw      s0, 8(sp)
 
     /* ------------------------------------------------------------------------
      * 1. dos_util_err_str
@@ -185,16 +189,225 @@ test_dos_util_unit:
     TEST_CALL dos_util_path_same_parent
     TEST_ASSERT_EQ_IMM a0, 0, str_lbl_sp_prefix
 
+    /* ------------------------------------------------------------------------
+     * 5. dos_validate_img_header (boot image "OA32" & DOS exe "OAEX")
+     * ------------------------------------------------------------------------ */
+    la      s0, dos_ut_hdr
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE
+    call    test_canary_init
+
+    /* 5.1 Valid boot image (exact size) + verify a1..a4 outputs */
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE
+    call    test_memzero
+    li      t0, BOOT_HEADER_MAGIC
+    sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
+    li      t0, USER_RAM_BASE
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    li      t0, USER_RAM_BASE + 4
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    li      t0, 128
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    li      t0, 0x12345678
+    sw      t0, BOOT_HEADER_OFF_CRC32(s0)
+
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_boot_ok
+    TEST_ASSERT_EQ_IMM a1, USER_RAM_BASE, str_lbl_ih_boot_la
+    TEST_ASSERT_EQ_IMM a2, USER_RAM_BASE + 4, str_lbl_ih_boot_ea
+    TEST_ASSERT_EQ_IMM a3, 128, str_lbl_ih_boot_sz
+    TEST_ASSERT_EQ_IMM a4, 0x12345678, str_lbl_ih_boot_crc
+
+    /* 5.2 Valid bundled boot image (file_size > 32 + payload_size) */
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128 + 4096
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_boot_bundle
+
+    /* 5.3 Boot image wrong magic ("OAEX") -> 1 */
+    li      t0, DOS_EXE_HEADER_MAGIC
+    sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_ih_boot_magic
+    li      t0, BOOT_HEADER_MAGIC
+    sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
+
+    /* 5.4 Boot image payload_size == 0 -> 2; file_size == 32 -> 2 */
+    sw      zero, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_sz0
+
+    li      t0, 128
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_fs32
+
+    /* 5.5 Boot image 32-bit wrap-around: payload_size = 0xFFFFFFE0 & 0xFFFFFFFF -> 2 */
+    li      t0, 0xFFFFFFE0
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, 64
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_wrap1
+
+    li      t0, 0xFFFFFFFF
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, 0xFFFFFFFF
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_wrap2
+
+    /* 5.6 Boot image load_addr out of range -> 3 */
+    li      t0, 128
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    li      t0, USER_RAM_BASE - 4
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_boot_rng_lo
+
+    li      t0, USER_STACK_TOP - 64
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_boot_rng_hi
+
+    /* 5.7 Boot image entry_addr odd / == USER_STACK_TOP -> 4 */
+    li      t0, USER_RAM_BASE
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    li      t0, USER_RAM_BASE + 1
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_boot_ent_odd
+
+    li      t0, USER_STACK_TOP
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_boot_ent_hi
+
+    /* 5.8 Valid DOS executable ("OAEX", exact size) */
+    li      t0, DOS_EXE_HEADER_MAGIC
+    sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
+    li      t0, DOS_EXE_RAM_BASE
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    li      t0, DOS_EXE_RAM_BASE + 8
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    li      t0, 256
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_exe_ok
+    TEST_ASSERT_EQ_IMM a1, DOS_EXE_RAM_BASE, str_lbl_ih_exe_la
+    TEST_ASSERT_EQ_IMM a3, 256, str_lbl_ih_exe_sz
+
+    /* 5.9 DOS exe wrong magic ("OA32") -> 1 */
+    li      t0, BOOT_HEADER_MAGIC
+    sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_ih_exe_magic
+    li      t0, DOS_EXE_HEADER_MAGIC
+    sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
+
+    /* 5.10 DOS exe trailing bytes -> 2; 32-bit wrap (0xFFFFFFE0 / 0xFFFFFFFC) -> 2 */
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 257
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_trail
+
+    li      t0, 0xFFFFFFE0
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_wrap1
+
+    li      t0, 0xFFFFFFFC
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, 28
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_wrap2
+
+    /* 5.11 DOS exe load_addr < DOS_EXE_RAM_BASE -> 3 */
+    li      t0, 256
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    li      t0, USER_RAM_BASE
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_exe_rng_dos
+
+    /* 5.12 DOS exe entry_addr outside [load_addr, load_addr + payload_size) -> 4 */
+    li      t0, DOS_EXE_RAM_BASE
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    li      t0, DOS_EXE_RAM_BASE + 256
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_exe_ent_end
+
+    li      t0, DOS_EXE_RAM_BASE - 2
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_exe_ent_lo
+
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE
+    la      a2, str_lbl_ih_canary
+    call    test_canary_check
+
     la      a0, str_pass_dos_util
     call    test_pass
 
+    lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
 .size test_dos_util_unit, . - test_dos_util_unit
 
 .section .rodata
-str_pass_dos_util:      .asciz "Tier 1 (dos_util): err_str, basename, ancestor, same_parent"
+str_pass_dos_util:      .asciz "Tier 1 (dos_util): err_str, path utils, img_hdr"
 
 str_exp_not_found:      .asciz "Not found.\n"
 str_exp_exists:         .asciz "Already exists.\n"
@@ -250,3 +463,32 @@ str_lbl_sp_dir:         .asciz "dos_util_path_same_parent(/dir/a,/dir/b)"
 str_lbl_sp_diff_depth:  .asciz "dos_util_path_same_parent(/dir/a,/a)"
 str_lbl_sp_diff_name:   .asciz "dos_util_path_same_parent(/dir1/a,/dir2/a)"
 str_lbl_sp_prefix:      .asciz "dos_util_path_same_parent(/d/a,/dd/a)"
+str_lbl_ih_boot_ok:     .asciz "img_hdr: boot ok"
+str_lbl_ih_boot_la:     .asciz "img_hdr: boot load_addr"
+str_lbl_ih_boot_ea:     .asciz "img_hdr: boot entry_addr"
+str_lbl_ih_boot_sz:     .asciz "img_hdr: boot payload_sz"
+str_lbl_ih_boot_crc:    .asciz "img_hdr: boot crc32"
+str_lbl_ih_boot_bundle: .asciz "img_hdr: boot bundle"
+str_lbl_ih_boot_magic:  .asciz "img_hdr: boot bad magic"
+str_lbl_ih_boot_sz0:    .asciz "img_hdr: boot sz 0"
+str_lbl_ih_boot_fs32:   .asciz "img_hdr: boot fs 32"
+str_lbl_ih_boot_wrap1:  .asciz "img_hdr: boot wrap 0xFFFFFFE0"
+str_lbl_ih_boot_wrap2:  .asciz "img_hdr: boot wrap 0xFFFFFFFF"
+str_lbl_ih_boot_rng_lo: .asciz "img_hdr: boot range lo"
+str_lbl_ih_boot_rng_hi: .asciz "img_hdr: boot range hi"
+str_lbl_ih_boot_ent_odd:.asciz "img_hdr: boot entry odd"
+str_lbl_ih_boot_ent_hi: .asciz "img_hdr: boot entry hi"
+str_lbl_ih_exe_ok:      .asciz "img_hdr: exe ok"
+str_lbl_ih_exe_la:      .asciz "img_hdr: exe load_addr"
+str_lbl_ih_exe_sz:      .asciz "img_hdr: exe payload_sz"
+str_lbl_ih_exe_magic:   .asciz "img_hdr: exe bad magic"
+str_lbl_ih_exe_trail:   .asciz "img_hdr: exe trailing bytes"
+str_lbl_ih_exe_wrap1:   .asciz "img_hdr: exe wrap 0xFFFFFFE0"
+str_lbl_ih_exe_wrap2:   .asciz "img_hdr: exe wrap 0xFFFFFFFC"
+str_lbl_ih_exe_rng_dos: .asciz "img_hdr: exe range dos_ram"
+str_lbl_ih_exe_ent_end: .asciz "img_hdr: exe entry end"
+str_lbl_ih_exe_ent_lo:  .asciz "img_hdr: exe entry lo"
+str_lbl_ih_canary:      .asciz "img_hdr: canary"
+
+.section .bss
+    TEST_GUARDED_BUF dos_ut_hdr, BOOT_HEADER_SIZE
