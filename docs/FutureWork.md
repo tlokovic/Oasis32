@@ -26,10 +26,10 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
   - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, DOS_EXE_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
 - [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
   - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
-- [ ] **Stale UART0 RX FIFO bytes poison `dl` / `ul` (`disks/dos/install/dl/dl.S`, `ul/ul.S`, `lib/oaxf/src/oaxf_recv.S`)**
-  - Neither `dl` nor `ul` drains stale bytes from the 32-byte PL011 UART0 RX FIFO before starting an OAXF session. Any leftover bytes (e.g., a timed-out `oaxf_send.py` Start Packet sent while Oasis32 wasn't listening, or stray terminal keystrokes once `oasis_term.py` is running) are immediately consumed as byte 0 of a Start Packet (in `dl`) or as the first control response (in `ul`).
-  - Additionally, `.Lrc_cancel_retries` in `lib/oaxf/src/oaxf_recv.S` aborts without draining trailing packet bytes, so a rejected packet leaves its tail in the RX FIFO to poison the *next* `dl`/`ul` invocation.
-  - Drain pending UART0 RX bytes (`BIOS_SERIAL_TRY_READ` until `ERR_EMPTY`) before starting `dl` and `ul` (and evaluate draining on cancel paths in `lib/oaxf/src/oaxf_recv.S`).
+- [x] **Stale UART0 RX FIFO bytes poison `dl` (`disks/dos/install/dl/dl.S`, `lib/oaxf/src/oaxf_recv.S`)**
+  - `dl` did not drain stale bytes from the 32-byte PL011 UART0 RX FIFO before entering `oaxf_recv_try_begin` (whereas `oaxf_send_begin` used by `ul` and BIOS `bootloader.S` already did). Any leftover bytes (e.g., a timed-out `oaxf_send.py` Start Packet sent while Oasis32 wasn't listening) were immediately consumed as byte 0 of a Start Packet.
+  - Additionally, `.Lrb_cancel_retries` and `.Lrc_cancel_retries` in `lib/oaxf/src/oaxf_recv.S` aborted without calling `_oaxf_drain_idle`, leaving trailing packet bytes in the RX FIFO to poison the *next* `dl` invocation.
+  - Fixed by draining pending UART0 RX bytes (`BIOS_SERIAL_TRY_READ` until `ERR_EMPTY`) in `dl.S` before prompting `"Start transmitting now..."` and calling `_oaxf_drain_idle` on `.Lrb_cancel_retries` / `.Lrc_cancel_retries` in `oaxf_recv.S`.
 
 ---
 

@@ -119,6 +119,13 @@ _start:
     ecall
 
 .Ldl_prompt:
+    /* Discard any stale UART0 RX bytes (e.g. from an earlier timed-out send)
+     * before prompting the user to begin transmitting. */
+1:
+    li      a7, BIOS_SERIAL_TRY_READ
+    ecall
+    bgez    a0, 1b
+
     la      a0, str_dl_ready1
     li      a7, DOS_CONSOLE_PUTS
     ecall

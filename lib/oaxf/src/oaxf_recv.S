@@ -152,6 +152,8 @@ _oaxf_recv_begin_common:
     j       .Lrb_wait_start
 
 .Lrb_cancel_retries:
+    li      a0, OAXF_DRAIN_IDLE_US
+    call    _oaxf_drain_idle
     li      a0, OAXF_CTRL_CANCEL
     call    _oaxf_tx_byte
     li      a0, OAXF_ERR_RETRIES
@@ -329,6 +331,8 @@ oaxf_recv_chunk:
     j       .Lrc_done
 
 .Lrc_cancel_retries:
+    li      a0, OAXF_DRAIN_IDLE_US
+    call    _oaxf_drain_idle
     li      t0, OAXF_STATE_ABORTED
     sb      t0, OAXF_SESS_OFF_STATE(s0)
     li      a0, OAXF_CTRL_CANCEL
