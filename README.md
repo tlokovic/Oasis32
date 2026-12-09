@@ -19,41 +19,22 @@ Oasis32 comes with a complete [on-system ASCII reference manual](docs/helpfiles/
 
 ## Features
 
-* **Bare-Metal 32-Bit RISC-V Architecture**
-  * Single-core Hazard3 RISC-V (RV32IMAC) processor running at 126 MHz
-  * 456 KB of contiguous User SRAM plus 56 KB of directly accessible video RAM.
-* **Feature-Rich 640×480 @ 60 Hz Monochrome HDMI Display**
-  * Unified graphics and text overlay (no mode switching)
-  * 640x480 1bpp monochrome memory-mapped framebuffer for bitmap graphics
-  * 80x60 memory-mapped character text buffer that overlays the bitmap graphics with bitwise `OR`, paired with an 80x60 per-cell attribute buffer supporting reverse video
-  * User-modifiable 256-glyph 8x8 memory-mapped font (IBM Code Page 437 character set)
-  * Optional non-destructive hardware blinking text cursor (inverts the active 8x8 cell via XOR on-the-fly without modifying the text buffer, staying clearly visible over reversed cells)
-  * Zero the text buffer for pure bitmap graphics, zero the framebuffer for pure text mode, or use both at the same time!
-  * 16 16x16 hardware sprites, assignable to 111 memory-mapped animation/tile patterns, each with its own opacity mask
-  * Sprites support horizontal and vertical flipping, three blending modes (opaque, bitwise OR, bitwise XOR), and can render above or below the text layer
-  * Sprite zero conventionally used as a customizable hardware mouse cursor
-  * Dynamic disabling of individual graphics layers (bitmap, low sprites, text, high sprites)
-  * Video RAM of unused layers can be reused for non-graphics purposes, including execution of instructions
-  * A second Hazard3 core acts as a dedicated video coprocessor driving all of the above with zero CPU overhead and no required synchronization on the main core.
-* **Peripheral Access Through Stable `ecall` Syscall ABI**
-  * Custom flash-resident BIOS isolates hardware details behind RISC-V `ecall` syscalls
-  * **USB Keyboard & Mouse** events presented through simple syscalls (no software USB stack required), with hardware-independent keycodes, printable ASCII translation, and configurable timer-driven key repeat
-  * **SD Card Storage** (raw 512-byte LBA block I/O with card-detect hot-swapping support)
-  * **USB-C Serial Port** (presents to host PCs as a standard serial device for terminal emulators or host scripts)
-  * **Text Console** (80×60 cursor positioning, character/string output with Unix newlines, line wrapping, auto-scrolling, manual up/down scroll, text clearing, and configurable hardware blinking cursor)
-  * **Monotonic Microsecond Timer, VSYNC Frame Sync, Reset**
-  * **Extensible OS Syscall Hook** (a resident OS can register its own `ecall` handler alongside the BIOS while the BIOS remains OS-agnostic)
-  * **Three User-Controllable Status LEDs** (Red, Green, Blue)
-  * **Piezo Buzzer** (PWM tone generation)
-* **Classic "Boot from Removable Disk" Vibe**
-  * No built-in OS: insert an SD card with a bootable disk image to boot directly into demos, utilities, games, or an OS
-* **OasisFS & Oasis32 DOS**
-  * **OasisFS (`lib/oafs`):** Custom block-chained hierarchical filesystem with instant formatting, optional read-only volumes, and a tiny (~1 KB) write-through RAM footprint.
-  * **Oasis32 DOS (`disks/dos`):** Single-tasking resident OS and split-pane shell (scrollable console with scrollback buffer, status bar, command prompt with history), built strictly against the public BIOS ABI. Supports file and directory management, SD card hot-swap detection, serial file transfer, and an embedded read-only install volume so OS upgrades leave user files untouched.
-  * **Hosted & Bare-Metal Programs:** Run hosted programs from disk that share DOS's resident syscalls (or temporarily take over the screen) and return cleanly to the shell, or boot directly into standalone bare-metal disk images.
-* **Serial Boot, Flashing & File Transfer**
-  * Cross-assemble a disk image on a modern host and send it over USB serial (`tools/oaxf_send.py` or CMake `send_*` targets) to boot directly from RAM or stream-write directly to an SD card (even for bundled OS images larger than User SRAM).
-  * Transfer individual files in either direction between a host PC and `Oasis32 DOS` over USB serial.
+* **Bare-Metal 32-Bit RISC-V:** Single-core 126 MHz Hazard3 (RV32IMAC) CPU with 456 KB contiguous User SRAM and 56 KB directly accessible Video RAM.
+* **Zero-Overhead 640×480 @ 60 Hz Monochrome HDMI Video:** Dedicated Core 1 video coprocessor compositing a 1bpp bitmap framebuffer, 80×60 CP437 text overlay, customizable 8×8 font, and 16 masked hardware sprites with no mode switching (see [Video Capabilities](#video-capabilities) below).
+* **Clean `ecall` BIOS ABI:** Flash-resident BIOS isolates RP2350 hardware behind stable syscalls for USB keyboard/mouse, hot-swappable SD card block I/O, 921,600 baud USB-C serial, text console, microsecond timer, VSYNC, status LEDs, piezo audio, and an extensible OS syscall hook.
+* **Classic Removable-Disk Boot Model:** No built-in OS—insert an SD card with a bootable image to launch standalone demos, utilities, games, or an OS directly.
+* **`OasisFS` & `Oasis32 DOS`:** Custom block-chained hierarchical filesystem (`lib/oafs`, ~1 KB write-through RAM footprint) paired with a split-pane resident DOS shell (`disks/dos`), file/disk utilities, live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
+* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards via CMake `send_*` targets, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console (`tools/oasis_term.py`) with auto-reconnect, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so CMake `send_*` targets coexist seamlessly with an open terminal.
+* **Built-In Automated Testing:** On-device two-tier test suite ([`disks/test_suite`](disks/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS` integration tests, plus host-side Python unit tests for `oaxf_core` and `oasis_term`.
+
+## Video Capabilities
+
+A second Hazard3 core acts as a dedicated video coprocessor driving a 640×480 @ 60 Hz monochrome HDMI display directly from 56 KB of public Video RAM, with **zero CPU overhead** and no required synchronization on the main core:
+
+* **Unified Graphics & Text (No Mode Switching):** Combines a 640×480 1bpp memory-mapped framebuffer with an 80×60 character text buffer (bitwise `OR`-composited) and an 80×60 per-cell attribute buffer supporting reverse video. Zero the text buffer for pure bitmap graphics, zero the framebuffer for pure text, or layer both freely.
+* **Live-Editable CP437 Font & Hardware Cursor:** 256-glyph 8×8 memory-mapped font (IBM Code Page 437 default, editable live via RAM or `fontedit`), plus an optional non-destructive blinking hardware text cursor (XOR-inverted on the fly so it stays clearly visible even over reversed cells).
+* **16 Masked Hardware Sprites:** 16×16 sprites assignable to 111 memory-mapped tile/animation patterns with per-pixel opacity masks, H/V flipping, three blend modes (opaque, OR, XOR), and per-sprite layering above or below the text overlay (Sprite 0 is conventionally used as a hardware mouse cursor).
+* **Dynamic Layer Disabling & RAM Reuse:** Individual layers (bitmap, behind-text sprites, text, in-front sprites) can be disabled dynamically, and the Video RAM of unused layers can be freely repurposed for general data or executable code.
 
 ## Requirements
 
@@ -66,8 +47,9 @@ Currently all Oasis32 programs (and the BIOS itself) are cross-assembled from a 
 * **RISC-V 32-bit GCC Toolchain** (`riscv32-pico-elf-gcc` or `riscv32-unknown-elf-gcc`, plus `objcopy` and `objdump`; Hazard3 RP2350 support is required to build the BIOS)
 * **CMake** (3.20+) and **Ninja**
 * **`picotool`** (for converting `oasis32_bios.elf` into a flashable `.uf2` image)
-* **Python 3** (used by build scripts in `cmake/` for bitmap conversion, CRC-32 stamping, install-volume bundling, and serial transfer)
-* **`pyserial`** (required for the `send_*` serial upload targets; install with `pip install pyserial`)
+* **Python 3** (with stdlib `tkinter`; used by build/packaging scripts in `cmake/` and the desktop serial console `tools/oasis_term.py`)
+* **`pyserial`** (required for `tools/oasis_term.py`, `tools/oaxf_*.py`, and CMake `send_*` upload targets; install with `pip install pyserial`)
+* **`tkinterdnd2`** *(optional)* — enables drag-and-drop file sending in `tools/oasis_term.py` (install with `pip install tkinterdnd2`; right-click **Send file...** works without it)
 
 The easiest way to get the compiler, CMake, Ninja, and `picotool` is to install the **Raspberry Pi Pico extension** in VS Code or Antigravity IDE—it installs those tools automatically under `~/.pico-sdk/`, where `cmake/riscv32_toolchain.cmake` and `cmake/oasis32.cmake` pick them up automatically. Because Oasis32 is baremetal RISC-V assembly, it does not actually link to the Pico SDK libraries, it just uses the toolchain.
 
@@ -84,7 +66,7 @@ Oasis32/
 │   └── ld/                 #   Shared linker script template
 ├── disks/                  # Bootable disk images and DOS programs, including Oasis32 DOS
 ├── lib/                    # Reusable user-space RISC-V static libraries & DOS ABI
-├── tools/                  # Host-side Python serial transfer utilities
+├── tools/                  # Host-side desktop serial console (`oasis_term.py`), OAXF CLI tools & tests
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
 └── internal/               # Behind the curtain: RP2350 hardware & BIOS internals
     ├── docs/               #   Hardware, boot, execution model, video & memory architecture
@@ -111,8 +93,8 @@ Oasis32/
 
 Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (`send_<target>`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
 
-* **[disks/dos](disks/dos):** Oasis32 DOS — resident shell, `OasisFS` file manager, serial file transfer, and launcher for both DOS-hosted programs and standalone bootable disk images.
-* **[disks/test_suite](disks/test_suite):** Unified two-tier test suite (Tier 1 hermetic RAM-only unit tests for string, path, and font libraries; Tier 2 safety-gated SD/OasisFS hardware integration tests).
+* **[disks/dos](disks/dos):** Oasis32 DOS — resident shell, `OasisFS` file manager, `dl`/`ul` OAXF serial file transfer, fullscreen `serialterm` serial terminal, `fontedit` 8×8 font editor, on-system `help` manual, and launcher for both DOS-hosted programs and standalone bootable disk images.
+* **[disks/test_suite](disks/test_suite):** Unified two-tier on-device test suite (Tier 1 hermetic RAM-only unit tests for `strings`, `path`, `glob`, and `font` libraries; Tier 2 safety-gated SD/`OasisFS` hardware integration tests).
 * **[disks/hello_world](disks/hello_world):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
 * **[disks/paint_demo](disks/paint_demo):** An interactive paint program demonstrating keyboard, mouse, sprites, and bitmap graphics—built both as a standalone bootable disk image and as a DOS-hosted program.
 * **[disks/hardware_demo](disks/hardware_demo):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
