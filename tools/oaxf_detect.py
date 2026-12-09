@@ -58,28 +58,33 @@ def import_pyserial():
     return serial, list_ports
 
 
-def find_oasis32_port(
+def detect_oasis32_port(
     explicit_port: str | None = None,
-    quiet: bool = False,
-) -> str:
-    """Resolve the Oasis32 serial port device name.
+    *,
+    list_ports_mod=None,
+) -> tuple[str | None, str | None, str | None]:
+    """Non-exiting Oasis32 serial port detection.
 
     Precedence:
       1. `explicit_port` (--port)
       2. `OASIS32_PORT` environment variable
       3. Auto-detection of a single Silicon Labs CP2102N bridge (VID 0x10C4, PID 0xEA60)
+
+    Returns `(device, description, error_message)`. On success, `error_message` is None.
     """
     if explicit_port:
-        return explicit_port
+        return explicit_port, None, None
 
     env_port = os.environ.get("OASIS32_PORT")
     if env_port:
-        return env_port
+        return env_port, None, None
 
-    _, list_ports = import_pyserial()
-    ports = list(list_ports.comports())
+    if list_ports_mod is None:
+        _, list_ports_mod = import_pyserial()
+
+    ports = list(list_ports_mod.comports())
     if not ports:
-        sys.exit("error: no serial ports detected.")
+        return None, None, "error: no serial ports detected."
 
     matches = [p for p in ports if p.vid == CP210X_VID and p.pid == CP210X_PID]
     if not matches:
@@ -89,28 +94,66 @@ def find_oasis32_port(
 
     if len(matches) == 1:
         port = matches[0]
-        if not quiet:
-            print(
-                f"Auto-detected Oasis32 serial port: {port.device} ({port.description})",
-                file=sys.stderr,
-            )
-        return port.device
+        return port.device, port.description, None
 
     if len(matches) > 1:
         listing = "\n".join(f"  {p.device}: {p.description}" for p in matches)
-        sys.exit(
+        return (
+            None,
+            None,
             "error: multiple CP210x serial ports found. "
-            f"Specify one with --port or OASIS32_PORT:\n{listing}"
+            f"Specify one with --port or OASIS32_PORT:\n{listing}",
         )
 
     listing = "\n".join(
         f"  {p.device}: {p.description} (VID={p.vid}, PID={p.pid})"
         for p in ports
     )
-    sys.exit(
+    return (
+        None,
+        None,
         "error: no Silicon Labs CP210x USB-to-serial bridge found.\n"
         f"Available ports:\n{listing}\n"
-        "Specify a port manually with --port or OASIS32_PORT."
+        "Specify a port manually with --port or OASIS32_PORT.",
+    )
+
+
+def find_oasis32_port(
+    explicit_port: str | None = None,
+    quiet: bool = False,
+) -> str:
+    """Resolve the Oasis32 serial port device name, exiting on failure."""
+    device, description, err = detect_oasis32_port(explicit_port)
+    if err is not None or device is None:
+        sys.exit(err or "error: could not detect Oasis32 serial port.")
+    if description and not quiet:
+        print(
+            f"Auto-detected Oasis32 serial port: {device} ({description})",
+            file=sys.stderr,
+        )
+    return device
+
+
+def open_serial_handle(
+    port_name: str,
+    baud: int,
+    *,
+    timeout: float = 1.0,
+    write_timeout: float = 10.0,
+):
+    """Open a named serial port configured for Oasis32 (8N1, no flow control)."""
+    serial, _ = import_pyserial()
+    return serial.Serial(
+        port=port_name,
+        baudrate=baud,
+        bytesize=serial.EIGHTBITS,
+        parity=serial.PARITY_NONE,
+        stopbits=serial.STOPBITS_ONE,
+        timeout=timeout,
+        write_timeout=write_timeout,
+        xonxoff=False,
+        rtscts=False,
+        dsrdtr=False,
     )
 
 
@@ -123,19 +166,12 @@ def open_oasis32_serial(
 ):
     """Find and open the Oasis32 serial port configured for 8N1, no flow control."""
     baud = resolve_baud(baud)
-    serial, _ = import_pyserial()
     port_name = find_oasis32_port(port_arg, quiet=quiet)
-    ser = serial.Serial(
-        port=port_name,
-        baudrate=baud,
-        bytesize=serial.EIGHTBITS,
-        parity=serial.PARITY_NONE,
-        stopbits=serial.STOPBITS_ONE,
+    ser = open_serial_handle(
+        port_name,
+        baud,
         timeout=timeout,
         write_timeout=write_timeout,
-        xonxoff=False,
-        rtscts=False,
-        dsrdtr=False,
     )
     return ser, port_name
 

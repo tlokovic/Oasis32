@@ -86,12 +86,12 @@ A lightweight Windows desktop serial terminal + OAXF transfer companion (`Python
   - Use a two-phase receive API (`recv_start_packet` + `recv_payload`, plus `send_cancel`) so `oaxf_recv.py` can check `--max-size` and open its output file before sending `READY` and `oasis_term.py` can jump straight into `recv_payload` after its sliding-window Start Packet detector matches.
   - Expose structured exceptions (`OaxfError` / `OaxfTimeoutError` / `OaxfCancelledError` / `OaxfRetryLimitError` / `OaxfProtocolError`), `OaxfTransferStats`, and optional `on_progress`, `on_retry`, and `cancel_check` callbacks.
   - Keep `oaxf_send.py` and `oaxf_recv.py` as thin CLI wrappers with identical behavior; unit-test framing, CRC, retries, timeouts, and cancel paths against an in-memory mock serial stream in `tools/test_oaxf_core.py` (`unittest`).
-- [ ] **CP437 terminal window, auto-reconnect, right-click menu & status bar (`tools/oasis_term.py`)**
-  - Resizable `tkinter` window with a monospace CP437 `Text` widget (`BIOS_SERIAL_BAUD`, 8N1, no flow control, no local echo; `\r`/`\n`/`\t`/`\b` handled as control chars, other bytes decoded/encoded via Python's `cp437` codec).
-  - Dedicated serial worker thread feeding a thread-safe queue drained by the GUI on a ~30–60 Hz timer so 921,600 baud bursts never stall widget redraws.
-  - Auto-detect the CP2102N port via `tools/oaxf_detect.py`, auto-reconnect cleanly on USB unplug/replug, and provide a manual Disconnect/Reconnect toggle as an escape hatch for external tools.
-  - Right-click context menu on the terminal (starting with **Clear terminal**).
-  - Bottom status bar showing port, baud rate, current state (Disconnected / Terminal / Sending / Receiving / Waiting to Save), cumulative bytes sent/received, and TX/RX retry counts.
+- [x] **CP437 terminal window, auto-reconnect, right-click menu & status bar (`tools/oasis_term.py`)**
+  - Resizable `tkinter` window (`python tools/oasis_term.py [--port COM3] [--baud N]`) with a dark monospace CP437 `Text` widget (`BIOS_SERIAL_BAUD`, 8N1, no flow control, no local echo; RX handles `\r\n`, `\n`, bare `\r` overwrite, `\t`, `\b`, ignores `\x00`, and decodes other bytes via Python's `cp437` codec; TX sends `\n` on `Enter`, `\x08` on `Backspace`, `\x09` on `Tab`, `\x1b` on `Esc`, and encodes printable keys/pastes via `cp437`; 5,000-line scrollback cap with bottom-pinned auto-scroll).
+  - Dedicated serial worker thread with explicit state machine (`Disconnected` / `Terminal` / `Sending` / `Receiving` / `Waiting to Save`) and command/event queues drained by the GUI on a ~40 Hz timer so 921,600 baud bursts never stall widget redraws.
+  - Extract a non-exiting `detect_oasis32_port` helper in `tools/oaxf_detect.py` for CP2102N auto-detection and ~1 s auto-reconnect polling on USB unplug/replug; manual **Disconnect / Reconnect** pauses/resumes auto-reconnect as an escape hatch for external tools.
+  - Right-click context menu on the terminal (**Copy**, **Paste**, **Clear terminal**, **Disconnect / Reconnect**), plus `Ctrl+C` (copy if selection, else send `0x03`) and `Ctrl+V` paste.
+  - Bottom status bar showing port, baud rate, current state, cumulative bytes sent/received, and TX/RX retry counts.
 - [ ] **Drag-and-drop OAXF Send (`tkinterdnd2`)**
   - Dropping a file onto the window switches the serial worker from Terminal mode to OAXF Send via `oaxf_core`, logs status/progress in the terminal, updates status-bar counters, and returns to Terminal mode (reporting a clean error if Oasis32 is not listening).
 - [ ] **Auto-detected OAXF Receive with RAM buffering & native Save As dialog**
