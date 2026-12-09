@@ -4,5 +4,5 @@
   บ     v1.0      บ
   ศอออออออออออออออผ
 
-  Enter `help` for system documentation.
+Enter `help` for system documentation.
 
