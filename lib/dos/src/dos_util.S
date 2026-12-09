@@ -522,7 +522,7 @@ dos_util_copy_file:
 .Lcf_loop:
     mv      a0, s0
     mv      a1, sp
-    li      a2, SD_SECTOR_SIZE
+    li      a2, DISK_SECTOR_SIZE
     call    oafs_file_read
     bltz    a0, .Lcf_ret
     beqz    a0, .Lcf_ok

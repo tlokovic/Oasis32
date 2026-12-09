@@ -90,7 +90,7 @@ Subsystem Summary:
               6-key snapshot, ASCII map, key repeat
   Mouse       Screen-space 0..639 x 0..479, 16-event  `help bios-input`
               pos/button queues, live state, warp
-  SD Card     Raw 512-byte LBA read/write, capacity,  `help bios-sd`
+  SD Card     Raw 512-byte LBA read/write, capacity,  `help bios-disk`
               hot-swap status, LBA window narrowing
   Serial      Full-duplex byte I/O (8N1, no flow)     `help bios-serial`
   Timer       64-bit monotonic 1 MHz counter (1 us)   `help bios-time`

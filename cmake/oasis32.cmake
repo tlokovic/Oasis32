@@ -7,7 +7,7 @@
 #      scripts using `gcc -E -P -x c` with Ninja-compatible `DEPFILE` tracking.
 #   3. `oasis32_add_bios_executable(...)` for the Flash-resident BIOS (XIP + UF2).
 #   4. `oasis32_add_disk_executable(...)` for bootable disk images (strictly
-#      isolated to `oasis32_abi` and `include/ld/sd_payload.ld.S`).
+#      isolated to `oasis32_abi` and `include/ld/boot_image.ld.S`).
 #
 # Reference: internal/docs/BootBehavior.md §5.3-§5.4
 # =============================================================================
@@ -188,7 +188,7 @@ function(oasis32_add_disk_executable BASE_NAME)
     set(_sources ${DISK_SOURCES} ${DISK_UNPARSED_ARGUMENTS})
 
     if (NOT DISK_LINKER_SCRIPT)
-        set(DISK_LINKER_SCRIPT "${OASIS32_ROOT}/include/ld/sd_payload.ld.S")
+        set(DISK_LINKER_SCRIPT "${OASIS32_ROOT}/include/ld/boot_image.ld.S")
     endif()
 
     set(_ld_includes "${OASIS32_ROOT}/include")

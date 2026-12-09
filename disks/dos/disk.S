@@ -92,9 +92,9 @@ dos_disk_mount_now:
 
     call    dos_cwd_reset_root
 
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     bnez    t0, .Ldmn_present
 
     li      a0, DOS_DISK_NONE
@@ -103,10 +103,10 @@ dos_disk_mount_now:
     j       .Ldmn_ret
 
 .Ldmn_present:
-    andi    t0, a0, SD_STATUS_READY
+    andi    t0, a0, DISK_STATUS_READY
     bnez    t0, .Ldmn_open
 
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bgez    a0, .Ldmn_open
     mv      s0, a0
@@ -160,7 +160,7 @@ dos_disk_init:
  * Public: dos_disk_poll()
  *   Called from the 60 Hz shell idle loop (NEVER from dos_yield while an
  *   DOS executable is running). Detects card removal/insertion/swap via the
- *   non-blocking BIOS_SD_STATUS hardware removal latch.
+ *   non-blocking BIOS_DISK_STATUS hardware removal latch.
  * ============================================================================ */
 .global dos_disk_poll
 .type   dos_disk_poll, @function
@@ -168,10 +168,10 @@ dos_disk_poll:
     addi    sp, sp, -16
     sw      ra, 12(sp)
 
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
-    andi    t1, a0, SD_STATUS_READY
+    andi    t0, a0, DISK_STATUS_PRESENT
+    andi    t1, a0, DISK_STATUS_READY
 
     la      t2, dos_disk_state
     lw      t3, 0(t2)
@@ -211,8 +211,8 @@ dos_disk_poll:
 /* ============================================================================
  * Public: dos_disk_check_removal_nonblocking()
  *   Safe for use inside OS syscalls while a DOS executable is running
- *   (`docs/DOS.md §7.3`): queries non-blocking `BIOS_SD_STATUS` (NEVER calls
- *   `BIOS_SD_INIT`). If `SD_STATUS_READY == 0`, marks DOS unmounted/none,
+ *   (`docs/DOS.md §7.3`): queries non-blocking `BIOS_DISK_STATUS` (NEVER calls
+ *   `BIOS_DISK_INIT`). If `DISK_STATUS_READY == 0`, marks DOS unmounted/none,
  *   resets CWD to "/", and refreshes the separator bar when UI is enabled.
  * ============================================================================ */
 .global dos_disk_check_removal_nonblocking
@@ -221,10 +221,10 @@ dos_disk_check_removal_nonblocking:
     addi    sp, sp, -16
     sw      ra, 12(sp)
 
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
-    andi    t1, a0, SD_STATUS_READY
+    andi    t0, a0, DISK_STATUS_PRESENT
+    andi    t1, a0, DISK_STATUS_READY
 
     la      t2, dos_disk_state
     lw      t3, 0(t2)
@@ -255,7 +255,7 @@ dos_disk_check_removal_nonblocking:
 /* ============================================================================
  * Public: dos_disk_resync_after_exe()
  *   Called unconditionally when a DOS executable returns:
- *   re-syncs disk state even if `SD_STATUS_READY` stayed 1 (since an
+ *   re-syncs disk state even if `DISK_STATUS_READY` stayed 1 (since an
  *   unsandboxed DOS executable may have mutated the volume or deleted CWD),
  *   verifies the saved CWD still exists as a directory (falling back to "/"),
  *   and redraws the separator bar.
@@ -280,10 +280,10 @@ dos_disk_resync_after_exe:
     li      a2, PATH_BUF_SIZE
     call    str_copy
 
-    /* Check BIOS_SD_STATUS */
-    li      a7, BIOS_SD_STATUS
+    /* Check BIOS_DISK_STATUS */
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     bnez    t0, .Ldr_present
 
     call    dos_cwd_reset_root
@@ -292,12 +292,12 @@ dos_disk_resync_after_exe:
     j       .Ldr_done
 
 .Ldr_present:
-    andi    t0, a0, SD_STATUS_READY
+    andi    t0, a0, DISK_STATUS_READY
     bnez    t0, .Ldr_open
 
     /* Card was removed/re-inserted while DOS exe ran -> drop saved CWD & init */
     li      s0, 0
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bgez    a0, .Ldr_open
     call    dos_cwd_reset_root

@@ -7,12 +7,11 @@
  *
  * Exposes:
  *   - sd_hw_init  ()                   -> boot-time SPI0 + GP2..GP6 setup
- *   - sd_status   ()                   -> a0 = SD_STATUS_* bitmask (>= 0)
+ *   - sd_status   ()                   -> a0 = DISK_STATUS_* bitmask (>= 0)
  *   - sd_init     ()                   -> a0 = ERR_OK, ERR_NO_DEVICE, or ERR_IO
  *   - sd_read     (a0=lba, a1=buf_ptr) -> a0 = ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
  *   - sd_write    (a0=lba, a1=buf_ptr) -> a0 = ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
  *   - sd_capacity ()                   -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = sectors
- *   - sd_narrow   (a0=off, a1=count)   -> a0 = ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG
  *
  * References:
  *   - sd-physical-layer-simplified-spec.pdf §5.3 (CSD, pp. 163-173),
@@ -34,6 +33,7 @@
 #define SD_ACMD41_TIMEOUT_US        1000000     /* 1.0 s card power-up timeout */
 #define SD_READ_TOKEN_TIMEOUT_US    250000      /* 250 ms data token timeout */
 #define SD_WRITE_BUSY_TIMEOUT_US    500000      /* 500 ms flash program timeout */
+#define SD_FLAG_SDHC                (1 << 2)    /* Private: 1 = SDHC/SDXC, 0 = SDSC */
 
 .section .text, "ax"
 
@@ -106,7 +106,7 @@ sd_deselect_and_clock:
 
 /* sd_is_card_present() -> a0 = 1 if debounced GP6 is seated, 0 if empty.
  * Also checks IO_BANK0 INTR0.GPIO6_EDGE_HIGH (hardware rising-edge latch) so
- * even a fast remove-and-reinsert between polls invalidates SD_STATUS_READY. */
+ * even a fast remove-and-reinsert between polls invalidates DISK_STATUS_READY. */
 .section .text.sd_is_card_present, "ax", @progbits
 .type sd_is_card_present, @function
 sd_is_card_present:
@@ -120,10 +120,6 @@ sd_is_card_present:
     li      t0, BIOS_SD_FLAGS_ADDR
     sw      zero, 0(t0)
     li      t0, BIOS_SD_SECTORS_ADDR
-    sw      zero, 0(t0)
-    li      t0, BIOS_SD_LBA_BASE_ADDR
-    sw      zero, 0(t0)
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
     sw      zero, 0(t0)
 1:
     /* 2. Sample raw GP6 (LOW = seated -> 1, HIGH = empty -> 0) and debounce 50 ms */
@@ -162,10 +158,6 @@ sd_is_card_present:
     li      t0, BIOS_SD_FLAGS_ADDR
     sw      zero, 0(t0)
     li      t0, BIOS_SD_SECTORS_ADDR
-    sw      zero, 0(t0)
-    li      t0, BIOS_SD_LBA_BASE_ADDR
-    sw      zero, 0(t0)
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
     sw      zero, 0(t0)
 3:
     ret
@@ -361,11 +353,11 @@ sd_hw_init:
 .size sd_hw_init, . - sd_hw_init
 
 /* ============================================================================
- * Public BIOS ABI Service Implementations (BIOS_BLK_SD, 0x40-0x45)
+ * Public BIOS ABI Service Implementations (BIOS_BLK_DISK, 0x40-0x44)
  * ============================================================================ */
 
 /* ----------------------------------------------------------------------------
- * sd_status() -> a0 = SD_STATUS_* bitmask (>= 0)
+ * sd_status() -> a0 = DISK_STATUS_* bitmask (>= 0)
  * ---------------------------------------------------------------------------- */
 .section .text.sd_status, "ax", @progbits
 .global sd_status
@@ -377,7 +369,8 @@ sd_status:
     beqz    a0, 1f
     li      t0, BIOS_SD_FLAGS_ADDR
     lw      t0, 0(t0)
-    ori     a0, t0, SD_STATUS_PRESENT
+    andi    t0, t0, DISK_STATUS_READY       /* mask out private SD_FLAG_SDHC */
+    ori     a0, t0, DISK_STATUS_PRESENT
 1:
     lw      ra, 12(sp)
     addi    sp, sp, 16
@@ -403,23 +396,6 @@ sd_init:
     andi    t1, t1, SIO_SD_CD_MASK
     bnez    t1, sd_init_nodev
 
-    /* If the card was physically removed since last init (hardware rising-edge
-     * latch set or previously observed unseated), reset any narrowed LBA window.
-     * Calling BIOS_SD_INIT on an already-seated card preserves the active window. */
-    li      t0, IO_BANK0_BASE
-    lw      t1, IO_BANK0_INTR0_OFF(t0)
-    li      t2, IO_INTR0_GPIO6_EDGE_HIGH
-    and     t1, t1, t2
-    bnez    t1, 15f
-    li      t3, BIOS_SD_CD_STABLE_ADDR
-    lw      t3, 0(t3)
-    bnez    t3, 16f
-15:
-    li      t3, BIOS_SD_LBA_BASE_ADDR
-    sw      zero, 0(t3)
-    li      t3, BIOS_SD_LBA_LIMIT_ADDR
-    sw      zero, 0(t3)
-16:
     /* Reset cached driver state and clear GP6 rising-edge latch */
     li      t0, BIOS_SD_FLAGS_ADDR
     sw      zero, 0(t0)
@@ -564,7 +540,7 @@ sd_init:
     bnez    s2, 11f
     call    sd_cs_select
     li      a0, 16
-    li      a1, SD_SECTOR_SIZE
+    li      a1, DISK_SECTOR_SIZE
     li      a2, 0xFF
     call    sd_send_cmd
     mv      s1, a0
@@ -641,9 +617,9 @@ csd_v1:
 13:
     li      t0, BIOS_SD_SECTORS_ADDR
     sw      s0, 0(t0)
-    li      t1, SD_STATUS_READY
+    li      t1, DISK_STATUS_READY
     beqz    s2, 14f
-    ori     t1, t1, SD_STATUS_SDHC
+    ori     t1, t1, SD_FLAG_SDHC
 14:
     li      t0, BIOS_SD_FLAGS_ADDR
     sw      t1, 0(t0)
@@ -659,10 +635,6 @@ csd_v1:
     j       sd_init_ret
 
 sd_init_nodev:
-    li      t0, BIOS_SD_LBA_BASE_ADDR
-    sw      zero, 0(t0)
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
-    sw      zero, 0(t0)
     li      a0, ERR_NO_DEVICE
     j       sd_init_ret
 
@@ -697,31 +669,23 @@ sd_read:
 
     li      t0, BIOS_SD_FLAGS_ADDR
     lw      t1, 0(t0)
-    andi    t2, t1, SD_STATUS_READY
+    andi    t2, t1, DISK_STATUS_READY
     beqz    t2, sd_read_nodev
 
     /* Validate [buf_ptr, buf_ptr + 512) inside Public RAM (User SRAM + Video RAM) */
     li      t0, USER_RAM_BASE
     bltu    s1, t0, sd_read_inval
-    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - SD_SECTOR_SIZE)
+    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - DISK_SECTOR_SIZE)
     bgtu    s1, t0, sd_read_inval
 
-    /* Validate lba < active limit (sd_lba_limit if narrowed, else physical
-     * sectors when known) and translate logical LBA -> physical LBA. */
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
-    lw      t2, 0(t0)
-    bnez    t2, 10f
+    /* Validate lba < physical sectors when known */
     li      t0, BIOS_SD_SECTORS_ADDR
     lw      t2, 0(t0)
     beqz    t2, 1f
-10:
     bgeu    s0, t2, sd_read_inval
 1:
-    li      t0, BIOS_SD_LBA_BASE_ADDR
-    lw      t2, 0(t0)
-    add     s0, s0, t2                      /* physical_lba = lba + sd_lba_base */
     /* Convert LBA to byte address for SDSC cards */
-    andi    t2, t1, SD_STATUS_SDHC
+    andi    t2, t1, SD_FLAG_SDHC
     bnez    t2, 2f
     slli    s0, s0, 9
 2:
@@ -733,7 +697,7 @@ sd_read:
     bnez    a0, sd_read_iofail
 
     mv      a0, s1
-    li      a1, SD_SECTOR_SIZE
+    li      a1, DISK_SECTOR_SIZE
     call    sd_read_data_packet
     mv      s0, a0
     call    sd_deselect_and_clock
@@ -779,30 +743,22 @@ sd_write:
 
     li      t0, BIOS_SD_FLAGS_ADDR
     lw      t1, 0(t0)
-    andi    t2, t1, SD_STATUS_READY
+    andi    t2, t1, DISK_STATUS_READY
     beqz    t2, sd_write_nodev
 
     /* Validate [buf_ptr, buf_ptr + 512) inside Public RAM (User SRAM + Video RAM) */
     li      t0, USER_RAM_BASE
     bltu    s1, t0, sd_write_inval
-    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - SD_SECTOR_SIZE)
+    li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - DISK_SECTOR_SIZE)
     bgtu    s1, t0, sd_write_inval
 
-    /* Validate lba < active limit (sd_lba_limit if narrowed, else physical
-     * sectors when known) and translate logical LBA -> physical LBA. */
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
-    lw      t2, 0(t0)
-    bnez    t2, 10f
+    /* Validate lba < physical sectors when known */
     li      t0, BIOS_SD_SECTORS_ADDR
     lw      t2, 0(t0)
     beqz    t2, 1f
-10:
     bgeu    s0, t2, sd_write_inval
 1:
-    li      t0, BIOS_SD_LBA_BASE_ADDR
-    lw      t2, 0(t0)
-    add     s0, s0, t2                      /* physical_lba = lba + sd_lba_base */
-    andi    t2, t1, SD_STATUS_SDHC
+    andi    t2, t1, SD_FLAG_SDHC
     bnez    t2, 2f
     slli    s0, s0, 9
 2:
@@ -820,7 +776,7 @@ sd_write:
     call    sd_spi_xfer
 
     /* Stream 512 bytes from caller's buf_ptr */
-    li      s2, SD_SECTOR_SIZE
+    li      s2, DISK_SECTOR_SIZE
 3:
     lbu     a0, 0(s1)
     call    sd_spi_xfer
@@ -877,7 +833,7 @@ sd_write_ret:
 .size sd_write, . - sd_write
 
 /* ----------------------------------------------------------------------------
- * sd_capacity() -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = visible 512-byte sectors
+ * sd_capacity() -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = total 512-byte sectors
  * ---------------------------------------------------------------------------- */
 .section .text.sd_capacity, "ax", @progbits
 .global sd_capacity
@@ -889,14 +845,10 @@ sd_capacity:
     beqz    a0, 1f
     li      t0, BIOS_SD_FLAGS_ADDR
     lw      t0, 0(t0)
-    andi    t0, t0, SD_STATUS_READY
+    andi    t0, t0, DISK_STATUS_READY
     beqz    t0, 1f
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
-    lw      a1, 0(t0)
-    bnez    a1, 3f                          /* Narrowed: return sd_lba_limit */
     li      t0, BIOS_SD_SECTORS_ADDR
-    lw      a1, 0(t0)                       /* Unnarrowed: return full card capacity */
-3:
+    lw      a1, 0(t0)
     li      a0, ERR_OK
     j       2f
 1:
@@ -906,70 +858,3 @@ sd_capacity:
     addi    sp, sp, 16
     ret
 .size sd_capacity, . - sd_capacity
-
-/* ----------------------------------------------------------------------------
- * sd_narrow(a0 = offset_lba, a1 = sector_count)
- *   -> a0 = ERR_OK (0), ERR_NO_DEVICE (-6), or ERR_INVALID_ARG (-2)
- *   Monotonically narrows the visible SD LBA window relative to the currently
- *   active window. Automatically resets to the full physical card on hardware
- *   reset or physical SD card removal.
- * ---------------------------------------------------------------------------- */
-.section .text.sd_narrow, "ax", @progbits
-.global sd_narrow
-.type sd_narrow, @function
-sd_narrow:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-    sw      s0, 8(sp)
-    sw      s1, 4(sp)
-    mv      s0, a0                          /* s0 = offset_lba */
-    mv      s1, a1                          /* s1 = sector_count */
-
-    call    sd_is_card_present
-    beqz    a0, sd_narrow_nodev
-
-    li      t0, BIOS_SD_FLAGS_ADDR
-    lw      t1, 0(t0)
-    andi    t1, t1, SD_STATUS_READY
-    beqz    t1, sd_narrow_nodev
-
-    /* Determine current_limit: sd_lba_limit if narrowed, else physical sectors */
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
-    lw      t2, 0(t0)
-    bnez    t2, 1f
-    li      t0, BIOS_SD_SECTORS_ADDR
-    lw      t2, 0(t0)
-1:
-    /* Overflow-safe validation:
-     *   sector_count > 0, offset_lba < current_limit,
-     *   and sector_count <= current_limit - offset_lba */
-    beqz    s1, sd_narrow_inval
-    bgeu    s0, t2, sd_narrow_inval
-    sub     t3, t2, s0
-    bgtu    s1, t3, sd_narrow_inval
-
-    /* Commit narrowed window: sd_lba_base += offset_lba; sd_lba_limit = sector_count */
-    li      t0, BIOS_SD_LBA_BASE_ADDR
-    lw      t1, 0(t0)
-    add     t1, t1, s0
-    sw      t1, 0(t0)
-    li      t0, BIOS_SD_LBA_LIMIT_ADDR
-    sw      s1, 0(t0)
-
-    li      a0, ERR_OK
-    j       sd_narrow_ret
-
-sd_narrow_inval:
-    li      a0, ERR_INVALID_ARG
-    j       sd_narrow_ret
-
-sd_narrow_nodev:
-    li      a0, ERR_NO_DEVICE
-
-sd_narrow_ret:
-    lw      s1, 4(sp)
-    lw      s0, 8(sp)
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
-    ret
-.size sd_narrow, . - sd_narrow

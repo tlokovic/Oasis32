@@ -32,7 +32,7 @@
  *
  * Ensures sector `lba` is resident in `disk->sector_buf`.
  *   - Fast path: if `disk->cached_lba == lba`, returns immediately with 0 I/O.
- *   - Slow path: reads `lba` via BIOS_SD_READ into `disk->sector_buf`. On
+ *   - Slow path: reads `lba` via BIOS_DISK_READ into `disk->sector_buf`. On
  *     error, invalidates `disk->cached_lba` (`OAFS_NO_CACHED_LBA`).
  *
  * Note: Never call this with `lba == disk->super_lba`; the superblock
@@ -52,7 +52,7 @@ _oafs_cache_read:
     lw      t0, OAFS_DISK_OFF_CACHED_LBA(a0)
     beq     t0, a1, .Lcr_hit
 
-    /* Cache miss: preserve disk (s0) and lba (s1) across BIOS_SD_READ */
+    /* Cache miss: preserve disk (s0) and lba (s1) across BIOS_DISK_READ */
     addi    sp, sp, -16
     sw      ra, 12(sp)
     sw      s0, 8(sp)
@@ -64,7 +64,7 @@ _oafs_cache_read:
     OAFS_LOG1 OAFS_LOG_IO, "cache_read MISS lba=", s1
     mv      a0, s1                              /* a0 = lba */
     addi    a1, s0, OAFS_DISK_OFF_SECTOR_BUF    /* a1 = &disk->sector_buf */
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, .Lcr_err
 
@@ -95,7 +95,7 @@ _oafs_cache_read:
 /* ----------------------------------------------------------------------------
  * _oafs_cache_flush
  *
- * Writes `disk->sector_buf` synchronously to `lba` via BIOS_SD_WRITE.
+ * Writes `disk->sector_buf` synchronously to `lba` via BIOS_DISK_WRITE.
  *   - On success, sets `disk->cached_lba = lba` (so newly constructed blocks
  *     written directly into `sector_buf` remain cached).
  *   - On error, invalidates `disk->cached_lba` (`OAFS_NO_CACHED_LBA`).
@@ -121,7 +121,7 @@ _oafs_cache_flush:
     OAFS_LOG1 OAFS_LOG_IO, "cache_flush lba=", s1
     mv      a0, s1                              /* a0 = lba */
     addi    a1, s0, OAFS_DISK_OFF_SECTOR_BUF    /* a1 = &disk->sector_buf */
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, .Lcf_err
 
@@ -163,7 +163,7 @@ _oafs_super_flush:
     /* `superblock` sits at offset 0x000 of `disk`, so `a0` is `buf_ptr` */
     mv      a1, a0
     lw      a0, OAFS_DISK_OFF_SUPER_LBA(a1)
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bgez    a0, .Lsf_ret
     OAFS_LOG1 OAFS_LOG_ERROR, "super_flush ERR=", a0

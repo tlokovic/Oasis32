@@ -25,7 +25,7 @@ Oasis32 programs are cross-compiled on a host computer using a bare-metal 32-bit
 | `-nostdlib -nostartfiles -nodefaultlibs` | Produces a pure bare-metal image with no C runtime or startup code. |
 | `-Wl,--build-id=none` | Suppresses ELF build-ID note sections so `.boot_header` / `.dos_exe_header` and `.text` stay packed at exact offsets. |
 | `-Wl,--gc-sections` | Strips unreferenced `.text.<fn>` sections. |
-| `-Wl,-T,<script.ld>` | Links against preprocessed `include/ld/sd_payload.ld.S` (for boot images) or `lib/dos/ld/dos_exe.ld.S` (for DOS executables). |
+| `-Wl,-T,<script.ld>` | Links against preprocessed `include/ld/boot_image.ld.S` (for boot images) or `lib/dos/ld/dos_exe.ld.S` (for DOS executables). |
 
 Because `.ld.S` linker script templates `#include` public ABI headers, preprocess them with `gcc -E -P -x c` before passing them to the linker.
 
@@ -67,7 +67,7 @@ These helpers automatically:
 ```sh
 # 1. Preprocess the shared linker script
 riscv32-unknown-elf-gcc -E -P -x c -Iinclude \
-    include/ld/sd_payload.ld.S -o my_app.ld
+    include/ld/boot_image.ld.S -o my_app.ld
 
 # 2. Assemble and link bare-metal ELF
 riscv32-unknown-elf-gcc -march=rv32imac_zifencei -mabi=ilp32 -Iinclude \

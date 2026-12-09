@@ -287,7 +287,7 @@ hardware_demo:
     add     t0, s0, t0
     sw      t0, STK_ATTR_NEXT_US(sp)
 
-    /* Initialize SD test state (BIOS_SD_STATUS provides debounced CD) */
+    /* Initialize SD test state (BIOS_DISK_STATUS provides debounced CD) */
     sw      zero, STK_SD_PRESENT(sp)
     sw      zero, STK_SD_READY(sp)
     sw      zero, STK_SD_ITER(sp)
@@ -1024,7 +1024,7 @@ demo_print_u32_dec:
 /* ----------------------------------------------------------------------------
  * demo_sd_poll(a0 = &sd_state[5], a1 = now_us):
  *   sd_state[0] = present, [1] = ready, [2] = next_us, [3] = lba, [4] = iter
- *   Handles card insertion/removal via BIOS_SD_STATUS/INIT/CAPACITY and runs
+ *   Handles card insertion/removal via BIOS_DISK_STATUS/INIT/CAPACITY and runs
  *   a 1/s rotating 512-B write/read/verify test across LBA 1024..1039.
  * ---------------------------------------------------------------------------- */
 .type demo_sd_poll, @function
@@ -1040,9 +1040,9 @@ demo_sd_poll:
     mv      s0, a0                      /* &sd_state */
     mv      s1, a1                      /* now_us */
 
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     bnez    t0, sd_poll_present
 
     /* Card absent: log removal edge if previously seated */
@@ -1060,14 +1060,14 @@ sd_poll_present:
     lw      t1, 0(s0)
     bnez    t1, sd_poll_check_ready
 
-    /* Newly detected card -> initialize via BIOS_SD_INIT */
+    /* Newly detected card -> initialize via BIOS_DISK_INIT */
     li      t1, 1
     sw      t1, 0(s0)
     sw      zero, 4(s0)
     la      a0, str_sd_detected
     call    demo_puts
 
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bgez    a0, sd_poll_init_ok
     la      a0, str_sd_init_fail
@@ -1086,19 +1086,11 @@ sd_poll_init_ok:
     add     t1, a0, t1
     sw      t1, 8(s0)
 
-    /* Log "[SD] Ready: SDHC/SDSC, <sectors> blocks (<MiB> MiB)\r\n" */
+    /* Log "[SD] Ready: <sectors> blocks (<MiB> MiB)\r\n" */
     la      a0, str_sd_ready
     call    demo_puts
-    li      a7, BIOS_SD_STATUS
-    ecall
-    andi    t0, a0, SD_STATUS_SDHC
-    la      a0, str_sd_sdhc
-    bnez    t0, 1f
-    la      a0, str_sd_sdsc
-1:
-    call    demo_puts
 
-    li      a7, BIOS_SD_CAPACITY
+    li      a7, BIOS_DISK_CAPACITY
     ecall
     bltz    a0, 2f
     mv      s2, a1                      /* s2 = total sectors */
@@ -1124,7 +1116,7 @@ sd_poll_probe_magic:
 
     li      a0, 0
     la      a1, demo_sd_rd_buf
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, sd_poll_mode_ro
 
@@ -1173,7 +1165,7 @@ sd_poll_check_ready:
     /* --- RW Mode: Fill 512-byte write pattern: byte[i] = (i ^ iter ^ lba) & 0xFF --- */
     la      t0, demo_sd_wr_buf
     li      t1, 0
-    li      t2, SD_SECTOR_SIZE
+    li      t2, DISK_SECTOR_SIZE
     xor     t3, s2, s3
 3:
     xor     t4, t1, t3
@@ -1182,14 +1174,14 @@ sd_poll_check_ready:
     addi    t1, t1, 1
     bltu    t1, t2, 3b
 
-    /* Measure BIOS_SD_WRITE duration */
+    /* Measure BIOS_DISK_WRITE duration */
     li      a7, BIOS_TIME_US
     ecall
     mv      s4, a0                      /* s4 = t_start */
 
     mv      a0, s2
     la      a1, demo_sd_wr_buf
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, sd_poll_wr_fail
 
@@ -1202,14 +1194,14 @@ sd_poll_check_ready:
     /* Read back into demo_sd_rd_buf */
     mv      a0, s2
     la      a1, demo_sd_rd_buf
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, sd_poll_rd_fail
 
     /* Compare all 512 bytes */
     la      t0, demo_sd_wr_buf
     la      t1, demo_sd_rd_buf
-    li      t2, SD_SECTOR_SIZE
+    li      t2, DISK_SECTOR_SIZE
     li      t5, 1                       /* pass = 1 */
 4:
     lbu     t3, 0(t0)
@@ -1249,7 +1241,7 @@ sd_poll_check_ready:
 sd_poll_ro_test:
     mv      a0, s2
     la      a1, demo_sd_rd_buf
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, sd_poll_rd_fail
 
@@ -1732,6 +1724,6 @@ str_sd_ro_ok:
 demo_sd_writable:
     .space  4
 demo_sd_wr_buf:
-    .space  SD_SECTOR_SIZE
+    .space  DISK_SECTOR_SIZE
 demo_sd_rd_buf:
-    .space  SD_SECTOR_SIZE
+    .space  DISK_SECTOR_SIZE

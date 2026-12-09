@@ -65,7 +65,7 @@ for standalone programs or an operating system.
 
 Standalone Program Layout:
 
-Programs linked with include/ld/sd_payload.ld.S organize User SRAM from low
+Programs linked with include/ld/boot_image.ld.S organize User SRAM from low
 to high addresses, with the stack growing downward from the top:
 
   0x2007_2000  -- USER_STACK_TOP (= VIDEO_RAM_BASE) --
@@ -212,14 +212,14 @@ and C-style comments (no GAS .equ directives, C types, or U/UL suffixes), so
 the same headers can be #include'd by both RISC-V .S files and preprocessed
 .ld.S linker script templates.
 
-The standard linker script include/ld/sd_payload.ld.S links standalone boot
+The standard linker script include/ld/boot_image.ld.S links standalone boot
 images at USER_RAM_BASE (0x2000_0000) and synthesizes the 32-byte boot header
 in a .boot_header section at USER_RAM_BASE - 32 (0x1FFF_FFE0). Startup code
 should live in .section .text.entry, "ax" with a .global _start label. The
 .bss section is marked NOLOAD, so _start must zero [__bss_start, __bss_end)
 before reading uninitialized globals (see `help boot-format`).
 
-Exported Linker Symbols (sd_payload.ld.S):
+Exported Linker Symbols (boot_image.ld.S):
 
   Symbol           Value / Alignment             Purpose
   ---------------  ----------------------------  ---------------------------

@@ -7,7 +7,7 @@
  * strictly from `abi/memory_map.h`, `abi/boot_header.h`, `dos_abi.h`, and
  * `dos_defs.h`.
  *
- * Layout (same boot header trick as `include/ld/sd_payload.ld.S`, constrained
+ * Layout (same boot header trick as `include/ld/boot_image.ld.S`, constrained
  * to the 64 KB resident DOS RAM window [USER_RAM_BASE, DOS_EXE_RAM_BASE)):
  *   - `.boot_header` at LMA (USER_RAM_BASE - 32) = 0x1FFFFFE0
  *   - `.text`/`.rodata`/`.data`/`.bss` in `DOS_RAM` [0x20000000, 0x20010000)

@@ -10,7 +10,7 @@ this format.
 A boot image consists of a packed 32-byte little-endian header followed
 immediately by payload_size raw bytes at offset 0x20. Constants are defined
 in include/abi/boot_header.h, and the standard linker script template is
-include/ld/sd_payload.ld.S.
+include/ld/boot_image.ld.S.
 
 
 1. HEADER LAYOUT (32 BYTES, LITTLE-ENDIAN)

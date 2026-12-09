@@ -26,7 +26,7 @@ dos_tool_cat:
     /* Stack layout (832 B, 16-byte aligned):
      *   [  0.. 15] file_ctx (16 B)
      *   [ 16..271] path_buf (256 B)
-     *   [272..787] io_buf   (SD_SECTOR_SIZE + 4 = 516 B)
+     *   [272..787] io_buf   (DISK_SECTOR_SIZE + 4 = 516 B)
      *   [788..799] pad      (12 B)
      *   [800..831] saved regs (ra, s0..s5)
      */
@@ -76,7 +76,7 @@ dos_tool_cat:
 .Lcat_read_loop:
     mv      a0, sp                      /* file_ctx */
     addi    a1, sp, 272                 /* io_buf */
-    li      a2, SD_SECTOR_SIZE
+    li      a2, DISK_SECTOR_SIZE
     call    oafs_file_read
     bltz    a0, .Lcat_err
     beqz    a0, .Lcat_eof

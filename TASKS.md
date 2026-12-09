@@ -60,9 +60,8 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
 
 ## FEATURES: Feature & Tooling TODOs
 
-- [ ] **Remove `BIOS_SD_NARROW` (`0x45`) from the BIOS SD ABI**
-  - Vestige of the earlier multiboot prototype; no longer needed under Oasis32 DOS (which uses explicit LBA regions and `test_suite`'s LBA-0 safety signature).
-  - Remove `BIOS_SD_NARROW` from `include/abi/bios_abi.h`, `internal/bios/src/abi_dispatch.S`, and `internal/bios/src/sd.S` (simplifying `sd_read`/`sd_write` and removing the LBA-window state), and update `docs/helpfiles/bios-sd.txt`, `bios.txt`, and `internal/docs/`.
+- [x] **Remove `BIOS_SD_NARROW` (`0x45`) & rename public disk ABI (`BIOS_SD_*` → `BIOS_DISK_*`)**
+  - Removed `BIOS_SD_NARROW` and LBA-window state (`BIOS_SD_LBA_BASE_ADDR`/`LIMIT_ADDR`), privatized `SD_FLAG_SDHC` inside `internal/bios/src/sd.S`, renamed `BIOS_BLK_SD`/`BIOS_SD_*`/`SD_SECTOR_SIZE`/`SD_STATUS_*` → `BIOS_BLK_DISK`/`BIOS_DISK_*`/`DISK_SECTOR_SIZE`/`DISK_STATUS_*`, renamed `include/ld/sd_payload.ld.S` → `include/ld/boot_image.ld.S`, and renamed `docs/helpfiles/bios-sd.txt` → `bios-disk.txt`.
 - [ ] **`sysinfo` cold DOS executable (on-machine version & memory layout inspector)**
   - Implement `/dos/bin/sysinfo` as a cold executable on disk (0 bytes of resident DOS RAM for formatting/display code).
   - Expose a minimal read-only DOS info struct (~20–24 bytes of raw linker-computed symbols: `__text_end`, `__rodata_end`, `__bss_end`, `DOS_EXE_RAM_BASE`, DOS version—no strings) via a syscall; `sysinfo` queries BIOS version, DOS info/memory layout, and disk capacity and renders the summary.
@@ -116,9 +115,8 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Decouple `hid_process_kbd` (L319–490) from direct `TIMER0_BASE` MMIO pokes (return repeat action for ISR glue to apply) and pass `state_ptr` in `a0`.
   - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
   - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
-- [ ] **`sd.S` — Extract CSD parser & LBA window math:**
+- [ ] **`sd.S` — Extract CSD parser:**
   - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in `BUGS_AND_DRIFT`.
-  - Extract and deduplicate LBA window narrowing and read/write bounds + translation (`sd_narrow:922-944`, duplicated in `sd_read:692-715` and `sd_write:773-795`).
 - [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
   - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
   - Replace 7 inline 8-instruction byte-copy loops with `boot_memmove`.

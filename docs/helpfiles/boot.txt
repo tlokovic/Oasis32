@@ -64,7 +64,7 @@ Memory State:
 - [load_addr, load_addr + payload_size) holds the verified payload bytes.
 - All other User SRAM bytes are unspecified.
 - _start is responsible for zeroing [__bss_start, __bss_end) before using
-  uninitialized globals (both symbols are 4-byte aligned in sd_payload.ld.S).
+  uninitialized globals (both symbols are 4-byte aligned in boot_image.ld.S).
 
 Peripheral and BIOS Handoff State:
 
@@ -89,11 +89,11 @@ Peripheral and BIOS Handoff State:
   Timer & VSYNC    Free-running since hardware reset (not reset to 0)
 
 Disk State (Boot-Path Dependent):
-- Booted from disk: disk is seated and initialized (SD_STATUS_PRESENT and
-  SD_STATUS_READY are set).
+- Booted from disk: disk is seated and initialized (DISK_STATUS_PRESENT and
+  DISK_STATUS_READY are set).
 - Booted over serial: a disk may or may not be inserted or initialized.
-- Portable programs should check BIOS_SD_STATUS and call BIOS_SD_INIT if
-  SD_STATUS_READY is clear (`help bios-sd`).
+- Portable programs should check BIOS_DISK_STATUS and call BIOS_DISK_INIT if
+  DISK_STATUS_READY is clear (`help bios-disk`).
 
 
 3. PROGRAM TERMINATION, EXIT, AND REBOOT

@@ -177,7 +177,7 @@ Oasis32/
 │   │   ├── bios_abi.h           # ABI entry point, service IDs / vectors, error codes
 │   │   └── devices.h            # Public device constants (display geometry, HID, LEDs)
 │   └── ld/
-│       └── sd_payload.ld.S      # Shared linker script template for SD payloads
+│       └── boot_image.ld.S      # Shared linker script template for SD payloads
 ├── disks/                       # Stage-2 Bootable SD-Card Payloads
 │   └── ...
 └── internal/                    # Private hardware & Stage-1 BIOS implementation
@@ -205,7 +205,7 @@ Oasis32/
 To avoid duplicating addresses or sizes between assembly sources and linker scripts:
 
 * **Pure `#define` Headers (`.h`):** Shared constant headers contain only `#define` integer/hex expressions and `/* ... */` comments—no GAS `.equ` directives, no C types, and no integer suffixes like `U`/`UL` (which GNU `ld` rejects). Assembly-only helpers (such as GAS `.macro` wrappers) live in separate `.inc` files or are guarded with `#ifdef __ASSEMBLER__`.
-* **Preprocessed Linker Scripts (`.ld.S`):** Both `internal/bios/ld/bios.ld.S` and `include/ld/sd_payload.ld.S` are C-preprocessed into `.ld` files in the build directory at build time using the existing RISC-V toolchain (`riscv32-unknown-elf-gcc -E -P -x c`) with `-MD -MF` dependency files (`DEPFILE`) so edits to any included `.h` file automatically trigger re-preprocessing and relinking.
+* **Preprocessed Linker Scripts (`.ld.S`):** Both `internal/bios/ld/bios.ld.S` and `include/ld/boot_image.ld.S` are C-preprocessed into `.ld` files in the build directory at build time using the existing RISC-V toolchain (`riscv32-unknown-elf-gcc -E -P -x c`) with `-MD -MF` dependency files (`DEPFILE`) so edits to any included `.h` file automatically trigger re-preprocessing and relinking.
 
 ### 5.4 Build-Time Enforcement (`cmake/oasis32.cmake`)
 
@@ -213,5 +213,5 @@ A shared CMake helper module enforces the architectural boundary mechanically:
 
 * Exposes `include/abi/` via a header-only `INTERFACE` target (`oasis32_abi`).
 * Grants `internal/bios/` access to both `oasis32_abi` and its own `PRIVATE` `internal/bios/include/` include path.
-* Grants `disks/` targets access **only** to `oasis32_abi` and the shared preprocessed `sd_payload.ld`, so any accidental attempt by SD-card code to include a BIOS-private or raw hardware header fails at build time.
+* Grants `disks/` targets access **only** to `oasis32_abi` and the shared preprocessed `boot_image.ld`, so any accidental attempt by SD-card code to include a BIOS-private or raw hardware header fails at build time.
 

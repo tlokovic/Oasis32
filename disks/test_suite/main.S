@@ -13,7 +13,7 @@
  *
  *   Tier 2 (Destructive SD/hardware integration, safety-gated):
  *     - `test_oafs_sd`      (`lib/oafs/src/oafs_sd_test.S`)
- *     Runs ONLY if `BIOS_SD_INIT` succeeds and LBA 0 starts with "OA32" and
+ *     Runs ONLY if `BIOS_DISK_INIT` succeeds and LBA 0 starts with "OA32" and
  *     matches `test_suite_sig` ("OASIS_TEST_V1SIG") byte-for-byte. Otherwise
  *     prints `[SKIP]`, lights Green LED, and halts cleanly without touching
  *     any SD sectors.
@@ -91,7 +91,7 @@ test_suite_main:
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive disk/hardware integration tests (safety-gated)
      * ------------------------------------------------------------------------ */
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bgez    a0, .Lsd_ready
 
@@ -146,7 +146,7 @@ test_suite_main:
  * Returns:
  *   a0 = 1 if verified (prints `[PASS] ...`)
  *   a0 = 0 if LBA 0 is not a test_suite image (prints `[SKIP] ...`, never writes)
- *   (Hard-fails via `test_fail` on `BIOS_SD_READ` hardware/I/O error.)
+ *   (Hard-fails via `test_fail` on `BIOS_DISK_READ` hardware/I/O error.)
  * ============================================================================ */
 verify_self_boot_image:
     addi    sp, sp, -16
@@ -154,7 +154,7 @@ verify_self_boot_image:
 
     li      a0, 0                               /* LBA 0 */
     la      a1, lba0_sector
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bgez    a0, .Lvsb_check_magic
 
@@ -222,7 +222,7 @@ str_self_boot_ok:
 str_skip_no_disk:
     .asciz  "Tier 2 (disk/OAFS): no disk detected"
 str_fail_disk_init:
-    .asciz  "Tier 2 (disk/OAFS): BIOS_SD_INIT"
+    .asciz  "Tier 2 (disk/OAFS): BIOS_DISK_INIT"
 str_fail_lba0_read:
     .asciz  "Tier 2 (disk/OAFS): LBA 0 read"
 str_skip_not_self_boot:
@@ -239,4 +239,4 @@ str_tier1_passed:
 .section .bss
 .balign 4
 lba0_sector:
-    .space  SD_SECTOR_SIZE
+    .space  DISK_SECTOR_SIZE

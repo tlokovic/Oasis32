@@ -189,7 +189,7 @@ dos_launch_boot_image:
     li      s6, -1                      /* crc = 0xFFFFFFFF */
 .Llo_crc_loop:
     beqz    s5, .Llo_crc_done
-    li      a2, SD_SECTOR_SIZE
+    li      a2, DISK_SECTOR_SIZE
     bleu    a2, s5, 1f
     mv      a2, s5
 1:
@@ -724,7 +724,7 @@ dos_tramp_start:
 
     mv      a0, s0
     li      a1, DOS_TRAMP_SECTOR_BUF
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, .Ltr_err_sd
 
@@ -972,4 +972,4 @@ launch_hdr_buf:
     .space  BOOT_HEADER_SIZE
 .balign 4
 launch_io_buf:
-    .space  SD_SECTOR_SIZE
+    .space  DISK_SECTOR_SIZE

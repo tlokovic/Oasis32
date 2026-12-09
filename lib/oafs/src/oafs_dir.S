@@ -513,7 +513,7 @@ oafs_dir_create:
 
     lw      t0, OAFS_FILE_OFF_DISK(s0)
     addi    a0, t0, OAFS_DISK_OFF_SECTOR_BUF
-    li      a1, SD_SECTOR_SIZE
+    li      a1, DISK_SECTOR_SIZE
     call    _oafs_memzero
 
     /* Half-ring head invariant: 1-block file/dir points prev_lba -> self */

@@ -18,8 +18,8 @@
 2. **Tier 2 — Destructive SD/Hardware Integration Tests (safety-gated):**
    * `lib/oafs/src/oafs_sd_test.S` (`test_oafs_sd`: Phases 1–6, Phase 7 `path` + `oafs` A.6 traversal, and Phase 9 multi-volume / read-only)
    * Because Tiers 2 and 3 format and overwrite `LBA 2048+`, `main.S` embeds a 16-byte ASCII signature (`"OASIS_TEST_V1SIG"`) at a fixed offset inside its first 512 bytes (immediately after the 32-byte `"OA32"` boot header).
-   * After Tier 1 finishes, `test_suite` initializes the disk (`BIOS_SD_INIT`), reads `LBA 0`, and verifies both `"OA32"` magic and the exact embedded signature.
-   * If no disk is present (`ERR_NO_DEVICE`) or `LBA 0` does not match `test_suite`, Tiers 2 and 3 are cleanly skipped (`[SKIP]`), a Tier-1-passed summary is printed, the **Green LED** lights, and the runner halts without writing any sectors. Unexpected disk I/O errors during `BIOS_SD_INIT` or `LBA 0` read hard-fail (`[FAIL]`, Red LED).
+   * After Tier 1 finishes, `test_suite` initializes the disk (`BIOS_DISK_INIT`), reads `LBA 0`, and verifies both `"OA32"` magic and the exact embedded signature.
+   * If no disk is present (`ERR_NO_DEVICE`) or `LBA 0` does not match `test_suite`, Tiers 2 and 3 are cleanly skipped (`[SKIP]`), a Tier-1-passed summary is printed, the **Green LED** lights, and the runner halts without writing any sectors. Unexpected disk I/O errors during `BIOS_DISK_INIT` or `LBA 0` read hard-fail (`[FAIL]`, Red LED).
 
 3. **Tier 3 — Script-Driven DOS File Tool Integration Tests (safety-gated):**
    * `lib/dos/src/dos_tools_test.S` (`test_dos_tools_tier3`) executing unified doctest-style `.script` transcripts under `lib/dos/tests/` via `.incbin` (`>` lines run commands; following lines are verbatim expected output; blank/`#` lines are skipped between commands).

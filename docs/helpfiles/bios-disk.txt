@@ -1,0 +1,85 @@
+BIOS-DISK (BIOS Disk Block Storage Services, 0x40-0x4F)
+=======================================================
+
+Block constant: BIOS_BLK_DISK (0x40) in include/abi/bios_abi.h.
+Device constants in include/abi/devices.h: DISK_SECTOR_SIZE = 512,
+DISK_STATUS_*. See `help bios` for the ecall register contract and standard
+error codes.
+
+Oasis32 exposes its removable disk slot (physically a microSD card) as a raw
+512-byte Logical Block Address (LBA) block device, supporting SDSC, SDHC, and
+SDXC media uniformly via 0-based LBA sector numbers.
+
+- Disk detection and hot-swap: presence is debounced (~50 ms) and backed by a
+  hardware removal latch. Removing a disk automatically clears
+  DISK_STATUS_READY and resets capacity to 0. After inserting or swapping a
+  disk, call BIOS_DISK_INIT before issuing I/O or capacity calls.
+- Buffer and LBA bounds: all 512-byte sector buffers (buf_ptr) must lie
+  completely within Public RAM [0x2000_0000, 0x2008_0000 - 512] (byte-
+  aligned). Sector addresses must satisfy lba < total_sectors.
+
+
+BIOS_DISK_STATUS (a7 = 0x40)
+----------------------------
+  Inputs:    None
+  Outputs:   a0 = DISK_STATUS_* bitmask (>= 0)
+  Behavior:  Non-blocking
+  Errors:    None
+
+  Bit  Constant             Meaning
+  ---  -------------------  -------------------------------------------------
+  0    DISK_STATUS_PRESENT  1 if a disk is physically seated (debounced).
+  1    DISK_STATUS_READY    1 if initialized via BIOS_DISK_INIT and seated.
+
+
+BIOS_DISK_INIT (a7 = 0x41)
+--------------------------
+  Inputs:    None
+  Outputs:   a0 = ERR_OK (0), ERR_NO_DEVICE (-6), or ERR_IO (-5)
+  Behavior:  Blocking (disk power-up and identification; bounded timeout)
+  Errors:    ERR_NO_DEVICE (-6) if no disk is seated.
+             ERR_IO (-5) if disk fails to respond or initialize.
+
+Must succeed before BIOS_DISK_READ, BIOS_DISK_WRITE, or BIOS_DISK_CAPACITY
+can be used. (Programs auto-booted from disk start with the disk already
+initialized unless subsequently removed.)
+
+
+BIOS_DISK_READ (a7 = 0x42)
+--------------------------
+  Inputs:    a0 = lba (u32 0-based sector), a1 = buf_ptr (512 B Public RAM)
+  Outputs:   a0 = ERR_OK (0), or negative error code
+  Behavior:  Blocking (512-byte sector transfer; bounded timeout)
+  Errors:    ERR_NO_DEVICE (-6) if no disk seated or DISK_STATUS_READY == 0.
+             ERR_INVALID_ARG (-2) if [buf_ptr, buf_ptr + 512) is outside
+               Public RAM or lba >= total_sectors.
+             ERR_IO (-5) on read failure or timeout.
+
+
+BIOS_DISK_WRITE (a7 = 0x43)
+---------------------------
+  Inputs:    a0 = lba (u32 0-based sector), a1 = buf_ptr (512 B Public RAM)
+  Outputs:   a0 = ERR_OK (0), or negative error code
+  Behavior:  Blocking (512-byte transfer + flash busy wait; bounded timeout)
+  Errors:    ERR_NO_DEVICE (-6) if no disk seated or DISK_STATUS_READY == 0.
+             ERR_INVALID_ARG (-2) if [buf_ptr, buf_ptr + 512) is outside
+               Public RAM or lba >= total_sectors.
+             ERR_IO (-5) on write rejection, flash error, or timeout.
+
+
+BIOS_DISK_CAPACITY (a7 = 0x44)
+------------------------------
+  Inputs:    None
+  Outputs:   a0 = ERR_OK (0), a1 = total 512-byte sectors (u32);
+             or a0 = ERR_NO_DEVICE (-6)
+  Behavior:  Non-blocking
+  Errors:    ERR_NO_DEVICE (-6) if no disk seated or not initialized.
+
+Returns the total 512-byte sector capacity of the initialized disk.
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help boot`
+  `help oafs-format`

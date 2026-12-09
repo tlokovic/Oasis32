@@ -7,7 +7,7 @@
  * DOS executable header constants come strictly from `abi/memory_map.h` and
  * `dos_abi.h`.
  *
- * Layout (structurally identical to `include/ld/sd_payload.ld.S`):
+ * Layout (structurally identical to `include/ld/boot_image.ld.S`):
  *   - `.dos_exe_header` is placed at LMA (DOS_EXE_RAM_BASE - 32) = 0x2000FFE0
  *     so `objcopy -Obinary` emits the 32-byte packed executable header (magic
  *     `"OAEX"`) immediately followed (with zero padding) by the raw payload

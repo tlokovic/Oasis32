@@ -113,7 +113,7 @@ Command Lookup Order:
 4. DISK LIFECYCLE AND HOT-SWAP BEHAVIOR
 ---------------------------------------
 
-OasisFS is write-through, and BIOS_SD_STATUS detects card removal via a
+OasisFS is write-through, and BIOS_DISK_STATUS detects card removal via a
 hardware latch. While idle at the prompt, DOS polls card presence at 60 Hz
 and updates the row-57 separator bar:
 

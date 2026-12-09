@@ -89,7 +89,7 @@ IDs in any block (including 0x90-0xFF) return ERR_UNSUPPORTED (-1).
   0x10-0x1F  BIOS_BLK_SERIAL  Serial Port       `help bios-serial`
   0x20-0x2F  BIOS_BLK_VIDEO   Video / VSYNC     `help bios-video`
   0x30-0x3F  BIOS_BLK_INPUT   Keyboard & Mouse  `help bios-input`
-  0x40-0x4F  BIOS_BLK_SD      Disk Storage      `help bios-sd`
+  0x40-0x4F  BIOS_BLK_DISK    Disk Storage      `help bios-disk`
   0x50-0x5F  BIOS_BLK_TIME    Monotonic Timer   `help bios-time`
   0x60-0x6F  BIOS_BLK_AUDIO   Piezo Audio       `help bios-audio`
   0x70-0x7F  BIOS_BLK_LED     Status LEDs       `help bios-led`
@@ -162,12 +162,11 @@ Mode: NB = Non-Blocking, B = Blocking. All constants in include/abi/bios_abi.h.
   0x3D  BIOS_MOUSE_BUTTON_FLUSH        -> ERR_OK (NB)
   0x3E  BIOS_MOUSE_STATE               -> a0=buttons, a1=x, a2=y (NB)
   0x3F  BIOS_MOUSE_SET_POS             a0=x, a1=y -> ERR_OK (NB)
-  0x40  BIOS_SD_STATUS                 -> a0=SD_STATUS_* mask (NB)
-  0x41  BIOS_SD_INIT                   -> ERR_OK (B)
-  0x42  BIOS_SD_READ                   a0=lba, a1=buf -> ERR_OK (B)
-  0x43  BIOS_SD_WRITE                  a0=lba, a1=buf -> ERR_OK (B)
-  0x44  BIOS_SD_CAPACITY               -> a0=ERR_OK, a1=sectors (NB)
-  0x45  BIOS_SD_NARROW                 a0=off, a1=count -> ERR_OK (NB)
+  0x40  BIOS_DISK_STATUS               -> a0=DISK_STATUS_* mask (NB)
+  0x41  BIOS_DISK_INIT                 -> ERR_OK (B)
+  0x42  BIOS_DISK_READ                 a0=lba, a1=buf -> ERR_OK (B)
+  0x43  BIOS_DISK_WRITE                a0=lba, a1=buf -> ERR_OK (B)
+  0x44  BIOS_DISK_CAPACITY             -> a0=ERR_OK, a1=sectors (NB)
   0x50  BIOS_TIME_US                   -> a0=us_lo, a1=us_hi (NB, unsigned)
   0x60  BIOS_AUDIO_TONE                a0=freq_hz -> ERR_OK (NB)
   0x70  BIOS_LED_WRITE                 a0=idx(0..2), a1=0|1 -> ERR_OK (NB)
@@ -193,7 +192,7 @@ SEE ALSO
   `help bios-serial`
   `help bios-video`
   `help bios-input`
-  `help bios-sd`
+  `help bios-disk`
   `help bios-time`
   `help bios-audio`
   `help bios-led`

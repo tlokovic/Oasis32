@@ -263,7 +263,7 @@ dos_ecall_handler:
     call    path_resolve
     bltz    a0, .Lsc_ret
 
-    /* Refresh OAFS superblock/cache without calling BIOS_SD_INIT */
+    /* Refresh OAFS superblock/cache without calling BIOS_DISK_INIT */
     la      a0, dos_oafs_disk
     li      a1, DOS_USER_FS_SUPER_LBA
     call    oafs_disk_open

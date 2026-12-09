@@ -103,13 +103,13 @@ boot_auto_sd:
     mv      s8, a0                      /* s8 = splash_start_us */
 
     /* 1. Check SD card presence (GP6) */
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     beqz    t0, auto_no_disk
 
     /* 2. Initialize SD card over SPI0 */
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     li      t0, ERR_NO_DEVICE
     beq     a0, t0, auto_no_disk
@@ -118,7 +118,7 @@ boot_auto_sd:
     /* 3. Read LBA 0 into USER_RAM_BASE */
     li      a0, 0
     li      a1, USER_RAM_BASE
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, auto_sd_read_err
 
@@ -214,12 +214,12 @@ boot_probe_sd:
     addi    sp, sp, -16
     sw      ra, 12(sp)
 
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     beqz    t0, probe_none
 
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     li      t0, ERR_NO_DEVICE
     beq     a0, t0, probe_none
@@ -227,7 +227,7 @@ boot_probe_sd:
 
     li      a0, 0
     li      a1, USER_RAM_BASE
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, probe_invalid
 
@@ -274,18 +274,18 @@ boot_from_sd:
     call    boot_dual_puts
 
     /* Ensure SD card is initialized */
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_READY
+    andi    t0, a0, DISK_STATUS_READY
     bnez    t0, 1f
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bltz    a0, 2f
 1:
     /* Read LBA 0 into USER_RAM_BASE */
     li      a0, 0
     li      a1, USER_RAM_BASE
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, 3f
 
@@ -360,16 +360,16 @@ sd_load_loop:
     beqz    s4, sd_load_verify
 
     /* If [s5, s5 + 512) fits within User SRAM, read directly into s5 */
-    li      t0, USER_STACK_TOP - SD_SECTOR_SIZE
+    li      t0, USER_STACK_TOP - DISK_SECTOR_SIZE
     bgtu    s5, t0, sd_load_partial_tail
 
     mv      a0, s6
     mv      a1, s5
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, sd_load_read_err
 
-    li      t0, SD_SECTOR_SIZE
+    li      t0, DISK_SECTOR_SIZE
     bltu    s4, t0, sd_load_done_last
     sub     s4, s4, t0
     add     s5, s5, t0
@@ -384,19 +384,19 @@ sd_load_done_last:
      * (s5 + 512 > USER_STACK_TOP). Stage via USER_RAM_BASE, preserving its
      * contents on the Bank 8 BIOS stack if load_addr overlaps USER_RAM_BASE. */
 sd_load_partial_tail:
-    li      t0, USER_RAM_BASE + SD_SECTOR_SIZE
+    li      t0, USER_RAM_BASE + DISK_SECTOR_SIZE
     bgeu    s0, t0, sd_load_tail_no_save
 
     /* Save 512 bytes of USER_RAM_BASE on Bank 8 BIOS stack */
-    addi    sp, sp, -SD_SECTOR_SIZE
+    addi    sp, sp, -DISK_SECTOR_SIZE
     li      a0, USER_RAM_BASE
     mv      a1, sp
-    li      a2, SD_SECTOR_SIZE
+    li      a2, DISK_SECTOR_SIZE
     call    boot_memmove
 
     mv      a0, s6
     li      a1, USER_RAM_BASE
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, sd_load_read_err
 
@@ -408,15 +408,15 @@ sd_load_partial_tail:
     /* Restore 512 bytes back to USER_RAM_BASE */
     mv      a0, sp
     li      a1, USER_RAM_BASE
-    li      a2, SD_SECTOR_SIZE
+    li      a2, DISK_SECTOR_SIZE
     call    boot_memmove
-    addi    sp, sp, SD_SECTOR_SIZE
+    addi    sp, sp, DISK_SECTOR_SIZE
     j       sd_load_verify
 
 sd_load_tail_no_save:
     mv      a0, s6
     li      a1, USER_RAM_BASE
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, sd_load_read_err
 
@@ -685,7 +685,7 @@ serial_boot_crc_err:
  *      cap on `total_size`, supporting bundled images up to full SD capacity).
  *   3. Writes the resident sectors to `LBA 0..K-1`, then streams all remaining
  *      OAXF chunks through a 512-byte sector accumulator directly to
- *      `BIOS_SD_WRITE` between `READY` ACKs (zero-padding the final sector).
+ *      `BIOS_DISK_WRITE` between `READY` ACKs (zero-padding the final sector).
  * ---------------------------------------------------------------------------- */
 .section .text.boot_write_sd, "ax", @progbits
 .global boot_write_sd
@@ -844,7 +844,7 @@ boot_write_sd:
     call    boot_dvi_puts
 
     /* Initialize SD card */
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bgez    a0, .Lws_check_cap
     call    boot_oaxf_cancel
@@ -852,7 +852,7 @@ boot_write_sd:
 
 .Lws_check_cap:
     /* Verify ceil(total_size / 512) <= sd_capacity (when reported non-zero) */
-    li      a7, BIOS_SD_CAPACITY
+    li      a7, BIOS_DISK_CAPACITY
     ecall
     bltz    a0, .Lws_cap_ok             /* treat unsupported as unknown */
     beqz    a1, .Lws_cap_ok
@@ -873,7 +873,7 @@ boot_write_sd:
     slli    t0, s1, 9
     li      a1, USER_RAM_BASE
     add     a1, a1, t0
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, .Lws_sd_err_cancel
     addi    s1, s1, 1
@@ -881,7 +881,7 @@ boot_write_sd:
 
 .Lws_init_accum:
     /* Move partial resident tail (s5 & 511) down to USER_RAM_BASE as sector_accum */
-    andi    s2, s5, SD_SECTOR_SIZE - 1  /* s2 = accum_len */
+    andi    s2, s5, DISK_SECTOR_SIZE - 1  /* s2 = accum_len */
     beqz    s2, .Lws_feed_straddle
     li      t0, USER_RAM_BASE           /* dst */
     slli    t1, s4, 9
@@ -915,7 +915,7 @@ boot_write_sd:
 
 .Lws_feed_bytes:
     beqz    s5, .Lws_phase_c
-    li      t0, SD_SECTOR_SIZE
+    li      t0, DISK_SECTOR_SIZE
     sub     t0, t0, s2                  /* space in sector_accum */
     mv      t1, s5
     bleu    t1, t0, 8f
@@ -937,13 +937,13 @@ boot_write_sd:
     add     s4, s4, t1
     sub     s5, s5, t1
 
-    li      t0, SD_SECTOR_SIZE
+    li      t0, DISK_SECTOR_SIZE
     bltu    s2, t0, .Lws_feed_bytes
 
     /* Sector accumulator full: flush to cur_lba and advance */
     mv      a0, s1
     li      a1, USER_RAM_BASE
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, .Lws_sd_err_cancel
     addi    s1, s1, 1
@@ -955,7 +955,7 @@ boot_write_sd:
     beqz    s2, .Lws_done_ok
     li      t0, USER_RAM_BASE
     add     t1, t0, s2
-    addi    t2, t0, SD_SECTOR_SIZE
+    addi    t2, t0, DISK_SECTOR_SIZE
 10:
     sb      zero, 0(t1)
     addi    t1, t1, 1
@@ -963,7 +963,7 @@ boot_write_sd:
 
     mv      a0, s1
     li      a1, USER_RAM_BASE
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, write_sd_io_err
 
@@ -1083,7 +1083,7 @@ boot_validate_header:
 
 /* ----------------------------------------------------------------------------
  * boot_check_sd_capacity(a0 = header_ptr) -> a0 = 0 if OK, 1 if exceeds card
- *   Checks ceil((32 + payload_size) / 512) <= BIOS_SD_CAPACITY (when > 0).
+ *   Checks ceil((32 + payload_size) / 512) <= BIOS_DISK_CAPACITY (when > 0).
  * ---------------------------------------------------------------------------- */
 .section .text.boot_check_sd_capacity, "ax", @progbits
 .type boot_check_sd_capacity, @function
@@ -1094,10 +1094,10 @@ boot_check_sd_capacity:
 
     lw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(a0)
     addi    t0, t0, BOOT_HEADER_SIZE
-    addi    t0, t0, SD_SECTOR_SIZE - 1
+    addi    t0, t0, DISK_SECTOR_SIZE - 1
     srli    s0, t0, 9                   /* s0 = required sectors */
 
-    li      a7, BIOS_SD_CAPACITY
+    li      a7, BIOS_DISK_CAPACITY
     ecall
     bltz    a0, 1f                      /* Capacity unavailable -> reject */
     beqz    a1, 2f                      /* 0 = unknown CSD -> allow */

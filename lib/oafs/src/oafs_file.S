@@ -496,7 +496,7 @@ oafs_file_write:
 
     /* Initialize and flush `new_lba` BEFORE linking `old_tail.next_lba` */
     addi    a0, s1, OAFS_DISK_OFF_SECTOR_BUF
-    li      a1, SD_SECTOR_SIZE
+    li      a1, DISK_SECTOR_SIZE
     call    _oafs_memzero
 
     addi    t0, s1, OAFS_DISK_OFF_SECTOR_BUF

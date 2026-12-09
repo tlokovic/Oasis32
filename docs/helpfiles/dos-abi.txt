@@ -128,7 +128,7 @@ DOS_SET_CWD (a7 = 0x0131)
   Inputs:   a0 = path_cstr (NUL-terminated path in Public RAM)
   Outputs:  a0 = ERR_OK (0), or negative error code
   Behavior: Resolves path_cstr against CWD, verifies it is an existing
-            directory on the mounted volume (without calling BIOS_SD_INIT),
+            directory on the mounted volume (without calling BIOS_DISK_INIT),
             updates DOS's CWD, and refreshes row 57 if UI is enabled.
 
 
@@ -141,7 +141,7 @@ DOS_SET_CWD (a7 = 0x0131)
   cannot overwrite DOS's resident RAM.
 - Undersized response buffer: if dst_size is too small for the response plus
   NUL, DOS returns ERR_INVALID_ARG and leaves the latched response intact.
-- BIOS_SD_INIT rule: DOS never calls BIOS_SD_INIT inside any DOS syscall so
+- BIOS_DISK_INIT rule: DOS never calls BIOS_DISK_INIT inside any DOS syscall so
   it cannot clear the disk removal latch out from under an executable that
   holds its own oafs_disk context.
 - Stack: the DOS syscall dispatcher runs on the caller's stack with no stack

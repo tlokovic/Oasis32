@@ -298,7 +298,7 @@ dos_stream_file:
 .Lsf_read_loop:
     mv      a0, s0
     la      a1, cmd_io_buf
-    li      a2, SD_SECTOR_SIZE
+    li      a2, DISK_SECTOR_SIZE
     call    oafs_file_read
     bltz    a0, .Lsf_ret
     beqz    a0, .Lsf_eof
@@ -859,9 +859,9 @@ cmd_format:
 
     /* 2. Verify an SD card is physically seated */
 .Lfmt_check_card:
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     bnez    t0, .Lfmt_maybe_label
     la      a0, str_err_no_dev
     call    dos_console_puts
@@ -934,13 +934,13 @@ cmd_format:
 .Lfmt_do_format:
     la      a0, str_busy_formatting
     call    dos_busy_set_label
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     beqz    t0, .Lfmt_no_dev
-    andi    t0, a0, SD_STATUS_READY
+    andi    t0, a0, DISK_STATUS_READY
     bnez    t0, .Lfmt_call_oafs
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bltz    a0, .Lfmt_err
 
@@ -1021,9 +1021,9 @@ cmd_unformat:
     j       .Lunf_ret
 
 .Lunf_check_card:
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     bnez    t0, .Lunf_maybe_confirm
     la      a0, str_err_no_dev
     call    dos_console_puts
@@ -1064,20 +1064,20 @@ cmd_unformat:
 
 .Lunf_do_wipe:
     /* Ensure SD card is present and initialized */
-    li      a7, BIOS_SD_STATUS
+    li      a7, BIOS_DISK_STATUS
     ecall
-    andi    t0, a0, SD_STATUS_PRESENT
+    andi    t0, a0, DISK_STATUS_PRESENT
     beqz    t0, .Lunf_no_dev
-    andi    t0, a0, SD_STATUS_READY
+    andi    t0, a0, DISK_STATUS_READY
     bnez    t0, .Lunf_zero_buf
-    li      a7, BIOS_SD_INIT
+    li      a7, BIOS_DISK_INIT
     ecall
     bltz    a0, .Lunf_err
 
 .Lunf_zero_buf:
     /* Zero 512-byte sector buffer */
     la      t0, cmd_io_buf
-    addi    t1, t0, SD_SECTOR_SIZE
+    addi    t1, t0, DISK_SECTOR_SIZE
 1:
     sw      zero, 0(t0)
     addi    t0, t0, 4
@@ -1089,19 +1089,19 @@ cmd_unformat:
     /* Zero key header/superblock sectors: LBA 0, LBA 128, and LBA 65536 */
     li      a0, 0
     la      a1, cmd_io_buf
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, .Lunf_err
 
     li      a0, DOS_INSTALL_FS_SUPER_LBA
     la      a1, cmd_io_buf
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, .Lunf_err
 
     li      a0, DOS_USER_FS_SUPER_LBA
     la      a1, cmd_io_buf
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     ecall
     bltz    a0, .Lunf_err
 
@@ -1223,7 +1223,7 @@ cmd_dec_buf:
     .space  16
 .balign 4
 cmd_io_buf:
-    .space  SD_SECTOR_SIZE + 4
+    .space  DISK_SECTOR_SIZE + 4
 .balign 4
 cmd_file:
     .space  OAFS_FILE_SIZE

@@ -30,7 +30,7 @@
  * oafs_disk_open
  *
  * Reads `super_lba` into `disk->superblock`, validates all OasisFS v1
- * superblock invariants against `BIOS_SD_CAPACITY`, and initializes (or
+ * superblock invariants against `BIOS_DISK_CAPACITY`, and initializes (or
  * reclaims/switches) the caller's in-memory `disk` context
  * (`cached_lba = OAFS_NO_CACHED_LBA`, `super_lba`, `data_lba = super_lba + 1`).
  *
@@ -67,7 +67,7 @@ oafs_disk_open:
     mv      s1, a1                              /* s1 = super_lba */
 
     /* Query physical card capacity in sectors */
-    li      a7, BIOS_SD_CAPACITY
+    li      a7, BIOS_DISK_CAPACITY
     ecall
     bltz    a0, .Ldo_done
     mv      s2, a1                              /* s2 = physical_card_sectors */
@@ -76,7 +76,7 @@ oafs_disk_open:
     /* Read superblock directly into `disk->superblock` (offset 0x000) */
     mv      a0, s1
     mv      a1, s0
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     ecall
     bltz    a0, .Ldo_done
 
@@ -210,7 +210,7 @@ oafs_disk_format:
     bltz    a0, .Ldf_done
 
     /* Query physical card capacity */
-    li      a7, BIOS_SD_CAPACITY
+    li      a7, BIOS_DISK_CAPACITY
     ecall
     bltz    a0, .Ldf_done                       /* a1 = physical_card_sectors */
 
@@ -230,7 +230,7 @@ oafs_disk_format:
 
     /* Step 1: Zero `sector_buf` (empty root dir block) and set half-ring prev_lba -> self */
     addi    a0, s0, OAFS_DISK_OFF_SECTOR_BUF
-    li      a1, SD_SECTOR_SIZE
+    li      a1, DISK_SECTOR_SIZE
     call    _oafs_memzero
 
     addi    t0, s0, OAFS_DISK_OFF_SECTOR_BUF
@@ -243,7 +243,7 @@ oafs_disk_format:
 
     /* Step 2: Populate fresh superblock at `disk + 0x000` */
     mv      a0, s0
-    li      a1, SD_SECTOR_SIZE
+    li      a1, DISK_SECTOR_SIZE
     call    _oafs_memzero
 
     li      t0, OAFS_MAGIC

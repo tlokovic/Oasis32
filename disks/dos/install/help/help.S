@@ -112,7 +112,7 @@ _start:
 .Lread_loop:
     la      a0, file_ctx
     la      a1, io_buf
-    li      a2, SD_SECTOR_SIZE
+    li      a2, DISK_SECTOR_SIZE
     call    oafs_file_read
     bltz    a0, .Lerr_disk
     beqz    a0, .Leof
@@ -356,4 +356,4 @@ dir_ctx:                .space OAFS_FILE_SIZE
 file_ctx:               .space OAFS_FILE_SIZE
 filename_buf:           .space OAFS_NAME_BUF_SIZE
 .balign 4
-io_buf:                 .space SD_SECTOR_SIZE + 4
+io_buf:                 .space DISK_SECTOR_SIZE + 4

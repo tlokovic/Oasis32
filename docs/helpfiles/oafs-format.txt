@@ -154,5 +154,5 @@ SEE ALSO
 --------
   `help oafs-api`
   `help paths`
-  `help bios-sd`
+  `help bios-disk`
   `help dos`

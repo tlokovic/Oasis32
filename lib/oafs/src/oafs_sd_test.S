@@ -107,18 +107,18 @@ test_phase1_volume:
 
     /* 1.1 Unformatted media detection: zero LBA 2048 & 2049, open -> NOT_OAFS */
     la      a0, scratch_sector
-    li      a1, SD_SECTOR_SIZE
+    li      a1, DISK_SECTOR_SIZE
     call    test_memzero
 
     li      a0, OAFS_TEST_SUPER_LBA
     la      a1, scratch_sector
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_1_wr2048
 
     li      a0, OAFS_TEST_ROOT_LBA
     la      a1, scratch_sector
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_1_wr2049
 
@@ -128,7 +128,7 @@ test_phase1_volume:
     TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NOT_OAFS, str_p1_1_open_unfmt
 
     /* 1.2 Format (remainder of card) & metadata inspection */
-    li      a7, BIOS_SD_CAPACITY
+    li      a7, BIOS_DISK_CAPACITY
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p1_2_cap
     li      t0, OAFS_TEST_SUPER_LBA
@@ -340,7 +340,7 @@ test_phase2_file_io:
     /* Half-ring check (1-block): raw head.prev_lba == head_lba */
     mv      a0, s2
     la      a1, scratch_sector
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_1_hr_rd
     la      t0, scratch_sector
@@ -674,7 +674,7 @@ test_phase2_file_io:
     mv      s1, a2                              /* s1 = tail_lba */
     mv      a0, s2                              /* head_lba */
     la      a1, scratch_sector
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_rd
     la      t0, scratch_sector
@@ -758,7 +758,7 @@ test_phase2_file_io:
     mv      s1, a2
     mv      a0, s2
     la      a1, scratch_sector
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_hr2_rd
     la      t0, scratch_sector
@@ -779,7 +779,7 @@ test_phase2_file_io:
     /* Half-ring check after truncate to 1 block: head.prev_lba == head_lba (self) */
     mv      a0, s2
     la      a1, scratch_sector
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_6_hr1_rd
     la      t0, scratch_sector
@@ -2031,7 +2031,7 @@ test_phase9_multi_vol_ro:
     /* 9.5a Corrupt root block's prev_lba (offset 0x00) to 0 (invalid under half-ring) */
     li      a0, OAFS_TEST_ROOT_LBA
     la      a1, scratch_sector
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_rd_root
 
@@ -2040,7 +2040,7 @@ test_phase9_multi_vol_ro:
 
     li      a0, OAFS_TEST_ROOT_LBA
     la      a1, scratch_sector
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_wr_prev0
 
@@ -2066,7 +2066,7 @@ test_phase9_multi_vol_ro:
 
     li      a0, OAFS_TEST_ROOT_LBA
     la      a1, scratch_sector
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_wr_root
 
@@ -2087,7 +2087,7 @@ test_phase9_multi_vol_ro:
     /* Corrupt superblock root_dir_lba (offset 0x10) to 0 -> OAFS_ERR_NOT_OAFS */
     li      a0, OAFS_TEST_SUPER_LBA
     la      a1, scratch_sector
-    li      a7, BIOS_SD_READ
+    li      a7, BIOS_DISK_READ
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_rd_sb
 
@@ -2096,7 +2096,7 @@ test_phase9_multi_vol_ro:
 
     li      a0, OAFS_TEST_SUPER_LBA
     la      a1, scratch_sector
-    li      a7, BIOS_SD_WRITE
+    li      a7, BIOS_DISK_WRITE
     TEST_ECALL
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p9_5_wr_sb
 
@@ -2739,7 +2739,7 @@ str_c:
 str_p1_1_wr2048:        .asciz "P1.1 zero LBA 2048"
 str_p1_1_wr2049:        .asciz "P1.1 zero LBA 2049"
 str_p1_1_open_unfmt:    .asciz "P1.1 open unformatted"
-str_p1_2_cap:           .asciz "P1.2 BIOS_SD_CAPACITY"
+str_p1_2_cap:           .asciz "P1.2 BIOS_DISK_CAPACITY"
 str_p1_2_fmt:           .asciz "P1.2 format"
 str_p1_2_info_rc:       .asciz "P1.2 get_info rc"
 str_p1_2_info_total:    .asciz "P1.2 get_info total_sectors"
@@ -3225,7 +3225,7 @@ tbl_oafs_canaries:
     .word   ptest_comp_buf,  64,                  str_o_can_pcomp
     .word   ptest_buf_a,     320,                 str_o_can_pbuf_a
     .word   ptest_buf_b,     320,                 str_o_can_pbuf_b
-    .word   scratch_sector,  SD_SECTOR_SIZE,      str_o_can_scratch
+    .word   scratch_sector,  DISK_SECTOR_SIZE,      str_o_can_scratch
     .word   io_buf,          2048,                str_o_can_io
     .word   name_buf,        OAFS_NAME_BUF_SIZE,  str_o_can_name
     .word   label_buf,       OAFS_LABEL_BUF_SIZE, str_o_can_label
@@ -3252,7 +3252,7 @@ TEST_GUARDED_BUF ptest_comp_buf,  64
 TEST_GUARDED_BUF ptest_buf_a,     320
 TEST_GUARDED_BUF ptest_buf_b,     320
 
-TEST_GUARDED_BUF scratch_sector,  SD_SECTOR_SIZE
+TEST_GUARDED_BUF scratch_sector,  DISK_SECTOR_SIZE
 TEST_GUARDED_BUF io_buf,          2048
 TEST_GUARDED_BUF name_buf,        OAFS_NAME_BUF_SIZE
 TEST_GUARDED_BUF label_buf,       OAFS_LABEL_BUF_SIZE

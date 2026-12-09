@@ -69,12 +69,11 @@
 #define SPRITE_HEIGHT               16
 
 /* ----------------------------------------------------------------------------
- * Block Storage (SD Card)
+ * Block Storage (Disk)
  * ---------------------------------------------------------------------------- */
-#define SD_SECTOR_SIZE              512
-#define SD_STATUS_PRESENT           (1 << 0) /* Card physically seated */
-#define SD_STATUS_READY             (1 << 1) /* Card initialized & ready */
-#define SD_STATUS_SDHC              (1 << 2) /* 1 = SDHC/SDXC (LBA), 0 = SDSC */
+#define DISK_SECTOR_SIZE            512
+#define DISK_STATUS_PRESENT         (1 << 0) /* Disk physically seated */
+#define DISK_STATUS_READY           (1 << 1) /* Disk initialized & ready */
 
 /* ----------------------------------------------------------------------------
  * Audio (Piezo Buzzer)
