@@ -65,8 +65,8 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
     - **On non-zero exit status:** Delete/clear `/sys/cmdqueue` and stop draining so a failed step (e.g., compile or assemble error) does not execute downstream commands.
     - **On zero exit status:** Pop the first non-empty line from `/sys/cmdqueue` (rewriting/shifting the remaining lines, or deleting `/sys/cmdqueue` once empty), echo/dispatch it through the normal DOS command executor, and repeat until the queue is empty.
   - **Safety & edge cases:** Missing or empty `/sys/cmdqueue` is a silent no-op; ignore blank/whitespace-only lines; clear any stale `/sys/cmdqueue` on fresh boot/mount and only drain after an interactive command executes; allow `Esc` key abort between queued steps so a runaway queue can be interrupted without hardware reset.
-- [ ] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/sys/cmdqueue`**
-  - Once `page` and `/sys/cmdqueue` are in place, update `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue` instead of streaming to the console so users can scroll freely beyond the console scrollback buffer.
+- [x] **Switch `/dos/bin/help` to tail-call delegate to `page` via `/sys/cmdqueue`**
+  - Updated `/dos/bin/help` to enqueue `page /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue` (creating `/sys` if missing) and updated `docs/helpfiles/help.txt`.
 - [ ] *(Future / stretch — not needed initially)* **Interactive topic hyperlinks in `help`**
   - Someday replace tail-call delegation to `page` with a dedicated `help` viewer that lets the user select/click `help <other_topic>` references as hyperlinks, with a "back to previous topic" history key.
 

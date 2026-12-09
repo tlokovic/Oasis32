@@ -8,8 +8,9 @@
  *   help            Display `/dos/helpfiles/toc.txt`.
  *   help <topic>    Display `/dos/helpfiles/<topic>.txt` (case-insensitive).
  *
- * Streams the resolved helpfile to the DOS console via `DOS_CONSOLE_PUTS`.
- * (Will later be switched to tail-call delegate to `page` via `/tmp/cmdq.txt`.)
+ * Validates `/dos/helpfiles/<topic>.txt` exists and enqueues
+ * `page /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue` (`DOS_CMDQUEUE_PATH`)
+ * so Oasis32 DOS tail-calls the fullscreen pager immediately upon exit.
  *
  * Reference: docs/helpfiles/help.txt, docs/helpfiles/dos-abi.txt
  * ============================================================================
@@ -107,43 +108,95 @@ _start:
     andi    t0, a1, OAFS_FLAG_DIR
     bnez    t0, .Lerr_topic_missing
 
-    /* 6. Stream file contents to DOS console in 512-byte chunks */
-    li      s0, 0                               /* s0 = last byte printed */
-.Lread_loop:
-    la      a0, file_ctx
-    la      a1, io_buf
-    li      a2, DISK_SECTOR_SIZE
-    call    oafs_file_read
+    /* 6. Enqueue `page /dos/helpfiles/<filename_buf>\n` in /sys/cmdqueue */
+    la      a0, disk_ctx
+    la      a1, dir_ctx
+    call    oafs_file_open_root
     bltz    a0, .Lerr_disk
-    beqz    a0, .Leof
 
-    /* NUL-terminate and replace any embedded NULs with space */
+    /* Open or create /sys */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, str_dir_sys
+    call    oafs_dir_open
+    bgez    a0, .Lsys_opened
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lerr_disk
+
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, str_dir_sys
+    li      a3, OAFS_FLAG_DIR
+    li      a4, 0
+    call    oafs_dir_create
+    bltz    a0, .Lerr_disk
+    j       .Lsys_ready
+
+.Lsys_opened:
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lerr_disk
+
+.Lsys_ready:
+    call    copy_file_to_dir                    /* dir_ctx = /sys */
+
+    /* Open or create /sys/cmdqueue */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, str_cmdqueue
+    call    oafs_dir_open
+    bgez    a0, .Lcq_opened
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lerr_disk
+
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, str_cmdqueue
+    li      a3, 0
+    li      a4, 0
+    call    oafs_dir_create
+    bltz    a0, .Lerr_disk
+    j       .Lcq_write
+
+.Lcq_opened:
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lerr_disk
+    la      a0, file_ctx
+    li      a1, 0
+    li      a2, OAFS_SEEK_END
+    call    oafs_file_seek
+    bltz    a0, .Lerr_disk
+
+.Lcq_write:
+    /* Build "page /dos/helpfiles/<filename_buf>\n" into io_buf */
     la      t0, io_buf
-    add     t1, t0, a0
-    sb      zero, 0(t1)
-    lbu     s0, -1(t1)
-    li      t2, 0x20                            /* ' ' */
-.Lsan_loop:
-    lbu     t3, 0(t0)
-    bnez    t3, 1f
-    sb      t2, 0(t0)
+    la      t1, str_page_pfx
 1:
+    lbu     t2, 0(t1)
+    beqz    t2, 2f
+    sb      t2, 0(t0)
     addi    t0, t0, 1
-    bltu    t0, t1, .Lsan_loop
+    addi    t1, t1, 1
+    j       1b
+2:
+    la      t1, filename_buf
+3:
+    lbu     t2, 0(t1)
+    beqz    t2, 4f
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    j       3b
+4:
+    li      t2, 0x0A                            /* '\n' */
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
 
-    la      a0, io_buf
-    li      a7, DOS_CONSOLE_PUTS
-    ecall
-    j       .Lread_loop
-
-.Leof:
-    /* Ensure trailing newline if file was non-empty and lacked '\n' */
-    beqz    s0, .Lexit_ok
-    li      t0, 0x0A
-    beq     s0, t0, .Lexit_ok
-    la      a0, str_nl
-    li      a7, DOS_CONSOLE_PUTS
-    ecall
+    la      t1, io_buf
+    sub     a2, t0, t1                          /* byte length */
+    la      a0, file_ctx
+    mv      a1, t1
+    call    oafs_file_write
+    bltz    a0, .Lerr_disk
 
 .Lexit_ok:
     li      a0, 0
@@ -336,8 +389,10 @@ copy_file_to_dir:
 .section .rodata
 str_dir_dos:            .asciz "dos"
 str_dir_helpfiles:      .asciz "helpfiles"
+str_dir_sys:            .asciz "sys"
+str_cmdqueue:           .asciz "cmdqueue"
+str_page_pfx:           .asciz "page /dos/helpfiles/"
 str_default_toc:        .asciz "toc.txt"
-str_nl:                 .asciz "\n"
 
 str_usage:              .asciz "Usage: help [topic]\n"
 str_err_invalid_pfx:    .asciz "Invalid help topic: "
