@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import queue
 import sys
@@ -22,12 +23,20 @@ from enum import Enum
 from typing import Callable
 
 from oaxf_core import (
+    BYTE_TIMEOUT_S,
     CTRL_TIMEOUT_S,
+    DRAIN_IDLE_S,
     OAXF_MAX_CHUNK,
     OAXF_MAX_RETRIES,
     OAXF_MAX_SIZE,
+    OAXF_START_SIZE,
+    OaxfCancelledError,
     OaxfError,
+    OaxfTransferStats,
+    recv_payload,
     send_bytes,
+    send_cancel,
+    try_parse_start_packet,
 )
 from oaxf_detect import (
     DEFAULT_BAUD,
@@ -43,6 +52,9 @@ RECONNECT_INTERVAL_S = 1.0
 SERIAL_READ_TIMEOUT_S = 0.02
 MAX_READ_CHUNK = 4096
 MAX_EVENTS_PER_TICK = 64
+START_DETECT_TIMEOUT_S = 0.15
+MAX_RECV_RAM_BYTES = 64 * 1024 * 1024  # 64 MiB
+_OAXF_MAGIC_BYTES = b"OAXF"
 
 
 class WorkerState(str, Enum):
@@ -201,6 +213,101 @@ def parse_drop_paths(
     return [p for p in paths if p]
 
 
+class StartPacketDetector:
+    """Sliding-window detector for 12-byte OAXF v1 Start Packets in an RX stream.
+
+    Fast-paths chunks containing no `'O'` (0x4F) byte. Holds candidate `"OAXF"`
+    prefixes up to 12 bytes and flushes incomplete prefixes after `timeout_s`
+    so literal `"OAXF"` in debug output still renders normally in the terminal.
+    """
+
+    def __init__(self, timeout_s: float = START_DETECT_TIMEOUT_S) -> None:
+        self._timeout_s = timeout_s
+        self._buf = bytearray()
+        self._buf_started_at: float | None = None
+
+    def reset(self) -> None:
+        self._buf.clear()
+        self._buf_started_at = None
+
+    def has_pending(self) -> bool:
+        return bool(self._buf)
+
+    def _rescan_tail(self, tail: bytes, now: float, terminal_out: bytearray) -> None:
+        n = len(tail)
+        for j in range(n):
+            if tail[j] != 0x4F:
+                continue
+            rem = tail[j:]
+            prefix_len = min(4, len(rem))
+            if rem[:prefix_len] == _OAXF_MAGIC_BYTES[:prefix_len]:
+                terminal_out.extend(tail[:j])
+                self._buf.extend(rem)
+                self._buf_started_at = now
+                return
+        terminal_out.extend(tail)
+
+    def feed(
+        self,
+        data: bytes | bytearray | memoryview,
+        now: float,
+    ) -> tuple[bytes, int | None, bytes]:
+        """Feed RX bytes; returns `(terminal_bytes, detected_total_size, leftover)`."""
+        if not self._buf and 0x4F not in data:
+            return bytes(data), None, b""
+
+        terminal_out = bytearray()
+        i = 0
+        n = len(data)
+        while i < n:
+            b = data[i]
+            if not self._buf:
+                if b == 0x4F:
+                    self._buf.append(b)
+                    self._buf_started_at = now
+                else:
+                    terminal_out.append(b)
+                i += 1
+            elif len(self._buf) < 4:
+                if b == _OAXF_MAGIC_BYTES[len(self._buf)]:
+                    self._buf.append(b)
+                    i += 1
+                else:
+                    terminal_out.extend(self._buf)
+                    self._buf.clear()
+                    self._buf_started_at = None
+                    # Re-evaluate `b` (it might be 0x4F)
+            else:
+                self._buf.append(b)
+                i += 1
+                if len(self._buf) == OAXF_START_SIZE:
+                    total = try_parse_start_packet(self._buf)
+                    if total is not None:
+                        self._buf.clear()
+                        self._buf_started_at = None
+                        return bytes(terminal_out), total, bytes(data[i:])
+                    terminal_out.append(self._buf[0])
+                    tail = bytes(self._buf[1:])
+                    self._buf.clear()
+                    self._buf_started_at = None
+                    self._rescan_tail(tail, now, terminal_out)
+
+        return bytes(terminal_out), None, b""
+
+    def flush_expired(self, now: float) -> bytes:
+        """Flush buffered candidate bytes if the detection timeout has elapsed."""
+        if (
+            self._buf
+            and self._buf_started_at is not None
+            and (now - self._buf_started_at) >= self._timeout_s
+        ):
+            out = bytes(self._buf)
+            self._buf.clear()
+            self._buf_started_at = None
+            return out
+        return b""
+
+
 class SerialWorker:
     """Dedicated background thread managing the serial port and worker state."""
 
@@ -231,7 +338,21 @@ class SerialWorker:
         self._last_error: str | None = None
         self._next_reconnect_at: float = 0.0
         self._ctrl_timeout_s: float = CTRL_TIMEOUT_S
+        self._byte_timeout_s: float = BYTE_TIMEOUT_S
+        self._drain_idle_s: float = DRAIN_IDLE_S
         self._max_retries: int = OAXF_MAX_RETRIES
+        self._max_recv_bytes: int = MAX_RECV_RAM_BYTES
+        self._start_detector = StartPacketDetector()
+
+        self._recv_lock = threading.Lock()
+        self._recv_seq: int = 0
+        self._active_recv_id: int | None = None
+        self._save_target_path: str | None = None
+        self._discard_recv: bool = False
+        self._pending_save_id: int | None = None
+        self._pending_save_data: bytes | None = None
+        self._pending_save_stats: OaxfTransferStats | None = None
+
         self._thread = threading.Thread(
             target=self._run,
             name="oasis-serial-worker",
@@ -255,7 +376,25 @@ class SerialWorker:
         self._cmds.put(("send_file", (path, chunk_size)))
 
     def request_cancel_transfer(self) -> None:
+        with self._recv_lock:
+            if self._active_recv_id is not None and self._pending_save_id is None:
+                self._discard_recv = True
         self._cancel_transfer.set()
+
+    def submit_save_path(self, transfer_id: int, path: str) -> None:
+        with self._recv_lock:
+            if self._active_recv_id == transfer_id and self._pending_save_id is None:
+                self._save_target_path = path
+                return
+        self._cmds.put(("save_received", (transfer_id, path)))
+
+    def submit_discard_receive(self, transfer_id: int) -> None:
+        with self._recv_lock:
+            if self._active_recv_id == transfer_id and self._pending_save_id is None:
+                self._discard_recv = True
+                self._cancel_transfer.set()
+                return
+        self._cmds.put(("discard_received", transfer_id))
 
     def request_disconnect(self) -> None:
         self._cancel_transfer.set()
@@ -328,6 +467,208 @@ class SerialWorker:
             path, chunk_size = payload  # type: ignore[misc]
             self._handle_send_file(str(path), int(chunk_size))
             return
+
+        if cmd == "save_received":
+            transfer_id, path = payload  # type: ignore[misc]
+            self._handle_save_received(int(transfer_id), str(path))
+            return
+
+        if cmd == "discard_received":
+            self._handle_discard_received(int(payload))  # type: ignore[arg-type]
+            return
+
+    def _write_received_buffer(
+        self,
+        path: str,
+        data: bytes,
+        stats: OaxfTransferStats,
+    ) -> None:
+        try:
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError as exc:
+            self._emit_notice(f"OAXF Receive failed writing {path}: {exc}")
+            return
+        rate = (stats.total_bytes / stats.elapsed_s) if stats.elapsed_s > 0 else 0.0
+        self._emit_notice(
+            f"OAXF Receive: wrote {path} ({stats.total_bytes} bytes in "
+            f"{stats.elapsed_s:.2f} s, {rate:.0f} B/s, {stats.retries} retries)"
+        )
+
+    def _handle_save_received(self, transfer_id: int, path: str) -> None:
+        with self._recv_lock:
+            if self._pending_save_id != transfer_id or self._pending_save_data is None:
+                self._emit_notice("OAXF Receive: nothing to save (transfer no longer active)")
+                return
+            data = self._pending_save_data
+            stats = self._pending_save_stats
+            self._pending_save_id = None
+            self._pending_save_data = None
+            self._pending_save_stats = None
+            self._active_recv_id = None
+
+        assert stats is not None
+        self._write_received_buffer(path, data, stats)
+        self._stats.state = (
+            WorkerState.TERMINAL if self._ser is not None else WorkerState.DISCONNECTED
+        )
+        self._stats.progress_pct = None
+        self._emit_stats()
+
+    def _handle_discard_received(self, transfer_id: int) -> None:
+        with self._recv_lock:
+            if self._pending_save_id != transfer_id or self._pending_save_data is None:
+                return
+            n = len(self._pending_save_data)
+            self._pending_save_id = None
+            self._pending_save_data = None
+            self._pending_save_stats = None
+            self._active_recv_id = None
+
+        self._emit_notice(f"OAXF Receive: discarded {n} unsaved bytes")
+        self._stats.state = (
+            WorkerState.TERMINAL if self._ser is not None else WorkerState.DISCONNECTED
+        )
+        self._stats.progress_pct = None
+        self._emit_stats()
+
+    def _handle_incoming_start_packet(self, total_size: int) -> None:
+        if self._ser is None:
+            return
+        if self._stats.state == WorkerState.WAITING_TO_SAVE:
+            try:
+                send_cancel(self._ser)
+            except Exception as exc:
+                self._handle_serial_drop(exc)
+                return
+            self._emit_notice(
+                "OAXF Receive rejected: previous received file is still waiting to be saved"
+            )
+            return
+
+        if total_size > self._max_recv_bytes:
+            try:
+                send_cancel(self._ser)
+            except Exception as exc:
+                self._handle_serial_drop(exc)
+                return
+            self._emit_notice(
+                f"OAXF Receive rejected: incoming size ({total_size} bytes) "
+                f"exceeds {format_byte_count(self._max_recv_bytes)} RAM cap"
+            )
+            return
+
+        with self._recv_lock:
+            self._recv_seq += 1
+            transfer_id = self._recv_seq
+            self._active_recv_id = transfer_id
+            self._save_target_path = None
+            self._discard_recv = False
+
+        self._cancel_transfer.clear()
+        self._stats.state = WorkerState.RECEIVING
+        self._stats.progress_pct = 0
+        self._emit_notice(f"OAXF Receive: incoming {total_size} bytes...")
+        self._emit_stats()
+        self._events.put(("recv_started", (transfer_id, total_size)))
+
+        sink = io.BytesIO()
+        last_done = 0
+        last_emitted_pct = -1
+
+        def on_progress(done: int, tot: int) -> None:
+            nonlocal last_done, last_emitted_pct
+            delta = done - last_done
+            if delta > 0:
+                self._stats.rx_bytes += delta
+                last_done = done
+            pct = 100 if tot == 0 else int((done * 100) / tot)
+            self._stats.progress_pct = pct
+            if pct != last_emitted_pct or done == tot:
+                last_emitted_pct = pct
+                self._emit_stats()
+
+        def on_retry(label: str, attempt: int, reason: str) -> None:
+            self._stats.rx_retries += 1
+            self._emit_notice(f"OAXF Receive retry #{attempt} on {label} ({reason})")
+            self._emit_stats()
+
+        dropped = False
+        stats: OaxfTransferStats | None = None
+        try:
+            stats = recv_payload(
+                self._ser,
+                total_size,
+                sink,
+                max_retries=self._max_retries,
+                byte_timeout_s=self._byte_timeout_s,
+                drain_idle_s=self._drain_idle_s,
+                on_progress=on_progress,
+                on_retry=on_retry,
+                cancel_check=self._cancel_transfer.is_set,
+                clock=self._clock,
+            )
+        except OaxfCancelledError:
+            self._emit_notice("OAXF Receive cancelled")
+        except OaxfError as exc:
+            self._emit_notice(f"OAXF Receive failed: {exc}")
+        except Exception as exc:
+            dropped = True
+            self._stats.progress_pct = None
+            self._handle_serial_drop(exc)
+        finally:
+            self._cancel_transfer.clear()
+            if not dropped and self._ser is not None:
+                try:
+                    self._ser.timeout = SERIAL_READ_TIMEOUT_S
+                except Exception:
+                    pass
+
+        if stats is None:
+            with self._recv_lock:
+                self._active_recv_id = None
+                self._save_target_path = None
+                self._discard_recv = False
+            if not dropped and self._ser is not None:
+                self._stats.state = WorkerState.TERMINAL
+                self._stats.progress_pct = None
+                self._emit_stats()
+            return
+
+        data = sink.getvalue()
+        with self._recv_lock:
+            target_path = self._save_target_path
+            discard = self._discard_recv
+            if discard:
+                self._active_recv_id = None
+                self._save_target_path = None
+                self._discard_recv = False
+            elif target_path is not None:
+                self._active_recv_id = None
+                self._save_target_path = None
+                self._discard_recv = False
+            else:
+                self._pending_save_id = transfer_id
+                self._pending_save_data = data
+                self._pending_save_stats = stats
+
+        if discard:
+            self._emit_notice(f"OAXF Receive: discarded {len(data)} bytes")
+            self._stats.state = WorkerState.TERMINAL
+            self._stats.progress_pct = None
+            self._emit_stats()
+        elif target_path is not None:
+            self._write_received_buffer(target_path, data, stats)
+            self._stats.state = WorkerState.TERMINAL
+            self._stats.progress_pct = None
+            self._emit_stats()
+        else:
+            self._stats.state = WorkerState.WAITING_TO_SAVE
+            self._stats.progress_pct = None
+            self._emit_notice(
+                f"OAXF Receive: buffered {len(data)} bytes; waiting for Save As..."
+            )
+            self._emit_stats()
 
     def _drain_serial_rx_before_oaxf(self) -> None:
         """Discard any pending terminal RX bytes before starting an OAXF send."""
@@ -447,6 +788,7 @@ class SerialWorker:
     def _handle_serial_drop(self, exc: Exception) -> None:
         old_port = self._stats.port or "serial port"
         self._close_serial()
+        self._start_detector.reset()
         self._stats.state = WorkerState.DISCONNECTED
         self._last_error = None
         self._next_reconnect_at = self._clock() + self._reconnect_interval_s
@@ -479,8 +821,13 @@ class SerialWorker:
 
         self._ser = ser
         self._last_error = None
+        self._start_detector.reset()
         self._stats.port = device
-        self._stats.state = WorkerState.TERMINAL
+        with self._recv_lock:
+            has_pending_save = self._pending_save_id is not None
+        self._stats.state = (
+            WorkerState.WAITING_TO_SAVE if has_pending_save else WorkerState.TERMINAL
+        )
         desc_suffix = f" ({description})" if description else ""
         self._emit_notice(f"connected to {device}{desc_suffix} @ {self._baud} 8N1")
         self._emit_stats()
@@ -505,7 +852,7 @@ class SerialWorker:
             if self._stop_requested or self._ser is None:
                 continue
 
-            if self._stats.state == WorkerState.TERMINAL:
+            if self._stats.state in (WorkerState.TERMINAL, WorkerState.WAITING_TO_SAVE):
                 try:
                     waiting = getattr(self._ser, "in_waiting", 0) or 0
                     read_n = min(MAX_READ_CHUNK, max(1, int(waiting)))
@@ -514,9 +861,23 @@ class SerialWorker:
                     self._handle_serial_drop(exc)
                     continue
 
+                now = self._clock()
                 if chunk:
-                    self._stats.rx_bytes += len(chunk)
-                    self._events.put(("rx", bytes(chunk)))
+                    term_bytes, detected_total, _leftover = self._start_detector.feed(
+                        chunk, now
+                    )
+                    if term_bytes:
+                        self._stats.rx_bytes += len(term_bytes)
+                        self._events.put(("rx", term_bytes))
+                        self._emit_stats()
+                    if detected_total is not None:
+                        self._handle_incoming_start_packet(detected_total)
+                        continue
+
+                expired = self._start_detector.flush_expired(now)
+                if expired:
+                    self._stats.rx_bytes += len(expired)
+                    self._events.put(("rx", expired))
                     self._emit_stats()
 
 
@@ -549,6 +910,7 @@ class OasisTermApp:
         self._dnd_files_token = dnd_files_token
         self._decoder = TerminalDecoder()
         self._cursor_col = 0
+        self._last_save_dir: str | None = None
         self._events: queue.Queue[tuple[str, object]] = queue.Queue()
         self._stats = TermStats(baud=baud)
 
@@ -708,6 +1070,22 @@ class OasisTermApp:
         path = self._filedialog.askopenfilename(title="Send File via OAXF")
         if path:
             self._initiate_send_file(path)
+
+    def _prompt_save_as(self, transfer_id: int, total_size: int) -> None:
+        kwargs: dict[str, object] = {
+            "title": f"Save Received OAXF File ({format_byte_count(total_size)})",
+            "initialfile": "",
+        }
+        if self._last_save_dir:
+            kwargs["initialdir"] = self._last_save_dir
+        path = self._filedialog.asksaveasfilename(**kwargs)
+        if path:
+            chosen_dir = os.path.dirname(path)
+            if chosen_dir:
+                self._last_save_dir = chosen_dir
+            self._worker.submit_save_path(transfer_id, path)
+        else:
+            self._worker.submit_discard_receive(transfer_id)
 
     def _cancel_transfer(self) -> None:
         self._worker.request_cancel_transfer()
@@ -874,6 +1252,7 @@ class OasisTermApp:
         if batch:
             text_dirty = False
             latest_stats: TermStats | None = None
+            pending_save_prompts: list[tuple[int, int]] = []
             at_bottom = self._text.yview()[1] >= 0.999
 
             self._text.configure(state=tk.NORMAL)
@@ -888,6 +1267,9 @@ class OasisTermApp:
                         text_dirty = True
                     elif kind == "stats":
                         latest_stats = payload  # type: ignore[assignment]
+                    elif kind == "recv_started":
+                        tid, total_sz = payload  # type: ignore[misc]
+                        pending_save_prompts.append((int(tid), int(total_sz)))
                 if text_dirty:
                     self._trim_scrollback()
             finally:
@@ -897,6 +1279,14 @@ class OasisTermApp:
                 self._text.see(tk.END)
             if latest_stats is not None:
                 self._update_status_bar(latest_stats)
+
+            self._root.after(GUI_POLL_INTERVAL_MS, self._poll_events)
+            for tid, total_sz in pending_save_prompts:
+                self._root.after(
+                    1,
+                    lambda t=tid, s=total_sz: self._prompt_save_as(t, s),
+                )
+            return
 
         self._root.after(GUI_POLL_INTERVAL_MS, self._poll_events)
 

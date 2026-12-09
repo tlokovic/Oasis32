@@ -197,6 +197,55 @@ class _MockSerial:
         self.closed = True
 
 
+class TestStartPacketDetector(unittest.TestCase):
+    def test_fast_path_no_magic_byte(self) -> None:
+        det = oasis_term.StartPacketDetector(timeout_s=0.15)
+        term, total, leftover = det.feed(b"hello world\n", now=1.0)
+        self.assertEqual(term, b"hello world\n")
+        self.assertIsNone(total)
+        self.assertEqual(leftover, b"")
+        self.assertFalse(det.has_pending())
+
+    def test_literal_oaxf_in_debug_text_flushes_normally(self) -> None:
+        det = oasis_term.StartPacketDetector(timeout_s=0.15)
+        term, total, _ = det.feed(b"msg: OAXF debug line!\n", now=1.0)
+        self.assertIsNone(total)
+        self.assertEqual(term, b"msg: OAXF debug line!\n")
+        self.assertFalse(det.has_pending())
+
+    def test_incomplete_oaxf_flushes_after_timeout(self) -> None:
+        det = oasis_term.StartPacketDetector(timeout_s=0.15)
+        term, total, _ = det.feed(b"hi OAXF", now=10.0)
+        self.assertEqual(term, b"hi ")
+        self.assertIsNone(total)
+        self.assertTrue(det.has_pending())
+        self.assertEqual(det.flush_expired(10.10), b"")
+        self.assertEqual(det.flush_expired(10.16), b"OAXF")
+        self.assertFalse(det.has_pending())
+
+    def test_split_start_packet_and_overlapping_prefixes(self) -> None:
+        pkt = oaxf_core.encode_start_packet(12345)
+        det = oasis_term.StartPacketDetector(timeout_s=0.15)
+
+        # Split across 3 chunks with leading 'O' overlap ("OOAXF...")
+        t1, tot1, _ = det.feed(b"pre O" + pkt[:2], now=1.0)
+        self.assertEqual(t1, b"pre O")
+        self.assertIsNone(tot1)
+        t2, tot2, _ = det.feed(pkt[2:7], now=1.02)
+        self.assertEqual(t2, b"")
+        self.assertIsNone(tot2)
+        t3, tot3, left3 = det.feed(pkt[7:] + b"tail", now=1.04)
+        self.assertEqual(t3, b"")
+        self.assertEqual(tot3, 12345)
+        self.assertEqual(left3, b"tail")
+
+        # Overlapping "OAXF" immediately before a real Start Packet
+        t4, tot4, left4 = det.feed(b"OAXF" + pkt, now=2.0)
+        self.assertEqual(t4, b"OAXF")
+        self.assertEqual(tot4, 12345)
+        self.assertEqual(left4, b"")
+
+
 class TestSerialWorker(unittest.TestCase):
     def _drain_until(
         self,
@@ -530,6 +579,161 @@ class TestSerialWorker(unittest.TestCase):
         finally:
             worker.stop()
             os.unlink(tmp_path)
+
+    def test_auto_receive_save_after_completion_and_reject_second_while_unsaved(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        host_ep, dev_ep = make_paired_serial()
+        host_ep.close = lambda: None  # type: ignore[attr-defined]
+
+        payload = b"Oasis32 auto-received file contents!\n" * 25
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: host_ep,
+            reconnect_interval_s=0.05,
+        )
+        worker._drain_idle_s = 0.01
+        worker.start()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = os.path.join(tmpdir, "saved.bin")
+            try:
+                self._drain_until(
+                    ev_q,
+                    lambda evs: any(
+                        k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                        for k, v in evs
+                    ),
+                )
+
+                # Device sends a file via OAXF
+                tx_stats = oaxf_core.send_bytes(dev_ep, payload, chunk_size=200, poll_slice_s=0.01)
+                self.assertEqual(tx_stats.total_bytes, len(payload))
+
+                events = self._drain_until(
+                    ev_q,
+                    lambda evs: any(
+                        k == "stats" and v.state == oasis_term.WorkerState.WAITING_TO_SAVE  # type: ignore[union-attr]
+                        for k, v in evs
+                    ),
+                    timeout=3.0,
+                )
+                recv_ev = [v for k, v in events if k == "recv_started"]
+                self.assertEqual(len(recv_ev), 1)
+                transfer_id, total_sz = recv_ev[0]  # type: ignore[misc]
+                self.assertEqual(total_sz, len(payload))
+
+                # While in WAITING_TO_SAVE, normal terminal text still arrives...
+                dev_ep.write(b"Sent ok\n")
+                self._drain_until(
+                    ev_q,
+                    lambda evs: b"Sent ok\n" in b"".join(v for k, v in evs if k == "rx"),  # type: ignore[misc]
+                )
+
+                # ...and a second incoming OAXF Start Packet is rejected with CANCEL!
+                with self.assertRaises(oaxf_core.OaxfCancelledError) as ctx:
+                    oaxf_core.send_bytes(dev_ep, b"second", poll_slice_s=0.01)
+                self.assertTrue(ctx.exception.by_peer)
+
+                # Now user clicks Save in the dialog -> writes original buffer intact
+                worker.submit_save_path(transfer_id, out_path)
+                self._drain_until(
+                    ev_q,
+                    lambda evs: any(
+                        k == "notice" and "OAXF Receive: wrote " in str(v) for k, v in evs
+                    ),
+                    timeout=3.0,
+                )
+                with open(out_path, "rb") as f:
+                    self.assertEqual(f.read(), payload)
+            finally:
+                worker.stop()
+
+    def test_auto_receive_cancel_while_streaming_sends_cancel_to_sender(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        host_ep, dev_ep = make_paired_serial()
+        host_ep.close = lambda: None  # type: ignore[attr-defined]
+
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: host_ep,
+            reconnect_interval_s=0.05,
+        )
+        worker.start()
+        try:
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                    for k, v in evs
+                ),
+            )
+            # Send Start Packet for 1000 bytes; worker replies READY and blocks for Data Packet 0
+            dev_ep.write(oaxf_core.encode_start_packet(1000))
+            self.assertEqual(dev_ep.read(1), bytes([oaxf_core.OAXF_CTRL_READY]))
+
+            events = self._drain_until(
+                ev_q,
+                lambda evs: any(k == "recv_started" for k, _ in evs),
+            )
+            transfer_id, _ = [v for k, v in events if k == "recv_started"][0]  # type: ignore[misc]
+
+            # User clicks Cancel while still receiving
+            worker.submit_discard_receive(transfer_id)
+            ctrl = b""
+            deadline = time.monotonic() + 2.0
+            while not ctrl and time.monotonic() < deadline:
+                ctrl = dev_ep.read(1)
+            self.assertEqual(ctrl, bytes([oaxf_core.OAXF_CTRL_CANCEL]))
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                    for k, v in evs
+                ),
+            )
+        finally:
+            worker.stop()
+
+    def test_auto_receive_rejects_above_ram_cap(self) -> None:
+        ev_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        host_ep, dev_ep = make_paired_serial()
+        host_ep.close = lambda: None  # type: ignore[attr-defined]
+
+        worker = oasis_term.SerialWorker(
+            "COM3",
+            921600,
+            ev_q,
+            port_detector=lambda p: (p or "COM3", "Mock CP210x", None),
+            port_opener=lambda _p, _b, **_kw: host_ep,
+            reconnect_interval_s=0.05,
+        )
+        worker._max_recv_bytes = 1024
+        worker.start()
+        try:
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "stats" and v.state == oasis_term.WorkerState.TERMINAL  # type: ignore[union-attr]
+                    for k, v in evs
+                ),
+            )
+            with self.assertRaises(oaxf_core.OaxfCancelledError) as ctx:
+                oaxf_core.send_bytes(dev_ep, b"x" * 2048, poll_slice_s=0.01)
+            self.assertTrue(ctx.exception.by_peer)
+            self._drain_until(
+                ev_q,
+                lambda evs: any(
+                    k == "notice" and "RAM cap" in str(v) for k, v in evs
+                ),
+            )
+        finally:
+            worker.stop()
 
 
 if __name__ == "__main__":
