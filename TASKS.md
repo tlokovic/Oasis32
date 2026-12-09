@@ -6,9 +6,11 @@ testability/decomposition refactorings, code-size optimizations, latent bugs, an
 Our guiding priorities are Reliability/Testability first, RAM code size a
 close second, runtime third, and code reuse a distant fourth.
 
+**Completed-item hygiene:** Keep `[x]` items only while actively working on related subsystems or when they provide useful ramp-up context for upcoming tasks. Prune them once they stop adding orientation value—completed items burn context, go stale quickly, and obscure where we're heading.
+
 *(For completed test-suite architecture and conventions, see `disks/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
 
-## 1. Latent Bugs & Validation Drift
+## BUGS_AND_DRIFT: Latent Bugs & Validation Drift
 
 Concrete bugs, drift, or overflow hazards spotted during codebase audit:
 
@@ -21,14 +23,10 @@ Concrete bugs, drift, or overflow hazards spotted during codebase audit:
   - `addi t1, s3, BOOT_HEADER_SIZE` (`launch.S:170`) and `addi t1, s3, DOS_EXE_HEADER_SIZE` (`launch.S:467`) wrap if `payload_size >= 0xFFFFFFE0`.
 - [ ] **OAFS default log level doc/code mismatch (`lib/oafs/`)**
   - `oafs_log.S:11` documents default `OAFS_LOG_NONE (0)`, but `lib/oafs/include/oafs.h:90` sets `OAFS_DEFAULT_LOG_LEVEL` to `OAFS_LOG_ERROR (1)`, so DOS currently emits serial logs on OAFS errors.
-- [x] **Stale UART0 RX FIFO bytes poison `dl` (`disks/dos/install/dl/dl.S`, `lib/oaxf/src/oaxf_recv.S`)**
-  - `dl` did not drain stale bytes from the 32-byte PL011 UART0 RX FIFO before entering `oaxf_recv_try_begin` (whereas `oaxf_send_begin` used by `ul` and BIOS `bootloader.S` already did). Any leftover bytes (e.g., a timed-out `oaxf_send.py` Start Packet sent while Oasis32 wasn't listening) were immediately consumed as byte 0 of a Start Packet.
-  - Additionally, `.Lrb_cancel_retries` and `.Lrc_cancel_retries` in `lib/oaxf/src/oaxf_recv.S` aborted without calling `_oaxf_drain_idle`, leaving trailing packet bytes in the RX FIFO to poison the *next* `dl` invocation.
-  - Fixed by draining pending UART0 RX bytes (`BIOS_SERIAL_TRY_READ` until `ERR_EMPTY`) in `dl.S` before prompting `"Start transmitting now..."` and calling `_oaxf_drain_idle` on `.Lrb_cancel_retries` / `.Lrc_cancel_retries` in `oaxf_recv.S`.
 
 ---
 
-## 2. Pager, Command Queue & Help System Completion
+## PAGED_HELP: Pager, Command Queue & Help System Completion
 
 On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and `/dos/bin/help` currently streams topics to the console. Remaining steps to finish the interactive viewing pipeline:
 
@@ -59,7 +57,7 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
 
 ---
 
-## 3. Feature & Tooling TODOs
+## FEATURES: Feature & Tooling TODOs
 
 - [ ] **Remove `BIOS_SD_NARROW` (`0x45`) from the BIOS SD ABI**
   - Vestige of the earlier multiboot prototype; no longer needed under Oasis32 DOS (which uses explicit LBA regions and `test_suite`'s LBA-0 safety signature).
@@ -72,50 +70,7 @@ On-system docs (`docs/helpfiles/`) are bulk-imported into `/dos/helpfiles/` and 
 
 ---
 
-## 4. Host Serial Console & OAXF Companion (`tools/oasis_term.py`)
-
-A lightweight Windows desktop serial terminal + OAXF transfer companion (`Python` + `pyserial` + stdlib `tkinter` + `tkinterdnd2`) that replaces PuTTY for Oasis32 development and coexists seamlessly with CMake `send_*` targets:
-
-- [x] **Extract shared OAXF transfer core (`tools/oaxf_core.py`)**
-  - Factor the OAXF v1 protocol constants, table-driven CRC-16/CCITT-FALSE, pure packet encode/parse helpers (`encode_start_packet`, `parse_start_packet`, `encode_data_packet`), and send/receive state machines out of `tools/oaxf_send.py` and `tools/oaxf_recv.py` into `tools/oaxf_core.py` (duck-typing `ser` with no `pyserial` import and leaving buffer resets to callers).
-  - Use a two-phase receive API (`recv_start_packet` + `recv_payload`, plus `send_cancel`) so `oaxf_recv.py` can check `--max-size` and open its output file before sending `READY` and `oasis_term.py` can jump straight into `recv_payload` after its sliding-window Start Packet detector matches.
-  - Expose structured exceptions (`OaxfError` / `OaxfTimeoutError` / `OaxfCancelledError` / `OaxfRetryLimitError` / `OaxfProtocolError`), `OaxfTransferStats`, and optional `on_progress`, `on_retry`, and `cancel_check` callbacks.
-  - Keep `oaxf_send.py` and `oaxf_recv.py` as thin CLI wrappers with identical behavior; unit-test framing, CRC, retries, timeouts, and cancel paths against an in-memory mock serial stream in `tools/test_oaxf_core.py` (`unittest`).
-- [x] **CP437 terminal window, auto-reconnect, right-click menu & status bar (`tools/oasis_term.py`)**
-  - Resizable `tkinter` window (`python tools/oasis_term.py [--port COM3] [--baud N]`) with a dark monospace CP437 `Text` widget (`BIOS_SERIAL_BAUD`, 8N1, no flow control, no local echo; RX handles `\r\n`, `\n`, bare `\r` overwrite, `\t`, `\b`, ignores `\x00`, and decodes other bytes via Python's `cp437` codec; TX sends `\n` on `Enter`, `\x08` on `Backspace`, `\x09` on `Tab`, `\x1b` on `Esc`, and encodes printable keys/pastes via `cp437`; 5,000-line scrollback cap with bottom-pinned auto-scroll).
-  - Dedicated serial worker thread with explicit state machine (`Disconnected` / `Terminal` / `Sending` / `Receiving` / `Waiting to Save`) and command/event queues drained by the GUI on a ~40 Hz timer so 921,600 baud bursts never stall widget redraws.
-  - Extract a non-exiting `detect_oasis32_port` helper in `tools/oaxf_detect.py` for CP2102N auto-detection and ~1 s auto-reconnect polling on USB unplug/replug; manual **Disconnect / Reconnect** pauses/resumes auto-reconnect as an escape hatch for external tools.
-  - Right-click context menu on the terminal (**Copy**, **Paste**, **Clear terminal**, **Disconnect / Reconnect**), plus `Ctrl+C` (copy if selection, else send `0x03`) and `Ctrl+V` paste.
-  - Bottom status bar showing port, baud rate, current state, cumulative bytes sent/received, and TX/RX retry counts.
-- [x] **Drag-and-drop OAXF Send (`tkinterdnd2`)**
-  - Dropping a single file onto the window (with `tkinterdnd2` when installed, plus a right-click **Send file...** fallback and **Cancel transfer** menu item) switches the serial worker from `Terminal` to `Sending`, drains pending RX bytes, and runs `oaxf_core.send_bytes(...)`.
-  - Updates live status-bar progress (`State: Sending (N%)`), `TX:` byte counter, and `tx_retries`; logs transfer start, retries, completion stats, or clean errors (e.g., 5 s timeout if Oasis32 is not listening) in the terminal and returns to `Terminal` mode without dropping the COM port.
-  - Unit-test drop-path parsing and `SerialWorker.request_send_file` (success, retry counter, timeout recovery, and local cancel) against a mock OAXF receiver in `tools/test_oasis_term.py`.
-- [x] **Auto-detected OAXF Receive with RAM buffering & native Save As dialog**
-  - Sliding-window detector (`StartPacketDetector`) in the RX stream watching for a valid 12-byte Start Packet (`"OAXF"` + `total_size` + `flags == 0` + `crc16`), with fast-path pass-through when `'O'` is absent, overlapping-prefix handling, and a 150 ms timeout so literal `"OAXF"` in debug output flushes normally to the terminal.
-  - Reject incoming transfers exceeding a 64 MiB RAM-buffer safety cap with `OAXF_CTRL_CANCEL` (`0x18`) + a notice.
-  - On valid Start Packet: immediately reply `OAXF_CTRL_READY` (`0x06`) and stream the payload into an in-memory `BytesIO` buffer on the worker thread while opening the native Windows Save As dialog (`tkinter.filedialog.asksaveasfilename`, blank initial filename, remembering the last Save As directory within the session)—avoiding Oasis32's 5-second `OAXF_CTRL_TIMEOUT_US` Start Packet timeout so the user can pick a filename at leisure.
-  - On **Save**: write the buffer to the chosen path (immediately if already complete, or automatically on completion if still streaming) and log `"OAXF Receive: wrote <file>..."`. On **Cancel**: send `OAXF_CTRL_CANCEL` (`0x18`) if still receiving and discard the buffer.
-  - While a received file is buffered/unsaved (`Waiting to Save`), keep normal terminal RX flowing and reject any new incoming OAXF Start Packet with `OAXF_CTRL_CANCEL` (`0x18`) and a notice in the terminal.
-  - Unit-test `StartPacketDetector` and `SerialWorker` auto-receive flows (save after completion, save while streaming, cancel while streaming, 64 MiB cap rejection, and second-transfer rejection while unsaved) in `tools/test_oasis_term.py`.
-- [x] **`serialterm` cold DOS executable (fullscreen Oasis32 serial terminal, `/dos/bin/serialterm`)**
-  - Packaged in the DOS install volume (`disks/dos/install/serialterm/`, registered in `disks/dos/CMakeLists.txt`), using strictly public BIOS and DOS ABIs.
-  - **Entry / exit:** Accepts no arguments (reject extra args with usage message before leaving DOS GUI). Disables DOS GUI (`DOS_SET_GUI_ENABLED(0)`), clears the 80×60 BIOS text console (`BIOS_TEXT_CLEAR`, blank screen, no banner), resets text attribute to normal, enables a blinking hardware cursor (`BIOS_TEXT_SET_CURSOR_STATE`), drains stale keyboard events (`BIOS_KEYBOARD_FLUSH`, leaving stale UART0 RX bytes to print), and restores the DOS GUI (`DOS_SET_GUI_ENABLED(1)`) on `Esc` before returning 0.
-  - **RX path (Serial → Screen):** Tightly drains `BIOS_SERIAL_TRY_READ` and passes every received byte directly to `BIOS_TEXT_PUTC` (which handles `\n`, `\r`, `\b`, wrapping, scrolling, and raw CP437 glyphs).
-  - **TX path (Keyboard → Serial, no local echo):** Polls `BIOS_KEYBOARD_TRY_READ` on press/repeat events (`KEY_EVENT_MAKE` / `KEY_EVENT_REPEAT`):
-    - `KEY_ESC` → quit back to DOS.
-    - `KEY_ENTER` / `KEY_KP_ENTER` → `\n` (`0x0A`), `KEY_BACKSPACE` → `\b` (`0x08`), `KEY_TAB` → `\t` (`0x09`).
-    - Printable keys translated via `BIOS_KEYBOARD_KEYCODE_TO_ASCII` (ASCII subset of CP437; ignores non-printable keys) and transmitted via `BIOS_SERIAL_WRITE`.
-  - **On-system docs:** Add `docs/helpfiles/serialterm.txt` and register `serialterm` in `docs/helpfiles/toc.txt` and `docs/helpfiles/commands.txt`.
-- [x] **Localhost TCP proxy for `oaxf_send.py` (CMake `send_*` coexistence) & blinking terminal cursor**
-  - Run a loopback TCP listener (`127.0.0.1:15668` by default, overridable via `OASIS32_PROXY_PORT` or `--proxy-port`, `0` to disable; stdlib `socket` + NDJSON) inside `oasis_term.py` that accepts delegated send requests (`path`, `chunk_size`), executes them over the already-open serial handle via `SerialWorker`, logs the transfer in the terminal, and streams `start`/`retry`/`done` events + exit status back to the caller (replying `fallback: true` when manually disconnected, and cancelling on client socket close).
-  - Update `tools/oaxf_send.py` to try the proxy first (~150 ms connect timeout, unless `--direct` or explicit `--port`/`--baud` override) and fall back transparently to opening the serial port directly when `oasis_term.py` is not running.
-  - Enable Tk's built-in blinking block cursor (`blockcursor=True`) at the terminal insertion point while keeping the `Text` widget read-only to user edits.
-  - Unit-test the proxy server + client end-to-end on an ephemeral loopback port (happy path, retry streaming, error propagation, and transparent fallback) in `tools/test_oasis_term.py`.
-
----
-
-## 5. Subsystem Decomposition & Testability (Opportunistic)
+## DECOMPOSITION: Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
 
@@ -135,7 +90,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Isolate `oafs_file_seek` signed/unsigned target, wrap, and clamping math (`oafs_file.S:684-756, 798-808`).
 - [ ] **Deduplicate internal invariants:**
   - Canonical Cursor Invariant check (copied 3× in `oafs_file.S:308-320, 466-481, 892-904`).
-  - Active directory entry validation (copied 4× in `oafs_dir.S`, see Section 1).
+  - Active directory entry validation (copied 4× in `oafs_dir.S`, see `BUGS_AND_DRIFT`).
   - LBA range check (`data_lba <= lba < first_unchained_lba`, repeated ~8×).
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
@@ -162,7 +117,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
   - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
 - [ ] **`sd.S` — Extract CSD parser & LBA window math:**
-  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in Section 1.
+  - Extract pure leaf `sd_parse_csd_sectors(csd16_ptr)` from `sd_init` (L585–626) and fix the CSD v1/v2 edge cases noted in `BUGS_AND_DRIFT`.
   - Extract and deduplicate LBA window narrowing and read/write bounds + translation (`sd_narrow:922-944`, duplicated in `sd_read:692-715` and `sd_write:773-795`).
 - [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
   - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
@@ -178,7 +133,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ---
 
-## 6. Additional Memory Savings (If Needed)
+## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
 Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **17,848 B / 27.2%** slack above the 4 KB minimum stack).
 
