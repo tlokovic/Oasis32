@@ -2,7 +2,7 @@
 
 `tools/oasis_term.py` is a host-side CP437 desktop serial terminal and OAXF v1 transfer companion for Oasis32. It provides an interactive serial console, automatic USB-serial reconnection, drag-and-drop file sending, auto-detected file receiving, and a localhost TCP proxy so CMake `send_*` targets and `tools/oaxf_send.py` can transmit without closing the terminal.
 
-<img src="images/oasis_term-screenshot.jpg" title="OasisTerm screenshot">
+<img src="images/oasis_term_screenshot.jpg" title="OasisTerm screenshot">
 
 ## Requirements
 
