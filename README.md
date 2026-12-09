@@ -2,7 +2,7 @@
 
 <img src="images/assembled_left_side.jpg" width="30%" title="Oasis32 build, left side"> <img src="images/assembled_right_side.jpg" width="30%" title="Oasis32 build, right side"> <img src="images/assembled_closeup_reset.jpg" width="30%" title="Oasis32 build, closeup">
 <img src="images/desktop_setup.jpg" width="30%" title="Oasis32 With Keyboard/Mouse/Monitor"> <img src="images/boot_menu_screenshot.jpg" width="30%" title="Oasis32 BIOS boot menu"> <img src="images/oasis_dos_screenshot.jpg" width="30%" title="Oasis32 DOS help screen">
-<img src="images/oasis_help_screenshot.jpg" width="30%" title="Oasis32 Help Screen"> <img src="images/fontedit_screenshot.jpg" width="30%" title="Font Editor"> <img src="images/paint_demo_screenshot.jpg" width="30%" title="Paint Demo">
+<img src="images/help_screenshot.jpg" width="30%" title="Oasis32 Help Screen"> <img src="images/fontedit_screenshot.jpg" width="30%" title="Font Editor"> <img src="images/paint_demo_screenshot.jpg" width="30%" title="Paint Demo">
 
 > [!WARNING]
 > **Active Development:** All Oasis32 protocols, ABIs, and on-disk formats (BIOS syscalls, DOS syscalls, `OasisFS`, executable headers, file formats, and serial transfer protocols) are actively evolving. Expect breaking changes until further notice.
