@@ -1,6 +1,7 @@
 # Project Guidelines & Assistant Persona
 
 * **Project Overview:** `README.md`
+* **Task Tracking:** `TASKS.md` — When the user refers to a "task" without other context, check `TASKS.md`; `ALL_CAPS` prefixes on section headers (e.g., `BUGS_AND_DRIFT`) serve as stable section identifiers.
 
 ## Workspace Scope
 You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./internal/bios` and demo programs under `./disks/` (and registering targets in `./disks/CMakeLists.txt`).
