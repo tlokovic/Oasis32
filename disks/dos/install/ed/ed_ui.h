@@ -13,8 +13,8 @@
 #define ED_UI_COLS              80
 
 /* Rollover-tolerant Left-Ctrl tap state (`ed_lctrl_t`, 8 bytes, 4-byte aligned) */
-#define ED_LCTRL_OFF_STATE      0x00    /* 0=IDLE, 1=ARMED, 2=PENDING */
-#define ED_LCTRL_OFF_PENDING_EV 0x04    /* Buffered key_event while PENDING */
+#define ED_LCTRL_OFF_STATE      0x00    /* 0=IDLE, 1=ARMED, 2=PENDING, 3=STRIPPING */
+#define ED_LCTRL_OFF_PENDING_EV 0x04    /* Buffered arrow key_event while PENDING */
 #define ED_LCTRL_SIZE           8
 
 /* Actions returned by `ed_lctrl_feed(state_ptr, key_event)` in a0 */

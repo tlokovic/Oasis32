@@ -55,20 +55,25 @@ test_ed_ui_unit:
     TEST_CALL ed_lctrl_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_tap_up2
 
-    /* 1b. Rollover (LCTRL down -> 'd' down -> LCTRL up -> 'd' up):
-     *     LCTRL up must return TOGGLE_AND_EV with 'd' (LCTRL mod stripped)! */
+    /* 1b. Multi-key rollover (LCTRL down -> 'd' down -> 'l' down -> 'd' up -> LCTRL up):
+     *     'd' immediately toggles + strips LCTRL; 'l' strips LCTRL; LCTRL up -> NONE! */
     mv      a0, s2
     li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_LCTRL)
     TEST_CALL ed_lctrl_feed
     mv      a0, s2
     li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_D)
     TEST_CALL ed_lctrl_feed
-    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_roll_d_dn
+    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_TOGGLE_AND_EV, str_eu_roll_d_dn
+    TEST_ASSERT_EQ_IMM a1, (KEY_EVENT_DOWN_BIT | KEY_D), str_eu_roll_d_ev
+    mv      a0, s2
+    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_L)
+    TEST_CALL ed_lctrl_feed
+    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_PASS, str_eu_roll_l_dn
+    TEST_ASSERT_EQ_IMM a1, (KEY_EVENT_DOWN_BIT | KEY_L), str_eu_roll_l_ev
     mv      a0, s2
     li      a1, KEY_LCTRL
     TEST_CALL ed_lctrl_feed
-    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_TOGGLE_AND_EV, str_eu_roll_ctrl_up
-    TEST_ASSERT_EQ_IMM a1, (KEY_EVENT_DOWN_BIT | KEY_D), str_eu_roll_d_ev
+    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_roll_ctrl_up
     mv      a0, s2
     li      a1, KEY_D
     TEST_CALL ed_lctrl_feed
@@ -343,8 +348,10 @@ str_eu_tap_dn:      .asciz "ed_ui: lctrl tap dn"
 str_eu_tap_up:      .asciz "ed_ui: lctrl tap up"
 str_eu_tap_up2:     .asciz "ed_ui: lctrl tap up2"
 str_eu_roll_d_dn:   .asciz "ed_ui: rollover d dn"
-str_eu_roll_ctrl_up:.asciz "ed_ui: rollover ctrl up"
 str_eu_roll_d_ev:   .asciz "ed_ui: rollover d ev"
+str_eu_roll_l_dn:   .asciz "ed_ui: rollover l dn"
+str_eu_roll_l_ev:   .asciz "ed_ui: rollover l ev"
+str_eu_roll_ctrl_up:.asciz "ed_ui: rollover ctrl up"
 str_eu_roll_d_up:   .asciz "ed_ui: rollover d up"
 str_eu_chord_up_dn: .asciz "ed_ui: chord up dn"
 str_eu_chord_up_up: .asciz "ed_ui: chord up up"

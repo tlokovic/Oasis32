@@ -30,11 +30,13 @@
  * ============================================================================
  * Rollover-tolerant Left-Ctrl tap vs. enclosed-chord detector:
  *   - Clean tap (LCTRL down -> LCTRL up): returns ACT_TOGGLE.
- *   - Rollover (LCTRL down -> K down -> LCTRL up -> K up): LCTRL released
- *     before K -> returns ACT_TOGGLE_AND_EV with K's event (LCTRL mod stripped).
- *   - Enclosed chord (LCTRL down -> K down -> K up/repeat -> LCTRL up):
- *     K released or repeated while LCTRL still held -> returns ACT_PASS with
- *     K's event (LCTRL mod intact), and LCTRL release does not toggle.
+ *   - Non-arrow key while ARMED (e.g. LCTRL down -> 'd' down -> 'l' down ->
+ *     LCTRL up): since `ed` has no Ctrl+<letter> chords, immediately toggles
+ *     focus, strips LCTRL from 'd' and any subsequent keys until LCTRL lifts
+ *     (state 3 = STRIPPING), and swallows the LCTRL release.
+ *   - Arrow key while ARMED (KEY_RIGHT..KEY_UP, 0x4F..0x52): buffers in
+ *     PENDING so enclosed Ctrl+Arrow chords and held repeats work normally,
+ *     while LCTRL releasing before the arrow treats it as tap + arrow.
  * ============================================================================ */
 .section .text.ed_lctrl_feed, "ax", @progbits
 .global ed_lctrl_feed
@@ -43,13 +45,29 @@ ed_lctrl_feed:
     andi    t0, a1, KEY_EVENT_CODE_MASK     /* t0 = keycode */
     li      t1, KEY_EVENT_DOWN_BIT
     and     t1, a1, t1                      /* t1 != 0 iff press/repeat */
-    lw      t2, ED_LCTRL_OFF_STATE(a0)      /* t2 = 0:IDLE, 1:ARMED, 2:PENDING */
+    lw      t2, ED_LCTRL_OFF_STATE(a0)      /* 0:IDLE, 1:ARMED, 2:PENDING, 3:STRIP */
 
     beqz    t2, .Llcf_idle
     li      t3, 1
     beq     t2, t3, .Llcf_armed
+    li      t3, 2
+    beq     t2, t3, .Llcf_pending
 
-    /* --- State 2: PENDING (buffered key K in pending_ev) --- */
+    /* --- State 3: STRIPPING (already toggled on rollover; strip LCTRL until release) --- */
+    li      t5, KEY_LCTRL
+    bne     t0, t5, .Llcf_strip_pass
+    bnez    t1, .Llcf_none
+    sw      zero, ED_LCTRL_OFF_STATE(a0)
+    j       .Llcf_none
+
+.Llcf_strip_pass:
+    li      t5, ~(KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT)
+    and     a1, a1, t5
+    li      a0, ED_LCTRL_ACT_PASS
+    ret
+
+    /* --- State 2: PENDING (buffered arrow key in pending_ev) --- */
+.Llcf_pending:
     lw      t3, ED_LCTRL_OFF_PENDING_EV(a0)
     andi    t4, t3, KEY_EVENT_CODE_MASK     /* t4 = pending keycode P */
 
@@ -98,11 +116,24 @@ ed_lctrl_feed:
     beqz    t1, .Llcf_none
     /* Another modifier pressed (e.g. Shift for Ctrl+Shift+Arrow): disarm */
     bgeu    t0, t5, .Llcf_disarm_pass
-    /* Non-modifier key K pressed while LCTRL armed: buffer as PENDING */
+    /* Arrow keys (KEY_RIGHT=0x4F .. KEY_UP=0x52) are chordable -> PENDING */
+    li      t3, KEY_RIGHT
+    bltu    t0, t3, .Llcf_immediate_roll
+    li      t3, KEY_UP
+    bgtu    t0, t3, .Llcf_immediate_roll
     li      t3, 2
     sw      t3, ED_LCTRL_OFF_STATE(a0)
     sw      a1, ED_LCTRL_OFF_PENDING_EV(a0)
     j       .Llcf_none
+
+.Llcf_immediate_roll:
+    /* Non-arrow key: toggle immediately, strip LCTRL, enter STRIPPING */
+    li      t3, 3
+    sw      t3, ED_LCTRL_OFF_STATE(a0)
+    li      t5, ~(KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT)
+    and     a1, a1, t5
+    li      a0, ED_LCTRL_ACT_TOGGLE_AND_EV
+    ret
 
 .Llcf_disarm_pass:
     sw      zero, ED_LCTRL_OFF_STATE(a0)
