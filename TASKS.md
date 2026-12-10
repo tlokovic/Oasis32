@@ -80,6 +80,75 @@ Code drift, doc/code mismatches, naming inconsistencies, and small non-behaviora
 
 ---
 
+## TEST_HARDENING: Assembly Test Suite Hardening & API Contract Alignment
+
+Findings from a black-box audit of all 16 `*_test.S` files against their public headers and `docs/helpfiles/` (without inspecting implementation `.S` files). Grouped by priority so any item can be picked up independently.
+
+### Priority 1 — Bug-Hiding & "Cheating" Tests (Pass Even When Broken)
+- [ ] **`opring_test.S`: Add overlapping circular arc-slide tests & verify stationary side** (`lib/textbuf/src/opring_test.S:406-955`)
+  - All 4 arc-slide tests (Sections 5A, 5B, 7A, 7B) slide a `12 B` arc across a `12 B` `gap_far` (zero overlap), so a slide loop copying in the wrong direction passes all 4 tests. Add cases with `gap_far < arc_len` (e.g., 20 B arc slid by 6 B) for both S0 CCW and S1 CW, including across ring wrap, and verify the stationary side and newly pushed `OP_INS_RANGE` in 7A/7B.
+- [ ] **`sd_csd_test.S`: Populate realistic non-zero adjacent bits in CSD v1.0 vectors** (`internal/bios/src/sd_csd_test.S:86-131`)
+  - Tests 7–9 zero all neighboring fields in shared bytes (`csd[5][7:4]` `CCC`, `csd[6][7:2]` `READ_BL_PARTIAL` — always `1` on real SDSC cards, `csd[8][5:0]`, `csd[9][7:2]`, `csd[10][6:0]`), so omitting `& 0x0F` / `& 0x03` masks passes 100% of tests while failing on real SDSC cards. Set non-zero/realistic neighboring bits in v1.0 vectors (and `csd[0]` low bits), and also test v1.0 unaligned `+1`, `READ_BL_LEN = 15`, min valid shift (4 sectors), and v2.0 SDXC min (`0x00FFFF`).
+- [ ] **`font_test.S`: Poison buffer before `font_write_header` & assert payload untouched** (`lib/font/src/font_test.S:39-96`)
+  - Because `font_test_buf` is `.bss`-zeroed, `dst[6]` is already `0` before every single `font_write_header` call (10.2, 10.4 `+1`, 10.4 restore), so failing to zero reserved byte `[6]` passes silently. Pre-fill `font_test_buf[0..15]` with `0xAA` before 10.2, assert bytes `[0..7]` match the header and `[8] == 0xAA`, and add `0xFFFFFFFF` length / `version == 0xFF` checks for `font_validate_buf`.
+- [ ] **`oafs_sd_test.S`: Fix misdirected cross-dir `EXISTS` and vacuous `NO_SPACE` no-leak assertions** (`lib/oafs/src/oafs_sd_test.S:1299-1311, 2284-2289`)
+  - Phase 10.4 (`str_p10_exists`) calls `oafs_dir_move(file_b, "h.txt", file_b, "sub_mv")` (`src_dir == dst_dir`, exercising rename instead of cross-dir move) — test cross-dir `OAFS_ERR_EXISTS` between distinct dirs.
+  - Phase 5.5 (`str_p5_5_noleak`) asserts `total_free == 0` when `total_free` was already `0` prior to the failing `oafs_dir_create` — test with 1 free block remaining when `dir_create` needs 2 blocks (1 file + 1 dir growth) and assert `total_free` remains `1`.
+  - Also read back `reuse1`/`reuse2` in Phase 3.4 (L1037–1057) and check `oafs_file_tell` in Phase 2.5 zero-length read/write (L653–670).
+- [ ] **`dos_tools_test.S`: Harden Tier 3 script harness (`t3_next_line`) & script assertions** (`lib/dos/src/dos_tools_test.S:115-130, 198-203, 344-377, 469-584`)
+  - `t3_next_line` treats `'\n'` and `NUL` identically, strips `'\r'` from *actual* captured output (`t3_cap_buf`), and silently truncates lines >= 255 B — hiding missing trailing newlines, stray `\r` bytes, and long-line mismatches. Separate script-reading from captured-output verification (only strip `\r` from `.script` files, distinguish missing final `\n`, fail on >= 255 B truncation, and don't let empty actual output skip expected blank/`#` lines).
+  - Clarify or remove `cd`/`pwd` error tests in `lib/dos/tests/03_errors.script` (currently testing runner-local `t3_cmd_cd`/`t3_cmd_pwd` stubs rather than DOS built-ins).
+  - In `lib/dos/tests/04_recursive_multi.script:70-77`, assert that `del1.txt` was actually deleted during the fail-fast `rm del1.txt /missing keep.txt` test.
+- [ ] **`glob_test.S`: Test `glob_has_wildcard` with `'*'` at index > 0 & trailing `'*'` in `glob_match`** (`lib/glob/src/glob_test.S:40-46, 51-173`)
+  - Both positive `glob_has_wildcard` inputs (`"*"`, `"*.txt"`) place `'*'` at byte 0, so a non-looping `str[0] == '*'` bug passes. Add `"a*b"`, `"foo*"`, plus `glob_match` trailing `'*'` (`"foo*"`, `"a*b*"`), middle `'**'`, `(NULL, NULL)`, case sensitivity, high-bit bytes (`0x80..0xFF`), and false-prefix backtracking (`"*ab"` vs `"abxab"`/`"abxac"`).
+- [ ] **`tbuf_test.S`: Verify `tbuf_checkpoint` in-place update & stop masking negative `tbuf_redo` errors** (`lib/textbuf/src/tbuf_test.S:278-298, 346-355, 409-423, 525-533`)
+  - Section 3 calls `tbuf_checkpoint(99)` then `tbuf_checkpoint(77)` with no intervening edit before `tbuf_undo`, so `77` is never observed — perform an edit after `tbuf_checkpoint(77)` and assert `tbuf_undo` returns `out_curspos == 77`.
+  - Section 7 redo loop exits on `bnez a0` instead of checking `TBUF_UNDO_EMPTY` (silently passes on negative errors).
+  - Section 4 `-ENOSPC` should assert document contents remain `"ABCD"`; Section 5 80-byte undo should verify the full 90-byte doc (not just 3 spot-checked bytes, which skip chunk boundary byte 69).
+- [ ] **`ed_ui_test.S` & `ed_view_test.S`: Replace sparse/unpoisoned checks and close comment-claimed gaps** (`disks/dos/install/ed/ed_ui_test.S:222-380`, `ed_view_test.S:236-395, 554-632`)
+  - `ed_ui_test.S`: Poison `ed_ui_ut_fmsg` / `ed_ui_ut_out80` before calls and use `test_assert_streq` / full-row checks (currently `ed_fmt_find_msg` backward checks 1 byte on an unpoisoned buffer, `ed_format_status` checks 2–3 bytes, `ed_cmd_render` at max len 77 checks 0 bytes, and `ed_focus_feed` skips several `a0`/`a1` checks). Add `dirty == 0` test for `ed_format_status`.
+  - `ed_view_test.S`: Actually test the behaviors claimed in comments at L386 (in-range mid-line `top_pos` re-sanitization, not just `top_pos = 999`) and L554 (`ed_view_render_row_sel` with `view_col > 0` and backward selection); assert `a0 == ERR_OK` across §§4–5 and verify `ed_ut_out` + `a1` (`has_next`) on `render_row_sel`.
+- [ ] **`page_layout_test.S`: Verify word-wrap trailing padding (`cols 76..79`) & full status bar** (`disks/dos/install/page/page_layout_test.S:237-248, 348-399`) *(Skip if `TEXT_EDITOR` Milestone 8 deletes `page` first.)*
+  - Word-wrap row 0 never checks cols `76..79 == ' '` (speculative-write rewind bugs pass); `page_format_status` large-file test checks only 3 of 80 bytes (`"25%"`). Also add `'\t'` word-wrap delimiter (`page.txt:20`), lines > 80 chars in `PAGE_MODE_TRUNCATE`, `0x00`/`0x80..0xFF` non-printables, and buffer poisoning between tests.
+- [ ] **Minor overfitting fixes in `dos_util_test.S`, `strings_test.S`, `path_test.S`, `glob_sd_test.S`, `oafs_unit_test.S`:**
+  - `dos_util_test.S`: Assert `a1 == 15` and string contents on `dos_cmdq_pop_line` exact-fit (L454–459); isolate `load_addr` vs `entry_addr` in subtest 5.11 (L365–374) and reset `dos_ut_hdr` per subtest.
+  - `strings_test.S`: Poison `stest_buf` and check `stest_buf[0] == 0` on `""` with `out_size == 1` (L625–637); assert `"foo"` at L483–490; add `'a'` to `str_toupper` input; test asymmetric bad hex (`\x1G`, `\xG1`) instead of only `\xGG`.
+  - `path_test.S`: Assert `comp_buf[0] == 0` on `path_next_component("")` (L585–590, poisoned first), assert string contents on 47-char component (L615–627), and assert `a1` on `"//a///b//"`.
+  - `glob_sd_test.S`: Assert `g_out == "/"` and second `glob_next == 0` in T1 literal `/` (L235–249); test `PATH_ERR_TOO_LONG` on a wildcard match (not only literal path).
+  - `oafs_unit_test.S`: Populate non-zero `head_lba` in valid active-entry fixtures (1.4–1.6, L69–115) so they satisfy `oafs-format.txt` §3 Invariant 1, and clear `name` between 1.6 and 1.7–1.11.
+
+### Priority 2 — Untested Public Functions & High-Value Semantic Gaps
+- [ ] **`lib/textbuf` untested public functions & edge cases:**
+  - `opring_test.S`: Add tests for **`opring_clear_side`** and **`opring_has_multi_batches`** (both currently never called despite header comment), `opring_write_bytes`/`read_bytes` chaining (`a0 = next_ring_off`), `opring_evict_far_batch` on `OP_DEL_RANGE`/`OP_INS_BYTE`/>2-op batches, `opring_peek_near` on all opcodes, and `opring_push_ins_range_reserve` `len + 10` u32 wrap.
+  - `tbuf_test.S`: Add tests for **`tbuf_clear`**, **`tbuf_free`**, and **`tbuf_peek_chunk`** (all currently never called), `tbuf_init` error/zero-cap cases, implicit & lone checkpoint on empty Undo, `tbuf_redo` empty contract (`a1 == cur_pos`), oversized Doing-mode `tbuf_delete`, `tbuf_insert` `-ENOSPC`, and dst-side eviction during Undo/Redo.
+  - `gapbuf_test.S`: Add `0x80..0xFF` and `0x00` byte tests (catches `lb` sign-extension in `gapbuf_byte_at`), assert `peek_chunk` returns longest contiguous run (at most 2 chunks) and `a1 == 0` on EOF/error, and cover `ERR_INVALID_ARG` / `len == 0` / `NULL` paths.
+- [ ] **`lib/dos` untested helpers & tool edge cases:**
+  - `dos_util_test.S`: Add unit tests for `dos_util_putc`, `dos_util_print_u32`, `dos_util_open_path`, and `dos_util_print_err`; cover `dos_validate_img_header` non-zero reserved bytes, DOS exe `payload_size == 0` / truncated / upper-RAM wrap / odd `entry_addr` / `a2` & `a4` outputs, and `OAFS_ERR_NOT_OAFS` vs `PATH_ERR_TOO_LONG` (`-16`) collision.
+  - `dos_tools_test.S`: Add Tier 3 coverage for `ls -l` `'x'` executable indicator (`"OAEX"` magic), `cat` >512 B streaming & embedded NUL-to-space, `rmdir /`, `mv` dir/file collision matrix (`mv dir file`, `mv dir existing_dir`, `mv file existing_dir`), `yield_fn`/`set_busy_fn` callback checks, and read-only / disk-full volume states.
+- [ ] **`lib/oafs`, `lib/glob`, `lib/path`, `ed_view` semantic gaps:**
+  - `oafs_sd_test.S`: Add `oafs_dir_move` to Phase 6 invalid-arg sweep + descendant/cross-volume/`OAFS_FLAG_DIR` checks; add partial read at EOF, mid-file overwrite extending past EOF, truncate at `496`/EOF, `file_stat` cursor preservation, `dir_read(name_buf=0)` on non-empty dir, and volume-boundary sentinel checks.
+  - `glob_sd_test.S`: Assert `a3` (`head_lba`) and wildcard `a1`/`a2` outputs; add leaf wildcard matching *both* files and dirs (claimed at L10), `/top.txt/*` (literal prefix hitting file), and `oafs_dir_move` mutation safety.
+  - `path_test.S`: Test `path_resolve` with invalid `base_abs` + valid absolute `path` (`paths-api.txt:56` requires validating `base_abs` even when `path` is absolute) and `path_validate` > `PATH_MAX` (255).
+  - `ed_view_test.S`: Add `ed_find_backward` miss (`ERR_EMPTY`) and invalid-arg tests, `ensure_visible` scroll-up, `cursor_screen` below/right-of viewport, and `ed_view_init` post-condition checks.
+
+### Priority 3 — API / Header Contract Gaps & Unnecessary Reaching Under the Covers
+- [ ] **Resolve `path_resolve` aliasing contradiction** (`lib/path/src/path_test.S:448-477` vs. `docs/helpfiles/paths-api.txt:57-58`)
+  - `paths-api.txt` explicitly forbids `dst_buf` overlapping `base_abs_cstr` or `path_cstr`, yet `path_test.S` tests and asserts both. Decide whether to guarantee aliasing in `paths-api.txt` (and `path.h`) or remove/tag the white-box tests.
+- [ ] **Resolve `glob_next` ordering assumption** (`lib/glob/src/glob_sd_test.S:300-470` vs. `docs/helpfiles/glob-api.txt`)
+  - T3/T4/T7 assert exact match order not guaranteed by `glob-api.txt`. Either document DFS directory-entry order in `glob-api.txt` or assert unordered set membership via bitmask (as `oafs_sd_test.S` P3.2 does).
+- [ ] **Create `lib/dos/include/dos_util.h` & document internal/tool header contracts:**
+  - Declare `oasis32_dos_util` functions (`dos_util_*`, `dos_validate_img_header` with symbolic status codes instead of magic `0..4`, `dos_cmdq_pop_line`) in `lib/dos/include/dos_util.h`.
+  - Document function prototypes, register contracts, `out == NULL` dry-run modes, and formatting contracts in `disks/dos/install/ed/ed_ui.h`, `ed_view.h`, and `disks/dos/install/page/page_layout.h` (if kept).
+  - Align `lib/oafs/include/oafs.h` with `docs/helpfiles/oafs-format.txt` §6 (`OAFS_BLOCK_DATA_SIZE` / `OAFS_ENTRY_SIZE` are currently only in `oafs_internal.h`, forcing `oafs_sd_test.S` to duplicate them) and document `oafs_file_write` partial-write-on-`NO_SPACE` semantics in `docs/helpfiles/oafs-api.txt`.
+  - Document `str_eq` NULL handling, `str_copy`/`str_u32_to_dec` error & truncation guarantees, and adjacent-quote joining in `lib/strings/include/strings.h`; document byte-alignment support in `lib/font/include/font_format.h` / `font-format.txt`.
+- [ ] **Clean up small unnecessary test-site leaks:**
+  - `gapbuf_test.S:55`: Pass `cap` in `a3` to `verify_matches_oracle` instead of reading `GAPBUF_OFF_CAP(s0)` directly.
+  - `ed_view_test.S:597-632`: Use `TEXT_ATTR_NORMAL`/`TEXT_ATTR_REVERSE` from `abi/devices.h` instead of magic `0`/`1`.
+  - `dos_util_test.S:316-393`: Use `DOS_EXE_HEADER_OFF_*` instead of `BOOT_HEADER_OFF_*` in DOS exe subtests.
+  - `tbuf_test.S:472-537`: Explicitly comment Section 7's `hist_cap = 48` -> exact `3` undos/redos as a white-box test tied to current op encoding (or make it assert monotonic eviction without hardcoding `3` ahead of future peephole collapsing).
+
+---
+
 ## DECOMPOSITION: Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
