@@ -19,7 +19,7 @@ Robust undo/redo is often misframed around *verbs* ("which user commands are und
   * **Crossing the boundary:** Checkpoints capture the caller's cursor position as metadata (not as a state mutation), so undoing or redoing a batch still returns the exact historical cursor position (`out_curspos`) to the UI.
   * **Extending the arena later:** If additional undo-managed state is ever introduced (for example, undo-managed bookmarks), it would belong *inside* the arena and participate in `opring` by emitting and replaying its own inverse opcodes.
 * **Strict invertibility invariant:** *Every* mutation to state inside the undo-managed arena must pass through fine-grained primitive mutators (directly or via higher-level helpers). As each primitive executes, it dynamically emits one or more inverse instructions onto the near end of the active history deque whose combined effect negates what it just did. Performing an unmanaged mutation on arena state is a category error.
-* **Logical vs. physical equivalence:** Undo/redo guarantees restoring the exact *logical* state of the arena, not necessarily its internal *memory layout* (e.g., where the gap sits in RAM). Consequently, history instructions reference text locations using referentially stable **logical byte offsets** (`u32`, `0..doc_len`), never raw pointers or internal buffer addresses.
+* **Logical vs. physical equivalence:** Undo/redo guarantees restoring the exact *logical* state of the arena, not necessarily its internal *memory layout* (e.g., where the gap sits in RAM). Consequently, history instructions must reference undo-managed state with logically stable references. For text locations, we use referentially stable **logical byte offsets** (`u32`, `0..doc_len`), never raw pointers or internal buffer addresses.
 
 ### Symmetric History Model & Leading Idempotent Checkpoints
 
@@ -31,7 +31,7 @@ Instead of heap-allocated command closures, history is stored as compact, variab
   (furthest)       (nearest)             (nearest)        (furthest)
 ```
 
-* **Leading, idempotent checkpoints:** Only top-level UI code calls `tbuf_checkpoint(buf, cur_pos)`, dropping a boundary when *starting* a new user action. Lower-level helpers never touch checkpoints, so compound edits (e.g., "replace selection" = `tbuf_delete` + `tbuf_insert`) compose freely without nesting counters or `begin`/`end` leak hazards. If the instruction at Undo's near end is already a checkpoint, `tbuf_checkpoint` updates its `cur_pos` in place rather than stacking a duplicate; a lone trailing checkpoint with no ops after it is not an undoable batch.
+* **Leading, idempotent checkpoints:** Only top-level UI code calls `tbuf_checkpoint(buf, cur_pos)`, dropping a boundary when *starting* a new user action. Lower-level helpers never touch checkpoints, so compound edits (e.g., "replace selection" = `tbuf_delete` + `tbuf_insert`) compose freely without nesting counters or `begin`/`end` leak hazards. If the instruction at Undo's near end is already a checkpoint, `tbuf_checkpoint` updates its `cur_pos` in place rather than stacking a duplicate; a lone trailing checkpoint with no ops "nearer than it" is not an undoable batch.
 * **Canonical batch shape (both sides):** Every batch on either deque has the exact same shape from far (furthest) to near (`NOW`):
   ```text
   [ CP(cursor_before_batch), inv_op_1, inv_op_2, ..., inv_op_k ]
