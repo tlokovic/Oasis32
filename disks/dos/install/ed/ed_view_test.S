@@ -631,6 +631,81 @@ test_ed_view_unit:
     lbu     t0, 2(t1)
     TEST_ASSERT_EQ_IMM t0, 0, str_ev_sel_clr_a2
 
+    /* ------------------------------------------------------------------------
+     * 9. ed_find_forward & ed_find_backward (CI, CS, cross-gap, EOF, empty)
+     *    Doc: "alpha\nb\ncharlie\n" (gap is at offset 7; "charlie" at 8..15)
+     * ------------------------------------------------------------------------ */
+    /* Case-insensitive forward: "HARL" matches "harl" at 9 */
+    mv      a0, s0
+    li      a1, 0
+    la      a2, str_ev_pat_harl
+    li      a3, 4
+    li      a4, 1                           /* case-insensitive */
+    TEST_CALL ed_find_forward
+    TEST_ASSERT_EQ_IMM a0, 9, str_ev_ff_ci
+
+    /* Case-sensitive forward: "HARL" not found */
+    mv      a0, s0
+    li      a1, 0
+    la      a2, str_ev_pat_harl
+    li      a3, 4
+    li      a4, 0                           /* case-sensitive */
+    TEST_CALL ed_find_forward
+    TEST_ASSERT_EQ_IMM a0, ERR_EMPTY, str_ev_ff_cs_miss
+
+    /* Cross-gap forward: "b\nch" spans gap at offset 7 -> matches at 6 */
+    mv      a0, s0
+    li      a1, 0
+    la      a2, str_ev_pat_gap
+    li      a3, 4
+    li      a4, 0
+    TEST_CALL ed_find_forward
+    TEST_ASSERT_EQ_IMM a0, 6, str_ev_ff_gap
+
+    /* Backward search: "A" (CI) from max_pos=15 finds 'a' in "charlie" at 10,
+     * then from max_pos=9 finds 'a' at 4, then from max_pos=3 finds 'a' at 0 */
+    mv      a0, s0
+    li      a1, 15
+    la      a2, str_ev_pat_a
+    li      a3, 1
+    li      a4, 1
+    TEST_CALL ed_find_backward
+    TEST_ASSERT_EQ_IMM a0, 10, str_ev_fb_10
+
+    mv      a0, s0
+    li      a1, 9
+    la      a2, str_ev_pat_a
+    li      a3, 1
+    li      a4, 1
+    TEST_CALL ed_find_backward
+    TEST_ASSERT_EQ_IMM a0, 4, str_ev_fb_4
+
+    mv      a0, s0
+    li      a1, 3
+    la      a2, str_ev_pat_a
+    li      a3, 1
+    li      a4, 1
+    TEST_CALL ed_find_backward
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_fb_0
+
+    /* Cross-gap backward: "b\nch" from max_pos=15 -> matches at 6 */
+    mv      a0, s0
+    li      a1, 15
+    la      a2, str_ev_pat_gap
+    li      a3, 4
+    li      a4, 0
+    TEST_CALL ed_find_backward
+    TEST_ASSERT_EQ_IMM a0, 6, str_ev_fb_gap
+
+    /* Empty pattern -> ERR_INVALID_ARG */
+    mv      a0, s0
+    li      a1, 0
+    la      a2, str_ev_pat_a
+    li      a3, 0
+    li      a4, 1
+    TEST_CALL ed_find_forward
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_ff_inv
+
     /* Verify output & attr buffer canaries untouched */
     la      a0, ed_ut_attr
     li      a1, ED_UT_OUT_CAP
@@ -782,6 +857,17 @@ str_ev_sel_bwd_s:    .asciz "ed_view: sel bwd start"
 str_ev_sel_bwd_e:    .asciz "ed_view: sel bwd end"
 str_ev_sel_clr_a2:   .asciz "ed_view: sel clear attr"
 str_ev_canary_attr:  .asciz "ed_view: attr buffer canaries"
+str_ev_pat_harl:     .ascii "HARL"
+str_ev_pat_gap:      .ascii "b\nch"
+str_ev_pat_a:        .ascii "A"
+str_ev_ff_ci:        .asciz "ed_view: find_fwd CI"
+str_ev_ff_cs_miss:   .asciz "ed_view: find_fwd CS miss"
+str_ev_ff_gap:       .asciz "ed_view: find_fwd cross-gap"
+str_ev_fb_10:        .asciz "ed_view: find_bwd 10"
+str_ev_fb_4:         .asciz "ed_view: find_bwd 4"
+str_ev_fb_0:         .asciz "ed_view: find_bwd 0"
+str_ev_fb_gap:       .asciz "ed_view: find_bwd cross-gap"
+str_ev_ff_inv:       .asciz "ed_view: find_fwd len=0"
 
 
 /* ============================================================================

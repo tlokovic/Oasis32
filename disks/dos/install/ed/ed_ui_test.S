@@ -243,6 +243,52 @@ test_ed_ui_unit:
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_PASTE, str_eu_p_v
 
+    la      a0, str_cmd_f_ci
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_FIND_CI, str_eu_p_f_ci
+    lbu     t0, 0(a1)
+    TEST_ASSERT_EQ_IMM t0, 'h', str_eu_p_f_c0
+
+    la      a0, str_cmd_f_cs
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_FIND_CS, str_eu_p_f_cs
+    lbu     t0, 0(a1)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_p_f_sp
+
+    la      a0, str_cmd_f_empty
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_BAD_ARG, str_eu_p_f_empty
+
+    /* Test ed_fmt_find_msg (forward & backward) */
+    la      a0, ed_ui_ut_fmsg
+    li      a1, ED_FIND_MSG_BUF_SIZE
+    call    test_canary_init
+    la      a0, ed_ui_ut_fmsg
+    li      a1, 42
+    li      a2, 0
+    TEST_CALL ed_fmt_find_msg
+    la      t1, ed_ui_ut_fmsg
+    lbu     t0, 0(t1)
+    TEST_ASSERT_EQ_IMM t0, 'F', str_eu_fm_0
+    lbu     t0, 12(t1)
+    TEST_ASSERT_EQ_IMM t0, '4', str_eu_fm_4
+    lbu     t0, 13(t1)
+    TEST_ASSERT_EQ_IMM t0, '2', str_eu_fm_2
+    lbu     t0, 21(t1)
+    TEST_ASSERT_EQ_IMM t0, 'f', str_eu_fm_fwd
+
+    la      a0, ed_ui_ut_fmsg
+    li      a1, 7
+    li      a2, 1
+    TEST_CALL ed_fmt_find_msg
+    la      t1, ed_ui_ut_fmsg
+    lbu     t0, 20(t1)
+    TEST_ASSERT_EQ_IMM t0, 'b', str_eu_fm_bwd
+    la      a0, ed_ui_ut_fmsg
+    li      a1, ED_FIND_MSG_BUF_SIZE
+    la      a2, str_eu_fm_canary
+    call    test_canary_check
+
     la      a0, str_cmd_gl55
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_GOTO_LINE, str_eu_p_gl55
@@ -348,6 +394,9 @@ str_cmd_dl:         .asciz "dl"
 str_cmd_c:          .asciz "c"
 str_cmd_x:          .asciz "x"
 str_cmd_v:          .asciz "v"
+str_cmd_f_ci:       .asciz "f hello world"
+str_cmd_f_cs:       .asciz "F  lead"
+str_cmd_f_empty:    .asciz "f "
 str_cmd_gl55:       .asciz " gl   55  "
 str_cmd_gl0:        .asciz "gl 0"
 str_cmd_gl_bad:     .asciz "gl 12x"
@@ -398,6 +447,17 @@ str_eu_p_dl:        .asciz "ed_ui: parse dl"
 str_eu_p_c:         .asciz "ed_ui: parse c"
 str_eu_p_x:         .asciz "ed_ui: parse x"
 str_eu_p_v:         .asciz "ed_ui: parse v"
+str_eu_p_f_ci:      .asciz "ed_ui: parse f ci"
+str_eu_p_f_c0:      .asciz "ed_ui: parse f pat0"
+str_eu_p_f_cs:      .asciz "ed_ui: parse F cs"
+str_eu_p_f_sp:      .asciz "ed_ui: parse F lead sp"
+str_eu_p_f_empty:   .asciz "ed_ui: parse f empty"
+str_eu_fm_0:        .asciz "ed_ui: find_msg F"
+str_eu_fm_4:        .asciz "ed_ui: find_msg 4"
+str_eu_fm_2:        .asciz "ed_ui: find_msg 2"
+str_eu_fm_fwd:      .asciz "ed_ui: find_msg fwd"
+str_eu_fm_bwd:      .asciz "ed_ui: find_msg bwd"
+str_eu_fm_canary:   .asciz "ed_ui: find_msg canaries"
 str_eu_p_gl55:      .asciz "ed_ui: parse gl 55"
 str_eu_p_gl55_v:    .asciz "ed_ui: parse gl 55 val"
 str_eu_p_gl0:       .asciz "ed_ui: parse gl 0"
@@ -428,3 +488,4 @@ ed_ui_ut_lctrl:     .space ED_LCTRL_SIZE
 ed_ui_ut_cmd:       .space ED_CMD_SIZE
 
 TEST_GUARDED_BUF ed_ui_ut_out80, ED_UI_COLS
+TEST_GUARDED_BUF ed_ui_ut_fmsg, ED_FIND_MSG_BUF_SIZE

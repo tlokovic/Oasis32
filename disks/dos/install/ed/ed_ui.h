@@ -45,5 +45,9 @@
 #define ED_CMD_ID_COPY          8       /* c */
 #define ED_CMD_ID_CUT           9       /* x */
 #define ED_CMD_ID_PASTE         10      /* v */
+#define ED_CMD_ID_FIND_CI       11      /* f <pattern> (case-insensitive) */
+#define ED_CMD_ID_FIND_CS       12      /* F <pattern> (case-sensitive) */
+
+#define ED_FIND_MSG_BUF_SIZE    48      /* "Found match <u32> chars backward\0" */
 
 #endif /* OASIS32_ED_UI_H */

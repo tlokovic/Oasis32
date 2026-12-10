@@ -30,6 +30,10 @@
  *   - ed_view_sel_range(a0=view)                       -> a0=has_sel (0/1), a1=start, a2=end
  *   - ed_view_render_row_sel(a0=view, a1=line_start, a2=out_chars, a3=out_attr)
  *                                                      -> a0=next_line (or <0 err), a1=has_next
+ *   - ed_find_forward(a0=tbuf, a1=start_pos, a2=pat, a3=pat_len, a4=ci)
+ *                                                      -> a0=match_pos / ERR_EMPTY / <0 err
+ *   - ed_find_backward(a0=tbuf, a1=max_pos, a2=pat, a3=pat_len, a4=ci)
+ *                                                      -> a0=match_pos / ERR_EMPTY / <0 err
  *
  * Calling Convention (RISC-V ILP32):
  *   - Preserves s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls.
@@ -1211,3 +1215,307 @@ ed_view_render_row_sel:
     addi    sp, sp, 48
     ret
 .size ed_view_render_row_sel, . - ed_view_render_row_sel
+
+
+/* ============================================================================
+ * _ed_match_at(a0=tbuf, a1=pos, a2=pat, a3=pat_len, a4=ci) -> a0=1/0 or <0 err
+ * ============================================================================
+ * Internal helper: checks whether tbuf[pos .. pos+pat_len) matches pat[0..pat_len).
+ * Streams via `tbuf_peek_chunk` so cross-gap and paged backends work cleanly.
+ * ============================================================================ */
+.section .text._ed_match_at, "ax", @progbits
+.type   _ed_match_at, @function
+_ed_match_at:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4, 8(sp)
+
+    mv      s0, a0                          /* s0 = tbuf */
+    mv      s1, a1                          /* s1 = cur pos */
+    mv      s2, a2                          /* s2 = cur pat ptr */
+    mv      s3, a3                          /* s3 = remaining len */
+    mv      s4, a4                          /* s4 = case_insens */
+
+.Lema_chunk:
+    beqz    s3, .Lema_yes
+    mv      a0, s0
+    mv      a1, s1
+    call    tbuf_peek_chunk
+    bltz    a0, .Lema_ret                   /* propagate <0 error */
+    beqz    a0, .Lema_no
+
+    bleu    a0, s3, .Lema_n_ok
+    mv      a0, s3
+.Lema_n_ok:
+    mv      t0, a1                          /* chunk ptr */
+    mv      t1, a0                          /* count */
+    li      t5, 'A'
+    li      t6, 'Z'
+.Lema_cmp:
+    lbu     t2, 0(t0)
+    lbu     t3, 0(s2)
+    beq     t2, t3, .Lema_next_byte
+    beqz    s4, .Lema_no
+    /* Case-insensitive ASCII fold: 'A'..'Z' -> 'a'..'z' */
+    bltu    t2, t5, 1f
+    bgtu    t2, t6, 1f
+    addi    t2, t2, 32
+1:
+    bltu    t3, t5, 2f
+    bgtu    t3, t6, 2f
+    addi    t3, t3, 32
+2:
+    bne     t2, t3, .Lema_no
+
+.Lema_next_byte:
+    addi    t0, t0, 1
+    addi    s2, s2, 1
+    addi    t1, t1, -1
+    bnez    t1, .Lema_cmp
+
+    add     s1, s1, a0
+    sub     s3, s3, a0
+    j       .Lema_chunk
+
+.Lema_yes:
+    li      a0, 1
+    j       .Lema_ret
+.Lema_no:
+    li      a0, 0
+
+.Lema_ret:
+    lw      s4, 8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size _ed_match_at, . - _ed_match_at
+
+
+/* ============================================================================
+ * ed_find_forward(a0=tbuf, a1=start_pos, a2=pat, a3=pat_len, a4=ci)
+ *   -> a0=match_pos (>=0), ERR_EMPTY (-3), or <0 err
+ * ============================================================================
+ * Scans forward from `start_pos` for the first occurrence of `pat[0..pat_len)`.
+ * Uses `tbuf_peek_chunk` to scan for `pat[0]` at full speed before verifying
+ * the full pattern via `_ed_match_at`.
+ * ============================================================================ */
+.section .text.ed_find_forward, "ax", @progbits
+.global ed_find_forward
+.type   ed_find_forward, @function
+ed_find_forward:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+    sw      s4, 24(sp)
+    sw      s5, 20(sp)
+    sw      s6, 16(sp)
+
+    beqz    a3, .Leff_invalid
+    beqz    a2, .Leff_invalid
+
+    mv      s0, a0                          /* s0 = tbuf */
+    mv      s1, a1                          /* s1 = scan pos */
+    mv      s2, a2                          /* s2 = pat */
+    mv      s3, a3                          /* s3 = pat_len */
+    mv      s4, a4                          /* s4 = case_insens */
+
+    mv      a0, s0
+    call    tbuf_len
+    bltu    a0, s3, .Leff_not_found
+    sub     s5, a0, s3                      /* s5 = last_valid_start (inclusive) */
+    bgtu    s1, s5, .Leff_not_found
+
+    /* Pre-fold pat[0] for fast first-byte screening */
+    lbu     s6, 0(s2)
+    beqz    s4, .Leff_chunk
+    li      t0, 'A'
+    li      t1, 'Z'
+    bltu    s6, t0, .Leff_chunk
+    bgtu    s6, t1, .Leff_chunk
+    addi    s6, s6, 32
+
+.Leff_chunk:
+    bgtu    s1, s5, .Leff_not_found
+    mv      a0, s0
+    mv      a1, s1
+    call    tbuf_peek_chunk
+    bltz    a0, .Leff_ret                   /* propagate <0 error */
+    beqz    a0, .Leff_not_found
+
+    /* Clamp chunk scan to (s5 - s1 + 1) candidate starts */
+    sub     t0, s5, s1
+    addi    t0, t0, 1
+    bleu    a0, t0, .Leff_n_ok
+    mv      a0, t0
+.Leff_n_ok:
+    mv      t1, a1                          /* chunk ptr */
+    add     t2, a1, a0                      /* chunk end */
+    li      t4, 'A'
+    li      t5, 'Z'
+.Leff_scan:
+    bgeu    t1, t2, .Leff_next_chunk
+    lbu     t3, 0(t1)
+    beqz    s4, 1f
+    bltu    t3, t4, 1f
+    bgtu    t3, t5, 1f
+    addi    t3, t3, 32
+1:
+    beq     t3, s6, .Leff_candidate
+    addi    t1, t1, 1
+    j       .Leff_scan
+
+.Leff_candidate:
+    sub     t0, t1, a1                      /* offset in chunk */
+    add     s1, s1, t0                      /* candidate pos */
+    li      t0, 1
+    beq     s3, t0, .Leff_found             /* 1-byte pattern already matched! */
+
+    mv      a0, s0
+    mv      a1, s1
+    mv      a2, s2
+    mv      a3, s3
+    mv      a4, s4
+    call    _ed_match_at
+    bltz    a0, .Leff_ret
+    bnez    a0, .Leff_found
+
+    addi    s1, s1, 1
+    j       .Leff_chunk                     /* resume from s1 + 1 */
+
+.Leff_next_chunk:
+    add     s1, s1, a0
+    j       .Leff_chunk
+
+.Leff_found:
+    mv      a0, s1
+    j       .Leff_ret
+
+.Leff_not_found:
+    li      a0, ERR_EMPTY
+    j       .Leff_ret
+
+.Leff_invalid:
+    li      a0, ERR_INVALID_ARG
+
+.Leff_ret:
+    lw      s6, 16(sp)
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_find_forward, . - ed_find_forward
+
+
+/* ============================================================================
+ * ed_find_backward(a0=tbuf, a1=max_pos, a2=pat, a3=pat_len, a4=ci)
+ *   -> a0=match_pos (>=0), ERR_EMPTY (-3), or <0 err
+ * ============================================================================
+ * Searches backwards from `min(max_pos, doc_len - pat_len)` down to 0 for the
+ * nearest occurrence of `pat[0..pat_len)`.
+ * ============================================================================ */
+.section .text.ed_find_backward, "ax", @progbits
+.global ed_find_backward
+.type   ed_find_backward, @function
+ed_find_backward:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+    sw      s4, 24(sp)
+    sw      s5, 20(sp)
+
+    beqz    a3, .Lefb_invalid
+    beqz    a2, .Lefb_invalid
+
+    mv      s0, a0                          /* s0 = tbuf */
+    mv      s1, a1                          /* s1 = max_pos */
+    mv      s2, a2                          /* s2 = pat */
+    mv      s3, a3                          /* s3 = pat_len */
+    mv      s4, a4                          /* s4 = case_insens */
+
+    mv      a0, s0
+    call    tbuf_len
+    bltu    a0, s3, .Lefb_not_found
+    sub     t0, a0, s3                      /* last_valid_start */
+    bleu    s1, t0, 1f
+    mv      s1, t0                          /* clamp max_pos to last_valid_start */
+1:
+    /* Pre-fold pat[0] */
+    lbu     s5, 0(s2)
+    beqz    s4, .Lefb_loop
+    li      t0, 'A'
+    li      t1, 'Z'
+    bltu    s5, t0, .Lefb_loop
+    bgtu    s5, t1, .Lefb_loop
+    addi    s5, s5, 32
+
+.Lefb_loop:
+    mv      a0, s0
+    mv      a1, s1
+    call    tbuf_byte_at
+    bltz    a0, .Lefb_ret
+    beqz    s4, 2f
+    li      t0, 'A'
+    li      t1, 'Z'
+    bltu    a0, t0, 2f
+    bgtu    a0, t1, 2f
+    addi    a0, a0, 32
+2:
+    bne     a0, s5, .Lefb_dec
+    li      t0, 1
+    beq     s3, t0, .Lefb_found
+
+    mv      a0, s0
+    mv      a1, s1
+    mv      a2, s2
+    mv      a3, s3
+    mv      a4, s4
+    call    _ed_match_at
+    bltz    a0, .Lefb_ret
+    bnez    a0, .Lefb_found
+
+.Lefb_dec:
+    beqz    s1, .Lefb_not_found
+    addi    s1, s1, -1
+    j       .Lefb_loop
+
+.Lefb_found:
+    mv      a0, s1
+    j       .Lefb_ret
+
+.Lefb_not_found:
+    li      a0, ERR_EMPTY
+    j       .Lefb_ret
+
+.Lefb_invalid:
+    li      a0, ERR_INVALID_ARG
+
+.Lefb_ret:
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_find_backward, . - ed_find_backward

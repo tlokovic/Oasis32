@@ -12,9 +12,10 @@
  *   - ed_cmd_backspace(a0=cmd)                  -> a0=changed (0/1)
  *   - ed_cmd_delete(a0=cmd)                     -> a0=changed (0/1)
  *   - ed_cmd_render(a0=cmd, a1=out80)           -> a0=screen_cursor_col (2..79)
- *   - ed_cmd_parse(a0=cstr)                     -> a0=ED_CMD_ID_*, a1=arg_val
+ *   - ed_cmd_parse(a0=cstr)                     -> a0=ED_CMD_ID_*, a1=arg_val_or_ptr
  *   - ed_format_status(a0=out80, a1=fname_cstr, a2=dirty,
  *                      a3=line_1based, a4=col_1based, a5=msg_cstr) -> (void)
+ *   - ed_fmt_find_msg(a0=dst, a1=dist, a2=is_backward) -> (void)
  *
  * Calling Convention (RISC-V ILP32):
  *   - Preserves s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls.
@@ -359,6 +360,7 @@ ed_cmd_parse:
 
 .Lcp_word_end:
     sub     t3, a0, t2                      /* t3 = word_len */
+    mv      t6, a0                          /* t6 = byte right after word (for f/F) */
 
     /* Skip whitespace after command word to arg_p (a0) */
 .Lcp_skip_mid:
@@ -391,6 +393,10 @@ ed_cmd_parse:
     beq     t4, t1, .Lcp_cut
     li      t1, 'v'
     beq     t4, t1, .Lcp_paste
+    li      t1, 'f'
+    beq     t4, t1, .Lcp_find_ci
+    li      t1, 'F'
+    beq     t4, t1, .Lcp_find_cs
     j       .Lcp_unknown
 
 .Lcp_len2:
@@ -443,6 +449,21 @@ ed_cmd_parse:
 .Lcp_paste:
     bnez    t0, .Lcp_bad_arg
     li      a0, ED_CMD_ID_PASTE
+    ret
+
+/* --- `f <pattern>` / `F <pattern>` (pattern starts after single space/tab) --- */
+.Lcp_find_ci:
+    li      t4, ED_CMD_ID_FIND_CI
+    j       .Lcp_find_common
+.Lcp_find_cs:
+    li      t4, ED_CMD_ID_FIND_CS
+.Lcp_find_common:
+    lbu     t1, 0(t6)
+    beqz    t1, .Lcp_bad_arg                /* no separator after f/F */
+    addi    a1, t6, 1                       /* pattern starts after 1 space/tab */
+    lbu     t1, 0(a1)
+    beqz    t1, .Lcp_bad_arg                /* empty pattern */
+    mv      a0, t4
     ret
 
 /* --- `gl <positive decimal line number>` --- */
@@ -690,3 +711,56 @@ _ed_fmt_u32:
     addi    sp, sp, 16
     ret
 .size _ed_fmt_u32, . - _ed_fmt_u32
+
+
+/* ============================================================================
+ * ed_fmt_find_msg(a0=dst, a1=dist, a2=is_backward) -> (void)
+ * ============================================================================
+ * Formats "Found match <dist> chars forward" or "... backward" (NUL-terminated)
+ * into `dst` (caller provides >= ED_FIND_MSG_BUF_SIZE = 48 bytes).
+ * ============================================================================ */
+.section .text.ed_fmt_find_msg, "ax", @progbits
+.global ed_fmt_find_msg
+.type   ed_fmt_find_msg, @function
+ed_fmt_find_msg:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+
+    mv      s0, a1                          /* s0 = dist */
+    mv      s1, a2                          /* s1 = is_backward */
+
+    la      t0, .Lstr_fm_prefix
+1:
+    lbu     t1, 0(t0)
+    beqz    t1, 2f
+    sb      t1, 0(a0)
+    addi    t0, t0, 1
+    addi    a0, a0, 1
+    j       1b
+2:
+    mv      a1, s0
+    call    _ed_fmt_u32                     /* returns next dst in a0 */
+
+    la      t0, .Lstr_fm_fwd
+    beqz    s1, 3f
+    la      t0, .Lstr_fm_bwd
+3:
+    lbu     t1, 0(t0)
+    sb      t1, 0(a0)
+    addi    t0, t0, 1
+    addi    a0, a0, 1
+    bnez    t1, 3b
+
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_fmt_find_msg, . - ed_fmt_find_msg
+
+.section .rodata.ed_fmt_find_msg, "a", @progbits
+.Lstr_fm_prefix:    .asciz "Found match "
+.Lstr_fm_fwd:       .asciz " chars forward"
+.Lstr_fm_bwd:       .asciz " chars backward"

@@ -397,8 +397,36 @@ _start:
     la      a0, ed_cmd + ED_CMD_OFF_BUF
     call    ed_cmd_parse
     mv      s2, a0                              /* s2 = cmd_id */
-    mv      s3, a1                              /* s3 = arg_val */
+    mv      s3, a1                              /* s3 = arg_val or pat_ptr */
 
+    /* If f/F command, copy pattern out of ed_cmd BEFORE clearing ed_cmd! */
+    li      t0, ED_CMD_ID_FIND_CI
+    beq     s2, t0, .Lcmd_save_pat
+    li      t0, ED_CMD_ID_FIND_CS
+    bne     s2, t0, .Lcmd_clear_bar
+.Lcmd_save_pat:
+    la      t1, ed_search_pat
+    li      t2, 0
+1:
+    lbu     t3, 0(s3)
+    sb      t3, 0(t1)
+    beqz    t3, 2f
+    addi    s3, s3, 1
+    addi    t1, t1, 1
+    addi    t2, t2, 1
+    j       1b
+2:
+    la      t0, ed_search_len
+    sw      t2, 0(t0)
+    li      t0, ED_CMD_ID_FIND_CI
+    seqz    t3, zero
+    beq     s2, t0, 3f
+    li      t3, 0
+3:
+    la      t0, ed_search_ci
+    sw      t3, 0(t0)
+
+.Lcmd_clear_bar:
     la      a0, ed_cmd
     call    ed_cmd_clear
 
@@ -420,6 +448,10 @@ _start:
     beq     s2, t0, .Lcmd_do_cut
     li      t0, ED_CMD_ID_PASTE
     beq     s2, t0, .Lcmd_do_paste
+    li      t0, ED_CMD_ID_FIND_CI
+    beq     s2, t0, .Lcmd_do_find
+    li      t0, ED_CMD_ID_FIND_CS
+    beq     s2, t0, .Lcmd_do_find
     li      t0, ED_CMD_ID_BAD_ARG
     beq     s2, t0, .Lcmd_err_arg
 
@@ -519,6 +551,10 @@ _start:
     call    ed_paste_clip
     j       .Lcmd_ok_focus
 
+.Lcmd_do_find:
+    call    ed_find_cmd
+    j       .Lcmd_ok_focus
+
 .Lcmd_ok_focus:
 #if ED_CMD_ENTER_RETURNS_FOCUS
     la      t0, ed_focus
@@ -530,7 +566,7 @@ _start:
  * Edit-Window Input Dispatch (`ed_focus == ED_FOCUS_EDIT`)
  * ============================================================================ */
 .Ledit_dispatch:
-    /* Check Alt+Arrows (Undo / Redo) */
+    /* Check Alt+Arrows (Undo / Redo / Prev Match / Next Match) */
     andi    t0, s3, (KEY_MOD_LALT | KEY_MOD_RALT)
     beqz    t0, .Lchk_ctrl
 
@@ -538,6 +574,10 @@ _start:
     beq     s2, t1, .Lact_undo
     li      t1, KEY_RIGHT
     beq     s2, t1, .Lact_redo
+    li      t1, KEY_UP
+    beq     s2, t1, .Lact_find_prev
+    li      t1, KEY_DOWN
+    beq     s2, t1, .Lact_find_next
     j       .Lmaybe_redraw
 
 .Lchk_ctrl:
@@ -812,6 +852,14 @@ _start:
     mv      a1, s2
     call    ed_view_set_cursor
     j       .Lensure_and_redraw
+
+.Lact_find_prev:
+    call    ed_find_prev
+    j       .Lredraw
+
+.Lact_find_next:
+    call    ed_find_next
+    j       .Lredraw
 
 .Lmaybe_redraw:
     /* If a transient status message was cleared on this key, refresh bar */
@@ -1184,6 +1232,207 @@ ed_paste_clip:
 
 
 /* ============================================================================
+ * Search Helpers: ed_select_match / ed_find_cmd / ed_find_next / ed_find_prev
+ * ============================================================================ */
+.section .text.ed_select_match, "ax", @progbits
+.type   ed_select_match, @function
+/* a0 = match_pos, a1 = dist, a2 = is_backward */
+ed_select_match:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    mv      s0, a0                              /* s0 = match_pos */
+    /* Format status message: "Found match <dist> chars forward/backward" */
+    la      a0, ed_find_msg_buf
+    /* a1 = dist, a2 = is_backward */
+    call    ed_fmt_find_msg
+    la      t0, ed_find_msg_buf
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+    /* Select [match_pos, match_pos + ed_search_len) */
+    la      t0, ed_view
+    sw      s0, ED_VIEW_OFF_SEL_ANCHOR(t0)
+    la      t1, ed_search_len
+    lw      t1, 0(t1)
+    add     a1, s0, t1
+    la      a0, ed_view
+    call    ed_view_set_cursor
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_select_match, . - ed_select_match
+
+
+.section .text.ed_find_cmd, "ax", @progbits
+.type   ed_find_cmd, @function
+ed_find_cmd:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    la      t0, ed_view
+    lw      s0, ED_VIEW_OFF_CUR_POS(t0)         /* s0 = ref_pos */
+
+    /* 1. Try forward from cur_pos */
+    la      a0, ed_tbuf
+    mv      a1, s0
+    la      a2, ed_search_pat
+    la      t0, ed_search_len
+    lw      a3, 0(t0)
+    la      t0, ed_search_ci
+    lw      a4, 0(t0)
+    call    ed_find_forward
+    bltz    a0, .Lefc_try_bwd
+
+    sub     a1, a0, s0                          /* dist forward */
+    li      a2, 0
+    call    ed_select_match
+    j       .Lefc_ret
+
+.Lefc_try_bwd:
+    /* 2. Fallback: search backward from cur_pos - 1 */
+    beqz    s0, .Lefc_not_found
+    la      a0, ed_tbuf
+    addi    a1, s0, -1
+    la      a2, ed_search_pat
+    la      t0, ed_search_len
+    lw      a3, 0(t0)
+    la      t0, ed_search_ci
+    lw      a4, 0(t0)
+    call    ed_find_backward
+    bltz    a0, .Lefc_not_found
+
+    sub     a1, s0, a0                          /* dist backward */
+    li      a2, 1
+    call    ed_select_match
+    j       .Lefc_ret
+
+.Lefc_not_found:
+    la      t0, str_msg_not_found
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Lefc_ret:
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_find_cmd, . - ed_find_cmd
+
+
+.section .text.ed_find_next, "ax", @progbits
+.type   ed_find_next, @function
+ed_find_next:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    la      t0, ed_search_len
+    lw      t0, 0(t0)
+    beqz    t0, .Lefn_no_pat
+
+    la      a0, ed_view
+    call    ed_view_sel_range
+    bnez    a0, 1f
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+1:
+    mv      s0, a1                              /* s0 = ref_pos */
+    la      a0, ed_tbuf
+    addi    a1, s0, 1                           /* start strictly after ref_pos */
+    la      a2, ed_search_pat
+    la      t0, ed_search_len
+    lw      a3, 0(t0)
+    la      t0, ed_search_ci
+    lw      a4, 0(t0)
+    call    ed_find_forward
+    bltz    a0, .Lefn_none
+
+    sub     a1, a0, s0
+    li      a2, 0
+    call    ed_select_match
+    j       .Lefn_ret
+
+.Lefn_no_pat:
+    la      t0, str_msg_no_pat
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lefn_ret
+
+.Lefn_none:
+    la      t0, str_msg_no_next
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Lefn_ret:
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_find_next, . - ed_find_next
+
+
+.section .text.ed_find_prev, "ax", @progbits
+.type   ed_find_prev, @function
+ed_find_prev:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    la      t0, ed_search_len
+    lw      t0, 0(t0)
+    beqz    t0, .Lefp_no_pat
+
+    la      a0, ed_view
+    call    ed_view_sel_range
+    bnez    a0, 1f
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+1:
+    mv      s0, a1                              /* s0 = ref_pos */
+    beqz    s0, .Lefp_none
+
+    la      a0, ed_tbuf
+    addi    a1, s0, -1
+    la      a2, ed_search_pat
+    la      t0, ed_search_len
+    lw      a3, 0(t0)
+    la      t0, ed_search_ci
+    lw      a4, 0(t0)
+    call    ed_find_backward
+    bltz    a0, .Lefp_none
+
+    sub     a1, s0, a0
+    li      a2, 1
+    call    ed_select_match
+    j       .Lefp_ret
+
+.Lefp_no_pat:
+    la      t0, str_msg_no_pat
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lefp_ret
+
+.Lefp_none:
+    la      t0, str_msg_no_prev
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Lefp_ret:
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_find_prev, . - ed_find_prev
+
+
+/* ============================================================================
  * ed_render() -> (void)
  * ============================================================================
  * Renders rows 0..57 (edit viewport), row 58 (reverse-video status bar),
@@ -1415,6 +1664,10 @@ str_msg_pasted:     .asciz "Pasted"
 str_msg_no_sel:     .asciz "Nothing selected"
 str_msg_sel_big:    .asciz "Selection too large"
 str_msg_clip_empty: .asciz "Clipboard empty"
+str_msg_not_found:  .asciz "Pattern not found"
+str_msg_no_pat:     .asciz "No search pattern"
+str_msg_no_next:    .asciz "No next match"
+str_msg_no_prev:    .asciz "No previous match"
 
 
 /* ============================================================================
@@ -1455,3 +1708,9 @@ ed_hist_mem:        .space  ED_HIST_CAP
 ed_clip_len:        .space  4
 .balign 4
 ed_clip_buf:        .space  ED_CLIP_CAP
+.balign 4
+ed_search_len:      .space  4
+ed_search_ci:       .space  4
+ed_search_pat:      .space  80
+.balign 4
+ed_find_msg_buf:    .space  ED_FIND_MSG_BUF_SIZE
