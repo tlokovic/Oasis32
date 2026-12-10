@@ -505,7 +505,7 @@ str_ev_doc2:
 str_ev_glyphs:
     .byte   'A', '\t', 'B', '\r', 0x01, 0x7F, '\n', 'N', 'e', 'x', 't'
 
-str_ev_pass:         .asciz "ed_view unit tests (lines, nav, scroll, render, canaries)"
+str_ev_pass:         .asciz "Tier 1 (ed/ed_view): lines, nav, scroll, render, canaries"
 str_ev_tbuf_init:    .asciz "ed_view: tbuf_init"
 str_ev_init_null_v:  .asciz "ed_view: init null view"
 str_ev_init_null_tb: .asciz "ed_view: init null tbuf"
