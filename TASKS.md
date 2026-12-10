@@ -34,21 +34,6 @@ Code drift, doc/code mismatches, naming inconsistencies, and small non-behaviora
 
 ---
 
-## TEST_HARDENING: Assembly Test Suite Hardening & API Contract Alignment
-
-Remaining non-test-only / deferred items from the black-box audit of all 16 `*_test.S` files (all pure-test Priority 1, Priority 2, and Priority 3 items have been implemented and verified via `disks/test_suite`):
-
-- [x] **Resolve `path_resolve` aliasing contradiction** (`lib/path/src/path_test.S:471-534` vs. `docs/helpfiles/paths-api.txt:57-59`)
-  - **Decision:** Guarantee exact in-place aliasing (`dst_buf == base_abs_cstr` and/or `dst_buf == path_cstr`), matching `path_normalize`; forbid partial overlap. No `path.S` code change needed.
-  - Updated `docs/helpfiles/paths-api.txt`, `lib/path/include/path.h`, and `lib/path/src/path.S` comments (including stale `docs/Paths.md` references), and added absolute-path `dst == path` and `dst == base == path` aliasing tests in `path_test.S`.
-- [ ] **Create `lib/dos/include/dos_util.h` & document register/edge-case contracts:**
-  - Declare `oasis32_dos_util` functions (`dos_util_*`, `dos_validate_img_header` with symbolic status codes instead of magic `0..4`, `dos_cmdq_pop_line`) in `lib/dos/include/dos_util.h`.
-  - Document function register signatures and `out == NULL` dry-run modes in `disks/dos/install/ed/ed_ui.h` and `ed_view.h` (without freezing volatile status-bar column spacing).
-  - Align `lib/oafs/include/oafs.h` with `docs/helpfiles/oafs-format.txt` §6 (`OAFS_BLOCK_DATA_SIZE` / `OAFS_ENTRY_SIZE` are currently only in `oafs_internal.h`, forcing `oafs_sd_test.S` to duplicate them) and document `oafs_file_write` partial-write-on-`NO_SPACE` semantics in `docs/helpfiles/oafs-api.txt`.
-  - Document `str_eq` NULL handling, `str_copy`/`str_u32_to_dec` error & truncation guarantees, and adjacent-quote joining in `lib/strings/include/strings.h`; document byte-alignment support in `lib/font/include/font_format.h` / `font-format.txt`.
-
----
-
 ## DECOMPOSITION: Subsystem Decomposition & Testability (Opportunistic)
 
 Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):

@@ -13,7 +13,7 @@
  *   - Errors : Reuses ERR_OK (0), ERR_INVALID_ARG (-2), ERR_IO (-5),
  *              ERR_NO_DEVICE (-6) from abi/bios_abi.h, plus OAFS_ERR_* below.
  *
- * Reference: docs/Filesystem.md §9
+ * Reference: docs/helpfiles/oafs-format.txt, docs/helpfiles/oafs-api.txt
  * ============================================================================
  */
 
@@ -25,6 +25,15 @@
  * ---------------------------------------------------------------------------- */
 #define OAFS_DISK_SIZE              1040
 #define OAFS_FILE_SIZE              16
+
+/* ----------------------------------------------------------------------------
+ * Public On-Disk Format & Geometry Constants (`help oafs-format` §6)
+ * ---------------------------------------------------------------------------- */
+#define OAFS_MAGIC                  0x5346414F  /* "OAFS" (little-endian) */
+#define OAFS_VERSION                1
+#define OAFS_BLOCK_HEADER_SIZE      16
+#define OAFS_BLOCK_DATA_SIZE        496         /* 512 - OAFS_BLOCK_HEADER_SIZE */
+#define OAFS_ENTRY_SIZE             64
 
 /* ----------------------------------------------------------------------------
  * Public Volume & Directory Limits

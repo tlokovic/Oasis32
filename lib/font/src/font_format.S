@@ -5,7 +5,7 @@
  * Pure leaf helpers for validating and writing `.font` v1 headers.
  * Byte-wise accesses are used so unaligned caller buffers never trap.
  *
- * Reference: docs/FontFormat.md, lib/font/include/font_format.h
+ * Reference: docs/helpfiles/font-format.txt, lib/font/include/font_format.h
  * ============================================================================
  */
 

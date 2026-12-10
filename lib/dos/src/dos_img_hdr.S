@@ -17,6 +17,7 @@
 #include "abi/memory_map.h"
 #include "abi/boot_header.h"
 #include "dos_abi.h"
+#include "dos_util.h"
 
 /* ----------------------------------------------------------------------------
  * dos_validate_img_header(a0 = hdr_ptr, a1 = file_size, a2 = is_exe)
@@ -27,8 +28,10 @@
  *   a2 = is_exe    (0 = boot image "OA32", non-zero = DOS executable "OAEX")
  *
  * Returns:
- *   a0 = 0 (OK), 1 (bad magic), 2 (bad size), 3 (bad load range), 4 (bad entry)
- *   When a0 == 0:
+ *   a0 = DOS_IMG_HDR_OK (0), DOS_IMG_HDR_BAD_MAGIC (1),
+ *        DOS_IMG_HDR_BAD_SIZE (2), DOS_IMG_HDR_BAD_RANGE (3),
+ *        or DOS_IMG_HDR_BAD_ENTRY (4)
+ *   When a0 == DOS_IMG_HDR_OK:
  *     a1 = load_addr
  *     a2 = entry_addr
  *     a3 = payload_size
@@ -99,22 +102,22 @@ dos_validate_img_header:
     mv      a2, t2
     mv      a3, t3
     mv      a4, t4
-    li      a0, 0
+    li      a0, DOS_IMG_HDR_OK
     ret
 
 .Lvih_bad_magic:
-    li      a0, 1
+    li      a0, DOS_IMG_HDR_BAD_MAGIC
     ret
 
 .Lvih_bad_size:
-    li      a0, 2
+    li      a0, DOS_IMG_HDR_BAD_SIZE
     ret
 
 .Lvih_bad_range:
-    li      a0, 3
+    li      a0, DOS_IMG_HDR_BAD_RANGE
     ret
 
 .Lvih_bad_entry:
-    li      a0, 4
+    li      a0, DOS_IMG_HDR_BAD_ENTRY
     ret
 .size dos_validate_img_header, . - dos_validate_img_header

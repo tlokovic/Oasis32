@@ -4,7 +4,7 @@
  * ============================================================================
  * Internal to lib/oafs/src/ only. Not exposed to library consumers.
  *
- * Reference: docs/Filesystem.md §3-§6, §8, §9.1-§9.2
+ * Reference: docs/helpfiles/oafs-format.txt, docs/helpfiles/oafs-api.txt
  * ============================================================================
  */
 
@@ -12,15 +12,6 @@
 #define OASIS32_LIB_OAFS_INTERNAL_H
 
 #include "oafs.h"
-
-/* ----------------------------------------------------------------------------
- * On-Disk Layout Constants
- * ---------------------------------------------------------------------------- */
-#define OAFS_MAGIC                  0x5346414F  /* "OAFS" (little-endian) */
-#define OAFS_VERSION                1
-#define OAFS_BLOCK_HEADER_SIZE      16
-#define OAFS_BLOCK_DATA_SIZE        496
-#define OAFS_ENTRY_SIZE             64
 
 /* ----------------------------------------------------------------------------
  * Superblock Field Offsets (at `disk->super_lba`, 512 bytes)

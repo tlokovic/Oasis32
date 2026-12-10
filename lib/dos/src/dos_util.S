@@ -239,7 +239,7 @@ str_du_no_match_sfx:    .asciz "'\n"
  *   Standard thin entry driver for `/dos/bin/*` file utilities:
  *   allocates `oafs_disk` (1040 B) + `cwd_buf` (256 B) on the stack, queries
  *   `DOS_GET_CWD`, opens the user OasisFS volume (`DOS_USER_FS_SUPER_LBA`),
- *   and invokes `impl_fn(disk, cwd, argc, argv, dos_util_console_puts)`.
+ *   and invokes `impl_fn(disk, cwd, argc, argv, &dos_util_default_ops)`.
  * ============================================================================ */
 .section .text.dos_util_run_tool, "ax", @progbits
 .global dos_util_run_tool

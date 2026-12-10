@@ -4,6 +4,37 @@
  * ============================================================================
  * Zero BIOS, DOS, OAFS, or VRAM dependencies; zero `.bss` state.
  * Safe for `#include` in `.S` assembly and Tier 1 unit tests (`ed_ui_test.S`).
+ *
+ * Calling Convention (RISC-V ILP32):
+ *   - Inputs : a0-a5; preserves s0-s11, sp, gp, tp; 16-byte aligned sp.
+ *
+ * Functions (`ed_ui.S`):
+ *   ed_focus_feed(a0 = state_ptr, a1 = key_event)
+ *       -> a0 = ED_LCTRL_ACT_*, a1 = key_event (valid for PASS / TOGGLE_AND_EV)
+ *   ed_cmd_clear(a0 = cmd) -> (void)
+ *   ed_cmd_insert(a0 = cmd, a1 = ch) -> a0 = changed (0/1)
+ *   ed_cmd_backspace(a0 = cmd) -> a0 = changed (0/1)
+ *   ed_cmd_delete(a0 = cmd) -> a0 = changed (0/1)
+ *   ed_cmd_render(a0 = cmd, a1 = out80) -> a0 = screen_cursor_col (2..79)
+ *       Writes exactly 80 bytes ("> " + cmd text + space padding) to `out80`.
+ *   ed_cmd_parse(a0 = cstr) -> a0 = ED_CMD_ID_*, a1 = arg_val_or_ptr
+ *       For GOTO_LINE: a1 = 1-based line number.
+ *       For FIND_CI / FIND_CS: a1 = pointer to non-empty pattern inside `cstr`.
+ *   ed_format_status(a0 = out80, a1 = fname_cstr, a2 = status_mode,
+ *                    a3 = line_1based, a4 = col_1based, a5 = msg_cstr_or_0)
+ *       -> (void)
+ *       Writes exactly 80 bytes to `out80` (`status_mode` is ED_STATUS_*).
+ *       When `msg_cstr_or_0 != 0`, displays the transient status message
+ *       instead of the filename/mode banner; exact column padding is an
+ *       internal layout detail.
+ *   ed_fmt_find_msg(a0 = dst, a1 = dist, a2 = is_backward) -> (void)
+ *       Writes NUL-terminated find-match message into `dst` (size >=
+ *       ED_FIND_MSG_BUF_SIZE).
+ *   ed_hist_init(a0 = hist) -> (void)
+ *   ed_hist_reset(a0 = hist) -> (void)
+ *   ed_hist_push(a0 = hist, a1 = cstr) -> a0 = pushed (0/1)
+ *   ed_hist_up(a0 = hist, a1 = cmd) -> a0 = changed (0/1)
+ *   ed_hist_down(a0 = hist, a1 = cmd) -> a0 = changed (0/1)
  * ============================================================================
  */
 

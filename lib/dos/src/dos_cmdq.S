@@ -11,6 +11,8 @@
  * ============================================================================
  */
 
+#include "dos_util.h"
+
 /* ----------------------------------------------------------------------------
  * dos_cmdq_pop_line(a0 = buf, a1 = len, a2 = out_cmd, a3 = out_cap)
  *
@@ -104,7 +106,7 @@ dos_cmdq_pop_line:
 .Lcq_copy_done:
     add     t4, a2, t2
     sb      zero, 0(t4)
-    li      a0, 1
+    li      a0, DOS_CMDQ_POP_OK
     mv      a1, t5
     ret
 
@@ -112,7 +114,7 @@ dos_cmdq_pop_line:
     beqz    a3, 1f
     sb      zero, 0(a2)
 1:
-    li      a0, -1
+    li      a0, DOS_CMDQ_POP_TOO_LONG
     mv      a1, t5
     ret
 
@@ -120,7 +122,7 @@ dos_cmdq_pop_line:
     beqz    a3, 2f
     sb      zero, 0(a2)
 2:
-    li      a0, 0
+    li      a0, DOS_CMDQ_POP_EMPTY
     mv      a1, a1                          /* next_off = len */
     ret
 .size dos_cmdq_pop_line, . - dos_cmdq_pop_line

@@ -11,8 +11,10 @@
  * Functions provided by `oasis32_font` (`lib/font/src/font_format.S`):
  *   - font_validate_buf(a0 = buf_ptr, a1 = len) -> a0 (ERR_OK / ERR_INVALID_ARG)
  *   - font_write_header(a0 = dst_ptr)           -> a0 (ERR_OK / ERR_INVALID_ARG)
+ *   Both helpers perform strictly byte-wise accesses and accept arbitrary
+ *   byte-aligned (unaligned) caller buffers without trapping.
  *
- * Reference: docs/FontFormat.md
+ * Reference: docs/helpfiles/font-format.txt
  * ============================================================================
  */
 

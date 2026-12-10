@@ -15,6 +15,7 @@
 #include "abi/bios_abi.h"
 #include "abi/boot_header.h"
 #include "dos_abi.h"
+#include "dos_util.h"
 #include "oafs.h"
 #include "path.h"
 #include "test_harness.h"
@@ -223,7 +224,7 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_boot_ok
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_OK, str_lbl_ih_boot_ok
     TEST_ASSERT_EQ_IMM a1, USER_RAM_BASE, str_lbl_ih_boot_la
     TEST_ASSERT_EQ_IMM a2, USER_RAM_BASE + 4, str_lbl_ih_boot_ea
     TEST_ASSERT_EQ_IMM a3, 128, str_lbl_ih_boot_sz
@@ -234,7 +235,7 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE + 128 + 4096
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_boot_bundle
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_OK, str_lbl_ih_boot_bundle
 
     /* 5.2b Boot image non-zero reserved bytes (offsets 20..31) accepted */
     li      t0, 0xDEADBEEF
@@ -245,29 +246,29 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_boot_rsv
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_OK, str_lbl_ih_boot_rsv
     sw      zero, 20(s0)
     sw      zero, 24(s0)
     sw      zero, 28(s0)
 
-    /* 5.3 Boot image wrong magic ("OAEX") -> 1 */
+    /* 5.3 Boot image wrong magic ("OAEX") -> DOS_IMG_HDR_BAD_MAGIC */
     li      t0, DOS_EXE_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
     mv      a0, s0
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_ih_boot_magic
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_MAGIC, str_lbl_ih_boot_magic
     li      t0, BOOT_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
 
-    /* 5.4 Boot image payload_size == 0 -> 2; file_size == 32 -> 2 */
+    /* 5.4 Boot image payload_size == 0 / file_size == 32 -> BAD_SIZE */
     sw      zero, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
     mv      a0, s0
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_sz0
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_boot_sz0
 
     li      t0, 128
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
@@ -275,16 +276,16 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_fs32
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_boot_fs32
 
-    /* 5.5 Boot image 32-bit wrap-around: payload_size = 0xFFFFFFE0 & 0xFFFFFFFF -> 2 */
+    /* 5.5 Boot image 32-bit wrap-around -> BAD_SIZE */
     li      t0, 0xFFFFFFE0
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
     mv      a0, s0
     li      a1, 64
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_wrap1
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_boot_wrap1
 
     li      t0, 0xFFFFFFFF
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
@@ -292,9 +293,9 @@ test_dos_util_unit:
     li      a1, 0xFFFFFFFF
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_boot_wrap2
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_boot_wrap2
 
-    /* 5.6 Boot image load_addr out of range -> 3 */
+    /* 5.6 Boot image load_addr out of range -> BAD_RANGE */
     li      t0, 128
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
     li      t0, USER_RAM_BASE - 4
@@ -303,7 +304,7 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_boot_rng_lo
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_RANGE, str_lbl_ih_boot_rng_lo
 
     li      t0, USER_STACK_TOP - 64
     sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
@@ -311,9 +312,9 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_boot_rng_hi
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_RANGE, str_lbl_ih_boot_rng_hi
 
-    /* 5.7 Boot image entry_addr odd / == USER_STACK_TOP -> 4 */
+    /* 5.7 Boot image entry_addr odd / == USER_STACK_TOP -> BAD_ENTRY */
     li      t0, USER_RAM_BASE
     sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
     li      t0, USER_RAM_BASE + 1
@@ -322,7 +323,7 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_boot_ent_odd
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_ENTRY, str_lbl_ih_boot_ent_odd
 
     li      t0, USER_STACK_TOP
     sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
@@ -330,7 +331,7 @@ test_dos_util_unit:
     li      a1, BOOT_HEADER_SIZE + 128
     li      a2, 0
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_boot_ent_hi
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_ENTRY, str_lbl_ih_boot_ent_hi
 
     /* 5.8 Valid DOS executable ("OAEX", exact size) + verify all a1..a4 outputs */
     mv      a0, s0
@@ -350,7 +351,7 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_exe_ok
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_OK, str_lbl_ih_exe_ok
     TEST_ASSERT_EQ_IMM a1, DOS_EXE_RAM_BASE, str_lbl_ih_exe_la
     TEST_ASSERT_EQ_IMM a2, DOS_EXE_RAM_BASE + 8, str_lbl_ih_exe_ea
     TEST_ASSERT_EQ_IMM a3, 256, str_lbl_ih_exe_sz
@@ -365,29 +366,29 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_exe_rsv
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_OK, str_lbl_ih_exe_rsv
     sw      zero, 20(s0)
     sw      zero, 24(s0)
     sw      zero, 28(s0)
 
-    /* 5.9 DOS exe wrong magic ("OA32") -> 1 */
+    /* 5.9 DOS exe wrong magic ("OA32") -> BAD_MAGIC */
     li      t0, BOOT_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
     mv      a0, s0
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_ih_exe_magic
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_MAGIC, str_lbl_ih_exe_magic
     li      t0, DOS_EXE_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
 
-    /* 5.10 DOS exe bad sizes: payload_size==0, truncated, trailing, 32-bit wrap -> 2 */
+    /* 5.10 DOS exe bad sizes: payload_size==0, truncated, trailing, wrap -> BAD_SIZE */
     sw      zero, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
     mv      a0, s0
     li      a1, DOS_EXE_HEADER_SIZE
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_sz0
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_exe_sz0
 
     li      t0, 256
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
@@ -395,13 +396,13 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 255
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_trunc
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_exe_trunc
 
     mv      a0, s0
     li      a1, DOS_EXE_HEADER_SIZE + 257
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_trail
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_exe_trail
 
     li      t0, 0xFFFFFFE0
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
@@ -409,7 +410,7 @@ test_dos_util_unit:
     li      a1, 0
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_wrap1
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_exe_wrap1
 
     li      t0, 0xFFFFFFFC
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
@@ -417,9 +418,9 @@ test_dos_util_unit:
     li      a1, 28
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_wrap2
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_exe_wrap2
 
-    /* 5.11 DOS exe load_addr out of range (isolated from entry_addr) -> 3 */
+    /* 5.11 DOS exe load_addr out of range (isolated from entry_addr) -> BAD_RANGE */
     mv      a0, s0
     li      a1, BOOT_HEADER_SIZE
     call    test_memzero
@@ -435,9 +436,9 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_exe_rng_dos
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_RANGE, str_lbl_ih_exe_rng_dos
 
-    /* Upper-RAM overflow: load_addr + payload_size > USER_STACK_TOP -> 3 */
+    /* Upper-RAM overflow: load_addr + payload_size > USER_STACK_TOP -> BAD_RANGE */
     li      t0, USER_STACK_TOP - 64
     sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
     li      t0, USER_STACK_TOP - 60
@@ -446,9 +447,9 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_exe_rng_hi
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_RANGE, str_lbl_ih_exe_rng_hi
 
-    /* 5.12 DOS exe entry_addr invalid (odd, == load_end, < load_addr) -> 4 */
+    /* 5.12 DOS exe entry_addr invalid (odd, == load_end, < load_addr) -> BAD_ENTRY */
     li      t0, DOS_EXE_RAM_BASE
     sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
     li      t0, DOS_EXE_RAM_BASE + 1
@@ -457,7 +458,7 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_exe_ent_odd
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_ENTRY, str_lbl_ih_exe_ent_odd
 
     li      t0, DOS_EXE_RAM_BASE + 256
     sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
@@ -465,7 +466,7 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_exe_ent_end
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_ENTRY, str_lbl_ih_exe_ent_end
 
     li      t0, DOS_EXE_RAM_BASE - 2
     sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
@@ -473,7 +474,7 @@ test_dos_util_unit:
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_exe_ent_lo
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_ENTRY, str_lbl_ih_exe_ent_lo
 
     mv      a0, s0
     li      a1, BOOT_HEADER_SIZE
@@ -494,16 +495,16 @@ test_dos_util_unit:
     mv      a2, s0
     li      a3, 16
     TEST_CALL dos_cmdq_pop_line
-    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_cq_empty_rc
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_POP_EMPTY, str_lbl_cq_empty_rc
     TEST_ASSERT_EQ_IMM a1, 0, str_lbl_cq_empty_off
 
-    /* 6.2 Whitespace-only lines -> (0, len) */
+    /* 6.2 Whitespace-only lines -> (DOS_CMDQ_POP_EMPTY, len) */
     la      a0, str_cq_ws_only
     li      a1, 9
     mv      a2, s0
     li      a3, 16
     TEST_CALL dos_cmdq_pop_line
-    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_cq_ws_rc
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_POP_EMPTY, str_lbl_cq_ws_rc
     TEST_ASSERT_EQ_IMM a1, 9, str_lbl_cq_ws_off
 
     /* 6.3 Leading blanks + CRLF + 2nd line without trailing '\n' (len 18) */
@@ -512,7 +513,7 @@ test_dos_util_unit:
     mv      a2, s0
     li      a3, 16
     TEST_CALL dos_cmdq_pop_line
-    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_cq_m1_rc
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_POP_OK, str_lbl_cq_m1_rc
     TEST_ASSERT_EQ_IMM a1, 10, str_lbl_cq_m1_off
     mv      a0, s0
     la      a1, str_cq_exp_ls
@@ -526,20 +527,20 @@ test_dos_util_unit:
     mv      a2, s0
     li      a3, 16
     TEST_CALL dos_cmdq_pop_line
-    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_cq_m2_rc
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_POP_OK, str_lbl_cq_m2_rc
     TEST_ASSERT_EQ_IMM a1, 8, str_lbl_cq_m2_off
     mv      a0, s0
     la      a1, str_cq_exp_pwd
     la      a2, str_lbl_cq_m2_str
     call    test_assert_streq
 
-    /* 6.4 Exact capacity fit (len 15 with cap 16) -> 1; overflow (len 16) -> -1 */
+    /* 6.4 Exact capacity fit (len 15 with cap 16) -> OK; overflow (len 16) -> TOO_LONG */
     la      a0, str_cq_15
     li      a1, 15
     mv      a2, s0
     li      a3, 16
     TEST_CALL dos_cmdq_pop_line
-    TEST_ASSERT_EQ_IMM a0, 1, str_lbl_cq_fit_rc
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_POP_OK, str_lbl_cq_fit_rc
     TEST_ASSERT_EQ_IMM a1, 15, str_lbl_cq_fit_off
     mv      a0, s0
     la      a1, str_cq_15_z
@@ -551,7 +552,7 @@ test_dos_util_unit:
     mv      a2, s0
     li      a3, 16
     TEST_CALL dos_cmdq_pop_line
-    TEST_ASSERT_EQ_IMM a0, -1, str_lbl_cq_ovf_rc
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_POP_TOO_LONG, str_lbl_cq_ovf_rc
 
     mv      a0, s0
     li      a1, 16

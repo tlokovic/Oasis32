@@ -117,6 +117,11 @@ oafs_file_write
   Inputs:   a0 = file, a1 = src_ptr, a2 = len
   Outputs:  a0 = bytes_written (== len) or < 0
   Notes:    Overwrites at cursor and appends blocks as needed; flushes sync.
+            Writes proceed block-by-block. If OAFS_ERR_NO_SPACE occurs
+            mid-write, already-flushed bytes remain written (with file->cursor
+            and head.prev_lba updated to a consistent state) and a0 returns
+            OAFS_ERR_NO_SPACE (not the partial byte count); callers can
+            inspect oafs_file_tell / oafs_file_stat or truncate to recover.
 
 oafs_file_seek
   Inputs:   a0 = file, a1 = offset (signed int32_t),

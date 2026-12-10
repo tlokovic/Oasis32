@@ -62,7 +62,8 @@ a corrupt or truncated file never leaves the display half-updated.
 
 - lib/font (oasis32_font): provides font_format.h (#define constants safe
   for .S assembly) and pure buffer helpers (font_validate_buf,
-  font_write_header).
+  font_write_header). Both helpers use strictly byte-wise accesses and
+  accept arbitrary byte-aligned (unaligned) buffers without trapping.
 - /dos/bin/font (`help font`): loads a .font file or resets to CP437.
 - /dos/bin/fontedit (`help fontedit`): interactive 8x8 bitmap font editor.
 

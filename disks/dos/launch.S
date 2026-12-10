@@ -20,6 +20,7 @@
  */
 
 #include "dos_defs.h"
+#include "dos_util.h"
 #include "abi/boot_header.h"
 #include "oafs.h"
 #include "path.h"
@@ -160,11 +161,11 @@ dos_launch_boot_image:
     li      a2, 0                       /* 0 = boot image ("OA32") */
     call    dos_validate_img_header
     beqz    a0, 1f
-    li      t0, 1
+    li      t0, DOS_IMG_HDR_BAD_MAGIC
     beq     a0, t0, .Llo_bad_magic
-    li      t0, 2
+    li      t0, DOS_IMG_HDR_BAD_SIZE
     beq     a0, t0, .Llo_bad_size
-    li      t0, 3
+    li      t0, DOS_IMG_HDR_BAD_RANGE
     beq     a0, t0, .Llo_bad_range
     j       .Llo_bad_entry
 1:
@@ -446,11 +447,11 @@ dos_launch_exe:
     li      a2, 1                       /* 1 = DOS executable ("OAEX") */
     call    dos_validate_img_header
     beqz    a0, 1f
-    li      t0, 1
+    li      t0, DOS_IMG_HDR_BAD_MAGIC
     beq     a0, t0, .Lx_bad_magic
-    li      t0, 2
+    li      t0, DOS_IMG_HDR_BAD_SIZE
     beq     a0, t0, .Lx_bad_size
-    li      t0, 3
+    li      t0, DOS_IMG_HDR_BAD_RANGE
     beq     a0, t0, .Lx_bad_range
     j       .Lx_bad_entry
 1:
