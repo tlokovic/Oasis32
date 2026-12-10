@@ -67,6 +67,7 @@ A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB ex
 - [ ] **Milestone 5 — Find & match navigation:** Extract & Tier-1-test forward/backward `tbuf_peek_chunk` pattern search; wire `f <pattern>` and `Alt+Up` / `Alt+Down` match navigation + selection.
 - [ ] **Milestone 6 — Command history:** Add DOS-style circular command history in the command bar (`Up`/`Down` to recall previous commands, preserving current draft), with Tier 1 unit tests.
 - [ ] **Milestone 7 — Docs & polish:** Finalize RAM budget/edge cases, add `docs/helpfiles/` entry, and update `commands.txt` / `toc.txt`. *(Mouse support deferred to a future milestone.)*
+- [ ] **Milestone 8 — Read-only mode & subsume `page`:** Add `--readonly` flag to `ed`, delete `page` entirely, and update `help` to command-queue-chain to `ed --readonly <file>`.
 
 ---
 
