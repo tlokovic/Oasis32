@@ -385,6 +385,12 @@ ed_cmd_parse:
     beq     t4, t1, .Lcp_save
     li      t1, 'q'
     beq     t4, t1, .Lcp_quit
+    li      t1, 'c'
+    beq     t4, t1, .Lcp_copy
+    li      t1, 'x'
+    beq     t4, t1, .Lcp_cut
+    li      t1, 'v'
+    beq     t4, t1, .Lcp_paste
     j       .Lcp_unknown
 
 .Lcp_len2:
@@ -425,6 +431,18 @@ ed_cmd_parse:
 .Lcp_del_line:
     bnez    t0, .Lcp_bad_arg
     li      a0, ED_CMD_ID_DEL_LINE
+    ret
+.Lcp_copy:
+    bnez    t0, .Lcp_bad_arg
+    li      a0, ED_CMD_ID_COPY
+    ret
+.Lcp_cut:
+    bnez    t0, .Lcp_bad_arg
+    li      a0, ED_CMD_ID_CUT
+    ret
+.Lcp_paste:
+    bnez    t0, .Lcp_bad_arg
+    li      a0, ED_CMD_ID_PASTE
     ret
 
 /* --- `gl <positive decimal line number>` --- */

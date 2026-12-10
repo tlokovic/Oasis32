@@ -231,6 +231,18 @@ test_ed_ui_unit:
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_DEL_LINE, str_eu_p_dl
 
+    la      a0, str_cmd_c
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_COPY, str_eu_p_c
+
+    la      a0, str_cmd_x
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_CUT, str_eu_p_x
+
+    la      a0, str_cmd_v
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_PASTE, str_eu_p_v
+
     la      a0, str_cmd_gl55
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_GOTO_LINE, str_eu_p_gl55
@@ -333,6 +345,9 @@ str_cmd_s:          .asciz "  s  "
 str_cmd_q:          .asciz "q"
 str_cmd_qq:         .asciz "qq"
 str_cmd_dl:         .asciz "dl"
+str_cmd_c:          .asciz "c"
+str_cmd_x:          .asciz "x"
+str_cmd_v:          .asciz "v"
 str_cmd_gl55:       .asciz " gl   55  "
 str_cmd_gl0:        .asciz "gl 0"
 str_cmd_gl_bad:     .asciz "gl 12x"
@@ -380,6 +395,9 @@ str_eu_p_s:         .asciz "ed_ui: parse s"
 str_eu_p_q:         .asciz "ed_ui: parse q"
 str_eu_p_qq:        .asciz "ed_ui: parse qq"
 str_eu_p_dl:        .asciz "ed_ui: parse dl"
+str_eu_p_c:         .asciz "ed_ui: parse c"
+str_eu_p_x:         .asciz "ed_ui: parse x"
+str_eu_p_v:         .asciz "ed_ui: parse v"
 str_eu_p_gl55:      .asciz "ed_ui: parse gl 55"
 str_eu_p_gl55_v:    .asciz "ed_ui: parse gl 55 val"
 str_eu_p_gl0:       .asciz "ed_ui: parse gl 0"

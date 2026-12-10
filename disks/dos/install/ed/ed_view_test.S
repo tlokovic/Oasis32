@@ -36,6 +36,9 @@ test_ed_view_unit:
     mv      a0, s2
     li      a1, ED_UT_OUT_CAP
     call    test_canary_init
+    la      a0, ed_ut_attr
+    li      a1, ED_UT_OUT_CAP
+    call    test_canary_init
 
     /* Initialize tbuf */
     mv      a0, s0
@@ -547,7 +550,92 @@ test_ed_view_unit:
     TEST_CALL ed_pos_to_line_col
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_plc_oob
 
-    /* Verify output buffer canaries untouched */
+    /* ------------------------------------------------------------------------
+     * 8. Selection helpers & ed_view_render_row_sel (forward, backward, hscroll)
+     *    Doc: "alpha\nb\ncharlie\n" (L0=[0..6), L1=[6..8), L2=[8..16))
+     * ------------------------------------------------------------------------ */
+    mv      a0, s1
+    mv      a1, s0
+    li      a2, 4
+    li      a3, 8
+    TEST_CALL ed_view_init
+
+    /* Initially no selection */
+    mv      a0, s1
+    TEST_CALL ed_view_sel_range
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_sel_none
+
+    /* Anchor at 2 ('p'), move cur to 7 ('\n' of L1) -> forward [2, 7) */
+    mv      a0, s1
+    li      a1, 2
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_sel_begin
+    /* Zero-width (anchor == cur) -> has_sel == 0 */
+    mv      a0, s1
+    TEST_CALL ed_view_sel_range
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_sel_zero
+
+    mv      a0, s1
+    li      a1, 7
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_sel_range
+    TEST_ASSERT_EQ_IMM a0, 1, str_ev_sel_fwd_has
+    TEST_ASSERT_EQ_IMM a1, 2, str_ev_sel_fwd_s
+    TEST_ASSERT_EQ_IMM a2, 7, str_ev_sel_fwd_e
+
+    /* Render L0 ("alpha\n", [0..6)) with sel [2, 7): cols 0..1=0, 2..5=1 (incl '\n'), 6..7=0 */
+    mv      a0, s1
+    li      a1, 0
+    mv      a2, s2
+    la      a3, ed_ut_attr
+    TEST_CALL ed_view_render_row_sel
+    TEST_ASSERT_EQ_IMM a0, 6, str_ev_sel_r0_next
+    la      t1, ed_ut_attr
+    lbu     t0, 1(t1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_sel_a1
+    lbu     t0, 2(t1)
+    TEST_ASSERT_EQ_IMM t0, 1, str_ev_sel_a2
+    lbu     t0, 5(t1)
+    TEST_ASSERT_EQ_IMM t0, 1, str_ev_sel_a5_nl
+    lbu     t0, 6(t1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_sel_a6
+
+    /* Backward selection: anchor=7, cur=1 -> [1, 7) */
+    mv      a0, s1
+    TEST_CALL ed_view_sel_clear
+    mv      a0, s1
+    li      a1, 7
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_sel_begin
+    mv      a0, s1
+    li      a1, 1
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_sel_range
+    TEST_ASSERT_EQ_IMM a0, 1, str_ev_sel_bwd_has
+    TEST_ASSERT_EQ_IMM a1, 1, str_ev_sel_bwd_s
+    TEST_ASSERT_EQ_IMM a2, 7, str_ev_sel_bwd_e
+
+    /* Clear selection -> all attrs 0 */
+    mv      a0, s1
+    TEST_CALL ed_view_sel_clear
+    mv      a0, s1
+    li      a1, 0
+    mv      a2, s2
+    la      a3, ed_ut_attr
+    TEST_CALL ed_view_render_row_sel
+    la      t1, ed_ut_attr
+    lbu     t0, 2(t1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_sel_clr_a2
+
+    /* Verify output & attr buffer canaries untouched */
+    la      a0, ed_ut_attr
+    li      a1, ED_UT_OUT_CAP
+    la      a2, str_ev_canary_attr
+    call    test_canary_check
     mv      a0, s2
     li      a1, ED_UT_OUT_CAP
     la      a2, str_ev_canary_out
@@ -679,6 +767,21 @@ str_ev_plc11_c:      .asciz "ed_view: pos_to_lc 11 col"
 str_ev_plc16_l:      .asciz "ed_view: pos_to_lc 16 line"
 str_ev_plc16_c:      .asciz "ed_view: pos_to_lc 16 col"
 str_ev_plc_oob:      .asciz "ed_view: pos_to_lc oob"
+str_ev_sel_none:     .asciz "ed_view: sel none"
+str_ev_sel_zero:     .asciz "ed_view: sel zero-width"
+str_ev_sel_fwd_has:  .asciz "ed_view: sel fwd has"
+str_ev_sel_fwd_s:    .asciz "ed_view: sel fwd start"
+str_ev_sel_fwd_e:    .asciz "ed_view: sel fwd end"
+str_ev_sel_r0_next:  .asciz "ed_view: sel r0 next"
+str_ev_sel_a1:       .asciz "ed_view: sel attr[1]=0"
+str_ev_sel_a2:       .asciz "ed_view: sel attr[2]=1"
+str_ev_sel_a5_nl:    .asciz "ed_view: sel attr[5]=1 (nl)"
+str_ev_sel_a6:       .asciz "ed_view: sel attr[6]=0"
+str_ev_sel_bwd_has:  .asciz "ed_view: sel bwd has"
+str_ev_sel_bwd_s:    .asciz "ed_view: sel bwd start"
+str_ev_sel_bwd_e:    .asciz "ed_view: sel bwd end"
+str_ev_sel_clr_a2:   .asciz "ed_view: sel clear attr"
+str_ev_canary_attr:  .asciz "ed_view: attr buffer canaries"
 
 
 /* ============================================================================
@@ -699,3 +802,4 @@ ed_ut_hist_mem:
     .space  ED_UT_HIST_CAP
 
 TEST_GUARDED_BUF ed_ut_out, ED_UT_OUT_CAP
+TEST_GUARDED_BUF ed_ut_attr, ED_UT_OUT_CAP

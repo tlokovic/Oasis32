@@ -42,5 +42,8 @@
 #define ED_CMD_ID_QUIT_FORCE    5       /* qq */
 #define ED_CMD_ID_DEL_LINE      6       /* dl */
 #define ED_CMD_ID_GOTO_LINE     7       /* gl <line_1based> */
+#define ED_CMD_ID_COPY          8       /* c */
+#define ED_CMD_ID_CUT           9       /* x */
+#define ED_CMD_ID_PASTE         10      /* v */
 
 #endif /* OASIS32_ED_UI_H */

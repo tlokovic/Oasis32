@@ -50,6 +50,7 @@
 /* Tunable RAM budget (out of 392 KB DOS executable window) */
 #define ED_TEXT_CAP                 262144      /* 256 KB text slab */
 #define ED_HIST_CAP                 65536       /*  64 KB undo/redo ring */
+#define ED_CLIP_CAP                 32768       /*  32 KB clipboard buffer */
 #define ED_IO_BUF_SIZE              512         /* File load chunk buffer */
 
 #define ED_STATUS_ROW               58
@@ -403,6 +404,12 @@ _start:
     beq     s2, t0, .Lcmd_do_del_line
     li      t0, ED_CMD_ID_GOTO_LINE
     beq     s2, t0, .Lcmd_do_goto
+    li      t0, ED_CMD_ID_COPY
+    beq     s2, t0, .Lcmd_do_copy
+    li      t0, ED_CMD_ID_CUT
+    beq     s2, t0, .Lcmd_do_cut
+    li      t0, ED_CMD_ID_PASTE
+    beq     s2, t0, .Lcmd_do_paste
     li      t0, ED_CMD_ID_BAD_ARG
     beq     s2, t0, .Lcmd_err_arg
 
@@ -467,6 +474,8 @@ _start:
     la      t1, ed_dirty
     sw      t0, 0(t1)
     la      a0, ed_view
+    call    ed_view_sel_clear
+    la      a0, ed_view
     mv      a1, s3
     call    ed_view_set_cursor
     la      a0, ed_view
@@ -478,11 +487,26 @@ _start:
     mv      a1, s3                              /* 1-based target line */
     call    ed_line_offset
     bltz    a0, .Lcmd_ok_focus
-    mv      a1, a0
+    mv      s3, a0
     la      a0, ed_view
+    call    ed_view_sel_clear
+    la      a0, ed_view
+    mv      a1, s3
     call    ed_view_set_cursor
     la      a0, ed_view
     call    ed_view_ensure_visible
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_copy:
+    call    ed_copy_sel
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_cut:
+    call    ed_cut_sel
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_paste:
+    call    ed_paste_clip
     j       .Lcmd_ok_focus
 
 .Lcmd_ok_focus:
@@ -602,46 +626,62 @@ _start:
     call    ed_view_scroll_cols
     j       .Lredraw
 
-/* --- Cursor Navigation --- */
+/* --- Cursor Navigation (Shift starts/extends selection; plain clears) --- */
 .Lact_left:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     call    ed_view_move_left
     j       .Lensure_and_redraw
 
 .Lact_right:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     call    ed_view_move_right
     j       .Lensure_and_redraw
 
 .Lact_up:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     li      a1, -1
     call    ed_view_move_lines
     j       .Lensure_and_redraw
 
 .Lact_down:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     li      a1, 1
     call    ed_view_move_lines
     j       .Lensure_and_redraw
 
 .Lact_home:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     call    ed_view_move_home
     j       .Lensure_and_redraw
 
 .Lact_end:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     call    ed_view_move_end
     j       .Lensure_and_redraw
 
 .Lact_pgup:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     li      a1, -ED_PAGE_STEP
     call    ed_view_move_lines
     j       .Lensure_and_redraw
 
 .Lact_pgdn:
+    mv      a0, s3
+    call    ed_nav_prep_sel
     la      a0, ed_view
     li      a1, ED_PAGE_STEP
     call    ed_view_move_lines
@@ -659,6 +699,9 @@ _start:
     j       .Lredraw
 
 .Lact_backspace:
+    la      a0, ed_view
+    call    ed_view_sel_range
+    bnez    a0, .Lact_del_sel
     la      t0, ed_view
     lw      s2, ED_VIEW_OFF_CUR_POS(t0)
     beqz    s2, .Lensure_and_redraw
@@ -679,6 +722,9 @@ _start:
     j       .Lensure_and_redraw
 
 .Lact_delete:
+    la      a0, ed_view
+    call    ed_view_sel_range
+    bnez    a0, .Lact_del_sel
     la      a0, ed_tbuf
     call    tbuf_len
     la      t0, ed_view
@@ -700,17 +746,44 @@ _start:
     call    ed_view_set_cursor
     j       .Lensure_and_redraw
 
+/* Shared Backspace/Delete path when a selection [a1, a2) is active */
+.Lact_del_sel:
+    mv      s2, a1                              /* s2 = sel_start */
+    sub     s3, a2, a1                          /* s3 = sel_len */
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+    la      a0, ed_tbuf
+    call    tbuf_checkpoint
+    la      a0, ed_tbuf
+    mv      a1, s2
+    mv      a2, s3
+    call    tbuf_delete
+    bltz    a0, .Lredraw
+    la      a0, ed_view
+    call    ed_view_sel_clear
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    mv      a1, s2
+    call    ed_view_set_cursor
+    j       .Lensure_and_redraw
+
 .Lact_undo:
     la      t0, ed_view
     lw      a1, ED_VIEW_OFF_CUR_POS(t0)
     la      a0, ed_tbuf
     call    tbuf_undo
     bnez    a0, .Lmaybe_redraw                  /* TBUF_UNDO_EMPTY or <0 */
+    mv      s2, a1                              /* save out_curspos */
+    la      a0, ed_view
+    call    ed_view_sel_clear
     li      t0, 1
     la      t1, ed_dirty
     sw      t0, 0(t1)
     la      a0, ed_view
-    call    ed_view_set_cursor                  /* a1 = out_curspos */
+    mv      a1, s2
+    call    ed_view_set_cursor
     j       .Lensure_and_redraw
 
 .Lact_redo:
@@ -719,11 +792,15 @@ _start:
     la      a0, ed_tbuf
     call    tbuf_redo
     bnez    a0, .Lmaybe_redraw                  /* TBUF_UNDO_EMPTY or <0 */
+    mv      s2, a1                              /* save out_curspos */
+    la      a0, ed_view
+    call    ed_view_sel_clear
     li      t0, 1
     la      t1, ed_dirty
     sw      t0, 0(t1)
     la      a0, ed_view
-    call    ed_view_set_cursor                  /* a1 = out_curspos */
+    mv      a1, s2
+    call    ed_view_set_cursor
     j       .Lensure_and_redraw
 
 .Lmaybe_redraw:
@@ -788,24 +865,70 @@ _start:
 
 
 /* ============================================================================
+ * ed_nav_prep_sel(a0=mods) -> (void)
+ * ============================================================================ */
+.section .text.ed_nav_prep_sel, "ax", @progbits
+.type   ed_nav_prep_sel, @function
+ed_nav_prep_sel:
+    andi    t0, a0, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    la      a0, ed_view
+    bnez    t0, 1f
+    tail    ed_view_sel_clear
+1:
+    tail    ed_view_sel_begin
+.size ed_nav_prep_sel, . - ed_nav_prep_sel
+
+
+/* ============================================================================
  * ed_insert_char(a0=byte) -> (void)
+ * ============================================================================
+ * If a selection is active, replaces it with `byte` in a single atomic
+ * `tbuf_checkpoint` batch; otherwise inserts `byte` at `cur_pos`.
  * ============================================================================ */
 .section .text.ed_insert_char, "ax", @progbits
 .type   ed_insert_char, @function
 ed_insert_char:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-    sw      s0, 8(sp)
-    sw      s1, 4(sp)
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
 
     mv      s0, a0                              /* s0 = byte */
     la      t0, ed_view
-    lw      s1, ED_VIEW_OFF_CUR_POS(t0)         /* s1 = cur_pos */
+    lw      s1, ED_VIEW_OFF_CUR_POS(t0)         /* s1 = orig cur_pos (for cp) */
+
+    la      a0, ed_view
+    call    ed_view_sel_range
+    beqz    a0, .Leic_no_sel
+
+    /* Replace active selection [a1, a2) in one undo batch */
+    mv      s2, a1                              /* s2 = sel_start */
+    sub     s3, a2, a1                          /* s3 = sel_len */
 
     la      a0, ed_tbuf
     mv      a1, s1
     call    tbuf_checkpoint
 
+    la      a0, ed_tbuf
+    mv      a1, s2
+    mv      a2, s3
+    call    tbuf_delete
+    bltz    a0, .Leic_ret
+
+    la      a0, ed_view
+    call    ed_view_sel_clear
+
+    mv      s1, s2                              /* insert at sel_start */
+    j       .Leic_do_ins
+
+.Leic_no_sel:
+    la      a0, ed_tbuf
+    mv      a1, s1
+    call    tbuf_checkpoint
+
+.Leic_do_ins:
     la      a0, ed_tbuf
     mv      a1, s1
     mv      a2, s0
@@ -830,12 +953,224 @@ ed_insert_char:
     sw      t0, 0(t1)
 
 .Leic_ret:
-    lw      s1, 4(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_insert_char, . - ed_insert_char
+
+
+/* ============================================================================
+ * ed_copy_sel() / ed_cut_sel() / ed_paste_clip()
+ * ============================================================================ */
+.section .text.ed_copy_sel, "ax", @progbits
+.type   ed_copy_sel, @function
+ed_copy_sel:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    la      a0, ed_view
+    call    ed_view_sel_range
+    beqz    a0, .Lecs_none
+    sub     s0, a2, a1                          /* s0 = sel_len */
+    li      t0, ED_CLIP_CAP
+    bgtu    s0, t0, .Lecs_too_big
+
+    la      a0, ed_tbuf
+    /* a1 = sel_start */
+    la      a2, ed_clip_buf
+    mv      a3, s0
+    call    tbuf_read
+    bltz    a0, .Lecs_ret
+
+    la      t0, ed_clip_len
+    sw      s0, 0(t0)
+    la      t0, str_msg_copied
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lecs_ret
+
+.Lecs_none:
+    la      t0, str_msg_no_sel
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lecs_ret
+
+.Lecs_too_big:
+    la      t0, str_msg_sel_big
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Lecs_ret:
     lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
-.size ed_insert_char, . - ed_insert_char
+.size ed_copy_sel, . - ed_copy_sel
+
+
+.section .text.ed_cut_sel, "ax", @progbits
+.type   ed_cut_sel, @function
+ed_cut_sel:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+
+    la      a0, ed_view
+    call    ed_view_sel_range
+    beqz    a0, .Lexs_none
+    mv      s0, a1                              /* s0 = sel_start */
+    sub     s1, a2, a1                          /* s1 = sel_len */
+    li      t0, ED_CLIP_CAP
+    bgtu    s1, t0, .Lexs_too_big
+
+    la      a0, ed_tbuf
+    mv      a1, s0
+    la      a2, ed_clip_buf
+    mv      a3, s1
+    call    tbuf_read
+    bltz    a0, .Lexs_ret
+    la      t0, ed_clip_len
+    sw      s1, 0(t0)
+
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+    la      a0, ed_tbuf
+    call    tbuf_checkpoint
+
+    la      a0, ed_tbuf
+    mv      a1, s0
+    mv      a2, s1
+    call    tbuf_delete
+    bltz    a0, .Lexs_ret
+
+    la      a0, ed_view
+    call    ed_view_sel_clear
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    mv      a1, s0
+    call    ed_view_set_cursor
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+
+    la      t0, str_msg_cut
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lexs_ret
+
+.Lexs_none:
+    la      t0, str_msg_no_sel
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lexs_ret
+
+.Lexs_too_big:
+    la      t0, str_msg_sel_big
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Lexs_ret:
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_cut_sel, . - ed_cut_sel
+
+
+.section .text.ed_paste_clip, "ax", @progbits
+.type   ed_paste_clip, @function
+ed_paste_clip:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+
+    la      t0, ed_clip_len
+    lw      s0, 0(t0)                           /* s0 = clip_len */
+    beqz    s0, .Lepc_empty
+
+    la      a0, ed_view
+    call    ed_view_sel_range
+    mv      s1, a0                              /* s1 = has_sel */
+    mv      s2, a1                              /* s2 = sel_start (if has_sel) */
+    sub     s3, a2, a1                          /* s3 = sel_len (0 if !has_sel) */
+    bnez    s1, 1f
+    la      t0, ed_view
+    lw      s2, ED_VIEW_OFF_CUR_POS(t0)         /* ins_pos = cur_pos */
+    li      s3, 0
+1:
+    /* Atomic capacity pre-check: free + sel_len >= clip_len */
+    la      a0, ed_tbuf
+    call    tbuf_free
+    add     t0, a0, s3
+    bltu    t0, s0, .Lepc_full
+
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+    la      a0, ed_tbuf
+    call    tbuf_checkpoint
+
+    beqz    s1, .Lepc_ins
+    la      a0, ed_tbuf
+    mv      a1, s2
+    mv      a2, s3
+    call    tbuf_delete
+    bltz    a0, .Lepc_ret
+    la      a0, ed_view
+    call    ed_view_sel_clear
+
+.Lepc_ins:
+    la      a0, ed_tbuf
+    mv      a1, s2
+    la      a2, ed_clip_buf
+    mv      a3, s0
+    call    tbuf_insert
+    bltz    a0, .Lepc_full
+
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    add     a1, s2, s0
+    call    ed_view_set_cursor
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+
+    la      t0, str_msg_pasted
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lepc_ret
+
+.Lepc_empty:
+    la      t0, str_msg_clip_empty
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lepc_ret
+
+.Lepc_full:
+    la      t0, str_msg_buf_full
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Lepc_ret:
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_paste_clip, . - ed_paste_clip
 
 
 /* ============================================================================
@@ -857,12 +1192,12 @@ ed_render:
     sw      s4, 8(sp)
     sw      s5, 4(sp)
 
-    /* 1. Render rows 0..57 directly into VIDEO_TEXT_BUF_BASE */
+    /* 1. Render rows 0..57 directly into VIDEO_TEXT_BUF_BASE & VIDEO_TEXT_ATTR_BASE */
     la      t0, ed_view
     lw      s0, ED_VIEW_OFF_TOP_POS(t0)         /* s0 = cur line_pos */
-    lw      s1, ED_VIEW_OFF_VIEW_COL(t0)        /* s1 = view_col */
+    li      s1, VIDEO_TEXT_ATTR_BASE            /* s1 = dst attr row ptr */
     li      s2, 0                               /* s2 = row (0..57) */
-    li      s3, VIDEO_TEXT_BUF_BASE             /* s3 = dst row ptr */
+    li      s3, VIDEO_TEXT_BUF_BASE             /* s3 = dst char row ptr */
     li      s4, 1                               /* s4 = has_more_lines */
     li      s5, ED_VIEW_DEFAULT_ROWS
 
@@ -870,12 +1205,11 @@ ed_render:
     bgeu    s2, s5, .Ler_status
     beqz    s4, .Ler_blank_row
 
-    la      a0, ed_tbuf
+    la      a0, ed_view
     mv      a1, s0
-    mv      a2, s1
-    li      a3, ED_VIEW_DEFAULT_COLS
-    mv      a4, s3
-    call    ed_view_render_row
+    mv      a2, s3
+    mv      a3, s1
+    call    ed_view_render_row_sel
     bltz    a0, .Ler_blank_row
     mv      s0, a0                              /* next line_start */
     mv      s4, a1                              /* has_next */
@@ -883,15 +1217,19 @@ ed_render:
 
 .Ler_blank_row:
     mv      t0, s3
+    mv      t3, s1
     addi    t1, s3, ED_VIEW_DEFAULT_COLS
     li      t2, ' '
 1:
     sb      t2, 0(t0)
+    sb      zero, 0(t3)
     addi    t0, t0, 1
+    addi    t3, t3, 1
     bltu    t0, t1, 1b
 
 .Ler_next_row:
     addi    s3, s3, ED_VIEW_DEFAULT_COLS
+    addi    s1, s1, ED_VIEW_DEFAULT_COLS
     addi    s2, s2, 1
     j       .Ler_row_loop
 
@@ -1061,6 +1399,12 @@ str_msg_dirty_quit: .asciz "s to save or qq to discard changes"
 str_msg_unknown:    .asciz "Unknown command"
 str_msg_bad_arg:    .asciz "Invalid argument"
 str_msg_buf_full:   .asciz "Buffer full"
+str_msg_copied:     .asciz "Copied"
+str_msg_cut:        .asciz "Cut"
+str_msg_pasted:     .asciz "Pasted"
+str_msg_no_sel:     .asciz "Nothing selected"
+str_msg_sel_big:    .asciz "Selection too large"
+str_msg_clip_empty: .asciz "Clipboard empty"
 
 
 /* ============================================================================
@@ -1097,3 +1441,7 @@ ed_io_buf:          .space  ED_IO_BUF_SIZE
 ed_text_mem:        .space  ED_TEXT_CAP
 .balign 4
 ed_hist_mem:        .space  ED_HIST_CAP
+.balign 4
+ed_clip_len:        .space  4
+.balign 4
+ed_clip_buf:        .space  ED_CLIP_CAP

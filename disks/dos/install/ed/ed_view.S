@@ -25,6 +25,11 @@
  *   - ed_view_cursor_screen(a0=view)                   -> a0=vis (0/1 or <0 err), a1=row, a2=col
  *   - ed_view_render_row(a0=tbuf, a1=line_start, a2=view_col, a3=cols, a4=out)
  *                                                      -> a0=next_line (or <0 err), a1=has_next
+ *   - ed_view_sel_clear(a0=view)                       -> (void)
+ *   - ed_view_sel_begin(a0=view)                       -> (void)
+ *   - ed_view_sel_range(a0=view)                       -> a0=has_sel (0/1), a1=start, a2=end
+ *   - ed_view_render_row_sel(a0=view, a1=line_start, a2=out_chars, a3=out_attr)
+ *                                                      -> a0=next_line (or <0 err), a1=has_next
  *
  * Calling Convention (RISC-V ILP32):
  *   - Preserves s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls.
@@ -54,6 +59,8 @@ ed_view_init:
     sw      zero, ED_VIEW_OFF_DESIRED_COL(a0)
     sw      a2, ED_VIEW_OFF_ROWS(a0)
     sw      a3, ED_VIEW_OFF_COLS(a0)
+    li      t0, ED_SEL_NONE
+    sw      t0, ED_VIEW_OFF_SEL_ANCHOR(a0)
     li      a0, ERR_OK
     ret
 
@@ -1044,3 +1051,163 @@ ed_view_render_row:
     addi    sp, sp, 48
     ret
 .size ed_view_render_row, . - ed_view_render_row
+
+
+/* ============================================================================
+ * ed_view_sel_clear(a0=view) -> (void)
+ * ============================================================================ */
+.section .text.ed_view_sel_clear, "ax", @progbits
+.global ed_view_sel_clear
+.type   ed_view_sel_clear, @function
+ed_view_sel_clear:
+    li      t0, ED_SEL_NONE
+    sw      t0, ED_VIEW_OFF_SEL_ANCHOR(a0)
+    ret
+.size ed_view_sel_clear, . - ed_view_sel_clear
+
+
+/* ============================================================================
+ * ed_view_sel_begin(a0=view) -> (void)
+ * ============================================================================
+ * Anchors a selection at `cur_pos` if no selection is currently anchored.
+ * ============================================================================ */
+.section .text.ed_view_sel_begin, "ax", @progbits
+.global ed_view_sel_begin
+.type   ed_view_sel_begin, @function
+ed_view_sel_begin:
+    lw      t0, ED_VIEW_OFF_SEL_ANCHOR(a0)
+    li      t1, ED_SEL_NONE
+    bne     t0, t1, 1f
+    lw      t2, ED_VIEW_OFF_CUR_POS(a0)
+    sw      t2, ED_VIEW_OFF_SEL_ANCHOR(a0)
+1:
+    ret
+.size ed_view_sel_begin, . - ed_view_sel_begin
+
+
+/* ============================================================================
+ * ed_view_sel_range(a0=view) -> a0=has_sel (0/1), a1=sel_start, a2=sel_end
+ * ============================================================================
+ * Returns ordered selection range [sel_start, sel_end) if non-empty.
+ * ============================================================================ */
+.section .text.ed_view_sel_range, "ax", @progbits
+.global ed_view_sel_range
+.type   ed_view_sel_range, @function
+ed_view_sel_range:
+    lw      t0, ED_VIEW_OFF_SEL_ANCHOR(a0)
+    li      t1, ED_SEL_NONE
+    beq     t0, t1, .Levsr_none
+    lw      t2, ED_VIEW_OFF_CUR_POS(a0)
+    beq     t0, t2, .Levsr_none
+
+    bltu    t0, t2, .Levsr_fwd
+    mv      a1, t2                          /* cur < anchor */
+    mv      a2, t0
+    li      a0, 1
+    ret
+
+.Levsr_fwd:
+    mv      a1, t0                          /* anchor < cur */
+    mv      a2, t2
+    li      a0, 1
+    ret
+
+.Levsr_none:
+    li      a0, 0
+    li      a1, 0
+    li      a2, 0
+    ret
+.size ed_view_sel_range, . - ed_view_sel_range
+
+
+/* ============================================================================
+ * ed_view_render_row_sel(a0=view, a1=line_start, a2=out_chars, a3=out_attr)
+ *   -> a0=next_line_start (or <0 err), a1=has_next (0/1)
+ * ============================================================================
+ * Renders one logical line into `out_chars[0..cols-1]` via `ed_view_render_row`
+ * and populates `out_attr[0..cols-1]` with 0 (NORMAL) or 1 (REVERSE) for any
+ * byte offset in [line_start, line_end + has_nl) that falls inside the active
+ * selection [sel_start, sel_end).
+ * ============================================================================ */
+.section .text.ed_view_render_row_sel, "ax", @progbits
+.global ed_view_render_row_sel
+.type   ed_view_render_row_sel, @function
+ed_view_render_row_sel:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+    sw      s4, 24(sp)
+    sw      s5, 20(sp)
+    sw      s6, 16(sp)
+
+    mv      s0, a0                          /* s0 = view */
+    mv      s1, a1                          /* s1 = line_start */
+    mv      s2, a3                          /* s2 = out_attr */
+
+    /* 1. Render characters via ed_view_render_row */
+    mv      a4, a2                          /* out_chars */
+    lw      a0, ED_VIEW_OFF_TBUF(s0)
+    /* a1 already = line_start */
+    lw      a2, ED_VIEW_OFF_VIEW_COL(s0)
+    lw      a3, ED_VIEW_OFF_COLS(s0)
+    call    ed_view_render_row
+    bltz    a0, .Levrrs_ret
+    mv      s3, a0                          /* s3 = next_line_start (= line_end + has_nl) */
+    mv      s4, a1                          /* s4 = has_next */
+
+    beqz    s2, .Levrrs_done                /* out_attr == NULL -> skip */
+
+    /* 2. Query active selection */
+    mv      a0, s0
+    call    ed_view_sel_range               /* a0=has_sel, a1=sel_start, a2=sel_end */
+    lw      t0, ED_VIEW_OFF_COLS(s0)        /* t0 = cols */
+    beqz    a0, .Levrrs_fill_norm
+
+    /* Clamp selection interval to this row's byte span [line_start, next_line_start)
+     * and horizontal window [row_vis_start, row_vis_start + cols). */
+    lw      t1, ED_VIEW_OFF_VIEW_COL(s0)
+    add     t2, s1, t1                      /* t2 = byte_pos at screen col 0 */
+    li      t3, 0                           /* t3 = col index (0..cols-1) */
+
+.Levrrs_attr_loop:
+    bgeu    t3, t0, .Levrrs_done
+    li      t4, 0                           /* default NORMAL */
+    bgeu    t2, s3, .Levrrs_store_attr      /* past line_end + has_nl -> NORMAL */
+    bltu    t2, a1, .Levrrs_store_attr      /* before sel_start -> NORMAL */
+    bgeu    t2, a2, .Levrrs_store_attr      /* at/after sel_end -> NORMAL */
+    li      t4, 1                           /* REVERSE */
+.Levrrs_store_attr:
+    add     t5, s2, t3
+    sb      t4, 0(t5)
+    addi    t2, t2, 1
+    addi    t3, t3, 1
+    j       .Levrrs_attr_loop
+
+.Levrrs_fill_norm:
+    li      t3, 0
+.Levrrs_norm_loop:
+    bgeu    t3, t0, .Levrrs_done
+    add     t5, s2, t3
+    sb      zero, 0(t5)
+    addi    t3, t3, 1
+    j       .Levrrs_norm_loop
+
+.Levrrs_done:
+    mv      a0, s3
+    mv      a1, s4
+
+.Levrrs_ret:
+    lw      s6, 16(sp)
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_view_render_row_sel, . - ed_view_render_row_sel
