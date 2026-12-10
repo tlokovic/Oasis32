@@ -492,6 +492,244 @@ test_ed_ui_unit:
     la      a2, str_eu_canary
     call    test_canary_check
 
+    /* ------------------------------------------------------------------------
+     * 5. Command-bar history (`ed_hist_*`): non-wrapping Up/Down, draft,
+     *    dedup, ring wrap-around (> 16 entries), 77-char clamp, and canaries
+     * ------------------------------------------------------------------------ */
+    la      s2, ed_ui_ut_hist
+    mv      a0, s2
+    li      a1, ED_HIST_SIZE
+    call    test_canary_init
+
+    mv      a0, s2
+    TEST_CALL ed_hist_init
+
+    /* Empty history: Up and Down are no-ops */
+    mv      a0, s1
+    TEST_CALL ed_cmd_clear
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_emp_up
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_down
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_emp_dn
+
+    /* Skip empty / whitespace-only; keep typos; skip consecutive dup only */
+    mv      a0, s2
+    la      a1, str_h_empty
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_p_emp
+
+    mv      a0, s2
+    la      a1, str_cmd_empty
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_p_ws
+
+    mv      a0, s2
+    la      a1, str_h_c1
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_p1
+
+    mv      a0, s2
+    la      a1, str_h_c1
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_p1_dup
+
+    mv      a0, s2
+    la      a1, str_h_bad
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_p2_bad
+
+    mv      a0, s2
+    la      a1, str_h_c1
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_p3_nondup
+
+    /* Seed live draft "f draft" with cursor in middle (cur = 2) */
+    mv      a0, s1
+    TEST_CALL ed_cmd_clear
+    la      t0, str_h_draft
+.Leu_h_seed:
+    lbu     t1, 0(t0)
+    beqz    t1, .Leu_h_seed_done
+    addi    sp, sp, -16
+    sw      t0, 0(sp)
+    mv      a0, s1
+    mv      a1, t1
+    TEST_CALL ed_cmd_insert
+    lw      t0, 0(sp)
+    addi    sp, sp, 16
+    addi    t0, t0, 1
+    j       .Leu_h_seed
+.Leu_h_seed_done:
+    li      t0, 2
+    sw      t0, ED_CMD_OFF_CUR(s1)
+
+    /* Up 3x: "gl 10" -> "badcmd ???" -> "gl 10", then 4th Up clamps (0) */
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_u1
+    addi    a0, s1, ED_CMD_OFF_BUF
+    la      a1, str_h_c1
+    la      a2, str_eu_h_u1_str
+    call    test_assert_streq
+    lw      t0, ED_CMD_OFF_CUR(s1)
+    TEST_ASSERT_EQ_IMM t0, 5, str_eu_h_u1_cur
+
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_u2
+    addi    a0, s1, ED_CMD_OFF_BUF
+    la      a1, str_h_bad
+    la      a2, str_eu_h_u2_str
+    call    test_assert_streq
+
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_u3
+    addi    a0, s1, ED_CMD_OFF_BUF
+    la      a1, str_h_c1
+    la      a2, str_eu_h_u3_str
+    call    test_assert_streq
+
+    /* Clamps at oldest (no wrap) */
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_u4_clamp
+
+    /* Down 3x: "badcmd ???" -> "gl 10" -> restored draft "f draft", 4th clamps */
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_down
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_d1
+    addi    a0, s1, ED_CMD_OFF_BUF
+    la      a1, str_h_bad
+    la      a2, str_eu_h_d1_str
+    call    test_assert_streq
+
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_down
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_d2
+    addi    a0, s1, ED_CMD_OFF_BUF
+    la      a1, str_h_c1
+    la      a2, str_eu_h_d2_str
+    call    test_assert_streq
+
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_down
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_d3
+    addi    a0, s1, ED_CMD_OFF_BUF
+    la      a1, str_h_draft
+    la      a2, str_eu_h_d3_str
+    call    test_assert_streq
+    lw      t0, ED_CMD_OFF_CUR(s1)
+    TEST_ASSERT_EQ_IMM t0, 7, str_eu_h_d3_cur
+
+    /* Clamps at live draft (no wrap) */
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_down
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_d4_clamp
+
+    /* ed_hist_reset exits browsing back to live */
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_rst_u
+    mv      a0, s2
+    TEST_CALL ed_hist_reset
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_down
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_rst_dn
+
+    /* Ring wrap-around: push 20 distinct entries ("c00".."c19"), verify 16 survive
+     * ("c19".."c04") and Up clamps at "c04" without wrapping */
+    mv      a0, s2
+    TEST_CALL ed_hist_init
+    addi    sp, sp, -16
+    li      t1, 0
+.Leu_h_wrap_push:
+    li      t2, 20
+    bgeu    t1, t2, .Leu_h_wrap_chk
+    li      t0, 'c'
+    sb      t0, 0(sp)
+    li      t3, 10
+    divu    t4, t1, t3
+    remu    t5, t1, t3
+    addi    t4, t4, '0'
+    addi    t5, t5, '0'
+    sb      t4, 1(sp)
+    sb      t5, 2(sp)
+    sb      zero, 3(sp)
+    sw      t1, 8(sp)
+    mv      a0, s2
+    mv      a1, sp
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_wp_ok
+    lw      t1, 8(sp)
+    addi    t1, t1, 1
+    j       .Leu_h_wrap_push
+
+.Leu_h_wrap_chk:
+    mv      a0, s1
+    TEST_CALL ed_cmd_clear
+    li      t1, 19                          /* expected index: 19 down to 4 */
+.Leu_h_wrap_up:
+    li      t2, 4
+    bltu    t1, t2, .Leu_h_wrap_clamp
+    sw      t1, 8(sp)
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_wu_ok
+    lw      t1, 8(sp)
+    li      t3, 10
+    divu    t4, t1, t3
+    remu    t5, t1, t3
+    addi    t4, t4, '0'
+    addi    t5, t5, '0'
+    lbu     t0, ED_CMD_OFF_BUF + 1(s1)
+    TEST_ASSERT_EQ t0, t4, str_eu_h_wu_tens
+    lbu     t0, ED_CMD_OFF_BUF + 2(s1)
+    TEST_ASSERT_EQ t0, t5, str_eu_h_wu_ones
+    addi    t1, t1, -1
+    j       .Leu_h_wrap_up
+
+.Leu_h_wrap_clamp:
+    addi    sp, sp, 16
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 0, str_eu_h_wu_clamp
+
+    /* Overlong (> 77-char) push clamps cleanly to ED_CMD_MAX_LEN = 77 */
+    mv      a0, s2
+    la      a1, str_fn_long
+    TEST_CALL ed_hist_push
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_long_p
+    mv      a0, s2
+    mv      a1, s1
+    TEST_CALL ed_hist_up
+    TEST_ASSERT_EQ_IMM a0, 1, str_eu_h_long_u
+    lw      t0, ED_CMD_OFF_LEN(s1)
+    TEST_ASSERT_EQ_IMM t0, ED_CMD_MAX_LEN, str_eu_h_long_len
+    lw      t0, ED_CMD_OFF_CUR(s1)
+    TEST_ASSERT_EQ_IMM t0, ED_CMD_MAX_LEN, str_eu_h_long_cur
+
+    mv      a0, s2
+    li      a1, ED_HIST_SIZE
+    la      a2, str_eu_h_canary
+    call    test_canary_check
+
     la      a0, str_eu_pass
     call    test_pass
 
@@ -532,7 +770,7 @@ str_msg_saved:      .asciz "Saved"
 str_exp_fm_fwd:     .asciz "Found match 42 chars forward"
 str_exp_fm_bwd:     .asciz "Found match 7 chars backward"
 
-str_eu_pass:        .asciz "Tier 1 (ed/ed_ui): L-Ctrl tap, cmdbar, parser, status bar"
+str_eu_pass:        .asciz "Tier 1 (ed/ed_ui): L-Ctrl tap, cmdbar, parser, status, hist"
 str_eu_tap_dn:      .asciz "ed_ui: lctrl tap dn"
 str_eu_tap_up:      .asciz "ed_ui: lctrl tap up"
 str_eu_tap_up2:     .asciz "ed_ui: lctrl tap up2"
@@ -604,6 +842,46 @@ str_eu_st_m5:           .asciz "ed_ui: status msg d"
 str_eu_st_m6:           .asciz "ed_ui: status msg pad"
 str_eu_st_msg_poison:   .asciz "ed_ui: status msg poison"
 str_eu_canary:      .asciz "ed_ui: out80 canaries"
+str_h_empty:        .asciz ""
+str_h_c1:           .asciz "gl 10"
+str_h_bad:          .asciz "badcmd ???"
+str_h_draft:        .asciz "f draft"
+str_eu_h_emp_up:    .asciz "ed_ui: hist empty up"
+str_eu_h_emp_dn:    .asciz "ed_ui: hist empty down"
+str_eu_h_p_emp:     .asciz "ed_ui: hist skip empty"
+str_eu_h_p_ws:      .asciz "ed_ui: hist skip ws"
+str_eu_h_p1:        .asciz "ed_ui: hist push 1"
+str_eu_h_p1_dup:    .asciz "ed_ui: hist skip dup"
+str_eu_h_p2_bad:    .asciz "ed_ui: hist push bad"
+str_eu_h_p3_nondup: .asciz "ed_ui: hist push nondup"
+str_eu_h_u1:        .asciz "ed_ui: hist up 1"
+str_eu_h_u1_str:    .asciz "ed_ui: hist up 1 str"
+str_eu_h_u1_cur:    .asciz "ed_ui: hist up 1 cur"
+str_eu_h_u2:        .asciz "ed_ui: hist up 2"
+str_eu_h_u2_str:    .asciz "ed_ui: hist up 2 str"
+str_eu_h_u3:        .asciz "ed_ui: hist up 3"
+str_eu_h_u3_str:    .asciz "ed_ui: hist up 3 str"
+str_eu_h_u4_clamp:  .asciz "ed_ui: hist up clamp"
+str_eu_h_d1:        .asciz "ed_ui: hist down 1"
+str_eu_h_d1_str:    .asciz "ed_ui: hist down 1 str"
+str_eu_h_d2:        .asciz "ed_ui: hist down 2"
+str_eu_h_d2_str:    .asciz "ed_ui: hist down 2 str"
+str_eu_h_d3:        .asciz "ed_ui: hist down 3"
+str_eu_h_d3_str:    .asciz "ed_ui: hist down 3 str"
+str_eu_h_d3_cur:    .asciz "ed_ui: hist down 3 cur"
+str_eu_h_d4_clamp:  .asciz "ed_ui: hist down clamp"
+str_eu_h_rst_u:     .asciz "ed_ui: hist reset up"
+str_eu_h_rst_dn:    .asciz "ed_ui: hist reset down"
+str_eu_h_wp_ok:     .asciz "ed_ui: hist wrap push"
+str_eu_h_wu_ok:     .asciz "ed_ui: hist wrap up"
+str_eu_h_wu_tens:   .asciz "ed_ui: hist wrap tens"
+str_eu_h_wu_ones:   .asciz "ed_ui: hist wrap ones"
+str_eu_h_wu_clamp:  .asciz "ed_ui: hist wrap clamp"
+str_eu_h_long_p:    .asciz "ed_ui: hist long push"
+str_eu_h_long_u:    .asciz "ed_ui: hist long up"
+str_eu_h_long_len:  .asciz "ed_ui: hist long len"
+str_eu_h_long_cur:  .asciz "ed_ui: hist long cur"
+str_eu_h_canary:    .asciz "ed_ui: hist canaries"
 
 
 /* ============================================================================
@@ -617,3 +895,4 @@ ed_ui_ut_cmd:       .space ED_CMD_SIZE
 
 TEST_GUARDED_BUF ed_ui_ut_out80, ED_UI_COLS
 TEST_GUARDED_BUF ed_ui_ut_fmsg, ED_FIND_MSG_BUF_SIZE
+TEST_GUARDED_BUF ed_ui_ut_hist, ED_HIST_SIZE

@@ -207,6 +207,9 @@ _start:
     la      a0, ed_cmd
     call    ed_cmd_clear
 
+    la      a0, ed_hist
+    call    ed_hist_init
+
     li      a0, 0
     li      a7, DOS_SET_GUI_ENABLED
     ecall
@@ -298,6 +301,8 @@ _start:
 .Lact_esc_quit:
     la      a0, ed_cmd
     call    ed_cmd_clear
+    la      a0, ed_hist
+    call    ed_hist_reset
     j       .Lcmd_do_quit
 
 .Lact_toggle_focus:
@@ -325,6 +330,10 @@ _start:
     beq     s2, t0, .Lcmd_left
     li      t0, KEY_RIGHT
     beq     s2, t0, .Lcmd_right
+    li      t0, KEY_UP
+    beq     s2, t0, .Lcmd_hist_up
+    li      t0, KEY_DOWN
+    beq     s2, t0, .Lcmd_hist_down
     li      t0, KEY_HOME
     beq     s2, t0, .Lcmd_home
     li      t0, KEY_END
@@ -382,7 +391,25 @@ _start:
     sw      t1, ED_CMD_OFF_CUR(t0)
     j       .Lredraw
 
+.Lcmd_hist_up:
+    la      a0, ed_hist
+    la      a1, ed_cmd
+    call    ed_hist_up
+    beqz    a0, .Lmaybe_redraw
+    j       .Lredraw
+
+.Lcmd_hist_down:
+    la      a0, ed_hist
+    la      a1, ed_cmd
+    call    ed_hist_down
+    beqz    a0, .Lmaybe_redraw
+    j       .Lredraw
+
 .Lcmd_exec:
+    la      a0, ed_hist
+    la      a1, ed_cmd + ED_CMD_OFF_BUF
+    call    ed_hist_push
+
     la      a0, ed_cmd + ED_CMD_OFF_BUF
     call    ed_cmd_parse
     mv      s2, a0                              /* s2 = cmd_id */
@@ -1671,6 +1698,8 @@ ed_lctrl_state:     .space  ED_LCTRL_SIZE
 ed_status_msg:      .space  4
 .balign 4
 ed_cmd:             .space  ED_CMD_SIZE
+.balign 4
+ed_hist:            .space  ED_HIST_SIZE
 .balign 4
 ed_disk_ctx:        .space  OAFS_DISK_SIZE
 .balign 4

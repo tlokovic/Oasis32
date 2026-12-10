@@ -10,6 +10,8 @@
 #ifndef OASIS32_ED_UI_H
 #define OASIS32_ED_UI_H
 
+#include "ed_config.h"
+
 #define ED_UI_COLS              80
 
 /* Focus-toggle detector state (`ed_focus_t`, 8 bytes, 4-byte aligned) */
@@ -49,5 +51,17 @@
 #define ED_CMD_ID_FIND_CS       12      /* F <pattern> (case-sensitive) */
 
 #define ED_FIND_MSG_BUF_SIZE    48      /* "Found match <u32> chars backward\0" */
+
+/* Command-bar history (`ed_hist_t`, 4-byte aligned, internal ring buffer with
+ * non-wrapping Up/Down navigation and saved live draft). */
+#define ED_CMD_HIST_SLOT_SIZE   80      /* 77 chars + NUL + 2 pad */
+#define ED_CMD_HIST_MASK        (ED_CMD_HIST_ENTRIES - 1)
+
+#define ED_HIST_OFF_COUNT       0x00    /* u32: stored entries (0..ED_CMD_HIST_ENTRIES) */
+#define ED_HIST_OFF_HEAD        0x04    /* u32: next write slot (0..ED_CMD_HIST_ENTRIES-1) */
+#define ED_HIST_OFF_POS         0x08    /* s32: -1 = live draft, 0 = newest, count-1 = oldest */
+#define ED_HIST_OFF_DRAFT       0x0C    /* char[80]: saved live draft */
+#define ED_HIST_OFF_SLOTS       (ED_HIST_OFF_DRAFT + ED_CMD_HIST_SLOT_SIZE)
+#define ED_HIST_SIZE            (ED_HIST_OFF_SLOTS + (ED_CMD_HIST_ENTRIES * ED_CMD_HIST_SLOT_SIZE))
 
 #endif /* OASIS32_ED_UI_H */

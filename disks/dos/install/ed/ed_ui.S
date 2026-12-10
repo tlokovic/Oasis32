@@ -16,6 +16,11 @@
  *   - ed_format_status(a0=out80, a1=fname_cstr, a2=dirty,
  *                      a3=line_1based, a4=col_1based, a5=msg_cstr) -> (void)
  *   - ed_fmt_find_msg(a0=dst, a1=dist, a2=is_backward) -> (void)
+ *   - ed_hist_init(a0=hist)                     -> (void)
+ *   - ed_hist_reset(a0=hist)                    -> (void)
+ *   - ed_hist_push(a0=hist, a1=cstr)            -> a0=pushed (0/1)
+ *   - ed_hist_up(a0=hist, a1=cmd)               -> a0=changed (0/1)
+ *   - ed_hist_down(a0=hist, a1=cmd)             -> a0=changed (0/1)
  *
  * Calling Convention (RISC-V ILP32):
  *   - Preserves s0-s11, sp, gp, tp; 16-byte aligned sp on non-leaf calls.
@@ -761,3 +766,254 @@ ed_fmt_find_msg:
 .Lstr_fm_prefix:    .asciz "Found match "
 .Lstr_fm_fwd:       .asciz " chars forward"
 .Lstr_fm_bwd:       .asciz " chars backward"
+
+
+/* ============================================================================
+ * Internal: _ed_hist_load_cstr(a0=cmd, a1=src) -> a0=1
+ * ============================================================================
+ * Copies NUL-terminated `src` (clamped to ED_CMD_MAX_LEN) into `cmd->buf`,
+ * updates `cmd->len` and `cmd->cur` to the copied length, and returns 1.
+ * Pure leaf; tail-called by `ed_hist_up` and `ed_hist_down`.
+ * ============================================================================ */
+.section .text._ed_hist_load_cstr, "ax", @progbits
+.type   _ed_hist_load_cstr, @function
+_ed_hist_load_cstr:
+    addi    t0, a0, ED_CMD_OFF_BUF          /* t0 = dst */
+    li      t1, 0                           /* t1 = len */
+    li      t2, ED_CMD_MAX_LEN
+1:
+    bgeu    t1, t2, 2f
+    lbu     t3, 0(a1)
+    beqz    t3, 2f
+    sb      t3, 0(t0)
+    addi    t0, t0, 1
+    addi    a1, a1, 1
+    addi    t1, t1, 1
+    j       1b
+2:
+    sb      zero, 0(t0)
+    sw      t1, ED_CMD_OFF_LEN(a0)
+    sw      t1, ED_CMD_OFF_CUR(a0)
+    li      a0, 1
+    ret
+.size _ed_hist_load_cstr, . - _ed_hist_load_cstr
+
+
+/* ============================================================================
+ * ed_hist_init(a0=hist) -> (void)
+ * ============================================================================ */
+.section .text.ed_hist_init, "ax", @progbits
+.global ed_hist_init
+.type   ed_hist_init, @function
+ed_hist_init:
+    sw      zero, ED_HIST_OFF_COUNT(a0)
+    sw      zero, ED_HIST_OFF_HEAD(a0)
+    li      t0, -1
+    sw      t0, ED_HIST_OFF_POS(a0)
+    sb      zero, ED_HIST_OFF_DRAFT(a0)
+    ret
+.size ed_hist_init, . - ed_hist_init
+
+
+/* ============================================================================
+ * ed_hist_reset(a0=hist) -> (void)
+ * ============================================================================ */
+.section .text.ed_hist_reset, "ax", @progbits
+.global ed_hist_reset
+.type   ed_hist_reset, @function
+ed_hist_reset:
+    li      t0, -1
+    sw      t0, ED_HIST_OFF_POS(a0)
+    ret
+.size ed_hist_reset, . - ed_hist_reset
+
+
+/* ============================================================================
+ * ed_hist_push(a0=hist, a1=cstr) -> a0=pushed (0/1)
+ * ============================================================================
+ * Always resets browsing position to live (-1). Skips empty/whitespace-only
+ * strings and consecutive exact duplicates; otherwise appends into the
+ * internal ring buffer (clamped to ED_CMD_MAX_LEN) and returns 1.
+ * ============================================================================ */
+.section .text.ed_hist_push, "ax", @progbits
+.global ed_hist_push
+.type   ed_hist_push, @function
+ed_hist_push:
+    li      t0, -1
+    sw      t0, ED_HIST_OFF_POS(a0)
+
+    /* Skip empty or whitespace-only command */
+    mv      t0, a1
+1:
+    lbu     t1, 0(t0)
+    beqz    t1, .Lehp_skip
+    li      t2, ' '
+    beq     t1, t2, 2f
+    li      t2, '\t'
+    bne     t1, t2, .Lehp_nonempty
+2:
+    addi    t0, t0, 1
+    j       1b
+
+.Lehp_nonempty:
+    /* Skip consecutive exact duplicate */
+    lw      t0, ED_HIST_OFF_COUNT(a0)
+    beqz    t0, .Lehp_write
+    lw      t1, ED_HIST_OFF_HEAD(a0)
+    addi    t1, t1, -1
+    andi    t1, t1, ED_CMD_HIST_MASK
+    li      t2, ED_CMD_HIST_SLOT_SIZE
+    mul     t1, t1, t2
+    addi    t2, a0, ED_HIST_OFF_SLOTS
+    add     t2, t2, t1                      /* t2 = most recent slot */
+    mv      t3, a1
+.Lehp_cmp:
+    lbu     t4, 0(t2)
+    lbu     t5, 0(t3)
+    bne     t4, t5, .Lehp_write
+    beqz    t4, .Lehp_skip                  /* identical */
+    addi    t2, t2, 1
+    addi    t3, t3, 1
+    j       .Lehp_cmp
+
+.Lehp_write:
+    lw      t1, ED_HIST_OFF_HEAD(a0)
+    li      t2, ED_CMD_HIST_SLOT_SIZE
+    mul     t3, t1, t2
+    addi    t2, a0, ED_HIST_OFF_SLOTS
+    add     t2, t2, t3                      /* t2 = dst slot */
+    mv      t3, a1                          /* t3 = src */
+    li      t4, 0
+    li      t5, ED_CMD_MAX_LEN
+.Lehp_copy:
+    bgeu    t4, t5, .Lehp_nul
+    lbu     t6, 0(t3)
+    beqz    t6, .Lehp_nul
+    sb      t6, 0(t2)
+    addi    t2, t2, 1
+    addi    t3, t3, 1
+    addi    t4, t4, 1
+    j       .Lehp_copy
+.Lehp_nul:
+    sb      zero, 0(t2)
+
+    addi    t1, t1, 1
+    andi    t1, t1, ED_CMD_HIST_MASK
+    sw      t1, ED_HIST_OFF_HEAD(a0)
+
+    lw      t0, ED_HIST_OFF_COUNT(a0)
+    li      t2, ED_CMD_HIST_ENTRIES
+    bgeu    t0, t2, .Lehp_ok
+    addi    t0, t0, 1
+    sw      t0, ED_HIST_OFF_COUNT(a0)
+.Lehp_ok:
+    li      a0, 1
+    ret
+
+.Lehp_skip:
+    li      a0, 0
+    ret
+.size ed_hist_push, . - ed_hist_push
+
+
+/* ============================================================================
+ * ed_hist_up(a0=hist, a1=cmd) -> a0=changed (0/1)
+ * ============================================================================
+ * Steps toward older history entries without wrapping (clamps at oldest).
+ * Saves `cmd->buf` into `hist->draft` when transitioning from live (-1 -> 0).
+ * ============================================================================ */
+.section .text.ed_hist_up, "ax", @progbits
+.global ed_hist_up
+.type   ed_hist_up, @function
+ed_hist_up:
+    lw      t0, ED_HIST_OFF_COUNT(a0)
+    beqz    t0, .Lehu_noop
+
+    lw      t1, ED_HIST_OFF_POS(a0)
+    bgez    t1, .Lehu_older
+
+    /* Transition -1 -> 0: save live cmd buffer into hist->draft */
+    addi    t2, a0, ED_HIST_OFF_DRAFT       /* dst */
+    addi    t3, a1, ED_CMD_OFF_BUF          /* src */
+    li      t4, 0
+    li      t5, ED_CMD_MAX_LEN
+1:
+    bgeu    t4, t5, 2f
+    lbu     t6, 0(t3)
+    beqz    t6, 2f
+    sb      t6, 0(t2)
+    addi    t2, t2, 1
+    addi    t3, t3, 1
+    addi    t4, t4, 1
+    j       1b
+2:
+    sb      zero, 0(t2)
+    li      t1, 0
+    sw      zero, ED_HIST_OFF_POS(a0)
+    j       .Lehu_load
+
+.Lehu_older:
+    addi    t1, t1, 1
+    bgeu    t1, t0, .Lehu_noop              /* already at oldest (no wrap) */
+    sw      t1, ED_HIST_OFF_POS(a0)
+
+.Lehu_load:
+    lw      t2, ED_HIST_OFF_HEAD(a0)
+    addi    t2, t2, -1
+    sub     t2, t2, t1
+    andi    t2, t2, ED_CMD_HIST_MASK
+    li      t3, ED_CMD_HIST_SLOT_SIZE
+    mul     t2, t2, t3
+    addi    t3, a0, ED_HIST_OFF_SLOTS
+    add     t3, t3, t2                      /* t3 = slot_ptr */
+    mv      a0, a1                          /* a0 = cmd */
+    mv      a1, t3                          /* a1 = slot_ptr */
+    j       _ed_hist_load_cstr
+
+.Lehu_noop:
+    li      a0, 0
+    ret
+.size ed_hist_up, . - ed_hist_up
+
+
+/* ============================================================================
+ * ed_hist_down(a0=hist, a1=cmd) -> a0=changed (0/1)
+ * ============================================================================
+ * Steps toward newer history entries without wrapping; stepping past newest
+ * (0 -> -1) restores `hist->draft`.
+ * ============================================================================ */
+.section .text.ed_hist_down, "ax", @progbits
+.global ed_hist_down
+.type   ed_hist_down, @function
+ed_hist_down:
+    lw      t1, ED_HIST_OFF_POS(a0)
+    bltz    t1, .Lehd_noop                  /* already live (no wrap) */
+    beqz    t1, .Lehd_draft
+
+    addi    t1, t1, -1
+    sw      t1, ED_HIST_OFF_POS(a0)
+
+    lw      t2, ED_HIST_OFF_HEAD(a0)
+    addi    t2, t2, -1
+    sub     t2, t2, t1
+    andi    t2, t2, ED_CMD_HIST_MASK
+    li      t3, ED_CMD_HIST_SLOT_SIZE
+    mul     t2, t2, t3
+    addi    t3, a0, ED_HIST_OFF_SLOTS
+    add     t3, t3, t2
+    mv      a0, a1                          /* a0 = cmd */
+    mv      a1, t3                          /* a1 = slot_ptr */
+    j       _ed_hist_load_cstr
+
+.Lehd_draft:
+    li      t1, -1
+    sw      t1, ED_HIST_OFF_POS(a0)
+    addi    t2, a0, ED_HIST_OFF_DRAFT
+    mv      a0, a1                          /* a0 = cmd */
+    mv      a1, t2                          /* a1 = draft_ptr */
+    j       _ed_hist_load_cstr
+
+.Lehd_noop:
+    li      a0, 0
+    ret
+.size ed_hist_down, . - ed_hist_down
