@@ -187,7 +187,7 @@ test_strings_unit:
     la      a1, str_s_mixed
     li      a2, 64
     TEST_CALL str_copy
-    TEST_ASSERT_EQ_IMM a0, 11, str_s8_case_cp
+    TEST_ASSERT_EQ_IMM a0, 12, str_s8_case_cp
 
     la      a0, stest_buf
     TEST_CALL str_toupper
@@ -487,6 +487,10 @@ test_strings_unit:
     TEST_ASSERT_NEZ a0, str_s8_tok_eq2_cur
     TEST_ASSERT_EQ_IMM a1, 3, str_s8_tok_eq2_len
     mv      s0, a0
+    la      a0, stest_buf
+    la      a1, str_s_exp_foo
+    la      a2, str_s8_tok_eq2_str
+    call    test_assert_streq
 
     mv      a0, s0
     la      a1, stest_buf
@@ -588,6 +592,18 @@ test_strings_unit:
     TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_xgg
 
+    la      a0, str_s_tok_bad_x1g
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_x1g
+
+    la      a0, str_s_tok_bad_xg1
+    la      a1, stest_buf
+    li      a2, 64
+    TEST_CALL str_tokenize_next
+    TEST_ASSERT_EQ_IMM a0, STR_ERR_BAD_ESCAPE, str_s8_tok_bad_xg1
+
     la      a0, stest_buf
     li      a1, 5
     call    test_canary_init
@@ -621,16 +637,22 @@ test_strings_unit:
     la      a2, str_s8_tok_fit_str
     call    test_assert_streq
 
-    /* out_size == 1: empty quotes "" fits, non-empty "hello" -> TOO_LONG */
+    /* out_size == 1: empty quotes "" fits (must write NUL), non-empty "hello" -> TOO_LONG */
     la      a0, stest_buf
     li      a1, 1
     call    test_canary_init
+    la      t0, stest_buf
+    li      t1, 0xAA
+    sb      t1, 0(t0)
     la      a0, str_s_tok_qempty
     la      a1, stest_buf
     li      a2, 1
     TEST_CALL str_tokenize_next
     TEST_ASSERT_EQ_IMM a0, 0, str_s8_tok_sz1_ok_cur
     TEST_ASSERT_EQ_IMM a1, 0, str_s8_tok_sz1_ok_len
+    la      t0, stest_buf
+    lbu     t0, 0(t0)
+    TEST_ASSERT_EQ_IMM t0, 0, str_s8_tok_sz1_ok_nul
     la      a0, stest_buf
     li      a1, 1
     la      a2, str_s8_can_tok1_ok
@@ -722,9 +744,9 @@ str_s_abc:              .asciz "abc"
 str_s_abc2:             .asciz "abc"
 str_s_abd:              .asciz "abd"
 str_s_ab:               .asciz "ab"
-str_s_mixed:            .asciz "Yes_123!@zA"
-str_s_upper:            .asciz "YES_123!@ZA"
-str_s_lower:            .asciz "yes_123!@za"
+str_s_mixed:            .asciz "aYes_123!@zA"
+str_s_upper:            .asciz "AYES_123!@ZA"
+str_s_lower:            .asciz "ayes_123!@za"
 str_s_dec0:             .asciz "0"
 str_s_dec9:             .asciz "9"
 str_s_dec10:            .asciz "10"
@@ -746,6 +768,7 @@ str_s_exp_label:        .asciz "-label"
 str_s_exp_mydisk:       .asciz "My Oasis Disk"
 
 str_s_tok_emptyq:       .asciz "\"\" foo \"\""
+str_s_exp_foo:          .asciz "foo"
 
 str_s_tok_esc:          .asciz "a\\b \"c\\\"d\\\\e\\n\\r\\t\\x1a\\xFF\" foo\"bar baz\""
 str_s_exp_a_bs_b:       .asciz "a\\b"
@@ -760,6 +783,8 @@ str_s_tok_bad_sp:       .asciz "\"\\ \""
 str_s_tok_bad_x00:      .asciz "\"\\x00\""
 str_s_tok_bad_x1:       .asciz "\"\\x1\""
 str_s_tok_bad_xgg:      .asciz "\"\\xGG\""
+str_s_tok_bad_x1g:      .asciz "\"\\x1G\""
+str_s_tok_bad_xg1:      .asciz "\"\\xG1\""
 str_s_tok_qempty:       .asciz "\"\""
 str_s_tok_quadq:        .asciz "\"\"\"\""
 str_s_tok_trail_ws:     .asciz "hello   \t  "
@@ -773,6 +798,10 @@ str_s8_tok_bad_sp:      .asciz "tok bad esc \\ "
 str_s8_tok_bad_x00:     .asciz "tok bad esc \\x00"
 str_s8_tok_bad_x1:      .asciz "tok bad esc \\x1"
 str_s8_tok_bad_xgg:     .asciz "tok bad esc \\xGG"
+str_s8_tok_bad_x1g:     .asciz "tok bad esc \\x1G"
+str_s8_tok_bad_xg1:     .asciz "tok bad esc \\xG1"
+str_s8_tok_eq2_str:     .asciz "tok emptyq 2 str"
+str_s8_tok_sz1_ok_nul:  .asciz "tok sz1 empty nul"
 str_s8_len_empty:       .asciz "str_len('')"
 str_s8_len_hello:       .asciz "str_len('hello')"
 str_s8_eq_same:         .asciz "str_eq same"

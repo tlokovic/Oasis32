@@ -275,31 +275,45 @@ test_ed_ui_unit:
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_BAD_ARG, str_eu_p_f_empty
 
-    /* Test ed_fmt_find_msg (forward & backward) */
+    /* Test ed_fmt_find_msg (forward & backward) with poisoned buffer */
     la      a0, ed_ui_ut_fmsg
     li      a1, ED_FIND_MSG_BUF_SIZE
     call    test_canary_init
+    la      t0, ed_ui_ut_fmsg
+    li      t1, 0
+    li      t2, ED_FIND_MSG_BUF_SIZE
+    li      t3, 0xAA
+.Leu_p_fm1:
+    add     t4, t0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_p_fm1
     la      a0, ed_ui_ut_fmsg
     li      a1, 42
     li      a2, 0
     TEST_CALL ed_fmt_find_msg
-    la      t1, ed_ui_ut_fmsg
-    lbu     t0, 0(t1)
-    TEST_ASSERT_EQ_IMM t0, 'F', str_eu_fm_0
-    lbu     t0, 12(t1)
-    TEST_ASSERT_EQ_IMM t0, '4', str_eu_fm_4
-    lbu     t0, 13(t1)
-    TEST_ASSERT_EQ_IMM t0, '2', str_eu_fm_2
-    lbu     t0, 21(t1)
-    TEST_ASSERT_EQ_IMM t0, 'f', str_eu_fm_fwd
+    la      a0, ed_ui_ut_fmsg
+    la      a1, str_exp_fm_fwd
+    la      a2, str_eu_fm_fwd
+    call    test_assert_streq
 
+    la      t0, ed_ui_ut_fmsg
+    li      t1, 0
+    li      t2, ED_FIND_MSG_BUF_SIZE
+    li      t3, 0xAA
+.Leu_p_fm2:
+    add     t4, t0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_p_fm2
     la      a0, ed_ui_ut_fmsg
     li      a1, 7
     li      a2, 1
     TEST_CALL ed_fmt_find_msg
-    la      t1, ed_ui_ut_fmsg
-    lbu     t0, 20(t1)
-    TEST_ASSERT_EQ_IMM t0, 'b', str_eu_fm_bwd
+    la      a0, ed_ui_ut_fmsg
+    la      a1, str_exp_fm_bwd
+    la      a2, str_eu_fm_bwd
+    call    test_assert_streq
     la      a0, ed_ui_ut_fmsg
     li      a1, ED_FIND_MSG_BUF_SIZE
     la      a2, str_eu_fm_canary
@@ -327,9 +341,52 @@ test_ed_ui_unit:
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_UNKNOWN, str_eu_p_unk
 
     /* ------------------------------------------------------------------------
-     * 4. 80-byte status-bar formatter (`ed_format_status`)
+     * 4. 80-byte status-bar formatter (`ed_format_status`) — poisoned buffer &
+     *    semantic invariants (avoids freezing exact column spacing)
      * ------------------------------------------------------------------------ */
-    /* Normal mode: " notes.txt*" + right-aligned "Ln 12, Col 34 " */
+    /* 4A: Clean file (dirty == 0): all 80 cells written, no '*' anywhere */
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_p_st0:
+    add     t4, s0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_p_st0
+    mv      a0, s0
+    la      a1, str_fn_short
+    li      a2, 0                           /* clean */
+    li      a3, 12
+    li      a4, 34
+    li      a5, 0
+    TEST_CALL ed_format_status
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+    li      t5, '*'
+.Leu_chk_st0:
+    add     t4, s0, t1
+    lbu     t0, 0(t4)
+    beq     t0, t3, .Leu_st0_poison
+    beq     t0, t5, .Leu_st0_star
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_chk_st0
+    j       .Leu_st0_ok
+.Leu_st0_poison:
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_clean_poison
+.Leu_st0_star:
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_clean_nostar
+.Leu_st0_ok:
+
+    /* 4B: Dirty file (dirty == 1): all 80 cells written, includes '*' */
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_p_st1:
+    add     t4, s0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_p_st1
     mv      a0, s0
     la      a1, str_fn_short
     li      a2, 1                           /* dirty */
@@ -337,21 +394,35 @@ test_ed_ui_unit:
     li      a4, 34
     li      a5, 0                           /* no transient msg */
     TEST_CALL ed_format_status
-    lbu     t0, 0(s0)
-    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_0
-    lbu     t0, 1(s0)
-    TEST_ASSERT_EQ_IMM t0, 'n', str_eu_st_1
-    lbu     t0, 10(s0)
-    TEST_ASSERT_EQ_IMM t0, '*', str_eu_st_star
-    /* "Ln 12, Col 34" is 13 chars -> cols 66..78, col 79 = ' ' */
-    lbu     t0, 66(s0)
-    TEST_ASSERT_EQ_IMM t0, 'L', str_eu_st_r0
-    lbu     t0, 78(s0)
-    TEST_ASSERT_EQ_IMM t0, '4', str_eu_st_r12
-    lbu     t0, 79(s0)
-    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_79
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+    li      t5, '*'
+    li      t6, 0                           /* found_star */
+.Leu_chk_st1:
+    add     t4, s0, t1
+    lbu     t0, 0(t4)
+    beq     t0, t3, .Leu_st1_poison
+    bne     t0, t5, 1f
+    li      t6, 1
+1:
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_chk_st1
+    j       .Leu_st1_done
+.Leu_st1_poison:
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_dirty_poison
+.Leu_st1_done:
+    TEST_ASSERT_EQ_IMM t6, 1, str_eu_st_star
 
-    /* Long filename left-truncation with "..." */
+    /* 4C: Long filename left-truncation with "..." fits 80 cols, no 0xAA */
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_p_st2:
+    add     t4, s0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_p_st2
     mv      a0, s0
     la      a1, str_fn_long
     li      a2, 1
@@ -361,10 +432,33 @@ test_ed_ui_unit:
     TEST_CALL ed_format_status
     lbu     t0, 1(s0)
     TEST_ASSERT_EQ_IMM t0, '.', str_eu_st_dot1
+    lbu     t0, 2(s0)
+    TEST_ASSERT_EQ_IMM t0, '.', str_eu_st_dot2
     lbu     t0, 3(s0)
     TEST_ASSERT_EQ_IMM t0, '.', str_eu_st_dot3
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_chk_st2:
+    add     t4, s0, t1
+    lbu     t0, 0(t4)
+    beq     t0, t3, .Leu_st2_poison
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_chk_st2
+    j       .Leu_st2_ok
+.Leu_st2_poison:
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_trunc_poison
+.Leu_st2_ok:
 
-    /* Transient feedback message mode */
+    /* 4D: Transient feedback message mode: all 80 cells written, starts " Saved " */
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_p_st3:
+    add     t4, s0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_p_st3
     mv      a0, s0
     la      a1, str_fn_short
     li      a2, 1
@@ -378,6 +472,19 @@ test_ed_ui_unit:
     TEST_ASSERT_EQ_IMM t0, 'd', str_eu_st_m5
     lbu     t0, 6(s0)
     TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_m6
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_chk_st3:
+    add     t4, s0, t1
+    lbu     t0, 0(t4)
+    beq     t0, t3, .Leu_st3_poison
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_chk_st3
+    j       .Leu_st3_ok
+.Leu_st3_poison:
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_msg_poison
+.Leu_st3_ok:
 
     /* Verify output buffer canaries untouched */
     mv      a0, s0
@@ -422,6 +529,8 @@ str_cmd_unk:        .asciz "xyz"
 str_fn_short:       .asciz "notes.txt"
 str_fn_long:        .asciz "/very/long/directory/path/that/definitely/exceeds/the/left/status/bar/width/file.txt"
 str_msg_saved:      .asciz "Saved"
+str_exp_fm_fwd:     .asciz "Found match 42 chars forward"
+str_exp_fm_bwd:     .asciz "Found match 7 chars backward"
 
 str_eu_pass:        .asciz "Tier 1 (ed/ed_ui): L-Ctrl tap, cmdbar, parser, status bar"
 str_eu_tap_dn:      .asciz "ed_ui: lctrl tap dn"
@@ -482,15 +591,18 @@ str_eu_p_s_extra:   .asciz "ed_ui: parse s extra"
 str_eu_p_unk:       .asciz "ed_ui: parse unknown"
 str_eu_st_0:        .asciz "ed_ui: status col 0"
 str_eu_st_1:        .asciz "ed_ui: status col 1"
-str_eu_st_star:     .asciz "ed_ui: status dirty *"
-str_eu_st_r0:       .asciz "ed_ui: status Ln"
-str_eu_st_r12:      .asciz "ed_ui: status 4"
-str_eu_st_79:       .asciz "ed_ui: status col 79"
-str_eu_st_dot1:     .asciz "ed_ui: status trunc ."
-str_eu_st_dot3:     .asciz "ed_ui: status trunc ..."
-str_eu_st_m1:       .asciz "ed_ui: status msg S"
-str_eu_st_m5:       .asciz "ed_ui: status msg d"
-str_eu_st_m6:       .asciz "ed_ui: status msg pad"
+str_eu_st_star:         .asciz "ed_ui: status dirty *"
+str_eu_st_clean_poison: .asciz "ed_ui: status clean poison"
+str_eu_st_clean_nostar: .asciz "ed_ui: status clean no *"
+str_eu_st_dirty_poison: .asciz "ed_ui: status dirty poison"
+str_eu_st_dot1:         .asciz "ed_ui: status trunc .[1]"
+str_eu_st_dot2:         .asciz "ed_ui: status trunc .[2]"
+str_eu_st_dot3:         .asciz "ed_ui: status trunc .[3]"
+str_eu_st_trunc_poison: .asciz "ed_ui: status trunc poison"
+str_eu_st_m1:           .asciz "ed_ui: status msg S"
+str_eu_st_m5:           .asciz "ed_ui: status msg d"
+str_eu_st_m6:           .asciz "ed_ui: status msg pad"
+str_eu_st_msg_poison:   .asciz "ed_ui: status msg poison"
 str_eu_canary:      .asciz "ed_ui: out80 canaries"
 
 

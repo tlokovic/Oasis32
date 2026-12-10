@@ -31,8 +31,10 @@
 .global test_glob_sd
 .type   test_glob_sd, @function
 test_glob_sd:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
 
     la      a0, tbl_glob_canaries
     call    test_canary_init_table
@@ -220,7 +222,9 @@ test_glob_sd:
     li      a2, PATH_BUF_SIZE
     TEST_CALL glob_next
     TEST_ASSERT_EQ_IMM a0, 1, str_g_t1_m1
+    TEST_ASSERT_EQ_IMM a1, OAFS_FLAG_USED, str_g_t1_flags
     TEST_ASSERT_EQ_IMM a2, OAFS_TYPE_TEXT, str_g_t1_type
+    TEST_ASSERT_NEZ a3, str_g_t1_lba
     la      a0, g_out
     la      a1, str_g_pat_a1
     la      a2, str_g_t1_str
@@ -246,6 +250,17 @@ test_glob_sd:
     TEST_ASSERT_EQ_IMM a0, 1, str_g_t1_root_m1
     andi    t0, a1, OAFS_FLAG_DIR
     TEST_ASSERT_NEZ t0, str_g_t1_root_dir
+    TEST_ASSERT_NEZ a3, str_g_t1_root_lba
+    la      a0, g_out
+    la      a1, str_g_slash
+    la      a2, str_g_t1_root_str
+    call    test_assert_streq
+
+    la      a0, g_ctx
+    la      a1, g_out
+    li      a2, PATH_BUF_SIZE
+    TEST_CALL glob_next
+    TEST_ASSERT_EQ_IMM a0, 0, str_g_t1_root_eof
 
     la      a0, g_ctx
     la      a1, g_disk
@@ -275,6 +290,9 @@ test_glob_sd:
     li      a2, PATH_BUF_SIZE
     TEST_CALL glob_next
     TEST_ASSERT_EQ_IMM a0, 1, str_g_t2_m1
+    TEST_ASSERT_EQ_IMM a1, OAFS_FLAG_USED, str_g_t2_flags
+    TEST_ASSERT_EQ_IMM a2, OAFS_TYPE_TEXT, str_g_t2_type
+    TEST_ASSERT_NEZ a3, str_g_t2_lba
     la      a0, g_out
     la      a1, str_g_pat_a1
     la      a2, str_g_t2_str
@@ -286,9 +304,55 @@ test_glob_sd:
     TEST_CALL glob_next
     TEST_ASSERT_EQ_IMM a0, 0, str_g_t2_eof
 
+    /* 2b. Leaf wildcard matching BOTH files and dirs: /a/* -> {1.txt, 2.log, sub} */
+    la      a0, g_ctx
+    la      a1, g_disk
+    la      a2, str_g_slash
+    la      a3, str_g_pat_a_all
+    TEST_CALL glob_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t2b_open
+    li      s0, 0                           /* bitmask: 1=1.txt, 2=2.log, 4=sub */
+.Lgt2b_loop:
+    la      a0, g_ctx
+    la      a1, g_out
+    li      a2, PATH_BUF_SIZE
+    TEST_CALL glob_next
+    beqz    a0, .Lgt2b_done
+    TEST_ASSERT_EQ_IMM a0, 1, str_g_t2b_m
+    TEST_ASSERT_NEZ a3, str_g_t2b_lba
+    mv      s1, a1                          /* save flags */
+    la      a0, g_out
+    la      a1, str_g_pat_a1
+    call    str_eq
+    bnez    a0, .Lgt2b_hit1
+    la      a0, g_out
+    la      a1, str_g_exp_a2log
+    call    str_eq
+    bnez    a0, .Lgt2b_hit2
+    la      a0, g_out
+    la      a1, str_g_cwd_asub
+    call    str_eq
+    TEST_ASSERT_EQ_IMM a0, 1, str_g_t2b_unk
+    andi    t0, s1, OAFS_FLAG_DIR
+    TEST_ASSERT_NEZ t0, str_g_t2b_sub_dir
+    ori     s0, s0, 4
+    j       .Lgt2b_loop
+.Lgt2b_hit1:
+    andi    t0, s1, OAFS_FLAG_DIR
+    TEST_ASSERT_EQ_IMM t0, 0, str_g_t2b_f1_nodir
+    ori     s0, s0, 1
+    j       .Lgt2b_loop
+.Lgt2b_hit2:
+    andi    t0, s1, OAFS_FLAG_DIR
+    TEST_ASSERT_EQ_IMM t0, 0, str_g_t2b_f2_nodir
+    ori     s0, s0, 2
+    j       .Lgt2b_loop
+.Lgt2b_done:
+    TEST_ASSERT_EQ_IMM s0, 7, str_g_t2b_mask
+
     /* ------------------------------------------------------------------------
      * 3. Intermediate wildcard (dirs only) + literal leaf: /<star>/1.txt
-     *    Must skip /top.txt (file) and /c (no 1.txt), yielding /a/1.txt, /b/1.txt
+     *    Unordered set membership via bitmask: {/a/1.txt, /b/1.txt}
      * ------------------------------------------------------------------------ */
     la      a0, g_ctx
     la      a1, g_disk
@@ -297,35 +361,33 @@ test_glob_sd:
     TEST_CALL glob_open
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t3_open
 
+    li      s0, 0                           /* bitmask: 1=/a/1.txt, 2=/b/1.txt */
+.Lgt3_loop:
     la      a0, g_ctx
     la      a1, g_out
     li      a2, PATH_BUF_SIZE
     TEST_CALL glob_next
+    beqz    a0, .Lgt3_done
     TEST_ASSERT_EQ_IMM a0, 1, str_g_t3_m1
     la      a0, g_out
     la      a1, str_g_pat_a1
-    la      a2, str_g_t3_s1
-    call    test_assert_streq
-
-    la      a0, g_ctx
-    la      a1, g_out
-    li      a2, PATH_BUF_SIZE
-    TEST_CALL glob_next
-    TEST_ASSERT_EQ_IMM a0, 1, str_g_t3_m2
+    call    str_eq
+    bnez    a0, .Lgt3_hit1
     la      a0, g_out
     la      a1, str_g_exp_b1
-    la      a2, str_g_t3_s2
-    call    test_assert_streq
-
-    la      a0, g_ctx
-    la      a1, g_out
-    li      a2, PATH_BUF_SIZE
-    TEST_CALL glob_next
-    TEST_ASSERT_EQ_IMM a0, 0, str_g_t3_eof
+    call    str_eq
+    TEST_ASSERT_EQ_IMM a0, 1, str_g_t3_s2
+    ori     s0, s0, 2
+    j       .Lgt3_loop
+.Lgt3_hit1:
+    ori     s0, s0, 1
+    j       .Lgt3_loop
+.Lgt3_done:
+    TEST_ASSERT_EQ_IMM s0, 3, str_g_t3_mask
 
     /* ------------------------------------------------------------------------
      * 4. Multi-segment wildcard with literal middle: /<star>/sub/<star>.txt
-     *    Yields /a/sub/x.txt, /a/sub/y.txt, /b/sub/z.txt
+     *    Unordered set membership via bitmask: {/a/sub/x.txt, y.txt, /b/sub/z.txt}
      * ------------------------------------------------------------------------ */
     la      a0, g_ctx
     la      a1, g_disk
@@ -334,41 +396,36 @@ test_glob_sd:
     TEST_CALL glob_open
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t4_open
 
+    li      s0, 0                           /* bitmask: 1=ax, 2=ay, 4=bz */
+.Lgt4_loop:
     la      a0, g_ctx
     la      a1, g_out
     li      a2, PATH_BUF_SIZE
     TEST_CALL glob_next
+    beqz    a0, .Lgt4_done
     TEST_ASSERT_EQ_IMM a0, 1, str_g_t4_m1
     la      a0, g_out
     la      a1, str_g_exp_ax
-    la      a2, str_g_t4_s1
-    call    test_assert_streq
-
-    la      a0, g_ctx
-    la      a1, g_out
-    li      a2, PATH_BUF_SIZE
-    TEST_CALL glob_next
-    TEST_ASSERT_EQ_IMM a0, 1, str_g_t4_m2
+    call    str_eq
+    bnez    a0, .Lgt4_hit1
     la      a0, g_out
     la      a1, str_g_exp_ay
-    la      a2, str_g_t4_s2
-    call    test_assert_streq
-
-    la      a0, g_ctx
-    la      a1, g_out
-    li      a2, PATH_BUF_SIZE
-    TEST_CALL glob_next
-    TEST_ASSERT_EQ_IMM a0, 1, str_g_t4_m3
+    call    str_eq
+    bnez    a0, .Lgt4_hit2
     la      a0, g_out
     la      a1, str_g_exp_bz
-    la      a2, str_g_t4_s3
-    call    test_assert_streq
-
-    la      a0, g_ctx
-    la      a1, g_out
-    li      a2, PATH_BUF_SIZE
-    TEST_CALL glob_next
-    TEST_ASSERT_EQ_IMM a0, 0, str_g_t4_eof
+    call    str_eq
+    TEST_ASSERT_EQ_IMM a0, 1, str_g_t4_s3
+    ori     s0, s0, 4
+    j       .Lgt4_loop
+.Lgt4_hit1:
+    ori     s0, s0, 1
+    j       .Lgt4_loop
+.Lgt4_hit2:
+    ori     s0, s0, 2
+    j       .Lgt4_loop
+.Lgt4_done:
+    TEST_ASSERT_EQ_IMM s0, 7, str_g_t4_mask
 
     /* ------------------------------------------------------------------------
      * 5. Max wildcard depth (4 ok -> /d1/d2/d3/d4, 5 -> TOO_MANY_WILDCARDS)
@@ -432,8 +489,22 @@ test_glob_sd:
     TEST_CALL glob_next
     TEST_ASSERT_EQ_IMM a0, 0, str_g_t6_eof2
 
+    /* Literal prefix hitting a regular file (/top.txt/*) -> 0 matches */
+    la      a0, g_ctx
+    la      a1, g_disk
+    la      a2, str_g_slash
+    la      a3, str_g_pat_file_pfx
+    TEST_CALL glob_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t6_open3
+    la      a0, g_ctx
+    la      a1, g_out
+    li      a2, PATH_BUF_SIZE
+    TEST_CALL glob_next
+    TEST_ASSERT_EQ_IMM a0, 0, str_g_t6_eof3
+
     /* ------------------------------------------------------------------------
      * 7. Mutation safety: delete each yielded file in /a/sub/*.txt mid-iteration
+     *    (order-independent via bitmask) + oafs_dir_move mutation safety
      * ------------------------------------------------------------------------ */
     la      a0, g_ctx
     la      a1, g_disk
@@ -442,43 +513,96 @@ test_glob_sd:
     TEST_CALL glob_open
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7_open
 
+    li      s0, 0                           /* bitmask: 1=x.txt, 2=y.txt */
+.Lgt7_loop:
     la      a0, g_ctx
     la      a1, g_out
     li      a2, PATH_BUF_SIZE
     TEST_CALL glob_next
+    beqz    a0, .Lgt7_done
     TEST_ASSERT_EQ_IMM a0, 1, str_g_t7_m1
     la      a0, g_out
     la      a1, str_g_exp_ax
-    la      a2, str_g_t7_s1
-    call    test_assert_streq
-
-    /* Delete x.txt while glob_ctx is live */
-    la      a0, g_dir_sub
-    la      a1, str_g_xtxt
-    TEST_CALL oafs_dir_delete
-    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7_del1
-
-    /* Next match must still yield y.txt cleanly */
-    la      a0, g_ctx
-    la      a1, g_out
-    li      a2, PATH_BUF_SIZE
-    TEST_CALL glob_next
-    TEST_ASSERT_EQ_IMM a0, 1, str_g_t7_m2
+    call    str_eq
+    bnez    a0, .Lgt7_del_x
     la      a0, g_out
     la      a1, str_g_exp_ay
-    la      a2, str_g_t7_s2
-    call    test_assert_streq
-
+    call    str_eq
+    TEST_ASSERT_EQ_IMM a0, 1, str_g_t7_s2
     la      a0, g_dir_sub
     la      a1, str_g_ytxt
     TEST_CALL oafs_dir_delete
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7_del2
+    ori     s0, s0, 2
+    j       .Lgt7_loop
+.Lgt7_del_x:
+    la      a0, g_dir_sub
+    la      a1, str_g_xtxt
+    TEST_CALL oafs_dir_delete
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7_del1
+    ori     s0, s0, 1
+    j       .Lgt7_loop
+.Lgt7_done:
+    TEST_ASSERT_EQ_IMM s0, 3, str_g_t7_mask
 
+    /* 7b. oafs_dir_move mutation safety: create /b/m1.txt & /b/m2.txt,
+     *     move each yielded file into /a/sub mid-iteration */
+    la      a0, g_dir_b
+    li      a1, 0
+    la      a2, str_g_m1
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7b_cr1
+    la      a0, g_dir_b
+    li      a1, 0
+    la      a2, str_g_m2
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7b_cr2
+
+    la      a0, g_ctx
+    la      a1, g_disk
+    la      a2, str_g_slash
+    la      a3, str_g_pat_bm
+    TEST_CALL glob_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7b_open
+    li      s0, 0
+.Lgt7b_loop:
     la      a0, g_ctx
     la      a1, g_out
     li      a2, PATH_BUF_SIZE
     TEST_CALL glob_next
-    TEST_ASSERT_EQ_IMM a0, 0, str_g_t7_eof
+    beqz    a0, .Lgt7b_done
+    TEST_ASSERT_EQ_IMM a0, 1, str_g_t7b_m
+    la      a0, g_out
+    la      a1, str_g_exp_bm1
+    call    str_eq
+    bnez    a0, .Lgt7b_mv1
+    la      a0, g_out
+    la      a1, str_g_exp_bm2
+    call    str_eq
+    TEST_ASSERT_EQ_IMM a0, 1, str_g_t7b_unk
+    la      a0, g_dir_b
+    la      a1, str_g_m2
+    la      a2, g_dir_sub
+    la      a3, str_g_m2
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7b_mv2_rc
+    ori     s0, s0, 2
+    j       .Lgt7b_loop
+.Lgt7b_mv1:
+    la      a0, g_dir_b
+    la      a1, str_g_m1
+    la      a2, g_dir_sub
+    la      a3, str_g_m1
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t7b_mv1_rc
+    ori     s0, s0, 1
+    j       .Lgt7b_loop
+.Lgt7b_done:
+    TEST_ASSERT_EQ_IMM s0, 3, str_g_t7b_mask
 
     /* ------------------------------------------------------------------------
      * 8. Error handling: NULL ctx & undersized out_path buffer
@@ -503,14 +627,29 @@ test_glob_sd:
     TEST_CALL glob_next
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_g_t8_small
 
+    /* PATH_ERR_TOO_LONG on a wildcard match (not just literal) */
+    la      a0, g_ctx
+    la      a1, g_disk
+    la      a2, str_g_slash
+    la      a3, str_g_pat_a_all
+    TEST_CALL glob_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_g_t8_wopen
+    la      a0, g_ctx
+    la      a1, g_out
+    li      a2, 4
+    TEST_CALL glob_next
+    TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_g_t8_wsmall
+
     la      a0, tbl_glob_canaries
     call    test_canary_check_table
 
     la      a0, str_pass_glob_t2
     call    test_pass
 
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
     ret
 .size test_glob_sd, . - test_glob_sd
 
@@ -546,6 +685,14 @@ str_g_pat_5wc:      .asciz "/*/*/*/*/*"
 str_g_pat_nomatch:  .asciz "/a/*.nope"
 str_g_pat_nopfx:    .asciz "/no_such_dir/*"
 str_g_pat_asub:     .asciz "/a/sub/*.txt"
+str_g_pat_a_all:    .asciz "/a/*"
+str_g_pat_file_pfx: .asciz "/top.txt/*"
+str_g_pat_bm:       .asciz "/b/m*.txt"
+str_g_m1:           .asciz "m1.txt"
+str_g_m2:           .asciz "m2.txt"
+str_g_exp_a2log:    .asciz "/a/2.log"
+str_g_exp_bm1:      .asciz "/b/m1.txt"
+str_g_exp_bm2:      .asciz "/b/m2.txt"
 
 str_g_exp_b1:       .asciz "/b/1.txt"
 str_g_exp_ax:       .asciz "/a/sub/x.txt"
@@ -604,6 +751,37 @@ str_g_t7_eof:       .asciz "glob T7 eof"
 str_g_t8_null:      .asciz "glob T8 null ctx"
 str_g_t8_open:      .asciz "glob T8 open small"
 str_g_t8_small:     .asciz "glob T8 small out buf"
+str_g_t8_wopen:     .asciz "glob T8 wild open"
+str_g_t8_wsmall:    .asciz "glob T8 wild small out"
+str_g_t1_flags:     .asciz "glob T1 flags"
+str_g_t1_lba:       .asciz "glob T1 head_lba"
+str_g_t1_root_lba:  .asciz "glob T1 / head_lba"
+str_g_t1_root_str:  .asciz "glob T1 / str"
+str_g_t1_root_eof:  .asciz "glob T1 / eof"
+str_g_t2_flags:     .asciz "glob T2 flags"
+str_g_t2_type:      .asciz "glob T2 type"
+str_g_t2_lba:       .asciz "glob T2 head_lba"
+str_g_t2b_open:     .asciz "glob T2b open /a/*"
+str_g_t2b_m:        .asciz "glob T2b match"
+str_g_t2b_lba:      .asciz "glob T2b head_lba"
+str_g_t2b_unk:      .asciz "glob T2b unexpected"
+str_g_t2b_sub_dir:  .asciz "glob T2b /a/sub is dir"
+str_g_t2b_f1_nodir: .asciz "glob T2b 1.txt not dir"
+str_g_t2b_f2_nodir: .asciz "glob T2b 2.log not dir"
+str_g_t2b_mask:     .asciz "glob T2b mask==7"
+str_g_t3_mask:      .asciz "glob T3 mask==3"
+str_g_t4_mask:      .asciz "glob T4 mask==7"
+str_g_t6_open3:     .asciz "glob T6 open /top.txt/*"
+str_g_t6_eof3:      .asciz "glob T6 eof /top.txt/*"
+str_g_t7_mask:      .asciz "glob T7 del mask==3"
+str_g_t7b_cr1:      .asciz "glob T7b create m1"
+str_g_t7b_cr2:      .asciz "glob T7b create m2"
+str_g_t7b_open:     .asciz "glob T7b open /b/m*.txt"
+str_g_t7b_m:        .asciz "glob T7b match"
+str_g_t7b_unk:      .asciz "glob T7b unexpected"
+str_g_t7b_mv1_rc:   .asciz "glob T7b move m1"
+str_g_t7b_mv2_rc:   .asciz "glob T7b move m2"
+str_g_t7b_mask:     .asciz "glob T7b move mask==3"
 
 str_g_can_ctx:      .asciz "glob g_ctx canary"
 str_g_can_out:      .asciz "glob g_out canary"

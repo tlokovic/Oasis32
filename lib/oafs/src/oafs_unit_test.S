@@ -67,13 +67,15 @@ test_oafs_unit:
     TEST_ASSERT_EQ_IMM a0, 0, str_ou_tomb_dir
 
     /* ------------------------------------------------------------------------
-     * 1.4 — Valid active regular file (USED only, NUL-terminated name) -> 1
+     * 1.4 — Valid active regular file (USED only, non-zero head_lba, NUL name)
      * ------------------------------------------------------------------------ */
     mv      a0, s0
     li      a1, OAFS_ENTRY_SIZE
     call    test_memzero
     li      t0, OAFS_FLAG_USED
     sw      t0, OAFS_ENTRY_OFF_FLAGS(s0)
+    li      t0, 10
+    sw      t0, OAFS_ENTRY_OFF_HEAD_LBA(s0)
     li      t0, 'a'
     sb      t0, OAFS_ENTRY_OFF_NAME(s0)
 
@@ -116,7 +118,15 @@ test_oafs_unit:
 
     /* ------------------------------------------------------------------------
      * 1.7 — Corrupt: reserved flag bit 2 (0x04) -> OAFS_ERR_CORRUPT
+     *       Reset entry to clean short-name fixture before negative tests.
      * ------------------------------------------------------------------------ */
+    mv      a0, s0
+    li      a1, OAFS_ENTRY_SIZE
+    call    test_memzero
+    li      t0, 10
+    sw      t0, OAFS_ENTRY_OFF_HEAD_LBA(s0)
+    li      t0, 'a'
+    sb      t0, OAFS_ENTRY_OFF_NAME(s0)
     li      t0, (OAFS_FLAG_USED | 0x04)
     sw      t0, OAFS_ENTRY_OFF_FLAGS(s0)
 

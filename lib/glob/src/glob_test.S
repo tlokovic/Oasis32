@@ -45,9 +45,21 @@ test_glob_unit:
     TEST_CALL glob_has_wildcard
     TEST_ASSERT_EQ_IMM a0, 1, str_gt_hw_ext
 
+    la      a0, str_gt_pat_ab
+    TEST_CALL glob_has_wildcard
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_hw_mid
+
+    la      a0, str_gt_pat_foos
+    TEST_CALL glob_has_wildcard
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_hw_trail
+
     /* ------------------------------------------------------------------------
      * 2. glob_match — NULL, empty, exact, literal '?'
      * ------------------------------------------------------------------------ */
+    li      a0, 0
+    li      a1, 0
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_null0
     li      a0, 0
     la      a1, str_gt_hello
     TEST_CALL glob_match
@@ -172,6 +184,83 @@ test_glob_unit:
     TEST_CALL glob_match
     TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_abc_no
 
+    /* Trailing '*' ("foo*", "a*b*"), middle "**", case-sensitivity,
+     * high-bit bytes (0x80..0xFF), and false-prefix backtracking */
+    la      a0, str_gt_pat_foos
+    la      a1, str_gt_foo
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_foos_exact
+
+    la      a0, str_gt_pat_foos
+    la      a1, str_gt_foobar
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_foos_more
+
+    la      a0, str_gt_pat_foos
+    la      a1, str_gt_fo
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_foos_short
+
+    la      a0, str_gt_pat_abs
+    la      a1, str_gt_ab
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_abs_min
+
+    la      a0, str_gt_pat_abs
+    la      a1, str_gt_axby
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_abs_mid
+
+    la      a0, str_gt_pat_abs
+    la      a1, str_gt_axc
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_abs_no
+
+    la      a0, str_gt_pat_a2b
+    la      a1, str_gt_ab
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_a2b_zero
+
+    la      a0, str_gt_pat_a2b
+    la      a1, str_gt_axxb
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_a2b_mid
+
+    la      a0, str_gt_pat_a2b
+    la      a1, str_gt_axc
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_a2b_no
+
+    la      a0, str_gt_Foo
+    la      a1, str_gt_foo
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_case_lit
+
+    la      a0, str_gt_pat_TXT
+    la      a1, str_gt_foo_txt
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_case_wild
+
+    la      a0, str_gt_pat_hi
+    la      a1, str_gt_hi_ok
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_hi_ok
+
+    la      a0, str_gt_pat_hi
+    la      a1, str_gt_hi_no
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_hi_no
+
+    la      a0, str_gt_pat_sab
+    la      a1, str_gt_abxab
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 1, str_gt_m_fp_ok
+
+    la      a0, str_gt_pat_sab
+    la      a1, str_gt_abxac
+    TEST_CALL glob_match
+    TEST_ASSERT_EQ_IMM a0, 0, str_gt_m_fp_no
+
     la      a0, str_pass_glob_t1
     call    test_pass
 
@@ -207,6 +296,21 @@ str_gt_ababa:       .asciz "ababa"
 str_gt_pat_abc:     .asciz "a*b*c"
 str_gt_abbc:        .asciz "abbc"
 str_gt_ac:          .asciz "ac"
+str_gt_pat_foos:    .asciz "foo*"
+str_gt_foo:         .asciz "foo"
+str_gt_Foo:         .asciz "Foo"
+str_gt_foobar:      .asciz "foobar"
+str_gt_fo:          .asciz "fo"
+str_gt_pat_abs:     .asciz "a*b*"
+str_gt_axby:        .asciz "axby"
+str_gt_pat_a2b:     .asciz "a**b"
+str_gt_pat_TXT:     .asciz "*.TXT"
+str_gt_pat_hi:      .byte  0x80, '*', 0xFF, 0x00
+str_gt_hi_ok:       .byte  0x80, 0xAA, 0xFF, 0x00
+str_gt_hi_no:       .byte  0x80, 0xAA, 0xFE, 0x00
+str_gt_pat_sab:     .asciz "*ab"
+str_gt_abxab:       .asciz "abxab"
+str_gt_abxac:       .asciz "abxac"
 
 str_gt_hw_null:     .asciz "glob_has_wildcard(NULL)"
 str_gt_hw_empty:    .asciz "glob_has_wildcard('')"
@@ -214,6 +318,9 @@ str_gt_hw_lit:      .asciz "glob_has_wildcard('hello')"
 str_gt_hw_qmark:    .asciz "glob_has_wildcard('a?b')"
 str_gt_hw_star:     .asciz "glob_has_wildcard('*')"
 str_gt_hw_ext:      .asciz "glob_has_wildcard('*.txt')"
+str_gt_hw_mid:      .asciz "glob_has_wildcard('a*b')"
+str_gt_hw_trail:    .asciz "glob_has_wildcard('foo*')"
+str_gt_m_null0:     .asciz "glob_match(NULL, NULL)"
 str_gt_m_null1:     .asciz "glob_match(NULL, s)"
 str_gt_m_null2:     .asciz "glob_match(p, NULL)"
 str_gt_m_ee:        .asciz "glob_match('', '')"
@@ -238,3 +345,18 @@ str_gt_m_sabs_ok:   .asciz "glob_match('*a*b', 'ababab')"
 str_gt_m_sabs_no:   .asciz "glob_match('*a*b', 'ababa')"
 str_gt_m_abc_ok:    .asciz "glob_match('a*b*c', 'abbc')"
 str_gt_m_abc_no:    .asciz "glob_match('a*b*c', 'ac')"
+str_gt_m_foos_exact:.asciz "glob_match('foo*', 'foo')"
+str_gt_m_foos_more: .asciz "glob_match('foo*', 'foobar')"
+str_gt_m_foos_short:.asciz "glob_match('foo*', 'fo')"
+str_gt_m_abs_min:   .asciz "glob_match('a*b*', 'ab')"
+str_gt_m_abs_mid:   .asciz "glob_match('a*b*', 'axby')"
+str_gt_m_abs_no:    .asciz "glob_match('a*b*', 'axc')"
+str_gt_m_a2b_zero:  .asciz "glob_match('a**b', 'ab')"
+str_gt_m_a2b_mid:   .asciz "glob_match('a**b', 'axxb')"
+str_gt_m_a2b_no:    .asciz "glob_match('a**b', 'axc')"
+str_gt_m_case_lit:  .asciz "glob_match case lit"
+str_gt_m_case_wild: .asciz "glob_match case wild"
+str_gt_m_hi_ok:     .asciz "glob_match high-bit ok"
+str_gt_m_hi_no:     .asciz "glob_match high-bit no"
+str_gt_m_fp_ok:     .asciz "glob_match('*ab', 'abxab')"
+str_gt_m_fp_no:     .asciz "glob_match('*ab', 'abxac')"

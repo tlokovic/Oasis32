@@ -34,9 +34,21 @@ test_font_unit:
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_wh_null
 
     /* ------------------------------------------------------------------------
-     * 10.2 — font_write_header: valid aligned buffer + exact header bytes
+     * 10.2 — font_write_header: poison buffer first, verify exact header bytes
+     *        and that payload byte [8] is untouched
      * ------------------------------------------------------------------------ */
     la      s0, font_test_buf
+    li      t0, 0xAA
+    li      t1, 0
+    li      t2, 16
+.Lf10_poison:
+    bgeu    t1, t2, .Lf10_poison_done
+    add     t3, s0, t1
+    sb      t0, 0(t3)
+    addi    t1, t1, 1
+    j       .Lf10_poison
+.Lf10_poison_done:
+
     mv      a0, s0
     TEST_CALL font_write_header
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_f10_wh_ok
@@ -57,6 +69,8 @@ test_font_unit:
     TEST_ASSERT_EQ_IMM t0, 0, str_f10_wh_r1
     lbu     t0, 7(s0)
     TEST_ASSERT_EQ_IMM t0, 0, str_f10_wh_r2
+    lbu     t0, 8(s0)
+    TEST_ASSERT_EQ_IMM t0, 0xAA, str_f10_wh_pay8
 
     /* ------------------------------------------------------------------------
      * 10.3 — font_validate_buf: valid buffer (zeros and arbitrary payload)
@@ -123,6 +137,11 @@ test_font_unit:
     TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_long
 
+    mv      a0, s0
+    li      a1, -1
+    TEST_CALL font_validate_buf
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_len_max
+
     /* ------------------------------------------------------------------------
      * 10.6 — Negative: each magic byte corrupted
      * ------------------------------------------------------------------------ */
@@ -177,6 +196,13 @@ test_font_unit:
     li      a1, FONT_FILE_SIZE
     TEST_CALL font_validate_buf
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_2
+
+    li      t0, 0xFF
+    sb      t0, 4(s0)
+    mv      a0, s0
+    li      a1, FONT_FILE_SIZE
+    TEST_CALL font_validate_buf
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_f10_ver_ff
 
     li      t0, FONT_FORMAT_VERSION
     sb      t0, 4(s0)
@@ -240,6 +266,7 @@ str_f10_wh_ver:     .asciz "10.2 header[4] == version"
 str_f10_wh_r0:      .asciz "10.2 header[5] == 0"
 str_f10_wh_r1:      .asciz "10.2 header[6] == 0"
 str_f10_wh_r2:      .asciz "10.2 header[7] == 0"
+str_f10_wh_pay8:    .asciz "10.2 payload[0] untouched"
 str_f10_val_ok:     .asciz "10.3 font_validate_buf valid"
 str_f10_val_payload:.asciz "10.3 font_validate_buf payload"
 str_f10_unalign_wh: .asciz "10.4 unaligned font_write_header"
@@ -250,12 +277,14 @@ str_f10_len_0:      .asciz "10.5 len == 0"
 str_f10_len_hdr:    .asciz "10.5 len == 8"
 str_f10_len_short:  .asciz "10.5 len == 2055"
 str_f10_len_long:   .asciz "10.5 len == 2057"
+str_f10_len_max:    .asciz "10.5 len == 0xFFFFFFFF"
 str_f10_magic_b0:   .asciz "10.6 bad magic[0]"
 str_f10_magic_b1:   .asciz "10.6 bad magic[1]"
 str_f10_magic_b2:   .asciz "10.6 bad magic[2]"
 str_f10_magic_b3:   .asciz "10.6 bad magic[3]"
 str_f10_ver_0:      .asciz "10.7 version == 0"
 str_f10_ver_2:      .asciz "10.7 version == 2"
+str_f10_ver_ff:     .asciz "10.7 version == 0xFF"
 str_f10_rsv_5:      .asciz "10.8 reserved[0] != 0"
 str_f10_rsv_6:      .asciz "10.8 reserved[1] != 0"
 str_f10_rsv_7:      .asciz "10.8 reserved[2] != 0"

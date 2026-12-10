@@ -9,6 +9,7 @@
  */
 
 #include "abi/bios_abi.h"
+#include "abi/devices.h"
 #include "textbuf.h"
 #include "ed_view.h"
 #include "test_harness.h"
@@ -86,6 +87,22 @@ test_ed_view_unit:
     li      a3, 5
     TEST_CALL ed_view_init
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_init_ok
+    lw      t0, ED_VIEW_OFF_TBUF(s1)
+    TEST_ASSERT_EQ t0, s0, str_ev_init_tbuf
+    lw      t0, ED_VIEW_OFF_ROWS(s1)
+    TEST_ASSERT_EQ_IMM t0, 3, str_ev_init_rows
+    lw      t0, ED_VIEW_OFF_COLS(s1)
+    TEST_ASSERT_EQ_IMM t0, 5, str_ev_init_cols
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_init_cur
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_init_top
+    lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_init_vcol
+    lw      t0, ED_VIEW_OFF_DESIRED_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_init_dcol
+    lw      t0, ED_VIEW_OFF_SEL_ANCHOR(s1)
+    TEST_ASSERT_EQ_IMM t0, ED_SEL_NONE, str_ev_init_sel
 
     /* ------------------------------------------------------------------------
      * 2. Empty document edge cases (doc_len == 0)
@@ -347,10 +364,15 @@ test_ed_view_unit:
     lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
     TEST_ASSERT_EQ_IMM t0, 0, str_ev_scol_clamp0
 
-    /* ensure_visible horizontal right & left clamping (cols = 5) */
+    /* cursor_screen right of viewport (col 7 with view_col=0, cols=5) -> 0 */
     mv      a0, s1
     li      a1, 7                           /* col 7 on L0 */
     TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_cs_right
+
+    /* ensure_visible horizontal right & left clamping (cols = 5) */
     mv      a0, s1
     TEST_CALL ed_view_ensure_visible
     lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
@@ -369,10 +391,15 @@ test_ed_view_unit:
     lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
     TEST_ASSERT_EQ_IMM t0, 1, str_ev_ev_vcol1
 
-    /* ensure_visible vertical jump below viewport (L5 -> bottom row 2, top=L3) */
+    /* cursor_screen below viewport (L5 with top=L0, rows=3) -> 0 */
     mv      a0, s1
     li      a1, 24                          /* '5' on L5 (col 1) */
     TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_cs_below
+
+    /* ensure_visible vertical jump below viewport (L5 -> bottom row 2, top=L3) */
     mv      a0, s1
     TEST_CALL ed_view_ensure_visible
     lw      t0, ED_VIEW_OFF_TOP_POS(s1)
@@ -383,7 +410,27 @@ test_ed_view_unit:
     TEST_ASSERT_EQ_IMM a1, 2, str_ev_ev_l5_row
     TEST_ASSERT_EQ_IMM a2, 0, str_ev_ev_l5_col
 
-    /* ensure_visible re-sanitizes misaligned/out-of-range top_pos */
+    /* ensure_visible scroll-up (top=L3=17, cursor jumps to L0=0 -> top=0) */
+    mv      a0, s1
+    li      a1, 0
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_ensure_visible
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_ev_scroll_up
+
+    /* ensure_visible re-sanitizes in-range mid-line top_pos (top_pos=3 -> L0=0) */
+    li      t0, 3                           /* mid-line on L0 ("0123456789\n") */
+    sw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    mv      a0, s1
+    li      a1, 12                          /* L1 col 1 (within 3 rows of L0) */
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_ensure_visible
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_ev_san_mid
+
+    /* ensure_visible re-sanitizes out-of-range top_pos (999 -> L1=11) */
     li      t0, 999
     sw      t0, ED_VIEW_OFF_TOP_POS(s1)
     mv      a0, s1
@@ -585,24 +632,31 @@ test_ed_view_unit:
     TEST_ASSERT_EQ_IMM a1, 2, str_ev_sel_fwd_s
     TEST_ASSERT_EQ_IMM a2, 7, str_ev_sel_fwd_e
 
-    /* Render L0 ("alpha\n", [0..6)) with sel [2, 7): cols 0..1=0, 2..5=1 (incl '\n'), 6..7=0 */
+    /* Render L0 ("alpha\n", [0..6)) with sel [2, 7): verify glyphs, a1 (has_next), & attrs */
     mv      a0, s1
     li      a1, 0
     mv      a2, s2
     la      a3, ed_ut_attr
     TEST_CALL ed_view_render_row_sel
     TEST_ASSERT_EQ_IMM a0, 6, str_ev_sel_r0_next
+    TEST_ASSERT_EQ_IMM a1, 1, str_ev_sel_r0_has
+    lbu     t0, 0(s2)
+    TEST_ASSERT_EQ_IMM t0, 'a', str_ev_sel_g0
+    lbu     t0, 4(s2)
+    TEST_ASSERT_EQ_IMM t0, 'a', str_ev_sel_g4
+    lbu     t0, 5(s2)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_ev_sel_g5
     la      t1, ed_ut_attr
     lbu     t0, 1(t1)
-    TEST_ASSERT_EQ_IMM t0, 0, str_ev_sel_a1
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_NORMAL, str_ev_sel_a1
     lbu     t0, 2(t1)
-    TEST_ASSERT_EQ_IMM t0, 1, str_ev_sel_a2
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_REVERSE, str_ev_sel_a2
     lbu     t0, 5(t1)
-    TEST_ASSERT_EQ_IMM t0, 1, str_ev_sel_a5_nl
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_REVERSE, str_ev_sel_a5_nl
     lbu     t0, 6(t1)
-    TEST_ASSERT_EQ_IMM t0, 0, str_ev_sel_a6
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_NORMAL, str_ev_sel_a6
 
-    /* Backward selection: anchor=7, cur=1 -> [1, 7) */
+    /* Backward selection: anchor=7, cur=1 -> [1, 7) + render with view_col=2 */
     mv      a0, s1
     TEST_CALL ed_view_sel_clear
     mv      a0, s1
@@ -619,7 +673,32 @@ test_ed_view_unit:
     TEST_ASSERT_EQ_IMM a1, 1, str_ev_sel_bwd_s
     TEST_ASSERT_EQ_IMM a2, 7, str_ev_sel_bwd_e
 
-    /* Clear selection -> all attrs 0 */
+    /* Render L0 ("alpha\n") with backward sel [1, 7) and view_col = 2:
+     * visible cols 0..2 are 'p','h','a' (offsets 2,3,4), col 3 is '\n' (offset 5) -> REVERSE;
+     * col 4 (past '\n') -> NORMAL. */
+    li      t0, 2
+    sw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    mv      a0, s1
+    li      a1, 0
+    mv      a2, s2
+    la      a3, ed_ut_attr
+    TEST_CALL ed_view_render_row_sel
+    TEST_ASSERT_EQ_IMM a0, 6, str_ev_sel_hs_next
+    TEST_ASSERT_EQ_IMM a1, 1, str_ev_sel_hs_has
+    lbu     t0, 0(s2)
+    TEST_ASSERT_EQ_IMM t0, 'p', str_ev_sel_hs_g0
+    lbu     t0, 2(s2)
+    TEST_ASSERT_EQ_IMM t0, 'a', str_ev_sel_hs_g2
+    la      t1, ed_ut_attr
+    lbu     t0, 0(t1)
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_REVERSE, str_ev_sel_hs_a0
+    lbu     t0, 3(t1)
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_REVERSE, str_ev_sel_hs_a3
+    lbu     t0, 4(t1)
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_NORMAL, str_ev_sel_hs_a4
+    sw      zero, ED_VIEW_OFF_VIEW_COL(s1)
+
+    /* Clear selection -> all attrs TEXT_ATTR_NORMAL */
     mv      a0, s1
     TEST_CALL ed_view_sel_clear
     mv      a0, s1
@@ -629,7 +708,7 @@ test_ed_view_unit:
     TEST_CALL ed_view_render_row_sel
     la      t1, ed_ut_attr
     lbu     t0, 2(t1)
-    TEST_ASSERT_EQ_IMM t0, 0, str_ev_sel_clr_a2
+    TEST_ASSERT_EQ_IMM t0, TEXT_ATTR_NORMAL, str_ev_sel_clr_a2
 
     /* ------------------------------------------------------------------------
      * 9. ed_find_forward & ed_find_backward (CI, CS, cross-gap, EOF, empty)
@@ -697,7 +776,7 @@ test_ed_view_unit:
     TEST_CALL ed_find_backward
     TEST_ASSERT_EQ_IMM a0, 6, str_ev_fb_gap
 
-    /* Empty pattern -> ERR_INVALID_ARG */
+    /* Empty pattern -> ERR_INVALID_ARG; backward miss & invalid arg */
     mv      a0, s0
     li      a1, 0
     la      a2, str_ev_pat_a
@@ -705,6 +784,22 @@ test_ed_view_unit:
     li      a4, 1
     TEST_CALL ed_find_forward
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_ff_inv
+
+    mv      a0, s0
+    li      a1, 15
+    la      a2, str_ev_pat_harl
+    li      a3, 4
+    li      a4, 0                           /* case-sensitive miss */
+    TEST_CALL ed_find_backward
+    TEST_ASSERT_EQ_IMM a0, ERR_EMPTY, str_ev_fb_miss
+
+    mv      a0, s0
+    li      a1, 15
+    la      a2, str_ev_pat_a
+    li      a3, 0
+    li      a4, 1
+    TEST_CALL ed_find_backward
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_fb_inv
 
     /* Verify output & attr buffer canaries untouched */
     la      a0, ed_ut_attr
@@ -747,6 +842,31 @@ str_ev_init_null_tb: .asciz "ed_view: init null tbuf"
 str_ev_init_zero_r:  .asciz "ed_view: init zero rows"
 str_ev_init_zero_c:  .asciz "ed_view: init zero cols"
 str_ev_init_ok:      .asciz "ed_view: init ok"
+str_ev_init_tbuf:    .asciz "ed_view: init tbuf"
+str_ev_init_rows:    .asciz "ed_view: init rows"
+str_ev_init_cols:    .asciz "ed_view: init cols"
+str_ev_init_cur:     .asciz "ed_view: init cur==0"
+str_ev_init_top:     .asciz "ed_view: init top==0"
+str_ev_init_vcol:    .asciz "ed_view: init vcol==0"
+str_ev_init_dcol:    .asciz "ed_view: init dcol==0"
+str_ev_init_sel:     .asciz "ed_view: init sel==0"
+str_ev_cs_right:     .asciz "ed_view: cs right of view"
+str_ev_cs_below:     .asciz "ed_view: cs below view"
+str_ev_ev_scroll_up: .asciz "ed_view: ensure_vis scroll up"
+str_ev_ev_san_mid:   .asciz "ed_view: sanitize mid-line top"
+str_ev_sel_r0_has:   .asciz "ed_view: sel r0 has_next"
+str_ev_sel_g0:       .asciz "ed_view: sel glyph[0]"
+str_ev_sel_g4:       .asciz "ed_view: sel glyph[4]"
+str_ev_sel_g5:       .asciz "ed_view: sel glyph[5]"
+str_ev_sel_hs_next:  .asciz "ed_view: sel hscroll next"
+str_ev_sel_hs_has:   .asciz "ed_view: sel hscroll has"
+str_ev_sel_hs_g0:    .asciz "ed_view: sel hscroll g0"
+str_ev_sel_hs_g2:    .asciz "ed_view: sel hscroll g2"
+str_ev_sel_hs_a0:    .asciz "ed_view: sel hscroll a0"
+str_ev_sel_hs_a3:    .asciz "ed_view: sel hscroll a3"
+str_ev_sel_hs_a4:    .asciz "ed_view: sel hscroll a4"
+str_ev_fb_miss:      .asciz "ed_view: find_bwd miss"
+str_ev_fb_inv:       .asciz "ed_view: find_bwd invalid"
 str_ev_empty_ls:     .asciz "ed_view: empty line_start"
 str_ev_empty_ls_oob: .asciz "ed_view: empty line_start oob"
 str_ev_empty_le:     .asciz "ed_view: empty line_end"

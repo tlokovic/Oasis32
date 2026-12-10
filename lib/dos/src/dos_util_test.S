@@ -85,6 +85,13 @@ test_dos_util_unit:
     la      a2, str_lbl_err_tl
     call    test_assert_streq
 
+    /* Note: OAFS_ERR_NOT_OAFS (-16) shares numeric code with PATH_ERR_TOO_LONG */
+    li      a0, OAFS_ERR_NOT_OAFS
+    TEST_CALL dos_util_err_str
+    la      a1, str_exp_too_long
+    la      a2, str_lbl_err_not_oafs
+    call    test_assert_streq
+
     li      a0, ERR_INVALID_ARG
     TEST_CALL dos_util_err_str
     la      a1, str_exp_invalid
@@ -229,6 +236,20 @@ test_dos_util_unit:
     TEST_CALL dos_validate_img_header
     TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_boot_bundle
 
+    /* 5.2b Boot image non-zero reserved bytes (offsets 20..31) accepted */
+    li      t0, 0xDEADBEEF
+    sw      t0, 20(s0)
+    sw      t0, 24(s0)
+    sw      t0, 28(s0)
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE + 128
+    li      a2, 0
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_boot_rsv
+    sw      zero, 20(s0)
+    sw      zero, 24(s0)
+    sw      zero, 28(s0)
+
     /* 5.3 Boot image wrong magic ("OAEX") -> 1 */
     li      t0, DOS_EXE_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
@@ -311,7 +332,10 @@ test_dos_util_unit:
     TEST_CALL dos_validate_img_header
     TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_boot_ent_hi
 
-    /* 5.8 Valid DOS executable ("OAEX", exact size) */
+    /* 5.8 Valid DOS executable ("OAEX", exact size) + verify all a1..a4 outputs */
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE
+    call    test_memzero
     li      t0, DOS_EXE_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
     li      t0, DOS_EXE_RAM_BASE
@@ -320,13 +344,31 @@ test_dos_util_unit:
     sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
     li      t0, 256
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    li      t0, 0x89ABCDEF
+    sw      t0, BOOT_HEADER_OFF_CRC32(s0)
     mv      a0, s0
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
     TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_exe_ok
     TEST_ASSERT_EQ_IMM a1, DOS_EXE_RAM_BASE, str_lbl_ih_exe_la
+    TEST_ASSERT_EQ_IMM a2, DOS_EXE_RAM_BASE + 8, str_lbl_ih_exe_ea
     TEST_ASSERT_EQ_IMM a3, 256, str_lbl_ih_exe_sz
+    TEST_ASSERT_EQ_IMM a4, 0x89ABCDEF, str_lbl_ih_exe_crc
+
+    /* 5.8b DOS exe non-zero reserved bytes (offsets 20..31) accepted */
+    li      t0, 0xCAFEBABE
+    sw      t0, 20(s0)
+    sw      t0, 24(s0)
+    sw      t0, 28(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 0, str_lbl_ih_exe_rsv
+    sw      zero, 20(s0)
+    sw      zero, 24(s0)
+    sw      zero, 28(s0)
 
     /* 5.9 DOS exe wrong magic ("OA32") -> 1 */
     li      t0, BOOT_HEADER_MAGIC
@@ -339,7 +381,22 @@ test_dos_util_unit:
     li      t0, DOS_EXE_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
 
-    /* 5.10 DOS exe trailing bytes -> 2; 32-bit wrap (0xFFFFFFE0 / 0xFFFFFFFC) -> 2 */
+    /* 5.10 DOS exe bad sizes: payload_size==0, truncated, trailing, 32-bit wrap -> 2 */
+    sw      zero, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_sz0
+
+    li      t0, 256
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 255
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_trunc
+
     mv      a0, s0
     li      a1, DOS_EXE_HEADER_SIZE + 257
     li      a2, 1
@@ -362,20 +419,46 @@ test_dos_util_unit:
     TEST_CALL dos_validate_img_header
     TEST_ASSERT_EQ_IMM a0, 2, str_lbl_ih_exe_wrap2
 
-    /* 5.11 DOS exe load_addr < DOS_EXE_RAM_BASE -> 3 */
+    /* 5.11 DOS exe load_addr out of range (isolated from entry_addr) -> 3 */
+    mv      a0, s0
+    li      a1, BOOT_HEADER_SIZE
+    call    test_memzero
+    li      t0, DOS_EXE_HEADER_MAGIC
+    sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
     li      t0, 256
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
     li      t0, USER_RAM_BASE
     sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    li      t0, USER_RAM_BASE + 8           /* valid relative to load_addr */
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
     mv      a0, s0
     li      a1, DOS_EXE_HEADER_SIZE + 256
     li      a2, 1
     TEST_CALL dos_validate_img_header
     TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_exe_rng_dos
 
-    /* 5.12 DOS exe entry_addr outside [load_addr, load_addr + payload_size) -> 4 */
+    /* Upper-RAM overflow: load_addr + payload_size > USER_STACK_TOP -> 3 */
+    li      t0, USER_STACK_TOP - 64
+    sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    li      t0, USER_STACK_TOP - 60
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 3, str_lbl_ih_exe_rng_hi
+
+    /* 5.12 DOS exe entry_addr invalid (odd, == load_end, < load_addr) -> 4 */
     li      t0, DOS_EXE_RAM_BASE
     sw      t0, BOOT_HEADER_OFF_LOAD_ADDR(s0)
+    li      t0, DOS_EXE_RAM_BASE + 1
+    sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, 4, str_lbl_ih_exe_ent_odd
+
     li      t0, DOS_EXE_RAM_BASE + 256
     sw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(s0)
     mv      a0, s0
@@ -457,6 +540,11 @@ test_dos_util_unit:
     li      a3, 16
     TEST_CALL dos_cmdq_pop_line
     TEST_ASSERT_EQ_IMM a0, 1, str_lbl_cq_fit_rc
+    TEST_ASSERT_EQ_IMM a1, 15, str_lbl_cq_fit_off
+    mv      a0, s0
+    la      a1, str_cq_15_z
+    la      a2, str_lbl_cq_fit_str
+    call    test_assert_streq
 
     la      a0, str_cq_16
     li      a1, 16
@@ -518,6 +606,7 @@ str_lbl_err_ro:         .asciz "dos_util_err_str(READ_ONLY)"
 str_lbl_err_nd:         .asciz "dos_util_err_str(NO_DEVICE)"
 str_lbl_err_io:         .asciz "dos_util_err_str(ERR_IO)"
 str_lbl_err_tl:         .asciz "dos_util_err_str(TOO_LONG)"
+str_lbl_err_not_oafs:   .asciz "dos_util_err_str(NOT_OAFS=-16)"
 str_lbl_err_inv:        .asciz "dos_util_err_str(INVALID_ARG)"
 str_lbl_err_unk:        .asciz "dos_util_err_str(unknown)"
 str_lbl_base_root:      .asciz "dos_util_path_basename(/)"
@@ -542,6 +631,7 @@ str_lbl_ih_boot_ea:     .asciz "img_hdr: boot entry_addr"
 str_lbl_ih_boot_sz:     .asciz "img_hdr: boot payload_sz"
 str_lbl_ih_boot_crc:    .asciz "img_hdr: boot crc32"
 str_lbl_ih_boot_bundle: .asciz "img_hdr: boot bundle"
+str_lbl_ih_boot_rsv:    .asciz "img_hdr: boot reserved"
 str_lbl_ih_boot_magic:  .asciz "img_hdr: boot bad magic"
 str_lbl_ih_boot_sz0:    .asciz "img_hdr: boot sz 0"
 str_lbl_ih_boot_fs32:   .asciz "img_hdr: boot fs 32"
@@ -553,12 +643,19 @@ str_lbl_ih_boot_ent_odd:.asciz "img_hdr: boot entry odd"
 str_lbl_ih_boot_ent_hi: .asciz "img_hdr: boot entry hi"
 str_lbl_ih_exe_ok:      .asciz "img_hdr: exe ok"
 str_lbl_ih_exe_la:      .asciz "img_hdr: exe load_addr"
+str_lbl_ih_exe_ea:      .asciz "img_hdr: exe entry_addr"
 str_lbl_ih_exe_sz:      .asciz "img_hdr: exe payload_sz"
+str_lbl_ih_exe_crc:     .asciz "img_hdr: exe crc32"
+str_lbl_ih_exe_rsv:     .asciz "img_hdr: exe reserved"
 str_lbl_ih_exe_magic:   .asciz "img_hdr: exe bad magic"
+str_lbl_ih_exe_sz0:     .asciz "img_hdr: exe sz 0"
+str_lbl_ih_exe_trunc:   .asciz "img_hdr: exe truncated"
 str_lbl_ih_exe_trail:   .asciz "img_hdr: exe trailing bytes"
 str_lbl_ih_exe_wrap1:   .asciz "img_hdr: exe wrap 0xFFFFFFE0"
 str_lbl_ih_exe_wrap2:   .asciz "img_hdr: exe wrap 0xFFFFFFFC"
 str_lbl_ih_exe_rng_dos: .asciz "img_hdr: exe range dos_ram"
+str_lbl_ih_exe_rng_hi:  .asciz "img_hdr: exe range hi"
+str_lbl_ih_exe_ent_odd: .asciz "img_hdr: exe entry odd"
 str_lbl_ih_exe_ent_end: .asciz "img_hdr: exe entry end"
 str_lbl_ih_exe_ent_lo:  .asciz "img_hdr: exe entry lo"
 str_lbl_ih_canary:      .asciz "img_hdr: canary"
@@ -567,6 +664,7 @@ str_cq_multi:           .ascii " \n\nls -l\r\n  \ncat x"
 str_cq_exp_ls:          .asciz "ls -l"
 str_cq_exp_pwd:         .asciz "cat x"
 str_cq_15:              .ascii "123456789012345"
+str_cq_15_z:            .asciz "123456789012345"
 str_cq_16:              .ascii "1234567890123456"
 str_lbl_cq_empty_rc:    .asciz "cmdq: empty rc"
 str_lbl_cq_empty_off:   .asciz "cmdq: empty off"
@@ -579,6 +677,8 @@ str_lbl_cq_m2_rc:       .asciz "cmdq: multi2 rc"
 str_lbl_cq_m2_off:      .asciz "cmdq: multi2 off"
 str_lbl_cq_m2_str:      .asciz "cmdq: multi2 str"
 str_lbl_cq_fit_rc:      .asciz "cmdq: exact fit"
+str_lbl_cq_fit_off:     .asciz "cmdq: exact fit off"
+str_lbl_cq_fit_str:     .asciz "cmdq: exact fit str"
 str_lbl_cq_ovf_rc:      .asciz "cmdq: overflow"
 str_lbl_cq_canary:      .asciz "cmdq: canary"
 

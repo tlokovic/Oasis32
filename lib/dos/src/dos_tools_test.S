@@ -20,6 +20,7 @@
  */
 
 #include "abi/bios_abi.h"
+#include "dos_abi.h"
 #include "dos_tools.h"
 #include "oafs.h"
 #include "path.h"
@@ -54,11 +55,212 @@ test_dos_tools_tier3:
     j       .Lt3_case_loop
 
 .Lt3_done:
+    call    t3_run_binary_streaming
+
     lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
 .size test_dos_tools_tier3, . - test_dos_tools_tier3
+
+/* ============================================================================
+ * Internal: t3_run_binary_streaming()
+ *   Tier 3.6: Binary & streaming edge cases that cannot be authored via
+ *   ASCII `touch`:
+ *     - `ls -l` 'x' executable indicator on a 32-byte "OAEX" file
+ *     - `cat` embedded NUL-to-space sanitization ("A\0B\0C" -> "A B C\n")
+ *     - `cat` >512 B multi-chunk streaming (600 B -> 601 B with trailing '\n')
+ * ============================================================================ */
+.type   t3_run_binary_streaming, @function
+t3_run_binary_streaming:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    /* [0..15] root_file, [16..31] tmp_file */
+
+    la      a0, tbl_t3_canaries
+    call    test_canary_init_table
+
+    la      a0, t3_disk
+    li      a1, T3_TEST_SUPER_LBA
+    li      a2, T3_TEST_SECTORS
+    la      a3, str_t3_vol_label
+    TEST_CALL oafs_disk_format
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_t3_err_fmt
+
+    la      t0, t3_cwd
+    li      t1, '/'
+    sb      t1, 0(t0)
+    sb      zero, 1(t0)
+
+    la      a0, t3_disk
+    mv      a1, sp                      /* root_file */
+    TEST_CALL oafs_file_open_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_t3_b_root
+
+    /* 1. Create /prog with 32-byte "OAEX" magic header */
+    mv      a0, sp
+    addi    a1, sp, 16
+    la      a2, str_t3_b_prog
+    li      a3, 0
+    li      a4, OAFS_TYPE_BIN
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_t3_b_cr_prog
+
+    la      a0, t3_cap_buf
+    li      a1, 32
+    call    test_memzero
+    la      t0, t3_cap_buf
+    li      t1, DOS_EXE_HEADER_MAGIC
+    sw      t1, 0(t0)
+    addi    a0, sp, 16
+    la      a1, t3_cap_buf
+    li      a2, 32
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 32, str_t3_b_wr_prog
+
+    /* Run `ls -l /prog` and assert 'x' executable indicator */
+    la      t0, t3_cap_len
+    sw      zero, 0(t0)
+    la      t0, t3_cap_buf
+    sb      zero, 0(t0)
+    la      t0, t3_argv
+    la      t1, str_cmd_ls
+    sw      t1, 0(t0)
+    la      t1, str_t3_b_dashl
+    sw      t1, 4(t0)
+    la      t1, str_t3_b_sl_prog
+    sw      t1, 8(t0)
+    sw      zero, 12(t0)
+    la      t6, dos_tool_ls
+    la      a0, t3_disk
+    la      a1, t3_cwd
+    li      a2, 3
+    la      a3, t3_argv
+    la      a4, t3_tool_ops
+    call    test_abi_call
+    TEST_ASSERT_EQ_IMM a0, 0, str_t3_b_ls_rc
+    la      a0, t3_cap_buf
+    la      a1, str_t3_b_exp_ls
+    la      a2, str_t3_b_ls_out
+    call    test_assert_streq
+
+    /* 2. Create /nul.bin with "A\0B\0C" (5 B) -> `cat` turns NULs to spaces */
+    mv      a0, sp
+    addi    a1, sp, 16
+    la      a2, str_t3_b_nul
+    li      a3, 0
+    li      a4, OAFS_TYPE_BIN
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_t3_b_cr_nul
+    addi    a0, sp, 16
+    la      a1, bin_t3_nul_data
+    li      a2, 5
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 5, str_t3_b_wr_nul
+
+    la      t0, t3_cap_len
+    sw      zero, 0(t0)
+    la      t0, t3_cap_buf
+    sb      zero, 0(t0)
+    la      t0, t3_argv
+    la      t1, str_cmd_cat
+    sw      t1, 0(t0)
+    la      t1, str_t3_b_sl_nul
+    sw      t1, 4(t0)
+    sw      zero, 8(t0)
+    la      t6, dos_tool_cat
+    la      a0, t3_disk
+    la      a1, t3_cwd
+    li      a2, 2
+    la      a3, t3_argv
+    la      a4, t3_tool_ops
+    call    test_abi_call
+    TEST_ASSERT_EQ_IMM a0, 0, str_t3_b_catn_rc
+    la      a0, t3_cap_buf
+    la      a1, str_t3_b_exp_nul
+    la      a2, str_t3_b_catn_out
+    call    test_assert_streq
+
+    /* 3. Create /big.txt with 600 B (512*'A' + 87*'B' + 'Z') -> multi-chunk cat */
+    mv      a0, sp
+    addi    a1, sp, 16
+    la      a2, str_t3_b_big
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_t3_b_cr_big
+
+    la      t0, t3_cap_buf
+    li      t1, 0
+    li      t2, 512
+    li      t3, 'A'
+.Lt3_b_f1:
+    add     t4, t0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Lt3_b_f1
+    li      t2, 599
+    li      t3, 'B'
+.Lt3_b_f2:
+    add     t4, t0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Lt3_b_f2
+    li      t3, 'Z'
+    add     t4, t0, t1
+    sb      t3, 0(t4)
+
+    addi    a0, sp, 16
+    la      a1, t3_cap_buf
+    li      a2, 600
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 600, str_t3_b_wr_big
+
+    la      t0, t3_cap_len
+    sw      zero, 0(t0)
+    la      t0, t3_cap_buf
+    sb      zero, 0(t0)
+    la      t0, t3_argv
+    la      t1, str_cmd_cat
+    sw      t1, 0(t0)
+    la      t1, str_t3_b_sl_big
+    sw      t1, 4(t0)
+    sw      zero, 8(t0)
+    la      t6, dos_tool_cat
+    la      a0, t3_disk
+    la      a1, t3_cwd
+    li      a2, 2
+    la      a3, t3_argv
+    la      a4, t3_tool_ops
+    call    test_abi_call
+    TEST_ASSERT_EQ_IMM a0, 0, str_t3_b_catb_rc
+    la      t0, t3_cap_len
+    lw      t0, 0(t0)
+    TEST_ASSERT_EQ_IMM t0, 601, str_t3_b_catb_len
+    la      t0, t3_cap_buf
+    lbu     t1, 0(t0)
+    TEST_ASSERT_EQ_IMM t1, 'A', str_t3_b_catb_0
+    lbu     t1, 511(t0)
+    TEST_ASSERT_EQ_IMM t1, 'A', str_t3_b_catb_511
+    lbu     t1, 512(t0)
+    TEST_ASSERT_EQ_IMM t1, 'B', str_t3_b_catb_512
+    lbu     t1, 599(t0)
+    TEST_ASSERT_EQ_IMM t1, 'Z', str_t3_b_catb_599
+    lbu     t1, 600(t0)
+    TEST_ASSERT_EQ_IMM t1, '\n', str_t3_b_catb_nl
+
+    la      a0, tbl_t3_canaries
+    call    test_canary_check_table
+
+    la      a0, str_case_06
+    call    test_pass
+
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size t3_run_binary_streaming, . - t3_run_binary_streaming
 
 /* ============================================================================
  * Internal: t3_run_case(a0 = name, a1 = script)
@@ -101,7 +303,7 @@ t3_run_case:
     mv      a0, s1
     la      a1, t3_line_buf
     li      a2, T3_LINE_BUF_SIZE
-    call    t3_next_line
+    call    t3_next_script_line
     beqz    a1, .Lrc_done               /* reached EOF cleanly */
     mv      s1, a0
     addi    s2, s2, 1                   /* 1-based line number */
@@ -199,15 +401,23 @@ t3_run_case:
     mv      a0, s3
     la      a1, t3_act_line
     li      a2, T3_LINE_BUF_SIZE
-    call    t3_next_line
+    call    t3_next_actual_line
     beqz    a1, .Lrc_find_cmd           /* all actual output lines matched! */
     mv      s3, a0
 
+    /* Every non-empty tool output line must end with '\n' (catch missing trailing LF) */
+    bnez    a2, 1f
+    mv      a0, s0
+    mv      a1, s2
+    la      a2, str_t3_exp_nl
+    la      a3, t3_act_line
+    j       t3_fail_mismatch
+1:
     /* Read next script line verbatim (hard-matches blank & '#' lines) */
     mv      a0, s1
     la      a1, t3_exp_line
     li      a2, T3_LINE_BUF_SIZE
-    call    t3_next_line
+    call    t3_next_script_line
     beqz    a1, .Lrc_exp_eof
     mv      s1, a0
     addi    s2, s2, 1
@@ -335,46 +545,105 @@ t3_noop_set_busy:
 .size t3_noop_set_busy, . - t3_noop_set_busy
 
 /* ============================================================================
- * Internal: t3_next_line(a0 = cursor, a1 = dst, a2 = dst_size)
+ * Internal: t3_next_script_line(a0 = cursor, a1 = dst, a2 = dst_size)
  *           -> a0 = next_cursor, a1 = had_line (1 if cursor was not at NUL)
- *   Copies characters up to '\n' or NUL into `dst` (stripping '\r') and
- *   NUL-terminates. Advances `cursor` past '\n' if present.
+ *   Reads one line from an embedded `.script` file (stripping '\r' for CRLF
+ *   compatibility). Fails fatally if line length >= dst_size (no silent clamp).
  * ============================================================================ */
-.type   t3_next_line, @function
-t3_next_line:
+.type   t3_next_script_line, @function
+t3_next_script_line:
     lbu     t0, 0(a0)
-    beqz    t0, .Lnl_eof
+    beqz    t0, .Lnsl_eof
 
     addi    t1, a2, -1                  /* max chars */
     li      t2, 0                       /* count */
     li      t3, '\n'
     li      t4, '\r'
 
-.Lnl_loop:
+.Lnsl_loop:
     lbu     t0, 0(a0)
-    beqz    t0, .Lnl_end
-    beq     t0, t3, .Lnl_skip_lf
-    beq     t0, t4, .Lnl_skip_cr
-    bgeu    t2, t1, .Lnl_skip_cr        /* clamp if line >= dst_size */
+    beqz    t0, .Lnsl_end
+    beq     t0, t3, .Lnsl_skip_lf
+    beq     t0, t4, .Lnsl_skip_cr
+    bgeu    t2, t1, .Lnsl_too_long
     sb      t0, 0(a1)
     addi    a1, a1, 1
     addi    t2, t2, 1
-.Lnl_skip_cr:
+.Lnsl_skip_cr:
     addi    a0, a0, 1
-    j       .Lnl_loop
+    j       .Lnsl_loop
 
-.Lnl_skip_lf:
+.Lnsl_skip_lf:
     addi    a0, a0, 1                   /* consume '\n' */
-.Lnl_end:
+.Lnsl_end:
     sb      zero, 0(a1)
     li      a1, 1
     ret
 
-.Lnl_eof:
+.Lnsl_eof:
     sb      zero, 0(a1)
     li      a1, 0
     ret
-.size t3_next_line, . - t3_next_line
+
+.Lnsl_too_long:
+    la      a0, str_t3_err_line_long
+    mv      a1, t2
+    mv      a2, t1
+    j       test_fail
+.size t3_next_script_line, . - t3_next_script_line
+
+/* ============================================================================
+ * Internal: t3_next_actual_line(a0 = cursor, a1 = dst, a2 = dst_size)
+ *           -> a0 = next_cursor, a1 = had_line, a2 = had_nl (1 if '\n' seen)
+ *   Reads one line from captured tool output (`t3_cap_buf`). Preserves '\r'
+ *   verbatim (catches stray CR), distinguishes missing trailing '\n' (`a2=0`),
+ *   and fails fatally if line length >= dst_size (no silent truncation).
+ * ============================================================================ */
+.type   t3_next_actual_line, @function
+t3_next_actual_line:
+    lbu     t0, 0(a0)
+    beqz    t0, .Lnal_eof
+
+    addi    t1, a2, -1                  /* max chars */
+    li      t2, 0                       /* count */
+    li      t3, '\n'
+
+.Lnal_loop:
+    lbu     t0, 0(a0)
+    beqz    t0, .Lnal_no_nl
+    beq     t0, t3, .Lnal_got_nl
+    bgeu    t2, t1, .Lnal_too_long
+    sb      t0, 0(a1)
+    addi    a1, a1, 1
+    addi    t2, t2, 1
+    addi    a0, a0, 1
+    j       .Lnal_loop
+
+.Lnal_got_nl:
+    addi    a0, a0, 1                   /* consume '\n' */
+    sb      zero, 0(a1)
+    li      a1, 1
+    li      a2, 1
+    ret
+
+.Lnal_no_nl:
+    sb      zero, 0(a1)
+    li      a1, 1
+    li      a2, 0
+    ret
+
+.Lnal_eof:
+    sb      zero, 0(a1)
+    li      a1, 0
+    li      a2, 0
+    ret
+
+.Lnal_too_long:
+    la      a0, str_t3_err_line_long
+    mv      a1, t2
+    mv      a2, t1
+    j       test_fail
+.size t3_next_actual_line, . - t3_next_actual_line
 
 /* ============================================================================
  * Internal: t3_split_ws(a0 = line, a1 = tok_buf, a2 = argv_out) -> a0 = argc
@@ -641,6 +910,35 @@ str_case_02:            .asciz "Tier 3.2: cp & mv (same-dir, into-dir, cross-dir
 str_case_03:            .asciz "Tier 3.3: error paths, guards, and non-zero exit statuses"
 str_case_04:            .asciz "Tier 3.4: recursive rm -r, cp, O(1) mv, multi-arg fail-fast"
 str_case_05:            .asciz "Tier 3.5: multi-segment '*' wildcard globbing (ls, rm, cp, mv)"
+str_case_06:            .asciz "Tier 3.6: ls -l 'x' OAEX, cat NUL-to-space & >512B streaming"
+str_t3_b_prog:          .asciz "prog"
+str_t3_b_sl_prog:       .asciz "/prog"
+str_t3_b_dashl:         .asciz "-l"
+str_t3_b_exp_ls:        .asciz "x         32  prog\n"
+str_t3_b_nul:           .asciz "nul.bin"
+str_t3_b_sl_nul:        .asciz "/nul.bin"
+bin_t3_nul_data:        .byte  'A', 0x00, 'B', 0x00, 'C'
+str_t3_b_exp_nul:       .asciz "A B C\n"
+str_t3_b_big:           .asciz "big.txt"
+str_t3_b_sl_big:        .asciz "/big.txt"
+str_t3_b_root:          .asciz "T3.6 open root"
+str_t3_b_cr_prog:       .asciz "T3.6 create prog"
+str_t3_b_wr_prog:       .asciz "T3.6 write prog"
+str_t3_b_ls_rc:         .asciz "T3.6 ls -l /prog rc"
+str_t3_b_ls_out:        .asciz "T3.6 ls -l /prog 'x'"
+str_t3_b_cr_nul:        .asciz "T3.6 create nul.bin"
+str_t3_b_wr_nul:        .asciz "T3.6 write nul.bin"
+str_t3_b_catn_rc:       .asciz "T3.6 cat /nul.bin rc"
+str_t3_b_catn_out:      .asciz "T3.6 cat /nul.bin out"
+str_t3_b_cr_big:        .asciz "T3.6 create big.txt"
+str_t3_b_wr_big:        .asciz "T3.6 write big.txt"
+str_t3_b_catb_rc:       .asciz "T3.6 cat /big.txt rc"
+str_t3_b_catb_len:      .asciz "T3.6 cat /big.txt len==601"
+str_t3_b_catb_0:        .asciz "T3.6 cat /big.txt [0]"
+str_t3_b_catb_511:      .asciz "T3.6 cat /big.txt [511]"
+str_t3_b_catb_512:      .asciz "T3.6 cat /big.txt [512]"
+str_t3_b_catb_599:      .asciz "T3.6 cat /big.txt [599]"
+str_t3_b_catb_nl:       .asciz "T3.6 cat /big.txt [600]==nl"
 
 str_t3_vol_label:       .asciz "T3TEST"
 str_t3_nl:              .asciz "\n"
@@ -651,6 +949,8 @@ str_t3_err_not_dir:     .asciz "Not a directory.\n"
 str_t3_err_fmt:         .asciz "Tier 3: oafs_disk_format failed"
 str_t3_err_cmd:         .asciz "Tier 3: unknown command in script"
 str_t3_err_cap_ovf:     .asciz "Tier 3: capture buffer overflow"
+str_t3_err_line_long:   .asciz "Tier 3: line exceeds T3_LINE_BUF_SIZE"
+str_t3_exp_nl:          .asciz "<trailing newline>"
 
 str_t3_mm_hdr:          .asciz "\n[FAIL] Tier 3 transcript mismatch in "
 str_t3_mm_line:         .asciz " at line "

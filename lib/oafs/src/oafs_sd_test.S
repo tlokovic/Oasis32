@@ -656,12 +656,18 @@ test_phase2_file_io:
     li      a2, 0
     TEST_CALL oafs_file_read
     TEST_ASSERT_EQ_IMM a0, 0, str_p2_5_rd0
+    la      a0, file_a
+    TEST_CALL oafs_file_tell
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_rd0_tell
 
     la      a0, file_a
     la      a1, io_buf
     li      a2, 0
     TEST_CALL oafs_file_write
     TEST_ASSERT_EQ_IMM a0, 0, str_p2_5_wr0
+    la      a0, file_a
+    TEST_CALL oafs_file_tell
+    TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_wr0_tell
 
     la      a0, file_a
     TEST_CALL oafs_file_stat
@@ -721,6 +727,35 @@ test_phase2_file_io:
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_hr_st5_rc
     TEST_ASSERT_EQ_IMM a1, 1500, str_p2_5_hr_st5_sz
     TEST_ASSERT_EQ_IMM a2, 4, str_p2_5_hr_st5_blk
+
+    /* Partial read at EOF (10 B left, request 100 B -> returns 10) */
+    la      a0, file_a
+    li      a1, 1490
+    li      a2, OAFS_SEEK_SET
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_peof_sk
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 100
+    TEST_CALL oafs_file_read
+    TEST_ASSERT_EQ_IMM a0, 10, str_p2_5_peof_rd
+
+    /* Mid-file overwrite extending past EOF (seek 1490, write 20 B -> size 1510, still 4 blocks) */
+    la      a0, file_a
+    li      a1, 1490
+    li      a2, OAFS_SEEK_SET
+    TEST_CALL oafs_file_seek
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_ext_sk
+    la      a0, file_a
+    la      a1, io_buf
+    li      a2, 20
+    TEST_CALL oafs_file_write
+    TEST_ASSERT_EQ_IMM a0, 20, str_p2_5_ext_wr
+    la      a0, file_a
+    TEST_CALL oafs_file_stat
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p2_5_ext_st_rc
+    TEST_ASSERT_EQ_IMM a1, 1510, str_p2_5_ext_st_sz
+    TEST_ASSERT_EQ_IMM a2, 4, str_p2_5_ext_st_blk
 
     /* 2.6 Truncate & free-list recycling */
     la      a0, disk_a
@@ -1056,6 +1091,18 @@ test_phase3_directory:
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_st_after
     TEST_ASSERT_EQ     a1, s0, str_p3_4_reuse_sz
 
+    /* Verify reuse1 and reuse2 are actually readable/openable */
+    la      a0, root_file
+    la      a1, file_b
+    la      a2, str_reuse1
+    TEST_CALL oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_open_r1
+    la      a0, root_file
+    la      a1, file_b
+    la      a2, str_reuse2
+    TEST_CALL oafs_dir_open
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p3_4_open_r2
+
     /* 3.5 rename & set_type */
     la      a0, root_file
     la      a1, str_f0
@@ -1373,6 +1420,67 @@ test_phase5_no_space:
     TEST_CALL oafs_file_seek
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_7_end_rc
     TEST_ASSERT_EQ_IMM a1, (5 * OAFS_TEST_BLOCK_DATA), str_p5_7_end_cur
+
+    /* 5.8 Non-vacuous dir_create NO_SPACE rollback (1 free block left, needs 2):
+     *     10-sector volume -> 8 data blocks; 7 files fill root block 0 (7*64=448B)
+     *     leaving 1 free block; 8th create needs 1 file + 1 dir-growth = 2 blocks
+     *     -> OAFS_ERR_NO_SPACE, and total_free MUST remain 1 (no block leak!). */
+    la      a0, disk_a
+    li      a1, OAFS_TEST_SUPER_LBA
+    li      a2, 10
+    la      a3, str_vol_tiny
+    TEST_CALL oafs_disk_format
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_8_fmt
+    la      a0, disk_a
+    la      a1, root_file
+    TEST_CALL oafs_file_open_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_8_root
+
+    la      t0, name_buf
+    li      t1, 'n'
+    sb      t1, 0(t0)
+    sb      zero, 2(t0)
+    li      t2, 0
+.Lp5_8_fill7:
+    addi    t3, t2, '0'
+    la      t0, name_buf
+    sb      t3, 1(t0)
+    addi    sp, sp, -16
+    sw      t2, 0(sp)
+    la      a0, root_file
+    li      a1, 0
+    la      a2, name_buf
+    li      a3, 0
+    li      a4, 0
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_8_cr7
+    lw      t2, 0(sp)
+    addi    sp, sp, 16
+    addi    t2, t2, 1
+    li      t3, 7
+    bltu    t2, t3, .Lp5_8_fill7
+
+    la      a0, disk_a
+    TEST_CALL oafs_disk_stat_space
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_8_st1_rc
+    TEST_ASSERT_EQ_IMM a1, 1, str_p5_8_free1_pre
+
+    /* 8th create needs 2 blocks (file + dir growth) with only 1 free -> NO_SPACE */
+    la      t0, name_buf
+    li      t1, '7'
+    sb      t1, 1(t0)
+    la      a0, root_file
+    li      a1, 0
+    la      a2, name_buf
+    li      a3, 0
+    li      a4, 0
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, OAFS_ERR_NO_SPACE, str_p5_8_cr8_nospc
+
+    la      a0, disk_a
+    TEST_CALL oafs_disk_stat_space
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p5_8_st2_rc
+    TEST_ASSERT_EQ_IMM a1, 1, str_p5_8_noleak1
 
     la      a0, str_pass_p5
     call    test_pass
@@ -1749,6 +1857,51 @@ test_phase6_invalid_args:
     li      a0, 4                               /* out-of-range log level */
     TEST_CALL oafs_set_log_level
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_log_range
+
+    /* --- oafs_dir_move NULL & unaligned (+1) arguments --- */
+    li      a0, 0
+    la      a1, str_a
+    la      a2, root_file
+    la      a3, str_b
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_mv_src_null
+
+    la      a0, root_file
+    addi    a0, a0, 1
+    la      a1, str_a
+    la      a2, root_file
+    la      a3, str_b
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_mv_src_unal
+
+    la      a0, root_file
+    la      a1, str_a
+    li      a2, 0
+    la      a3, str_b
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_mv_dst_null
+
+    la      a0, root_file
+    la      a1, str_a
+    la      a2, root_file
+    addi    a2, a2, 1
+    la      a3, str_b
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_mv_dst_unal
+
+    la      a0, root_file
+    li      a1, 0
+    la      a2, file_a
+    la      a3, str_b
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_mv_old_null
+
+    la      a0, root_file
+    la      a1, str_a
+    la      a2, file_a
+    li      a3, 0
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p6_mv_new_null
 
     la      a0, str_pass_p6
     call    test_pass
@@ -2280,13 +2433,40 @@ test_phase10_dir_move:
     TEST_CALL oafs_dir_move
     TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_same_dir
 
-    /* 10.4 Error cases: EXISTS, NOT_FOUND, move-into-self, READ_ONLY */
+    /* 10.4 Error cases: cross-dir EXISTS, NOT_FOUND, move-into-self, cross-vol, READ_ONLY */
+    /* Create /d1/clash.txt so moving /d2/h.txt -> /d1/clash.txt tests cross-dir EXISTS */
+    la      a0, file_a
+    li      a1, 0
+    la      a2, str_p10_clash
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    TEST_CALL oafs_dir_create
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_cr_clash
+
     la      a0, file_b
     la      a1, str_p10_h
-    la      a2, file_b
-    la      a3, str_p10_sub_mv
+    la      a2, file_a
+    la      a3, str_p10_clash
     TEST_CALL oafs_dir_move
     TEST_ASSERT_EQ_IMM a0, OAFS_ERR_EXISTS, str_p10_exists
+
+    /* Cross-volume move (file_b on disk_a -> ptest_leaf_file on disk_b) -> ERR_INVALID_ARG */
+    la      a0, disk_b
+    li      a1, OAFS_TEST_VOL2_LBA
+    li      a2, 6
+    la      a3, str_vol_two
+    TEST_CALL oafs_disk_format
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_fmt_v2
+    la      a0, disk_b
+    la      a1, ptest_leaf_file
+    TEST_CALL oafs_file_open_root
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_p10_root_v2
+    la      a0, file_b
+    la      a1, str_p10_h
+    la      a2, ptest_leaf_file
+    la      a3, str_p10_h
+    TEST_CALL oafs_dir_move
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_p10_cross_vol
 
     la      a0, file_a
     la      a1, str_p10_f
@@ -3117,6 +3297,36 @@ str_p5_7_stat_blk:      .asciz "P5.7 stat after partial blk"
 str_p5_7_sk0:           .asciz "P5.7 seek 0"
 str_p5_7_end_rc:        .asciz "P5.7 SEEK_END after partial rc"
 str_p5_7_end_cur:       .asciz "P5.7 SEEK_END after partial cur"
+str_p2_5_rd0_tell:      .asciz "P2.5 rd0 tell"
+str_p2_5_wr0_tell:      .asciz "P2.5 wr0 tell"
+str_p2_5_peof_sk:       .asciz "P2.5 partial EOF seek"
+str_p2_5_peof_rd:       .asciz "P2.5 partial EOF read==10"
+str_p2_5_ext_sk:        .asciz "P2.5 extend seek"
+str_p2_5_ext_wr:        .asciz "P2.5 extend write==20"
+str_p2_5_ext_st_rc:     .asciz "P2.5 extend stat rc"
+str_p2_5_ext_st_sz:     .asciz "P2.5 extend stat sz==1510"
+str_p2_5_ext_st_blk:    .asciz "P2.5 extend stat blk==4"
+str_p3_4_open_r1:       .asciz "P3.4 open reuse1"
+str_p3_4_open_r2:       .asciz "P3.4 open reuse2"
+str_p5_8_fmt:           .asciz "P5.8 fmt 10-sec"
+str_p5_8_root:          .asciz "P5.8 open root"
+str_p5_8_cr7:           .asciz "P5.8 create 7 files"
+str_p5_8_st1_rc:        .asciz "P5.8 stat pre rc"
+str_p5_8_free1_pre:     .asciz "P5.8 free==1 pre"
+str_p5_8_cr8_nospc:     .asciz "P5.8 8th create NO_SPACE"
+str_p5_8_st2_rc:        .asciz "P5.8 stat post rc"
+str_p5_8_noleak1:       .asciz "P5.8 free==1 no leak"
+str_p6_mv_src_null:     .asciz "P6 dir_move src NULL"
+str_p6_mv_src_unal:     .asciz "P6 dir_move src unal"
+str_p6_mv_dst_null:     .asciz "P6 dir_move dst NULL"
+str_p6_mv_dst_unal:     .asciz "P6 dir_move dst unal"
+str_p6_mv_old_null:     .asciz "P6 dir_move old NULL"
+str_p6_mv_new_null:     .asciz "P6 dir_move new NULL"
+str_p10_clash:          .asciz "clash.txt"
+str_p10_cr_clash:       .asciz "P10.4 create clash.txt"
+str_p10_fmt_v2:         .asciz "P10.4 fmt vol2"
+str_p10_root_v2:        .asciz "P10.4 root vol2"
+str_p10_cross_vol:      .asciz "P10.4 cross-vol INVALID"
 str_p9_5_wr_prev0:      .asciz "P9.5 raw write prev=0"
 str_p9_5_open0:         .asciz "P9.5 reopen for prev=0"
 str_p9_5_corrupt_prev0: .asciz "P9.5 open_root prev=0 corrupt"

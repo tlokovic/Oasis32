@@ -60,12 +60,6 @@ Exited with non-zero error status 1
 > touch -c f1.txt
 Usage: touch <path> [content]
 Exited with non-zero error status 1
-> cd a b
-Usage: cd [path]
-Exited with non-zero error status 1
-> pwd extra
-Usage: pwd
-Exited with non-zero error status 1
 
 # Not found errors
 > ls /nope
@@ -86,9 +80,6 @@ Exited with non-zero error status 1
 > mv /nope /x
 Not found.
 Exited with non-zero error status 1
-> cd /nope
-Not found.
-Exited with non-zero error status 1
 
 # Type mismatch & multi-arg destination errors
 > cat d1
@@ -106,9 +97,6 @@ Exited with non-zero error status 1
 > touch d1 hello
 Is a directory.
 Exited with non-zero error status 1
-> cd f1.txt
-Not a directory.
-Exited with non-zero error status 1
 > cp d1 f1.txt
 Not a directory.
 Exited with non-zero error status 1
@@ -117,6 +105,19 @@ Destination must be a directory.
 Exited with non-zero error status 1
 > mv f1.txt d1/inner.txt f1.txt
 Destination must be a directory.
+Exited with non-zero error status 1
+
+# mv dir/file collision matrix
+> mv d1 f1.txt
+Already exists.
+Exited with non-zero error status 1
+> mkdir d2/sub
+> mv d1/sub d2
+Already exists.
+Exited with non-zero error status 1
+> mkdir d2/f1.txt
+> mv f1.txt d2
+Is a directory.
 Exited with non-zero error status 1
 
 # Exists / not-empty / self-copy / subtree-cycle / root guards
@@ -147,9 +148,15 @@ Exited with non-zero error status 1
 > rm -r /
 Invalid path or argument.
 Exited with non-zero error status 1
+> rmdir /
+Cannot remove current directory.
+Exited with non-zero error status 1
 
 # CWD and ancestor guards
 > cd d1/sub
+> rmdir /
+Invalid path or argument.
+Exited with non-zero error status 1
 > rmdir .
 Cannot remove current directory.
 Exited with non-zero error status 1

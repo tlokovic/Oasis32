@@ -118,11 +118,34 @@ test_path_unit:
     la      s0, tbl_val_too_long
 .La2_long_loop:
     lw      a0, 0(s0)
-    beqz    a0, .La3_start
+    beqz    a0, .La2_gt_pathmax
     TEST_CALL path_validate
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a2_too_long
     addi    s0, s0, 4
     j       .La2_long_loop
+
+.La2_gt_pathmax:
+    /* Total length > PATH_MAX (260 B) with valid <=47 B components -> ERR_OK
+     * (unnormalized input may exceed 255 B before collapsing '..'/'//'). */
+    la      t0, ptest_long_buf
+    li      t1, 0
+    li      t2, 260
+    li      t3, '/'
+    li      t4, 'a'
+.La2_build_260:
+    bgeu    t1, t2, .La2_build_260_done
+    add     t5, t0, t1
+    sb      t3, 0(t5)
+    sb      t4, 1(t5)
+    addi    t1, t1, 2
+    j       .La2_build_260
+.La2_build_260_done:
+    add     t5, t0, t2
+    sb      zero, 0(t5)
+    mv      a0, t0
+    TEST_CALL path_validate
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_a2_gt255_rc
+    TEST_ASSERT_EQ_IMM a1, 1, str_a2_gt255_abs
 
     /* ------------------------------------------------------------------------
      * A.3 — path_normalize
@@ -520,6 +543,15 @@ test_path_unit:
     TEST_CALL path_resolve
     TEST_ASSERT_EQ_IMM a0, PATH_ERR_TOO_LONG, str_a4_path_48
 
+    /* Invalid base_abs (relative) + valid absolute path -> ERR_INVALID_ARG
+     * (paths-api.txt requires validating base_abs even when path is absolute). */
+    la      a0, str_p_rel_abc
+    la      a1, str_p_ab
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_a4_inv_base_abs_path
+
     /* ------------------------------------------------------------------------
      * A.5 — path_next_component
      * ------------------------------------------------------------------------ */
@@ -582,12 +614,19 @@ test_path_unit:
     lbu     t0, 0(t0)
     TEST_ASSERT_EQ_IMM t0, 0, str_a5_root_nul
 
+    /* Empty "" — poison comp_buf[0] first to ensure NUL is written */
+    la      t0, ptest_comp_buf
+    li      t1, 0xAA
+    sb      t1, 0(t0)
     la      a0, str_p_empty
     la      a1, ptest_comp_buf
     li      a2, PATH_COMPONENT_BUF_SIZE
     TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_empty_cur
     TEST_ASSERT_EQ_IMM a1, 0, str_a5_empty_len
+    la      t0, ptest_comp_buf
+    lbu     t0, 0(t0)
+    TEST_ASSERT_EQ_IMM t0, 0, str_a5_empty_nul
 
     /* Redundant & trailing slashes "//a///b//" */
     la      a0, str_c_slashes
@@ -595,6 +634,7 @@ test_path_unit:
     li      a2, PATH_COMPONENT_BUF_SIZE
     TEST_CALL path_next_component
     TEST_ASSERT_NEZ a0, str_a5_sl_1_cur
+    TEST_ASSERT_EQ_IMM a1, 1, str_a5_sl_1_len
     mv      s0, a0
     la      a0, ptest_comp_buf
     la      a1, str_p_rel_a
@@ -606,6 +646,7 @@ test_path_unit:
     li      a2, PATH_COMPONENT_BUF_SIZE
     TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_sl_2_cur
+    TEST_ASSERT_EQ_IMM a1, 1, str_a5_sl_2_len
     la      a0, ptest_comp_buf
     la      a1, str_c_b
     la      a2, str_a5_sl_2_str
@@ -621,6 +662,11 @@ test_path_unit:
     TEST_CALL path_next_component
     TEST_ASSERT_EQ_IMM a0, 0, str_a5_47_ok_cur
     TEST_ASSERT_EQ_IMM a1, 47, str_a5_47_ok_len
+    la      a0, ptest_comp_buf
+    la      a1, str_p_abs_47
+    addi    a1, a1, 1
+    la      a2, str_a5_47_ok_str
+    call    test_assert_streq
     la      a0, ptest_comp_buf
     li      a1, 48
     la      a2, str_p_can_c48
@@ -925,12 +971,19 @@ str_a5_root_len:        .asciz "A.5 '/' len"
 str_a5_root_nul:        .asciz "A.5 '/' nul"
 str_a5_empty_cur:       .asciz "A.5 '' cur"
 str_a5_empty_len:       .asciz "A.5 '' len"
+str_a5_empty_nul:       .asciz "A.5 '' nul"
 str_a5_sl_1_cur:        .asciz "A.5 '//a///b//' 1 cur"
+str_a5_sl_1_len:        .asciz "A.5 '//a///b//' 1 len"
 str_a5_sl_1_str:        .asciz "A.5 '//a///b//' 1 str"
 str_a5_sl_2_cur:        .asciz "A.5 '//a///b//' 2 cur"
+str_a5_sl_2_len:        .asciz "A.5 '//a///b//' 2 len"
 str_a5_sl_2_str:        .asciz "A.5 '//a///b//' 2 str"
 str_a5_47_ok_cur:       .asciz "A.5 47-char ok cur"
 str_a5_47_ok_len:       .asciz "A.5 47-char ok len"
+str_a5_47_ok_str:       .asciz "A.5 47-char ok str"
+str_a2_gt255_rc:        .asciz "A.2 validate >255 rc"
+str_a2_gt255_abs:       .asciz "A.2 validate >255 abs"
+str_a4_inv_base_abs_path: .asciz "A.4 inv base + abs path"
 str_a5_47_small:        .asciz "A.5 47-char size=47"
 str_a5_48_long:         .asciz "A.5 48-char too long"
 str_a5_null_cur:        .asciz "A.5 cursor=NULL"

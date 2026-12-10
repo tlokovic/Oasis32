@@ -67,10 +67,13 @@ moved_tree/
 > cat mv_dst/moved_tree/sub/deep/leaf.txt
 leaf_val
 
-# Fail-fast multi-arg rm (stops on /missing, leaves keep.txt intact)
+# Fail-fast multi-arg rm (deletes del1.txt, stops on /missing, leaves keep.txt intact)
 > touch del1.txt x
 > touch keep.txt stay
 > rm del1.txt /missing keep.txt
+Not found.
+Exited with non-zero error status 1
+> ls del1.txt
 Not found.
 Exited with non-zero error status 1
 > cat keep.txt

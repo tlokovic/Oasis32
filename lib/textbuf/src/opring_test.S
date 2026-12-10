@@ -884,6 +884,43 @@ test_opring_unit:
     TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_ws0_cp
     TEST_ASSERT_EQ_IMM a1, 3, str_or_ws0_cp_p
 
+    /* Verify stationary S1 side & newly pushed INS_RANGE in 7A */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_peek_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_RANGE, str_or_ws0_s1_ir
+    TEST_ASSERT_EQ_IMM a1, 555, str_or_ws0_s1_ir_p
+    TEST_ASSERT_EQ_IMM a2, 5, str_or_ws0_s1_ir_l
+    mv      a0, s0
+    mv      a1, a3
+    la      a2, or_tmp
+    li      a3, 5
+    TEST_CALL opring_read_bytes
+    la      t0, or_tmp
+    sb      zero, 5(t0)
+    la      a0, or_tmp
+    la      a1, str_or_abcde
+    la      a2, str_or_ws0_s1_str
+    call    test_assert_streq
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_BYTE, str_or_ws0_s1_ib
+    TEST_ASSERT_EQ_IMM a2, 'W', str_or_ws0_s1_ib_v
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_RANGE, str_or_ws0_s1_dr
+    TEST_ASSERT_EQ_IMM a2, 5, str_or_ws0_s1_dr_l
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_ws0_s1_cp
+    TEST_ASSERT_EQ_IMM a1, 9, str_or_ws0_s1_cp_p
+
     /* 7B: Slide Side 1 clockwise across 48->0 boundary */
     mv      a0, s0
     TEST_CALL opring_clear
@@ -975,8 +1012,234 @@ test_opring_unit:
     TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_ws1_cp
     TEST_ASSERT_EQ_IMM a1, 300, str_or_ws1_cp_p
 
+    /* Verify stationary S0 side & newly pushed INS_RANGE in 7B */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_peek_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_RANGE, str_or_ws1_s0_ir
+    TEST_ASSERT_EQ_IMM a1, 666, str_or_ws1_s0_ir_p
+    TEST_ASSERT_EQ_IMM a2, 5, str_or_ws1_s0_ir_l
+    mv      a0, s0
+    mv      a1, a3
+    la      a2, or_tmp
+    li      a3, 5
+    TEST_CALL opring_read_bytes
+    la      t0, or_tmp
+    sb      zero, 5(t0)
+    la      a0, or_tmp
+    la      a1, str_or_hello
+    la      a2, str_or_ws1_s0_str
+    call    test_assert_streq
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_BYTE, str_or_ws1_s0_ib
+    TEST_ASSERT_EQ_IMM a2, 'R', str_or_ws1_s0_ib_v
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_RANGE, str_or_ws1_s0_dr
+    TEST_ASSERT_EQ_IMM a2, 7, str_or_ws1_s0_dr_l
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_ws1_s0_cp
+    TEST_ASSERT_EQ_IMM a1, 100, str_or_ws1_s0_cp_p
+
+    /* 7C: Overlapping S0 CCW arc slide (20B arc slid by 6B -> 14B overlap!) */
+    mv      a0, s0
+    TEST_CALL opring_clear
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 1
+    li      a4, 0
+    TEST_CALL opring_push_fixed             /* S0 Batch 1: 6B [0..6) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 2
+    li      a4, 0
+    TEST_CALL opring_push_fixed             /* S0 Batch 2: 20B [6..26) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_DEL_RANGE
+    li      a3, 20
+    li      a4, 3
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_DEL_BYTE
+    li      a3, 21
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    /* S1: 21B [27..48) -> gap_now = 1 */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 9
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_DEL_RANGE
+    li      a3, 90
+    li      a4, 4
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_INS_BYTE
+    li      a3, 91
+    li      a4, 'Q'
+    TEST_CALL opring_push_fixed
+    /* Evict S0 Batch 1 (6B) -> s0=[6..26) (20B), gap_far=6B < 20B! */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_evict_far_batch
+    TEST_ASSERT_EQ_IMM a0, 6, str_or_ov0_ev6
+    /* Push 7B INS_BYTE onto S1 -> slides S0 20B arc CCW by 6B (14B overlap) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_INS_BYTE
+    li      a3, 92
+    li      a4, 'Z'
+    TEST_CALL opring_push_fixed
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_or_ov0_push
+    /* Verify slid S0 intact */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_BYTE, str_or_ov0_s0_db
+    TEST_ASSERT_EQ_IMM a1, 21, str_or_ov0_s0_db_p
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_RANGE, str_or_ov0_s0_dr
+    TEST_ASSERT_EQ_IMM a1, 20, str_or_ov0_s0_dr_p
+    TEST_ASSERT_EQ_IMM a2, 3, str_or_ov0_s0_dr_l
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_ov0_s0_cp
+    TEST_ASSERT_EQ_IMM a1, 2, str_or_ov0_s0_cp_p
+    /* Verify stationary S1 + new op intact */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_BYTE, str_or_ov0_s1_new
+    TEST_ASSERT_EQ_IMM a2, 'Z', str_or_ov0_s1_new_v
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_BYTE, str_or_ov0_s1_ib
+    TEST_ASSERT_EQ_IMM a2, 'Q', str_or_ov0_s1_ib_v
+
+    /* 7D: Overlapping S1 CW arc slide across 48->0 wrap (20B arc slid by 6B!) */
+    mv      a0, s0
+    TEST_CALL opring_clear
+    /* Advance s0_far to 6: push CP(0)+CP(10), evict 6B -> s0=[6..12) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 0
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 10
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_evict_far_batch
+    /* Finish S0 = 21B at [6..27) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_DEL_RANGE
+    li      a3, 11
+    li      a4, 5
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_INS_BYTE
+    li      a3, 12
+    li      a4, 'A'
+    TEST_CALL opring_push_fixed
+    /* S1 Batch 1 = 6B [0..6), Batch 2 = 20B [28..48) -> gap_now = 1 at [27..28) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 50
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 60
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_DEL_RANGE
+    li      a3, 61
+    li      a4, 8
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_DEL_BYTE
+    li      a3, 62
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    /* Evict S1 Batch 1 (6B at [0..6)) -> s1=[28..48) (20B), gap_far=[0..6) (6B) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_evict_far_batch
+    TEST_ASSERT_EQ_IMM a0, 6, str_or_ov1_ev6
+    /* Push 7B INS_BYTE onto S0 -> slides S1 20B arc CW by 6B to [34..6) across wrap! */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_INS_BYTE
+    li      a3, 13
+    li      a4, 'B'
+    TEST_CALL opring_push_fixed
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_or_ov1_push
+    /* Verify slid S1 intact */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_BYTE, str_or_ov1_s1_db
+    TEST_ASSERT_EQ_IMM a1, 62, str_or_ov1_s1_db_p
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_RANGE, str_or_ov1_s1_dr
+    TEST_ASSERT_EQ_IMM a1, 61, str_or_ov1_s1_dr_p
+    TEST_ASSERT_EQ_IMM a2, 8, str_or_ov1_s1_dr_l
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_ov1_s1_cp
+    TEST_ASSERT_EQ_IMM a1, 60, str_or_ov1_s1_cp_p
+    /* Verify stationary S0 + new op intact */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_BYTE, str_or_ov1_s0_new
+    TEST_ASSERT_EQ_IMM a2, 'B', str_or_ov1_s0_new_v
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_BYTE, str_or_ov1_s0_ib
+    TEST_ASSERT_EQ_IMM a2, 'A', str_or_ov1_s0_ib_v
+
     /* ------------------------------------------------------------------------
-     * 8. Input validation & error paths
+     * 8. Input validation, error paths, and untested public APIs
+     *    (clear_side, has_multi_batches, write/read chaining, multi-op evict,
+     *     peek_near on all opcodes, INS_RANGE len+10 u32 wrap)
      * ------------------------------------------------------------------------ */
     mv      a0, s0
     TEST_CALL opring_clear
@@ -1012,6 +1275,14 @@ test_opring_unit:
     TEST_CALL opring_push_ins_range_reserve
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_or_err_ir_ovf
 
+    /* len + 10 u32 wrap-around (0xFFFFFFFA + 10 == 4) -> ERR_INVALID_ARG */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, 0
+    li      a3, -6
+    TEST_CALL opring_push_ins_range_reserve
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_or_err_ir_wrap
+
     mv      a0, s0
     li      a1, OPRING_SIDE_UNDO
     li      a2, 0
@@ -1028,6 +1299,186 @@ test_opring_unit:
     li      a1, OPRING_SIDE_REDO
     TEST_CALL opring_evict_far_batch
     TEST_ASSERT_EQ_IMM a0, 0, str_or_err_ev1
+
+    /* 8B: opring_clear_side, opring_has_multi_batches, multi-op evict,
+     *     peek_near on all opcodes, and write_bytes/read_bytes chaining */
+    mv      a0, s0
+    TEST_CALL opring_clear
+
+    /* has_multi_batches: empty -> 0 */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_has_multi_batches
+    TEST_ASSERT_EQ_IMM a0, 0, str_or_hmb_empty
+
+    /* Push 4-op Batch 1 on S0: CP(1)[6] + DEL_RANGE(2,3)[8] + INS_BYTE(4,'K')[7] + DEL_BYTE(5)[6] = 27B */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 1
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_peek_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_pk_cp
+    TEST_ASSERT_EQ_IMM a1, 1, str_or_pk_cp_p
+
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_DEL_RANGE
+    li      a3, 2
+    li      a4, 3
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_peek_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_RANGE, str_or_pk_dr
+    TEST_ASSERT_EQ_IMM a1, 2, str_or_pk_dr_p
+    TEST_ASSERT_EQ_IMM a2, 3, str_or_pk_dr_l
+
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_INS_BYTE
+    li      a3, 4
+    li      a4, 'K'
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_peek_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_INS_BYTE, str_or_pk_ib
+    TEST_ASSERT_EQ_IMM a1, 4, str_or_pk_ib_p
+    TEST_ASSERT_EQ_IMM a2, 'K', str_or_pk_ib_v
+
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_DEL_BYTE
+    li      a3, 5
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_peek_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_DEL_BYTE, str_or_pk_db
+    TEST_ASSERT_EQ_IMM a1, 5, str_or_pk_db_p
+
+    /* Still 1 batch -> has_multi_batches == 0 */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_has_multi_batches
+    TEST_ASSERT_EQ_IMM a0, 0, str_or_hmb_one
+
+    /* Push Batch 2 on S0: CP(9)[6] -> now 2 batches -> has_multi_batches == 1 */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 9
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_has_multi_batches
+    TEST_ASSERT_EQ_IMM a0, 1, str_or_hmb_two
+
+    /* Evict 4-op Batch 1 (27B) -> leaves only Batch 2 (CP(9)) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_evict_far_batch
+    TEST_ASSERT_EQ_IMM a0, 27, str_or_ev_4op
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_has_multi_batches
+    TEST_ASSERT_EQ_IMM a0, 0, str_or_hmb_after_ev
+
+    /* Push 2 batches onto S1, verify has_multi_batches(S1) == 1, then clear_side(S1) */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 11
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 22
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_has_multi_batches
+    TEST_ASSERT_EQ_IMM a0, 1, str_or_hmb_s1_two
+
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_clear_side
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_side_len
+    TEST_ASSERT_EQ_IMM a0, 0, str_or_clrs_s1_0
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_side_len
+    TEST_ASSERT_EQ_IMM a0, 6, str_or_clrs_s0_kept
+
+    /* clear_side(S0) clears S0 while leaving S1 intact */
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    li      a2, OPRING_OP_CHECKPOINT
+    li      a3, 33
+    li      a4, 0
+    TEST_CALL opring_push_fixed
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_clear_side
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    TEST_CALL opring_side_len
+    TEST_ASSERT_EQ_IMM a0, 0, str_or_clrs_s0_0
+    mv      a0, s0
+    li      a1, OPRING_SIDE_REDO
+    TEST_CALL opring_pop_near
+    TEST_ASSERT_EQ_IMM a0, OPRING_OP_CHECKPOINT, str_or_clrs_s1_kept
+    TEST_ASSERT_EQ_IMM a1, 33, str_or_clrs_s1_kept_p
+
+    /* opring_write_bytes / opring_read_bytes chaining (a0 = next_ring_off) */
+    mv      a0, s0
+    TEST_CALL opring_clear
+    mv      a0, s0
+    li      a1, OPRING_SIDE_UNDO
+    li      a2, 7
+    li      a3, 5
+    TEST_CALL opring_push_ins_range_reserve
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_or_chn_res
+    mv      s1, a1                          /* save start payload_off */
+    mv      a0, s0
+    mv      a1, s1
+    la      a2, str_or_hello
+    li      a3, 2                           /* write "He" */
+    TEST_CALL opring_write_bytes
+    mv      a1, a0                          /* chain next_ring_off! */
+    mv      a0, s0
+    la      a2, str_or_hello
+    addi    a2, a2, 2
+    li      a3, 3                           /* write "llo" */
+    TEST_CALL opring_write_bytes
+
+    mv      a0, s0
+    mv      a1, s1
+    la      a2, or_tmp
+    li      a3, 3                           /* read "Hel" */
+    TEST_CALL opring_read_bytes
+    mv      a1, a0                          /* chain next_ring_off! */
+    mv      a0, s0
+    la      a2, or_tmp
+    addi    a2, a2, 3
+    li      a3, 2                           /* read "lo" */
+    TEST_CALL opring_read_bytes
+    la      t0, or_tmp
+    sb      zero, 5(t0)
+    la      a0, or_tmp
+    la      a1, str_or_hello
+    la      a2, str_or_chn_str
+    call    test_assert_streq
 
     /* ------------------------------------------------------------------------
      * 9. Verify all buffer canaries intact
@@ -1201,6 +1652,76 @@ str_or_err_ir_ovf:      .asciz "opring: err INS_RANGE u16 ovf"
 str_or_err_ir_nospc:    .asciz "opring: err INS_RANGE > cap"
 str_or_err_ev0:         .asciz "opring: err evict empty s0"
 str_or_err_ev1:         .asciz "opring: err evict empty s1"
+str_or_err_ir_wrap:     .asciz "opring: err INS_RANGE len+10 wrap"
+str_or_ws0_s1_ir:       .asciz "opring: ws0 s1 ir op"
+str_or_ws0_s1_ir_p:     .asciz "opring: ws0 s1 ir pos"
+str_or_ws0_s1_ir_l:     .asciz "opring: ws0 s1 ir len"
+str_or_ws0_s1_str:      .asciz "opring: ws0 s1 ir str"
+str_or_ws0_s1_ib:       .asciz "opring: ws0 s1 ib"
+str_or_ws0_s1_ib_v:     .asciz "opring: ws0 s1 ib val"
+str_or_ws0_s1_dr:       .asciz "opring: ws0 s1 dr"
+str_or_ws0_s1_dr_l:     .asciz "opring: ws0 s1 dr len"
+str_or_ws0_s1_cp:       .asciz "opring: ws0 s1 cp"
+str_or_ws0_s1_cp_p:     .asciz "opring: ws0 s1 cp pos"
+str_or_ws1_s0_ir:       .asciz "opring: ws1 s0 ir op"
+str_or_ws1_s0_ir_p:     .asciz "opring: ws1 s0 ir pos"
+str_or_ws1_s0_ir_l:     .asciz "opring: ws1 s0 ir len"
+str_or_ws1_s0_str:      .asciz "opring: ws1 s0 ir str"
+str_or_ws1_s0_ib:       .asciz "opring: ws1 s0 ib"
+str_or_ws1_s0_ib_v:     .asciz "opring: ws1 s0 ib val"
+str_or_ws1_s0_dr:       .asciz "opring: ws1 s0 dr"
+str_or_ws1_s0_dr_l:     .asciz "opring: ws1 s0 dr len"
+str_or_ws1_s0_cp:       .asciz "opring: ws1 s0 cp"
+str_or_ws1_s0_cp_p:     .asciz "opring: ws1 s0 cp pos"
+str_or_ov0_ev6:         .asciz "opring: ov0 evict 6B"
+str_or_ov0_push:        .asciz "opring: ov0 push 7B"
+str_or_ov0_s0_db:       .asciz "opring: ov0 s0 db"
+str_or_ov0_s0_db_p:     .asciz "opring: ov0 s0 db pos"
+str_or_ov0_s0_dr:       .asciz "opring: ov0 s0 dr"
+str_or_ov0_s0_dr_p:     .asciz "opring: ov0 s0 dr pos"
+str_or_ov0_s0_dr_l:     .asciz "opring: ov0 s0 dr len"
+str_or_ov0_s0_cp:       .asciz "opring: ov0 s0 cp"
+str_or_ov0_s0_cp_p:     .asciz "opring: ov0 s0 cp pos"
+str_or_ov0_s1_new:      .asciz "opring: ov0 s1 new op"
+str_or_ov0_s1_new_v:    .asciz "opring: ov0 s1 new val"
+str_or_ov0_s1_ib:       .asciz "opring: ov0 s1 ib"
+str_or_ov0_s1_ib_v:     .asciz "opring: ov0 s1 ib val"
+str_or_ov1_ev6:         .asciz "opring: ov1 evict 6B"
+str_or_ov1_push:        .asciz "opring: ov1 push 7B"
+str_or_ov1_s1_db:       .asciz "opring: ov1 s1 db"
+str_or_ov1_s1_db_p:     .asciz "opring: ov1 s1 db pos"
+str_or_ov1_s1_dr:       .asciz "opring: ov1 s1 dr"
+str_or_ov1_s1_dr_p:     .asciz "opring: ov1 s1 dr pos"
+str_or_ov1_s1_dr_l:     .asciz "opring: ov1 s1 dr len"
+str_or_ov1_s1_cp:       .asciz "opring: ov1 s1 cp"
+str_or_ov1_s1_cp_p:     .asciz "opring: ov1 s1 cp pos"
+str_or_ov1_s0_new:      .asciz "opring: ov1 s0 new op"
+str_or_ov1_s0_new_v:    .asciz "opring: ov1 s0 new val"
+str_or_ov1_s0_ib:       .asciz "opring: ov1 s0 ib"
+str_or_ov1_s0_ib_v:     .asciz "opring: ov1 s0 ib val"
+str_or_hmb_empty:       .asciz "opring: has_multi empty"
+str_or_hmb_one:         .asciz "opring: has_multi 1 batch"
+str_or_hmb_two:         .asciz "opring: has_multi 2 batches"
+str_or_hmb_after_ev:    .asciz "opring: has_multi after evict"
+str_or_hmb_s1_two:      .asciz "opring: has_multi s1 2 batches"
+str_or_ev_4op:          .asciz "opring: evict 4-op batch 27B"
+str_or_pk_cp:           .asciz "opring: peek CP"
+str_or_pk_cp_p:         .asciz "opring: peek CP pos"
+str_or_pk_dr:           .asciz "opring: peek DEL_RANGE"
+str_or_pk_dr_p:         .asciz "opring: peek DEL_RANGE pos"
+str_or_pk_dr_l:         .asciz "opring: peek DEL_RANGE len"
+str_or_pk_ib:           .asciz "opring: peek INS_BYTE"
+str_or_pk_ib_p:         .asciz "opring: peek INS_BYTE pos"
+str_or_pk_ib_v:         .asciz "opring: peek INS_BYTE val"
+str_or_pk_db:           .asciz "opring: peek DEL_BYTE"
+str_or_pk_db_p:         .asciz "opring: peek DEL_BYTE pos"
+str_or_clrs_s1_0:       .asciz "opring: clear_side s1==0"
+str_or_clrs_s0_kept:    .asciz "opring: clear_side s0 kept"
+str_or_clrs_s0_0:       .asciz "opring: clear_side s0==0"
+str_or_clrs_s1_kept:    .asciz "opring: clear_side s1 kept"
+str_or_clrs_s1_kept_p:  .asciz "opring: clear_side s1 pos"
+str_or_chn_res:         .asciz "opring: chain reserve"
+str_or_chn_str:         .asciz "opring: chain wr/rd str"
 
 /* ============================================================================
  * BSS Buffers

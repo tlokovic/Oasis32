@@ -24,25 +24,29 @@
 .section .text
 
 /* ============================================================================
- * Local helper: verify_matches_oracle(a0 = gb, a1 = oracle, a2 = exp_len)
+ * Local helper: verify_matches_oracle(a0 = gb, a1 = oracle, a2 = exp_len, a3 = cap)
  *
  * Asserts:
  *   1. gapbuf_len(gb) == exp_len
  *   2. gapbuf_free(gb) == cap - exp_len
  *   3. gapbuf_read(gb, 0, gb_read_buf, GB_TEST_CAP) == exp_len and matches oracle
- *   4. gapbuf_peek_chunk traversal reconstructs oracle byte-for-byte
+ *   4. gapbuf_peek_chunk traversal reconstructs oracle byte-for-byte in <= 2
+ *      chunks and returns a1 == 0 at EOF
  * ============================================================================ */
 verify_matches_oracle:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)
-    sw      s1, 20(sp)
-    sw      s2, 16(sp)
-    sw      s3, 12(sp)
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+    sw      s4, 24(sp)
+    sw      s5, 20(sp)
 
     mv      s0, a0                          /* s0 = gb */
     mv      s1, a1                          /* s1 = oracle */
     mv      s2, a2                          /* s2 = exp_len */
+    mv      s4, a3                          /* s4 = cap */
 
     /* 1. Check len */
     mv      a0, s0
@@ -52,8 +56,7 @@ verify_matches_oracle:
     /* 2. Check free == cap - exp_len */
     mv      a0, s0
     TEST_CALL gapbuf_free
-    lw      t0, GAPBUF_OFF_CAP(s0)
-    sub     t0, t0, s2
+    sub     t0, s4, s2
     TEST_ASSERT_EQ a0, t0, str_gb_oracle_free
 
     /* 3. Check gapbuf_read(0, gb_read_buf, GB_TEST_CAP) */
@@ -77,13 +80,15 @@ verify_matches_oracle:
     j       .Lvo_rd_cmp
 .Lvo_rd_ok:
 
-    /* 4. Check gapbuf_peek_chunk loop from pos=0 to EOF */
+    /* 4. Check gapbuf_peek_chunk loop from pos=0 to EOF (at most 2 chunks) */
     li      s3, 0                           /* s3 = pos */
+    li      s5, 0                           /* s5 = chunk_count */
 .Lvo_pk_loop:
     mv      a0, s0
     mv      a1, s3
     TEST_CALL gapbuf_peek_chunk
     beqz    a0, .Lvo_pk_eof
+    addi    s5, s5, 1
     /* a0 = chunk_len > 0, a1 = chunk_ptr */
     li      t0, 0
 .Lvo_pk_cmp:
@@ -101,14 +106,20 @@ verify_matches_oracle:
     j       .Lvo_pk_loop
 
 .Lvo_pk_eof:
+    TEST_ASSERT_EQ_IMM a1, 0, str_gb_oracle_pkeof_ptr
     TEST_ASSERT_EQ s3, s2, str_gb_oracle_pklen
+    li      t0, 3
+    sltu    t0, s5, t0                      /* chunk_count <= 2 */
+    TEST_ASSERT_EQ_IMM t0, 1, str_gb_oracle_pkchunks
 
-    lw      s3, 12(sp)
-    lw      s2, 16(sp)
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
     ret
 
 
@@ -185,11 +196,13 @@ test_gapbuf_unit:
     li      a1, 0
     TEST_CALL gapbuf_peek_chunk
     TEST_ASSERT_EQ_IMM a0, 0, str_gb_zero_pk0
+    TEST_ASSERT_EQ_IMM a1, 0, str_gb_zero_pk0_ptr
 
     mv      a0, s0
     li      a1, 1
     TEST_CALL gapbuf_peek_chunk
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_gb_zero_pk1
+    TEST_ASSERT_EQ_IMM a1, 0, str_gb_zero_pk1_ptr
 
     /* ------------------------------------------------------------------------
      * 2. Basic insert, insert_byte, byte_at, read (split & clamped), peek_chunk
@@ -226,6 +239,7 @@ test_gapbuf_unit:
     mv      a0, s0
     la      a1, str_hello_comma_world
     li      a2, 12
+    li      a3, GB_TEST_CAP
     call    verify_matches_oracle
 
     /* byte_at before gap ('H'), at comma (','), after gap ('W', 'd'), OOB */
@@ -304,6 +318,78 @@ test_gapbuf_unit:
     TEST_CALL gapbuf_read
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_gb_rd_oob
 
+    /* len == 0 / NULL / invalid-arg edge cases */
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 0
+    li      a3, 0
+    TEST_CALL gapbuf_read
+    TEST_ASSERT_EQ_IMM a0, 0, str_gb_rd_len0_null
+
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 0
+    li      a3, 1
+    TEST_CALL gapbuf_read
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_gb_rd_null
+
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 0
+    li      a3, 0
+    TEST_CALL gapbuf_insert
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_gb_ins_len0_null
+
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 0
+    li      a3, 1
+    TEST_CALL gapbuf_insert
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_gb_ins_null
+
+    mv      a0, s0
+    li      a1, 13
+    la      a2, str_hello
+    li      a3, 1
+    TEST_CALL gapbuf_insert
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_gb_ins_oob
+
+    mv      a0, s0
+    li      a1, 13
+    li      a2, 'x'
+    TEST_CALL gapbuf_insert_byte
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_gb_ib_oob
+
+    /* 0x00 and 0x80..0xFF binary bytes (catches lb sign-extension in byte_at) */
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 0x00
+    TEST_CALL gapbuf_insert_byte
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_gb_bin_ins0
+    mv      a0, s0
+    li      a1, 1
+    li      a2, 0x80
+    TEST_CALL gapbuf_insert_byte
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_gb_bin_ins80
+    mv      a0, s0
+    li      a1, 14
+    li      a2, 0xFF
+    TEST_CALL gapbuf_insert_byte
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_gb_bin_insff
+
+    mv      a0, s0
+    li      a1, 0
+    TEST_CALL gapbuf_byte_at
+    TEST_ASSERT_EQ_IMM a0, 0x00, str_gb_bin_ba0
+    mv      a0, s0
+    li      a1, 1
+    TEST_CALL gapbuf_byte_at
+    TEST_ASSERT_EQ_IMM a0, 0x80, str_gb_bin_ba80
+    mv      a0, s0
+    li      a1, 14
+    TEST_CALL gapbuf_byte_at
+    TEST_ASSERT_EQ_IMM a0, 0xFF, str_gb_bin_baff
+
     /* ------------------------------------------------------------------------
      * 3. Overlapping gap moves with 1-byte gap & 0-byte gap + atomic -ENOSPC
      * ------------------------------------------------------------------------ */
@@ -330,6 +416,7 @@ test_gapbuf_unit:
     mv      a0, s0
     la      a1, str_bang_abcdefg
     li      a2, 8
+    li      a3, 8
     call    verify_matches_oracle
 
     /* Buffer is now full (gap_len == 0): insert_byte and insert must fail atomically */
@@ -377,6 +464,7 @@ test_gapbuf_unit:
     mv      a0, s0
     la      a1, str_bang_abcdefz
     li      a2, 8
+    li      a3, 8
     call    verify_matches_oracle
 
     /* ------------------------------------------------------------------------
@@ -417,6 +505,7 @@ test_gapbuf_unit:
     mv      a0, s0
     la      a1, str_hello
     li      a2, 5
+    li      a3, GB_TEST_CAP
     call    verify_matches_oracle
 
     /* Strict delete bounds & 32-bit wrap safety */
@@ -624,6 +713,7 @@ test_gapbuf_unit:
     mv      a0, s0
     mv      a1, s1
     mv      a2, s2
+    li      a3, GB_TEST_CAP
     call    verify_matches_oracle
 
     addi    s4, s4, -1
@@ -684,7 +774,23 @@ str_gb_zero_free:       .asciz "gapbuf: cap=0 free"
 str_gb_zero_ins:        .asciz "gapbuf: cap=0 insert_byte"
 str_gb_zero_ba:         .asciz "gapbuf: cap=0 byte_at"
 str_gb_zero_pk0:        .asciz "gapbuf: cap=0 peek_chunk(0)"
+str_gb_zero_pk0_ptr:    .asciz "gapbuf: cap=0 peek_chunk(0) ptr"
 str_gb_zero_pk1:        .asciz "gapbuf: cap=0 peek_chunk(1)"
+str_gb_zero_pk1_ptr:    .asciz "gapbuf: cap=0 peek_chunk(1) ptr"
+str_gb_rd_len0_null:    .asciz "gapbuf: read len=0 NULL"
+str_gb_rd_null:         .asciz "gapbuf: read NULL dst"
+str_gb_ins_len0_null:   .asciz "gapbuf: insert len=0 NULL"
+str_gb_ins_null:        .asciz "gapbuf: insert NULL src"
+str_gb_ins_oob:         .asciz "gapbuf: insert pos oob"
+str_gb_ib_oob:          .asciz "gapbuf: insert_byte pos oob"
+str_gb_bin_ins0:        .asciz "gapbuf: ins 0x00"
+str_gb_bin_ins80:       .asciz "gapbuf: ins 0x80"
+str_gb_bin_insff:       .asciz "gapbuf: ins 0xFF"
+str_gb_bin_ba0:         .asciz "gapbuf: byte_at 0x00"
+str_gb_bin_ba80:        .asciz "gapbuf: byte_at 0x80"
+str_gb_bin_baff:        .asciz "gapbuf: byte_at 0xFF"
+str_gb_oracle_pkeof_ptr:.asciz "gapbuf: oracle peek_chunk EOF ptr"
+str_gb_oracle_pkchunks: .asciz "gapbuf: oracle peek_chunk <=2 chunks"
 str_gb_init_ok:         .asciz "gapbuf: init ok"
 str_gb_ins_hello:       .asciz "gapbuf: insert Hello"
 str_gb_ins_world:       .asciz "gapbuf: insert World"
