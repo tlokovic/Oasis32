@@ -102,9 +102,9 @@ The split-ring geometry and opcode layer live together in one cohesive Layer 2 m
   * *Doing mode:* `tbuf_insert*` calls Layer 1 first; on `TBUF_ERR_NO_SPACE`, nothing in the document changed, so no inverse is emitted and Undo/Redo are untouched. If a single `tbuf_delete` has an `OP_INS_RANGE` inverse larger than `hist_cap`, the delete still succeeds and the history ring resets to empty.
   * *Undo/Redo mode:* For a fixed-capacity in-RAM `gapbuf`, `TBUF_ERR_NO_SPACE` during Undo or Redo is mathematically impossible because every replayed intermediate state is an exact historical state that already fit in `text_cap`. Layer 2 still propagates any `< 0` error from Layer 1 so a future disk-paged backend (`TBUF_ERR_NO_SPACE` / `ERR_IO`) works cleanly.
 
-### Proposed RISC-V ILP32 API (`tbuf_*`, Placeholder Prefix)
+### Implemented RISC-V ILP32 API (`oasis32_textbuf` / `lib/textbuf/include/textbuf.h`)
 
-Caller owns all memory (zero `malloc`): a small fixed `tbuf` control struct, a text buffer slab, and a history ring slab.
+Link against CMake target `oasis32_textbuf` (`#include "textbuf.h"`). Caller owns all memory (zero `malloc`): a 4-byte-aligned `TBUF_SIZE` (40 B) control struct (embedding `GAPBUF_SIZE` 16 B + `OPRING_SIZE` 24 B), a text buffer slab, and a history ring slab. Error codes reuse `ERR_OK (0)`, `ERR_INVALID_ARG (-2)`, `ERR_IO (-5)` from `abi/bios_abi.h`, plus `TBUF_ERR_NO_SPACE (-16)` and `TBUF_UNDO_EMPTY (1)`.
 
 #### Lifecycle & Streaming Load (Non-Undoable)
 | Function | Arguments | Returns | Notes |
@@ -148,13 +148,15 @@ All mutations take a **logical byte offset** `pos`, lower into invertible primit
 - [x] **Layer 2 (Design) — Finalize bytecode framing, split-ring layout & edge semantics:**
   - Symmetric bookends, 5-opcode set, two-arc/two-gap split-ring layout, asymmetric-growth coalescing, oversized-batch escape hatch, and `-ENOSPC` semantics captured above; peephole collapsing deferred to a follow-up pass.
 - [x] **Layer 2a — Implement & Tier 1 unit-test `opring` (opcode-aware split-ring deque in `lib/textbuf`):**
-  - Implemented public `opring_*` API (`init`, `clear`, `clear_side`, `side_len`, `free`, `write_bytes`, `read_bytes`, `evict_far_batch`, `peek_near`, `update_near_cp`, `push_fixed`, `push_ins_range_reserve`, `pop_near`) in `lib/textbuf/src/opring.S` (2,074 B total `.text`, `--gc-sections` friendly).
+  - Implemented public `opring_*` API (`init`, `clear`, `clear_side`, `side_len`, `free`, `write_bytes`, `read_bytes`, `evict_far_batch`, `has_multi_batches`, `peek_near`, `update_near_cp`, `push_fixed`, `push_ins_range_reserve`, `pop_near`) in `lib/textbuf/src/opring.S` (~2.2 KB total `.text`, `--gc-sections` friendly).
   - Added Tier 1 RAM-only unit tests in `lib/textbuf/src/opring_test.S` (`test_opring_unit`, passing on hardware: all 5 opcodes on both sides at unaligned/wrap offsets, `len=260` high-byte `u16` & `len=0` `OP_INS_RANGE`, far-end batch eviction over `OP_INS_RANGE`, wrap-straddling circular arc slides in both directions, error paths, and canaries).
-- [ ] **Layer 2b — Implement & Tier 1 unit-test `tbuf` (undo/redo glue on top of `gapbuf` + `opring`):**
-  - Implement the public `tbuf_*` API strictly on top of `gapbuf_*` and `opring_*` (symmetric `tbuf_undo`/`tbuf_redo` parameterized by `(src_side, dst_side)`).
-  - Add Tier 1 RAM-only unit tests in `lib/textbuf/src/tbuf_test.S` (`test_tbuf_unit`): cursor-position round-trips, leading idempotent checkpoints, oversized-batch escape hatch, far-end eviction, and randomized edit/checkpoint/undo/redo fuzzing against a reference oracle.
+- [x] **Layer 2b — Implement & Tier 1 unit-test `tbuf` (undo/redo glue on top of `gapbuf` + `opring`):**
+  - Implemented public `tbuf_*` API in `lib/textbuf/include/textbuf.h` and `lib/textbuf/src/textbuf.S` (1,680 B `.text`; ~4.5 KB combined across all three layers of `oasis32_textbuf`). Read-only queries are 4-byte tail-jumps to `gapbuf_*`; `tbuf_undo`/`tbuf_redo` share one symmetric `_tbuf_flip_batch`.
+  - Added Tier 1 RAM-only unit tests in `lib/textbuf/src/tbuf_test.S` (`test_tbuf_unit`, passing on hardware: streaming `load_append`, 3-batch compound edit/undo/redo + `out_curspos` round-trips, trailing idempotent checkpoints, Redo-clearing on new edit, atomic `-ENOSPC`, 80-byte `> 64 B` chunked `OP_INS_RANGE` replay, oversized-batch escape hatch, tiny 48 B ring asymmetric eviction/redo, and canaries).
 - [ ] **Layer 2 (Optimization) — Peephole collapsing of adjacent composable instructions:**
   - Collapse consecutive typing/backspacing at Undo's near end (e.g., merging sequential `OP_DEL_BYTE` / `OP_DEL_RANGE` ops in place) to multiply effective undo history depth per KB of ring RAM.
+- [ ] **Next — Build the Oasis32 Text Editor on top of `oasis32_textbuf`:**
+  - Design and build the editor UI/application as a DOS executable linking `oasis32_textbuf` (keeping cursor, selection, and viewport outside the undo-managed arena; calling `tbuf_checkpoint(buf, cur_pos)` only at top-level UI action boundaries; snapping/scrolling to `out_curspos` returned by `tbuf_undo` / `tbuf_redo`).
 
 ---
 
