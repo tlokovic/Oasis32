@@ -499,6 +499,37 @@ test_path_unit:
     la      a2, str_a4_alias_path_str
     call    test_assert_streq
 
+    /* In-place aliasing on absolute-path branch: dst == path and dst == base == path */
+    la      a0, ptest_buf_a
+    la      a1, str_n_ip_abs
+    li      a2, PATH_BUF_SIZE
+    call    str_copy
+    la      a0, str_r_usrbin
+    la      a1, ptest_buf_a
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, 4, str_a4_alias_abs_len
+    la      a0, ptest_buf_a
+    la      a1, str_exp_ac
+    la      a2, str_a4_alias_abs_str
+    call    test_assert_streq
+
+    la      a0, ptest_buf_a
+    la      a1, str_n_ip_abs
+    li      a2, PATH_BUF_SIZE
+    call    str_copy
+    la      a0, ptest_buf_a
+    la      a1, ptest_buf_a
+    la      a2, ptest_buf_a
+    li      a3, PATH_BUF_SIZE
+    TEST_CALL path_resolve
+    TEST_ASSERT_EQ_IMM a0, 4, str_a4_alias_both_len
+    la      a0, ptest_buf_a
+    la      a1, str_exp_ac
+    la      a2, str_a4_alias_both_str
+    call    test_assert_streq
+
     /* dst_size too small: "/usr/bin/ls" (len 11) into dst_size = 11 -> TOO_LONG */
     la      a0, ptest_buf_a
     li      a1, 11
@@ -1016,6 +1047,10 @@ str_a4_alias_base_len:  .asciz "A.4 alias base len"
 str_a4_alias_base_str:  .asciz "A.4 alias base str"
 str_a4_alias_path_len:  .asciz "A.4 alias path len"
 str_a4_alias_path_str:  .asciz "A.4 alias path str"
+str_a4_alias_abs_len:   .asciz "A.4 alias abs path len"
+str_a4_alias_abs_str:   .asciz "A.4 alias abs path str"
+str_a4_alias_both_len:  .asciz "A.4 alias both len"
+str_a4_alias_both_str:  .asciz "A.4 alias both str"
 str_a5_rel_1_cur:       .asciz "A.5 'a/b/c' 1 cur"
 str_a5_rel_1_len:       .asciz "A.5 'a/b/c' 1 len"
 str_a5_rel_1_str:       .asciz "A.5 'a/b/c' 1 str"

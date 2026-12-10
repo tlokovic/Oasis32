@@ -38,10 +38,9 @@ Code drift, doc/code mismatches, naming inconsistencies, and small non-behaviora
 
 Remaining non-test-only / deferred items from the black-box audit of all 16 `*_test.S` files (all pure-test Priority 1, Priority 2, and Priority 3 items have been implemented and verified via `disks/test_suite`):
 
-- [ ] **`page_layout_test.S`: Verify word-wrap trailing padding (`cols 76..79`) & missing modes** (`disks/dos/install/page/page_layout_test.S:237-248, 348-399`) *(Skip if `TEXT_EDITOR` Milestone 8 deletes `page` first.)*
-  - Word-wrap row 0 never checks cols `76..79 == ' '` (speculative-write rewind bugs pass). Also poison `pl_ut_out80` between tests and add `'\t'` word-wrap delimiter (`page.txt:20`), lines > 80 chars in `PAGE_MODE_TRUNCATE`, and `0x00`/`0x80..0xFF` non-printables (keep `page_format_status` checks semantic rather than full-row golden).
-- [ ] **Resolve `path_resolve` aliasing contradiction** (`lib/path/src/path_test.S:448-477` vs. `docs/helpfiles/paths-api.txt:57-58`)
-  - `paths-api.txt` explicitly forbids `dst_buf` overlapping `base_abs_cstr` or `path_cstr`, yet `path_test.S` tests and asserts both. Decide whether to guarantee aliasing in `paths-api.txt` (and `path.h`) or remove/tag the white-box tests.
+- [x] **Resolve `path_resolve` aliasing contradiction** (`lib/path/src/path_test.S:471-534` vs. `docs/helpfiles/paths-api.txt:57-59`)
+  - **Decision:** Guarantee exact in-place aliasing (`dst_buf == base_abs_cstr` and/or `dst_buf == path_cstr`), matching `path_normalize`; forbid partial overlap. No `path.S` code change needed.
+  - Updated `docs/helpfiles/paths-api.txt`, `lib/path/include/path.h`, and `lib/path/src/path.S` comments (including stale `docs/Paths.md` references), and added absolute-path `dst == path` and `dst == base == path` aliasing tests in `path_test.S`.
 - [ ] **Create `lib/dos/include/dos_util.h` & document register/edge-case contracts:**
   - Declare `oasis32_dos_util` functions (`dos_util_*`, `dos_validate_img_header` with symbolic status codes instead of magic `0..4`, `dos_cmdq_pop_line`) in `lib/dos/include/dos_util.h`.
   - Document function register signatures and `out == NULL` dry-run modes in `disks/dos/install/ed/ed_ui.h` and `ed_view.h` (without freezing volatile status-bar column spacing).

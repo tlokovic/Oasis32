@@ -9,8 +9,13 @@
  *   - Return : a0 (>= 0 on success, < 0 on error), secondary output in a1
  *   - Errors : Reuses ERR_OK (0) and ERR_INVALID_ARG (-2) from abi/bios_abi.h,
  *              plus PATH_ERR_* below.
+ *   - Aliasing:
+ *       path_normalize : supports exact in-place use (src_cstr == dst_buf).
+ *       path_resolve   : supports exact in-place use (dst_buf == base_abs_cstr
+ *                        and/or dst_buf == path_cstr); partial overlap is
+ *                        unsupported.
  *
- * Reference: docs/Paths.md §7–§8
+ * Reference: docs/helpfiles/paths.txt, docs/helpfiles/paths-api.txt
  * ============================================================================
  */
 

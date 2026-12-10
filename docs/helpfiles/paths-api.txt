@@ -54,8 +54,9 @@ path_resolve
   Inputs:   a0 = base_abs_cstr, a1 = path_cstr, a2 = dst_buf, a3 = dst_size
   Outputs:  a0 = out_len (>= 0), or ERR_INVALID_ARG / PATH_ERR_TOO_LONG
   Notes:    Validates base_abs_cstr (must be absolute) and path_cstr, writes
-            normalized absolute path into dst_buf. dst_buf must not overlap
-            base_abs_cstr or path_cstr.
+            normalized absolute path into dst_buf. Supports exact in-place
+            aliasing (dst_buf == base_abs_cstr and/or dst_buf == path_cstr);
+            partial overlap is unsupported.
 
 path_next_component
   Inputs:   a0 = cursor_ptr, a1 = name_dst, a2 = name_dst_size

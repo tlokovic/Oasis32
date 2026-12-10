@@ -11,7 +11,7 @@
  *
  * Zero global state (.data / .bss) and zero SD / OAFS dependencies.
  *
- * Reference: docs/Paths.md §3–§8
+ * Reference: docs/helpfiles/paths.txt, docs/helpfiles/paths-api.txt
  * ============================================================================
  */
 
@@ -315,9 +315,11 @@ path_normalize:
  * Public: path_resolve(a0 = base_abs, a1 = path, a2 = dst_buf, a3 = dst_size)
  *         -> a0 = out_len (>= 0) or < 0
  *   Resolves `path` (relative or absolute) against absolute `base_abs` and
- *   writes the normalized absolute path into `dst_buf`. Uses a 256-byte stack
- *   workspace so `dst_buf` is untouched on error and exact-fit `dst_size`
- *   succeeds even when `base_abs` is longer than the resolved result.
+ *   writes the normalized absolute path into `dst_buf`. Supports exact
+ *   in-place aliasing (`dst_buf == base_abs` and/or `dst_buf == path`);
+ *   partial overlap is unsupported. For relative `path`, uses a 256-byte
+ *   stack workspace so `dst_buf` is untouched on error and exact-fit
+ *   `dst_size` succeeds even when `base_abs` is longer than the result.
  * ============================================================================ */
 .section .text.path_resolve, "ax", @progbits
 .global path_resolve
