@@ -31,6 +31,7 @@ oasis32_add_disk_executable(test_suite
     "${CMAKE_SOURCE_DIR}/internal/bios/src/sd_csd_test.S"
     "${CMAKE_SOURCE_DIR}/disks/dos/install/page/page_layout.S"
     "${CMAKE_SOURCE_DIR}/disks/dos/install/page/page_layout_test.S"
+    "${CMAKE_SOURCE_DIR}/lib/textbuf/src/gapbuf_test.S"
     # Tier 2 — Destructive SD/hardware integration tests (safety-gated)
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_sd_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_sd_test.S"
@@ -47,4 +48,5 @@ target_link_libraries(test_suite-oasis32-boot PRIVATE
     oasis32_oafs_log
     oasis32_glob
     oasis32_dos_tools
+    oasis32_textbuf
 )

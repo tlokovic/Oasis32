@@ -104,9 +104,9 @@ All mutations take a **logical byte offset** `pos`, lower into invertible primit
 | `tbuf_can_undo` / `tbuf_can_redo` | `a0=buf` | `a0=0` or `1` | Reports whether at least one complete batch is available on that side. |
 
 ### Staged Implementation & Design TODOs
-- [ ] **Layer 1 — Implement & Tier 1 unit-test `gapbuf` (raw in-RAM backing store in `lib/textbuf`):**
-  - Implement public `gapbuf_*` API (`init`, `clear`, `len`, `free`, `byte_at`, `read`, `peek_chunk`, `insert_byte`, `insert`, `delete`).
-  - Add Tier 1 RAM-only unit tests in `disks/test_suite/` covering gap movement, boundary offsets (`0`, `len`), split reads across the gap, `peek_chunk` traversal, `-ENOSPC`/`-EINVAL` error paths, and randomized fuzzing against a flat-array oracle.
+- [x] **Layer 1 — Implement & Tier 1 unit-test `gapbuf` (raw in-RAM backing store in `lib/textbuf`):**
+  - Implemented public `gapbuf_*` API (`init`, `clear`, `len`, `free`, `byte_at`, `read`, `peek_chunk`, `insert_byte`, `insert`, `delete`) in `lib/textbuf/src/gapbuf.S` (672 B total `.text`, `--gc-sections` friendly).
+  - Added Tier 1 RAM-only unit tests in `lib/textbuf/src/gapbuf_test.S` (`test_gapbuf_unit`, passing on hardware: gap movement, boundary offsets `0`/`len`, split & clamped reads, `peek_chunk` traversal, `-ENOSPC`/`-EINVAL`, canaries, and 250-step PRNG fuzzing against a flat-array oracle).
 - [ ] **Layer 2 (Design) — Finalize undo/redo bytecode & split-ring mechanics:**
   - Bytecode instruction encoding: opcode set, compact single-char vs. bulk ops, reverse-readable framing for near-end pops, and peephole collapsing of adjacent composable instructions.
   - Shared split-ring layout: pointer invariants around `NOW`, wrap-around, eager whole-batch eviction at the far end, and asymmetric inverse-size growth (`DELETE N` → `INSERT <N bytes>`).
