@@ -161,3 +161,26 @@ Control struct `opring_t` (`OPRING_SIZE = 24 B`, 4-byte aligned): `base` (`0x00`
   * `src/gapbuf_test.S` (`test_gapbuf_unit`) — boundary offsets, overlapping left/right gap moves, `peek_chunk`, `-ENOSPC`/`-EINVAL`, canaries, and 250-step PRNG fuzzing against a flat-array oracle.
   * `src/opring_test.S` (`test_opring_unit`) — all 5 opcodes on both sides at unaligned/wrap offsets, `len=260` & `len=0` `OP_INS_RANGE`, far-end batch eviction, circular arc slides in both directions, and canaries.
   * `src/tbuf_test.S` (`test_tbuf_unit`) — streaming `load_append`, multi-batch compound edit/undo/redo + `out_curspos`, idempotent/trailing checkpoints, Redo-clearing, atomic `-ENOSPC`, >64 B chunked `OP_INS_RANGE` replay, oversized-batch escape hatch, tiny-ring eviction oracle, and canaries.
+
+---
+
+## 7. Future Extensions & Forward-Compatibility Discipline
+
+### Layer 2 Optimization: Peephole Collapsing of Adjacent Composable Instructions
+
+Currently, every `tbuf_insert_byte` pushes a 6-byte `OP_DEL_BYTE` onto Undo's near end. A future optimization pass can collapse consecutive composable operations at Undo's near end in place — for example, merging sequential typing (`OP_DEL_BYTE` at `pos` followed by `pos + 1`) into a single 8-byte `OP_DEL_RANGE` (and similarly coalescing sequential backspaces/deletes) — multiplying effective undo history depth per KB of ring RAM without changing the 5-opcode wire format or the public `tbuf_*` API.
+
+### Layer 1 Swap: Larger-than-RAM Disk-Backed Backing Store
+
+The library is intentionally layered so an in-RAM `gapbuf` can later be swapped for a disk-paged block cache (or piece table) without rewriting `opring`, the editing/undo core of `textbuf`, or the editor itself:
+
+* **Swap boundary (link-time seam):** A paged backend (`pagedbuf.S`) implements the same 10-function logical-byte-offset contract as `gapbuf.S` (plus teardown) and links into an alternate static library target (e.g., `oasis32_textbuf_paged`) with zero indirect-call overhead. `tbuf_peek_chunk(buf, pos)` pins the resident block containing `pos` into the RAM cache and returns `(bytes_left_in_block, cache_ptr)` — valid until the next `tbuf_*` call, so the backend is free to evict pages on subsequent calls. `opring.S` and the editing/undo loops in `textbuf.S` remain unchanged (history can stay in RAM; whole-batch eviction and the oversized-batch escape hatch already handle bounded history).
+* **Expected lifecycle-only API deltas:**
+  * `tbuf_init`: takes a disk/swap handle (e.g., `oafs_disk *` or swap-file descriptor) alongside the RAM cache slab `(cache_mem, cache_cap)`.
+  * `tbuf_close` *(new)*: tears down/deletes any temporary swap file on editor exit/file close.
+  * `tbuf_open_file` *(optional)*: fast lazy-open path alongside `tbuf_load_append` so huge files do not need to be copied into swap up front.
+  * `TBUF_SIZE`: grows behind the constant to hold page-table/file-handle state.
+* **Caller disciplines to follow now (so editors stay backend-agnostic):**
+  1. **Always check `< 0` (`ERR_IO`) on reads and undo/redo**, not just mutations (`tbuf_byte_at`, `tbuf_read`, `tbuf_peek_chunk`, `tbuf_undo`, `tbuf_redo`).
+  2. **Anchor the viewport locally** (e.g., track `top_of_screen_pos`) and stream via `tbuf_peek_chunk` instead of scanning from byte `0` on every keypress/frame.
+  3. **Treat `tbuf_free` as informational** (remaining gap in RAM, or swap budget on disk) and gate edits on `TBUF_ERR_NO_SPACE` returned by mutations.

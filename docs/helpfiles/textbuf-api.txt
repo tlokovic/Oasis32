@@ -48,6 +48,10 @@ All internal storage and history-ring details are hidden behind `tbuf_*`.
 - Atomic text-slab failure: On `TBUF_ERR_NO_SPACE` or `ERR_INVALID_ARG`,
   `tbuf_insert*` and `tbuf_delete` leave both the document and Undo/Redo
   history untouched.
+- Forward-compatible callers: Always check `< 0` (`ERR_IO`) on reads and
+  `tbuf_undo`/`tbuf_redo`, anchor viewports locally with `tbuf_peek_chunk`
+  (rather than scanning from byte 0), and gate edits on `TBUF_ERR_NO_SPACE`
+  rather than `tbuf_free`.
 
 
 3. LIFECYCLE & STREAMING LOAD (NON-UNDOABLE)

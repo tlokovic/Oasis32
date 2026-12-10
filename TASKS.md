@@ -26,19 +26,18 @@ Short-term feature and tooling additions:
 
 ---
 
-## TEXT_BUFFER: Testable Library for Undo-Managed Text Edit Buffer
+## TEXT_EDITOR: Oasis32 Text Editor
 
-A self-contained, zero-`malloc`, Tier 1 RAM-testable RISC-V assembly library (`lib/textbuf`, CMake target `oasis32_textbuf`, ~4.5 KB `.text` combined) backing a future Oasis32 text editor.
+A DOS executable (`disks/dos/install/`) built on top of `oasis32_textbuf` (`lib/textbuf/README.md`, `help textbuf-api`), using only public BIOS, DOS, and `lib/` ABIs.
 
-* **Design, architecture, invariants & internal `gapbuf`/`opring` APIs:** `lib/textbuf/README.md`
-* **Public `tbuf_*` API & caller contract:** `docs/helpfiles/textbuf-api.txt` (`help textbuf-api`)
-* **Completed:** Layer 1 (`gapbuf`), Layer 2a (`opring`), and Layer 2b (`textbuf`) are implemented and passing Tier 1 RAM unit tests on hardware (`test_gapbuf_unit`, `test_opring_unit`, `test_tbuf_unit`).
+### Architectural Guardrails (from `oasis32_textbuf`)
+* Keep UI state (cursor, selection, viewport) outside the undo-managed arena; call `tbuf_checkpoint(buf, cur_pos)` only at top-level UI action boundaries; snap/scroll to `out_curspos` returned by `tbuf_undo` / `tbuf_redo`.
+* Stay forward-compatible with a future disk-paged backing store: handle `< 0` (`ERR_IO`) on reads and undo/redo, anchor the viewport locally with `tbuf_peek_chunk` (avoid scanning from byte `0`), and gate edits on `TBUF_ERR_NO_SPACE`.
 
-### Remaining TODOs
-- [ ] **Layer 2 (Optimization) — Peephole collapsing of adjacent composable instructions:**
-  - Collapse consecutive typing/backspacing at Undo's near end (e.g., merging sequential `OP_DEL_BYTE` / `OP_DEL_RANGE` ops in place) to multiply effective undo history depth per KB of ring RAM.
-- [ ] **Next — Build the Oasis32 Text Editor on top of `oasis32_textbuf`:**
-  - Design and build the editor UI/application as a DOS executable linking `oasis32_textbuf` (keeping cursor, selection, and viewport outside the undo-managed arena; calling `tbuf_checkpoint(buf, cur_pos)` only at top-level UI action boundaries; snapping/scrolling to `out_curspos` returned by `tbuf_undo` / `tbuf_redo`).
+### Design & Implementation TODOs
+- [ ] **Spec editor UX, keybindings, screen layout, and file lifecycle** (open/save/new/dirty flag, scrolling, selection, find, status bar, RAM budget for text slab + history ring).
+- [ ] **Decompose pure editor state/view logic for Tier 1 RAM unit testing** before wiring to BIOS/DOS I/O and VRAM rendering.
+- [ ] **Implement, test, and document the editor** (including `docs/helpfiles/` entry and `commands.txt` / `toc.txt` updates).
 
 ---
 
