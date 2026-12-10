@@ -19,6 +19,7 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
   `help cp`         Copy files or directory trees (`cp <src ...> <dst>`)
   `help df`         Display volume label and disk space statistics
   `help dl`         Receive a file over serial OAXF
+  `help ed`         Interactive full-screen 80x60 text editor
   `help font`       Load a custom .font file into FONT_RAM, or reset font
   `help fontedit`   Interactive 8x8 bitmap font editor
   `help help`       Display on-system help topics

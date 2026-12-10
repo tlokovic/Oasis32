@@ -66,7 +66,7 @@ A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB ex
 - [x] **Milestone 4 — Selection & clipboard:** Add `sel_anchor` + `Shift+Nav` selection (reverse-video highlight), selection-replacing edits (single `tbuf_checkpoint` batch), in-RAM clipboard, and `c`/`x`/`v` commands with Tier 1 tests.
 - [x] **Milestone 5 — Find & match navigation:** Extract & Tier-1-test forward/backward `tbuf_peek_chunk` pattern search; wire `f <pattern>` (case-insensitive) / `F <pattern>` (case-sensitive) with automatic backward fallback, `"Found match N chars forward/backward"` status feedback, and `Alt+Up` / `Alt+Down` match navigation + selection.
 - [x] **Milestone 6 — Command history:** Add DOS-style command history in the command bar (`ED_CMD_HIST_ENTRIES = 16` internal ring buffer, non-wrapping `Up`/`Down` navigation: `Up` clamps at oldest, `Down` stops at live draft; records all non-empty/non-whitespace commands including typos/unknowns while skipping consecutive exact duplicates; preserves draft on first `Up`, places cursor at end of recalled/restored line, preserves browsing state across focus toggle, resets browsing on `Enter`/`Esc`), implemented as pure `ed_hist_*` routines in `ed_ui.S` with Tier 1 unit tests in `ed_ui_test.S`.
-- [ ] **Milestone 7 — Docs & polish:** Finalize RAM budget/edge cases, add `docs/helpfiles/` entry, and update `commands.txt` / `toc.txt`. *(Mouse support deferred to a future milestone.)*
+- [x] **Milestone 7 — Docs & polish:** Keep RAM budget at 256 KB text / 64 KB undo / 32 KB clipboard (~17.8 KB slack), fold in `ed.S` cleanups (defer `ed_cmd_clear` until after command dispatch, refresh header comment), add `docs/helpfiles/ed.txt` (`ed ("text editor", DOS installed tool)`), and register `` `help ed` `` in `docs/helpfiles/commands.txt`. *(Mouse support deferred to a future milestone.)*
 - [ ] **Milestone 8 — Read-only mode & subsume `page`:** Add `--readonly` flag to `ed`, delete `page` entirely, and update `help` to command-queue-chain to `ed --readonly <file>`.
 
 ---
@@ -75,8 +75,7 @@ A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB ex
 
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
 
-- [ ] **`ed.S`: Defer `ed_cmd_clear` until after command dispatch** — removes the pre-clear pattern-copy ordering dependency in `.Lcmd_exec`.
-- [ ] **`ed.S`: Refresh top-of-file header comment** — bring the controls/commands list in `disks/dos/install/ed/ed.S` up to date with `c`/`x`/`v`, `f`/`F`, `Esc`, `Shift+Nav`, and `Alt+Up/Down`.
+*(None currently.)*
 
 ---
 

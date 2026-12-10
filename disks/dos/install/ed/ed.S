@@ -19,19 +19,24 @@
  *
  * Controls:
  *   Tap Left Ctrl           : Toggle focus between edit viewport & command bar
+ *   Esc                     : Quit if clean (same as `q`, from either panel)
  *   Edit Window:
- *     Printable / Enter/Tab : Insert at cursor
- *     Backspace / Delete    : Delete char before / at cursor
- *     Arrows / Home / End   : Move cursor
- *     Page Up / Page Down   : Move cursor +/- 29 lines
+ *     Printable / Enter/Tab : Insert at cursor (replaces active selection)
+ *     Backspace / Delete    : Delete char before / at cursor (or selection)
+ *     Arrows / Home / End   : Move cursor (hold Shift to start/extend selection)
+ *     Page Up / Page Down   : Move cursor +/- 29 lines (Shift extends selection)
  *     Ctrl+Arrows           : Scroll viewport +/- 1 row/col (Shift: +/- 8)
  *     Alt+Left / Alt+Right  : Undo / Redo (snaps cursor to `out_curspos`)
+ *     Alt+Up / Alt+Down     : Previous / Next search match
  *   Command Bar (`> `):
+ *     Up / Down             : Recall command history (non-wrapping, keeps draft)
  *     s                     : Save file
  *     q                     : Quit if clean (else prompts s / qq)
  *     qq                    : Quit unconditionally (discard unsaved changes)
  *     gl <line>             : Go to 1-based line number
  *     dl                    : Delete whole line at edit cursor
+ *     c / x / v             : Copy / Cut selection to clipboard / Paste
+ *     f <pat> / F <pat>     : Find pattern (case-insensitive / case-sensitive)
  * ============================================================================
  */
 
@@ -415,37 +420,6 @@ _start:
     mv      s2, a0                              /* s2 = cmd_id */
     mv      s3, a1                              /* s3 = arg_val or pat_ptr */
 
-    /* If f/F command, copy pattern out of ed_cmd BEFORE clearing ed_cmd! */
-    li      t0, ED_CMD_ID_FIND_CI
-    beq     s2, t0, .Lcmd_save_pat
-    li      t0, ED_CMD_ID_FIND_CS
-    bne     s2, t0, .Lcmd_clear_bar
-.Lcmd_save_pat:
-    la      t1, ed_search_pat
-    li      t2, 0
-1:
-    lbu     t3, 0(s3)
-    sb      t3, 0(t1)
-    beqz    t3, 2f
-    addi    s3, s3, 1
-    addi    t1, t1, 1
-    addi    t2, t2, 1
-    j       1b
-2:
-    la      t0, ed_search_len
-    sw      t2, 0(t0)
-    li      t0, ED_CMD_ID_FIND_CI
-    seqz    t3, zero
-    beq     s2, t0, 3f
-    li      t3, 0
-3:
-    la      t0, ed_search_ci
-    sw      t3, 0(t0)
-
-.Lcmd_clear_bar:
-    la      a0, ed_cmd
-    call    ed_cmd_clear
-
     li      t0, ED_CMD_ID_EMPTY
     beq     s2, t0, .Lcmd_ok_focus
     li      t0, ED_CMD_ID_SAVE
@@ -568,10 +542,32 @@ _start:
     j       .Lcmd_ok_focus
 
 .Lcmd_do_find:
+    la      t1, ed_search_pat
+    li      t2, 0
+1:
+    lbu     t3, 0(s3)
+    sb      t3, 0(t1)
+    beqz    t3, 2f
+    addi    s3, s3, 1
+    addi    t1, t1, 1
+    addi    t2, t2, 1
+    j       1b
+2:
+    la      t0, ed_search_len
+    sw      t2, 0(t0)
+    li      t0, ED_CMD_ID_FIND_CI
+    seqz    t3, zero
+    beq     s2, t0, 3f
+    li      t3, 0
+3:
+    la      t0, ed_search_ci
+    sw      t3, 0(t0)
     call    ed_find_cmd
     j       .Lcmd_ok_focus
 
 .Lcmd_ok_focus:
+    la      a0, ed_cmd
+    call    ed_cmd_clear
 #if ED_CMD_ENTER_RETURNS_FOCUS
     la      t0, ed_focus
     sw      zero, 0(t0)                         /* return focus to edit pane */

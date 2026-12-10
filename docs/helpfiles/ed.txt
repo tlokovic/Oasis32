@@ -1,0 +1,97 @@
+ed ("text editor", DOS installed tool)
+======================================
+
+USAGE
+-----
+  ed <file>
+
+DESCRIPTION
+-----------
+Interactive full-screen 80x60 text editor with undo/redo, selection,
+clipboard, and search.
+
+If <file> already exists and fits in the 256 KB text buffer, `ed` loads it
+for editing. If <file> does not exist inside an existing directory, `ed`
+starts with an empty buffer and creates <file> on save. Invalid paths,
+missing parent directories, directories, and files larger than 256 KB fail
+before leaving the DOS shell.
+
+INTERFACE
+---------
+- Rows 0..57: 58-row text viewport. Lines do not wrap; the viewport scrolls
+  horizontally to keep the cursor in view. Each byte occupies one cell
+  (LF ends a line; TAB, CR, and other non-printable bytes render as
+  single-cell glyphs). Active selections are shown in reverse video.
+- Row 58: Reverse-video status bar displaying `<file>[*]` (`*` when
+  modified) and `Ln <n>, Col <n>`, or temporary command feedback cleared on
+  the next keypress.
+- Row 59: Single-row command bar (`> `).
+
+Tap Left Ctrl (press and release without holding it as a chord) to toggle
+focus between the edit viewport and the command bar. Pressing Enter in the
+command bar executes the command and returns focus to the edit viewport.
+Partial command-bar input and history browsing state are preserved if you
+toggle focus away before pressing Enter.
+
+EDIT CONTROLS
+-------------
+  Printable, Enter, Tab    Insert at cursor (replaces active selection)
+  Backspace, Delete        Delete char before/at cursor (or selection)
+  Arrows, Home, End        Move cursor (clears selection)
+  Page Up, Page Down       Move cursor up/down 29 lines
+  Shift + Navigation       Start or extend selection
+  Ctrl + Arrows            Scroll viewport 1 row/col without moving cursor
+  Shift + Ctrl + Arrows    Scroll viewport 8 rows/cols without moving cursor
+  Alt + Left / Right       Undo / Redo (restores cursor position)
+  Alt + Up / Down          Jump to previous / next search match
+  Tap Left Ctrl            Toggle focus to command bar
+  Esc                      Quit if clean (same as `q`, from either panel)
+
+COMMAND BAR
+-----------
+  Up / Down                Browse command history (16 entries, non-wrapping;
+                           preserves current live draft)
+  Left, Right, Home, End   Move command-bar cursor
+  Backspace, Delete        Edit command-bar text
+  Enter                    Execute command and return focus to edit viewport
+
+Commands (case-sensitive):
+  s                        Save buffer to <file>
+  q                        Quit if no unsaved changes (else prompts s / qq)
+  qq                       Quit immediately, discarding unsaved changes
+  gl <line>                Go to 1-based line number
+  dl                       Delete the entire line at the edit cursor
+  c                        Copy active selection to clipboard
+  x                        Cut active selection to clipboard
+  v                        Paste clipboard at cursor (replaces selection)
+  f <pattern>              Find <pattern> (case-insensitive)
+  F <pattern>              Find <pattern> (case-sensitive)
+
+Search (`f` / `F`) takes everything after the single space following the
+command as the literal pattern (leading/trailing spaces are preserved). It
+searches forward from the cursor and falls back to searching backward if no
+forward match exists, selecting the match. Use `Alt+Down` / `Alt+Up` to step
+to subsequent or previous matches.
+
+LIMITS
+------
+- Text buffer: 256 KB (262,144 bytes). Typing or pasting past the limit
+  fails atomically with "Buffer full" and leaves the document intact.
+- Undo/redo history: 64 KB shared ring buffer. Oldest whole batches are
+  evicted as the ring fills; a single deletion larger than ~64 KB succeeds
+  on the document and clears undo history.
+- Clipboard: 32 KB (32,768 bytes). Larger copy/cut selections are rejected
+  with "Selection too large".
+- Command bar: 77 characters max; 16-entry history.
+
+EXAMPLES
+--------
+  ed notes.txt
+  ed /dos/helpfiles/toc.txt
+
+SEE ALSO
+--------
+  `help commands`
+  `help page`
+  `help textbuf-api`
+  `help paths`
