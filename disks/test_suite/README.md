@@ -17,6 +17,7 @@
    * `disks/dos/install/page/page_layout_test.S` (`test_page_layout_unit`)
    * `lib/textbuf/src/gapbuf_test.S` (`test_gapbuf_unit`)
    * `lib/textbuf/src/opring_test.S` (`test_opring_unit`)
+   * `lib/textbuf/src/tbuf_test.S` (`test_tbuf_unit`)
    * Performs **zero SD I/O** and completes in milliseconds. Safe to boot over serial `OAXF` even when a live Oasis32 DOS SD card is inserted.
 
 2. **Tier 2 — Destructive SD/Hardware Integration Tests (safety-gated):**

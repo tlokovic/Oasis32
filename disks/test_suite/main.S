@@ -91,6 +91,7 @@ test_suite_main:
     call    test_page_layout_unit
     call    test_gapbuf_unit
     call    test_opring_unit
+    call    test_tbuf_unit
 
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive disk/hardware integration tests (safety-gated)

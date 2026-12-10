@@ -611,6 +611,90 @@ opring_evict_far_batch:
 
 
 /* ============================================================================
+ * opring_has_multi_batches(a0 = r, a1 = side) -> a0 = 1 if >= 2 batches, else 0
+ *
+ * Walks past the single furthest batch on `side` without mutating the ring;
+ * returns 1 as soon as a second OP_CHECKPOINT boundary is encountered.
+ * ============================================================================ */
+.section .text.opring_has_multi_batches, "ax", @progbits
+.global opring_has_multi_batches
+.type   opring_has_multi_batches, @function
+opring_has_multi_batches:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+
+    mv      s0, a0                          /* s0 = r */
+    mv      s1, a1                          /* s1 = side */
+    lw      a0, OPRING_OFF_BASE(s0)
+    lw      a1, OPRING_OFF_CAP(s0)
+    li      s2, 0                           /* s2 = walked */
+    beqz    a1, .Lhmb_no
+    bnez    s1, .Lhmb_s1
+
+    /* Side 0: walk clockwise from s0_far */
+    lw      s3, OPRING_OFF_S0_LEN(s0)
+    beqz    s3, .Lhmb_no
+    lw      a2, OPRING_OFF_S0_FAR(s0)
+.Lhmb_s0_loop:
+    call    _or_rec_size_fwd
+    add     s2, s2, t1
+    bgeu    s2, s3, .Lhmb_no
+    add     a2, a2, t1
+    bltu    a2, a1, 1f
+    sub     a2, a2, a1
+1:
+    add     t2, a0, a2
+    lbu     t2, 0(t2)
+    li      t3, OPRING_OP_CHECKPOINT
+    bne     t2, t3, .Lhmb_s0_loop
+    j       .Lhmb_yes
+
+.Lhmb_s1:
+    /* Side 1: walk counter-clockwise from s1_far */
+    lw      s3, OPRING_OFF_S1_LEN(s0)
+    beqz    s3, .Lhmb_no
+    lw      a2, OPRING_OFF_S1_NEAR(s0)
+    add     a2, a2, s3
+    bltu    a2, a1, 2f
+    sub     a2, a2, a1
+2:
+.Lhmb_s1_loop:
+    call    _or_rec_size_bwd
+    add     s2, s2, t1
+    bgeu    s2, s3, .Lhmb_no
+    mv      a2, t2
+    bnez    a2, 3f
+    addi    t4, a1, -1
+    j       4f
+3:
+    addi    t4, a2, -1
+4:
+    add     t4, a0, t4
+    lbu     t4, 0(t4)
+    li      t3, OPRING_OP_CHECKPOINT
+    bne     t4, t3, .Lhmb_s1_loop
+
+.Lhmb_yes:
+    li      a0, 1
+    j       .Lhmb_ret
+.Lhmb_no:
+    li      a0, 0
+.Lhmb_ret:
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size   opring_has_multi_batches, . - opring_has_multi_batches
+
+
+/* ============================================================================
  * Internal: _or_decode_at(a0=base, a1=cap, a2=start_off, t0=op)
  *   -> a0=op, a1=pos, a2=val_or_len, a3=payload_off
  * ============================================================================ */
