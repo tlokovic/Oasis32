@@ -3,7 +3,7 @@ ed ("text editor", DOS installed tool)
 
 USAGE
 -----
-  ed <file>
+  ed [--readonly] <file>
 
 DESCRIPTION
 -----------
@@ -16,6 +16,14 @@ starts with an empty buffer and creates <file> on save. Invalid paths,
 missing parent directories, directories, and files larger than 256 KB fail
 before leaving the DOS shell.
 
+OPTIONS
+-------
+  --readonly    Open an existing file in read-only mode (rejects missing
+                files). Displays `[READONLY]` in the status bar and blocks
+                edits, undo/redo, cut, paste, delete-line, and save with
+                "Can't modify READONLY file". Navigation, selection, copy,
+                search, and `gl` remain available.
+
 INTERFACE
 ---------
 - Rows 0..57: 58-row text viewport. Lines do not wrap; the viewport scrolls
@@ -23,8 +31,8 @@ INTERFACE
   (LF ends a line; TAB, CR, and other non-printable bytes render as
   single-cell glyphs). Active selections are shown in reverse video.
 - Row 58: Reverse-video status bar displaying `<file>[*]` (`*` when
-  modified) and `Ln <n>, Col <n>`, or temporary command feedback cleared on
-  the next keypress.
+  modified, or `[READONLY]` in read-only mode) and `Ln <n>, Col <n>`, or
+  temporary command feedback cleared on the next keypress.
 - Row 59: Single-row command bar (`> `).
 
 Tap Left Ctrl (press and release without holding it as a chord) to toggle
@@ -87,7 +95,7 @@ LIMITS
 EXAMPLES
 --------
   ed notes.txt
-  ed /dos/helpfiles/toc.txt
+  ed --readonly /dos/helpfiles/toc.txt
 
 SEE ALSO
 --------

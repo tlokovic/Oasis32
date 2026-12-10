@@ -26,51 +26,6 @@ Short-term feature and tooling additions:
 
 ---
 
-## TEXT_EDITOR: Oasis32 Text Editor (`ed`)
-
-A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB executable RAM window) built on top of `oasis32_textbuf` (`lib/textbuf/README.md`, `help textbuf-api`), using only public BIOS, DOS, and `lib/` ABIs.
-
-### UX & Behavior Spec (In Progress)
-* **Screen layout (80×60 text mode):**
-  * Rows `0..57`: 58-row editable text viewport.
-  * Row `58`: reverse-video status/separator bar — normally displays filename (plus dirty indicator) and cursor row/col; temporarily displays command feedback, cleared on the next keypress.
-  * Row `59`: 1-row command prompt.
-* **Line rendering & special characters (v1):**
-  * **Horizontal scrolling (non-wrapping) for v1:** Each visual row is one logical line (`\n`-delimited), with `view_col` auto-scrolling horizontally to keep the cursor in view on cursor movement/edits (avoids `col == 80` wrap-pending / visual-vs-logical-row ambiguity; character wrapping can be added later if desired).
-  * **Manual viewport scrolling (without moving logical cursor):** `Ctrl+Up`/`Ctrl+Down` scroll the viewport 1 row vertically (like DOS), and `Ctrl+Left`/`Ctrl+Right` scroll horizontally 1 column (`Shift+Ctrl+Arrows` scroll by 8 rows/cols) without moving the logical text cursor location. (Because `KEY_LCTRL` tap-to-toggle only fires on clean press+release with no intervening key, `Ctrl+Arrow` chords do not toggle focus.)
-  * **Single-cell glyphs (1:1 byte-to-column):** `\n` ends a line; `\t` (`0x1A`), `\r` (`0x19`), and other non-printable bytes (`?`) render as single-cell glyphs matching `page`.
-* **RAM budget (easily tunable compile-time constants):**
-  * Initial split out of 392 KB executable RAM: **256 KB text slab** + **64 KB undo/redo history ring** (~72 KB remaining for code, clipboard, scratch, and stack).
-* **Interaction model ("instantaneous ops in editor, command-then-Enter in command bar"):**
-  * Minimize modifier chording and special modes.
-  * **Tap Left Ctrl** (press + release, rollover-tolerant: if `L-Ctrl` is released before an overlapping key is released, treat as tap + key; only an enclosed `L-Ctrl` hold counts as a modifier chord) toggles focus between the edit panel and the command bar; the blinking hardware cursor moves to the active panel (no placeholder cursor in the inactive panel for now). Partial command-bar input is preserved when toggling focus away.
-  * Short verbs (`s`, `q`, `dl`, etc.) and parameterized commands (`gl 55`, `f <pattern>`) share the uniform `tap L-Ctrl → command [args] → Enter` flow. `s` saves, `q` quits only if there are no pending changes (prints `"s to save or qq to discard changes"` if there are), `qq` quits even if there are pending changes without asking for confirmation. `Esc` from either panel behaves identically to `q` (clearing any partial command and returning focus to the edit panel).
-  * **Consistent focus return:** `Enter` in the command bar always returns focus to the edit panel (even on errors or dirty `q`), keeping any status-bar feedback visible until the next keypress so finger muscle memory stays consistent.
-* **Edit-window controls:**
-  * Typing, Enter, Backspace, Delete; standard navigation (arrows, Home/End, Page Up/Down).
-  * Selection via light Shift-chording (`Shift+Arrows`, `Shift+Home/End`, etc.), rendered in reverse video (stays visible while command bar has focus).
-  * Modified cursor keys (initial experiment): `Alt+Left` = undo, `Alt+Right` = redo, `Alt+Up` = previous search match, `Alt+Down` = next search match (moving cursor to and selecting the match for the most recent `f <pattern>`).
-  * Keyboard-first; mouse support deferred to a later milestone.
-* **File lifecycle (single-file, like `fontedit`):**
-  * Target filename passed on the command line and fixed for the session (no file switching or multi-buffer).
-  * Existing regular file → loads for editing; non-existent file in an existing directory → starts empty and creates on save; non-editable target (directory, missing parent dir, etc.) → fails before entering fullscreen GUI.
-
-### Architectural Guardrails (from `oasis32_textbuf`)
-* Keep UI state (cursor, selection, viewport) outside the undo-managed arena; call `tbuf_checkpoint(buf, cur_pos)` only at top-level UI action boundaries; snap/scroll to `out_curspos` returned by `tbuf_undo` / `tbuf_redo`.
-* Stay forward-compatible with a future disk-paged backing store: handle `< 0` (`ERR_IO`) on reads and undo/redo, anchor the viewport locally with `tbuf_peek_chunk` (avoid scanning from byte `0`), and gate edits on `TBUF_ERR_NO_SPACE`.
-
-### Implementation Milestones (Proposed)
-- [x] **Milestone 1 — Pure viewport & line-navigation core (Tier 1 unit-tested):** Decompose `tbuf`-backed line/column navigation (line start/end, prev/next line, `desired_col`, viewport scroll clamping anchored at `top_pos`, and whole-line byte range query) with zero BIOS/DOS/VRAM dependencies and full Tier 1 RAM tests.
-- [x] **Milestone 2 — Interactive `textbuf` prototype MVP (no status/command bar yet):** Minimal fullscreen DOS executable wiring Milestone 1 + `oasis32_textbuf` with upfront file validation/load, typing/Enter/Backspace/Delete, arrows/Home/End/PgUp/PgDn, `Alt+Left`/`Alt+Right` undo/redo, and temporary prototype keys (e.g., `F2` delete-whole-line, `F5` save, `Esc` quit) to interactively validate `textbuf` on hardware.
-- [x] **Milestone 3 — Status bar, command bar & tap-Left-Ctrl focus:** Extract & Tier-1-test the rollover-tolerant Left-Ctrl tap state machine, 1-row command-bar line editor (preserving draft on focus toggle) + command parser, and 80-byte status-bar formatter; wire rows `0..57` / `58` / `59` and core commands (`s`, `q`/`qq`, `gl <line>`, `dl`) with consistent `Enter` focus return to the edit panel.
-- [x] **Milestone 4 — Selection & clipboard:** Add `sel_anchor` + `Shift+Nav` selection (reverse-video highlight), selection-replacing edits (single `tbuf_checkpoint` batch), in-RAM clipboard, and `c`/`x`/`v` commands with Tier 1 tests.
-- [x] **Milestone 5 — Find & match navigation:** Extract & Tier-1-test forward/backward `tbuf_peek_chunk` pattern search; wire `f <pattern>` (case-insensitive) / `F <pattern>` (case-sensitive) with automatic backward fallback, `"Found match N chars forward/backward"` status feedback, and `Alt+Up` / `Alt+Down` match navigation + selection.
-- [x] **Milestone 6 — Command history:** Add DOS-style command history in the command bar (`ED_CMD_HIST_ENTRIES = 16` internal ring buffer, non-wrapping `Up`/`Down` navigation: `Up` clamps at oldest, `Down` stops at live draft; records all non-empty/non-whitespace commands including typos/unknowns while skipping consecutive exact duplicates; preserves draft on first `Up`, places cursor at end of recalled/restored line, preserves browsing state across focus toggle, resets browsing on `Enter`/`Esc`), implemented as pure `ed_hist_*` routines in `ed_ui.S` with Tier 1 unit tests in `ed_ui_test.S`.
-- [x] **Milestone 7 — Docs & polish:** Keep RAM budget at 256 KB text / 64 KB undo / 32 KB clipboard (~17.8 KB slack), fold in `ed.S` cleanups (defer `ed_cmd_clear` until after command dispatch, refresh header comment), add `docs/helpfiles/ed.txt` (`ed ("text editor", DOS installed tool)`), and register `` `help ed` `` in `docs/helpfiles/commands.txt`. *(Mouse support deferred to a future milestone.)*
-- [ ] **Milestone 8 — Read-only mode & subsume `page`:** Add `--readonly` flag to `ed`, delete `page` entirely, and update `help` to command-queue-chain to `ed --readonly <file>`.
-
----
-
 ## CLEANUPS: Drift, Hygiene & Minor Polish
 
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:

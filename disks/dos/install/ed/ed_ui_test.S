@@ -486,6 +486,43 @@ test_ed_ui_unit:
     TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_msg_poison
 .Leu_st3_ok:
 
+    /* 4E: Read-only mode (ED_STATUS_READONLY): all 80 cells written, includes "[READONLY]" */
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_p_st4:
+    add     t4, s0, t1
+    sb      t3, 0(t4)
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_p_st4
+    mv      a0, s0
+    la      a1, str_fn_short
+    li      a2, ED_STATUS_READONLY
+    li      a3, 1
+    li      a4, 1
+    li      a5, 0
+    TEST_CALL ed_format_status
+    /* " notes.txt [READONLY]" -> '[' at col 11, 'R' at col 12, ']' at col 20 */
+    lbu     t0, 11(s0)
+    TEST_ASSERT_EQ_IMM t0, '[', str_eu_st_ro_lb
+    lbu     t0, 12(s0)
+    TEST_ASSERT_EQ_IMM t0, 'R', str_eu_st_ro_r
+    lbu     t0, 20(s0)
+    TEST_ASSERT_EQ_IMM t0, ']', str_eu_st_ro_rb
+    li      t1, 0
+    li      t2, ED_UI_COLS
+    li      t3, 0xAA
+.Leu_chk_st4:
+    add     t4, s0, t1
+    lbu     t0, 0(t4)
+    beq     t0, t3, .Leu_st4_poison
+    addi    t1, t1, 1
+    bltu    t1, t2, .Leu_chk_st4
+    j       .Leu_st4_ok
+.Leu_st4_poison:
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_st_ro_poison
+.Leu_st4_ok:
+
     /* Verify output buffer canaries untouched */
     mv      a0, s0
     li      a1, ED_UI_COLS
@@ -841,6 +878,10 @@ str_eu_st_m1:           .asciz "ed_ui: status msg S"
 str_eu_st_m5:           .asciz "ed_ui: status msg d"
 str_eu_st_m6:           .asciz "ed_ui: status msg pad"
 str_eu_st_msg_poison:   .asciz "ed_ui: status msg poison"
+str_eu_st_ro_lb:        .asciz "ed_ui: status ro ["
+str_eu_st_ro_r:         .asciz "ed_ui: status ro R"
+str_eu_st_ro_rb:        .asciz "ed_ui: status ro ]"
+str_eu_st_ro_poison:    .asciz "ed_ui: status ro poison"
 str_eu_canary:      .asciz "ed_ui: out80 canaries"
 str_h_empty:        .asciz ""
 str_h_c1:           .asciz "gl 10"

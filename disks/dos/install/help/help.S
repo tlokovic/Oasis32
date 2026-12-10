@@ -9,8 +9,9 @@
  *   help <topic>    Display `/dos/helpfiles/<topic>.txt` (case-insensitive).
  *
  * Validates `/dos/helpfiles/<topic>.txt` exists and enqueues
- * `page /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue` (`DOS_CMDQUEUE_PATH`)
- * so Oasis32 DOS tail-calls the fullscreen pager immediately upon exit.
+ * `ed --readonly /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue`
+ * (`DOS_CMDQUEUE_PATH`) so Oasis32 DOS tail-calls the fullscreen viewer
+ * immediately upon exit.
  *
  * Reference: docs/helpfiles/help.txt, docs/helpfiles/dos-abi.txt
  * ============================================================================
@@ -108,7 +109,7 @@ _start:
     andi    t0, a1, OAFS_FLAG_DIR
     bnez    t0, .Lerr_topic_missing
 
-    /* 6. Enqueue `page /dos/helpfiles/<filename_buf>\n` in /sys/cmdqueue */
+    /* 6. Enqueue `ed --readonly /dos/helpfiles/<filename_buf>\n` in /sys/cmdqueue */
     la      a0, disk_ctx
     la      a1, dir_ctx
     call    oafs_file_open_root
@@ -167,9 +168,9 @@ _start:
     bltz    a0, .Lerr_disk
 
 .Lcq_write:
-    /* Build "page /dos/helpfiles/<filename_buf>\n" into io_buf */
+    /* Build "ed --readonly /dos/helpfiles/<filename_buf>\n" into io_buf */
     la      t0, io_buf
-    la      t1, str_page_pfx
+    la      t1, str_ed_pfx
 1:
     lbu     t2, 0(t1)
     beqz    t2, 2f
@@ -391,7 +392,7 @@ str_dir_dos:            .asciz "dos"
 str_dir_helpfiles:      .asciz "helpfiles"
 str_dir_sys:            .asciz "sys"
 str_cmdqueue:           .asciz "cmdqueue"
-str_page_pfx:           .asciz "page /dos/helpfiles/"
+str_ed_pfx:             .asciz "ed --readonly /dos/helpfiles/"
 str_default_toc:        .asciz "toc.txt"
 
 str_usage:              .asciz "Usage: help [topic]\n"

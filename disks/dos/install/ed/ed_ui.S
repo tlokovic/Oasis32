@@ -619,7 +619,8 @@ ed_format_status:
     addi    t4, t4, 1
     j       .Lefs_copy_right
 
-    /* 4. Left side: " <fname>[*]" in cols 1..(right_col - 2) */
+    /* 4. Left side: " <fname><suffix>" in cols 1..(right_col - 2)
+     *    s2 = ED_STATUS_CLEAN (0), ED_STATUS_DIRTY (1), ED_STATUS_READONLY (2) */
 .Lefs_left:
     beqz    s1, .Lefs_ret
     /* Compute fname length */
@@ -636,21 +637,33 @@ ed_format_status:
     addi    t4, t3, -3
     blez    t4, .Lefs_ret                   /* defensive */
 
-    snez    s2, s2                          /* normalize dirty to 0/1 */
-    add     t5, t0, s2                      /* total_left = fname_len + dirty */
+    /* Select suffix (a5 = ptr, s2 = len) */
+    li      a5, 0
+    beqz    s2, .Lefs_suf_ready
+    li      t1, ED_STATUS_READONLY
+    beq     s2, t1, .Lefs_suf_ro
+    la      a5, .Lstr_st_dirty
+    li      s2, 1
+    j       .Lefs_suf_ready
+.Lefs_suf_ro:
+    la      a5, .Lstr_st_ro
+    li      s2, 11
+
+.Lefs_suf_ready:
+    add     t5, t0, s2                      /* total_left = fname_len + suf_len */
 
     addi    t6, s0, 1                       /* dst = out80 + 1 */
     bleu    t5, t4, .Lefs_copy_full
 
-    /* Left-truncate with "..." if max_left >= 4 */
-    li      t1, 4
+    /* Left-truncate with "..." if max_left >= 3 + suf_len */
+    addi    t1, s2, 3
     bltu    t4, t1, .Lefs_ret
     li      t1, '.'
     sb      t1, 0(t6)
     sb      t1, 1(t6)
     sb      t1, 2(t6)
     addi    t6, t6, 3
-    addi    t4, t4, -3                      /* remaining slots for tail + dirty */
+    addi    t4, t4, -3                      /* remaining slots for tail + suf */
     sub     t4, t4, s2                      /* slots for fname tail */
     sub     t1, t0, t4                      /* skip = fname_len - tail_len */
     add     s1, s1, t1
@@ -659,7 +672,7 @@ ed_format_status:
 .Lefs_copy_full:
     /* Copy t0 bytes from s1 to t6 */
 .Lefs_copy_fn:
-    beqz    t0, .Lefs_star
+    beqz    t0, .Lefs_copy_suf
     lbu     t1, 0(s1)
     sb      t1, 0(t6)
     addi    s1, s1, 1
@@ -667,10 +680,14 @@ ed_format_status:
     addi    t0, t0, -1
     j       .Lefs_copy_fn
 
-.Lefs_star:
+.Lefs_copy_suf:
     beqz    s2, .Lefs_ret
-    li      t1, '*'
+    lbu     t1, 0(a5)
     sb      t1, 0(t6)
+    addi    a5, a5, 1
+    addi    t6, t6, 1
+    addi    s2, s2, -1
+    j       .Lefs_copy_suf
 
 .Lefs_ret:
     lw      s4, 40(sp)
@@ -682,6 +699,10 @@ ed_format_status:
     addi    sp, sp, 64
     ret
 .size ed_format_status, . - ed_format_status
+
+.section .rodata.ed_format_status, "a", @progbits
+.Lstr_st_dirty:     .asciz "*"
+.Lstr_st_ro:        .asciz " [READONLY]"
 
 
 /* ============================================================================

@@ -52,6 +52,11 @@
 
 #define ED_FIND_MSG_BUF_SIZE    48      /* "Found match <u32> chars backward\0" */
 
+/* Status-bar mode passed in a2 to `ed_format_status` */
+#define ED_STATUS_CLEAN         0       /* No suffix */
+#define ED_STATUS_DIRTY         1       /* "*" suffix */
+#define ED_STATUS_READONLY      2       /* " [READONLY]" suffix */
+
 /* Command-bar history (`ed_hist_t`, 4-byte aligned, internal ring buffer with
  * non-wrapping Up/Down navigation and saved live draft). */
 #define ED_CMD_HIST_SLOT_SIZE   80      /* 77 chars + NUL + 2 pad */

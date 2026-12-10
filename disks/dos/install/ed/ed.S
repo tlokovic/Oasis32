@@ -5,7 +5,7 @@
  * Packaged in the DOS install volume as `/dos/bin/ed` (DOS executable).
  *
  * Usage:
- *   ed <file>
+ *   ed [--readonly] <file>
  *
  * Pre-flight validates CLI args, resolves <file> against CWD, verifies the
  * parent directory exists and <file> is not a directory (and fits in the
@@ -86,11 +86,33 @@ _start:
 .Lbss_done:
 
     /* ------------------------------------------------------------------------
-     * 1. Require exactly 1 argument: ed <file>
+     * 1. Parse arguments: ed [--readonly] <file>
      * ------------------------------------------------------------------------ */
     li      t0, 2
+    beq     s0, t0, .Larg_two
+    li      t0, 3
     bne     s0, t0, .Lerr_usage
+
+    /* argc == 3: require argv[1] == "--readonly" */
+    lw      a0, 4(s1)
+    la      a1, str_flag_readonly
+    call    str_eq
+    beqz    a0, .Lerr_usage
+    li      t0, 1
+    la      t1, ed_readonly
+    sw      t0, 0(t1)
+    lw      s2, 8(s1)                           /* s2 = argv[2] */
+    j       .Larg_done
+
+.Larg_two:
+    /* argc == 2: reject bare `ed --readonly` with no filename */
     lw      s2, 4(s1)                           /* s2 = argv[1] */
+    mv      a0, s2
+    la      a1, str_flag_readonly
+    call    str_eq
+    bnez    a0, .Lerr_usage
+
+.Larg_done:
     la      t0, ed_fname_ptr
     sw      s2, 0(t0)
 
@@ -169,7 +191,12 @@ _start:
     la      a2, ed_target_name
     call    oafs_dir_open
     li      t0, OAFS_ERR_NOT_FOUND
-    beq     a0, t0, .Lenter_ui                  /* new file: start empty */
+    bne     a0, t0, .Lchk_open_err
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lerr_not_found                 /* --readonly requires existing file */
+    j       .Lenter_ui                          /* new file: start empty */
+.Lchk_open_err:
     bltz    a0, .Lerr_io
 
     /* Reject directories */
@@ -458,6 +485,9 @@ _start:
     j       .Lcmd_ok_focus
 
 .Lcmd_do_save:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lcmd_readonly
     call    ed_save_file
     bltz    a0, .Lcmd_save_fail
     la      t0, ed_dirty
@@ -483,6 +513,9 @@ _start:
     j       .Lcmd_ok_focus
 
 .Lcmd_do_del_line:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lcmd_readonly
     la      t0, ed_view
     lw      s2, ED_VIEW_OFF_CUR_POS(t0)
     la      a0, ed_tbuf
@@ -534,11 +567,23 @@ _start:
     j       .Lcmd_ok_focus
 
 .Lcmd_do_cut:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lcmd_readonly
     call    ed_cut_sel
     j       .Lcmd_ok_focus
 
 .Lcmd_do_paste:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lcmd_readonly
     call    ed_paste_clip
+    j       .Lcmd_ok_focus
+
+.Lcmd_readonly:
+    la      t0, str_msg_readonly
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
     j       .Lcmd_ok_focus
 
 .Lcmd_do_find:
@@ -761,6 +806,9 @@ _start:
     j       .Lredraw
 
 .Lact_backspace:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lact_readonly
     la      a0, ed_view
     call    ed_view_sel_range
     bnez    a0, .Lact_del_sel
@@ -784,6 +832,9 @@ _start:
     j       .Lensure_and_redraw
 
 .Lact_delete:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lact_readonly
     la      a0, ed_view
     call    ed_view_sel_range
     bnez    a0, .Lact_del_sel
@@ -832,6 +883,9 @@ _start:
     j       .Lensure_and_redraw
 
 .Lact_undo:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lact_readonly
     la      t0, ed_view
     lw      a1, ED_VIEW_OFF_CUR_POS(t0)
     la      a0, ed_tbuf
@@ -849,6 +903,9 @@ _start:
     j       .Lensure_and_redraw
 
 .Lact_redo:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lact_readonly
     la      t0, ed_view
     lw      a1, ED_VIEW_OFF_CUR_POS(t0)
     la      a0, ed_tbuf
@@ -871,6 +928,12 @@ _start:
 
 .Lact_find_next:
     call    ed_find_next
+    j       .Lredraw
+
+.Lact_readonly:
+    la      t0, str_msg_readonly
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
     j       .Lredraw
 
 .Lmaybe_redraw:
@@ -916,6 +979,9 @@ _start:
 .Lerr_too_large:
     la      a0, str_err_too_large
     j       .Lprint_err
+.Lerr_not_found:
+    la      a0, str_err_not_found
+    j       .Lprint_err
 .Lerr_io:
     la      a0, str_err_io
 .Lprint_err:
@@ -958,6 +1024,14 @@ ed_nav_prep_sel:
 .section .text.ed_insert_char, "ax", @progbits
 .type   ed_insert_char, @function
 ed_insert_char:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    beqz    t0, 1f
+    la      t0, str_msg_readonly
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    ret
+1:
     addi    sp, sp, -32
     sw      ra, 28(sp)
     sw      s0, 24(sp)
@@ -1524,8 +1598,15 @@ ed_render:
     li      a0, VIDEO_TEXT_BUF_BASE + (ED_STATUS_ROW * ED_UI_COLS)
     la      t0, ed_fname_ptr
     lw      a1, 0(t0)
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, 1f
     la      t0, ed_dirty
     lw      a2, 0(t0)
+    j       2f
+1:
+    li      a2, ED_STATUS_READONLY
+2:
     mv      a5, s0
     call    ed_format_status
 
@@ -1655,12 +1736,14 @@ ed_save_file:
  * ============================================================================ */
 .section .rodata
 
-str_err_usage:      .asciz "usage: ed <file>\n"
+str_flag_readonly:  .asciz "--readonly"
+str_err_usage:      .asciz "usage: ed [--readonly] <file>\n"
 str_err_no_disk:    .asciz "ed: no disk mounted\n"
 str_err_bad_path:   .asciz "ed: invalid path\n"
 str_err_open_vol:   .asciz "ed: failed to open volume\n"
 str_err_parent:     .asciz "ed: parent directory not found\n"
 str_err_is_dir:     .asciz "ed: target is a directory\n"
+str_err_not_found:  .asciz "ed: file not found\n"
 str_err_too_large:  .asciz "ed: file exceeds 256 KB buffer\n"
 str_err_io:         .asciz "ed: disk I/O error\n"
 
@@ -1670,6 +1753,7 @@ str_msg_dirty_quit: .asciz ED_CMD_STR_SAVE " to save or " ED_CMD_STR_QUIT_FORCE 
 str_msg_unknown:    .asciz "Unknown command"
 str_msg_bad_arg:    .asciz "Invalid argument"
 str_msg_buf_full:   .asciz "Buffer full"
+str_msg_readonly:   .asciz "Can't modify READONLY file"
 str_msg_copied:     .asciz "Copied"
 str_msg_cut:        .asciz "Cut"
 str_msg_pasted:     .asciz "Pasted"
@@ -1688,6 +1772,7 @@ str_msg_no_prev:    .asciz "No previous match"
 .section .bss
 .balign 4
 ed_fname_ptr:       .space  4
+ed_readonly:        .space  4
 ed_dirty:           .space  4
 ed_focus:           .space  4
 ed_lctrl_state:     .space  ED_LCTRL_SIZE
