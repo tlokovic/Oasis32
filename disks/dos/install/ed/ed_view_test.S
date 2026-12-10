@@ -475,6 +475,78 @@ test_ed_view_unit:
     TEST_ASSERT_EQ_IMM a0, 11, str_ev_rr_null_next
     TEST_ASSERT_EQ_IMM a1, 0, str_ev_rr_null_has
 
+    /* ------------------------------------------------------------------------
+     * 7. ed_line_offset & ed_pos_to_line_col (across gap + trailing '\n')
+     *    Doc: "alpha\nb\ncharlie\n" (16 B: L1=0, L2=6, L3=8, L4=16)
+     * ------------------------------------------------------------------------ */
+    mv      a0, s0
+    la      a1, ed_ut_text_mem
+    li      a2, ED_UT_TEXT_CAP
+    la      a3, ed_ut_hist_mem
+    li      a4, ED_UT_HIST_CAP
+    call    tbuf_init
+    mv      a0, s0
+    la      a1, str_ev_doc1
+    li      a2, 16
+    call    tbuf_load_append
+    /* Put gap at offset 7 */
+    mv      a0, s0
+    li      a1, 7
+    li      a2, '!'
+    call    tbuf_insert_byte
+    mv      a0, s0
+    li      a1, 7
+    li      a2, 1
+    call    tbuf_delete
+
+    mv      a0, s0
+    li      a1, 1
+    TEST_CALL ed_line_offset
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_lo1
+
+    mv      a0, s0
+    li      a1, 2
+    TEST_CALL ed_line_offset
+    TEST_ASSERT_EQ_IMM a0, 6, str_ev_lo2
+
+    mv      a0, s0
+    li      a1, 3
+    TEST_CALL ed_line_offset
+    TEST_ASSERT_EQ_IMM a0, 8, str_ev_lo3
+
+    mv      a0, s0
+    li      a1, 4
+    TEST_CALL ed_line_offset
+    TEST_ASSERT_EQ_IMM a0, 16, str_ev_lo4
+
+    mv      a0, s0
+    li      a1, 99
+    TEST_CALL ed_line_offset
+    TEST_ASSERT_EQ_IMM a0, 16, str_ev_lo99
+
+    mv      a0, s0
+    li      a1, 0
+    TEST_CALL ed_pos_to_line_col
+    TEST_ASSERT_EQ_IMM a0, 1, str_ev_plc0_l
+    TEST_ASSERT_EQ_IMM a1, 1, str_ev_plc0_c
+
+    mv      a0, s0
+    li      a1, 11                          /* 'r' in "charlie" (L3, col 4) */
+    TEST_CALL ed_pos_to_line_col
+    TEST_ASSERT_EQ_IMM a0, 3, str_ev_plc11_l
+    TEST_ASSERT_EQ_IMM a1, 4, str_ev_plc11_c
+
+    mv      a0, s0
+    li      a1, 16                          /* trailing empty line (L4, col 1) */
+    TEST_CALL ed_pos_to_line_col
+    TEST_ASSERT_EQ_IMM a0, 4, str_ev_plc16_l
+    TEST_ASSERT_EQ_IMM a1, 1, str_ev_plc16_c
+
+    mv      a0, s0
+    li      a1, 17                          /* OOB */
+    TEST_CALL ed_pos_to_line_col
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_plc_oob
+
     /* Verify output buffer canaries untouched */
     mv      a0, s2
     li      a1, ED_UT_OUT_CAP
@@ -595,6 +667,18 @@ str_ev_rr_past0:     .asciz "ed_view: render past EOL"
 str_ev_rr_null_next: .asciz "ed_view: render null next"
 str_ev_rr_null_has:  .asciz "ed_view: render null has_next"
 str_ev_canary_out:   .asciz "ed_view: out buffer canaries"
+str_ev_lo1:          .asciz "ed_view: line_offset 1"
+str_ev_lo2:          .asciz "ed_view: line_offset 2"
+str_ev_lo3:          .asciz "ed_view: line_offset 3"
+str_ev_lo4:          .asciz "ed_view: line_offset 4"
+str_ev_lo99:         .asciz "ed_view: line_offset clamp 99"
+str_ev_plc0_l:       .asciz "ed_view: pos_to_lc 0 line"
+str_ev_plc0_c:       .asciz "ed_view: pos_to_lc 0 col"
+str_ev_plc11_l:      .asciz "ed_view: pos_to_lc 11 line"
+str_ev_plc11_c:      .asciz "ed_view: pos_to_lc 11 col"
+str_ev_plc16_l:      .asciz "ed_view: pos_to_lc 16 line"
+str_ev_plc16_c:      .asciz "ed_view: pos_to_lc 16 col"
+str_ev_plc_oob:      .asciz "ed_view: pos_to_lc oob"
 
 
 /* ============================================================================

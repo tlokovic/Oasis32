@@ -37,15 +37,15 @@ A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB ex
   * Row `59`: 1-row command prompt.
 * **Line rendering & special characters (v1):**
   * **Horizontal scrolling (non-wrapping) for v1:** Each visual row is one logical line (`\n`-delimited), with `view_col` auto-scrolling horizontally to keep the cursor in view on cursor movement/edits (avoids `col == 80` wrap-pending / visual-vs-logical-row ambiguity; character wrapping can be added later if desired).
-  * **Manual viewport scrolling (without moving logical cursor):** `Ctrl+Up`/`Ctrl+Down` scroll the viewport 1 row vertically (like DOS), and `Ctrl+Left`/`Ctrl+Right` scroll horizontally without moving the logical text cursor location. (Because `KEY_LCTRL` tap-to-toggle only fires on clean press+release with no intervening key, `Ctrl+Arrow` chords do not toggle focus.)
+  * **Manual viewport scrolling (without moving logical cursor):** `Ctrl+Up`/`Ctrl+Down` scroll the viewport 1 row vertically (like DOS), and `Ctrl+Left`/`Ctrl+Right` scroll horizontally 1 column (`Shift+Ctrl+Arrows` scroll by 8 rows/cols) without moving the logical text cursor location. (Because `KEY_LCTRL` tap-to-toggle only fires on clean press+release with no intervening key, `Ctrl+Arrow` chords do not toggle focus.)
   * **Single-cell glyphs (1:1 byte-to-column):** `\n` ends a line; `\t` (`0x1A`), `\r` (`0x19`), and other non-printable bytes (`?`) render as single-cell glyphs matching `page`.
 * **RAM budget (easily tunable compile-time constants):**
   * Initial split out of 392 KB executable RAM: **256 KB text slab** + **64 KB undo/redo history ring** (~72 KB remaining for code, clipboard, scratch, and stack).
 * **Interaction model ("instantaneous ops in editor, command-then-Enter in command bar"):**
   * Minimize modifier chording and special modes.
-  * **Tap Left Ctrl** (press + release with no intervening key) toggles focus between the edit panel and the command bar; the blinking hardware cursor moves to the active panel (no placeholder cursor in the inactive panel for now). Partial command-bar input is preserved when toggling focus away.
-  * Short verbs (`s`, `q`, `dl`, etc.) and parameterized commands (`gl 55`, `f <pattern>`) share the uniform `tap L-Ctrl → command [args] → Enter` flow.  `s` saves, `q` quits only if there are pending changes (prints "s to save or qq to discard changes" if there are), `qq` quits even if there are pending changes, does not ask for confirmation.
-  * *Open to experiment:* whether `Enter` on a command auto-returns focus to the edit panel or leaves focus in the command bar.
+  * **Tap Left Ctrl** (press + release, rollover-tolerant: if `L-Ctrl` is released before an overlapping key is released, treat as tap + key; only an enclosed `L-Ctrl` hold counts as a modifier chord) toggles focus between the edit panel and the command bar; the blinking hardware cursor moves to the active panel (no placeholder cursor in the inactive panel for now). Partial command-bar input is preserved when toggling focus away.
+  * Short verbs (`s`, `q`, `dl`, etc.) and parameterized commands (`gl 55`, `f <pattern>`) share the uniform `tap L-Ctrl → command [args] → Enter` flow. `s` saves, `q` quits only if there are no pending changes (prints `"s to save or qq to discard changes"` if there are), `qq` quits even if there are pending changes without asking for confirmation.
+  * **Consistent focus return:** `Enter` in the command bar always returns focus to the edit panel (even on errors or dirty `q`), keeping any status-bar feedback visible until the next keypress so finger muscle memory stays consistent.
 * **Edit-window controls:**
   * Typing, Enter, Backspace, Delete; standard navigation (arrows, Home/End, Page Up/Down).
   * Selection via light Shift-chording (`Shift+Arrows`, `Shift+Home/End`, etc.), rendered in reverse video (stays visible while command bar has focus).
@@ -61,11 +61,12 @@ A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB ex
 
 ### Implementation Milestones (Proposed)
 - [x] **Milestone 1 — Pure viewport & line-navigation core (Tier 1 unit-tested):** Decompose `tbuf`-backed line/column navigation (line start/end, prev/next line, `desired_col`, viewport scroll clamping anchored at `top_pos`, and whole-line byte range query) with zero BIOS/DOS/VRAM dependencies and full Tier 1 RAM tests.
-- [ ] **Milestone 2 — Interactive `textbuf` prototype MVP (no status/command bar yet):** Minimal fullscreen DOS executable wiring Milestone 1 + `oasis32_textbuf` with upfront file validation/load, typing/Enter/Backspace/Delete, arrows/Home/End/PgUp/PgDn, `Alt+Left`/`Alt+Right` undo/redo, and temporary prototype keys (e.g., `F2` delete-whole-line, `F5` save, `Esc` quit) to interactively validate `textbuf` on hardware.
-- [ ] **Milestone 3 — Status bar, command bar & tap-Left-Ctrl focus:** Extract & Tier-1-test the Left-Ctrl tap state machine, 1-row command-bar line editor (preserving draft on focus toggle) + command parser, and 80-byte status-bar formatter; wire rows `0..57` / `58` / `59` and core commands (`s`, `q`/`qq`, `gl <line>`, `dl`); test `Enter` focus-return behavior.
+- [x] **Milestone 2 — Interactive `textbuf` prototype MVP (no status/command bar yet):** Minimal fullscreen DOS executable wiring Milestone 1 + `oasis32_textbuf` with upfront file validation/load, typing/Enter/Backspace/Delete, arrows/Home/End/PgUp/PgDn, `Alt+Left`/`Alt+Right` undo/redo, and temporary prototype keys (e.g., `F2` delete-whole-line, `F5` save, `Esc` quit) to interactively validate `textbuf` on hardware.
+- [x] **Milestone 3 — Status bar, command bar & tap-Left-Ctrl focus:** Extract & Tier-1-test the rollover-tolerant Left-Ctrl tap state machine, 1-row command-bar line editor (preserving draft on focus toggle) + command parser, and 80-byte status-bar formatter; wire rows `0..57` / `58` / `59` and core commands (`s`, `q`/`qq`, `gl <line>`, `dl`) with consistent `Enter` focus return to the edit panel.
 - [ ] **Milestone 4 — Selection & clipboard:** Add `sel_anchor` + `Shift+Nav` selection (reverse-video highlight), selection-replacing edits (single `tbuf_checkpoint` batch), in-RAM clipboard, and `c`/`x`/`v` commands with Tier 1 tests.
 - [ ] **Milestone 5 — Find & match navigation:** Extract & Tier-1-test forward/backward `tbuf_peek_chunk` pattern search; wire `f <pattern>` and `Alt+Up` / `Alt+Down` match navigation + selection.
-- [ ] **Milestone 6 — Docs & polish:** Finalize RAM budget/edge cases, add `docs/helpfiles/` entry, and update `commands.txt` / `toc.txt`. *(Mouse support deferred to a future milestone.)*
+- [ ] **Milestone 6 — Command history:** Add DOS-style circular command history in the command bar (`Up`/`Down` to recall previous commands, preserving current draft), with Tier 1 unit tests.
+- [ ] **Milestone 7 — Docs & polish:** Finalize RAM budget/edge cases, add `docs/helpfiles/` entry, and update `commands.txt` / `toc.txt`. *(Mouse support deferred to a future milestone.)*
 
 ---
 

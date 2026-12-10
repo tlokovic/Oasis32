@@ -11,6 +11,8 @@
  *   - ed_line_start(a0=tbuf, a1=pos)                   -> a0=line_start (or <0 err)
  *   - ed_line_end(a0=tbuf, a1=pos)                     -> a0=line_end (or <0 err), a1=has_nl
  *   - ed_line_delete_range(a0=tbuf, a1=pos)            -> a0=start (or <0 err), a1=len
+ *   - ed_line_offset(a0=tbuf, a1=line_1based)          -> a0=line_start (or <0 err)
+ *   - ed_pos_to_line_col(a0=tbuf, a1=pos)              -> a0=line_1based (or <0 err), a1=col_1based
  *   - ed_view_set_cursor(a0=view, a1=pos)              -> a0=ERR_OK (or <0 err)
  *   - ed_view_move_left(a0=view)                       -> a0=ERR_OK (or <0 err)
  *   - ed_view_move_right(a0=view)                      -> a0=ERR_OK (or <0 err)
@@ -226,6 +228,160 @@ ed_line_delete_range:
     addi    sp, sp, 16
     ret
 .size ed_line_delete_range, . - ed_line_delete_range
+
+
+/* ============================================================================
+ * ed_line_offset(a0=tbuf, a1=line_1based) -> a0=line_start (>=0) or <0 err
+ * ============================================================================
+ * Returns the byte offset of the start of 1-based logical line `line_1based`
+ * (line_1based <= 1 returns 0; if past the last line, clamps to the start of
+ * the last logical line). Streams via `tbuf_peek_chunk`.
+ * ============================================================================ */
+.section .text.ed_line_offset, "ax", @progbits
+.global ed_line_offset
+.type   ed_line_offset, @function
+ed_line_offset:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+
+    li      t0, 1
+    bleu    a1, t0, .Lelo_first             /* <= 1 -> offset 0 */
+
+    mv      s0, a0                          /* s0 = tbuf */
+    addi    s1, a1, -1                      /* s1 = newlines to cross (>= 1) */
+    li      s2, 0                           /* s2 = scan pos */
+    li      s3, 0                           /* s3 = start of current line */
+
+.Lelo_chunk:
+    mv      a0, s0
+    mv      a1, s2
+    call    tbuf_peek_chunk
+    bltz    a0, .Lelo_ret                   /* propagate <0 error */
+    beqz    a0, .Lelo_eof
+
+    mv      t0, a1                          /* ptr */
+    add     t1, a1, a0                      /* ptr_end */
+    li      t2, '\n'
+.Lelo_scan:
+    bgeu    t0, t1, .Lelo_next_chunk
+    lbu     t3, 0(t0)
+    addi    t0, t0, 1
+    bne     t3, t2, .Lelo_scan
+
+    /* Found '\n': new line starts at s2 + (t0 - a1) */
+    sub     t4, t0, a1
+    add     s3, s2, t4
+    addi    s1, s1, -1
+    bnez    s1, .Lelo_scan
+    mv      a0, s3
+    j       .Lelo_ret
+
+.Lelo_next_chunk:
+    add     s2, s2, a0
+    j       .Lelo_chunk
+
+.Lelo_eof:
+    mv      a0, s3                          /* clamped to last line start */
+    j       .Lelo_ret
+
+.Lelo_first:
+    li      a0, 0
+
+.Lelo_ret:
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_line_offset, . - ed_line_offset
+
+
+/* ============================================================================
+ * ed_pos_to_line_col(a0=tbuf, a1=pos) -> a0=line_1based (or <0 err), a1=col_1based
+ * ============================================================================
+ * Computes 1-based (line, col) for logical byte offset `pos` (0..doc_len) by
+ * streaming `[0, pos)` via `tbuf_peek_chunk`.
+ * ============================================================================ */
+.section .text.ed_pos_to_line_col, "ax", @progbits
+.global ed_pos_to_line_col
+.type   ed_pos_to_line_col, @function
+ed_pos_to_line_col:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4, 8(sp)
+
+    mv      s0, a0                          /* s0 = tbuf */
+    mv      s1, a1                          /* s1 = target pos */
+
+    mv      a0, s0
+    call    tbuf_len
+    bgtu    s1, a0, .Leplc_invalid
+
+    li      s2, 0                           /* s2 = scan pos */
+    li      s3, 1                           /* s3 = line_1based */
+    li      s4, 0                           /* s4 = last line_start */
+
+.Leplc_chunk:
+    bgeu    s2, s1, .Leplc_done
+    mv      a0, s0
+    mv      a1, s2
+    call    tbuf_peek_chunk
+    bltz    a0, .Leplc_err
+    beqz    a0, .Leplc_done
+
+    /* Clamp chunk to remaining bytes (s1 - s2) */
+    sub     t4, s1, s2
+    bleu    a0, t4, .Leplc_n_ok
+    mv      a0, t4
+.Leplc_n_ok:
+    mv      t0, a1                          /* ptr */
+    add     t1, a1, a0                      /* ptr_end */
+    li      t2, '\n'
+.Leplc_scan:
+    bgeu    t0, t1, .Leplc_next_chunk
+    lbu     t3, 0(t0)
+    addi    t0, t0, 1
+    bne     t3, t2, .Leplc_scan
+    addi    s3, s3, 1
+    sub     t5, t0, a1
+    add     s4, s2, t5
+    j       .Leplc_scan
+
+.Leplc_next_chunk:
+    add     s2, s2, a0
+    j       .Leplc_chunk
+
+.Leplc_done:
+    mv      a0, s3                          /* line_1based */
+    sub     a1, s1, s4
+    addi    a1, a1, 1                       /* col_1based = (pos - line_start) + 1 */
+    j       .Leplc_ret
+
+.Leplc_invalid:
+    li      a0, ERR_INVALID_ARG
+.Leplc_err:
+    li      a1, 0
+
+.Leplc_ret:
+    lw      s4, 8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_pos_to_line_col, . - ed_pos_to_line_col
 
 
 /* ============================================================================

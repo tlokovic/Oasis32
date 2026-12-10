@@ -1,0 +1,1099 @@
+/*
+ * ============================================================================
+ * Oasis32 DOS Utility — `ed` (Interactive Text Editor)
+ * ============================================================================
+ * Packaged in the DOS install volume as `/dos/bin/ed` (DOS executable).
+ *
+ * Usage:
+ *   ed <file>
+ *
+ * Pre-flight validates CLI args, resolves <file> against CWD, verifies the
+ * parent directory exists and <file> is not a directory (and fits in the
+ * text slab if it already exists) before disabling the DOS split-pane GUI.
+ *
+ * Fullscreen 80x60 Layout:
+ *   - Rows 0..57 : 58-row editable text viewport (non-wrapping, hscroll)
+ *   - Row  58    : Reverse-video status bar (filename[*], Ln/Col, or transient
+ *                  command feedback cleared on the next keypress)
+ *   - Row  59    : 1-row command prompt (`> `)
+ *
+ * Controls:
+ *   Tap Left Ctrl           : Toggle focus between edit viewport & command bar
+ *   Edit Window:
+ *     Printable / Enter/Tab : Insert at cursor
+ *     Backspace / Delete    : Delete char before / at cursor
+ *     Arrows / Home / End   : Move cursor
+ *     Page Up / Page Down   : Move cursor +/- 29 lines
+ *     Ctrl+Arrows           : Scroll viewport +/- 1 row/col (Shift: +/- 8)
+ *     Alt+Left / Alt+Right  : Undo / Redo (snaps cursor to `out_curspos`)
+ *   Command Bar (`> `):
+ *     s                     : Save file
+ *     q                     : Quit if clean (else prompts s / qq)
+ *     qq                    : Quit unconditionally (discard unsaved changes)
+ *     gl <line>             : Go to 1-based line number
+ *     dl                    : Delete whole line at edit cursor
+ * ============================================================================
+ */
+
+#include "abi/memory_map.h"
+#include "abi/bios_abi.h"
+#include "abi/devices.h"
+#include "abi/keycodes.h"
+#include "dos_abi.h"
+#include "oafs.h"
+#include "path.h"
+#include "strings.h"
+#include "textbuf.h"
+#include "ed_view.h"
+#include "ed_ui.h"
+
+/* Tunable RAM budget (out of 392 KB DOS executable window) */
+#define ED_TEXT_CAP                 262144      /* 256 KB text slab */
+#define ED_HIST_CAP                 65536       /*  64 KB undo/redo ring */
+#define ED_IO_BUF_SIZE              512         /* File load chunk buffer */
+
+#define ED_STATUS_ROW               58
+#define ED_CMD_ROW                  59
+#define ED_PAGE_STEP                29          /* Half of 58-row viewport */
+#define ED_CURSOR_BLINK_FRAMES      20
+
+#define ED_FOCUS_EDIT               0
+#define ED_FOCUS_CMD                1
+
+/* Experiment knob: 1 = Enter on successful command returns focus to edit pane,
+ *                  0 = Enter keeps focus in command bar. */
+#define ED_CMD_ENTER_RETURNS_FOCUS  1
+
+/* ============================================================================
+ * Entry Point (`_start`)
+ * ============================================================================ */
+.section .text.entry, "ax"
+.global _start
+.type   _start, @function
+_start:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+
+    mv      s0, a0                              /* s0 = argc */
+    mv      s1, a1                              /* s1 = argv */
+
+    /* Zero .bss */
+    la      t0, __bss_start
+    la      t1, __bss_end
+.Lbss_zero:
+    bgeu    t0, t1, .Lbss_done
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    j       .Lbss_zero
+.Lbss_done:
+
+    /* ------------------------------------------------------------------------
+     * 1. Require exactly 1 argument: ed <file>
+     * ------------------------------------------------------------------------ */
+    li      t0, 2
+    bne     s0, t0, .Lerr_usage
+    lw      s2, 4(s1)                           /* s2 = argv[1] */
+    la      t0, ed_fname_ptr
+    sw      s2, 0(t0)
+
+    /* ------------------------------------------------------------------------
+     * 2. Resolve path, open user OasisFS volume, and walk to parent dir
+     * ------------------------------------------------------------------------ */
+    la      a0, ed_cwd_buf
+    li      a1, PATH_BUF_SIZE
+    li      a7, DOS_GET_CWD
+    ecall
+    bltz    a0, .Lerr_no_disk
+
+    la      a0, ed_cwd_buf
+    mv      a1, s2
+    la      a2, ed_abs_path_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lerr_bad_path
+
+    la      a0, ed_disk_ctx
+    li      a1, DOS_USER_FS_SUPER_LBA
+    call    oafs_disk_open
+    bltz    a0, .Lerr_open_vol
+
+    la      a0, ed_disk_ctx
+    la      a1, ed_parent_dir_ctx
+    call    oafs_file_open_root
+    bltz    a0, .Lerr_io
+
+    la      s3, ed_abs_path_buf
+.Lwalk_parent:
+    mv      a0, s3
+    la      a1, ed_target_name
+    li      a2, PATH_COMPONENT_BUF_SIZE
+    call    path_next_component
+    bltz    a0, .Lerr_bad_path
+    beqz    a1, .Lerr_is_dir                    /* "/" itself */
+    mv      s3, a0
+    beqz    s3, .Lwalk_at_target
+
+    la      a0, ed_parent_dir_ctx
+    la      a1, ed_tmp_file_ctx
+    la      a2, ed_target_name
+    call    oafs_dir_open
+    bltz    a0, .Lerr_parent_missing
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lerr_parent_missing
+
+    /* Copy ed_tmp_file_ctx -> ed_parent_dir_ctx (16 bytes) */
+    la      t0, ed_tmp_file_ctx
+    la      t1, ed_parent_dir_ctx
+    lw      t2, 0(t0)
+    sw      t2, 0(t1)
+    lw      t2, 4(t0)
+    sw      t2, 4(t1)
+    lw      t2, 8(t0)
+    sw      t2, 8(t1)
+    lw      t2, 12(t0)
+    sw      t2, 12(t1)
+    j       .Lwalk_parent
+
+.Lwalk_at_target:
+    /* ------------------------------------------------------------------------
+     * 3. Initialize textbuf and probe/load target file if it already exists
+     * ------------------------------------------------------------------------ */
+    la      a0, ed_tbuf
+    la      a1, ed_text_mem
+    li      a2, ED_TEXT_CAP
+    la      a3, ed_hist_mem
+    li      a4, ED_HIST_CAP
+    call    tbuf_init
+    bltz    a0, .Lerr_io
+
+    la      a0, ed_parent_dir_ctx
+    la      a1, ed_tmp_file_ctx
+    la      a2, ed_target_name
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lenter_ui                  /* new file: start empty */
+    bltz    a0, .Lerr_io
+
+    /* Reject directories */
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lerr_is_dir
+
+    /* Check file fits in ED_TEXT_CAP */
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_stat
+    bltz    a0, .Lerr_io
+    li      t0, ED_TEXT_CAP
+    bgtu    a1, t0, .Lerr_too_large
+
+    /* Stream file contents into tbuf via tbuf_load_append */
+.Lload_loop:
+    la      a0, ed_tmp_file_ctx
+    la      a1, ed_io_buf
+    li      a2, ED_IO_BUF_SIZE
+    call    oafs_file_read
+    bltz    a0, .Lerr_io
+    beqz    a0, .Lenter_ui                      /* EOF */
+
+    mv      a2, a0                              /* bytes_read */
+    la      a0, ed_tbuf
+    la      a1, ed_io_buf
+    call    tbuf_load_append
+    bltz    a0, .Lerr_too_large
+    j       .Lload_loop
+
+    /* ------------------------------------------------------------------------
+     * 4. Enter fullscreen 80x60 text mode & run main event loop
+     * ------------------------------------------------------------------------ */
+.Lenter_ui:
+    la      a0, ed_view
+    la      a1, ed_tbuf
+    li      a2, ED_VIEW_DEFAULT_ROWS
+    li      a3, ED_VIEW_DEFAULT_COLS
+    call    ed_view_init
+
+    la      a0, ed_cmd
+    call    ed_cmd_clear
+
+    li      a0, 0
+    li      a7, DOS_SET_GUI_ENABLED
+    ecall
+
+    /* Clear 640x480 bitmap framebuffer */
+    li      t0, VIDEO_FRAMEBUF_BASE
+    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+.Lclear_fb:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, .Lclear_fb
+
+    li      a7, BIOS_TEXT_CLEAR
+    ecall
+
+    /* Set row 58 (status bar) to reverse video */
+    li      t0, VIDEO_TEXT_ATTR_BASE + (ED_STATUS_ROW * ED_UI_COLS)
+    addi    t1, t0, ED_UI_COLS
+    li      t2, TEXT_ATTR_REVERSE
+.Linit_status_attr:
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    bltu    t0, t1, .Linit_status_attr
+
+    li      a7, BIOS_KEYBOARD_FLUSH
+    ecall
+
+    call    ed_render
+
+    /* Main keyboard event loop */
+.Lmain_loop:
+    li      a7, BIOS_KEYBOARD_READ
+    ecall
+
+    /* Feed every event (press & release) to rollover-tolerant L-Ctrl detector */
+    mv      a1, a0
+    la      a0, ed_lctrl_state
+    call    ed_lctrl_feed
+    beqz    a0, .Lmain_loop                     /* ED_LCTRL_ACT_NONE */
+
+    li      t0, ED_LCTRL_ACT_TOGGLE
+    beq     a0, t0, .Lact_toggle_focus
+
+    li      t0, ED_LCTRL_ACT_TOGGLE_AND_EV
+    bne     a0, t0, .Ldispatch_event
+
+    /* Rollover: toggle focus first, then dispatch stripped event in a1 */
+    la      t0, ed_focus
+    lw      t1, 0(t0)
+    xori    t1, t1, 1
+    sw      t1, 0(t0)
+    li      s0, 1                               /* force redraw (focus changed) */
+    j       .Ldispatch_ev_with_s0
+
+.Ldispatch_event:
+    li      s0, 0
+.Ldispatch_ev_with_s0:
+    /* Ignore key releases for all other actions */
+    li      t0, KEY_EVENT_DOWN_BIT
+    and     t1, a1, t0
+    beqz    t1, .Lmaybe_redraw
+
+    andi    s2, a1, KEY_EVENT_CODE_MASK         /* s2 = keycode */
+    srli    s3, a1, KEY_EVENT_MOD_SHIFT
+    andi    s3, s3, 0xFF                        /* s3 = modifiers */
+
+    /* Ignore pure modifier presses (0xE0..0xE7) so they don't wipe feedback */
+    li      t0, KEY_LCTRL
+    bgeu    s2, t0, .Lmaybe_redraw
+
+    /* Any non-modifier keypress dismisses transient status-bar feedback */
+    la      t0, ed_status_msg
+    lw      t1, 0(t0)
+    sw      zero, 0(t0)
+    or      s0, s0, t1                          /* redraw if focus toggled OR msg cleared */
+
+    /* Dispatch by active panel focus */
+    la      t0, ed_focus
+    lw      t0, 0(t0)
+    bnez    t0, .Lcmd_dispatch
+    j       .Ledit_dispatch
+
+.Lact_toggle_focus:
+    la      t0, ed_status_msg
+    sw      zero, 0(t0)
+    la      t0, ed_focus
+    lw      t1, 0(t0)
+    xori    t1, t1, 1
+    sw      t1, 0(t0)
+    j       .Lredraw
+
+/* ============================================================================
+ * Command-Bar Input Dispatch (`ed_focus == ED_FOCUS_CMD`)
+ * ============================================================================ */
+.Lcmd_dispatch:
+    li      t0, KEY_ENTER
+    beq     s2, t0, .Lcmd_exec
+    li      t0, KEY_KP_ENTER
+    beq     s2, t0, .Lcmd_exec
+    li      t0, KEY_BACKSPACE
+    beq     s2, t0, .Lcmd_bs
+    li      t0, KEY_DELETE
+    beq     s2, t0, .Lcmd_del
+    li      t0, KEY_LEFT
+    beq     s2, t0, .Lcmd_left
+    li      t0, KEY_RIGHT
+    beq     s2, t0, .Lcmd_right
+    li      t0, KEY_HOME
+    beq     s2, t0, .Lcmd_home
+    li      t0, KEY_END
+    beq     s2, t0, .Lcmd_end
+
+    /* Ignore Ctrl/Alt chords in command bar */
+    andi    t0, s3, (KEY_MOD_LCTRL | KEY_MOD_RCTRL | KEY_MOD_LALT | KEY_MOD_RALT)
+    bnez    t0, .Lmaybe_redraw
+
+    mv      a0, s2
+    mv      a1, s3
+    li      a7, BIOS_KEYBOARD_KEYCODE_TO_ASCII
+    ecall
+    beqz    a0, .Lmaybe_redraw
+    mv      a1, a0
+    la      a0, ed_cmd
+    call    ed_cmd_insert
+    j       .Lredraw
+
+.Lcmd_bs:
+    la      a0, ed_cmd
+    call    ed_cmd_backspace
+    j       .Lredraw
+
+.Lcmd_del:
+    la      a0, ed_cmd
+    call    ed_cmd_delete
+    j       .Lredraw
+
+.Lcmd_left:
+    la      t0, ed_cmd
+    lw      t1, ED_CMD_OFF_CUR(t0)
+    beqz    t1, .Lmaybe_redraw
+    addi    t1, t1, -1
+    sw      t1, ED_CMD_OFF_CUR(t0)
+    j       .Lredraw
+
+.Lcmd_right:
+    la      t0, ed_cmd
+    lw      t1, ED_CMD_OFF_CUR(t0)
+    lw      t2, ED_CMD_OFF_LEN(t0)
+    bgeu    t1, t2, .Lmaybe_redraw
+    addi    t1, t1, 1
+    sw      t1, ED_CMD_OFF_CUR(t0)
+    j       .Lredraw
+
+.Lcmd_home:
+    la      t0, ed_cmd
+    sw      zero, ED_CMD_OFF_CUR(t0)
+    j       .Lredraw
+
+.Lcmd_end:
+    la      t0, ed_cmd
+    lw      t1, ED_CMD_OFF_LEN(t0)
+    sw      t1, ED_CMD_OFF_CUR(t0)
+    j       .Lredraw
+
+.Lcmd_exec:
+    la      a0, ed_cmd + ED_CMD_OFF_BUF
+    call    ed_cmd_parse
+    mv      s2, a0                              /* s2 = cmd_id */
+    mv      s3, a1                              /* s3 = arg_val */
+
+    la      a0, ed_cmd
+    call    ed_cmd_clear
+
+    li      t0, ED_CMD_ID_EMPTY
+    beq     s2, t0, .Lcmd_ok_focus
+    li      t0, ED_CMD_ID_SAVE
+    beq     s2, t0, .Lcmd_do_save
+    li      t0, ED_CMD_ID_QUIT
+    beq     s2, t0, .Lcmd_do_quit
+    li      t0, ED_CMD_ID_QUIT_FORCE
+    beq     s2, t0, .Lquit_ok
+    li      t0, ED_CMD_ID_DEL_LINE
+    beq     s2, t0, .Lcmd_do_del_line
+    li      t0, ED_CMD_ID_GOTO_LINE
+    beq     s2, t0, .Lcmd_do_goto
+    li      t0, ED_CMD_ID_BAD_ARG
+    beq     s2, t0, .Lcmd_err_arg
+
+    /* ED_CMD_ID_UNKNOWN */
+    la      t0, str_msg_unknown
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lcmd_ok_focus
+
+.Lcmd_err_arg:
+    la      t0, str_msg_bad_arg
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_save:
+    call    ed_save_file
+    bltz    a0, .Lcmd_save_fail
+    la      t0, ed_dirty
+    sw      zero, 0(t0)
+    la      t0, str_msg_saved
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lcmd_ok_focus
+
+.Lcmd_save_fail:
+    la      t0, str_msg_save_fail
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_quit:
+    la      t0, ed_dirty
+    lw      t0, 0(t0)
+    beqz    t0, .Lquit_ok
+    la      t0, str_msg_dirty_quit
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_del_line:
+    la      t0, ed_view
+    lw      s2, ED_VIEW_OFF_CUR_POS(t0)
+    la      a0, ed_tbuf
+    mv      a1, s2
+    call    ed_line_delete_range
+    bltz    a0, .Lcmd_ok_focus
+    beqz    a1, .Lcmd_ok_focus
+    mv      s3, a0                              /* s3 = line_start */
+    addi    sp, sp, -16
+    sw      a1, 0(sp)
+    la      a0, ed_tbuf
+    mv      a1, s2
+    call    tbuf_checkpoint
+    lw      a2, 0(sp)
+    addi    sp, sp, 16
+    la      a0, ed_tbuf
+    mv      a1, s3
+    call    tbuf_delete
+    bltz    a0, .Lcmd_ok_focus
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    mv      a1, s3
+    call    ed_view_set_cursor
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_goto:
+    la      a0, ed_tbuf
+    mv      a1, s3                              /* 1-based target line */
+    call    ed_line_offset
+    bltz    a0, .Lcmd_ok_focus
+    mv      a1, a0
+    la      a0, ed_view
+    call    ed_view_set_cursor
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+    j       .Lcmd_ok_focus
+
+.Lcmd_ok_focus:
+#if ED_CMD_ENTER_RETURNS_FOCUS
+    la      t0, ed_focus
+    sw      zero, 0(t0)                         /* return focus to edit pane */
+#endif
+    j       .Lredraw
+
+/* ============================================================================
+ * Edit-Window Input Dispatch (`ed_focus == ED_FOCUS_EDIT`)
+ * ============================================================================ */
+.Ledit_dispatch:
+    /* Check Alt+Arrows (Undo / Redo) */
+    andi    t0, s3, (KEY_MOD_LALT | KEY_MOD_RALT)
+    beqz    t0, .Lchk_ctrl
+
+    li      t1, KEY_LEFT
+    beq     s2, t1, .Lact_undo
+    li      t1, KEY_RIGHT
+    beq     s2, t1, .Lact_redo
+    j       .Lmaybe_redraw
+
+.Lchk_ctrl:
+    /* Check Ctrl+Arrows (manual viewport scroll without moving cursor) */
+    andi    t0, s3, (KEY_MOD_LCTRL | KEY_MOD_RCTRL)
+    beqz    t0, .Lchk_special
+
+    li      t1, KEY_UP
+    beq     s2, t1, .Lact_scroll_up
+    li      t1, KEY_DOWN
+    beq     s2, t1, .Lact_scroll_dn
+    li      t1, KEY_LEFT
+    beq     s2, t1, .Lact_scroll_left
+    li      t1, KEY_RIGHT
+    beq     s2, t1, .Lact_scroll_right
+    j       .Lmaybe_redraw
+
+.Lchk_special:
+    /* Navigation keys */
+    li      t0, KEY_LEFT
+    beq     s2, t0, .Lact_left
+    li      t0, KEY_RIGHT
+    beq     s2, t0, .Lact_right
+    li      t0, KEY_UP
+    beq     s2, t0, .Lact_up
+    li      t0, KEY_DOWN
+    beq     s2, t0, .Lact_down
+    li      t0, KEY_HOME
+    beq     s2, t0, .Lact_home
+    li      t0, KEY_END
+    beq     s2, t0, .Lact_end
+    li      t0, KEY_PAGEUP
+    beq     s2, t0, .Lact_pgup
+    li      t0, KEY_PAGEDOWN
+    beq     s2, t0, .Lact_pgdn
+
+    /* Editing keys */
+    li      t0, KEY_ENTER
+    beq     s2, t0, .Lact_enter
+    li      t0, KEY_KP_ENTER
+    beq     s2, t0, .Lact_enter
+    li      t0, KEY_TAB
+    beq     s2, t0, .Lact_tab
+    li      t0, KEY_BACKSPACE
+    beq     s2, t0, .Lact_backspace
+    li      t0, KEY_DELETE
+    beq     s2, t0, .Lact_delete
+
+    /* Printable ASCII translation */
+    mv      a0, s2
+    mv      a1, s3
+    li      a7, BIOS_KEYBOARD_KEYCODE_TO_ASCII
+    ecall
+    beqz    a0, .Lmaybe_redraw
+    call    ed_insert_char
+    j       .Lredraw
+
+/* --- Viewport Scrolling (no cursor movement, no ensure_visible) --- */
+.Lact_scroll_up:
+    li      a1, -1
+    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    beqz    t0, 1f
+    li      a1, -8
+1:
+    la      a0, ed_view
+    call    ed_view_scroll_lines
+    j       .Lredraw
+
+.Lact_scroll_dn:
+    li      a1, 1
+    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    beqz    t0, 1f
+    li      a1, 8
+1:
+    la      a0, ed_view
+    call    ed_view_scroll_lines
+    j       .Lredraw
+
+.Lact_scroll_left:
+    li      a1, -1
+    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    beqz    t0, 1f
+    li      a1, -8
+1:
+    la      a0, ed_view
+    call    ed_view_scroll_cols
+    j       .Lredraw
+
+.Lact_scroll_right:
+    li      a1, 1
+    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    beqz    t0, 1f
+    li      a1, 8
+1:
+    la      a0, ed_view
+    call    ed_view_scroll_cols
+    j       .Lredraw
+
+/* --- Cursor Navigation --- */
+.Lact_left:
+    la      a0, ed_view
+    call    ed_view_move_left
+    j       .Lensure_and_redraw
+
+.Lact_right:
+    la      a0, ed_view
+    call    ed_view_move_right
+    j       .Lensure_and_redraw
+
+.Lact_up:
+    la      a0, ed_view
+    li      a1, -1
+    call    ed_view_move_lines
+    j       .Lensure_and_redraw
+
+.Lact_down:
+    la      a0, ed_view
+    li      a1, 1
+    call    ed_view_move_lines
+    j       .Lensure_and_redraw
+
+.Lact_home:
+    la      a0, ed_view
+    call    ed_view_move_home
+    j       .Lensure_and_redraw
+
+.Lact_end:
+    la      a0, ed_view
+    call    ed_view_move_end
+    j       .Lensure_and_redraw
+
+.Lact_pgup:
+    la      a0, ed_view
+    li      a1, -ED_PAGE_STEP
+    call    ed_view_move_lines
+    j       .Lensure_and_redraw
+
+.Lact_pgdn:
+    la      a0, ed_view
+    li      a1, ED_PAGE_STEP
+    call    ed_view_move_lines
+    j       .Lensure_and_redraw
+
+/* --- Editing Actions --- */
+.Lact_enter:
+    li      a0, '\n'
+    call    ed_insert_char
+    j       .Lredraw
+
+.Lact_tab:
+    li      a0, '\t'
+    call    ed_insert_char
+    j       .Lredraw
+
+.Lact_backspace:
+    la      t0, ed_view
+    lw      s2, ED_VIEW_OFF_CUR_POS(t0)
+    beqz    s2, .Lensure_and_redraw
+    la      a0, ed_tbuf
+    mv      a1, s2
+    call    tbuf_checkpoint
+    la      a0, ed_tbuf
+    addi    a1, s2, -1
+    li      a2, 1
+    call    tbuf_delete
+    bltz    a0, .Lredraw
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    addi    a1, s2, -1
+    call    ed_view_set_cursor
+    j       .Lensure_and_redraw
+
+.Lact_delete:
+    la      a0, ed_tbuf
+    call    tbuf_len
+    la      t0, ed_view
+    lw      s2, ED_VIEW_OFF_CUR_POS(t0)
+    bgeu    s2, a0, .Lensure_and_redraw
+    la      a0, ed_tbuf
+    mv      a1, s2
+    call    tbuf_checkpoint
+    la      a0, ed_tbuf
+    mv      a1, s2
+    li      a2, 1
+    call    tbuf_delete
+    bltz    a0, .Lredraw
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    mv      a1, s2
+    call    ed_view_set_cursor
+    j       .Lensure_and_redraw
+
+.Lact_undo:
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+    la      a0, ed_tbuf
+    call    tbuf_undo
+    bnez    a0, .Lmaybe_redraw                  /* TBUF_UNDO_EMPTY or <0 */
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    call    ed_view_set_cursor                  /* a1 = out_curspos */
+    j       .Lensure_and_redraw
+
+.Lact_redo:
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+    la      a0, ed_tbuf
+    call    tbuf_redo
+    bnez    a0, .Lmaybe_redraw                  /* TBUF_UNDO_EMPTY or <0 */
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+    la      a0, ed_view
+    call    ed_view_set_cursor                  /* a1 = out_curspos */
+    j       .Lensure_and_redraw
+
+.Lmaybe_redraw:
+    /* If a transient status message was cleared on this key, refresh bar */
+    beqz    s0, .Lmain_loop
+    j       .Lredraw
+
+.Lensure_and_redraw:
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+.Lredraw:
+    call    ed_render
+    j       .Lmain_loop
+
+/* --- Clean Exit --- */
+.Lquit_ok:
+    li      a0, 1
+    li      a1, 30
+    li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+    li      a0, 0
+    j       .Lexit
+
+/* --- Pre-Flight Error Handlers (DOS UI still active) --- */
+.Lerr_usage:
+    la      a0, str_err_usage
+    j       .Lprint_err
+.Lerr_no_disk:
+    la      a0, str_err_no_disk
+    j       .Lprint_err
+.Lerr_bad_path:
+    la      a0, str_err_bad_path
+    j       .Lprint_err
+.Lerr_open_vol:
+    la      a0, str_err_open_vol
+    j       .Lprint_err
+.Lerr_parent_missing:
+    la      a0, str_err_parent
+    j       .Lprint_err
+.Lerr_is_dir:
+    la      a0, str_err_is_dir
+    j       .Lprint_err
+.Lerr_too_large:
+    la      a0, str_err_too_large
+    j       .Lprint_err
+.Lerr_io:
+    la      a0, str_err_io
+.Lprint_err:
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    li      a0, 1
+
+.Lexit:
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size _start, . - _start
+
+
+/* ============================================================================
+ * ed_insert_char(a0=byte) -> (void)
+ * ============================================================================ */
+.section .text.ed_insert_char, "ax", @progbits
+.type   ed_insert_char, @function
+ed_insert_char:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+
+    mv      s0, a0                              /* s0 = byte */
+    la      t0, ed_view
+    lw      s1, ED_VIEW_OFF_CUR_POS(t0)         /* s1 = cur_pos */
+
+    la      a0, ed_tbuf
+    mv      a1, s1
+    call    tbuf_checkpoint
+
+    la      a0, ed_tbuf
+    mv      a1, s1
+    mv      a2, s0
+    call    tbuf_insert_byte
+    bltz    a0, .Leic_full
+
+    li      t0, 1
+    la      t1, ed_dirty
+    sw      t0, 0(t1)
+
+    la      a0, ed_view
+    addi    a1, s1, 1
+    call    ed_view_set_cursor
+
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+    j       .Leic_ret
+
+.Leic_full:
+    la      t0, str_msg_buf_full
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Leic_ret:
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_insert_char, . - ed_insert_char
+
+
+/* ============================================================================
+ * ed_render() -> (void)
+ * ============================================================================
+ * Renders rows 0..57 (edit viewport), row 58 (reverse-video status bar),
+ * row 59 (command bar), and positions the blinking hardware cursor in the
+ * active panel.
+ * ============================================================================ */
+.section .text.ed_render, "ax", @progbits
+.type   ed_render, @function
+ed_render:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4, 8(sp)
+    sw      s5, 4(sp)
+
+    /* 1. Render rows 0..57 directly into VIDEO_TEXT_BUF_BASE */
+    la      t0, ed_view
+    lw      s0, ED_VIEW_OFF_TOP_POS(t0)         /* s0 = cur line_pos */
+    lw      s1, ED_VIEW_OFF_VIEW_COL(t0)        /* s1 = view_col */
+    li      s2, 0                               /* s2 = row (0..57) */
+    li      s3, VIDEO_TEXT_BUF_BASE             /* s3 = dst row ptr */
+    li      s4, 1                               /* s4 = has_more_lines */
+    li      s5, ED_VIEW_DEFAULT_ROWS
+
+.Ler_row_loop:
+    bgeu    s2, s5, .Ler_status
+    beqz    s4, .Ler_blank_row
+
+    la      a0, ed_tbuf
+    mv      a1, s0
+    mv      a2, s1
+    li      a3, ED_VIEW_DEFAULT_COLS
+    mv      a4, s3
+    call    ed_view_render_row
+    bltz    a0, .Ler_blank_row
+    mv      s0, a0                              /* next line_start */
+    mv      s4, a1                              /* has_next */
+    j       .Ler_next_row
+
+.Ler_blank_row:
+    mv      t0, s3
+    addi    t1, s3, ED_VIEW_DEFAULT_COLS
+    li      t2, ' '
+1:
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    bltu    t0, t1, 1b
+
+.Ler_next_row:
+    addi    s3, s3, ED_VIEW_DEFAULT_COLS
+    addi    s2, s2, 1
+    j       .Ler_row_loop
+
+    /* 2. Render row 58 (reverse-video status bar) */
+.Ler_status:
+    la      t0, ed_status_msg
+    lw      s0, 0(t0)                           /* s0 = msg_cstr (or 0) */
+    li      a3, 1
+    li      a4, 1
+    bnez    s0, .Ler_fmt_status                 /* skip line/col scan if msg active */
+
+    la      t0, ed_view
+    lw      a1, ED_VIEW_OFF_CUR_POS(t0)
+    la      a0, ed_tbuf
+    call    ed_pos_to_line_col
+    bltz    a0, .Ler_fmt_status
+    mv      a3, a0                              /* line_1based */
+    mv      a4, a1                              /* col_1based */
+
+.Ler_fmt_status:
+    li      a0, VIDEO_TEXT_BUF_BASE + (ED_STATUS_ROW * ED_UI_COLS)
+    la      t0, ed_fname_ptr
+    lw      a1, 0(t0)
+    la      t0, ed_dirty
+    lw      a2, 0(t0)
+    mv      a5, s0
+    call    ed_format_status
+
+    /* 3. Render row 59 (command bar) */
+    la      a0, ed_cmd
+    li      a1, VIDEO_TEXT_BUF_BASE + (ED_CMD_ROW * ED_UI_COLS)
+    call    ed_cmd_render
+    mv      s0, a0                              /* s0 = cmd cursor col (2..79) */
+
+    /* 4. Position blinking hardware cursor in active panel */
+    la      t0, ed_focus
+    lw      t0, 0(t0)
+    bnez    t0, .Ler_cmd_cursor
+
+    la      a0, ed_view
+    call    ed_view_cursor_screen
+    blez    a0, .Ler_hide_cur
+
+    mv      a0, a2                              /* col */
+    /* a1 already = row */
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    li      a0, 1
+    li      a1, ED_CURSOR_BLINK_FRAMES
+    li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+    j       .Ler_ret
+
+.Ler_cmd_cursor:
+    mv      a0, s0                              /* col */
+    li      a1, ED_CMD_ROW                      /* row 59 */
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    li      a0, 1
+    li      a1, ED_CURSOR_BLINK_FRAMES
+    li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+    j       .Ler_ret
+
+.Ler_hide_cur:
+    li      a0, 0
+    li      a1, ED_CURSOR_BLINK_FRAMES
+    li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+
+.Ler_ret:
+    lw      s5, 4(sp)
+    lw      s4, 8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_render, . - ed_render
+
+
+/* ============================================================================
+ * ed_save_file() -> a0=ERR_OK or <0 err
+ * ============================================================================ */
+.section .text.ed_save_file, "ax", @progbits
+.type   ed_save_file, @function
+ed_save_file:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+
+    la      a0, ed_parent_dir_ctx
+    la      a1, ed_tmp_file_ctx
+    la      a2, ed_target_name
+    call    oafs_dir_open
+    bgez    a0, .Lesf_stream
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lesf_ret
+
+    la      a0, ed_parent_dir_ctx
+    la      a1, ed_tmp_file_ctx
+    la      a2, ed_target_name
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    call    oafs_dir_create
+    bltz    a0, .Lesf_ret
+
+.Lesf_stream:
+    la      a0, ed_tbuf
+    call    tbuf_len
+    mv      s0, a0                              /* s0 = doc_len */
+    li      s1, 0                               /* s1 = pos */
+
+.Lesf_loop:
+    bgeu    s1, s0, .Lesf_trunc
+    la      a0, ed_tbuf
+    mv      a1, s1
+    call    tbuf_peek_chunk
+    bltz    a0, .Lesf_ret
+    beqz    a0, .Lesf_trunc
+    mv      s2, a0                              /* s2 = chunk_len */
+
+    la      a0, ed_tmp_file_ctx
+    /* a1 already = chunk_ptr */
+    mv      a2, s2
+    call    oafs_file_write
+    bltz    a0, .Lesf_ret
+
+    add     s1, s1, s2
+    j       .Lesf_loop
+
+.Lesf_trunc:
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_truncate
+
+.Lesf_ret:
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_save_file, . - ed_save_file
+
+
+/* ============================================================================
+ * Read-Only Strings
+ * ============================================================================ */
+.section .rodata
+
+str_err_usage:      .asciz "usage: ed <file>\n"
+str_err_no_disk:    .asciz "ed: no disk mounted\n"
+str_err_bad_path:   .asciz "ed: invalid path\n"
+str_err_open_vol:   .asciz "ed: failed to open volume\n"
+str_err_parent:     .asciz "ed: parent directory not found\n"
+str_err_is_dir:     .asciz "ed: target is a directory\n"
+str_err_too_large:  .asciz "ed: file exceeds 256 KB buffer\n"
+str_err_io:         .asciz "ed: disk I/O error\n"
+
+str_msg_saved:      .asciz "Saved"
+str_msg_save_fail:  .asciz "Save failed"
+str_msg_dirty_quit: .asciz "s to save or qq to discard changes"
+str_msg_unknown:    .asciz "Unknown command"
+str_msg_bad_arg:    .asciz "Invalid argument"
+str_msg_buf_full:   .asciz "Buffer full"
+
+
+/* ============================================================================
+ * BSS Storage
+ * ============================================================================ */
+.section .bss
+.balign 4
+ed_fname_ptr:       .space  4
+ed_dirty:           .space  4
+ed_focus:           .space  4
+ed_lctrl_state:     .space  ED_LCTRL_SIZE
+ed_status_msg:      .space  4
+.balign 4
+ed_cmd:             .space  ED_CMD_SIZE
+.balign 4
+ed_disk_ctx:        .space  OAFS_DISK_SIZE
+.balign 4
+ed_parent_dir_ctx:  .space  OAFS_FILE_SIZE
+.balign 4
+ed_tmp_file_ctx:    .space  OAFS_FILE_SIZE
+.balign 4
+ed_tbuf:            .space  TBUF_SIZE
+.balign 4
+ed_view:            .space  ED_VIEW_SIZE
+.balign 4
+ed_cwd_buf:         .space  PATH_BUF_SIZE
+.balign 4
+ed_abs_path_buf:    .space  PATH_BUF_SIZE
+.balign 4
+ed_target_name:     .space  PATH_COMPONENT_BUF_SIZE
+.balign 4
+ed_io_buf:          .space  ED_IO_BUF_SIZE
+.balign 4
+ed_text_mem:        .space  ED_TEXT_CAP
+.balign 4
+ed_hist_mem:        .space  ED_HIST_CAP

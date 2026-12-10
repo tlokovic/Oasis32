@@ -23,6 +23,7 @@ add_subdirectory(install/cls)
 add_subdirectory(install/cp)
 add_subdirectory(install/df)
 add_subdirectory(install/dl)
+add_subdirectory(install/ed)
 add_subdirectory(install/font)
 add_subdirectory(install/fontedit)
 add_subdirectory(install/help)
@@ -74,6 +75,7 @@ oasis32_add_install_bundle(
         "/dos/bin/cp|$<TARGET_FILE_DIR:cp-oasis32-exe>/cp.oasis32-exe"
         "/dos/bin/df|$<TARGET_FILE_DIR:df-oasis32-exe>/df.oasis32-exe"
         "/dos/bin/dl|$<TARGET_FILE_DIR:dl-oasis32-exe>/dl.oasis32-exe"
+        "/dos/bin/ed|$<TARGET_FILE_DIR:ed-oasis32-exe>/ed.oasis32-exe"
         "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
         "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
@@ -98,6 +100,7 @@ oasis32_add_install_bundle(
         cp-oasis32-exe
         df-oasis32-exe
         dl-oasis32-exe
+        ed-oasis32-exe
         font-oasis32-exe
         fontedit-oasis32-exe
         help-oasis32-exe
