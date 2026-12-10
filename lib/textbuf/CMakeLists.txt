@@ -7,6 +7,7 @@
 
 add_library(oasis32_textbuf STATIC
     src/gapbuf.S
+    src/opring.S
 )
 
 target_include_directories(oasis32_textbuf
