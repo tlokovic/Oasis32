@@ -1,0 +1,155 @@
+textbuf-api ("text buffer", lib/textbuf RISC-V Library API)
+===========================================================
+
+Library: oasis32_textbuf (lib/textbuf/, public header
+lib/textbuf/include/textbuf.h). Zero global state (`.data`/`.bss`), zero
+`malloc`, and zero BIOS/OS dependencies. Calling convention: RISC-V ILP32
+(`a0`-`a4` inputs, `a0` primary status/result, secondary output in `a1`
+where noted; `s0`-`s11`/`sp`/`gp`/`tp` preserved).
+
+Error codes reuse `ERR_OK` (0), `ERR_INVALID_ARG` (-2), and `ERR_IO` (-5)
+from `abi/bios_abi.h` (see `help bios`), plus:
+  TBUF_ERR_NO_SPACE  (-16)   Text buffer capacity exceeded
+  TBUF_UNDO_EMPTY    (1)     No complete batch available on Undo or Redo
+
+
+1. MEMORY & OPAQUE CONTROL STRUCTURE
+------------------------------------
+
+Callers own all memory and allocate three regions in Public RAM:
+  - Control struct (`tbuf_t`): `TBUF_SIZE` = 40 B, 4-byte aligned
+  - Text slab: caller-sized byte array holding the document
+  - History ring slab: caller-sized byte array holding Undo/Redo bytecode
+
+All internal storage and history-ring details are hidden behind `tbuf_*`.
+
+
+2. UNDO MODEL & CALLER CONTRACT
+-------------------------------
+
+- Undo-managed arena: Only the logical byte sequence (`0..doc_len`) is
+  undo-managed. Editor/UI state (cursor, selection, viewport) lives outside
+  the arena, so navigation never mutates history or clears Redo.
+- Logical byte offsets: All positions are `uint32_t` logical byte offsets
+  (`0..doc_len`).
+- Leading, idempotent checkpoints: Only top-level UI code should call
+  `tbuf_checkpoint(buf, cur_pos)` when starting a new user action. Lower-level
+  helpers should never call it, so compound edits (such as replace = delete +
+  insert) compose freely as one undoable batch. Consecutive checkpoints update
+  `cur_pos` in place; a lone trailing checkpoint with no edits after it is not
+  an undoable batch.
+- Cursor handoff: Pass the current cursor offset `cur_pos` into `tbuf_undo`
+  or `tbuf_redo` (recorded on the opposite side's checkpoint) and move the
+  cursor to the returned `a1 = out_curspos`.
+- Bounded-ring behavior: When the history ring fills, the oldest whole batch
+  is discarded so Undo always lands on a valid checkpoint. If a single edit or
+  flipped batch cannot fit in `hist_cap`, the document edit/Undo still
+  succeeds while the history side that overflowed resets to empty.
+- Atomic text-slab failure: On `TBUF_ERR_NO_SPACE` or `ERR_INVALID_ARG`,
+  `tbuf_insert*` and `tbuf_delete` leave both the document and Undo/Redo
+  history untouched.
+
+
+3. LIFECYCLE & STREAMING LOAD (NON-UNDOABLE)
+--------------------------------------------
+
+tbuf_init
+  Inputs:   a0 = buf (`TBUF_SIZE`, 4-byte aligned), a1 = text_mem,
+            a2 = text_cap, a3 = hist_mem, a4 = hist_cap
+  Outputs:  a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+  Notes:    Initializes an empty document and empty Undo/Redo history ring.
+
+tbuf_clear
+  Inputs:   a0 = buf
+  Outputs:  a0 = ERR_OK (0) (or < 0 on I/O error for future paged backends)
+  Notes:    Resets document to empty and clears all Undo/Redo history.
+
+tbuf_load_append
+  Inputs:   a0 = buf, a1 = src, a2 = len
+  Outputs:  a0 = ERR_OK (0), TBUF_ERR_NO_SPACE (-16), ERR_INVALID_ARG (-2)
+  Notes:    Appends initial file bytes in arbitrary chunks (e.g., 512 B
+            sectors) without recording undo history.
+
+
+4. READ-ONLY QUERIES & VIEW ACCESS
+----------------------------------
+
+tbuf_len
+  Inputs:   a0 = buf
+  Outputs:  a0 = doc_len (`uint32_t` logical byte length)
+
+tbuf_free
+  Inputs:   a0 = buf
+  Outputs:  a0 = free_bytes (remaining writable capacity in text slab)
+
+tbuf_byte_at
+  Inputs:   a0 = buf, a1 = pos
+  Outputs:  a0 = byte (0..255) or ERR_INVALID_ARG (-2) if `pos >= doc_len`
+
+tbuf_read
+  Inputs:   a0 = buf, a1 = pos, a2 = dst, a3 = len
+  Outputs:  a0 = bytes_read (clamped at EOF) or ERR_INVALID_ARG (-2)
+  Notes:    Copies logical slice `[pos, pos+len)` into `dst`.
+
+tbuf_peek_chunk
+  Inputs:   a0 = buf, a1 = pos
+  Outputs:  a0 = chunk_len (0 at EOF, < 0 on error), a1 = ptr (0 at EOF/err)
+  Notes:    Zero-copy resident window: returns the longest contiguous in-RAM
+            run starting at `pos` (at most 2 chunks for a gap buffer). The
+            returned pointer is valid until the next `tbuf_*` call.
+
+
+5. UNDO-MANAGED MUTATIONS
+-------------------------
+
+All mutations record their inverse onto Undo and clear Redo.
+
+tbuf_insert_byte
+  Inputs:   a0 = buf, a1 = pos, a2 = byte
+  Outputs:  a0 = ERR_OK (0), TBUF_ERR_NO_SPACE (-16), ERR_INVALID_ARG (-2)
+  Notes:    Compact fast path for single-character typing.
+
+tbuf_insert
+  Inputs:   a0 = buf, a1 = pos, a2 = src, a3 = len
+  Outputs:  a0 = ERR_OK (0), TBUF_ERR_NO_SPACE (-16), ERR_INVALID_ARG (-2)
+  Notes:    Bulk insert (paste, newline, etc.). `len == 0` is a no-op.
+
+tbuf_delete
+  Inputs:   a0 = buf, a1 = pos, a2 = len
+  Outputs:  a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+  Notes:    Deletes `[pos, pos+len)` and captures the deleted bytes in Undo.
+
+
+6. CHECKPOINTS & UNDO / REDO
+----------------------------
+
+tbuf_checkpoint
+  Inputs:   a0 = buf, a1 = cur_pos
+  Outputs:  a0 = ERR_OK (0)
+  Notes:    Drops a batch boundary capturing `cur_pos`. Updates `cur_pos` in
+            place if Undo's near end is already a checkpoint.
+
+tbuf_undo
+  Inputs:   a0 = buf, a1 = cur_pos
+  Outputs:  a0 = ERR_OK (0), TBUF_UNDO_EMPTY (1), or < 0 (error)
+            a1 = out_curspos (historical cursor, or `cur_pos` if empty)
+  Notes:    Replays one whole batch from Undo -> Redo, recording `cur_pos` on
+            Redo's new checkpoint.
+
+tbuf_redo
+  Inputs:   a0 = buf, a1 = cur_pos
+  Outputs:  a0 = ERR_OK (0), TBUF_UNDO_EMPTY (1), or < 0 (error)
+            a1 = out_curspos (historical cursor, or `cur_pos` if empty)
+  Notes:    Replays one whole batch from Redo -> Undo, recording `cur_pos` on
+            Undo's new checkpoint.
+
+tbuf_can_undo / tbuf_can_redo
+  Inputs:   a0 = buf
+  Outputs:  a0 = 1 if at least one complete batch is available, else 0
+
+
+SEE ALSO
+--------
+  `help bios`
+  `help arch`
+  `help toc`

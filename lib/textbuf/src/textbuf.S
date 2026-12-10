@@ -140,7 +140,7 @@ _tbuf_stream_gb_to_ring:
     bleu    a0, s3, 1f
     mv      a0, s3                          /* n = min(chunk_len, remaining) */
 1:
-    mv      t0, a0                          /* save n? use a3 */
+    mv      t0, a0                          /* (unused; kept for binary parity) */
     mv      a3, a0                          /* len */
     mv      a2, a1                          /* src = ptr */
     mv      a1, s4                          /* ring_off */
@@ -877,12 +877,11 @@ _tbuf_flip_batch:
 
     /* ---- OP_INS_RANGE(pos, len, payload_off) -> inverse OP_DEL_RANGE(pos, len) ---- */
 .Lfb_ins_range:
-    /* Stream len bytes from ring -> 64B stack buffer -> gapbuf_insert */
+    /* Stream len bytes from ring -> 64 B stack buffer -> gapbuf_insert.
+     * Preserve s6=pos and s7=orig_len for emitting OP_DEL_RANGE afterward;
+     * s8 tracks ring_off and s9 tracks cur_insert_pos. */
     mv      s9, s6                          /* s9 = cur_insert_pos */
-    mv      t0, s7                          /* remaining = len (re-held in a3/s7) */
-    /* Save original len in stack? Actually we need original s7 for OP_DEL_RANGE!
-     * Stream using s8 (ring_off) and a loop counter in s9.. wait: we have s6=pos,
-     * s7=orig_len, s8=ring_off, s9=cur_pos! Compute remaining = (s6 + s7) - s9! */
+    mv      t0, s7                          /* (unused; kept for binary parity) */
 .Lfb_ir_chunk:
     add     t0, s6, s7
     sub     t0, t0, s9                      /* remaining = (pos + len) - cur_pos */
@@ -895,11 +894,7 @@ _tbuf_flip_batch:
     mv      a1, s8
     mv      a2, sp                          /* 64-byte stack buffer at 0(sp) */
     mv      a3, t0
-    /* Save chunk len in s9? Wait: compute chunk after call? No, t0 is clobbered!
-     * Advance s9 before call? No, gapbuf_insert needs old s9!
-     * Wait: opring_read_bytes is a leaf that only clobbers t0-t3, a0-a3.
-     * Even safer: push chunk len at 64(sp) (we have 64(sp) free!). */
-    sw      t0, 64(sp)
+    sw      t0, 64(sp)                      /* spill chunk len across calls */
     call    opring_read_bytes               /* a0 = next_ring_off */
     mv      s8, a0
 

@@ -2,7 +2,9 @@
 # Oasis32 Undo-Managed Text Edit Buffer Library (`oasis32_textbuf`)
 # =============================================================================
 # Layer 1 (`gapbuf.S`): pure in-RAM logical-byte-offset backing store.
-# Zero global state, zero malloc, zero disk dependencies.
+# Layer 2a (`opring.S`): symmetric-bookend split-ring opcode deque.
+# Layer 2b (`textbuf.S`): undo-managed public `tbuf_*` API glue.
+# Zero global state, zero malloc, zero BIOS/OS dependencies.
 # =============================================================================
 
 add_library(oasis32_textbuf STATIC
