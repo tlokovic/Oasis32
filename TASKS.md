@@ -64,6 +64,43 @@ Instead of heap-allocated command closures, history is stored as compact, variab
 * **Undo and Redo are identical:** Flipping a batch across `NOW` pushes `CP(cur_pos)` onto the destination's near end, pops and executes instructions from the source's near end (each dynamically emitting its inverse onto the destination's near end), and finally pops the source's `CP` to return `out_curspos`. `tbuf_undo` and `tbuf_redo` are the same single operation with `(src, dst)` swapped.
 * **Whole-batch-only eviction:** When the fixed-size history ring fills up, the furthest *whole batch* is discarded from the far end. Every batch remaining in the ring is guaranteed complete, so Undo always lands on a real checkpointed state with its exact historical cursor position.
 
+### Bytecode Framing & Proposed Opcode Set
+
+To support $O(1)$ stepping from all four ends of the split ring (near-end pop and far-end whole-batch eviction on both Undo and Redo) while keeping payloads in normal forward/little-endian order, every instruction uses **symmetric bookends** (identical layout on both Undo and Redo, reserving `0` as an invalid sentinel):
+
+| Opcode | ID | Layout (left → right) | Total Size | Inverse Emitted on Replay |
+| :--- | :---: | :--- | :---: | :--- |
+| `OP_CHECKPOINT` | `1` | `[1] [cur_pos: u32] [1]` | **6 B** | *(Boundary marker; returns `cur_pos`)* |
+| `OP_DEL_BYTE` | `2` | `[2] [pos: u32] [2]` | **6 B** | `OP_INS_BYTE(pos, deleted_byte)` |
+| `OP_INS_BYTE` | `3` | `[3] [pos: u32] [byte: u8] [3]` | **7 B** | `OP_DEL_BYTE(pos)` |
+| `OP_DEL_RANGE` | `4` | `[4] [pos: u32] [len: u16] [4]` | **8 B** | `OP_INS_RANGE(pos, len, deleted_bytes)` |
+| `OP_INS_RANGE` | `5` | `[5] [len: u16] [pos: u32] [bytes: len] [len: u16] [5]` | **10 + `len` B** | `OP_DEL_RANGE(pos, len)` |
+
+* **Design notes:**
+  * `pos` is `u32` (future-proof for larger-than-RAM documents up to 4 GB).
+  * `len` is `u16` (up to 65,535 B — larger than any in-RAM history ring on Oasis32).
+  * Because instructions are byte-packed in a ring, `u16`/`u32` fields may be unaligned or straddle the ring wrap boundary; Hazard3 traps on misaligned `lh`/`lw`/`sh`/`sw`, so all multi-byte reads/writes go through tiny byte-wise ring helpers (`lbu`/`sb` + shifts), handling both alignment and wrap-around uniformly with zero scratch copies.
+  * Peephole collapsing (e.g., merging consecutive typing into `OP_DEL_RANGE`) can be layered on top of these 5 opcodes.
+
+### Shared Split-Ring Layout & Eviction Mechanics
+
+The split-ring geometry and opcode layer live together in one cohesive Layer 2 module (avoiding intermediate scratch buffers so `OP_INS_RANGE` streams deleted bytes directly from `gapbuf_peek_chunk` into the ring, while keeping internal helpers for wrap-safe reads/writes and arc-sliding).
+
+```text
+  ──▶ [ undo_far ── UNDO ──▶ undo_near ] ── gap_now ── [ redo_near ◀── REDO ── redo_far ] ── gap_far ──▶ (wraps)
+```
+
+* **Control state (4 words + `base`/`cap`):** `undo_far`, `undo_len` (so `undo_near = (undo_far + undo_len) mod cap`), and `redo_near`, `redo_len` (so `redo_far = (redo_near + redo_len) mod cap`). Using `(anchor, len)` eliminates empty-vs-full ambiguity and uses 100% of `cap` bytes (`total_free = cap - undo_len - redo_len`).
+* **Doing mode (99% of edits):** Redo is cleared (`redo_len = 0`, `redo_near = undo_far`), leaving one arc (`Undo`) and one gap (`gap_now == total_free`). Overflow evicts whole batches from `undo_far` in $O(1)$ with zero shifting.
+* **Undo / Redo mode:** Popping from the source's near end immediately grows `gap_now`; pushing the inverse onto the destination's near end shrinks `gap_now`. Symmetric/shrinking inverses never collide.
+* **Asymmetric inverse growth (`gap_now < k`, e.g., `OP_DEL_RANGE` → `OP_INS_RANGE`):**
+  1. Evict furthest whole batch(es) from the source's far end (stopping before the active batch), then if still needed from the destination's far end (stopping before the batch being built), until `total_free >= k`.
+  2. Slide the shorter arc (`Undo` or `Redo`) around the ring to close `gap_far`, coalescing all free space into `gap_now`.
+  3. **Oversized single-batch escape hatch:** If a single flipped batch's inverse exceeds the entire ring `cap` (e.g., undoing a 10 KB paste in a 4 KB ring), the Undo itself still succeeds and restores the document, while the destination deque resets to empty.
+* **`-ENOSPC` & error semantics:**
+  * *Doing mode:* `tbuf_insert*` calls Layer 1 first; on `TBUF_ERR_NO_SPACE`, nothing in the document changed, so no inverse is emitted and Undo/Redo are untouched. If a single `tbuf_delete` has an `OP_INS_RANGE` inverse larger than `hist_cap`, the delete still succeeds and the history ring resets to empty.
+  * *Undo/Redo mode:* For a fixed-capacity in-RAM `gapbuf`, `TBUF_ERR_NO_SPACE` during Undo or Redo is mathematically impossible because every replayed intermediate state is an exact historical state that already fit in `text_cap`. Layer 2 still propagates any `< 0` error from Layer 1 so a future disk-paged backend (`TBUF_ERR_NO_SPACE` / `ERR_IO`) works cleanly.
+
 ### Proposed RISC-V ILP32 API (`tbuf_*`, Placeholder Prefix)
 
 Caller owns all memory (zero `malloc`): a small fixed `tbuf` control struct, a text buffer slab, and a history ring slab.
@@ -107,13 +144,13 @@ All mutations take a **logical byte offset** `pos`, lower into invertible primit
 - [x] **Layer 1 — Implement & Tier 1 unit-test `gapbuf` (raw in-RAM backing store in `lib/textbuf`):**
   - Implemented public `gapbuf_*` API (`init`, `clear`, `len`, `free`, `byte_at`, `read`, `peek_chunk`, `insert_byte`, `insert`, `delete`) in `lib/textbuf/src/gapbuf.S` (672 B total `.text`, `--gc-sections` friendly).
   - Added Tier 1 RAM-only unit tests in `lib/textbuf/src/gapbuf_test.S` (`test_gapbuf_unit`, passing on hardware: gap movement, boundary offsets `0`/`len`, split & clamped reads, `peek_chunk` traversal, `-ENOSPC`/`-EINVAL`, canaries, and 250-step PRNG fuzzing against a flat-array oracle).
-- [ ] **Layer 2 (Design) — Finalize undo/redo bytecode & split-ring mechanics:**
-  - Bytecode instruction encoding: opcode set, compact single-char vs. bulk ops, reverse-readable framing for near-end pops, and peephole collapsing of adjacent composable instructions.
-  - Shared split-ring layout: pointer invariants around `NOW`, wrap-around, eager whole-batch eviction at the far end, and asymmetric inverse-size growth (`DELETE N` → `INSERT <N bytes>`).
-  - Error/edge semantics: `-ENOSPC` handling for text slab and giant single-batch overflow of the history ring.
+- [x] **Layer 2 (Design) — Finalize bytecode framing, split-ring layout & edge semantics:**
+  - Symmetric bookends, 5-opcode set, two-arc/two-gap split-ring layout, asymmetric-growth coalescing, oversized-batch escape hatch, and `-ENOSPC` semantics captured above; peephole collapsing deferred to a follow-up pass.
 - [ ] **Layer 2 — Implement & Tier 1 unit-test the undo/redo layer (`tbuf_*` on top of `gapbuf`):**
   - Implement the `NOW`-centered bytecode split-ring deque and `tbuf_*` API strictly on top of Layer 1's public interface.
-  - Add Tier 1 RAM-only unit tests in `disks/test_suite/` (including randomized edit/checkpoint/undo/redo fuzzing against a reference oracle, far-end whole-batch eviction, and cursor-position round-trips).
+  - Add Tier 1 RAM-only unit tests in `disks/test_suite/` (including tiny-ring wrap-around/arc-sliding stress tests, far-end whole-batch eviction, cursor-position round-trips, and randomized edit/checkpoint/undo/redo fuzzing against a reference oracle).
+- [ ] **Layer 2 (Optimization) — Peephole collapsing of adjacent composable instructions:**
+  - Collapse consecutive typing/backspacing at Undo's near end (e.g., merging sequential `OP_DEL_BYTE` / `OP_DEL_RANGE` ops in place) to multiply effective undo history depth per KB of ring RAM.
 
 ---
 
