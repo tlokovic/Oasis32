@@ -44,26 +44,14 @@
 #include "path.h"
 #include "strings.h"
 #include "textbuf.h"
+#include "ed_config.h"
 #include "ed_view.h"
 #include "ed_ui.h"
 
-/* Tunable RAM budget (out of 392 KB DOS executable window) */
-#define ED_TEXT_CAP                 262144      /* 256 KB text slab */
-#define ED_HIST_CAP                 65536       /*  64 KB undo/redo ring */
-#define ED_CLIP_CAP                 32768       /*  32 KB clipboard buffer */
-#define ED_IO_BUF_SIZE              512         /* File load chunk buffer */
-
 #define ED_STATUS_ROW               58
 #define ED_CMD_ROW                  59
-#define ED_PAGE_STEP                29          /* Half of 58-row viewport */
-#define ED_CURSOR_BLINK_FRAMES      20
-
 #define ED_FOCUS_EDIT               0
 #define ED_FOCUS_CMD                1
-
-/* Experiment knob: 1 = Enter on successful command returns focus to edit pane,
- *                  0 = Enter keeps focus in command bar. */
-#define ED_CMD_ENTER_RETURNS_FOCUS  1
 
 /* ============================================================================
  * Entry Point (`_start`)
@@ -253,10 +241,10 @@ _start:
     li      a7, BIOS_KEYBOARD_READ
     ecall
 
-    /* Feed every event (press & release) to rollover-tolerant L-Ctrl detector */
+    /* Feed every event (press & release) to focus-toggle detector */
     mv      a1, a0
     la      a0, ed_lctrl_state
-    call    ed_lctrl_feed
+    call    ed_focus_feed
     beqz    a0, .Lmain_loop                     /* ED_LCTRL_ACT_NONE */
 
     li      t0, ED_LCTRL_ACT_TOGGLE
@@ -295,10 +283,11 @@ _start:
     sw      zero, 0(t0)
     or      s0, s0, t1                          /* redraw if focus toggled OR msg cleared */
 
-    /* Esc acts identically to `q` from either panel (clears cmd, quits if clean,
-     * else displays dirty-quit message and returns focus to edit panel) */
-    li      t0, KEY_ESC
+    /* Immediate quit shortcut from either panel (disabled if KEY_NONE) */
+#if ED_KEY_QUIT_SHORTCUT != KEY_NONE
+    li      t0, ED_KEY_QUIT_SHORTCUT
     beq     s2, t0, .Lact_esc_quit
+#endif
 
     /* Dispatch by active panel focus */
     la      t0, ed_focus
@@ -566,32 +555,32 @@ _start:
  * Edit-Window Input Dispatch (`ed_focus == ED_FOCUS_EDIT`)
  * ============================================================================ */
 .Ledit_dispatch:
-    /* Check Alt+Arrows (Undo / Redo / Prev Match / Next Match) */
-    andi    t0, s3, (KEY_MOD_LALT | KEY_MOD_RALT)
+    /* Check Alt-action chords (Undo / Redo / Prev Match / Next Match) */
+    andi    t0, s3, ED_MOD_ALT_ACTION
     beqz    t0, .Lchk_ctrl
 
-    li      t1, KEY_LEFT
+    li      t1, ED_KEY_UNDO
     beq     s2, t1, .Lact_undo
-    li      t1, KEY_RIGHT
+    li      t1, ED_KEY_REDO
     beq     s2, t1, .Lact_redo
-    li      t1, KEY_UP
+    li      t1, ED_KEY_FIND_PREV
     beq     s2, t1, .Lact_find_prev
-    li      t1, KEY_DOWN
+    li      t1, ED_KEY_FIND_NEXT
     beq     s2, t1, .Lact_find_next
     j       .Lmaybe_redraw
 
 .Lchk_ctrl:
-    /* Check Ctrl+Arrows (manual viewport scroll without moving cursor) */
-    andi    t0, s3, (KEY_MOD_LCTRL | KEY_MOD_RCTRL)
+    /* Check viewport scroll chords (without moving logical cursor) */
+    andi    t0, s3, ED_MOD_SCROLL
     beqz    t0, .Lchk_special
 
-    li      t1, KEY_UP
+    li      t1, ED_KEY_SCROLL_UP
     beq     s2, t1, .Lact_scroll_up
-    li      t1, KEY_DOWN
+    li      t1, ED_KEY_SCROLL_DOWN
     beq     s2, t1, .Lact_scroll_dn
-    li      t1, KEY_LEFT
+    li      t1, ED_KEY_SCROLL_LEFT
     beq     s2, t1, .Lact_scroll_left
-    li      t1, KEY_RIGHT
+    li      t1, ED_KEY_SCROLL_RIGHT
     beq     s2, t1, .Lact_scroll_right
     j       .Lmaybe_redraw
 
@@ -638,9 +627,9 @@ _start:
 /* --- Viewport Scrolling (no cursor movement, no ensure_visible) --- */
 .Lact_scroll_up:
     li      a1, -1
-    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    andi    t0, s3, ED_MOD_SCROLL_FAST
     beqz    t0, 1f
-    li      a1, -8
+    li      a1, -ED_SCROLL_FAST_STEP
 1:
     la      a0, ed_view
     call    ed_view_scroll_lines
@@ -648,9 +637,9 @@ _start:
 
 .Lact_scroll_dn:
     li      a1, 1
-    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    andi    t0, s3, ED_MOD_SCROLL_FAST
     beqz    t0, 1f
-    li      a1, 8
+    li      a1, ED_SCROLL_FAST_STEP
 1:
     la      a0, ed_view
     call    ed_view_scroll_lines
@@ -658,9 +647,9 @@ _start:
 
 .Lact_scroll_left:
     li      a1, -1
-    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    andi    t0, s3, ED_MOD_SCROLL_FAST
     beqz    t0, 1f
-    li      a1, -8
+    li      a1, -ED_SCROLL_FAST_STEP
 1:
     la      a0, ed_view
     call    ed_view_scroll_cols
@@ -668,9 +657,9 @@ _start:
 
 .Lact_scroll_right:
     li      a1, 1
-    andi    t0, s3, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    andi    t0, s3, ED_MOD_SCROLL_FAST
     beqz    t0, 1f
-    li      a1, 8
+    li      a1, ED_SCROLL_FAST_STEP
 1:
     la      a0, ed_view
     call    ed_view_scroll_cols
@@ -928,7 +917,7 @@ _start:
 .section .text.ed_nav_prep_sel, "ax", @progbits
 .type   ed_nav_prep_sel, @function
 ed_nav_prep_sel:
-    andi    t0, a0, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+    andi    t0, a0, ED_MOD_SELECT
     la      a0, ed_view
     bnez    t0, 1f
     tail    ed_view_sel_clear
@@ -1654,7 +1643,7 @@ str_err_io:         .asciz "ed: disk I/O error\n"
 
 str_msg_saved:      .asciz "Saved"
 str_msg_save_fail:  .asciz "Save failed"
-str_msg_dirty_quit: .asciz "s to save or qq to discard changes"
+str_msg_dirty_quit: .asciz ED_CMD_STR_SAVE " to save or " ED_CMD_STR_QUIT_FORCE " to discard changes"
 str_msg_unknown:    .asciz "Unknown command"
 str_msg_bad_arg:    .asciz "Invalid argument"
 str_msg_buf_full:   .asciz "Buffer full"

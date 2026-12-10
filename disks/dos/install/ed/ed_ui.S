@@ -6,7 +6,7 @@
  * Every function sits in its own `.section .text.<name>` for `--gc-sections`.
  *
  * Exports:
- *   - ed_lctrl_feed(a0=state_ptr, a1=key_event) -> a0=ED_LCTRL_ACT_*, a1=event
+ *   - ed_focus_feed(a0=state_ptr, a1=key_event) -> a0=ED_LCTRL_ACT_*, a1=event
  *   - ed_cmd_clear(a0=cmd)                      -> (void)
  *   - ed_cmd_insert(a0=cmd, a1=ch)              -> a0=changed (0/1)
  *   - ed_cmd_backspace(a0=cmd)                  -> a0=changed (0/1)
@@ -24,28 +24,47 @@
 
 #include "abi/devices.h"
 #include "abi/keycodes.h"
+#include "ed_config.h"
 #include "ed_ui.h"
 
 /* ============================================================================
- * ed_lctrl_feed(a0=state_ptr, a1=key_event) -> a0=ED_LCTRL_ACT_*, a1=event
+ * ed_focus_feed(a0=state_ptr, a1=key_event) -> a0=ED_LCTRL_ACT_*, a1=event
  * ============================================================================
- * Rollover-tolerant Left-Ctrl tap vs. enclosed-chord detector:
- *   - Clean tap (LCTRL down -> LCTRL up): returns ACT_TOGGLE.
- *   - Non-arrow key while ARMED (e.g. LCTRL down -> 'd' down -> 'l' down ->
- *     LCTRL up): since `ed` has no Ctrl+<letter> chords, immediately toggles
- *     focus, strips LCTRL from 'd' and any subsequent keys until LCTRL lifts
- *     (state 3 = STRIPPING), and swallows the LCTRL release.
- *   - Arrow key while ARMED (KEY_RIGHT..KEY_UP, 0x4F..0x52): buffers in
- *     PENDING so enclosed Ctrl+Arrow chords and held repeats work normally,
- *     while LCTRL releasing before the arrow treats it as tap + arrow.
+ * Focus-toggle detector configured by `ED_KEY_FOCUS_TOGGLE` and
+ * `ED_MOD_FOCUS_TOGGLE` in `ed_config.h`:
+ *   - When `ED_MOD_FOCUS_TOGGLE != 0` (modifier key such as KEY_LCTRL):
+ *     rollover-tolerant tap vs. enclosed-chord state machine.
+ *   - When `ED_MOD_FOCUS_TOGGLE == 0` (non-modifier such as KEY_CAPSLOCK or
+ *     KEY_ESC): toggles immediately on initial press and swallows repeats/ups.
  * ============================================================================ */
-.section .text.ed_lctrl_feed, "ax", @progbits
-.global ed_lctrl_feed
-.type   ed_lctrl_feed, @function
-ed_lctrl_feed:
+.section .text.ed_focus_feed, "ax", @progbits
+.global ed_focus_feed
+.type   ed_focus_feed, @function
+ed_focus_feed:
     andi    t0, a1, KEY_EVENT_CODE_MASK     /* t0 = keycode */
     li      t1, KEY_EVENT_DOWN_BIT
     and     t1, a1, t1                      /* t1 != 0 iff press/repeat */
+
+#if ED_MOD_FOCUS_TOGGLE == 0
+    /* --- Non-modifier focus key (e.g. KEY_CAPSLOCK, KEY_ESC) --- */
+    li      t5, ED_KEY_FOCUS_TOGGLE
+    bne     t0, t5, .Lff_nm_pass
+    beqz    t1, .Lff_nm_none                /* swallow release */
+    li      t2, KEY_EVENT_REPEAT_BIT
+    and     t2, a1, t2
+    bnez    t2, .Lff_nm_none                /* swallow typematic repeat */
+    li      a0, ED_LCTRL_ACT_TOGGLE
+    li      a1, 0
+    ret
+.Lff_nm_none:
+    li      a0, ED_LCTRL_ACT_NONE
+    li      a1, 0
+    ret
+.Lff_nm_pass:
+    li      a0, ED_LCTRL_ACT_PASS
+    ret
+#else
+    /* --- Modifier focus key (e.g. KEY_LCTRL): rollover-tolerant tap --- */
     lw      t2, ED_LCTRL_OFF_STATE(a0)      /* 0:IDLE, 1:ARMED, 2:PENDING, 3:STRIP */
 
     beqz    t2, .Llcf_idle
@@ -54,15 +73,15 @@ ed_lctrl_feed:
     li      t3, 2
     beq     t2, t3, .Llcf_pending
 
-    /* --- State 3: STRIPPING (already toggled on rollover; strip LCTRL until release) --- */
-    li      t5, KEY_LCTRL
+    /* --- State 3: STRIPPING (already toggled on rollover; strip mod until up) --- */
+    li      t5, ED_KEY_FOCUS_TOGGLE
     bne     t0, t5, .Llcf_strip_pass
     bnez    t1, .Llcf_none
     sw      zero, ED_LCTRL_OFF_STATE(a0)
     j       .Llcf_none
 
 .Llcf_strip_pass:
-    li      t5, ~(KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT)
+    li      t5, ~(ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT)
     and     a1, a1, t5
     li      a0, ED_LCTRL_ACT_PASS
     ret
@@ -72,50 +91,47 @@ ed_lctrl_feed:
     lw      t3, ED_LCTRL_OFF_PENDING_EV(a0)
     andi    t4, t3, KEY_EVENT_CODE_MASK     /* t4 = pending keycode P */
 
-    /* Case A: LCTRL released before P -> ROLLOVER (toggle + stripped P) */
-    li      t5, KEY_LCTRL
+    /* Case A: focus key released before P -> ROLLOVER (toggle + stripped P) */
+    li      t5, ED_KEY_FOCUS_TOGGLE
     bne     t0, t5, .Llcf_pend_chk_p
-    bnez    t1, .Llcf_none                  /* ignore spurious LCTRL down */
+    bnez    t1, .Llcf_none
     sw      zero, ED_LCTRL_OFF_STATE(a0)
-    li      t5, ~(KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT)
+    li      t5, ~(ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT)
     and     a1, t3, t5
     li      a0, ED_LCTRL_ACT_TOGGLE_AND_EV
     ret
 
 .Llcf_pend_chk_p:
-    /* Case B: P released or repeated while LCTRL still held -> ENCLOSED CHORD */
+    /* Case B: P released or repeated while focus key held -> ENCLOSED CHORD */
     bne     t0, t4, .Llcf_pend_other
-    beqz    t1, .Llcf_pend_chord            /* P released while LCTRL held */
+    beqz    t1, .Llcf_pend_chord
     li      t5, KEY_EVENT_REPEAT_BIT
     and     t5, a1, t5
-    bnez    t5, .Llcf_pend_chord            /* P repeating while LCTRL held */
+    bnez    t5, .Llcf_pend_chord
     j       .Llcf_none
 
 .Llcf_pend_other:
-    /* Release of an older key != P and != LCTRL: stay PENDING */
     beqz    t1, .Llcf_none
-    /* Another key went down while LCTRL + P both held: flush P as chord */
 .Llcf_pend_chord:
     sw      zero, ED_LCTRL_OFF_STATE(a0)
     mv      a1, t3
     li      a0, ED_LCTRL_ACT_PASS
     ret
 
-    /* --- State 1: ARMED (LCTRL pressed cleanly, no key pressed yet) --- */
+    /* --- State 1: ARMED (focus key pressed cleanly, no key pressed yet) --- */
 .Llcf_armed:
-    li      t5, KEY_LCTRL
+    li      t5, ED_KEY_FOCUS_TOGGLE
     bne     t0, t5, .Llcf_armed_other
     bnez    t1, .Llcf_none
-    /* Clean tap: LCTRL released with no intervening key */
     sw      zero, ED_LCTRL_OFF_STATE(a0)
     li      a0, ED_LCTRL_ACT_TOGGLE
     li      a1, 0
     ret
 
 .Llcf_armed_other:
-    /* Release of a key pressed BEFORE LCTRL: stay ARMED */
     beqz    t1, .Llcf_none
-    /* Another modifier pressed (e.g. Shift for Ctrl+Shift+Arrow): disarm */
+    /* Another modifier pressed (0xE0..0xE7): disarm */
+    li      t5, KEY_LCTRL
     bgeu    t0, t5, .Llcf_disarm_pass
     /* Arrow keys (KEY_RIGHT=0x4F .. KEY_UP=0x52) are chordable -> PENDING */
     li      t3, KEY_RIGHT
@@ -128,10 +144,9 @@ ed_lctrl_feed:
     j       .Llcf_none
 
 .Llcf_immediate_roll:
-    /* Non-arrow key: toggle immediately, strip LCTRL, enter STRIPPING */
     li      t3, 3
     sw      t3, ED_LCTRL_OFF_STATE(a0)
-    li      t5, ~(KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT)
+    li      t5, ~(ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT)
     and     a1, a1, t5
     li      a0, ED_LCTRL_ACT_TOGGLE_AND_EV
     ret
@@ -143,12 +158,11 @@ ed_lctrl_feed:
 
     /* --- State 0: IDLE --- */
 .Llcf_idle:
-    li      t5, KEY_LCTRL
+    li      t5, ED_KEY_FOCUS_TOGGLE
     bne     t0, t5, .Llcf_pass
-    beqz    t1, .Llcf_none                  /* LCTRL release while idle */
-    /* Arm only if no other modifier is held */
+    beqz    t1, .Llcf_none
     srli    t3, a1, KEY_EVENT_MOD_SHIFT
-    andi    t3, t3, (0xFF & ~KEY_MOD_LCTRL)
+    andi    t3, t3, (0xFF & ~ED_MOD_FOCUS_TOGGLE)
     bnez    t3, .Llcf_none
     li      t3, 1
     sw      t3, ED_LCTRL_OFF_STATE(a0)
@@ -160,7 +174,8 @@ ed_lctrl_feed:
 .Llcf_pass:
     li      a0, ED_LCTRL_ACT_PASS
     ret
-.size ed_lctrl_feed, . - ed_lctrl_feed
+#endif
+.size ed_focus_feed, . - ed_focus_feed
 
 
 /* ============================================================================
@@ -374,103 +389,62 @@ ed_cmd_parse:
     j       .Lcp_skip_mid
 
 .Lcp_dispatch:
-    /* Dispatch by word_len */
-    li      t1, 1
-    beq     t3, t1, .Lcp_len1
-    li      t1, 2
-    beq     t3, t1, .Lcp_len2
-    j       .Lcp_unknown
+    /* Table-driven mnemonic lookup (`ed_cmd_table`: 12 B entries: name, id, kind)
+     *   t2 = word_start, t3 = word_len, t6 = byte right after word, a0 = arg_p, t0 = *arg_p */
+    la      t4, ed_cmd_table
+.Lcp_tbl_loop:
+    lw      t5, 0(t4)                       /* entry->name_ptr */
+    beqz    t5, .Lcp_unknown
 
-.Lcp_len1:
-    lbu     t4, 0(t2)
-    li      t1, 's'
-    beq     t4, t1, .Lcp_save
-    li      t1, 'q'
-    beq     t4, t1, .Lcp_quit
-    li      t1, 'c'
-    beq     t4, t1, .Lcp_copy
-    li      t1, 'x'
-    beq     t4, t1, .Lcp_cut
-    li      t1, 'v'
-    beq     t4, t1, .Lcp_paste
-    li      t1, 'f'
-    beq     t4, t1, .Lcp_find_ci
-    li      t1, 'F'
-    beq     t4, t1, .Lcp_find_cs
-    j       .Lcp_unknown
+    /* Compare t2[0..t3-1] with NUL-terminated t5 */
+    mv      a2, t2
+    mv      a3, t3
+.Lcp_cmp_loop:
+    lbu     a4, 0(t5)
+    beqz    a3, .Lcp_cmp_end
+    lbu     a5, 0(a2)
+    bne     a4, a5, .Lcp_tbl_next
+    addi    t5, t5, 1
+    addi    a2, a2, 1
+    addi    a3, a3, -1
+    j       .Lcp_cmp_loop
 
-.Lcp_len2:
-    lbu     t4, 0(t2)
-    lbu     t5, 1(t2)
-    li      t1, 'q'
-    bne     t4, t1, .Lcp_chk_dl
-    beq     t5, t1, .Lcp_quit_force
-    j       .Lcp_unknown
+.Lcp_cmp_end:
+    bnez    a4, .Lcp_tbl_next               /* table string longer than word */
 
-.Lcp_chk_dl:
-    li      t1, 'd'
-    bne     t4, t1, .Lcp_chk_gl
-    li      t1, 'l'
-    beq     t5, t1, .Lcp_del_line
-    j       .Lcp_unknown
+    /* Matched! Load cmd_id (t4+4) and arg_kind (t4+8) */
+    lw      t5, 4(t4)                       /* t5 = cmd_id */
+    lw      t1, 8(t4)                       /* t1 = arg_kind: 0=NONE, 1=U32, 2=PAT */
+    beqz    t1, .Lcp_arg_none
+    li      t2, 1
+    beq     t1, t2, .Lcp_arg_u32
+    j       .Lcp_arg_pat
 
-.Lcp_chk_gl:
-    li      t1, 'g'
-    bne     t4, t1, .Lcp_unknown
-    li      t1, 'l'
-    beq     t5, t1, .Lcp_goto_line
-    j       .Lcp_unknown
+.Lcp_tbl_next:
+    addi    t4, t4, 12
+    j       .Lcp_tbl_loop
 
-/* --- Zero-argument commands (reject trailing args) --- */
-.Lcp_save:
+/* --- Kind 0: Zero-argument command (reject trailing args) --- */
+.Lcp_arg_none:
     bnez    t0, .Lcp_bad_arg
-    li      a0, ED_CMD_ID_SAVE
-    ret
-.Lcp_quit:
-    bnez    t0, .Lcp_bad_arg
-    li      a0, ED_CMD_ID_QUIT
-    ret
-.Lcp_quit_force:
-    bnez    t0, .Lcp_bad_arg
-    li      a0, ED_CMD_ID_QUIT_FORCE
-    ret
-.Lcp_del_line:
-    bnez    t0, .Lcp_bad_arg
-    li      a0, ED_CMD_ID_DEL_LINE
-    ret
-.Lcp_copy:
-    bnez    t0, .Lcp_bad_arg
-    li      a0, ED_CMD_ID_COPY
-    ret
-.Lcp_cut:
-    bnez    t0, .Lcp_bad_arg
-    li      a0, ED_CMD_ID_CUT
-    ret
-.Lcp_paste:
-    bnez    t0, .Lcp_bad_arg
-    li      a0, ED_CMD_ID_PASTE
+    mv      a0, t5
     ret
 
-/* --- `f <pattern>` / `F <pattern>` (pattern starts after single space/tab) --- */
-.Lcp_find_ci:
-    li      t4, ED_CMD_ID_FIND_CI
-    j       .Lcp_find_common
-.Lcp_find_cs:
-    li      t4, ED_CMD_ID_FIND_CS
-.Lcp_find_common:
+/* --- Kind 2: Raw pattern after single space/tab (`f <pat>`, `F <pat>`) --- */
+.Lcp_arg_pat:
     lbu     t1, 0(t6)
-    beqz    t1, .Lcp_bad_arg                /* no separator after f/F */
-    addi    a1, t6, 1                       /* pattern starts after 1 space/tab */
+    beqz    t1, .Lcp_bad_arg
+    addi    a1, t6, 1
     lbu     t1, 0(a1)
-    beqz    t1, .Lcp_bad_arg                /* empty pattern */
-    mv      a0, t4
+    beqz    t1, .Lcp_bad_arg
+    mv      a0, t5
     ret
 
-/* --- `gl <positive decimal line number>` --- */
-.Lcp_goto_line:
-    beqz    t0, .Lcp_bad_arg                /* missing arg */
+/* --- Kind 1: Positive unsigned 32-bit decimal (`gl <line>`) --- */
+.Lcp_arg_u32:
+    beqz    t0, .Lcp_bad_arg
     li      t4, 0                           /* val = 0 */
-    li      t5, 0                           /* digit_count = 0 */
+    li      t3, 0                           /* digit_count = 0 */
     li      t6, 10
 .Lcp_gl_digits:
     lbu     t0, 0(a0)
@@ -480,22 +454,20 @@ ed_cmd_parse:
     bgtu    t0, t1, .Lcp_gl_end_digits
     sub     t0, t0, t1
     addi    t0, t0, 9                       /* digit = ch - '0' */
-    /* Overflow guard: val <= 429496729 (0x19999999) */
     li      t1, 429496729
     bgtu    t4, t1, .Lcp_bad_arg
     mul     t1, t4, t6
     add     t2, t1, t0
-    bltu    t2, t1, .Lcp_bad_arg            /* addition wrap */
+    bltu    t2, t1, .Lcp_bad_arg
     mv      t4, t2
-    addi    t5, t5, 1
+    addi    t3, t3, 1
     addi    a0, a0, 1
     j       .Lcp_gl_digits
 
 .Lcp_gl_end_digits:
-    beqz    t5, .Lcp_bad_arg                /* no digits */
-    beqz    t4, .Lcp_bad_arg                /* line 0 is invalid */
+    beqz    t3, .Lcp_bad_arg
+    beqz    t4, .Lcp_bad_arg
 
-    /* Skip trailing whitespace; reject any extra tokens */
 .Lcp_gl_trail:
     lbu     t0, 0(a0)
     beqz    t0, .Lcp_gl_ok
@@ -508,7 +480,7 @@ ed_cmd_parse:
     j       .Lcp_gl_trail
 
 .Lcp_gl_ok:
-    li      a0, ED_CMD_ID_GOTO_LINE
+    mv      a0, t5
     mv      a1, t4
     ret
 
@@ -522,6 +494,31 @@ ed_cmd_parse:
     li      a0, ED_CMD_ID_BAD_ARG
     ret
 .size ed_cmd_parse, . - ed_cmd_parse
+
+.section .rodata.ed_cmd_table, "a", @progbits
+.Lcm_save:       .asciz ED_CMD_STR_SAVE
+.Lcm_quit:       .asciz ED_CMD_STR_QUIT
+.Lcm_quit_force: .asciz ED_CMD_STR_QUIT_FORCE
+.Lcm_del_line:   .asciz ED_CMD_STR_DEL_LINE
+.Lcm_goto_line:  .asciz ED_CMD_STR_GOTO_LINE
+.Lcm_copy:       .asciz ED_CMD_STR_COPY
+.Lcm_cut:        .asciz ED_CMD_STR_CUT
+.Lcm_paste:      .asciz ED_CMD_STR_PASTE
+.Lcm_find_ci:    .asciz ED_CMD_STR_FIND_CI
+.Lcm_find_cs:    .asciz ED_CMD_STR_FIND_CS
+.balign 4
+ed_cmd_table:
+    .word .Lcm_save,       ED_CMD_ID_SAVE,       0
+    .word .Lcm_quit,       ED_CMD_ID_QUIT,       0
+    .word .Lcm_quit_force, ED_CMD_ID_QUIT_FORCE, 0
+    .word .Lcm_del_line,   ED_CMD_ID_DEL_LINE,   0
+    .word .Lcm_goto_line,  ED_CMD_ID_GOTO_LINE,  1
+    .word .Lcm_copy,       ED_CMD_ID_COPY,       0
+    .word .Lcm_cut,        ED_CMD_ID_CUT,        0
+    .word .Lcm_paste,      ED_CMD_ID_PASTE,      0
+    .word .Lcm_find_ci,    ED_CMD_ID_FIND_CI,    2
+    .word .Lcm_find_cs,    ED_CMD_ID_FIND_CS,    2
+    .word 0, 0, 0
 
 
 /* ============================================================================

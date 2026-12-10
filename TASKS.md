@@ -75,7 +75,8 @@ A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB ex
 
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
 
-*(None currently.)*
+- [ ] **`ed.S`: Defer `ed_cmd_clear` until after command dispatch** — removes the pre-clear pattern-copy ordering dependency in `.Lcmd_exec`.
+- [ ] **`ed.S`: Refresh top-of-file header comment** — bring the controls/commands list in `disks/dos/install/ed/ed.S` up to date with `c`/`x`/`v`, `f`/`F`, `Esc`, `Shift+Nav`, and `Alt+Up/Down`.
 
 ---
 

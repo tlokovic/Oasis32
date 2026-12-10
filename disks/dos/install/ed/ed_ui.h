@@ -12,15 +12,15 @@
 
 #define ED_UI_COLS              80
 
-/* Rollover-tolerant Left-Ctrl tap state (`ed_lctrl_t`, 8 bytes, 4-byte aligned) */
+/* Focus-toggle detector state (`ed_focus_t`, 8 bytes, 4-byte aligned) */
 #define ED_LCTRL_OFF_STATE      0x00    /* 0=IDLE, 1=ARMED, 2=PENDING, 3=STRIPPING */
 #define ED_LCTRL_OFF_PENDING_EV 0x04    /* Buffered arrow key_event while PENDING */
 #define ED_LCTRL_SIZE           8
 
-/* Actions returned by `ed_lctrl_feed(state_ptr, key_event)` in a0 */
+/* Actions returned by `ed_focus_feed(state_ptr, key_event)` in a0 */
 #define ED_LCTRL_ACT_NONE           0   /* Event consumed / buffered */
 #define ED_LCTRL_ACT_PASS           1   /* Dispatch event in a1 normally */
-#define ED_LCTRL_ACT_TOGGLE         2   /* Toggle focus (clean tap) */
+#define ED_LCTRL_ACT_TOGGLE         2   /* Toggle focus */
 #define ED_LCTRL_ACT_TOGGLE_AND_EV  3   /* Rollover: toggle focus, then dispatch a1 */
 
 /* 1-row command bar: "> " (cols 0..1) + up to 77 chars (cols 2..78),

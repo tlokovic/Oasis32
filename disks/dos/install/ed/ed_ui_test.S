@@ -10,6 +10,7 @@
 
 #include "abi/devices.h"
 #include "abi/keycodes.h"
+#include "ed_config.h"
 #include "ed_ui.h"
 #include "test_harness.h"
 
@@ -33,102 +34,117 @@ test_ed_ui_unit:
     la      s2, ed_ui_ut_lctrl
 
     /* ------------------------------------------------------------------------
-     * 1. Rollover-tolerant Left-Ctrl tap detector (`ed_lctrl_feed`)
+     * 1. Focus-toggle detector (`ed_focus_feed`) — adapts to ed_config.h
      * ------------------------------------------------------------------------ */
     sw      zero, ED_LCTRL_OFF_STATE(s2)
     sw      zero, ED_LCTRL_OFF_PENDING_EV(s2)
 
-    /* 1a. Clean tap: LCTRL down -> NONE, LCTRL up -> TOGGLE */
+#if ED_MOD_FOCUS_TOGGLE == 0
+    /* Non-modifier focus key: press -> TOGGLE, repeat/up -> NONE, other -> PASS */
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_LCTRL)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
+    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_TOGGLE, str_eu_tap_dn
+
+    mv      a0, s2
+    li      a1, (KEY_EVENT_REPEAT_BIT | KEY_EVENT_DOWN_BIT | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
+    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_tap_up
+
+    mv      a0, s2
+    li      a1, ED_KEY_FOCUS_TOGGLE
+    TEST_CALL ed_focus_feed
+    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_tap_up2
+
+    mv      a0, s2
+    li      a1, (KEY_EVENT_DOWN_BIT | KEY_D)
+    TEST_CALL ed_focus_feed
+    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_PASS, str_eu_rctrl
+#else
+    /* 1a. Clean tap: focus down -> NONE, focus up -> TOGGLE */
+    mv      a0, s2
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_tap_dn
 
     mv      a0, s2
-    li      a1, KEY_LCTRL
-    TEST_CALL ed_lctrl_feed
+    li      a1, ED_KEY_FOCUS_TOGGLE
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_TOGGLE, str_eu_tap_up
 
     /* Second release without press -> NONE */
     mv      a0, s2
-    li      a1, KEY_LCTRL
-    TEST_CALL ed_lctrl_feed
+    li      a1, ED_KEY_FOCUS_TOGGLE
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_tap_up2
 
-    /* 1b. Multi-key rollover (LCTRL down -> 'd' down -> 'l' down -> 'd' up -> LCTRL up):
-     *     'd' immediately toggles + strips LCTRL; 'l' strips LCTRL; LCTRL up -> NONE! */
+    /* 1b. Multi-key rollover (focus down -> 'd' down -> 'l' down -> focus up):
+     *     'd' immediately toggles + strips mod; 'l' strips mod; focus up -> NONE! */
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_LCTRL)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_D)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | KEY_D)
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_TOGGLE_AND_EV, str_eu_roll_d_dn
     TEST_ASSERT_EQ_IMM a1, (KEY_EVENT_DOWN_BIT | KEY_D), str_eu_roll_d_ev
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_L)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | KEY_L)
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_PASS, str_eu_roll_l_dn
     TEST_ASSERT_EQ_IMM a1, (KEY_EVENT_DOWN_BIT | KEY_L), str_eu_roll_l_ev
     mv      a0, s2
-    li      a1, KEY_LCTRL
-    TEST_CALL ed_lctrl_feed
+    li      a1, ED_KEY_FOCUS_TOGGLE
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_roll_ctrl_up
     mv      a0, s2
     li      a1, KEY_D
-    TEST_CALL ed_lctrl_feed
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_PASS, str_eu_roll_d_up
 
-    /* 1c. Enclosed chord (LCTRL down -> UP down -> UP up -> LCTRL up):
-     *     UP up returns PASS with Ctrl+UP intact; LCTRL up returns NONE */
+    /* 1c. Enclosed chord (focus down -> UP down -> UP up -> focus up) */
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_LCTRL)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_UP)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | KEY_UP)
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_chord_up_dn
     mv      a0, s2
-    li      a1, ((KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_UP)
-    TEST_CALL ed_lctrl_feed
+    li      a1, ((ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | KEY_UP)
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_PASS, str_eu_chord_up_up
-    TEST_ASSERT_EQ_IMM a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_UP), str_eu_chord_up_ev
+    TEST_ASSERT_EQ_IMM a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | KEY_UP), str_eu_chord_up_ev
     mv      a0, s2
-    li      a1, KEY_LCTRL
-    TEST_CALL ed_lctrl_feed
+    li      a1, ED_KEY_FOCUS_TOGGLE
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_chord_ctrl_up
 
-    /* 1d. Held chord repeat (LCTRL down -> DOWN down -> DOWN repeat):
-     *     Repeat confirms chord immediately and returns PASS(Ctrl+DOWN) */
+    /* 1d. Held chord repeat */
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_LCTRL)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_DOWN)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | KEY_DOWN)
+    TEST_CALL ed_focus_feed
     mv      a0, s2
-    li      a1, (KEY_EVENT_REPEAT_BIT | KEY_EVENT_DOWN_BIT | (KEY_MOD_LCTRL << KEY_EVENT_MOD_SHIFT) | KEY_DOWN)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_REPEAT_BIT | KEY_EVENT_DOWN_BIT | (ED_MOD_FOCUS_TOGGLE << KEY_EVENT_MOD_SHIFT) | KEY_DOWN)
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_PASS, str_eu_rep_pass
     mv      a0, s2
-    li      a1, KEY_LCTRL
-    TEST_CALL ed_lctrl_feed
+    li      a1, ED_KEY_FOCUS_TOGGLE
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_rep_ctrl_up
 
-    /* 1e. Shift held when LCTRL pressed -> does not arm */
+    /* 1e. Shift held when focus key pressed -> does not arm */
     mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | ((KEY_MOD_LSHIFT | KEY_MOD_LCTRL) << KEY_EVENT_MOD_SHIFT) | KEY_LCTRL)
-    TEST_CALL ed_lctrl_feed
+    li      a1, (KEY_EVENT_DOWN_BIT | ((KEY_MOD_LSHIFT | ED_MOD_FOCUS_TOGGLE) << KEY_EVENT_MOD_SHIFT) | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
     mv      a0, s2
-    li      a1, ((KEY_MOD_LSHIFT << KEY_EVENT_MOD_SHIFT) | KEY_LCTRL)
-    TEST_CALL ed_lctrl_feed
+    li      a1, ((KEY_MOD_LSHIFT << KEY_EVENT_MOD_SHIFT) | ED_KEY_FOCUS_TOGGLE)
+    TEST_CALL ed_focus_feed
     TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_NONE, str_eu_shift_ctrl
-
-    /* 1f. Right Ctrl never toggles (passes through) */
-    mv      a0, s2
-    li      a1, (KEY_EVENT_DOWN_BIT | (KEY_MOD_RCTRL << KEY_EVENT_MOD_SHIFT) | KEY_RCTRL)
-    TEST_CALL ed_lctrl_feed
-    TEST_ASSERT_EQ_IMM a0, ED_LCTRL_ACT_PASS, str_eu_rctrl
+#endif
 
     /* ------------------------------------------------------------------------
      * 2. 1-row command-bar editor (`ed_cmd_*`)
@@ -387,20 +403,20 @@ test_ed_ui_unit:
 .section .rodata
 
 str_cmd_empty:      .asciz "   \t  "
-str_cmd_s:          .asciz "  s  "
-str_cmd_q:          .asciz "q"
-str_cmd_qq:         .asciz "qq"
-str_cmd_dl:         .asciz "dl"
-str_cmd_c:          .asciz "c"
-str_cmd_x:          .asciz "x"
-str_cmd_v:          .asciz "v"
-str_cmd_f_ci:       .asciz "f hello world"
-str_cmd_f_cs:       .asciz "F  lead"
-str_cmd_f_empty:    .asciz "f "
-str_cmd_gl55:       .asciz " gl   55  "
-str_cmd_gl0:        .asciz "gl 0"
-str_cmd_gl_bad:     .asciz "gl 12x"
-str_cmd_s_extra:    .asciz "s foo"
+str_cmd_s:          .asciz "  " ED_CMD_STR_SAVE "  "
+str_cmd_q:          .asciz ED_CMD_STR_QUIT
+str_cmd_qq:         .asciz ED_CMD_STR_QUIT_FORCE
+str_cmd_dl:         .asciz ED_CMD_STR_DEL_LINE
+str_cmd_c:          .asciz ED_CMD_STR_COPY
+str_cmd_x:          .asciz ED_CMD_STR_CUT
+str_cmd_v:          .asciz ED_CMD_STR_PASTE
+str_cmd_f_ci:       .asciz ED_CMD_STR_FIND_CI " hello world"
+str_cmd_f_cs:       .asciz ED_CMD_STR_FIND_CS "  lead"
+str_cmd_f_empty:    .asciz ED_CMD_STR_FIND_CI " "
+str_cmd_gl55:       .asciz " " ED_CMD_STR_GOTO_LINE "   55  "
+str_cmd_gl0:        .asciz ED_CMD_STR_GOTO_LINE " 0"
+str_cmd_gl_bad:     .asciz ED_CMD_STR_GOTO_LINE " 12x"
+str_cmd_s_extra:    .asciz ED_CMD_STR_SAVE " foo"
 str_cmd_unk:        .asciz "xyz"
 
 str_fn_short:       .asciz "notes.txt"
