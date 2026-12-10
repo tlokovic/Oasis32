@@ -30,12 +30,13 @@ Short-term feature and tooling additions:
 
 A self-contained, zero-`malloc`, Tier 1 RAM-testable RISC-V assembly library (`lib/textbuf`, working API prefix `tbuf_`) that backs a future Oasis32 text editor.
 
-### Two-Layer Architecture (`lib/textbuf`)
+### Layered Architecture (`lib/textbuf`)
 
-The library is deliberately decomposed into two cleanly separated, independently testable modules so that the backing text representation and the undo/redo engine stay orthogonal:
+The library is deliberately decomposed into three cleanly separated, independently testable modules so that text storage, circular bytecode framing, and undo/redo orchestration stay orthogonal:
 
 1. **Layer 1 — Backing Text Store (`gapbuf`):** A raw, unmanaged logical byte array exposing a public, directly testable logical-offset API (`init`, `clear`, `len`, `free`, `byte_at`, `read`, `peek_chunk`, `insert_byte`, `insert`, `delete`) with **zero** knowledge of undo/redo. Implemented first as an in-RAM gap buffer; swappable later for a larger-than-RAM disk-paged block cache behind the exact same logical-byte-offset interface.
-2. **Layer 2 — Undo/Redo Layer (`tbuf` + split-ring deque):** Wraps Layer 1 and a fixed-size shared split ring for bytecode-encoded history. All mutations route through Layer 1's public logical-offset operations (`read`/`peek_chunk` + `insert`/`delete`) — never reaching into internal gap pointers — and record their inverses onto the active history deque.
+2. **Layer 2a — Opcode Split-Ring Deque (`opring`):** An opcode-bookend-aware, business-logic-agnostic split ring with two symmetric sides (`side = 0` / `side = 1`). Owns all high-edge-case-density circular math — byte-wise unaligned `u16`/`u32` wrap-around access, bookend stepping from all four ends, whole-batch far-end eviction, circular arc-sliding (`gap_far` → `gap_now`), and zero-copy `OP_INS_RANGE` payload streaming — with **zero** knowledge of `gapbuf` or which opcodes invert which.
+3. **Layer 2b — Undo-Managed Glue (`tbuf`):** Thin orchestration layer wiring `gapbuf` and `opring` together to implement the public `tbuf_*` API (`tbuf_undo` and `tbuf_redo` share one short loop parameterized by `(src_side, dst_side)`).
 
 ### Core Concept: Undo-Managed Arenas (Nouns, Not Verbs)
 
@@ -146,9 +147,12 @@ All mutations take a **logical byte offset** `pos`, lower into invertible primit
   - Added Tier 1 RAM-only unit tests in `lib/textbuf/src/gapbuf_test.S` (`test_gapbuf_unit`, passing on hardware: gap movement, boundary offsets `0`/`len`, split & clamped reads, `peek_chunk` traversal, `-ENOSPC`/`-EINVAL`, canaries, and 250-step PRNG fuzzing against a flat-array oracle).
 - [x] **Layer 2 (Design) — Finalize bytecode framing, split-ring layout & edge semantics:**
   - Symmetric bookends, 5-opcode set, two-arc/two-gap split-ring layout, asymmetric-growth coalescing, oversized-batch escape hatch, and `-ENOSPC` semantics captured above; peephole collapsing deferred to a follow-up pass.
-- [ ] **Layer 2 — Implement & Tier 1 unit-test the undo/redo layer (`tbuf_*` on top of `gapbuf`):**
-  - Implement the `NOW`-centered bytecode split-ring deque and `tbuf_*` API strictly on top of Layer 1's public interface.
-  - Add Tier 1 RAM-only unit tests in `disks/test_suite/` (including tiny-ring wrap-around/arc-sliding stress tests, far-end whole-batch eviction, cursor-position round-trips, and randomized edit/checkpoint/undo/redo fuzzing against a reference oracle).
+- [ ] **Layer 2a — Implement & Tier 1 unit-test `opring` (opcode-aware split-ring deque in `lib/textbuf`):**
+  - Implement public `opring_*` API (`init`, `clear`, `clear_side`, `peek_near`, `update_near_cp`, `push_fixed`, zero-copy `OP_INS_RANGE` push/read, `pop_near`, whole-batch far-end eviction, and circular arc-sliding).
+  - Add Tier 1 RAM-only unit tests in `lib/textbuf/src/opring_test.S` (`test_opring_unit`) using tiny rings (24–64 B) to hammer wrap-around, unaligned `u16`/`u32` boundaries, both-direction arc slides, whole-batch far-end eviction on both sides, oversized-record handling, and all 5 opcodes round-tripped from both sides.
+- [ ] **Layer 2b — Implement & Tier 1 unit-test `tbuf` (undo/redo glue on top of `gapbuf` + `opring`):**
+  - Implement the public `tbuf_*` API strictly on top of `gapbuf_*` and `opring_*` (symmetric `tbuf_undo`/`tbuf_redo` parameterized by `(src_side, dst_side)`).
+  - Add Tier 1 RAM-only unit tests in `lib/textbuf/src/tbuf_test.S` (`test_tbuf_unit`): cursor-position round-trips, leading idempotent checkpoints, oversized-batch escape hatch, far-end eviction, and randomized edit/checkpoint/undo/redo fuzzing against a reference oracle.
 - [ ] **Layer 2 (Optimization) — Peephole collapsing of adjacent composable instructions:**
   - Collapse consecutive typing/backspacing at Undo's near end (e.g., merging sequential `OP_DEL_BYTE` / `OP_DEL_RANGE` ops in place) to multiply effective undo history depth per KB of ring RAM.
 
