@@ -68,6 +68,7 @@
 #define HID_OFF_MBTN_HEAD           0x20    /* uint8_t (0..15) */
 #define HID_OFF_MBTN_TAIL           0x21    /* uint8_t (0..15) */
 #define HID_OFF_RPT_KEY             0x22    /* uint8_t active repeating keycode (0=none) */
+#define HID_OFF_RESET_ARMED         0x23    /* uint8_t 1=F1+F2+F3 held, reboot on release */
 #define HID_OFF_RPT_DELAY_MS        0x24    /* uint16_t initial repeat delay (ms) */
 #define HID_OFF_RPT_RATE_MS         0x26    /* uint16_t repeat interval (ms) */
 
@@ -356,9 +357,20 @@ hid_process_kbd:
     addi    t1, t1, 1
     bltu    t1, t3, 1b
 
-    /* Emergency hardware reset: holding F1 + F2 + F3 simultaneously */
+    /* Emergency hardware reset: arm when F1+F2+F3 are all simultaneously held,
+     * then trigger sys_reboot once all three are released (so F1 does not
+     * carry over into the next boot's F1-menu check). */
+    lbu     t5, HID_OFF_RESET_ARMED(s1)
+    beqz    t5, 5f
+    beqz    t6, sys_reboot                  /* all three released -> reboot! */
+    j       kbd_proc_done
+5:
     li      t5, 0x7
-    beq     t6, t5, sys_reboot
+    bne     t6, t5, 6f
+    li      t5, 1
+    sb      t5, HID_OFF_RESET_ARMED(s1)
+    j       kbd_proc_done
+6:
 
     /* Zero-pad remainder of new_keys[new_count..5] */
     mv      t1, s4
