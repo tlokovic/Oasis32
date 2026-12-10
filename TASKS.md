@@ -26,6 +26,97 @@ Short-term feature and tooling additions:
 
 ---
 
+## TEXT_BUFFER: Testable Library for Undo-Managed Text Edit Buffer
+
+A self-contained, zero-`malloc`, Tier 1 RAM-testable RISC-V assembly library (`lib/textbuf`, working API prefix `tbuf_`) that backs a future Oasis32 text editor.
+
+### Two-Layer Architecture (`lib/textbuf`)
+
+The library is deliberately decomposed into two cleanly separated, independently testable modules so that the backing text representation and the undo/redo engine stay orthogonal:
+
+1. **Layer 1 — Backing Text Store (`gapbuf`):** A raw, unmanaged logical byte array exposing a public, directly testable logical-offset API (`init`, `clear`, `len`, `free`, `byte_at`, `read`, `peek_chunk`, `insert_byte`, `insert`, `delete`) with **zero** knowledge of undo/redo. Implemented first as an in-RAM gap buffer; swappable later for a larger-than-RAM disk-paged block cache behind the exact same logical-byte-offset interface.
+2. **Layer 2 — Undo/Redo Layer (`tbuf` + split-ring deque):** Wraps Layer 1 and a fixed-size shared split ring for bytecode-encoded history. All mutations route through Layer 1's public logical-offset operations (`read`/`peek_chunk` + `insert`/`delete`) — never reaching into internal gap pointers — and record their inverses onto the active history deque.
+
+### Core Concept: Undo-Managed Arenas (Nouns, Not Verbs)
+
+Robust undo/redo is often misframed around *verbs* ("which user operations are undoable?"). The sound framing is around *nouns*: draw a strict boundary defining **which state** lives inside the **undo-managed arena**.
+
+* **Strict invertibility invariant:** *Every* mutation to state inside the undo-managed arena must pass through fine-grained primitive mutators (directly or via higher-level helpers). As each primitive executes, it dynamically emits one or more inverse instructions onto the near end of the active history deque whose combined effect negates what it just did. Performing an unmanaged mutation on arena state is a category error.
+* **Logical vs. physical equivalence:** Undo/redo guarantees restoring the exact *logical* state of the arena, not necessarily its internal *memory layout* (e.g., where the gap sits). Consequently, history instructions must reference text locations using referentially stable **logical byte offsets** (`0..doc_len`), never raw pointers or internal buffer addresses.
+* **Arena boundary for `tbuf`:**
+  * **Inside the arena:** The logical byte sequence (`0..doc_len`) only.
+  * **Outside the arena:** Editor/UI state (cursor, selection, viewport, active tab). Keeping the cursor outside the arena means pure navigation (arrow keys, scrolling to inspect after an Undo) never mutates undo-managed state and never obliterates the redo deque.
+  * **Crossing the boundary:** Checkpoints capture the caller's cursor position as metadata (not as a state mutation), so undoing/redoing a batch still returns the exact historical cursor position to the UI.
+
+### Symmetric History Model & Whole-Batch Checkpoints
+
+Instead of heap-allocated command closures, history is stored as compact, variable-length bytecode instructions in two double-ended queues (**deques**) — Undo and Redo — sharing a single fixed-size split ring centered conceptually around `NOW`. Each deque has a **near end** (facing `NOW`, where ops are pushed/popped) and a **far end** (furthest from `NOW`, where batches are evicted when full):
+
+```text
+  -------- UNDO SIDE --------   NOW   -------- REDO SIDE --------
+  CP op op CP opC opB opA        |      op op op op CP op op CP
+  (furthest)       (nearest)             (nearest)        (furthest)
+```
+
+* **Leading, idempotent checkpoints:** Only top-level UI code calls `tbuf_checkpoint(buf, cur_pos)`, dropping a boundary when *starting* a new kind of user action (lower-level helpers never touch checkpoints, so they compose freely without nesting counters or `begin`/`end` leak hazards). If the instruction at Undo's near end is already a checkpoint, `tbuf_checkpoint` updates its `cur_pos` in place rather than stacking a duplicate; a lone checkpoint at the near end with no ops after it is not an undoable batch.
+* **Canonical batch shape (both sides):** Every batch on either deque has the exact same shape from far (furthest) to near (`NOW`):
+  `[ CP(cursor_before_batch), inv_op_1, inv_op_2, ..., inv_op_k ]`
+* **Undo and Redo are identical:** Flipping a batch across `NOW` pushes `CP(cur_pos)` onto the destination's near end, pops and executes instructions from the source's near end (each dynamically emitting its inverse onto the destination's near end), and finally pops the source's `CP` to return `out_curspos`. `tbuf_undo` and `tbuf_redo` are the same single operation with `(src, dst)` swapped.
+* **Whole-batch-only eviction:** When the fixed-size history ring fills up, the furthest *whole batch* is discarded from the far end. Every batch remaining in the ring is guaranteed complete, so Undo always lands on a real checkpointed state with its exact historical cursor position.
+
+### Proposed RISC-V ILP32 API (`tbuf_*`, Placeholder Prefix)
+
+Caller owns all memory (zero `malloc`): a small fixed `tbuf` control struct, a text buffer slab, and a history ring slab.
+
+#### Lifecycle & Streaming Load (Non-Undoable)
+| Function | Arguments | Returns | Notes |
+| :--- | :--- | :--- | :--- |
+| `tbuf_init` | `a0=buf`, `a1=text_mem`, `a2=text_cap`, `a3=hist_mem`, `a4=hist_cap` | `a0=0` (or err) | Initializes empty buffer and empty history ring. *(A disk-paged backend would also take an I/O ops/handle struct.)* |
+| `tbuf_clear` | `a0=buf` | `a0=0` (or `-EIO`) | Resets document to empty and clears undo/redo history. |
+| `tbuf_load_append` | `a0=buf`, `a1=src`, `a2=len` | `a0=0` / `-ENOSPC` / `-EIO` | Appends initial file bytes in arbitrary chunks (e.g., 512 B sectors) without recording undo history; establishes baseline state without requiring the whole file in a contiguous RAM buffer. |
+
+#### Read-Only Queries & View Access
+| Function | Arguments | Returns | Notes |
+| :--- | :--- | :--- | :--- |
+| `tbuf_len` | `a0=buf` | `a0=doc_len` | Current logical byte length (`uint32_t`). |
+| `tbuf_free` | `a0=buf` | `a0=free_bytes` | Remaining writable capacity (gap bytes in RAM, or backing-store budget). |
+| `tbuf_byte_at` | `a0=buf`, `a1=pos` | `a0=byte` (`0..255`) or `< 0` (`-EINVAL` / `-EIO`) | Logical byte lookup (hides internal layout/paging). |
+| `tbuf_read` | `a0=buf`, `a1=pos`, `a2=dst`, `a3=len` | `a0=bytes_read` or `< 0` (`-EIO`) | Copies logical slice `[pos, pos+len)` into `dst`, spanning gaps or page boundaries. |
+| `tbuf_peek_chunk` | `a0=buf`, `a1=pos` | `a0=len` (`0` at EOF, `< 0` err), `a1=ptr` | Zero-copy resident window: returns the longest contiguous in-RAM run starting at `pos` (at most 2 chunks for a gap buffer; 1 chunk per resident block for a paged cache). Pointer is valid until the next `tbuf_*` call. |
+
+#### Undo-Managed Mutations
+All mutations take a **logical byte offset** `pos`, lower into invertible primitive instructions (recording inverses onto Undo and clearing Redo):
+
+| Function | Arguments | Returns | Notes |
+| :--- | :--- | :--- | :--- |
+| `tbuf_insert_byte` | `a0=buf`, `a1=pos`, `a2=byte` | `a0=0` / `-ENOSPC` / `-EINVAL` / `-EIO` | Compact fast path for single-char typing. |
+| `tbuf_insert` | `a0=buf`, `a1=pos`, `a2=src`, `a3=len` | `a0=0` / `-ENOSPC` / `-EINVAL` / `-EIO` | Bulk insert (paste, newline, etc.). |
+| `tbuf_delete` | `a0=buf`, `a1=pos`, `a2=len` | `a0=0` / `-EINVAL` / `-EIO` | Deletes `[pos, pos+len)`. Inverse captures the deleted bytes. |
+
+*(Compound edits like "replace selection" compose `tbuf_delete` + `tbuf_insert` after a leading `tbuf_checkpoint`.)*
+
+#### Checkpoints & Undo / Redo
+| Function | Arguments | Returns | Notes |
+| :--- | :--- | :--- | :--- |
+| `tbuf_checkpoint` | `a0=buf`, `a1=cur_pos` | `a0=0` | Drops a batch boundary capturing `cur_pos` (updates `cur_pos` in place if Undo's near end is already a checkpoint). |
+| `tbuf_undo` | `a0=buf`, `a1=cur_pos` | `a0=0` (ok) / `1` (empty) / `< 0` (err), `a1=out_curspos` | Replays one whole batch from Undo → Redo, recording `cur_pos` on Redo's new checkpoint. |
+| `tbuf_redo` | `a0=buf`, `a1=cur_pos` | `a0=0` (ok) / `1` (empty) / `< 0` (err), `a1=out_curspos` | Replays one whole batch from Redo → Undo, recording `cur_pos` on Undo's new checkpoint. |
+| `tbuf_can_undo` / `tbuf_can_redo` | `a0=buf` | `a0=0` or `1` | Reports whether at least one complete batch is available on that side. |
+
+### Staged Implementation & Design TODOs
+- [ ] **Layer 1 — Implement & Tier 1 unit-test `gapbuf` (raw in-RAM backing store in `lib/textbuf`):**
+  - Implement public `gapbuf_*` API (`init`, `clear`, `len`, `free`, `byte_at`, `read`, `peek_chunk`, `insert_byte`, `insert`, `delete`).
+  - Add Tier 1 RAM-only unit tests in `disks/test_suite/` covering gap movement, boundary offsets (`0`, `len`), split reads across the gap, `peek_chunk` traversal, `-ENOSPC`/`-EINVAL` error paths, and randomized fuzzing against a flat-array oracle.
+- [ ] **Layer 2 (Design) — Finalize undo/redo bytecode & split-ring mechanics:**
+  - Bytecode instruction encoding: opcode set, compact single-char vs. bulk ops, reverse-readable framing for near-end pops, and peephole collapsing of adjacent composable instructions.
+  - Shared split-ring layout: pointer invariants around `NOW`, wrap-around, eager whole-batch eviction at the far end, and asymmetric inverse-size growth (`DELETE N` → `INSERT <N bytes>`).
+  - Error/edge semantics: `-ENOSPC` handling for text slab and giant single-batch overflow of the history ring.
+- [ ] **Layer 2 — Implement & Tier 1 unit-test the undo/redo layer (`tbuf_*` on top of `gapbuf`):**
+  - Implement the `NOW`-centered bytecode split-ring deque and `tbuf_*` API strictly on top of Layer 1's public interface.
+  - Add Tier 1 RAM-only unit tests in `disks/test_suite/` (including randomized edit/checkpoint/undo/redo fuzzing against a reference oracle, far-end whole-batch eviction, and cursor-position round-trips).
+
+---
+
 ## CLEANUPS: Drift, Hygiene & Minor Polish
 
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
