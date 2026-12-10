@@ -30,6 +30,9 @@ Each dequeued event is a packed 32-bit key_event word (>= 0):
 - Typematic repeat: holding a non-modifier key generates repeat events after
   delay_ms (default 500 ms) and every rate_ms thereafter (default 50 ms).
   Setting delay_ms = 0 or rate_ms = 0 disables repeat.
+- Hardware reset chord: holding F1+F2+F3 simultaneously triggers an immediate
+  full system reset (same as BIOS_SYS_REBOOT) directly from the BIOS keyboard
+  interrupt handler, regardless of whether user software is polling input.
 
 
 2. KEYBOARD SERVICES (0x30-0x36)

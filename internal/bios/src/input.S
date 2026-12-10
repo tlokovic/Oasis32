@@ -330,12 +330,14 @@ hid_process_kbd:
     sw      s6, 12(sp)                      /* old_count / scratch */
 
     /* 1. Pack non-zero keys from payload[2..7] into 0(sp)..5(sp);
-     *    abort entire frame if ErrorRollOver (0x01) is present. */
+     *    abort entire frame if ErrorRollOver (0x01) is present.
+     *    Also track F1/F2/F3 (0x3A..0x3C) for unconditional ISR reboot. */
     addi    t0, s1, HID_OFF_PAYLOAD + 2
     li      t1, 0                           /* i = 0..5 */
     li      s4, 0                           /* new_count = 0 */
     li      t3, KEY_STATE_MAX_KEYS
     li      t4, CH9350_KBD_ROLLOVER
+    li      t6, 0                           /* bits [2:0] = F3/F2/F1 held */
 1:
     lbu     t2, 0(t0)
     beq     t2, t4, kbd_proc_done           /* Phantom/rollover frame -> ignore */
@@ -343,10 +345,20 @@ hid_process_kbd:
     add     t5, sp, s4
     sb      t2, 0(t5)
     addi    s4, s4, 1
+    addi    t5, t2, -KEY_F1                 /* 0=F1, 1=F2, 2=F3 */
+    sltiu   a0, t5, 3
+    beqz    a0, 2f
+    li      a0, 1
+    sll     a0, a0, t5
+    or      t6, t6, a0
 2:
     addi    t0, t0, 1
     addi    t1, t1, 1
     bltu    t1, t3, 1b
+
+    /* Emergency hardware reset: holding F1 + F2 + F3 simultaneously */
+    li      t5, 0x7
+    beq     t6, t5, sys_reboot
 
     /* Zero-pad remainder of new_keys[new_count..5] */
     mv      t1, s4
