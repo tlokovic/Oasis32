@@ -36,7 +36,8 @@ A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB ex
   * Row `58`: reverse-video status/separator bar — normally displays filename (plus dirty indicator) and cursor row/col; temporarily displays command feedback, cleared on the next keypress.
   * Row `59`: 1-row command prompt.
 * **Line rendering & special characters (v1):**
-  * **Horizontal scrolling (non-wrapping) for v1:** Each visual row is one logical line (`\n`-delimited), with `view_col` auto-scrolling horizontally to keep the cursor in view (avoids `col == 80` wrap-pending / visual-vs-logical-row ambiguity; character wrapping can be added later if desired).
+  * **Horizontal scrolling (non-wrapping) for v1:** Each visual row is one logical line (`\n`-delimited), with `view_col` auto-scrolling horizontally to keep the cursor in view on cursor movement/edits (avoids `col == 80` wrap-pending / visual-vs-logical-row ambiguity; character wrapping can be added later if desired).
+  * **Manual viewport scrolling (without moving logical cursor):** `Ctrl+Up`/`Ctrl+Down` scroll the viewport 1 row vertically (like DOS), and `Ctrl+Left`/`Ctrl+Right` scroll horizontally without moving the logical text cursor location. (Because `KEY_LCTRL` tap-to-toggle only fires on clean press+release with no intervening key, `Ctrl+Arrow` chords do not toggle focus.)
   * **Single-cell glyphs (1:1 byte-to-column):** `\n` ends a line; `\t` (`0x1A`), `\r` (`0x19`), and other non-printable bytes (`?`) render as single-cell glyphs matching `page`.
 * **RAM budget (easily tunable compile-time constants):**
   * Initial split out of 392 KB executable RAM: **256 KB text slab** + **64 KB undo/redo history ring** (~72 KB remaining for code, clipboard, scratch, and stack).
