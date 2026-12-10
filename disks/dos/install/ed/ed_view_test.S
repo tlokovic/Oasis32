@@ -1,0 +1,617 @@
+/*
+ * ============================================================================
+ * Oasis32 `ed` Viewport & Line-Navigation Core — Tier 1 RAM-Only Unit Tests
+ * ============================================================================
+ * Linked into `disks/test_suite` (never linked into production binaries).
+ * Tests all exported `ed_line_*` and `ed_view_*` functions via `TEST_CALL`
+ * (ILP32 `sp` + `s0`-`s11` enforcement) and `TEST_GUARDED_BUF` canaries.
+ * ============================================================================
+ */
+
+#include "abi/bios_abi.h"
+#include "textbuf.h"
+#include "ed_view.h"
+#include "test_harness.h"
+
+#define ED_UT_TEXT_CAP      256
+#define ED_UT_HIST_CAP      128
+#define ED_UT_OUT_CAP       16
+
+.section .text
+
+.global test_ed_view_unit
+.type   test_ed_view_unit, @function
+test_ed_view_unit:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+
+    la      s0, ed_ut_tbuf
+    la      s1, ed_ut_view
+    la      s2, ed_ut_out
+
+    /* Initialize output buffer canaries */
+    mv      a0, s2
+    li      a1, ED_UT_OUT_CAP
+    call    test_canary_init
+
+    /* Initialize tbuf */
+    mv      a0, s0
+    la      a1, ed_ut_text_mem
+    li      a2, ED_UT_TEXT_CAP
+    la      a3, ed_ut_hist_mem
+    li      a4, ED_UT_HIST_CAP
+    call    tbuf_init
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_tbuf_init
+
+    /* ------------------------------------------------------------------------
+     * 1. ed_view_init argument validation & initial state
+     * ------------------------------------------------------------------------ */
+    li      a0, 0
+    mv      a1, s0
+    li      a2, 58
+    li      a3, 80
+    TEST_CALL ed_view_init
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_init_null_v
+
+    mv      a0, s1
+    li      a1, 0
+    li      a2, 58
+    li      a3, 80
+    TEST_CALL ed_view_init
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_init_null_tb
+
+    mv      a0, s1
+    mv      a1, s0
+    li      a2, 0
+    li      a3, 80
+    TEST_CALL ed_view_init
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_init_zero_r
+
+    mv      a0, s1
+    mv      a1, s0
+    li      a2, 58
+    li      a3, 0
+    TEST_CALL ed_view_init
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_init_zero_c
+
+    mv      a0, s1
+    mv      a1, s0
+    li      a2, 3
+    li      a3, 5
+    TEST_CALL ed_view_init
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_init_ok
+
+    /* ------------------------------------------------------------------------
+     * 2. Empty document edge cases (doc_len == 0)
+     * ------------------------------------------------------------------------ */
+    mv      a0, s0
+    li      a1, 0
+    TEST_CALL ed_line_start
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_empty_ls
+
+    mv      a0, s0
+    li      a1, 1
+    TEST_CALL ed_line_start
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_empty_ls_oob
+
+    mv      a0, s0
+    li      a1, 0
+    TEST_CALL ed_line_end
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_empty_le
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_empty_le_nl
+
+    mv      a0, s0
+    li      a1, 0
+    TEST_CALL ed_line_delete_range
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_empty_del_s
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_empty_del_l
+
+    mv      a0, s1
+    TEST_CALL ed_view_move_left
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_empty_ml
+    mv      a0, s1
+    TEST_CALL ed_view_move_right
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_empty_mr
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_empty_cur
+
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 1, str_ev_empty_vis
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_empty_row
+    TEST_ASSERT_EQ_IMM a2, 0, str_ev_empty_col
+
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 0
+    li      a3, 8
+    mv      a4, s2
+    TEST_CALL ed_view_render_row
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_empty_rr_next
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_empty_rr_has
+    lbu     t0, 0(s2)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_ev_empty_rr_b0
+    lbu     t0, 7(s2)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_ev_empty_rr_b7
+
+    /* ------------------------------------------------------------------------
+     * 3. Multi-line doc with trailing '\n' + gap moved into middle of line 2
+     *    Doc: "alpha\nb\ncharlie\n" (len 16)
+     *      Line 0: [0..5)  '\n' at 5
+     *      Line 1: [6..7)  '\n' at 7
+     *      Line 2: [8..15) '\n' at 15
+     *      Line 3: [16..16) (trailing empty line, no '\n')
+     * ------------------------------------------------------------------------ */
+    mv      a0, s0
+    la      a1, str_ev_doc1
+    li      a2, 16
+    call    tbuf_load_append
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_load1
+
+    /* Force gap into middle of "charlie" (offset 11) via insert+delete */
+    mv      a0, s0
+    li      a1, 11
+    li      a2, 'X'
+    call    tbuf_insert_byte
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_gap_ins
+    mv      a0, s0
+    li      a1, 11
+    li      a2, 1
+    call    tbuf_delete
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_gap_del
+
+    /* Line start/end/delete_range across all 4 lines */
+    mv      a0, s0
+    li      a1, 3                           /* 'h' in "alpha" */
+    TEST_CALL ed_line_start
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_d1_ls0
+
+    mv      a0, s0
+    li      a1, 5                           /* '\n' at end of line 0 */
+    TEST_CALL ed_line_start
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_d1_ls0_nl
+
+    mv      a0, s0
+    li      a1, 12                          /* 'l' in "charlie" (past gap) */
+    TEST_CALL ed_line_start
+    TEST_ASSERT_EQ_IMM a0, 8, str_ev_d1_ls2
+
+    mv      a0, s0
+    li      a1, 8                           /* start of "charlie" (crosses gap) */
+    TEST_CALL ed_line_end
+    TEST_ASSERT_EQ_IMM a0, 15, str_ev_d1_le2
+    TEST_ASSERT_EQ_IMM a1, 1, str_ev_d1_le2_nl
+
+    mv      a0, s0
+    li      a1, 16                          /* trailing empty line */
+    TEST_CALL ed_line_start
+    TEST_ASSERT_EQ_IMM a0, 16, str_ev_d1_ls3
+    mv      a0, s0
+    li      a1, 16
+    TEST_CALL ed_line_end
+    TEST_ASSERT_EQ_IMM a0, 16, str_ev_d1_le3
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_d1_le3_nl
+
+    mv      a0, s0
+    li      a1, 10                          /* mid "charlie\n" */
+    TEST_CALL ed_line_delete_range
+    TEST_ASSERT_EQ_IMM a0, 8, str_ev_d1_del2_s
+    TEST_ASSERT_EQ_IMM a1, 8, str_ev_d1_del2_l
+
+    mv      a0, s0
+    li      a1, 16                          /* trailing empty line */
+    TEST_CALL ed_line_delete_range
+    TEST_ASSERT_EQ_IMM a0, 16, str_ev_d1_del3_s
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_d1_del3_l
+
+    /* ------------------------------------------------------------------------
+     * 4. Cursor movement & desired_col preservation across short/empty lines
+     * ------------------------------------------------------------------------ */
+    mv      a0, s1
+    li      a1, 4                           /* col 4 on "alpha\n" */
+    TEST_CALL ed_view_set_cursor
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_sc4
+    lw      t0, ED_VIEW_OFF_DESIRED_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 4, str_ev_dcol4
+
+    /* Down to "b\n": cur_pos clamps to 7 (col 1), desired_col stays 4 */
+    mv      a0, s1
+    li      a1, 1
+    TEST_CALL ed_view_move_lines
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_dn1
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 7, str_ev_dn1_cur
+    lw      t0, ED_VIEW_OFF_DESIRED_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 4, str_ev_dn1_dc
+
+    /* Down to "charlie\n": restores col 4 -> cur_pos = 8 + 4 = 12 */
+    mv      a0, s1
+    li      a1, 1
+    TEST_CALL ed_view_move_lines
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 12, str_ev_dn2_cur
+
+    /* Down to trailing empty line: cur_pos = 16, desired_col stays 4 */
+    mv      a0, s1
+    li      a1, 1
+    TEST_CALL ed_view_move_lines
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 16, str_ev_dn3_cur
+
+    /* Down past EOF clamps at 16 */
+    mv      a0, s1
+    li      a1, 5
+    TEST_CALL ed_view_move_lines
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 16, str_ev_dn4_cur
+
+    /* Up 100 lines clamps to line 0, col 4 */
+    mv      a0, s1
+    li      a1, -100
+    TEST_CALL ed_view_move_lines
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 4, str_ev_up100_cur
+
+    /* Home / End / Left / Right across '\n' */
+    mv      a0, s1
+    TEST_CALL ed_view_move_end
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 5, str_ev_end0
+    mv      a0, s1
+    TEST_CALL ed_view_move_right            /* crosses '\n' to line 1 col 0 */
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 6, str_ev_right_nl
+    lw      t0, ED_VIEW_OFF_DESIRED_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_right_dc
+    mv      a0, s1
+    TEST_CALL ed_view_move_left             /* crosses back to line 0 col 5 */
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 5, str_ev_left_nl
+    lw      t0, ED_VIEW_OFF_DESIRED_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 5, str_ev_left_dc
+    mv      a0, s1
+    TEST_CALL ed_view_move_home
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_home0
+
+    /* ------------------------------------------------------------------------
+     * 5. Viewport scrolling (Ctrl+Arrows), cursor_screen & ensure_visible
+     *    Doc: "0123456789\nL1\nL2\nL3\nL4\nL5" (len 25, 6 lines, no trailing '\n')
+     *      L0=0, L1=11, L2=14, L3=17, L4=20, L5=23; viewport = 3 rows x 5 cols
+     * ------------------------------------------------------------------------ */
+    mv      a0, s0
+    la      a1, ed_ut_text_mem
+    li      a2, ED_UT_TEXT_CAP
+    la      a3, ed_ut_hist_mem
+    li      a4, ED_UT_HIST_CAP
+    call    tbuf_init
+    mv      a0, s0
+    la      a1, str_ev_doc2
+    li      a2, 25
+    call    tbuf_load_append
+    mv      a0, s1
+    mv      a1, s0
+    li      a2, 3
+    li      a3, 5
+    TEST_CALL ed_view_init
+
+    /* Verify delete_range on last line without trailing '\n' ("L5" at 23..25) */
+    mv      a0, s0
+    li      a1, 24
+    TEST_CALL ed_line_delete_range
+    TEST_ASSERT_EQ_IMM a0, 23, str_ev_d2_del_s
+    TEST_ASSERT_EQ_IMM a1, 2, str_ev_d2_del_l
+
+    /* Scroll down 2 rows without moving cursor (cur_pos stays 0 -> off-screen) */
+    mv      a0, s1
+    li      a1, 2
+    TEST_CALL ed_view_scroll_lines
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 14, str_ev_scr_dn2
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_scr_cur0
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_scr_off_above
+
+    /* Scroll down past end clamps to L5 (23), scroll up clamps to 0 */
+    mv      a0, s1
+    li      a1, 100
+    TEST_CALL ed_view_scroll_lines
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 23, str_ev_scr_dn_max
+    mv      a0, s1
+    li      a1, -100
+    TEST_CALL ed_view_scroll_lines
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_scr_up_min
+
+    /* Horizontal scroll without moving cursor */
+    mv      a0, s1
+    li      a1, 6
+    TEST_CALL ed_view_scroll_cols
+    lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 6, str_ev_scol_r6
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 0, str_ev_scol_off_left
+    mv      a0, s1
+    li      a1, -20
+    TEST_CALL ed_view_scroll_cols
+    lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_scol_clamp0
+
+    /* ensure_visible horizontal right & left clamping (cols = 5) */
+    mv      a0, s1
+    li      a1, 7                           /* col 7 on L0 */
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_ensure_visible
+    lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 3, str_ev_ev_vcol3
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 1, str_ev_ev_vis1
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_ev_row0
+    TEST_ASSERT_EQ_IMM a2, 4, str_ev_ev_col4
+
+    mv      a0, s1
+    li      a1, 1                           /* col 1 < view_col 3 -> snaps to 1 */
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_ensure_visible
+    lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 1, str_ev_ev_vcol1
+
+    /* ensure_visible vertical jump below viewport (L5 -> bottom row 2, top=L3) */
+    mv      a0, s1
+    li      a1, 24                          /* '5' on L5 (col 1) */
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_ensure_visible
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 17, str_ev_ev_top_l3
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 1, str_ev_ev_l5_vis
+    TEST_ASSERT_EQ_IMM a1, 2, str_ev_ev_l5_row
+    TEST_ASSERT_EQ_IMM a2, 0, str_ev_ev_l5_col
+
+    /* ensure_visible re-sanitizes misaligned/out-of-range top_pos */
+    li      t0, 999
+    sw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    mv      a0, s1
+    li      a1, 12                          /* L1 col 1 */
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_ensure_visible
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 11, str_ev_ev_san_top
+
+    /* ------------------------------------------------------------------------
+     * 6. ed_view_render_row: glyph mapping, hscroll, out==NULL, canaries
+     *    Doc: "A\tB\r\x01\x7F\nNext" (len 11)
+     * ------------------------------------------------------------------------ */
+    mv      a0, s0
+    la      a1, ed_ut_text_mem
+    li      a2, ED_UT_TEXT_CAP
+    la      a3, ed_ut_hist_mem
+    li      a4, ED_UT_HIST_CAP
+    call    tbuf_init
+    mv      a0, s0
+    la      a1, str_ev_glyphs
+    li      a2, 11
+    call    tbuf_load_append
+
+    /* Move gap to offset 3 to test cross-gap rendering */
+    mv      a0, s0
+    li      a1, 3
+    li      a2, 'Z'
+    call    tbuf_insert_byte
+    mv      a0, s0
+    li      a1, 3
+    li      a2, 1
+    call    tbuf_delete
+
+    mv      a0, s0
+    li      a1, 0                           /* line_start */
+    li      a2, 0                           /* view_col */
+    li      a3, 8                           /* cols */
+    mv      a4, s2                          /* out */
+    TEST_CALL ed_view_render_row
+    TEST_ASSERT_EQ_IMM a0, 7, str_ev_rr_next
+    TEST_ASSERT_EQ_IMM a1, 1, str_ev_rr_has
+    lbu     t0, 0(s2)
+    TEST_ASSERT_EQ_IMM t0, 'A', str_ev_rr_g0
+    lbu     t0, 1(s2)
+    TEST_ASSERT_EQ_IMM t0, ED_GLYPH_TAB, str_ev_rr_g1
+    lbu     t0, 2(s2)
+    TEST_ASSERT_EQ_IMM t0, 'B', str_ev_rr_g2
+    lbu     t0, 3(s2)
+    TEST_ASSERT_EQ_IMM t0, ED_GLYPH_CR, str_ev_rr_g3
+    lbu     t0, 4(s2)
+    TEST_ASSERT_EQ_IMM t0, ED_GLYPH_NONPRINT, str_ev_rr_g4
+    lbu     t0, 5(s2)
+    TEST_ASSERT_EQ_IMM t0, ED_GLYPH_NONPRINT, str_ev_rr_g5
+    lbu     t0, 6(s2)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_ev_rr_g6
+    lbu     t0, 7(s2)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_ev_rr_g7
+
+    /* hscroll = 2, cols = 4 -> 'B', CR, '?', '?' */
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 2
+    li      a3, 4
+    mv      a4, s2
+    TEST_CALL ed_view_render_row
+    lbu     t0, 0(s2)
+    TEST_ASSERT_EQ_IMM t0, 'B', str_ev_rr_hs0
+    lbu     t0, 1(s2)
+    TEST_ASSERT_EQ_IMM t0, ED_GLYPH_CR, str_ev_rr_hs1
+    lbu     t0, 3(s2)
+    TEST_ASSERT_EQ_IMM t0, ED_GLYPH_NONPRINT, str_ev_rr_hs3
+
+    /* hscroll past EOL -> all spaces */
+    mv      a0, s0
+    li      a1, 0
+    li      a2, 50
+    li      a3, 4
+    mv      a4, s2
+    TEST_CALL ed_view_render_row
+    lbu     t0, 0(s2)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_ev_rr_past0
+
+    /* out == NULL -> returns next_line_start, has_next without writing */
+    mv      a0, s0
+    li      a1, 7                           /* "Next" (no '\n') */
+    li      a2, 0
+    li      a3, 8
+    li      a4, 0
+    TEST_CALL ed_view_render_row
+    TEST_ASSERT_EQ_IMM a0, 11, str_ev_rr_null_next
+    TEST_ASSERT_EQ_IMM a1, 0, str_ev_rr_null_has
+
+    /* Verify output buffer canaries untouched */
+    mv      a0, s2
+    li      a1, ED_UT_OUT_CAP
+    la      a2, str_ev_canary_out
+    call    test_canary_check
+
+    la      a0, str_ev_pass
+    call    test_pass
+
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size test_ed_view_unit, . - test_ed_view_unit
+
+
+/* ============================================================================
+ * Read-Only Test Data & Labels
+ * ============================================================================ */
+.section .rodata
+
+str_ev_doc1:
+    .ascii  "alpha\nb\ncharlie\n"           /* 16 bytes */
+str_ev_doc2:
+    .ascii  "0123456789\nL1\nL2\nL3\nL4\nL5" /* 25 bytes */
+str_ev_glyphs:
+    .byte   'A', '\t', 'B', '\r', 0x01, 0x7F, '\n', 'N', 'e', 'x', 't'
+
+str_ev_pass:         .asciz "ed_view unit tests (lines, nav, scroll, render, canaries)"
+str_ev_tbuf_init:    .asciz "ed_view: tbuf_init"
+str_ev_init_null_v:  .asciz "ed_view: init null view"
+str_ev_init_null_tb: .asciz "ed_view: init null tbuf"
+str_ev_init_zero_r:  .asciz "ed_view: init zero rows"
+str_ev_init_zero_c:  .asciz "ed_view: init zero cols"
+str_ev_init_ok:      .asciz "ed_view: init ok"
+str_ev_empty_ls:     .asciz "ed_view: empty line_start"
+str_ev_empty_ls_oob: .asciz "ed_view: empty line_start oob"
+str_ev_empty_le:     .asciz "ed_view: empty line_end"
+str_ev_empty_le_nl:  .asciz "ed_view: empty line_end has_nl"
+str_ev_empty_del_s:  .asciz "ed_view: empty del start"
+str_ev_empty_del_l:  .asciz "ed_view: empty del len"
+str_ev_empty_ml:     .asciz "ed_view: empty move_left"
+str_ev_empty_mr:     .asciz "ed_view: empty move_right"
+str_ev_empty_cur:    .asciz "ed_view: empty cur_pos"
+str_ev_empty_vis:    .asciz "ed_view: empty cursor vis"
+str_ev_empty_row:    .asciz "ed_view: empty cursor row"
+str_ev_empty_col:    .asciz "ed_view: empty cursor col"
+str_ev_empty_rr_next:.asciz "ed_view: empty render next"
+str_ev_empty_rr_has: .asciz "ed_view: empty render has_next"
+str_ev_empty_rr_b0:  .asciz "ed_view: empty render b0"
+str_ev_empty_rr_b7:  .asciz "ed_view: empty render b7"
+str_ev_load1:        .asciz "ed_view: load doc1"
+str_ev_gap_ins:      .asciz "ed_view: gap ins"
+str_ev_gap_del:      .asciz "ed_view: gap del"
+str_ev_d1_ls0:       .asciz "ed_view: d1 ls0"
+str_ev_d1_ls0_nl:    .asciz "ed_view: d1 ls0 on nl"
+str_ev_d1_ls2:       .asciz "ed_view: d1 ls2"
+str_ev_d1_le2:       .asciz "ed_view: d1 le2"
+str_ev_d1_le2_nl:    .asciz "ed_view: d1 le2 has_nl"
+str_ev_d1_ls3:       .asciz "ed_view: d1 ls3 trailing"
+str_ev_d1_le3:       .asciz "ed_view: d1 le3 trailing"
+str_ev_d1_le3_nl:    .asciz "ed_view: d1 le3 has_nl"
+str_ev_d1_del2_s:    .asciz "ed_view: d1 del2 start"
+str_ev_d1_del2_l:    .asciz "ed_view: d1 del2 len"
+str_ev_d1_del3_s:    .asciz "ed_view: d1 del3 start"
+str_ev_d1_del3_l:    .asciz "ed_view: d1 del3 len"
+str_ev_sc4:          .asciz "ed_view: set_cursor 4"
+str_ev_dcol4:        .asciz "ed_view: desired_col 4"
+str_ev_dn1:          .asciz "ed_view: move_lines +1"
+str_ev_dn1_cur:      .asciz "ed_view: dn1 cur_pos"
+str_ev_dn1_dc:       .asciz "ed_view: dn1 desired_col"
+str_ev_dn2_cur:      .asciz "ed_view: dn2 cur_pos"
+str_ev_dn3_cur:      .asciz "ed_view: dn3 cur_pos"
+str_ev_dn4_cur:      .asciz "ed_view: dn4 clamp"
+str_ev_up100_cur:    .asciz "ed_view: up100 clamp"
+str_ev_end0:         .asciz "ed_view: move_end"
+str_ev_right_nl:     .asciz "ed_view: right across nl"
+str_ev_right_dc:     .asciz "ed_view: right dc"
+str_ev_left_nl:      .asciz "ed_view: left across nl"
+str_ev_left_dc:      .asciz "ed_view: left dc"
+str_ev_home0:        .asciz "ed_view: move_home"
+str_ev_d2_del_s:     .asciz "ed_view: d2 del last start"
+str_ev_d2_del_l:     .asciz "ed_view: d2 del last len"
+str_ev_scr_dn2:      .asciz "ed_view: scroll_lines +2"
+str_ev_scr_cur0:     .asciz "ed_view: scroll keeps cur_pos"
+str_ev_scr_off_above:.asciz "ed_view: cursor off-screen above"
+str_ev_scr_dn_max:   .asciz "ed_view: scroll_lines clamp max"
+str_ev_scr_up_min:   .asciz "ed_view: scroll_lines clamp min"
+str_ev_scol_r6:      .asciz "ed_view: scroll_cols +6"
+str_ev_scol_off_left:.asciz "ed_view: cursor off-screen left"
+str_ev_scol_clamp0:  .asciz "ed_view: scroll_cols clamp 0"
+str_ev_ev_vcol3:     .asciz "ed_view: ensure_visible vcol 3"
+str_ev_ev_vis1:      .asciz "ed_view: ensure_visible vis"
+str_ev_ev_row0:      .asciz "ed_view: ensure_visible row 0"
+str_ev_ev_col4:      .asciz "ed_view: ensure_visible col 4"
+str_ev_ev_vcol1:     .asciz "ed_view: ensure_visible vcol 1"
+str_ev_ev_top_l3:    .asciz "ed_view: ensure_visible top L3"
+str_ev_ev_l5_vis:    .asciz "ed_view: ensure_visible L5 vis"
+str_ev_ev_l5_row:    .asciz "ed_view: ensure_visible L5 row 2"
+str_ev_ev_l5_col:    .asciz "ed_view: ensure_visible L5 col 0"
+str_ev_ev_san_top:   .asciz "ed_view: ensure_visible sanitize top"
+str_ev_rr_next:      .asciz "ed_view: render next"
+str_ev_rr_has:       .asciz "ed_view: render has_next"
+str_ev_rr_g0:        .asciz "ed_view: render g0"
+str_ev_rr_g1:        .asciz "ed_view: render g1 TAB"
+str_ev_rr_g2:        .asciz "ed_view: render g2"
+str_ev_rr_g3:        .asciz "ed_view: render g3 CR"
+str_ev_rr_g4:        .asciz "ed_view: render g4 0x01"
+str_ev_rr_g5:        .asciz "ed_view: render g5 0x7F"
+str_ev_rr_g6:        .asciz "ed_view: render g6 pad"
+str_ev_rr_g7:        .asciz "ed_view: render g7 pad"
+str_ev_rr_hs0:       .asciz "ed_view: render hs2 b0"
+str_ev_rr_hs1:       .asciz "ed_view: render hs2 b1"
+str_ev_rr_hs3:       .asciz "ed_view: render hs2 b3"
+str_ev_rr_past0:     .asciz "ed_view: render past EOL"
+str_ev_rr_null_next: .asciz "ed_view: render null next"
+str_ev_rr_null_has:  .asciz "ed_view: render null has_next"
+str_ev_canary_out:   .asciz "ed_view: out buffer canaries"
+
+
+/* ============================================================================
+ * BSS Scratch Buffers
+ * ============================================================================ */
+.section .bss
+.balign 4
+ed_ut_tbuf:
+    .space  TBUF_SIZE
+.balign 4
+ed_ut_view:
+    .space  ED_VIEW_SIZE
+.balign 4
+ed_ut_text_mem:
+    .space  ED_UT_TEXT_CAP
+.balign 4
+ed_ut_hist_mem:
+    .space  ED_UT_HIST_CAP
+
+TEST_GUARDED_BUF ed_ut_out, ED_UT_OUT_CAP
