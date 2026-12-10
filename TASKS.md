@@ -26,18 +26,45 @@ Short-term feature and tooling additions:
 
 ---
 
-## TEXT_EDITOR: Oasis32 Text Editor
+## TEXT_EDITOR: Oasis32 Text Editor (`ed`)
 
-A DOS executable (`disks/dos/install/`) built on top of `oasis32_textbuf` (`lib/textbuf/README.md`, `help textbuf-api`), using only public BIOS, DOS, and `lib/` ABIs.
+A DOS executable (`disks/dos/install/ed/`, installed as `/dos/bin/ed`, 392 KB executable RAM window) built on top of `oasis32_textbuf` (`lib/textbuf/README.md`, `help textbuf-api`), using only public BIOS, DOS, and `lib/` ABIs.
+
+### UX & Behavior Spec (In Progress)
+* **Screen layout (80×60 text mode):**
+  * Rows `0..57`: 58-row editable text viewport.
+  * Row `58`: reverse-video status/separator bar — normally displays filename (plus dirty indicator) and cursor row/col; temporarily displays command feedback, cleared on the next keypress.
+  * Row `59`: 1-row command prompt.
+* **Line rendering & special characters (v1):**
+  * **Horizontal scrolling (non-wrapping) for v1:** Each visual row is one logical line (`\n`-delimited), with `view_col` auto-scrolling horizontally to keep the cursor in view (avoids `col == 80` wrap-pending / visual-vs-logical-row ambiguity; character wrapping can be added later if desired).
+  * **Single-cell glyphs (1:1 byte-to-column):** `\n` ends a line; `\t` (`0x1A`), `\r` (`0x19`), and other non-printable bytes (`?`) render as single-cell glyphs matching `page`.
+* **RAM budget (easily tunable compile-time constants):**
+  * Initial split out of 392 KB executable RAM: **256 KB text slab** + **64 KB undo/redo history ring** (~72 KB remaining for code, clipboard, scratch, and stack).
+* **Interaction model ("instantaneous ops in editor, command-then-Enter in command bar"):**
+  * Minimize modifier chording and special modes.
+  * **Tap Left Ctrl** (press + release with no intervening key) toggles focus between the edit panel and the command bar; the blinking hardware cursor moves to the active panel (no placeholder cursor in the inactive panel for now). Partial command-bar input is preserved when toggling focus away.
+  * Short verbs (`s`, `q`, `dl`, etc.) and parameterized commands (`gl 55`, `f <pattern>`) share the uniform `tap L-Ctrl → command [args] → Enter` flow.
+  * *Open to experiment:* whether `Enter` on a command auto-returns focus to the edit panel or leaves focus in the command bar.
+* **Edit-window controls:**
+  * Typing, Enter, Backspace, Delete; standard navigation (arrows, Home/End, Page Up/Down).
+  * Selection via light Shift-chording (`Shift+Arrows`, `Shift+Home/End`, etc.), rendered in reverse video (stays visible while command bar has focus).
+  * Modified cursor keys (initial experiment): `Alt+Left` = undo, `Alt+Right` = redo, `Alt+Up` = previous search match, `Alt+Down` = next search match (moving cursor to and selecting the match for the most recent `f <pattern>`).
+  * Keyboard-first; mouse support deferred to a later milestone.
+* **File lifecycle (single-file, like `fontedit`):**
+  * Target filename passed on the command line and fixed for the session (no file switching or multi-buffer).
+  * Existing regular file → loads for editing; non-existent file in an existing directory → starts empty and creates on save; non-editable target (directory, missing parent dir, etc.) → fails before entering fullscreen GUI.
 
 ### Architectural Guardrails (from `oasis32_textbuf`)
 * Keep UI state (cursor, selection, viewport) outside the undo-managed arena; call `tbuf_checkpoint(buf, cur_pos)` only at top-level UI action boundaries; snap/scroll to `out_curspos` returned by `tbuf_undo` / `tbuf_redo`.
 * Stay forward-compatible with a future disk-paged backing store: handle `< 0` (`ERR_IO`) on reads and undo/redo, anchor the viewport locally with `tbuf_peek_chunk` (avoid scanning from byte `0`), and gate edits on `TBUF_ERR_NO_SPACE`.
 
-### Design & Implementation TODOs
-- [ ] **Spec editor UX, keybindings, screen layout, and file lifecycle** (open/save/new/dirty flag, scrolling, selection, find, status bar, RAM budget for text slab + history ring).
-- [ ] **Decompose pure editor state/view logic for Tier 1 RAM unit testing** before wiring to BIOS/DOS I/O and VRAM rendering.
-- [ ] **Implement, test, and document the editor** (including `docs/helpfiles/` entry and `commands.txt` / `toc.txt` updates).
+### Implementation Milestones (Proposed)
+- [ ] **Milestone 1 — Pure viewport & line-navigation core (Tier 1 unit-tested):** Decompose `tbuf`-backed line/column navigation (line start/end, prev/next line, `desired_col`, viewport scroll clamping anchored at `top_pos`, and whole-line byte range query) with zero BIOS/DOS/VRAM dependencies and full Tier 1 RAM tests.
+- [ ] **Milestone 2 — Interactive `textbuf` prototype MVP (no status/command bar yet):** Minimal fullscreen DOS executable wiring Milestone 1 + `oasis32_textbuf` with upfront file validation/load, typing/Enter/Backspace/Delete, arrows/Home/End/PgUp/PgDn, `Alt+Left`/`Alt+Right` undo/redo, and temporary prototype keys (e.g., `F2` delete-whole-line, `F5` save, `Esc` quit) to interactively validate `textbuf` on hardware.
+- [ ] **Milestone 3 — Status bar, command bar & tap-Left-Ctrl focus:** Extract & Tier-1-test the Left-Ctrl tap state machine, 1-row command-bar line editor (preserving draft on focus toggle) + command parser, and 80-byte status-bar formatter; wire rows `0..57` / `58` / `59` and core commands (`s`, `q`/`q!`, `gl <line>`, `dl`); test `Enter` focus-return behavior.
+- [ ] **Milestone 4 — Selection & clipboard:** Add `sel_anchor` + `Shift+Nav` selection (reverse-video highlight), selection-replacing edits (single `tbuf_checkpoint` batch), in-RAM clipboard, and `c`/`x`/`v` commands with Tier 1 tests.
+- [ ] **Milestone 5 — Find & match navigation:** Extract & Tier-1-test forward/backward `tbuf_peek_chunk` pattern search; wire `f <pattern>` and `Alt+Up` / `Alt+Down` match navigation + selection.
+- [ ] **Milestone 6 — Docs & polish:** Finalize RAM budget/edge cases, add `docs/helpfiles/` entry, and update `commands.txt` / `toc.txt`. *(Mouse support deferred to a future milestone.)*
 
 ---
 
