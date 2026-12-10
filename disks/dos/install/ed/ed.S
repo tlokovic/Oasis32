@@ -295,11 +295,21 @@ _start:
     sw      zero, 0(t0)
     or      s0, s0, t1                          /* redraw if focus toggled OR msg cleared */
 
+    /* Esc acts identically to `q` from either panel (clears cmd, quits if clean,
+     * else displays dirty-quit message and returns focus to edit panel) */
+    li      t0, KEY_ESC
+    beq     s2, t0, .Lact_esc_quit
+
     /* Dispatch by active panel focus */
     la      t0, ed_focus
     lw      t0, 0(t0)
     bnez    t0, .Lcmd_dispatch
     j       .Ledit_dispatch
+
+.Lact_esc_quit:
+    la      a0, ed_cmd
+    call    ed_cmd_clear
+    j       .Lcmd_do_quit
 
 .Lact_toggle_focus:
     la      t0, ed_status_msg
