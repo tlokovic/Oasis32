@@ -22,7 +22,18 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 Short-term feature and tooling additions:
 
-*(None currently.)*
+### Scheme Interpreter — Stage 1: Heap & Cheney GC (see `docs/future/SchemeInterpreter.md`)
+- [ ] **Define value-tag & heap-header constants (`scm_val.h`):** Pure `#define` constants (usable in `.S`) for 3-bit low tags (`xx0` 31-bit signed fixnum, `001` Pair, `011` Heap Object, `101` Immediate, `111` GC forwarding), immediates (`'()`, `#f`, `#t`, `#<void>`, `#<eof>`, `#<unbound>`, char, primitive), and Heap Object headers (`bit 7 = 1`, `bit 6 = P` raw-vs-traced, subtypes for String, Bytevector, Port, Vector, Symbol, Closure, SrcLoc, Module).
+- [ ] **Implement semi-space heap state & bump allocators (`scm_gc`):**
+  - `scm_gc_init(ctx, heap_base, heap_size, roots_ptr, roots_count, cstack_base)` splitting the caller-provided arena into two 8-byte-aligned semi-spaces (`from-space` / `to-space`).
+  - `scm_alloc_pair(ctx, car, cdr)` (8 B, no header) and `scm_alloc_obj(ctx, subtype, len)` (8-byte aligned; String `align8(4 + len + 1)` with trailing NUL, Bytevector `align8(4 + len)`, traced objects `align8(4 + 4*n)`).
+  - Trigger `scm_gc_collect` on semi-space exhaustion; return clean OOM error if still insufficient after collection.
+- [ ] **Implement Cheney semi-space copying collector (`scm_gc_collect`):**
+  - Evacuate fixed root block + active control stack `[cstack_base, cstack_ptr)`, rewrite root slots in place, and run O(1)-stack linear `scan` over `to-space` using word-0 invariants (`(w0 & 7) == 7` forwarded, `(w0 & 0x87) == 0x85` headered object vs. 8-byte Pair, `bit 6` traced vs. raw payload).
+  - Preserve object identity (`eq?`) across copies via forwarding pointers; swap semi-spaces on completion.
+- [ ] **Add Tier 1 RAM unit tests (`scm_gc_test.S` in `disks/test_suite`):**
+  - Alignment, tag/header invariants, and allocation of pairs, strings (including trailing NUL), bytevectors, vectors, symbols, closures, `SrcLoc`, and `Module` objects.
+  - GC correctness: unreachable garbage reclaimed, roots updated in place, shared DAG nodes preserve `eq?` identity, cyclic structures (`set-cdr!`) terminate cleanly, mixed pairs + raw + traced objects scan accurately, repeated collections flip semi-spaces cleanly, and OOM returns cleanly when live set exceeds half-heap.
 
 ---
 
