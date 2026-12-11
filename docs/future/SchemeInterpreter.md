@@ -134,25 +134,32 @@ Three word-0 invariants hold simultaneously:
   - **Read / syntax errors:** Tracked directly by the buffered reader (`file_id`, `line`, `col` in `.bss`)—exact, 0 heap cost.
   - **Runtime errors & backtraces:** The reader wraps parsed list forms in 16-byte `SrcLoc` objects (`expr`, `packed_loc = (file_id << 20) | line`, supporting up to 1,024 files × 1,048,575 lines). `eval` updates `cur_loc` and unwraps `SrcLoc` transparently; saving `cur_loc` in call frames on the control stack yields a `file:line` backtrace on fatal errors. `quote` strips `SrcLoc` wrappers so quoted data and runtime `cons` cells stay pure 8-byte Pairs.
 
+### 3.6 Scheme Language Subset (v1)
+- **Special Forms:** `quote` (`'x`), `define` (variable + function shorthand), `lambda` (fixed + rest args), `if`, `cond` (with `else`), `case` (with `else`), `and`, `or`, `begin`, `set!`, `let` (including **named `let`** for TCO loops), `let*`, `letrec`.
+- **Deferred from v1:** macros, `call/cc`, `quasiquote`, `do`.
+- **Strings:** **Immutable** in v1 (`symbol->string` can return a symbol's internal `name_str` directly with zero copying).
+- **Core Builtins:**
+  - *Pairs & Lists:* `cons`, `car`, `cdr`, `set-car!`, `set-cdr!`, `list`, `length`, `append`, `reverse`, `list-ref`, `list-tail`, `memq`/`member`, `assq`/`assoc`.
+  - *Higher-Order:* `apply`, `map`, `for-each`.
+  - *Predicates & Equality:* `eq?`, `eqv?`, `equal?`, `not`, `null?`, `pair?`, `boolean?`, `integer?`, `symbol?`, `char?`, `string?`, `vector?`, `bytevector?`, `procedure?`, `port?`, `eof-object?`.
+  - *Arithmetic (31-bit signed):* `+`, `-`, `*`, `quotient`, `remainder`, `modulo`, `=`, `<`, `>`, `<=`, `>=`, `zero?`, `abs`, `min`, `max`.
+  - *Bitwise:* `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shl`, `bit-shr` (logical), `bit-ashr` (arithmetic).
+  - *Strings & Chars:* `string-length`, `string-ref`, `substring`, `string-append`, `string=?`, `string<?`, `string->list`, `list->string`, `string->symbol`, `symbol->string`, `number->string`, `string->number`, `char=?`, `char<?`, `char->integer`, `integer->char`.
+  - *Vectors & Bytevectors (mutable):* `make-vector`, `vector`, `vector-length`, `vector-ref`, `vector-set!`, `make-bytevector`, `bytevector-length`, `bytevector-u8-ref`, `bytevector-u8-set!`.
+  - *Output & Diagnostics:* `display`, `write`, `newline`, `error`.
+
 ---
 
 ## 4. Open Questions
 
 These areas are intentionally left open to be designed in stages before writing tasks in `TASKS.md`:
 
-### 4.1 Scheme Language Subset & Syntax
-- **Special Forms:** Exact v1 set (`define`, `lambda`, `if`, `cond`, `case`, `let`, `let*`, `letrec`, `and`, `or`, `begin`, `set!`, `quote`, `quasiquote`/`unquote`, `do`?).
-- **Standard Library Builtins:** Exact core procedures (list ops, higher-order `map`/`for-each`/`apply`, predicates, `eq?`/`eqv?`/`equal?`, string/char/vector/bytevector ops, bitwise ops for hardware/graphics work).
-- **Macros:** None in v1 (keep it lean), or a minimal macro facility later?
-- **String Mutability:** Mutable (`string-set!`) or immutable strings?
-- **Continuation / `call/cc`:** Explicitly out of scope for v1, or worth keeping the CEK door open?
-
-### 4.2 File Loading, Imports & CLI Contract
+### 4.1 File Loading, Imports & CLI Contract
 - **Invocation & CLI:** `scheme <file.scm> [args...]` — how command-line arguments are exposed to the script (e.g., `(command-line)`).
 - **Import / Load Semantics:** `(load "path.scm")` (simple top-level eval) vs. `(import ...)` with load-once guards and/or namespaces; path resolution rules (relative to importing file vs. CWD vs. a library search path like `/dos/lib/scheme`).
 - **Source Streaming & Memory:** Streaming `.scm` files through a small buffered reader (e.g., `lib/bufio` or a 1–4 KB read buffer) one top-level datum at a time so large source files do not need to be read entirely into RAM as a string.
 
-### 4.3 Oasis32 BIOS & DOS ABI Surface
+### 4.2 Oasis32 BIOS & DOS ABI Surface
 - **Naming & Ergonomics:** Conventions for Oasis32 bindings (e.g., `dos-puts`, `video-vsync`, `key-poll`, `file-open` vs. `oasis:*` prefix) and how negative BIOS/DOS error codes map to Scheme (`#f`, error symbols, or `(ok . val)` / `(err . code)`).
 - **v1 Binding Scope:** Which subsystems to wrap in v1:
   - DOS console & response input (`DOS_CONSOLE_PUTS`, `DOS_CONSOLE_CLEAR`, `DOS_RESPONSE_*`, `DOS_SET_GUI_ENABLED`, `DOS_GET_CWD`/`DOS_SET_CWD`)
@@ -163,5 +170,5 @@ These areas are intentionally left open to be designed in stages before writing 
   - Time, Audio, LEDs, Serial
 - **Resource Cleanup on Exit:** Ensuring open `oafs_file` ports are flushed/closed and DOS GUI state is cleanly restored on both normal exit and runtime error.
 
-### 4.4 Module Decomposition & Testing Strategy
+### 4.3 Module Decomposition & Testing Strategy
 - **Unit-Testable Seams:** Identifying which pieces should be built and unit-tested independently in RAM (under `disks/test_suite`) before wiring into the DOS executable—e.g., Cheney GC + allocator, S-expression reader/lexer, symbol interner, and core evaluator.
