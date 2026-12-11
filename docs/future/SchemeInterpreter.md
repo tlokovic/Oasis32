@@ -100,6 +100,7 @@ Three word-0 invariants hold simultaneously:
 | `0x25` | `#<eof>` | End-of-file sentinel |
 | `(ch << 8) \| 0x2D` | Character | 8-bit ASCII / CP437 byte |
 | `(id << 8) \| 0x35` | Built-in Primitive | Jump-table index; 0 heap cost for all builtins & BIOS/DOS wrappers |
+| `0x3D` | `#<unbound>` | Sentinel for uninitialized `Symbol.global_val` slots |
 
 #### Pairs (`tag = 001`) — 8 Bytes, No Header
 - Word 0 (`-1(p)`): `car`
@@ -112,12 +113,26 @@ Three word-0 invariants hold simultaneously:
 | **Raw (`0`)** | `1`: **Bytevector** | `len` raw mutable bytes | `align8(4 + len)` | Contiguous buffer for `oafs_file_read`/`write`, framebuffer/sprite blits, binary data. |
 | **Raw (`0`)** | `2`: **Port / File** | Handle index (4 B) | `8 B` | Indexes a small fixed `.bss` table of open `oafs_file` contexts (e.g., 4–8 slots) so `oafs_file` structs stay outside the copying heap and can be closed on exit. |
 | **Traced (`1`)** | `0`: **Vector** | `n` tagged 32-bit values | `align8(4 + 4*n)` | O(1) indexed arrays (`make-vector`, `vector-ref`, `vector-set!`). |
-| **Traced (`1`)** | `1`: **Symbol** | `name_str` (1 word) | `8 B` | Interned; `eq?` is a single register comparison. |
+| **Traced (`1`)** | `1`: **Symbol** | `name_str`, `global_val` (2 words) | `16 B` | Interned (`eq?` is a single compare); `global_val` provides O(1) global lookup without a second hash table. |
 | **Traced (`1`)** | `2`: **Closure** | `params`, `body`, `env` (3 words) | `16 B` | Exact 8-byte multiple; captures lexical environment. |
+| **Traced (`1`)** | `3`: **SrcLoc** | `expr`, `packed_loc` (2 words) | `16 B` | Reader-only wrapper around parsed list forms; `packed_loc` is a 31-bit fixnum `(file_id << 20) \| line`. |
 
 ### 3.4 Symbol Interning & Numbers
 - **Symbol Interning:** Rooted Scheme Vector hash table (e.g., 64–128 buckets of symbol lists) traced directly by Cheney GC—zero special-case GC code.
 - **Numbers (v1):** **31-bit signed fixnums only** (no floats, no bignums, no boxed 32-bit ints for now). For `BIOS_TIME_GET_US` (unsigned 32-bit microseconds), expose `(time-ms)` (wraps every ~12.4 days in 31 bits) and/or 30-bit wrapping `(time-us)` (wraps every ~17.8 min).
+
+### 3.5 Evaluator Architecture, Environments & Error Handling
+- **Evaluator:** **Tree-walker** operating directly on GC-heap S-expressions (no bytecode compiler in v1).
+- **Iterative CEK Loop & TCO:** `eval` runs as a flat iterative loop over a fixed root set (`expr`, `env`, `val`, etc.) backed by a **dedicated 4–8 KB control stack in `.bss`** (outside the semi-space, scanned by Cheney as GC roots).
+  - Tail calls overwrite `expr`/`env` and loop without pushing a frame → **100% proper TCO** with zero RISC-V `sp` growth and zero heap allocation churn for eval frames.
+  - Explicit bounds check on `cstack_ptr` catches stack overflow cleanly as a fatal error.
+- **Environments:**
+  - **Local lexical frames (`lambda`, `let`):** Linked list of `(sym . val)` pairs. Linear search uses single-instruction `beq` on interned symbols; `set!` mutates the binding's `cdr` in place.
+  - **Globals (`define` + built-in primitives):** Stored directly in each `Symbol`'s `global_val` slot (initialized to `#<unbound>`). Global lookup after checking the small local chain is **O(1)** (one `lw`), top-level `define`/`set!` is one `sw`, and builtins consume zero cons cells.
+- **Fatal Errors & Source Locations:**
+  - **Die-right-away fatal errors for v1** (no exceptions/handlers): print the error and backtrace via `DOS_CONSOLE_PUTS`, close open `oafs_file` handles in the `.bss` port table, restore the saved `_start` `sp`/`ra`, and return `a0 = 1` to DOS (which restores the UI automatically).
+  - **Read / syntax errors:** Tracked directly by the buffered reader (`file_id`, `line`, `col` in `.bss`)—exact, 0 heap cost.
+  - **Runtime errors & backtraces:** The reader wraps parsed list forms in 16-byte `SrcLoc` objects (`expr`, `packed_loc = (file_id << 20) | line`, supporting up to 1,024 files × 1,048,575 lines). `eval` updates `cur_loc` and unwraps `SrcLoc` transparently; saving `cur_loc` in call frames on the control stack yields a `file:line` backtrace on fatal errors. `quote` strips `SrcLoc` wrappers so quoted data and runtime `cons` cells stay pure 8-byte Pairs.
 
 ---
 
@@ -125,25 +140,19 @@ Three word-0 invariants hold simultaneously:
 
 These areas are intentionally left open to be designed in stages before writing tasks in `TASKS.md`:
 
-### 4.1 Evaluator Architecture & Execution Model
-- **Tree-walker vs. Bytecode VM:** Explicit-stack / CEK tree-walking evaluator vs. compiling S-expressions to a compact bytecode VM? (Trade-off: tree-walker is faster to bring up and simpler to debug; bytecode VM reduces AST memory footprint and speeds up hot loops.)
-- **Tail-Call Optimization (TCO):** Exact continuation/stack representation (e.g., heap-allocated continuation chain vs. dedicated RAM value/frame stack).
-- **Environment Representation:** Simple association-list frames `((sym . val) ...)` (simplest; `set!` is `set-cdr!`) vs. indexed frame vectors.
-- **Error Handling & Diagnostics:** How syntax/runtime errors report file/line context and unwind cleanly (especially once `DOS_SYS_EXIT` or an interpreter error trampoline is in place).
-
-### 4.2 Scheme Language Subset & Syntax
+### 4.1 Scheme Language Subset & Syntax
 - **Special Forms:** Exact v1 set (`define`, `lambda`, `if`, `cond`, `case`, `let`, `let*`, `letrec`, `and`, `or`, `begin`, `set!`, `quote`, `quasiquote`/`unquote`, `do`?).
 - **Standard Library Builtins:** Exact core procedures (list ops, higher-order `map`/`for-each`/`apply`, predicates, `eq?`/`eqv?`/`equal?`, string/char/vector/bytevector ops, bitwise ops for hardware/graphics work).
 - **Macros:** None in v1 (keep it lean), or a minimal macro facility later?
 - **String Mutability:** Mutable (`string-set!`) or immutable strings?
 - **Continuation / `call/cc`:** Explicitly out of scope for v1, or worth keeping the CEK door open?
 
-### 4.3 File Loading, Imports & CLI Contract
+### 4.2 File Loading, Imports & CLI Contract
 - **Invocation & CLI:** `scheme <file.scm> [args...]` — how command-line arguments are exposed to the script (e.g., `(command-line)`).
 - **Import / Load Semantics:** `(load "path.scm")` (simple top-level eval) vs. `(import ...)` with load-once guards and/or namespaces; path resolution rules (relative to importing file vs. CWD vs. a library search path like `/dos/lib/scheme`).
 - **Source Streaming & Memory:** Streaming `.scm` files through a small buffered reader (e.g., `lib/bufio` or a 1–4 KB read buffer) one top-level datum at a time so large source files do not need to be read entirely into RAM as a string.
 
-### 4.4 Oasis32 BIOS & DOS ABI Surface
+### 4.3 Oasis32 BIOS & DOS ABI Surface
 - **Naming & Ergonomics:** Conventions for Oasis32 bindings (e.g., `dos-puts`, `video-vsync`, `key-poll`, `file-open` vs. `oasis:*` prefix) and how negative BIOS/DOS error codes map to Scheme (`#f`, error symbols, or `(ok . val)` / `(err . code)`).
 - **v1 Binding Scope:** Which subsystems to wrap in v1:
   - DOS console & response input (`DOS_CONSOLE_PUTS`, `DOS_CONSOLE_CLEAR`, `DOS_RESPONSE_*`, `DOS_SET_GUI_ENABLED`, `DOS_GET_CWD`/`DOS_SET_CWD`)
@@ -154,5 +163,5 @@ These areas are intentionally left open to be designed in stages before writing 
   - Time, Audio, LEDs, Serial
 - **Resource Cleanup on Exit:** Ensuring open `oafs_file` ports are flushed/closed and DOS GUI state is cleanly restored on both normal exit and runtime error.
 
-### 4.5 Module Decomposition & Testing Strategy
+### 4.4 Module Decomposition & Testing Strategy
 - **Unit-Testable Seams:** Identifying which pieces should be built and unit-tested independently in RAM (under `disks/test_suite`) before wiring into the DOS executable—e.g., Cheney GC + allocator, S-expression reader/lexer, symbol interner, and core evaluator.
