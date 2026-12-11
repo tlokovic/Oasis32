@@ -154,30 +154,83 @@ Three word-0 invariants hold simultaneously:
 - **Command & Extension:** DOS executable named `scheme` (installed under `/dos/bin/scheme`), running `.scm` files: `scheme <file.scm> [args...]`.
 - **Arguments & Exit:** `(command-line)` returns `(script-path arg1 ...)` from DOS `argv[1..argc-1]`. Reaching EOF returns `0`; `(exit)` / `(exit code)` closes open ports and returns cleanly; fatal errors return `1`.
 - **Path Resolution:**
+  - Built-in virtual modules (`"oasis/*"`, e.g., `"oasis/dos"`, `"oasis/file"`) resolve directly in-memory (lazily instantiated and cached in `loaded_modules`, no stub files required).
   - Absolute paths (`/foo/bar.scm`) resolve from filesystem root via `lib/path`.
   - Relative paths search in order: (1) directory of the currently loading `.scm` file, (2) `/lib/scheme`, (3) `/dos/lib/scheme`.
-- **Load-Once Modules & Imports:**
-  - Every imported file is evaluated **once** and cached by canonical path in a rooted `loaded_modules` table (with a loading-in-progress marker to report circular imports cleanly).
-  - **`(import "path")`:** Binds the module's own top-level definitions into the importing scope (file-level or local `let`/`lambda`). **Non-transitive:** symbols that a module itself imported are not re-exported unless explicitly `define`d in that module.
-  - **`(import-as sym "path")`:** Binds `sym` to the `Module` object in the importing scope. `Module` objects are **callable** 1-argument lookup functions (`(m 'foo)`, `((m 'add) 1 2)`). Reader sugar like `m:foo` is deferred to post-v1.
+- **Load-Once Modules & Lexical Imports:**
+  - Every imported file or virtual module is evaluated/instantiated **once** and cached by canonical path/name in a rooted `loaded_modules` table (with a loading-in-progress marker to report circular imports cleanly).
+  - **`(import "path")`:** Special form that binds the module's own top-level definitions into the **calling lexical scope** (mutating only the current head frame—at file top-level, the `imported_bindings` frame; inside `let`/`lambda`, that local frame). **Non-transitive:** symbols that a module itself imported are not re-exported unless explicitly `define`d in that module.
+  - **`(import-as sym "path")`:** Special form that binds `sym` to the `Module` object in the **calling lexical scope**. `Module` objects are **callable** 1-argument lookup functions (`(m 'foo)`, `((m 'add) 1 2)`). Reader sugar like `m:foo` is deferred to post-v1.
 - **Streaming Reader & Single `oafs_disk`:** `.scm` files stream one top-level form at a time through a small per-level read buffer (512 B–1 KB, bounded nesting depth ~4–8) over one shared `oafs_disk` context in `.bss`.
+
+### 3.8 Oasis32 BIOS & DOS ABI Surface (`"oasis/*"` Virtual Modules)
+- **Virtual Module Organization:** Oasis32 system bindings are exposed as lazily instantiated `"oasis/*"` virtual modules rather than polluting the global namespace—usable via `(import-as dos "oasis/dos")` (`((dos 'puts) "hi\n")`) or `(import "oasis/dos")`. Modules can be implemented incrementally (starting with `oasis/dos`, `oasis/file`, and `oasis/time`).
+- **Cross-Cutting Conventions:**
+  - *Type/arity errors:* Fatal error with `file:line` backtrace.
+  - *Non-blocking polls (`try-read` etc.):* Return `#f` on `ERR_EMPTY` / `ERR_BUSY`.
+  - *Fallible I/O:* Return `#f` on error, with `(last-error)` returning the negative `ERR_*` / `OAFS_ERR_*` code.
+  - *Multi-value BIOS returns:* Return small lists (e.g., `(buttons x y)`, `(col row)`).
+  - *Cooperative DOS yielding:* While DOS GUI is enabled, `eval` automatically invokes `DOS_SYS_YIELD` every ~1,024 steps (plus explicit `yield`).
+  - *Safe exit cleanup:* Normal exit, `(exit code)`, and fatal errors all close open `oafs_file` ports in the `.bss` table before returning to DOS (which restores the UI automatically).
+  - *Omitted for safety:* Raw `BIOS_DISK_WRITE` / `BIOS_DISK_INIT` and `BIOS_SYS_SET_OS_ECALL_HANDLER`.
+- **Planned Virtual Modules:**
+  - **`"oasis/dos"`:** `puts`, `clear`, `yield`, `gui-set!`, `busy-prompt!`, `prompt`, `response-set!`, `response-read`, `response-try-read`, `cwd`, `cd`, `last-error` (`display`/`write`/`newline` also route to `DOS_CONSOLE_PUTS` by default).
+  - **`"oasis/file"`:** `open` (`'read`/`'write`/`'append`), `close`, `read-bytes`, `read-line`, `write`, `exists?`, `size`, `delete`, `rename`, `dir-list`, `mkdir` (over the single shared `oafs_disk`).
+  - **`"oasis/time"`:** `ms` (31-bit wrapping ms from 64-bit `BIOS_TIME_US`), `us` (30-bit wrapping µs), `sleep-ms` (yields cooperatively when DOS UI is enabled).
+  - **`"oasis/video"`:** `vsync`, `frame-count`, `ctrl-set!`, `reset-font`, `text-clear`, `text-put-char`, `text-puts`, `text-cursor-set!`, `text-cursor-state!`.
+  - **`"oasis/fb"`:** `clear`, `pixel!`, `pixel?`, `line!`, `rect!`, `blit!`.
+  - **`"oasis/sprite"`:** `set!`, `load-pat!`.
+  - **`"oasis/input"`:** `key-read`, `key-try-read` (returns `(keycode mods pressed? char-or-#f)` or `#f`), `key-flush`, `mouse-state`, `mouse-pos-try-read`, `mouse-button-try-read`, `mouse-set-pos!`.
+  - **`"oasis/hw"` *(or separate `audio`/`led`/`serial`)*:** `audio-tone`, `led-set!`, `led-get`, and optionally `serial-read` / `serial-try-read` / `serial-write`.
+
+### 3.9 Module Decomposition & Testing Strategy
+Following Oasis32's **Reliability/Testability > Code Size** priority, the interpreter separates a **100% RAM-testable pure core** (zero BIOS/DOS/OAFS dependencies, testable in `disks/test_suite`) from a **thin DOS/BIOS shell**:
+
+```
+Pure Core (RAM Unit-Testable in disks/test_suite)
+  +------------------+     +------------------+     +------------------+
+  |  1. scm_gc       | <-- |  2. scm_sym /    | <-- |  3. scm_read     |
+  |  Cheney GC,      |     |     scm_print    |     |  streaming S-expr|
+  |  tagged values,  |     |  intern table,   |     |  parser via byte |
+  |  root stack      |     |  sink-based fmt  |     |  callback + loc  |
+  +------------------+     +------------------+     +------------------+
+           ^                                                  ^
+           |               +------------------+               |
+           +-------------- |  4. scm_eval +   | --------------+
+                           |     scm_prim     |
+                           |  CEK loop, TCO,  |  (pluggable hooks:
+                           |  envs, core      |   output sink, loader,
+                           |  builtins, mods  |   yield callback)
+                           +------------------+
+                                    ^
+Thin DOS / BIOS Glue (disks/dos/install/scheme/)
+  +--------------------------------------------------------------------+
+  |  5. DOS entry (argv/exit), shared oafs_disk + port table,          |
+  |     streaming oafs reader, lib/path resolver, DOS_CONSOLE_PUTS,    |
+  |     periodic DOS_SYS_YIELD, and "oasis/*" virtual modules          |
+  +--------------------------------------------------------------------+
+```
+
+- **`scm_gc`:** Semi-space allocator, root-block + control-stack tracing, forwarding invariants, cyclic structures (`set-cdr!`), mixed object sizes, and OOM handling.
+- **`scm_sym` / `scm_read` / `scm_print`:** Driven in tests by an in-RAM string byte-source and output buffer; verifies interning across GC, syntax edge cases, `SrcLoc` line/col tracking, and syntax error reporting.
+- **`scm_eval` / `scm_prim`:** Driven in tests by an in-RAM mock module loader; verifies closures, 100k+ iteration TCO loops across multiple GCs, `letrec`, `case`, lexical `import`/`import-as`, non-transitivity, and `file:line` runtime backtraces before touching SD or DOS.
 
 ---
 
-## 4. Open Questions
+## 4. Staged Implementation Roadmap (for `TASKS.md`)
 
-These areas are intentionally left open to be designed in stages before writing tasks in `TASKS.md`:
+1. **Stage 1 — Heap & Cheney GC (`scm_gc`):** 3-bit value representation, semi-space allocator/collector, root block + control stack scanning, and RAM unit tests.
+2. **Stage 2 — Interner, Reader & Printer (`scm_sym`, `scm_read`, `scm_print`):** Rooted hash-vector symbol table, streaming S-expression reader with `SrcLoc` and `file:line:col` syntax errors, sink-based `display`/`write`, and RAM unit tests.
+3. **Stage 3 — CEK Evaluator & Core Builtins (`scm_eval`, `scm_prim`):** Iterative CEK loop with TCO, local + module environments, v1 special forms (`define`, `lambda`, `if`, `cond`, `case`, `let`/`let*`/`letrec`, `import`/`import-as`, etc.), core math/bitwise/list/string/vector/bytevector builtins, fatal error backtraces, and RAM unit + GC-stress tests.
+4. **Stage 4 — `scheme` DOS Executable & Core Virtual Modules:** DOS `OAEX` wrapper (`/dos/bin/scheme`), `argv`/`exit`, shared `oafs_disk` + `.bss` port table, streaming `oafs` file loader, path resolution, cooperative `DOS_SYS_YIELD`, and initial `"oasis/dos"`, `"oasis/file"`, `"oasis/time"` virtual modules.
+5. **Stage 5 — Full Hardware Virtual Modules & Docs:** `"oasis/video"`, `"oasis/fb"`, `"oasis/sprite"`, `"oasis/input"`, `"oasis/hw"`, demo `.scm` programs, and `docs/helpfiles/scheme.txt` (+ `toc.txt` / `commands.txt`).
 
-### 4.1 Oasis32 BIOS & DOS ABI Surface
-- **Naming & Ergonomics:** Conventions for Oasis32 bindings (e.g., `dos-puts`, `video-vsync`, `key-poll`, `file-open` vs. `oasis:*` prefix) and how negative BIOS/DOS error codes map to Scheme (`#f`, error symbols, or `(ok . val)` / `(err . code)`).
-- **v1 Binding Scope:** Which subsystems to wrap in v1:
-  - DOS console & response input (`DOS_CONSOLE_PUTS`, `DOS_CONSOLE_CLEAR`, `DOS_RESPONSE_*`, `DOS_SET_GUI_ENABLED`, `DOS_GET_CWD`/`DOS_SET_CWD`)
-  - Cooperative yielding (`DOS_SYS_YIELD` — automatic every N eval steps so scrollback/spinner stay responsive, plus explicit `(dos-yield)`?)
-  - Filesystem (`oafs` open/read/write/close/stat/dir listing)
-  - Video & Graphics (`BIOS_VIDEO_WAIT_VSYNC`, `VIDEO_CTRL`, `TEXT_BUF`/`TEXT_ATTR`, `FRAMEBUF` pixel/blit helpers, `SPRITE_OAM`/`SPRITE_PAT`)
-  - Input (`BIOS_INPUT_*` keyboard & mouse queues)
-  - Time, Audio, LEDs, Serial
-- **Resource Cleanup on Exit:** Ensuring open `oafs_file` ports are flushed/closed and DOS GUI state is cleanly restored on both normal exit and runtime error.
+---
 
-### 4.2 Module Decomposition & Testing Strategy
-- **Unit-Testable Seams:** Identifying which pieces should be built and unit-tested independently in RAM (under `disks/test_suite`) before wiring into the DOS executable—e.g., Cheney GC + allocator, S-expression reader/lexer, symbol interner, and core evaluator.
+## 5. Deferred / Post-v1 Ideas
+
+- `m:foo` reader sugar for `(m 'foo)` module member access.
+- Macros (`syntax-rules` or `define-macro`) and `quasiquote` (`` ` `` / `,` / `,@`).
+- First-class continuations (`call/cc`) via `.bss` control-stack capture/restore.
+- Optional non-moving GC swap (e.g., Mark-and-Sweep) behind the `scm_gc` seam if >160 KB of simultaneously live data is ever needed.
+- Boxed 32-bit integers, floats/fixed-point, or hash-table objects if workloads call for them.
