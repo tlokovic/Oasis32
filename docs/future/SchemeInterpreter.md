@@ -1,0 +1,158 @@
+# Oasis32 Scheme Interpreter — Design & Architecture Notes
+
+**Checkpointable Design Document for an On-Machine Scheme Interpreter under `Oasis32 DOS`**
+
+This document captures the goal, high-level architecture, agreed design decisions, and open questions for a Scheme interpreter running natively on Oasis32. It is intended as a living design checkpoint to be refined before breaking implementation work into staged tasks in `TASKS.md`.
+
+---
+
+## 1. The Goal & Context
+
+With an interactive text editor (`ed`, see `docs/helpfiles/ed.txt`) now working on Oasis32, the long-term self-hosting roadmap in `docs/future/SelfHosting.md` calls for a bespoke RV32 assembler and medium-level compiled language. Designing those two tools carefully will take time.
+
+In the meantime, a native **Scheme interpreter** provides an immediate, expressive, on-machine programming language for Oasis32—without being blocked on building the assembler first.
+
+### System Envelope (under `Oasis32 DOS`)
+
+| Resource | Specification | Scheme Interpreter Implication |
+| :--- | :--- | :--- |
+| **CPU** | 126 MHz `RV32IMAC_Zifencei` (hw `mul`/`div`) | Ample speed for tree-walking or bytecode interpretation; GC pauses are a few milliseconds. |
+| **User RAM (TPA)** | **392 KB** (`0x2001_0000`–`0x2007_1FFF`) | After interpreter code, static buffers (`oafs_disk`, I/O), and stack reserve, **~300–340 KB** remains for the heap. |
+| **Stack** | Grows down from `0x2007_2000`, **no hardware guard** | Tail-Call Optimization (TCO) / explicit evaluator stack is essential so Scheme loops do not overflow `sp`. |
+| **Alignment** | `lw`/`sw` require 4-byte alignment (else trap) | 8-byte aligned heap allocations satisfy RV32 rules and yield 3 free low tag bits. |
+| **Syscalls** | Synchronous BIOS & DOS `ecall`s (no callbacks) | A moving GC cannot trigger mid-`ecall`, so passing heap string/bytevector pointers to `ecall`s is safe. |
+
+---
+
+## 2. High-Level Concept
+
+- **Execution Model:** A DOS executable (`OAEX`) that executes a `.scm` source file (with support for importing/loading other `.scm` files), rather than an interactive REPL.
+- **Language:** Standard Scheme syntax and core primitives (`cons`, `car`, `cdr`, `append`, arithmetic, `lambda`, closures, lexical scoping, etc.).
+- **System Integration:** Built-in Scheme procedures wrapping Oasis32's BIOS and DOS ABIs (console I/O, files, graphics/text/sprites, keyboard/mouse input, timers, audio, etc.), adapted to fit Scheme semantics cleanly.
+- **Strict Public-ABI Compliance:** Implemented as a normal DOS executable using only public BIOS/DOS ABIs and libraries (`include/abi/`, `lib/dos/include/dos_abi.h`, `lib/`).
+
+---
+
+## 3. Agreed Design Decisions
+
+### 3.1 Memory Management: Cheney Semi-Space Copying GC
+
+Scheme has no manual `free()`; cons cells, closures, and environment frames allocate continuously, so garbage collection is required rather than a bare `malloc`/`free`.
+
+- **Chosen Collector:** **Cheney's semi-space copying GC** over ~320 KB total heap (**~160 KB** `from-space`, **~160 KB** `to-space`).
+  - **Live capacity:** ~160 KB (~20,480 live cons pairs, or a mix of pairs, strings, vectors, closures, and symbols).
+  - **Why Cheney first:** Simplest allocator (~3–4 instruction bump pointer) and collector (~100–150 lines of RV32 assembly) for a heap mixing fixed-size pairs with variable-length strings, vectors, and bytevectors; zero fragmentation; **O(1) GC auxiliary stack** (no mark stack that could overflow Oasis32's unguarded stack); pause times of ~1–3 ms for typical live sets.
+  - **Swappable without lock-in:** User-facing Scheme semantics never expose raw addresses, and Cheney enforces the *strictest* root discipline (every live pointer across an allocation is rooted and reloaded). Isolating the heap behind a narrow seam (`gc_alloc_pair`, `gc_alloc_obj`, root block / root stack) makes switching to a non-moving collector (e.g., Mark-and-Sweep for ~300 KB live capacity) straightforward later if needed, without changing the reader, evaluator, or builtins.
+- **Root Discipline:** All live Scheme values across any allocation live in a known root set (fixed interpreter root block + explicit Scheme/root stack).
+
+### 3.2 Value Representation: 32-Bit Tagged Values (8-Byte Aligned Heap)
+
+Every Scheme value is a single 32-bit register word. All heap allocations are **8-byte aligned**, guaranteeing low bits `[2:0] == 000` on every raw heap address.
+
+| Low 3 Bits | Kind | Payload / Meaning |
+| :--- | :--- | :--- |
+| `xx0` (bit 0 = `0`) | **Fixnum** | 31-bit signed integer (`val >> 1`, range `-1,073,741,824` to `+1,073,741,823`) |
+| `001` (`1`) | **Pair (Cons)** | Pointer to 8-byte `{ car, cdr }` cell — **no header word** |
+| `011` (`3`) | **Heap Object** | Pointer to `{ header, payload... }` |
+| `101` (`5`) | **Immediate** | Non-pointer constants (`bit 7 = 0`, bits `[6:3]` = subtype, bits `[31:8]` = payload) |
+| `111` (`7`) | **GC Forward** | Forwarding pointer `(new_ptr \| 7)` written into word 0 during GC only; never visible to user code |
+
+#### RV32 & Cheney Bit-Layout Properties
+- **Zero-cost tag cancellation on loads/stores:** RV32 signed 12-bit byte offsets cancel pointer tags directly without masking:
+  - Pair (`tag = 1`): `lw a0, -1(s0)` loads `car`; `lw a1, 3(s0)` loads `cdr`.
+  - Heap Object (`tag = 3`): `lw t0, -3(s0)` loads `header`; `lw a0, 1(s0)` loads payload word 0.
+- **Unboxed fixnum arithmetic:** With `bit 0 = 0`, `add`, `sub`, and signed branches work directly on tagged values; `mul` shifts one operand right by 1 (`srai`), and `div` shifts the quotient left by 1 (`slli`). All Oasis32 Public RAM and Video RAM addresses (`0x2000_0000`–`0x2007_FFFF`) fit in positive 31-bit fixnums.
+- **Unambiguous word-0 dispatch during Cheney `scan`:** Reserving `bit 7 = 1` inside the `101` tag space exclusively for Heap Object headers lets `scan` walk a single mixed `to-space` linearly with no side tables:
+
+```
+Immediate value (tag 101, bit 7 = 0):
+ 31                         8   7   6..3   2..0
++----------------------------+---+------+------+
+|     payload (24 bits)      | 0 | sub  | 101  |
++----------------------------+---+------+------+
+
+Heap Object header (tag 101, bit 7 = 1):
+ 31                         8   7   6   5..3   2..0
++----------------------------+---+---+------+------+
+|   length / count (24 bits) | 1 | P | sub  | 101  |
++----------------------------+---+---+------+------+
+                               ^   ^     ^      ^
+                               |   |     |      +-- 101 (never 111 forwarding)
+                               |   |     +--------- 3-bit subtype (0..7 per class)
+                               |   +--------------- P: 0 = raw bytes (skip), 1 = tagged values (scan)
+                               +------------------- 1 = Header marker (disjoint from all Immediates)
+```
+
+Three word-0 invariants hold simultaneously:
+1. `(word0 & 7) == 7` iff **forwarded** (neither a live `car` nor a live `header` ever ends in `111`).
+2. `(word0 & 0x87) == 0x85` iff **Heap Object header**; otherwise the object at `scan` is an 8-byte **Pair**.
+3. Bit 6 (`P`) of the header tells `scan` in one test whether to trace `count` 32-bit payload words (`P = 1`) or skip raw bytes (`P = 0`).
+
+### 3.3 Type Table
+
+#### Immediates (`tag = 101`, `bit 7 = 0`) — 0 Heap Bytes
+| Encoding | Value | Notes |
+| :--- | :--- | :--- |
+| `0x05` | `'()` (nil) | Empty list |
+| `0x0D` | `#f` | Boolean false (single constant for truthiness test) |
+| `0x15` | `#t` | Boolean true |
+| `0x1D` | `#<void>` | Unspecified return value (`define`, `set!`, `display`, etc.) |
+| `0x25` | `#<eof>` | End-of-file sentinel |
+| `(ch << 8) \| 0x2D` | Character | 8-bit ASCII / CP437 byte |
+| `(id << 8) \| 0x35` | Built-in Primitive | Jump-table index; 0 heap cost for all builtins & BIOS/DOS wrappers |
+
+#### Pairs (`tag = 001`) — 8 Bytes, No Header
+- Word 0 (`-1(p)`): `car`
+- Word 1 (`+3(p)`): `cdr`
+
+#### Heap Objects (`tag = 011`, Header at `-3(p)`, Payload at `+1(p)`)
+| Class (`P`) | Subtype | Payload | Aligned Size | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Raw (`0`)** | `0`: **String** | `len` bytes + NUL | `align8(4 + len + 1)` | Trailing NUL allows passing `ptr + 1` directly to `DOS_CONSOLE_PUTS` and `oafs` path calls without copying. |
+| **Raw (`0`)** | `1`: **Bytevector** | `len` raw mutable bytes | `align8(4 + len)` | Contiguous buffer for `oafs_file_read`/`write`, framebuffer/sprite blits, binary data. |
+| **Raw (`0`)** | `2`: **Port / File** | Handle index (4 B) | `8 B` | Indexes a small fixed `.bss` table of open `oafs_file` contexts (e.g., 4–8 slots) so `oafs_file` structs stay outside the copying heap and can be closed on exit. |
+| **Traced (`1`)** | `0`: **Vector** | `n` tagged 32-bit values | `align8(4 + 4*n)` | O(1) indexed arrays (`make-vector`, `vector-ref`, `vector-set!`). |
+| **Traced (`1`)** | `1`: **Symbol** | `name_str` (1 word) | `8 B` | Interned; `eq?` is a single register comparison. |
+| **Traced (`1`)** | `2`: **Closure** | `params`, `body`, `env` (3 words) | `16 B` | Exact 8-byte multiple; captures lexical environment. |
+
+### 3.4 Symbol Interning & Numbers
+- **Symbol Interning:** Rooted Scheme Vector hash table (e.g., 64–128 buckets of symbol lists) traced directly by Cheney GC—zero special-case GC code.
+- **Numbers (v1):** **31-bit signed fixnums only** (no floats, no bignums, no boxed 32-bit ints for now). For `BIOS_TIME_GET_US` (unsigned 32-bit microseconds), expose `(time-ms)` (wraps every ~12.4 days in 31 bits) and/or 30-bit wrapping `(time-us)` (wraps every ~17.8 min).
+
+---
+
+## 4. Open Questions
+
+These areas are intentionally left open to be designed in stages before writing tasks in `TASKS.md`:
+
+### 4.1 Evaluator Architecture & Execution Model
+- **Tree-walker vs. Bytecode VM:** Explicit-stack / CEK tree-walking evaluator vs. compiling S-expressions to a compact bytecode VM? (Trade-off: tree-walker is faster to bring up and simpler to debug; bytecode VM reduces AST memory footprint and speeds up hot loops.)
+- **Tail-Call Optimization (TCO):** Exact continuation/stack representation (e.g., heap-allocated continuation chain vs. dedicated RAM value/frame stack).
+- **Environment Representation:** Simple association-list frames `((sym . val) ...)` (simplest; `set!` is `set-cdr!`) vs. indexed frame vectors.
+- **Error Handling & Diagnostics:** How syntax/runtime errors report file/line context and unwind cleanly (especially once `DOS_SYS_EXIT` or an interpreter error trampoline is in place).
+
+### 4.2 Scheme Language Subset & Syntax
+- **Special Forms:** Exact v1 set (`define`, `lambda`, `if`, `cond`, `case`, `let`, `let*`, `letrec`, `and`, `or`, `begin`, `set!`, `quote`, `quasiquote`/`unquote`, `do`?).
+- **Standard Library Builtins:** Exact core procedures (list ops, higher-order `map`/`for-each`/`apply`, predicates, `eq?`/`eqv?`/`equal?`, string/char/vector/bytevector ops, bitwise ops for hardware/graphics work).
+- **Macros:** None in v1 (keep it lean), or a minimal macro facility later?
+- **String Mutability:** Mutable (`string-set!`) or immutable strings?
+- **Continuation / `call/cc`:** Explicitly out of scope for v1, or worth keeping the CEK door open?
+
+### 4.3 File Loading, Imports & CLI Contract
+- **Invocation & CLI:** `scheme <file.scm> [args...]` — how command-line arguments are exposed to the script (e.g., `(command-line)`).
+- **Import / Load Semantics:** `(load "path.scm")` (simple top-level eval) vs. `(import ...)` with load-once guards and/or namespaces; path resolution rules (relative to importing file vs. CWD vs. a library search path like `/dos/lib/scheme`).
+- **Source Streaming & Memory:** Streaming `.scm` files through a small buffered reader (e.g., `lib/bufio` or a 1–4 KB read buffer) one top-level datum at a time so large source files do not need to be read entirely into RAM as a string.
+
+### 4.4 Oasis32 BIOS & DOS ABI Surface
+- **Naming & Ergonomics:** Conventions for Oasis32 bindings (e.g., `dos-puts`, `video-vsync`, `key-poll`, `file-open` vs. `oasis:*` prefix) and how negative BIOS/DOS error codes map to Scheme (`#f`, error symbols, or `(ok . val)` / `(err . code)`).
+- **v1 Binding Scope:** Which subsystems to wrap in v1:
+  - DOS console & response input (`DOS_CONSOLE_PUTS`, `DOS_CONSOLE_CLEAR`, `DOS_RESPONSE_*`, `DOS_SET_GUI_ENABLED`, `DOS_GET_CWD`/`DOS_SET_CWD`)
+  - Cooperative yielding (`DOS_SYS_YIELD` — automatic every N eval steps so scrollback/spinner stay responsive, plus explicit `(dos-yield)`?)
+  - Filesystem (`oafs` open/read/write/close/stat/dir listing)
+  - Video & Graphics (`BIOS_VIDEO_WAIT_VSYNC`, `VIDEO_CTRL`, `TEXT_BUF`/`TEXT_ATTR`, `FRAMEBUF` pixel/blit helpers, `SPRITE_OAM`/`SPRITE_PAT`)
+  - Input (`BIOS_INPUT_*` keyboard & mouse queues)
+  - Time, Audio, LEDs, Serial
+- **Resource Cleanup on Exit:** Ensuring open `oafs_file` ports are flushed/closed and DOS GUI state is cleanly restored on both normal exit and runtime error.
+
+### 4.5 Module Decomposition & Testing Strategy
+- **Unit-Testable Seams:** Identifying which pieces should be built and unit-tested independently in RAM (under `disks/test_suite`) before wiring into the DOS executable—e.g., Cheney GC + allocator, S-expression reader/lexer, symbol interner, and core evaluator.
