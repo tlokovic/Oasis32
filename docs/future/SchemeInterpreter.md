@@ -113,9 +113,10 @@ Three word-0 invariants hold simultaneously:
 | **Raw (`0`)** | `1`: **Bytevector** | `len` raw mutable bytes | `align8(4 + len)` | Contiguous buffer for `oafs_file_read`/`write`, framebuffer/sprite blits, binary data. |
 | **Raw (`0`)** | `2`: **Port / File** | Handle index (4 B) | `8 B` | Indexes a small fixed `.bss` table of open `oafs_file` contexts (e.g., 4–8 slots) so `oafs_file` structs stay outside the copying heap and can be closed on exit. |
 | **Traced (`1`)** | `0`: **Vector** | `n` tagged 32-bit values | `align8(4 + 4*n)` | O(1) indexed arrays (`make-vector`, `vector-ref`, `vector-set!`). |
-| **Traced (`1`)** | `1`: **Symbol** | `name_str`, `global_val` (2 words) | `16 B` | Interned (`eq?` is a single compare); `global_val` provides O(1) global lookup without a second hash table. |
+| **Traced (`1`)** | `1`: **Symbol** | `name_str`, `global_val` (2 words) | `16 B` | Interned (`eq?` is a single compare); `global_val` provides O(1) lookup for built-in primitives shared across all modules. |
 | **Traced (`1`)** | `2`: **Closure** | `params`, `body`, `env` (3 words) | `16 B` | Exact 8-byte multiple; captures lexical environment. |
 | **Traced (`1`)** | `3`: **SrcLoc** | `expr`, `packed_loc` (2 words) | `16 B` | Reader-only wrapper around parsed list forms; `packed_loc` is a 31-bit fixnum `(file_id << 20) \| line`. |
+| **Traced (`1`)** | `4`: **Module** | `path_str`, `exports` (2 words) | `16 B` | Callable 1-arg lookup object (`(m 'sym)`); `exports` is the module's own top-level `(sym . val)` alist. |
 
 ### 3.4 Symbol Interning & Numbers
 - **Symbol Interning:** Rooted Scheme Vector hash table (e.g., 64–128 buckets of symbol lists) traced directly by Cheney GC—zero special-case GC code.
@@ -128,14 +129,15 @@ Three word-0 invariants hold simultaneously:
   - Explicit bounds check on `cstack_ptr` catches stack overflow cleanly as a fatal error.
 - **Environments:**
   - **Local lexical frames (`lambda`, `let`):** Linked list of `(sym . val)` pairs. Linear search uses single-instruction `beq` on interned symbols; `set!` mutates the binding's `cdr` in place.
-  - **Globals (`define` + built-in primitives):** Stored directly in each `Symbol`'s `global_val` slot (initialized to `#<unbound>`). Global lookup after checking the small local chain is **O(1)** (one `lw`), top-level `define`/`set!` is one `sw`, and builtins consume zero cons cells.
+  - **Module environments:** Each `.scm` file runs in an isolated two-frame chain `(own_bindings . imported_bindings)` so top-level `define`s never collide across modules and imports are non-transitive.
+  - **Built-in primitives:** Stored directly in each `Symbol`'s `global_val` slot (initialized to `#<unbound>`). After walking the local/module chain, built-in lookup is **O(1)** (one `lw`) and consumes zero cons cells across all modules.
 - **Fatal Errors & Source Locations:**
   - **Die-right-away fatal errors for v1** (no exceptions/handlers): print the error and backtrace via `DOS_CONSOLE_PUTS`, close open `oafs_file` handles in the `.bss` port table, restore the saved `_start` `sp`/`ra`, and return `a0 = 1` to DOS (which restores the UI automatically).
   - **Read / syntax errors:** Tracked directly by the buffered reader (`file_id`, `line`, `col` in `.bss`)—exact, 0 heap cost.
   - **Runtime errors & backtraces:** The reader wraps parsed list forms in 16-byte `SrcLoc` objects (`expr`, `packed_loc = (file_id << 20) | line`, supporting up to 1,024 files × 1,048,575 lines). `eval` updates `cur_loc` and unwraps `SrcLoc` transparently; saving `cur_loc` in call frames on the control stack yields a `file:line` backtrace on fatal errors. `quote` strips `SrcLoc` wrappers so quoted data and runtime `cons` cells stay pure 8-byte Pairs.
 
 ### 3.6 Scheme Language Subset (v1)
-- **Special Forms:** `quote` (`'x`), `define` (variable + function shorthand), `lambda` (fixed + rest args), `if`, `cond` (with `else`), `case` (with `else`), `and`, `or`, `begin`, `set!`, `let` (including **named `let`** for TCO loops), `let*`, `letrec`.
+- **Special Forms:** `quote` (`'x`), `define` (variable + function shorthand), `lambda` (fixed + rest args), `if`, `cond` (with `else`), `case` (with `else`), `and`, `or`, `begin`, `set!`, `let` (including **named `let`** for TCO loops), `let*`, `letrec`, `import`, `import-as`.
 - **Deferred from v1:** macros, `call/cc`, `quasiquote`, `do`.
 - **Strings:** **Immutable** in v1 (`symbol->string` can return a symbol's internal `name_str` directly with zero copying).
 - **Core Builtins:**
@@ -148,18 +150,25 @@ Three word-0 invariants hold simultaneously:
   - *Vectors & Bytevectors (mutable):* `make-vector`, `vector`, `vector-length`, `vector-ref`, `vector-set!`, `make-bytevector`, `bytevector-length`, `bytevector-u8-ref`, `bytevector-u8-set!`.
   - *Output & Diagnostics:* `display`, `write`, `newline`, `error`.
 
+### 3.7 CLI, File Loading & Module System
+- **Command & Extension:** DOS executable named `scheme` (installed under `/dos/bin/scheme`), running `.scm` files: `scheme <file.scm> [args...]`.
+- **Arguments & Exit:** `(command-line)` returns `(script-path arg1 ...)` from DOS `argv[1..argc-1]`. Reaching EOF returns `0`; `(exit)` / `(exit code)` closes open ports and returns cleanly; fatal errors return `1`.
+- **Path Resolution:**
+  - Absolute paths (`/foo/bar.scm`) resolve from filesystem root via `lib/path`.
+  - Relative paths search in order: (1) directory of the currently loading `.scm` file, (2) `/lib/scheme`, (3) `/dos/lib/scheme`.
+- **Load-Once Modules & Imports:**
+  - Every imported file is evaluated **once** and cached by canonical path in a rooted `loaded_modules` table (with a loading-in-progress marker to report circular imports cleanly).
+  - **`(import "path")`:** Binds the module's own top-level definitions into the importing scope (file-level or local `let`/`lambda`). **Non-transitive:** symbols that a module itself imported are not re-exported unless explicitly `define`d in that module.
+  - **`(import-as sym "path")`:** Binds `sym` to the `Module` object in the importing scope. `Module` objects are **callable** 1-argument lookup functions (`(m 'foo)`, `((m 'add) 1 2)`). Reader sugar like `m:foo` is deferred to post-v1.
+- **Streaming Reader & Single `oafs_disk`:** `.scm` files stream one top-level form at a time through a small per-level read buffer (512 B–1 KB, bounded nesting depth ~4–8) over one shared `oafs_disk` context in `.bss`.
+
 ---
 
 ## 4. Open Questions
 
 These areas are intentionally left open to be designed in stages before writing tasks in `TASKS.md`:
 
-### 4.1 File Loading, Imports & CLI Contract
-- **Invocation & CLI:** `scheme <file.scm> [args...]` — how command-line arguments are exposed to the script (e.g., `(command-line)`).
-- **Import / Load Semantics:** `(load "path.scm")` (simple top-level eval) vs. `(import ...)` with load-once guards and/or namespaces; path resolution rules (relative to importing file vs. CWD vs. a library search path like `/dos/lib/scheme`).
-- **Source Streaming & Memory:** Streaming `.scm` files through a small buffered reader (e.g., `lib/bufio` or a 1–4 KB read buffer) one top-level datum at a time so large source files do not need to be read entirely into RAM as a string.
-
-### 4.2 Oasis32 BIOS & DOS ABI Surface
+### 4.1 Oasis32 BIOS & DOS ABI Surface
 - **Naming & Ergonomics:** Conventions for Oasis32 bindings (e.g., `dos-puts`, `video-vsync`, `key-poll`, `file-open` vs. `oasis:*` prefix) and how negative BIOS/DOS error codes map to Scheme (`#f`, error symbols, or `(ok . val)` / `(err . code)`).
 - **v1 Binding Scope:** Which subsystems to wrap in v1:
   - DOS console & response input (`DOS_CONSOLE_PUTS`, `DOS_CONSOLE_CLEAR`, `DOS_RESPONSE_*`, `DOS_SET_GUI_ENABLED`, `DOS_GET_CWD`/`DOS_SET_CWD`)
@@ -170,5 +179,5 @@ These areas are intentionally left open to be designed in stages before writing 
   - Time, Audio, LEDs, Serial
 - **Resource Cleanup on Exit:** Ensuring open `oafs_file` ports are flushed/closed and DOS GUI state is cleanly restored on both normal exit and runtime error.
 
-### 4.3 Module Decomposition & Testing Strategy
+### 4.2 Module Decomposition & Testing Strategy
 - **Unit-Testable Seams:** Identifying which pieces should be built and unit-tested independently in RAM (under `disks/test_suite`) before wiring into the DOS executable—e.g., Cheney GC + allocator, S-expression reader/lexer, symbol interner, and core evaluator.
