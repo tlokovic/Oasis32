@@ -1,0 +1,48 @@
+unpack ("extract .pack archive", DOS installed tool)
+====================================================
+
+USAGE
+-----
+  Normal mode:          unpack [-f | -l] <archive.pack> [<dest_dir>]
+  Self-extracting mode: unpack [-f | -l] [<dest_dir>]
+
+OPTIONS
+-------
+  -f    Force extraction without interactive confirmation prompt.
+  -l    List archive contents without extracting or prompting.
+
+DESCRIPTION
+-----------
+Verifies and extracts a .pack v1 archive (`help pack-format`) onto OasisFS,
+preserving empty subdirectories, directory entry order, and OasisFS 4-byte
+file_type FourCC tags.
+
+At startup, `unpack` inspects its own executable via argv[0] (`help dos-abi`)
+to check for an appended .pack payload (`help exe-format`):
+- Normal mode (no appended payload): requires <archive.pack> and an optional
+  <dest_dir>.
+- Self-extracting mode (appended payload present): reads its own embedded
+  archive and accepts only the optional <dest_dir>.
+
+DESTINATION RESOLUTION
+----------------------
+- If <dest_dir> is given, extract there (overriding unpack_at_root).
+- If <dest_dir> is omitted and unpack_at_root is set, extract into "/".
+- If <dest_dir> is omitted and unpack_at_root is clear, extract into PWD.
+- A nonexistent <dest_dir> is created if its parent exists (no mkdir -p);
+  otherwise an error is reported.
+
+CONFIRMATION AND SAFETY
+-----------------------
+Before writing any files, `unpack` validates the header CRC-32, payload
+CRC-32, and all entry paths. Unless -f is passed, it prints all target paths
+(marking existing files with [OVERWRITE]), prints a root-directory warning
+when unpack_at_root targets "/", and prompts "Extract? (y/n): " in the DOS
+response bar.
+
+SEE ALSO
+--------
+  `help pack`
+  `help pack-format`
+  `help exe-format`
+  `help commands`

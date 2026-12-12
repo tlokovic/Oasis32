@@ -30,6 +30,7 @@ add_subdirectory(install/help)
 add_subdirectory(install/ls)
 add_subdirectory(install/mkdir)
 add_subdirectory(install/mv)
+add_subdirectory(install/pack)
 add_subdirectory(install/page)
 add_subdirectory(install/rm)
 add_subdirectory(install/rmdir)
@@ -37,6 +38,7 @@ add_subdirectory(install/serialstat)
 add_subdirectory(install/serialterm)
 add_subdirectory(install/touch)
 add_subdirectory(install/ul)
+add_subdirectory(install/unpack)
 
 # Audit on-system helpfiles (pure ASCII, <= 80 cols, zero dangling/orphan links)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -82,6 +84,7 @@ oasis32_add_install_bundle(
         "/dos/bin/ls|$<TARGET_FILE_DIR:ls-oasis32-exe>/ls.oasis32-exe"
         "/dos/bin/mkdir|$<TARGET_FILE_DIR:mkdir-oasis32-exe>/mkdir.oasis32-exe"
         "/dos/bin/mv|$<TARGET_FILE_DIR:mv-oasis32-exe>/mv.oasis32-exe"
+        "/dos/bin/pack|$<TARGET_FILE_DIR:pack-oasis32-exe>/pack.oasis32-exe"
         "/dos/bin/page|$<TARGET_FILE_DIR:page-oasis32-exe>/page.oasis32-exe"
         "/dos/bin/rm|$<TARGET_FILE_DIR:rm-oasis32-exe>/rm.oasis32-exe"
         "/dos/bin/rmdir|$<TARGET_FILE_DIR:rmdir-oasis32-exe>/rmdir.oasis32-exe"
@@ -89,6 +92,7 @@ oasis32_add_install_bundle(
         "/dos/bin/serialterm|$<TARGET_FILE_DIR:serialterm-oasis32-exe>/serialterm.oasis32-exe"
         "/dos/bin/touch|$<TARGET_FILE_DIR:touch-oasis32-exe>/touch.oasis32-exe"
         "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
+        "/dos/bin/unpack|$<TARGET_FILE_DIR:unpack-oasis32-exe>/unpack.oasis32-exe"
     TEXT_FILES
         "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
     GLOB_TEXT_FILES
@@ -107,6 +111,7 @@ oasis32_add_install_bundle(
         ls-oasis32-exe
         mkdir-oasis32-exe
         mv-oasis32-exe
+        pack-oasis32-exe
         page-oasis32-exe
         rm-oasis32-exe
         rmdir-oasis32-exe
@@ -114,4 +119,5 @@ oasis32_add_install_bundle(
         serialterm-oasis32-exe
         touch-oasis32-exe
         ul-oasis32-exe
+        unpack-oasis32-exe
 )

@@ -44,14 +44,14 @@ Ordered precursor chain culminating in single-file self-extracting executables:
 - [x] **Allow trailing payload bytes on DOS executables (`lib/dos/src/dos_img_hdr.S`, `disks/dos/`, `docs/helpfiles/exe-format.txt`):** *(implemented; pending on-device test run)*
   - Relax the `"OAEX"` validation check from `file_size == 32 + payload_size` to `file_size >= 32 + payload_size` (CRC-32 remains computed strictly over the `payload_size` executable bytes; `"OA32"` boot images already allowed `file_size >= 32 + payload_size` for install bundles, so both now share one check).
   - Update Tier 1 unit tests (`dos_util_test.S`) and `exe-format.txt`.
-- [x] **Design the `.pack` archive format (`docs/helpfiles/pack-format.txt`, `lib/pack/`):** *(spec + `oasis32_pack` 534 B pure library + Tier 1 tests in `pack_test.S` implemented; pending on-device test run)*
+- [x] **Design the `.pack` archive format (`docs/helpfiles/pack-format.txt`, `lib/pack/`):** *(verified on-device: 534 B pure library + Tier 1 `pack_test.S` pass)*
   - Little-endian, streaming-friendly archive format with whole-stream compression layering (`method == 0` stored in v1; `1..255` reserved for future capped-RAM streaming compression).
   - 32-byte `"OAPK"` header (`magic`, `version=1`, `method`, `flags`, `stored_size`, `uncomp_size`, `payload_crc32` over stored payload bytes, `entry_count`, 4 B reserved, `header_crc32` over bytes `0x00..0x1B`); exact file extent `archive_offset + 32 + stored_size == file_size` (no trailing bytes); empty archives (`entry_count == 0`) allowed.
   - **One archive = one captured directory:** every `.pack` holds the transitive contents of exactly one source directory. All entry paths are stored **relative to that captured directory** (no absolute paths in entries; the captured directory's own name is not recorded).
   - 12-byte entry header (`entry_type` file=0/dir=1, `entry_flags=0`, `path_len` 1..255, OasisFS 4-byte `file_type` FourCC, `data_size`; no per-file CRC), path-safety validation (reject absolute paths, `.`/`..`, empty components, NUL, component > 47 B), strict DFS pre-order preserving on-disk OasisFS directory order (dirs before children; no auto-creating missing intermediates).
   - Archive header carries an **`unpack_at_root` flag bit** (`flags` bit 0): a *default-destination hint* only ("extract at `/` rather than PWD"); it never changes how entry paths are encoded and can always be overridden at unpack time.
   - Factor pure header encode/decode, entry header encode/decode, and path validation into a unit-testable `lib/pack` library.
-- [ ] **DOS installed tools `pack` and `unpack` (`disks/dos/install/`, `docs/helpfiles/`):**
+- [x] **DOS installed tools `pack` and `unpack` (`disks/dos/install/`, `docs/helpfiles/`):** *(implemented & packaged in `dos.oasis32-boot`; pending on-device test run)*
   - `pack [-r] [-x] <dir> <archive.pack>`:
     - `<dir>` is required and must be an existing directory (relative forms like `.` and `..` are permitted). Packs exactly its contents, recursively, including empty subdirectories.
     - Consequence of the outfile rule below: on DOS, `/` (or `.` when PWD is `/`) is never eligible, since every OasisFS path lies inside it. `.` is fine whenever the archive is written outside PWD.
@@ -69,9 +69,12 @@ Ordered precursor chain culminating in single-file self-extracting executables:
     - A nonexistent `<dest_dir>` is created, provided its parent exists (no `mkdir -p`); otherwise it is an error.
   - Before extracting, `unpack` scans the archive, lists all target paths (marking existing targets with `[OVERWRITE]`), and prompts yes/no in the DOS response bar unless `-f` is passed.
     - If the destination came from `unpack_at_root` (no explicit `<dest_dir>`) and `-f` was not passed, print `WARNING: Unpacking into root directory!` after the list, immediately before the confirmation prompt.
-- [ ] **Host-side `tools/oasis32_pack.py` and `tools/oasis32_unpack.py`:**
+- [x] **Host-side `tools/oasis32_pack.py` and `tools/oasis32_unpack.py`:** *(implemented with `tools/pack_core.py` and `tools/test_pack.py` — 4/4 tests + real `unpack.oasis32-exe` SFX cross-test passing)*
   - Host Python tools creating and extracting `.oasis32-pack` archives (with unit tests), with the **same CLI shape and destination semantics** as the DOS `pack`/`unpack` above (one captured directory, relative entry paths, `-r` / `unpack_at_root` hint, `-l` list-only mode, optional `<dest_dir>` override, error if the output archive is inside the captured tree, create missing `<dest_dir>` if its parent exists, root-directory warning).
   - Support `-x <unpack.oasis32-exe>` in `oasis32_pack.py` to build self-extracting `.oasis32-exe` installers on the host.
+- [x] **Self-extracting `itty_installer-oasis32-exe` target (`itty/oasis32/CMakeLists.txt`):** *(implemented & verified with `oasis32_unpack.py -l`; pending on-device run)*
+  - Stages `dos/assets/itty_tests.txt`, `dos/bin/ittyc`, `dos/bin/ittytest`, and `dos/helpfiles/*.txt` (from both `itty/helpfiles/` and `itty/oasis32/helpfiles/`) in a temporary build directory.
+  - Packs into `itty_install_files.oasis32-pack` via `oasis32_pack.py -r` (`unpack_at_root`), concatenates `unpack.oasis32-exe` + `itty_install_files.oasis32-pack` into `itty_installer.oasis32-exe`, and provides `send_itty_installer-oasis32-exe` over serial.
 
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**

@@ -1,0 +1,40 @@
+pack ("pack directory archive", DOS installed tool)
+===================================================
+
+USAGE
+-----
+  pack [-r] [-x] <dir> <archive.pack>
+
+OPTIONS
+-------
+  -r    Set the unpack_at_root hint flag in the archive header so `unpack`
+        defaults to extracting into "/" when no destination directory is
+        given. Always overridable at unpack time.
+  -x    Prepend /dos/bin/unpack to emit a standalone self-extracting DOS
+        executable in one step.
+
+DESCRIPTION
+-----------
+Captures the transitive contents of the existing directory <dir> into a
+single .pack v1 archive (`help pack-format`). All entry paths are stored
+relative to <dir>; the name of <dir> itself is not recorded.
+
+Empty subdirectories and OasisFS 4-byte file_type FourCC tags are preserved.
+Entries are emitted in strict DFS pre-order following OasisFS directory
+order so extracting with `unpack` preserves directory entry order.
+
+CONSTRAINTS
+-----------
+- <dir> must be an existing directory (relative forms like "." and ".." are
+  permitted).
+- <archive.pack> must not resolve anywhere inside <dir>'s tree (for example,
+  `pack . foo.pack` is an error). As a consequence, "/" (or "." when PWD is
+  "/") cannot be packed directly.
+- Packing an empty directory is allowed and produces a valid 32-byte archive.
+
+SEE ALSO
+--------
+  `help unpack`
+  `help pack-format`
+  `help exe-format`
+  `help commands`
