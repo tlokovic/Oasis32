@@ -24,6 +24,45 @@ Short-term feature and tooling additions:
 
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 
+### Self-Extracting Archives (`cat`, `OAEX`, `.pack`, `pack`/`unpack`)
+Ordered precursor chain culminating in single-file self-extracting executables:
+
+- [ ] **Multi-arg `cat` with `-o` / `-a` file output (`disks/dos/install/cat/`, `docs/helpfiles/cat.txt`):**
+  - Support multiple input paths (`cat <f1> [f2 ...]`).
+  - Add mutually exclusive `-o <outfile>` (create/overwrite) and `-a <appendfile>` (append) options.
+  - Stream raw unmodified bytes in `-o`/`-a` mode (no `0x00` -> space substitution, which applies only to console output) and reject self-aliasing (`dst` matching any `src` `head_lba`).
+- [ ] **Canonical absolute `argv[0]` for DOS executables (`disks/dos/`, `docs/helpfiles/dos-abi.txt`):**
+  - Pass the resolved canonical absolute path of the launched executable in `argv[0]` instead of the verbatim typed token, so executables can reliably locate themselves on OasisFS.
+  - Update docs and any affected tests/tools.
+- [ ] **Allow trailing payload bytes on DOS executables (`lib/dos/src/dos_img_hdr.S`, `disks/dos/`, `docs/helpfiles/exe-format.txt`):**
+  - Relax the `"OAEX"` validation check from `file_size == 32 + payload_size` to `file_size >= 32 + payload_size` (CRC-32 remains computed strictly over the `payload_size` executable bytes; keep `"OA32"` boot image validation strict).
+  - Update Tier 1 unit tests (`dos_util_test.S`) and `exe-format.txt`.
+- [ ] **Design the `.pack` archive format (`docs/helpfiles/pack-format.txt`, `lib/pack/`):**
+  - Little-endian, streaming-friendly archive format (uncompressed v1 with `method` / stored-vs-uncompressed size fields for future compression).
+  - Supports regular files and explicit directories (preserving empty dirs and OasisFS 4-byte `file_type` FourCC), both relative paths (extract relative to CWD) and absolute paths (extract to fixed locations), path-safety validation, and integrity checking (CRC-32).
+  - Factor pure header encode/decode and path validation into a unit-testable `lib/pack` library.
+- [ ] **DOS installed tools `pack` and `unpack` (`disks/dos/install/`, `docs/helpfiles/`):**
+  - `pack`: archives files and recursive directory hierarchies into `.pack` files; supports `-x` to prepend `/dos/bin/unpack` and emit a self-extracting executable in one step.
+  - `unpack`: opens `argv[0]`, reads its own 32-byte `"OAEX"` header to compute `exe_end = 32 + payload_size`, and compares against `oafs_file_stat`:
+    - `file_size == exe_end`: normal mode, requires `<archive>` on the command line.
+    - `file_size > exe_end`: self-extracting mode, seeks to `exe_end` and extracts the appended `.pack` payload directly.
+  - Before extracting, `unpack` scans the archive, lists all target paths (marking existing targets with `[OVERWRITE]`), and prompts yes/no in the DOS response bar unless `-f` is passed.
+- [ ] **Host-side `tools/oasis32_pack.py` and `tools/oasis32_unpack.py`:**
+  - Host Python tools creating and extracting `.oasis32-pack` archives (with unit tests).
+  - Support `-x <unpack.oasis32-exe>` in `oasis32_pack.py` to build self-extracting `.oasis32-exe` installers on the host.
+
+### OAXF Suggested Path & Interactive `dl`
+- [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
+  - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).
+  - Add non-terminal `OAXF_CTRL_WAIT` control byte so receivers can keep the sender's 5-second control timeout alive while waiting on interactive user prompts without losing dead-link detection.
+  - Update `lib/oaxf`, `tools/oaxf_core.py`, `tools/oaxf_send.py`, `tools/oaxf_recv.py`, `tools/oasis_term.py`, `ul`, and tests/docs.
+  - Auto-translate host vs. OasisFS extensions in `oaxf_send.py`, `oaxf_recv.py`, and `oasis_term.py` where appropriate (e.g., `.oasis32-<ext>` <-> `.<ext>` such as `.oasis32-pack` <-> `.pack`, `.oasis32-boot` <-> `.boot`, `.oasis32-font` <-> `.font`, and `.oasis32-exe` -> extensionless when suggesting an OasisFS path).
+- [ ] **Optional `<path>` and interactive prompts in `dl` (`disks/dos/install/dl/`, `docs/helpfiles/dl.txt`):**
+  - Make `<path>` optional on `dl` (and add `-f` to accept a suggested path without prompting):
+    - CLI `<path>` provided: use it and ignore any OAXF suggestion.
+    - No CLI `<path>` + OAXF suggests a path: print the target path (and overwrite note if applicable), send `OAXF_CTRL_WAIT` keepalives while prompting yes/no in the DOS response bar (unless `-f`).
+    - No CLI `<path>` + no OAXF suggestion: notify the user and prompt for a destination path in the DOS response bar while sending `OAXF_CTRL_WAIT` keepalives.
+
 ---
 
 ## CLEANUPS: Drift, Hygiene & Minor Polish
