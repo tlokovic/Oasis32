@@ -17,8 +17,10 @@ rules).
 
 - Arguments: DOS tokenizes the command line (up to 8 arguments, 127-char max
   prompt line) into a string arena and NULL-terminated argv[0..argc] table
-  just below USER_STACK_TOP (0x2007_2000). argv[0] is passed verbatim as
-  typed.
+  just below USER_STACK_TOP (0x2007_2000). argv[0] is the resolved canonical
+  absolute path of the launched executable (e.g. "/dos/bin/cat"), regardless
+  of whether it was invoked via PATH or a relative path; argv[1..argc-1] are
+  passed as tokenized.
 - Registers on entry:
     a0 = argc
     a1 = argv (char **, with argv[argc] == NULL)

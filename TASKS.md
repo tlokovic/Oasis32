@@ -35,10 +35,10 @@ Ordered precursor chain culminating in single-file self-extracting executables:
   - In `-o`/`-a` mode, run a validation pass over all sources first (each must exist, be a regular file, and not be the output file) so a typo never clobbers the outfile; console mode just streams and stops at the first error.
   - Self-aliasing check compares normalized absolute paths (`str_eq`, as `cp` does) rather than `head_lba`: OasisFS has no hard links, so path equality is equivalent, and `head_lba` is not exposed through the public `dos_util` helpers.
   - Output `file_type`: a newly created or overwritten (`-o`) outfile inherits the first source's FourCC; `-a` onto an existing file keeps its type.
-- [x] **Extract & unit-test `argv` arena + 16-byte `user_sp` layout/packing (`lib/dos/src/dos_argv_pack.S`, `disks/dos/launch.S`, `lib/dos/src/dos_util_test.S`):** *(implemented as 162 B pure leaf with Tier 1 tests in `dos_util_test.S`; pending on-device test run)*
+- [x] **Extract & unit-test `argv` arena + 16-byte `user_sp` layout/packing (`lib/dos/src/dos_argv_pack.S`, `disks/dos/launch.S`, `lib/dos/src/dos_util_test.S`):** *(verified on-device: 162 B pure leaf + Tier 1 tests pass)*
   - Extract a pure, overflow-free leaf routine `dos_argv_pack(src_ptrs, argc, stack_top, min_addr)` into `lib/dos/` that computes `arena_base` (4-byte aligned), `argv_table` (4-byte aligned, NULL-terminated), and `user_sp` (16-byte aligned), rejects overlap (`user_sp < min_addr`) without writing any bytes, and populates the packed string arena + pointer table.
   - Add Tier 1 unit tests in `dos_util_test.S` (alignment, `argc = 0..8`, 255-byte `argv[0]`, exact-fit vs. 1-byte overlap, bogus `argc` / `min_addr > stack_top`, buffer canaries, ABI preservation) and wire `disks/dos/launch.S` to use it (preserving current behavior).
-- [ ] **Canonical absolute `argv[0]` for DOS executables (`disks/dos/`, `docs/helpfiles/dos-abi.txt`):**
+- [x] **Canonical absolute `argv[0]` for DOS executables (`disks/dos/`, `docs/helpfiles/dos-abi.txt`):** *(implemented; pending on-device test run)*
   - Pass the resolved canonical absolute path of the launched executable in `argv[0]` instead of the verbatim typed token, so executables can reliably locate themselves on OasisFS.
   - Update docs and any affected tests/tools.
 - [ ] **Allow trailing payload bytes on DOS executables (`lib/dos/src/dos_img_hdr.S`, `disks/dos/`, `docs/helpfiles/exe-format.txt`):**

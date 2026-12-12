@@ -462,7 +462,9 @@ dos_launch_exe:
 
     /* 4. Pack argv arena & pointer table below USER_STACK_TOP (overflow-free) */
     addi    sp, sp, -(DOS_MAX_ARGS * 4) /* 32 B temp src_ptrs[0..7] (16-B aligned) */
-    li      s6, 0                       /* i = 0 */
+    la      t0, launch_path_buf         /* argv[0] = canonical absolute path */
+    sw      t0, 0(sp)
+    li      s6, 1                       /* i = 1..argc-1 from dos_argv_buf */
 .Lx_src_ptr_loop:
     bgeu    s6, s0, .Lx_pack_argv
     mv      a0, s6
