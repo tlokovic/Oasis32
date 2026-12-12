@@ -24,58 +24,6 @@ Short-term feature and tooling additions:
 
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 
-### Self-Extracting Archives (`cat`, `OAEX`, `.pack`, `pack`/`unpack`)
-Ordered precursor chain culminating in single-file self-extracting executables:
-
-- [x] **Multi-arg `cat` with `-o` / `-a` file output (`lib/dos/src/tool_cat.S`, `docs/helpfiles/cat.txt`):** *(implemented; Tier 3.6 script `lib/dos/tests/06_cat.script` + Tier 3.7 raw `-o` NUL-preservation check; pending on-device test run)*
-  - Usage: `cat [-o <outfile> | -a <outfile>] <src> [src ...]` (options must come first, consistent with other tools' leading-flag convention).
-  - Sources accept `*` wildcards with the same `oasis32_glob` semantics as `cp` (fail on unmatched pattern); multiple sources are concatenated in argument order (glob matches in directory order).
-  - Add mutually exclusive `-o <outfile>` (create/overwrite) and `-a <outfile>` (append; creates the file if missing, like a shell's `>>`).
-  - Stream raw unmodified bytes in `-o`/`-a` mode (no `0x00` -> space substitution, which applies only to console output).
-  - In `-o`/`-a` mode, run a validation pass over all sources first (each must exist, be a regular file, and not be the output file) so a typo never clobbers the outfile; console mode just streams and stops at the first error.
-  - Self-aliasing check compares normalized absolute paths (`str_eq`, as `cp` does) rather than `head_lba`: OasisFS has no hard links, so path equality is equivalent, and `head_lba` is not exposed through the public `dos_util` helpers.
-  - Output `file_type`: a newly created or overwritten (`-o`) outfile inherits the first source's FourCC; `-a` onto an existing file keeps its type.
-- [x] **Extract & unit-test `argv` arena + 16-byte `user_sp` layout/packing (`lib/dos/src/dos_argv_pack.S`, `disks/dos/launch.S`, `lib/dos/src/dos_util_test.S`):** *(verified on-device: 162 B pure leaf + Tier 1 tests pass)*
-  - Extract a pure, overflow-free leaf routine `dos_argv_pack(src_ptrs, argc, stack_top, min_addr)` into `lib/dos/` that computes `arena_base` (4-byte aligned), `argv_table` (4-byte aligned, NULL-terminated), and `user_sp` (16-byte aligned), rejects overlap (`user_sp < min_addr`) without writing any bytes, and populates the packed string arena + pointer table.
-  - Add Tier 1 unit tests in `dos_util_test.S` (alignment, `argc = 0..8`, 255-byte `argv[0]`, exact-fit vs. 1-byte overlap, bogus `argc` / `min_addr > stack_top`, buffer canaries, ABI preservation) and wire `disks/dos/launch.S` to use it (preserving current behavior).
-- [x] **Canonical absolute `argv[0]` for DOS executables (`disks/dos/`, `docs/helpfiles/dos-abi.txt`):** *(verified on-device)*
-  - Pass the resolved canonical absolute path of the launched executable in `argv[0]` instead of the verbatim typed token, so executables can reliably locate themselves on OasisFS.
-  - Update docs and any affected tests/tools.
-- [x] **Allow trailing payload bytes on DOS executables (`lib/dos/src/dos_img_hdr.S`, `disks/dos/`, `docs/helpfiles/exe-format.txt`):** *(implemented; pending on-device test run)*
-  - Relax the `"OAEX"` validation check from `file_size == 32 + payload_size` to `file_size >= 32 + payload_size` (CRC-32 remains computed strictly over the `payload_size` executable bytes; `"OA32"` boot images already allowed `file_size >= 32 + payload_size` for install bundles, so both now share one check).
-  - Update Tier 1 unit tests (`dos_util_test.S`) and `exe-format.txt`.
-- [x] **Design the `.pack` archive format (`docs/helpfiles/pack-format.txt`, `lib/pack/`):** *(verified on-device: 534 B pure library + Tier 1 `pack_test.S` pass)*
-  - Little-endian, streaming-friendly archive format with whole-stream compression layering (`method == 0` stored in v1; `1..255` reserved for future capped-RAM streaming compression).
-  - 32-byte `"OAPK"` header (`magic`, `version=1`, `method`, `flags`, `stored_size`, `uncomp_size`, `payload_crc32` over stored payload bytes, `entry_count`, 4 B reserved, `header_crc32` over bytes `0x00..0x1B`); exact file extent `archive_offset + 32 + stored_size == file_size` (no trailing bytes); empty archives (`entry_count == 0`) allowed.
-  - **One archive = one captured directory:** every `.pack` holds the transitive contents of exactly one source directory. All entry paths are stored **relative to that captured directory** (no absolute paths in entries; the captured directory's own name is not recorded).
-  - 12-byte entry header (`entry_type` file=0/dir=1, `entry_flags=0`, `path_len` 1..255, OasisFS 4-byte `file_type` FourCC, `data_size`; no per-file CRC), path-safety validation (reject absolute paths, `.`/`..`, empty components, NUL, component > 47 B), strict DFS pre-order preserving on-disk OasisFS directory order (dirs before children; no auto-creating missing intermediates).
-  - Archive header carries an **`unpack_at_root` flag bit** (`flags` bit 0): a *default-destination hint* only ("extract at `/` rather than PWD"); it never changes how entry paths are encoded and can always be overridden at unpack time.
-  - Factor pure header encode/decode, entry header encode/decode, and path validation into a unit-testable `lib/pack` library.
-- [x] **DOS installed tools `pack` and `unpack` (`disks/dos/install/`, `docs/helpfiles/`):** *(implemented & packaged in `dos.oasis32-boot`; pending on-device test run)*
-  - `pack [-r] [-x] <dir> <archive.pack>`:
-    - `<dir>` is required and must be an existing directory (relative forms like `.` and `..` are permitted). Packs exactly its contents, recursively, including empty subdirectories.
-    - Consequence of the outfile rule below: on DOS, `/` (or `.` when PWD is `/`) is never eligible, since every OasisFS path lies inside it. `.` is fine whenever the archive is written outside PWD.
-    - `<archive.pack>` is required.
-    - `-r` sets the `unpack_at_root` header bit.
-    - `-x` prepends `/dos/bin/unpack` and emits a self-extracting executable in one step.
-    - It is an **error** for `<archive.pack>` to resolve anywhere inside `<dir>`'s tree (e.g., `pack . foo.pack`). Mental model: directories are deliberately crafted for capture; silently writing (or excluding) cruft inside them is confusing and not idempotent.
-  - `unpack`: opens `argv[0]`, reads its own 32-byte `"OAEX"` header to compute `exe_end = 32 + payload_size`, and compares against `oafs_file_stat`:
-    - `file_size == exe_end` (normal mode): `unpack [-f | -l] <archive.pack> [<dest_dir>]` — one required arg, one optional (`-l` prints archive contents without extracting or prompting).
-    - `file_size > exe_end` (self-extracting mode): `unpack [-f | -l] [<dest_dir>]` — reads the appended `.pack` payload at `exe_end`; does **not** accept an archive argument, only the optional `<dest_dir>`.
-  - Destination resolution (both modes):
-    - `<dest_dir>` given: extract there, overriding `unpack_at_root`.
-    - No `<dest_dir>` + `unpack_at_root` set: extract at `/`.
-    - No `<dest_dir>` + `unpack_at_root` clear: extract at PWD.
-    - A nonexistent `<dest_dir>` is created, provided its parent exists (no `mkdir -p`); otherwise it is an error.
-  - Before extracting, `unpack` scans the archive, lists all target paths (marking existing targets with `[OVERWRITE]`), and prompts yes/no in the DOS response bar unless `-f` is passed.
-    - If the destination came from `unpack_at_root` (no explicit `<dest_dir>`) and `-f` was not passed, print `WARNING: Unpacking into root directory!` after the list, immediately before the confirmation prompt.
-- [x] **Host-side `tools/oasis32_pack.py` and `tools/oasis32_unpack.py`:** *(implemented with `tools/pack_core.py` and `tools/test_pack.py` — 4/4 tests + real `unpack.oasis32-exe` SFX cross-test passing)*
-  - Host Python tools creating and extracting `.oasis32-pack` archives (with unit tests), with the **same CLI shape and destination semantics** as the DOS `pack`/`unpack` above (one captured directory, relative entry paths, `-r` / `unpack_at_root` hint, `-l` list-only mode, optional `<dest_dir>` override, error if the output archive is inside the captured tree, create missing `<dest_dir>` if its parent exists, root-directory warning).
-  - Support `-x <unpack.oasis32-exe>` in `oasis32_pack.py` to build self-extracting `.oasis32-exe` installers on the host.
-- [x] **Self-extracting `itty_installer-oasis32-exe` target (`itty/oasis32/CMakeLists.txt`):** *(implemented & verified with `oasis32_unpack.py -l`; pending on-device run)*
-  - Stages `dos/assets/itty_tests.txt`, `dos/bin/ittyc`, `dos/bin/ittytest`, and `dos/helpfiles/*.txt` (from both `itty/helpfiles/` and `itty/oasis32/helpfiles/`) in a temporary build directory.
-  - Packs into `itty_install_files.oasis32-pack` via `oasis32_pack.py -r` (`unpack_at_root`), concatenates `unpack.oasis32-exe` + `itty_install_files.oasis32-pack` into `itty_installer.oasis32-exe`, and provides `send_itty_installer-oasis32-exe` over serial.
-
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
   - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).
@@ -122,9 +70,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
 
-### `disks/dos` (Currently ZERO Automated Tests; Tight 64 KB RAM Budget)
-- [x] **Unify & test boot/executable header validation (`launch.S` → `lib/dos/src/dos_img_hdr.S`)** — unified into pure leaf `dos_validate_img_header` with Tier 1 unit tests in `dos_util_test.S`.
-- [x] **Extract & test `argv` arena + 16-byte `user_sp` layout math (`launch.S` → `lib/dos/src/dos_argv_pack.S`)** — extracted pure overflow-free leaf `dos_argv_pack` (162 B) with Tier 1 unit tests in `dos_util_test.S`.
+### `disks/dos` (Tight 64 KB RAM Budget)
 - [ ] **Export syscall validators as zero-cost internal testable seams (`syscall.S:38-77`)** — `dos_validate_ro_cstr` and `dos_validate_exe_buf` are already pure leaves; unit-test wrap-around, `size == 0`, and `DOS_EXE_RAM_BASE - 1` boundaries.
 - [ ] **Unit-test `dos_crc32_update` (`launch.S:44-64`)** — already a pure leaf.
 - [ ] **Separate pure state mutations from VRAM rendering in interactive UI components:**
@@ -143,7 +89,6 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Decouple `hid_process_kbd` (L319–490) from direct `TIMER0_BASE` MMIO pokes (return repeat action for ISR glue to apply) and pass `state_ptr` in `a0`.
   - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
   - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
-- [x] **`sd.S` — Extract CSD parser:** Extracted pure leaf `sd_parse_csd_sectors` into `internal/bios/src/sd_csd.S` with Tier 1 unit tests (`sd_csd_test.S`) and fixed all CSD v1/v2 edge cases.
 - [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
   - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
   - Replace 7 inline 8-instruction byte-copy loops with `boot_memmove`.
@@ -160,7 +105,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **18,640 B / 28.4%** slack above the 4 KB minimum stack).
+Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **18,544 B / 28.3%** slack above the 4 KB minimum stack).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
