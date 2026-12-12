@@ -28,6 +28,8 @@ test_dos_util_unit:
     addi    sp, sp, -16
     sw      ra, 12(sp)
     sw      s0, 8(sp)
+    sw      s1, 4(sp)
+    sw      s2, 0(sp)
 
     /* ------------------------------------------------------------------------
      * 1. dos_util_err_str
@@ -559,9 +561,165 @@ test_dos_util_unit:
     la      a2, str_lbl_cq_canary
     call    test_canary_check
 
+    /* ------------------------------------------------------------------------
+     * 7. dos_argv_pack (packed argv arena + 16-byte-aligned user_sp)
+     * ------------------------------------------------------------------------ */
+    la      s0, dos_ut_argv_arena
+    mv      a0, s0
+    li      a1, 512
+    call    test_canary_init
+    addi    s1, s0, 512                 /* s1 = stack_top (16-byte aligned) */
+
+    /* 7.1 argc == 0 (src_ptrs == NULL not dereferenced) */
+    li      a0, 0
+    li      a1, 0
+    mv      a2, s1
+    mv      a3, s0
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_lbl_ap_0_rc
+    addi    t0, s1, -4
+    TEST_ASSERT_EQ a1, t0, str_lbl_ap_0_tbl
+    addi    t0, s1, -16
+    TEST_ASSERT_EQ a2, t0, str_lbl_ap_0_sp
+    lw      t0, 0(a1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_lbl_ap_0_null
+
+    /* 7.2 argc == 3 ("/dos/bin/cat", "-o", "") -> total 17 B, arena -20, tbl -36, sp -48 */
+    la      s2, dos_ut_src_ptrs
+    la      t0, str_ap_arg0
+    sw      t0, 0(s2)
+    la      t0, str_ap_arg1
+    sw      t0, 4(s2)
+    la      t0, str_empty
+    sw      t0, 8(s2)
+
+    mv      a0, s2
+    li      a1, 3
+    mv      a2, s1
+    mv      a3, s0
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_lbl_ap_3_rc
+    addi    t0, s1, -36
+    TEST_ASSERT_EQ a1, t0, str_lbl_ap_3_tbl
+    addi    t0, s1, -48
+    TEST_ASSERT_EQ a2, t0, str_lbl_ap_3_sp
+    andi    t0, a2, 15
+    TEST_ASSERT_EQ_IMM t0, 0, str_lbl_ap_3_align
+    mv      s2, a1                      /* s2 = argv_table */
+    lw      a0, 0(s2)
+    la      a1, str_ap_arg0
+    la      a2, str_lbl_ap_3_a0
+    call    test_assert_streq
+    lw      a0, 4(s2)
+    la      a1, str_ap_arg1
+    la      a2, str_lbl_ap_3_a1
+    call    test_assert_streq
+    lw      a0, 8(s2)
+    la      a1, str_empty
+    la      a2, str_lbl_ap_3_a2
+    call    test_assert_streq
+    lw      t0, 12(s2)
+    TEST_ASSERT_EQ_IMM t0, 0, str_lbl_ap_3_null
+
+    /* 7.3 Exact fit (min_addr == stack_top - 48) -> OK; 1 B tighter -> FAIL + no write */
+    la      s2, dos_ut_src_ptrs
+    mv      a0, s2
+    li      a1, 3
+    mv      a2, s1
+    addi    a3, s1, -48
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_lbl_ap_fit_rc
+    addi    t0, s1, -48
+    TEST_ASSERT_EQ a2, t0, str_lbl_ap_fit_sp
+
+    /* Sentinel at stack_top - 4 must remain untouched when overlap fails */
+    li      t0, 0xA5
+    sb      t0, -4(s1)
+    mv      a0, s2
+    li      a1, 3
+    mv      a2, s1
+    addi    a3, s1, -47
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_lbl_ap_ovf_rc
+    lbu     t0, -4(s1)
+    TEST_ASSERT_EQ_IMM t0, 0xA5, str_lbl_ap_ovf_nowr
+
+    /* 7.4 argc == 8 with 255-byte argv[0] + 7 short args (270 B -> arena -272, tbl -308, sp -320) */
+    la      t0, dos_ut_long_arg
+    li      t1, 255
+    li      t2, 'x'
+.Lap_fill_255:
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    addi    t1, t1, -1
+    bnez    t1, .Lap_fill_255
+    sb      zero, 0(t0)
+
+    la      t0, dos_ut_long_arg
+    sw      t0, 0(s2)
+    la      t0, str_ap_a; sw t0, 4(s2)
+    la      t0, str_ap_b; sw t0, 8(s2)
+    la      t0, str_ap_c; sw t0, 12(s2)
+    la      t0, str_ap_d; sw t0, 16(s2)
+    la      t0, str_ap_e; sw t0, 20(s2)
+    la      t0, str_ap_f; sw t0, 24(s2)
+    la      t0, str_ap_g; sw t0, 28(s2)
+
+    mv      a0, s2
+    li      a1, 8
+    mv      a2, s1
+    mv      a3, s0
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_lbl_ap_8_rc
+    addi    t0, s1, -308
+    TEST_ASSERT_EQ a1, t0, str_lbl_ap_8_tbl
+    addi    t0, s1, -320
+    TEST_ASSERT_EQ a2, t0, str_lbl_ap_8_sp
+    mv      s2, a1
+    lw      a0, 0(s2)
+    la      a1, dos_ut_long_arg
+    la      a2, str_lbl_ap_8_a0
+    call    test_assert_streq
+    lw      a0, 28(s2)
+    la      a1, str_ap_g
+    la      a2, str_lbl_ap_8_a7
+    call    test_assert_streq
+    lw      t0, 32(s2)
+    TEST_ASSERT_EQ_IMM t0, 0, str_lbl_ap_8_null
+
+    /* 7.5 Adversarial / overflow bounds */
+    la      a0, dos_ut_src_ptrs
+    li      a1, 1
+    mv      a2, s1
+    addi    a3, s1, 4                   /* min_addr > stack_top */
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_lbl_ap_bad_bnd
+
+    la      a0, dos_ut_src_ptrs
+    li      a1, -1                      /* argc = 0xFFFFFFFF */
+    mv      a2, s1
+    mv      a3, s0
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_lbl_ap_wrap1
+
+    la      a0, dos_ut_src_ptrs
+    li      a1, 0x40000000              /* (argc+1)*4 would wrap */
+    mv      a2, s1
+    mv      a3, s0
+    TEST_CALL dos_argv_pack
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_lbl_ap_wrap2
+
+    /* 7.6 Canary check on 512 B argv arena */
+    mv      a0, s0
+    li      a1, 512
+    la      a2, str_lbl_ap_canary
+    call    test_canary_check
+
     la      a0, str_pass_dos_util
     call    test_pass
 
+    lw      s2, 0(sp)
+    lw      s1, 4(sp)
     lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
@@ -569,7 +727,7 @@ test_dos_util_unit:
 .size test_dos_util_unit, . - test_dos_util_unit
 
 .section .rodata
-str_pass_dos_util:      .asciz "Tier 1 (dos_util): err_str, path utils, img_hdr, cmdq"
+str_pass_dos_util:      .asciz "Tier 1 (dos_util): err_str, path utils, img_hdr, cmdq, argv_pack"
 
 str_exp_not_found:      .asciz "Not found.\n"
 str_exp_exists:         .asciz "Already exists.\n"
@@ -682,7 +840,48 @@ str_lbl_cq_fit_off:     .asciz "cmdq: exact fit off"
 str_lbl_cq_fit_str:     .asciz "cmdq: exact fit str"
 str_lbl_cq_ovf_rc:      .asciz "cmdq: overflow"
 str_lbl_cq_canary:      .asciz "cmdq: canary"
+str_ap_arg0:            .asciz "/dos/bin/cat"
+str_ap_arg1:            .asciz "-o"
+str_ap_a:               .asciz "a"
+str_ap_b:               .asciz "b"
+str_ap_c:               .asciz "c"
+str_ap_d:               .asciz "d"
+str_ap_e:               .asciz "e"
+str_ap_f:               .asciz "f"
+str_ap_g:               .asciz "g"
+str_lbl_ap_0_rc:        .asciz "argv_pack: argc=0 rc"
+str_lbl_ap_0_tbl:       .asciz "argv_pack: argc=0 tbl"
+str_lbl_ap_0_sp:        .asciz "argv_pack: argc=0 sp"
+str_lbl_ap_0_null:      .asciz "argv_pack: argc=0 null"
+str_lbl_ap_3_rc:        .asciz "argv_pack: argc=3 rc"
+str_lbl_ap_3_tbl:       .asciz "argv_pack: argc=3 tbl"
+str_lbl_ap_3_sp:        .asciz "argv_pack: argc=3 sp"
+str_lbl_ap_3_align:     .asciz "argv_pack: argc=3 align"
+str_lbl_ap_3_a0:        .asciz "argv_pack: argc=3 a0"
+str_lbl_ap_3_a1:        .asciz "argv_pack: argc=3 a1"
+str_lbl_ap_3_a2:        .asciz "argv_pack: argc=3 a2"
+str_lbl_ap_3_null:      .asciz "argv_pack: argc=3 null"
+str_lbl_ap_fit_rc:      .asciz "argv_pack: exact fit rc"
+str_lbl_ap_fit_sp:      .asciz "argv_pack: exact fit sp"
+str_lbl_ap_ovf_rc:      .asciz "argv_pack: 1B overlap rc"
+str_lbl_ap_ovf_nowr:    .asciz "argv_pack: 1B overlap no-write"
+str_lbl_ap_8_rc:        .asciz "argv_pack: argc=8 255B rc"
+str_lbl_ap_8_tbl:       .asciz "argv_pack: argc=8 255B tbl"
+str_lbl_ap_8_sp:        .asciz "argv_pack: argc=8 255B sp"
+str_lbl_ap_8_a0:        .asciz "argv_pack: argc=8 255B a0"
+str_lbl_ap_8_a7:        .asciz "argv_pack: argc=8 255B a7"
+str_lbl_ap_8_null:      .asciz "argv_pack: argc=8 255B null"
+str_lbl_ap_bad_bnd:     .asciz "argv_pack: min > top"
+str_lbl_ap_wrap1:       .asciz "argv_pack: argc=0xFFFFFFFF"
+str_lbl_ap_wrap2:       .asciz "argv_pack: argc=0x40000000"
+str_lbl_ap_canary:      .asciz "argv_pack: canary"
 
 .section .bss
     TEST_GUARDED_BUF dos_ut_hdr, BOOT_HEADER_SIZE
     TEST_GUARDED_BUF dos_ut_cmdq, 16
+    TEST_GUARDED_BUF dos_ut_argv_arena, 512
+.balign 4
+dos_ut_src_ptrs:
+    .space  32
+dos_ut_long_arg:
+    .space  256

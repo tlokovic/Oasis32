@@ -460,41 +460,34 @@ dos_launch_exe:
     mv      s3, a3                      /* s3 = payload_size */
     mv      s4, a4                      /* s4 = crc32 */
 
-    /* 4. Compute packed argv arena + NULL-terminated pointer table below USER_STACK_TOP */
+    /* 4. Pack argv arena & pointer table below USER_STACK_TOP (overflow-free) */
+    addi    sp, sp, -(DOS_MAX_ARGS * 4) /* 32 B temp src_ptrs[0..7] (16-B aligned) */
     li      s6, 0                       /* i = 0 */
-    li      s7, 0                       /* total_str_bytes */
-.Lx_arg_len_loop:
-    bgeu    s6, s0, .Lx_arg_layout
+.Lx_src_ptr_loop:
+    bgeu    s6, s0, .Lx_pack_argv
     mv      a0, s6
     call    dos_argv_ptr
-    call    str_len
-    addi    a0, a0, 1                   /* + NUL */
-    add     s7, s7, a0
+    slli    t0, s6, 2
+    add     t0, sp, t0
+    sw      a0, 0(t0)
     addi    s6, s6, 1
-    j       .Lx_arg_len_loop
+    j       .Lx_src_ptr_loop
 
-.Lx_arg_layout:
-    li      t0, USER_STACK_TOP
-    sub     t0, t0, s7
-    andi    s7, t0, -4                  /* s7 = arena_base (4-byte aligned) */
-
-    addi    t1, s0, 1                   /* argc + 1 entries (NULL-terminated) */
-    slli    t1, t1, 2                   /* (argc + 1) * 4 bytes */
-    sub     t2, s7, t1                  /* t2 = argv_table */
-    andi    s5, t2, -16                 /* s5 = 16-byte-aligned user_sp */
-
-    /* Ensure loaded image does not overlap the argv block / user_sp */
-    add     t3, s1, s3                  /* load_end = load_addr + payload_size */
-    bgtu    t3, s5, .Lx_bad_range
+.Lx_pack_argv:
+    mv      a0, sp                      /* src_ptrs */
+    mv      a1, s0                      /* argc */
+    li      a2, USER_STACK_TOP          /* stack_top */
+    add     a3, s1, s3                  /* min_addr = load_addr + payload_size */
+    call    dos_argv_pack
+    addi    sp, sp, (DOS_MAX_ARGS * 4)
+    bltz    a0, .Lx_bad_range
+    mv      s7, a1                      /* s7 = argv_table */
+    mv      s5, a2                      /* s5 = 16-byte-aligned user_sp */
 
     /* 5. Load payload directly into [load_addr, load_addr + payload_size) */
-    mv      t4, s1                      /* dst_ptr */
-    mv      t5, s3                      /* remaining */
-    /* Save argv_table (t2) across oafs_file_read calls on stack */
     addi    sp, sp, -16
-    sw      t2, 12(sp)                  /* argv_table */
-    sw      t4, 8(sp)                   /* dst_ptr */
-    sw      t5, 4(sp)                   /* remaining */
+    sw      s1, 8(sp)                   /* dst_ptr */
+    sw      s3, 4(sp)                   /* remaining */
 
 .Lx_load_loop:
     lw      t5, 4(sp)
@@ -524,36 +517,8 @@ dos_launch_exe:
     mv      a2, s3
     call    dos_crc32_update
     not     a0, a0
-    mv      t0, s4                      /* expected_crc32 */
-    lw      s4, 12(sp)                  /* s4 = argv_table */
     addi    sp, sp, 16
-    bne     a0, t0, .Lx_bad_crc
-
-    /* Populate packed argv string arena & NULL-terminated pointer table */
-    li      s6, 0                       /* i = 0 */
-    /* s7 = arena_cursor */
-.Lx_arg_copy_loop:
-    bgeu    s6, s0, .Lx_arg_copy_done
-    slli    t0, s6, 2
-    add     t0, s4, t0
-    sw      s7, 0(t0)                   /* argv[i] = arena_cursor */
-
-    mv      a0, s6
-    call    dos_argv_ptr                /* a0 = src */
-1:
-    lbu     t1, 0(a0)
-    sb      t1, 0(s7)
-    addi    a0, a0, 1
-    addi    s7, s7, 1
-    bnez    t1, 1b
-
-    addi    s6, s6, 1
-    j       .Lx_arg_copy_loop
-
-.Lx_arg_copy_done:
-    slli    t0, s0, 2
-    add     t0, s4, t0
-    sw      zero, 0(t0)                 /* argv[argc] = NULL */
+    bne     a0, s4, .Lx_bad_crc
 
     /* 6. Synchronize instruction fetch, enter busy prompt, and invoke */
     fence.i
@@ -562,7 +527,7 @@ dos_launch_exe:
     sw      zero, 0(t0)
 
     /* Default busy spinner label = basename(argv[0]) */
-    lw      t0, 0(s4)                   /* argv[0] */
+    lw      t0, 0(s7)                   /* argv[0] */
     mv      a0, t0
     li      t2, PATH_SEP
 .Lx_base_scan:
@@ -577,7 +542,7 @@ dos_launch_exe:
     call    dos_busy_enter
 
     mv      a0, s0                      /* argc */
-    mv      a1, s4                      /* argv */
+    mv      a1, s7                      /* argv */
     mv      a2, s5                      /* user_sp */
     mv      a3, s2                      /* entry_addr */
     call    dos_exe_invoke

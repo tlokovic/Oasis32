@@ -74,6 +74,14 @@
  *          a1 = next_off (byte offset in `buf` after the consumed line)
  *       Pure leaf: skips blank/whitespace-only lines, strips trailing '\r',
  *       copies first non-empty line into `out_cmd` (NUL-terminated).
+ *
+ * Packed `argv` Arena & `user_sp` Builder (`lib/dos/src/dos_argv_pack.S`):
+ *   dos_argv_pack(a0 = src_ptrs, a1 = argc, a2 = stack_top, a3 = min_addr)
+ *       -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+ *       When a0 == ERR_OK:
+ *         a1 = argv_table (4-byte-aligned char**, NULL-terminated at [argc])
+ *         a2 = user_sp    (16-byte-aligned, min_addr <= user_sp <= argv_table)
+ *       Pure leaf: overflow-free bounds check; writes zero bytes on failure.
  * ============================================================================
  */
 
