@@ -47,7 +47,9 @@ __bss_end) before reading uninitialized globals.
 
 Before loading and invoking an executable, Oasis32 DOS verifies:
 1. magic == DOS_EXE_HEADER_MAGIC (0x5845_414F, ASCII "OAEX").
-2. payload_size > 0 and exact file_size == 32 + payload_size.
+2. payload_size > 0 and file_size >= 32 + payload_size. Any trailing bytes
+   after offset 32 + payload_size are ignored by the loader and excluded from
+   the CRC-32 (allowing appended data such as self-extracting archives).
 3. [load_addr, load_addr + payload_size) lies within [DOS_EXE_RAM_BASE,
    USER_STACK_TOP) and does not overlap the argv arena or initial user stack.
 4. entry_addr is 2-byte aligned and lies within [load_addr, load_addr +

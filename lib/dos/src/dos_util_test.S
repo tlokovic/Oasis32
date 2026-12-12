@@ -384,7 +384,23 @@ test_dos_util_unit:
     li      t0, DOS_EXE_HEADER_MAGIC
     sw      t0, BOOT_HEADER_OFF_MAGIC(s0)
 
-    /* 5.10 DOS exe bad sizes: payload_size==0, truncated, trailing, wrap -> BAD_SIZE */
+    /* 5.10 DOS exe trailing bytes allowed (file_size > 32 + payload_size) -> OK */
+    li      t0, 256
+    sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 257
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_OK, str_lbl_ih_exe_trail
+    TEST_ASSERT_EQ_IMM a3, 256, str_lbl_ih_exe_trail_sz
+
+    mv      a0, s0
+    li      a1, DOS_EXE_HEADER_SIZE + 256 + 4096
+    li      a2, 1
+    TEST_CALL dos_validate_img_header
+    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_OK, str_lbl_ih_exe_trail2
+
+    /* 5.10b DOS exe bad sizes: payload_size==0, truncated, wrap -> BAD_SIZE */
     sw      zero, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
     mv      a0, s0
     li      a1, DOS_EXE_HEADER_SIZE
@@ -399,12 +415,6 @@ test_dos_util_unit:
     li      a2, 1
     TEST_CALL dos_validate_img_header
     TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_exe_trunc
-
-    mv      a0, s0
-    li      a1, DOS_EXE_HEADER_SIZE + 257
-    li      a2, 1
-    TEST_CALL dos_validate_img_header
-    TEST_ASSERT_EQ_IMM a0, DOS_IMG_HDR_BAD_SIZE, str_lbl_ih_exe_trail
 
     li      t0, 0xFFFFFFE0
     sw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(s0)
@@ -809,7 +819,9 @@ str_lbl_ih_exe_rsv:     .asciz "img_hdr: exe reserved"
 str_lbl_ih_exe_magic:   .asciz "img_hdr: exe bad magic"
 str_lbl_ih_exe_sz0:     .asciz "img_hdr: exe sz 0"
 str_lbl_ih_exe_trunc:   .asciz "img_hdr: exe truncated"
-str_lbl_ih_exe_trail:   .asciz "img_hdr: exe trailing bytes"
+str_lbl_ih_exe_trail:   .asciz "img_hdr: exe trailing +1B"
+str_lbl_ih_exe_trail_sz:.asciz "img_hdr: exe trailing payload_sz"
+str_lbl_ih_exe_trail2:  .asciz "img_hdr: exe trailing +4KB"
 str_lbl_ih_exe_wrap1:   .asciz "img_hdr: exe wrap 0xFFFFFFE0"
 str_lbl_ih_exe_wrap2:   .asciz "img_hdr: exe wrap 0xFFFFFFFC"
 str_lbl_ih_exe_rng_dos: .asciz "img_hdr: exe range dos_ram"

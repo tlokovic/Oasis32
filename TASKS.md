@@ -38,11 +38,11 @@ Ordered precursor chain culminating in single-file self-extracting executables:
 - [x] **Extract & unit-test `argv` arena + 16-byte `user_sp` layout/packing (`lib/dos/src/dos_argv_pack.S`, `disks/dos/launch.S`, `lib/dos/src/dos_util_test.S`):** *(verified on-device: 162 B pure leaf + Tier 1 tests pass)*
   - Extract a pure, overflow-free leaf routine `dos_argv_pack(src_ptrs, argc, stack_top, min_addr)` into `lib/dos/` that computes `arena_base` (4-byte aligned), `argv_table` (4-byte aligned, NULL-terminated), and `user_sp` (16-byte aligned), rejects overlap (`user_sp < min_addr`) without writing any bytes, and populates the packed string arena + pointer table.
   - Add Tier 1 unit tests in `dos_util_test.S` (alignment, `argc = 0..8`, 255-byte `argv[0]`, exact-fit vs. 1-byte overlap, bogus `argc` / `min_addr > stack_top`, buffer canaries, ABI preservation) and wire `disks/dos/launch.S` to use it (preserving current behavior).
-- [x] **Canonical absolute `argv[0]` for DOS executables (`disks/dos/`, `docs/helpfiles/dos-abi.txt`):** *(implemented; pending on-device test run)*
+- [x] **Canonical absolute `argv[0]` for DOS executables (`disks/dos/`, `docs/helpfiles/dos-abi.txt`):** *(verified on-device)*
   - Pass the resolved canonical absolute path of the launched executable in `argv[0]` instead of the verbatim typed token, so executables can reliably locate themselves on OasisFS.
   - Update docs and any affected tests/tools.
-- [ ] **Allow trailing payload bytes on DOS executables (`lib/dos/src/dos_img_hdr.S`, `disks/dos/`, `docs/helpfiles/exe-format.txt`):**
-  - Relax the `"OAEX"` validation check from `file_size == 32 + payload_size` to `file_size >= 32 + payload_size` (CRC-32 remains computed strictly over the `payload_size` executable bytes; keep `"OA32"` boot image validation strict).
+- [x] **Allow trailing payload bytes on DOS executables (`lib/dos/src/dos_img_hdr.S`, `disks/dos/`, `docs/helpfiles/exe-format.txt`):** *(implemented; pending on-device test run)*
+  - Relax the `"OAEX"` validation check from `file_size == 32 + payload_size` to `file_size >= 32 + payload_size` (CRC-32 remains computed strictly over the `payload_size` executable bytes; `"OA32"` boot images already allowed `file_size >= 32 + payload_size` for install bundles, so both now share one check).
   - Update Tier 1 unit tests (`dos_util_test.S`) and `exe-format.txt`.
 - [ ] **Design the `.pack` archive format (`docs/helpfiles/pack-format.txt`, `lib/pack/`):**
   - Little-endian, streaming-friendly archive format (uncompressed v1 with `method` / stored-vs-uncompressed size fields for future compression).

@@ -4,7 +4,7 @@
  * ============================================================================
  * Pure leaf routine validating 32-byte little-endian headers for both:
  *   - Boot images      (is_exe == 0, magic "OA32", file_size >= 32 + payload)
- *   - DOS executables  (is_exe != 0, magic "OAEX", file_size == 32 + payload)
+ *   - DOS executables  (is_exe != 0, magic "OAEX", file_size >= 32 + payload)
  *
  * Uses strictly overflow-free unsigned subtraction (`file_size - 32` and
  * `USER_STACK_TOP - load_addr`) so no 32-bit `payload_size` or `load_addr`
@@ -57,19 +57,14 @@ dos_validate_img_header:
     lw      t3, BOOT_HEADER_OFF_PAYLOAD_SZ(a0)  /* t3 = payload_size */
     lw      t4, BOOT_HEADER_OFF_CRC32(a0)       /* t4 = crc32 */
 
-    /* 2. Validate payload_size > 0 and overflow-free file_size vs payload_size */
+    /* 2. Validate payload_size > 0 and overflow-free file_size >= 32 + payload_size */
     beqz    t3, .Lvih_bad_size
     li      t0, BOOT_HEADER_SIZE
     bleu    a1, t0, .Lvih_bad_size
     addi    t0, a1, -BOOT_HEADER_SIZE           /* avail_payload = file_size - 32 (>= 1) */
-    bnez    a2, 2f
-    bgtu    t3, t0, .Lvih_bad_size              /* boot image: payload <= avail (bundles ok) */
-    j       3f
-2:
-    bne     t3, t0, .Lvih_bad_size              /* DOS exe: exact file_size == 32 + payload */
+    bgtu    t3, t0, .Lvih_bad_size              /* payload <= avail (trailing data ok) */
 
     /* 3. Validate [load_addr, load_addr + payload_size) in [min_base, USER_STACK_TOP) */
-3:
     li      t5, USER_RAM_BASE
     beqz    a2, 4f
     li      t5, DOS_EXE_RAM_BASE

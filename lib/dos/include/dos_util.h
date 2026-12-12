@@ -64,8 +64,8 @@
  *       When a0 == DOS_IMG_HDR_OK:
  *         a1 = load_addr, a2 = entry_addr, a3 = payload_size, a4 = crc32
  *       Pure leaf (`hdr_ptr` must be 4-byte aligned, 32-byte header).
- *       `is_exe == 0`: boot image ("OA32", `file_size >= 32 + payload_size`).
- *       `is_exe != 0`: DOS executable ("OAEX", `file_size == 32 + payload_size`).
+ *       Both boot images (`is_exe == 0`, "OA32") and DOS executables
+ *       (`is_exe != 0`, "OAEX") allow trailing data (`file_size >= 32 + payload_size`).
  *
  * Command Queue Line Popper (`lib/dos/src/dos_cmdq.S`):
  *   dos_cmdq_pop_line(a0 = buf, a1 = len, a2 = out_cmd, a3 = out_cap)
