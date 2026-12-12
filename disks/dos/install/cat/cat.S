@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 DOS Utility — `cat` (Print File Contents to Console)
+ * Oasis32 DOS Utility — `cat` (Concatenate Files to Console or File)
  * ============================================================================
  * Thin `/dos/bin/cat` wrapper around `dos_tool_cat` (`oasis32_dos_tools`).
  * Reference: docs/helpfiles/cat.txt

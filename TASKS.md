@@ -27,10 +27,14 @@ Short-term feature and tooling additions:
 ### Self-Extracting Archives (`cat`, `OAEX`, `.pack`, `pack`/`unpack`)
 Ordered precursor chain culminating in single-file self-extracting executables:
 
-- [ ] **Multi-arg `cat` with `-o` / `-a` file output (`disks/dos/install/cat/`, `docs/helpfiles/cat.txt`):**
-  - Support multiple input paths (`cat <f1> [f2 ...]`).
-  - Add mutually exclusive `-o <outfile>` (create/overwrite) and `-a <appendfile>` (append) options.
-  - Stream raw unmodified bytes in `-o`/`-a` mode (no `0x00` -> space substitution, which applies only to console output) and reject self-aliasing (`dst` matching any `src` `head_lba`).
+- [x] **Multi-arg `cat` with `-o` / `-a` file output (`lib/dos/src/tool_cat.S`, `docs/helpfiles/cat.txt`):** *(implemented; Tier 3.6 script `lib/dos/tests/06_cat.script` + Tier 3.7 raw `-o` NUL-preservation check; pending on-device test run)*
+  - Usage: `cat [-o <outfile> | -a <outfile>] <src> [src ...]` (options must come first, consistent with other tools' leading-flag convention).
+  - Sources accept `*` wildcards with the same `oasis32_glob` semantics as `cp` (fail on unmatched pattern); multiple sources are concatenated in argument order (glob matches in directory order).
+  - Add mutually exclusive `-o <outfile>` (create/overwrite) and `-a <outfile>` (append; creates the file if missing, like a shell's `>>`).
+  - Stream raw unmodified bytes in `-o`/`-a` mode (no `0x00` -> space substitution, which applies only to console output).
+  - In `-o`/`-a` mode, run a validation pass over all sources first (each must exist, be a regular file, and not be the output file) so a typo never clobbers the outfile; console mode just streams and stops at the first error.
+  - Self-aliasing check compares normalized absolute paths (`str_eq`, as `cp` does) rather than `head_lba`: OasisFS has no hard links, so path equality is equivalent, and `head_lba` is not exposed through the public `dos_util` helpers.
+  - Output `file_type`: a newly created or overwritten (`-o`) outfile inherits the first source's FourCC; `-a` onto an existing file keeps its type.
 - [ ] **Canonical absolute `argv[0]` for DOS executables (`disks/dos/`, `docs/helpfiles/dos-abi.txt`):**
   - Pass the resolved canonical absolute path of the launched executable in `argv[0]` instead of the verbatim typed token, so executables can reliably locate themselves on OasisFS.
   - Update docs and any affected tests/tools.

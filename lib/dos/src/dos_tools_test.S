@@ -65,11 +65,12 @@ test_dos_tools_tier3:
 
 /* ============================================================================
  * Internal: t3_run_binary_streaming()
- *   Tier 3.6: Binary & streaming edge cases that cannot be authored via
+ *   Tier 3.7: Binary & streaming edge cases that cannot be authored via
  *   ASCII `touch`:
  *     - `ls -l` 'x' executable indicator on a 32-byte "OAEX" file
  *     - `cat` embedded NUL-to-space sanitization ("A\0B\0C" -> "A B C\n")
  *     - `cat` >512 B multi-chunk streaming (600 B -> 601 B with trailing '\n')
+ *     - `cat -o` raw multi-source output (NULs preserved, 605 B read back)
  * ============================================================================ */
 .type   t3_run_binary_streaming, @function
 t3_run_binary_streaming:
@@ -250,10 +251,71 @@ t3_run_binary_streaming:
     lbu     t1, 600(t0)
     TEST_ASSERT_EQ_IMM t1, '\n', str_t3_b_catb_nl
 
+    /* 4. `cat -o /cat2.bin /big.txt /nul.bin` -> raw 605 B (NULs preserved,
+     *    multi-chunk source followed by a second source) */
+    la      t0, t3_cap_len
+    sw      zero, 0(t0)
+    la      t0, t3_cap_buf
+    sb      zero, 0(t0)
+    la      t0, t3_argv
+    la      t1, str_cmd_cat
+    sw      t1, 0(t0)
+    la      t1, str_t3_b_dasho
+    sw      t1, 4(t0)
+    la      t1, str_t3_b_sl_cat2
+    sw      t1, 8(t0)
+    la      t1, str_t3_b_sl_big
+    sw      t1, 12(t0)
+    la      t1, str_t3_b_sl_nul
+    sw      t1, 16(t0)
+    sw      zero, 20(t0)
+    la      t6, dos_tool_cat
+    la      a0, t3_disk
+    la      a1, t3_cwd
+    li      a2, 5
+    la      a3, t3_argv
+    la      a4, t3_tool_ops
+    call    test_abi_call
+    TEST_ASSERT_EQ_IMM a0, 0, str_t3_b_cato_rc
+    la      t0, t3_cap_len
+    lw      t0, 0(t0)
+    TEST_ASSERT_EQ_IMM t0, 0, str_t3_b_cato_quiet
+
+    /* Read /cat2.bin back raw into t3_cap_buf */
+    la      a0, t3_disk
+    la      a1, str_t3_b_sl_cat2
+    addi    a2, sp, 16
+    TEST_CALL dos_util_open_path
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_t3_b_cato_open
+    li      s0, 0                       /* total bytes read */
+.Lt3_b_rd:
+    addi    a0, sp, 16
+    la      a1, t3_cap_buf
+    add     a1, a1, s0
+    li      a2, 512
+    TEST_CALL oafs_file_read
+    blez    a0, .Lt3_b_rd_done
+    add     s0, s0, a0
+    li      t0, T3_CAP_BUF_SIZE - 512
+    bltu    s0, t0, .Lt3_b_rd
+.Lt3_b_rd_done:
+    TEST_ASSERT_EQ_IMM s0, 605, str_t3_b_cato_len
+    la      t0, t3_cap_buf
+    lbu     t1, 599(t0)
+    TEST_ASSERT_EQ_IMM t1, 'Z', str_t3_b_cato_599
+    lbu     t1, 600(t0)
+    TEST_ASSERT_EQ_IMM t1, 'A', str_t3_b_cato_600
+    lbu     t1, 601(t0)
+    TEST_ASSERT_EQ_IMM t1, 0x00, str_t3_b_cato_601
+    lbu     t1, 603(t0)
+    TEST_ASSERT_EQ_IMM t1, 0x00, str_t3_b_cato_603
+    lbu     t1, 604(t0)
+    TEST_ASSERT_EQ_IMM t1, 'C', str_t3_b_cato_604
+
     la      a0, tbl_t3_canaries
     call    test_canary_check_table
 
-    la      a0, str_case_06
+    la      a0, str_case_07
     call    test_pass
 
     lw      s0, 40(sp)
@@ -884,6 +946,7 @@ tbl_tier3_cases:
     .word   str_case_03, script_03_errors
     .word   str_case_04, script_04_rec_multi
     .word   str_case_05, script_05_glob
+    .word   str_case_06, script_06_cat
     .word   0,           0
 
 .balign 4
@@ -910,7 +973,19 @@ str_case_02:            .asciz "Tier 3.2: cp & mv (same-dir, into-dir, cross-dir
 str_case_03:            .asciz "Tier 3.3: error paths, guards, and non-zero exit statuses"
 str_case_04:            .asciz "Tier 3.4: recursive rm -r, cp, O(1) mv, multi-arg fail-fast"
 str_case_05:            .asciz "Tier 3.5: multi-segment '*' wildcard globbing (ls, rm, cp, mv)"
-str_case_06:            .asciz "Tier 3.6: ls -l 'x' OAEX, cat NUL-to-space & >512B streaming"
+str_case_06:            .asciz "Tier 3.6: multi-arg cat, -o / -a file output, wildcards, guards"
+str_case_07:            .asciz "Tier 3.7: ls -l 'x' OAEX, cat NUL-to-space, >512B, raw cat -o"
+str_t3_b_dasho:         .asciz "-o"
+str_t3_b_sl_cat2:       .asciz "/cat2.bin"
+str_t3_b_cato_rc:       .asciz "T3.7 cat -o /cat2.bin rc"
+str_t3_b_cato_quiet:    .asciz "T3.7 cat -o prints nothing"
+str_t3_b_cato_open:     .asciz "T3.7 open /cat2.bin"
+str_t3_b_cato_len:      .asciz "T3.7 /cat2.bin len==605"
+str_t3_b_cato_599:      .asciz "T3.7 /cat2.bin [599]=='Z'"
+str_t3_b_cato_600:      .asciz "T3.7 /cat2.bin [600]=='A'"
+str_t3_b_cato_601:      .asciz "T3.7 /cat2.bin [601]==NUL"
+str_t3_b_cato_603:      .asciz "T3.7 /cat2.bin [603]==NUL"
+str_t3_b_cato_604:      .asciz "T3.7 /cat2.bin [604]=='C'"
 str_t3_b_prog:          .asciz "prog"
 str_t3_b_sl_prog:       .asciz "/prog"
 str_t3_b_dashl:         .asciz "-l"
@@ -921,24 +996,24 @@ bin_t3_nul_data:        .byte  'A', 0x00, 'B', 0x00, 'C'
 str_t3_b_exp_nul:       .asciz "A B C\n"
 str_t3_b_big:           .asciz "big.txt"
 str_t3_b_sl_big:        .asciz "/big.txt"
-str_t3_b_root:          .asciz "T3.6 open root"
-str_t3_b_cr_prog:       .asciz "T3.6 create prog"
-str_t3_b_wr_prog:       .asciz "T3.6 write prog"
-str_t3_b_ls_rc:         .asciz "T3.6 ls -l /prog rc"
-str_t3_b_ls_out:        .asciz "T3.6 ls -l /prog 'x'"
-str_t3_b_cr_nul:        .asciz "T3.6 create nul.bin"
-str_t3_b_wr_nul:        .asciz "T3.6 write nul.bin"
-str_t3_b_catn_rc:       .asciz "T3.6 cat /nul.bin rc"
-str_t3_b_catn_out:      .asciz "T3.6 cat /nul.bin out"
-str_t3_b_cr_big:        .asciz "T3.6 create big.txt"
-str_t3_b_wr_big:        .asciz "T3.6 write big.txt"
-str_t3_b_catb_rc:       .asciz "T3.6 cat /big.txt rc"
-str_t3_b_catb_len:      .asciz "T3.6 cat /big.txt len==601"
-str_t3_b_catb_0:        .asciz "T3.6 cat /big.txt [0]"
-str_t3_b_catb_511:      .asciz "T3.6 cat /big.txt [511]"
-str_t3_b_catb_512:      .asciz "T3.6 cat /big.txt [512]"
-str_t3_b_catb_599:      .asciz "T3.6 cat /big.txt [599]"
-str_t3_b_catb_nl:       .asciz "T3.6 cat /big.txt [600]==nl"
+str_t3_b_root:          .asciz "T3.7 open root"
+str_t3_b_cr_prog:       .asciz "T3.7 create prog"
+str_t3_b_wr_prog:       .asciz "T3.7 write prog"
+str_t3_b_ls_rc:         .asciz "T3.7 ls -l /prog rc"
+str_t3_b_ls_out:        .asciz "T3.7 ls -l /prog 'x'"
+str_t3_b_cr_nul:        .asciz "T3.7 create nul.bin"
+str_t3_b_wr_nul:        .asciz "T3.7 write nul.bin"
+str_t3_b_catn_rc:       .asciz "T3.7 cat /nul.bin rc"
+str_t3_b_catn_out:      .asciz "T3.7 cat /nul.bin out"
+str_t3_b_cr_big:        .asciz "T3.7 create big.txt"
+str_t3_b_wr_big:        .asciz "T3.7 write big.txt"
+str_t3_b_catb_rc:       .asciz "T3.7 cat /big.txt rc"
+str_t3_b_catb_len:      .asciz "T3.7 cat /big.txt len==601"
+str_t3_b_catb_0:        .asciz "T3.7 cat /big.txt [0]"
+str_t3_b_catb_511:      .asciz "T3.7 cat /big.txt [511]"
+str_t3_b_catb_512:      .asciz "T3.7 cat /big.txt [512]"
+str_t3_b_catb_599:      .asciz "T3.7 cat /big.txt [599]"
+str_t3_b_catb_nl:       .asciz "T3.7 cat /big.txt [600]==nl"
 
 str_t3_vol_label:       .asciz "T3TEST"
 str_t3_nl:              .asciz "\n"
@@ -982,6 +1057,10 @@ script_04_rec_multi:
 
 script_05_glob:
     .incbin "tests/05_glob.script"
+    .byte   0
+
+script_06_cat:
+    .incbin "tests/06_cat.script"
     .byte   0
 
 /* ============================================================================

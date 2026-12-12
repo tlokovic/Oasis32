@@ -3,29 +3,65 @@ cat ("concatenate", DOS installed tool)
 
 USAGE
 -----
-  cat <path>
+  cat <path> [path ...]
+  cat -o <outfile> <path> [path ...]
+  cat -a <outfile> <path> [path ...]
 
 DESCRIPTION
 -----------
-Reads a regular file on the mounted OasisFS user volume and prints its
-contents to the DOS console pane.
+Reads one or more regular files on the mounted OasisFS user volume and
+concatenates their contents, in argument order, either to the DOS console
+pane or into a file.
 
-The file is streamed in 512-byte chunks while servicing the DOS UI so you
-can scroll during output. Embedded NUL bytes (0x00) are replaced with spaces
-so the full chunk is printed.
+Each <path> may contain `*` wildcards (see `help paths`). Matches for a
+pattern are processed in directory order. A pattern that matches nothing is
+an error.
+
+Console output (no option):
+  Files are streamed in 512-byte chunks while servicing the DOS UI so you
+  can scroll during output. Embedded NUL bytes (0x00) are printed as spaces.
+  A newline is added at the end if the last byte printed was not one.
+  Processing stops at the first error; earlier files have already been
+  printed.
+
+File output (-o / -a):
+  -o <outfile>  Create <outfile>, or truncate it if it exists, and write
+                the concatenated bytes into it.
+  -a <outfile>  Append the concatenated bytes to the end of <outfile>,
+                creating it if it does not exist.
+
+  Bytes are copied unmodified (no NUL substitution, no added newline), and
+  nothing is printed on success. The option must come before any <path>,
+  and only one of -o / -a may be given.
+
+  Before writing anything, cat checks every <path>: each must exist, must be
+  a regular file, and must not be <outfile> itself. If any check fails,
+  <outfile> is left untouched.
+
+  A newly created or truncated <outfile> takes its file type tag from the
+  first <path>. Appending to an existing file keeps its type tag.
+
+  If <outfile> does not exist yet and a wildcard would match it once
+  created (for example `cat -o all.txt *.txt`), it is not read back into
+  itself: the set of input files is fixed before <outfile> is created.
 
 EXAMPLES
 --------
   cat /dos/assets/banner.txt
-  cat notes.txt
+  cat notes.txt todo.txt
+  cat -o all.txt part1.txt part2.txt
+  cat -a log.txt today.txt
 
 ERRORS
 ------
-Prints an error message if no formatted volume is mounted, if <path> does
-not exist, if <path> is a directory, or if an argument count error occurs.
+Prints an error message and exits with status 1 if no formatted volume is
+mounted, if a <path> does not exist or is a directory, if a wildcard matches
+nothing, if <outfile> is a directory or is also one of the inputs, or if the
+arguments are malformed.
 
 SEE ALSO
 --------
   `help commands`
+  `help cp`
   `help ls`
   `help paths`

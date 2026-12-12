@@ -28,7 +28,7 @@ Exited with non-zero error status 1
 Usage: rmdir <path>
 Exited with non-zero error status 1
 > cat
-Usage: cat <path>
+Usage: cat [-o|-a <outfile>] <path ...>
 Exited with non-zero error status 1
 > touch
 Usage: touch <path> [content]
@@ -55,7 +55,7 @@ Exited with non-zero error status 1
 Usage: rmdir <path>
 Exited with non-zero error status 1
 > cat -n f1.txt
-Usage: cat <path>
+Usage: cat [-o|-a <outfile>] <path ...>
 Exited with non-zero error status 1
 > touch -c f1.txt
 Usage: touch <path> [content]

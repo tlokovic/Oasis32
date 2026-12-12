@@ -1,0 +1,81 @@
+# Tier 3.6: multi-arg cat, -o overwrite / -a append, wildcards, guards
+> mkdir parts
+> touch parts/1.txt one
+> touch parts/2.txt two
+> touch parts/3.log three
+
+# Console mode: multiple sources and wildcards concatenate in order
+> cat parts/1.txt parts/2.txt
+onetwo
+> cat parts/*.txt
+onetwo
+> cat parts/* parts/1.txt
+onetwothreeone
+
+# -o creates, then overwrites
+> cat -o all.txt parts/1.txt parts/3.log
+> cat all.txt
+onethree
+> ls -l all.txt
+-          8  all.txt
+> cat -o all.txt parts/2.txt
+> cat all.txt
+two
+
+# -a appends, and creates a missing file
+> cat -a all.txt parts/*.txt
+> cat all.txt
+twoonetwo
+> cat -a new.txt parts/1.txt
+> cat new.txt
+one
+
+# Output newly created inside a globbed dir is not read back into itself
+> cd parts
+> cat -o joined.txt *.txt
+> cat joined.txt
+onetwo
+> cat -o joined.txt *.txt
+Output file is also an input.
+Exited with non-zero error status 1
+> cat joined.txt
+onetwo
+> cd
+
+# Validation failures never touch the output file
+> cat -o all.txt parts/1.txt /nope
+Not found.
+Exited with non-zero error status 1
+> cat -o all.txt parts/1.txt parts
+Is a directory.
+Exited with non-zero error status 1
+> cat -o all.txt parts/1.txt *.nope
+No matches found for '*.nope'
+Exited with non-zero error status 1
+> cat -a all.txt parts/1.txt ./all.txt
+Output file is also an input.
+Exited with non-zero error status 1
+> cat all.txt
+twoonetwo
+
+# Output path must not be a directory
+> cat -o parts parts/1.txt
+Is a directory.
+Exited with non-zero error status 1
+> cat -a / parts/1.txt
+Is a directory.
+Exited with non-zero error status 1
+
+# Usage errors
+> cat -o all.txt
+Usage: cat [-o|-a <outfile>] <path ...>
+Exited with non-zero error status 1
+> cat -x all.txt parts/1.txt
+Usage: cat [-o|-a <outfile>] <path ...>
+Exited with non-zero error status 1
+> cat -oo all.txt parts/1.txt
+Usage: cat [-o|-a <outfile>] <path ...>
+Exited with non-zero error status 1
+> cat - parts/1.txt
+Usage: cat [-o|-a <outfile>] <path ...>
+Exited with non-zero error status 1
