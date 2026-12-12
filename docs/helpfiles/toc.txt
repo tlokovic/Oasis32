@@ -34,6 +34,7 @@ FORMATS, PROTOCOLS & LIBRARIES
 ------------------------------
   `help boot-format`     Boot image binary format (magic "OA32")
   `help exe-format`      Executable binary format (magic "OAEX")
+  `help pack-format`     .pack v1 archive binary format (magic "OAPK")
   `help oafs-format`     OasisFS (OAFS v1) on-disk filesystem format
   `help oafs-api`        lib/oafs RISC-V filesystem library API
   `help oaxf-protocol`   OAXF v1 serial transfer wire protocol

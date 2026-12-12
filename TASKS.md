@@ -44,12 +44,13 @@ Ordered precursor chain culminating in single-file self-extracting executables:
 - [x] **Allow trailing payload bytes on DOS executables (`lib/dos/src/dos_img_hdr.S`, `disks/dos/`, `docs/helpfiles/exe-format.txt`):** *(implemented; pending on-device test run)*
   - Relax the `"OAEX"` validation check from `file_size == 32 + payload_size` to `file_size >= 32 + payload_size` (CRC-32 remains computed strictly over the `payload_size` executable bytes; `"OA32"` boot images already allowed `file_size >= 32 + payload_size` for install bundles, so both now share one check).
   - Update Tier 1 unit tests (`dos_util_test.S`) and `exe-format.txt`.
-- [ ] **Design the `.pack` archive format (`docs/helpfiles/pack-format.txt`, `lib/pack/`):**
-  - Little-endian, streaming-friendly archive format (uncompressed v1 with `method` / stored-vs-uncompressed size fields for future compression).
+- [ ] **Design the `.pack` archive format (`docs/helpfiles/pack-format.txt`, `lib/pack/`):** *(spec written in `docs/helpfiles/pack-format.txt`; `lib/pack/` implementation pending)*
+  - Little-endian, streaming-friendly archive format with whole-stream compression layering (`method == 0` stored in v1; `1..255` reserved for future capped-RAM streaming compression).
+  - 32-byte `"OAPK"` header (`magic`, `version=1`, `method`, `flags`, `stored_size`, `uncomp_size`, `payload_crc32` over stored payload bytes, `entry_count`, 4 B reserved, `header_crc32` over bytes `0x00..0x1B`); exact file extent `archive_offset + 32 + stored_size == file_size` (no trailing bytes); empty archives (`entry_count == 0`) allowed.
   - **One archive = one captured directory:** every `.pack` holds the transitive contents of exactly one source directory. All entry paths are stored **relative to that captured directory** (no absolute paths in entries; the captured directory's own name is not recorded).
-  - Supports regular files and explicit directory entries (preserving empty dirs and OasisFS 4-byte `file_type` FourCC), path-safety validation (reject absolute paths, `.`/`..` components, empty components), and integrity checking (CRC-32).
-  - Archive header carries an **`unpack_at_root` flag bit**: a *default-destination hint* only ("extract at `/` rather than PWD"); it never changes how entry paths are encoded and can always be overridden at unpack time.
-  - Factor pure header encode/decode and path validation into a unit-testable `lib/pack` library.
+  - 12-byte entry header (`entry_type` file=0/dir=1, `entry_flags=0`, `path_len` 1..255, OasisFS 4-byte `file_type` FourCC, `data_size`; no per-file CRC), path-safety validation (reject absolute paths, `.`/`..`, empty components, NUL, component > 47 B), strict DFS pre-order preserving on-disk OasisFS directory order (dirs before children; no auto-creating missing intermediates).
+  - Archive header carries an **`unpack_at_root` flag bit** (`flags` bit 0): a *default-destination hint* only ("extract at `/` rather than PWD"); it never changes how entry paths are encoded and can always be overridden at unpack time.
+  - Factor pure header encode/decode, entry header encode/decode, and path validation into a unit-testable `lib/pack` library.
 - [ ] **DOS installed tools `pack` and `unpack` (`disks/dos/install/`, `docs/helpfiles/`):**
   - `pack [-r] [-x] <dir> <archive.pack>`:
     - `<dir>` is required and must be an existing directory (relative forms like `.` and `..` are permitted). Packs exactly its contents, recursively, including empty subdirectories.
@@ -59,8 +60,8 @@ Ordered precursor chain culminating in single-file self-extracting executables:
     - `-x` prepends `/dos/bin/unpack` and emits a self-extracting executable in one step.
     - It is an **error** for `<archive.pack>` to resolve anywhere inside `<dir>`'s tree (e.g., `pack . foo.pack`). Mental model: directories are deliberately crafted for capture; silently writing (or excluding) cruft inside them is confusing and not idempotent.
   - `unpack`: opens `argv[0]`, reads its own 32-byte `"OAEX"` header to compute `exe_end = 32 + payload_size`, and compares against `oafs_file_stat`:
-    - `file_size == exe_end` (normal mode): `unpack [-f] <archive.pack> [<dest_dir>]` — one required arg, one optional.
-    - `file_size > exe_end` (self-extracting mode): `unpack [-f] [<dest_dir>]` — reads the appended `.pack` payload at `exe_end`; does **not** accept an archive argument, only the optional `<dest_dir>`.
+    - `file_size == exe_end` (normal mode): `unpack [-f | -l] <archive.pack> [<dest_dir>]` — one required arg, one optional (`-l` prints archive contents without extracting or prompting).
+    - `file_size > exe_end` (self-extracting mode): `unpack [-f | -l] [<dest_dir>]` — reads the appended `.pack` payload at `exe_end`; does **not** accept an archive argument, only the optional `<dest_dir>`.
   - Destination resolution (both modes):
     - `<dest_dir>` given: extract there, overriding `unpack_at_root`.
     - No `<dest_dir>` + `unpack_at_root` set: extract at `/`.
@@ -69,7 +70,7 @@ Ordered precursor chain culminating in single-file self-extracting executables:
   - Before extracting, `unpack` scans the archive, lists all target paths (marking existing targets with `[OVERWRITE]`), and prompts yes/no in the DOS response bar unless `-f` is passed.
     - If the destination came from `unpack_at_root` (no explicit `<dest_dir>`) and `-f` was not passed, print `WARNING: Unpacking into root directory!` after the list, immediately before the confirmation prompt.
 - [ ] **Host-side `tools/oasis32_pack.py` and `tools/oasis32_unpack.py`:**
-  - Host Python tools creating and extracting `.oasis32-pack` archives (with unit tests), with the **same CLI shape and destination semantics** as the DOS `pack`/`unpack` above (one captured directory, relative entry paths, `-r` / `unpack_at_root` hint, optional `<dest_dir>` override, error if the output archive is inside the captured tree, create missing `<dest_dir>` if its parent exists, root-directory warning).
+  - Host Python tools creating and extracting `.oasis32-pack` archives (with unit tests), with the **same CLI shape and destination semantics** as the DOS `pack`/`unpack` above (one captured directory, relative entry paths, `-r` / `unpack_at_root` hint, `-l` list-only mode, optional `<dest_dir>` override, error if the output archive is inside the captured tree, create missing `<dest_dir>` if its parent exists, root-directory warning).
   - Support `-x <unpack.oasis32-exe>` in `oasis32_pack.py` to build self-extracting `.oasis32-exe` installers on the host.
 
 ### OAXF Suggested Path & Interactive `dl`

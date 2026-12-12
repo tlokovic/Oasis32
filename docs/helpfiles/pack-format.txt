@@ -1,0 +1,183 @@
+PACK-FORMAT (Oasis32 .pack v1 Archive Binary Format)
+====================================================
+
+Oasis32 .pack v1 is a little-endian, streaming-friendly archive format for
+capturing and restoring a single directory tree on OasisFS (extension .pack
+on OasisFS; conventionally .oasis32-pack on the host). Constants live in
+lib/pack/include/pack_format.h.
+
+
+1. OVERVIEW AND CONTAINER MODEL
+-------------------------------
+
+Every .pack archive captures the transitive contents of exactly one source
+directory. The captured directory's own name is not recorded; all entry paths
+are stored relative to that directory.
+
+A .pack archive consists of a 32-byte header followed immediately by a single
+payload stream of stored_size bytes:
+
+  [ 32-byte Archive Header ("OAPK") ][ Payload Stream (stored_size bytes) ]
+
+Whole-stream layering:
+- When method == 0 (PACK_METHOD_STORED), the payload is the raw sequence of
+  entry records directly.
+- Future compression methods (method == 1..255) compress the entire record
+  stream as a single continuous byte stream (rather than per-file), so
+  writers and readers share one record encoder/decoder behind a capped-RAM
+  streaming filter.
+
+Empty archives (capturing an empty directory) are valid: entry_count == 0,
+stored_size == 0, uncomp_size == 0, and payload_crc32 == 0x0000_0000.
+
+A .pack archive may stand alone (archive_offset == 0) or be appended directly
+to a DOS executable to form a self-extracting archive (Section 6).
+
+
+2. ARCHIVE HEADER (32 BYTES, LITTLE-ENDIAN)
+-------------------------------------------
+
+  Offset  Constant                     Size  Type       Field
+  ------  ---------------------------  ----  ---------  ---------------------
+  +0x00   PACK_HEADER_OFF_MAGIC         4 B  uint32_t   magic
+  +0x04   PACK_HEADER_OFF_VERSION       1 B  uint8_t    version
+  +0x05   PACK_HEADER_OFF_METHOD        1 B  uint8_t    method
+  +0x06   PACK_HEADER_OFF_FLAGS         2 B  uint16_t   flags
+  +0x08   PACK_HEADER_OFF_STORED_SZ     4 B  uint32_t   stored_size
+  +0x0C   PACK_HEADER_OFF_UNCOMP_SZ     4 B  uint32_t   uncomp_size
+  +0x10   PACK_HEADER_OFF_PAYLOAD_CRC   4 B  uint32_t   payload_crc32
+  +0x14   PACK_HEADER_OFF_ENTRY_CNT     4 B  uint32_t   entry_count
+  +0x18   PACK_HEADER_OFF_RESERVED      4 B  uint8[4]   reserved (zero)
+  +0x1C   PACK_HEADER_OFF_HDR_CRC       4 B  uint32_t   header_crc32
+  +0x20   PACK_HEADER_OFF_PAYLOAD       var  uint8[]    payload
+
+Field Descriptions:
+- magic: PACK_HEADER_MAGIC = 0x4B50_414F (ASCII "OAPK": 0x4F, 0x41, 0x50,
+  0x4B).
+- version: PACK_FORMAT_VERSION = 1.
+- method: Compression method for the payload stream:
+    0 (PACK_METHOD_STORED) = uncompressed raw record stream
+    1..255                 = reserved for future streaming compression
+- flags: Bitmask of archive-level hints:
+    bit 0 (PACK_FLAG_UNPACK_AT_ROOT = 0x0001): default-destination hint
+      instructing unpack to target "/" instead of PWD when no explicit
+      destination directory is given. Never alters how entry paths are
+      encoded and may always be overridden at unpack time.
+    bits 1..15: reserved (must be 0).
+- stored_size: Exact byte length of the payload following offset +0x20.
+- uncomp_size: Exact byte length of the uncompressed record stream. Must
+  equal stored_size when method == 0.
+- payload_crc32: IEEE 802.3 CRC-32 (polynomial 0xEDB8_8320, init 0xFFFF_FFFF,
+  final XOR 0xFFFF_FFFF) computed over the stored_size on-disk payload bytes
+  at [archive_offset + 0x20, archive_offset + 0x20 + stored_size). For
+  stored_size == 0, payload_crc32 is 0x0000_0000.
+- entry_count: Total number of file and directory records in the stream.
+- reserved: Four zero bytes (0x00).
+- header_crc32: IEEE 802.3 CRC-32 computed over header bytes [+0x00..+0x1B]
+  (the first 28 bytes of the header).
+
+Streaming creation: a writer may emit a 32-byte placeholder at archive_offset,
+stream all records while accumulating stored_size, uncomp_size, entry_count,
+and payload_crc32, and seek back once to patch the header and header_crc32.
+
+
+3. UNCOMPRESSED RECORD STREAM
+-----------------------------
+
+The uncompressed stream consists of entry_count consecutive variable-length
+records with no padding between records and no trailing sentinel. Readers
+should load each 12-byte entry header into a 4-byte-aligned buffer before
+decoding its fields.
+
+  Offset          Constant                   Size      Type      Field
+  --------------  -------------------------  --------  --------  ------------
+  +0x00           PACK_ENTRY_OFF_TYPE         1 B      uint8_t   entry_type
+  +0x01           PACK_ENTRY_OFF_FLAGS        1 B      uint8_t   entry_flags
+  +0x02           PACK_ENTRY_OFF_PATH_LEN     2 B      uint16_t  path_len
+  +0x04           PACK_ENTRY_OFF_FILE_TYPE    4 B      uint32_t  file_type
+  +0x08           PACK_ENTRY_OFF_DATA_SIZE    4 B      uint32_t  data_size
+  +0x0C           PACK_ENTRY_OFF_PATH        path_len  uint8[]   path
+  +0x0C+path_len  (immediate)                data_size uint8[]   data
+
+Field Descriptions:
+- entry_type:
+    0 (PACK_ENTRY_TYPE_FILE) = regular file
+    1 (PACK_ENTRY_TYPE_DIR)  = directory (preserves empty directories)
+    2..255                   = reserved (invalid in v1)
+- entry_flags: Reserved (must be 0).
+- path_len: Byte length of path (1..255, no NUL terminator on disk).
+- file_type: OasisFS 4-byte FourCC for regular files (`help oafs-format`);
+  must be 0 for directory entries.
+- data_size: Uncompressed byte length of file contents. Must be 0 for
+  directory entries (directories carry no on-disk directory-table bytes in
+  .pack; their children appear as later records with full relative paths).
+- path: Relative path using '/' as separator, no NUL terminator.
+- data: Raw file bytes (omitted when data_size == 0).
+
+There is no per-file CRC; whole-archive integrity is verified via
+payload_crc32 and header_crc32.
+
+
+4. PATH SAFETY AND ORDERING INVARIANTS
+--------------------------------------
+
+Path Safety (must be enforced before creating or overwriting any target):
+- 1 <= path_len <= 255 (PATH_MAX_LEN; see `help paths`).
+- Must not contain NUL (0x00).
+- Must not start or end with '/'.
+- Must not contain empty components ("//").
+- Must not contain "." or ".." components.
+- Each path component must be 1..47 bytes (OAFS_NAME_MAX; `help oafs-format`).
+
+Strict DFS Pre-Order and Directory Order:
+- Every non-root parent directory of an entry must appear as an earlier
+  PACK_ENTRY_TYPE_DIR record in the same archive. Readers do not auto-create
+  missing intermediate directories; a missing parent is an archive error.
+- Writers traverse each directory in on-disk OasisFS directory order,
+  emitting a subdirectory's PACK_ENTRY_TYPE_DIR record immediately before
+  recursing into its children. Replaying records in archive order preserves
+  the original directory entry order on OasisFS.
+- Duplicate entry paths within an archive are invalid.
+
+
+5. VALIDATION RULES
+-------------------
+
+Before extracting any entry, a reader must verify:
+1. Header fields: magic == "OAPK", version == 1, supported method (0 in v1),
+   unknown flags bits == 0, reserved[0..3] == 0, and header_crc32 matches
+   IEEE 802.3 CRC-32 of header bytes [+0x00..+0x1B].
+2. Exact file extent: archive_offset + 32 + stored_size == file_size (no
+   truncation and no trailing bytes after the .pack payload).
+3. For method == 0: uncomp_size == stored_size.
+4. Payload integrity: IEEE 802.3 CRC-32 of the stored_size payload bytes
+   matches payload_crc32.
+5. Stream structure: decoding exactly entry_count records consumes exactly
+   uncomp_size bytes, with every record passing entry_type, entry_flags,
+   file_type/data_size (0 for dirs), and path-safety checks.
+
+
+6. SELF-EXTRACTING EXECUTABLES
+------------------------------
+
+Because DOS executables allow trailing bytes after their payload
+(`help exe-format`), a self-extracting archive is simply the unpack DOS
+executable followed immediately by a .pack archive:
+
+  [ 32-byte "OAEX" Header ][ unpack payload (P B) ][ 32-byte "OAPK" + payload ]
+  ^ 0                      ^ 32                    ^ archive_offset = 32 + P
+
+At runtime, unpack opens its own canonical path from argv[0] (`help dos-abi`),
+reads its 32-byte "OAEX" header to compute archive_offset = 32 + payload_size,
+and checks file_size against archive_offset:
+- file_size == archive_offset: normal mode (reads an external .pack file).
+- file_size > archive_offset: self-extracting mode (reads the embedded .pack
+  archive starting at archive_offset).
+
+
+SEE ALSO
+--------
+  `help exe-format`
+  `help oafs-format`
+  `help paths`
+  `help dos-abi`
