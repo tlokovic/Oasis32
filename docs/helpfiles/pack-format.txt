@@ -162,8 +162,8 @@ Before extracting any entry, a reader must verify:
 ------------------------------
 
 Because DOS executables allow trailing bytes after their payload
-(`help exe-format`), a self-extracting archive is simply the unpack DOS
-executable followed immediately by a .pack archive:
+(`help exe-format`), a self-extracting archive is simply a copy of the
+unpack DOS executable followed immediately by a .pack archive:
 
   [ 32-byte "OAEX" Header ][ unpack payload (P B) ][ 32-byte "OAPK" + payload ]
   ^ 0                      ^ 32                    ^ archive_offset = 32 + P
