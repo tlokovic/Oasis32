@@ -10,6 +10,7 @@
    * `lib/strings/src/strings_test.S` (`test_strings_unit`)
    * `lib/path/src/path_test.S` (`test_path_unit`, hermetic A.1–A.5 only)
    * `lib/font/src/font_test.S` (`test_font_unit`)
+   * `lib/pack/src/pack_test.S` (`test_pack_unit`)
    * `lib/dos/src/dos_util_test.S` (`test_dos_util_unit`)
    * `lib/glob/src/glob_test.S` (`test_glob_unit`)
    * `lib/oafs/src/oafs_unit_test.S` (`test_oafs_unit`)

@@ -84,6 +84,7 @@ test_suite_main:
     call    test_strings_unit
     call    test_path_unit
     call    test_font_unit
+    call    test_pack_unit
     call    test_dos_util_unit
     call    test_glob_unit
     call    test_oafs_unit

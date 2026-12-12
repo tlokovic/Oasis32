@@ -25,6 +25,7 @@ oasis32_add_disk_executable(test_suite
     "${CMAKE_SOURCE_DIR}/lib/strings/src/strings_test.S"
     "${CMAKE_SOURCE_DIR}/lib/path/src/path_test.S"
     "${CMAKE_SOURCE_DIR}/lib/font/src/font_test.S"
+    "${CMAKE_SOURCE_DIR}/lib/pack/src/pack_test.S"
     "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_util_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_test.S"
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_unit_test.S"
@@ -52,6 +53,7 @@ target_link_libraries(test_suite-oasis32-boot PRIVATE
     oasis32_strings
     oasis32_path
     oasis32_font
+    oasis32_pack
     oasis32_oafs_log
     oasis32_glob
     oasis32_dos_tools
