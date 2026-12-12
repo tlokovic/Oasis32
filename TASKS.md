@@ -22,7 +22,7 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 Short-term feature and tooling additions:
 
-*(None currently.)*
+- [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 
 ---
 
