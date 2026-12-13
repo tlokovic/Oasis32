@@ -36,3 +36,23 @@ You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and s
   1. First consult the dense, token-efficient summaries in `../pico2_bookshelf/atlas/` (`REGISTERS_AND_CSRS.md`, `MEMORY_MAP.md`, `ERRATA_AND_PITFALLS.md`, `PROTOCOL_CHEATSHEETS.md`, `PINOUT_AND_POWER.md`, `RISCV_ILP32_ABI.md`).
   2. If deeper detail is needed, check the subsystem's `index.md` before reading specific modular chapter files to avoid overloading context.
 * **Copious Citations:** Anchor all technical claims, hardware details (registers, bit fields, timing requirements, memory maps), and protocol behaviors in these documents. Always cite the specific PDF filename, section heading, page number, and table/figure number to the user.
+
+## Working on the Itty Programming Language
+
+Itty is a programming language that has an Oasis32 implementation.
+It lives in a separate github repo, but if the user asks you to work on it, they should have added its folder to this workspace.
+See `itty/README.md` for details.
+
+Changes to the Itty language should proceed as follows:
+*  Align on intended changes, capture those in the spec in
+   `itty/helpfiles/`.
+*  Update the data-driven tests in `itty/itty_tests.txt`. These are
+   compliance tests used by all implementations.
+*  Update the Python implementation in `itty/python`, confirm it
+   passes the compliance tests.
+*  Update the Oasis32 implementation in `itty/oasis32`, then ask
+   the user to confirm that it passes the compliance tests.
+
+After aligning on the intended changes with the user, the changes
+can be done in a single step, or in multiple steps tracked in
+`itty/TASKS.md`.
