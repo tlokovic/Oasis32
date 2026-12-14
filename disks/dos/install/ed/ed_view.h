@@ -22,6 +22,12 @@
  *   ed_pos_to_line_col(a0 = tbuf, a1 = pos)
  *       -> a0 = line_1based (or < 0), a1 = col_1based
  *   ed_view_set_cursor(a0 = view, a1 = pos) -> a0 = ERR_OK (or < 0)
+ *   ed_view_restore(a0 = view, a1 = cur_pos, a2 = top_pos, a3 = view_col)
+ *       -> a0 = ERR_OK (or < 0)
+ *       Restores saved cursor/viewport offsets with clamping to `tbuf_len`,
+ *       snaps `top_pos` to its logical line start, clears selection, and
+ *       re-syncs `desired_col`. If either offset was clamped (file shrank),
+ *       ensures the cursor is visible.
  *   ed_view_move_left(a0 = view) -> a0 = ERR_OK (or < 0)
  *   ed_view_move_right(a0 = view) -> a0 = ERR_OK (or < 0)
  *   ed_view_move_home(a0 = view) -> a0 = ERR_OK (or < 0)

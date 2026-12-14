@@ -95,6 +95,7 @@ test_suite_main:
     call    test_tbuf_unit
     call    test_ed_view_unit
     call    test_ed_ui_unit
+    call    test_ed_state_unit
     call    test_er_parse_unit
 
     /* ------------------------------------------------------------------------

@@ -801,6 +801,75 @@ test_ed_view_unit:
     TEST_CALL ed_find_backward
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_fb_inv
 
+    /* ------------------------------------------------------------------------
+     * 10. ed_view_restore: validation, snapping, clamping, selection clear
+     * ------------------------------------------------------------------------ */
+    li      a0, 0
+    li      a1, 0
+    li      a2, 0
+    li      a3, 0
+    TEST_CALL ed_view_restore
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_ev_rst_null
+
+    /* doc1 = "alpha\nb\ncharlie\n" (16 bytes: L0=0..5, L1=6..7, L2=8..15, L3=16)
+     * Anchor a selection first to verify restore clears it. */
+    mv      a0, s1
+    li      a1, 2
+    TEST_CALL ed_view_set_cursor
+    mv      a0, s1
+    TEST_CALL ed_view_sel_begin
+
+    /* Restore cur_pos=11 ('r' on L2, col 3), mid-line top_pos=7 (snaps to L1=6), view_col=2 */
+    mv      a0, s1
+    li      a1, 11
+    li      a2, 7
+    li      a3, 2
+    TEST_CALL ed_view_restore
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_rst_ok
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 11, str_ev_rst_cur
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 6, str_ev_rst_top_snap
+    lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 2, str_ev_rst_vcol
+    lw      t0, ED_VIEW_OFF_DESIRED_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 3, str_ev_rst_dcol
+    lw      t0, ED_VIEW_OFF_SEL_ANCHOR(s1)
+    TEST_ASSERT_EQ_IMM t0, ED_SEL_NONE, str_ev_rst_sel_clr
+
+    /* Clamping when saved offsets exceed doc_len (file shrank): cur=999, top=888, vcol=50 */
+    mv      a0, s1
+    li      a1, 999
+    li      a2, 888
+    li      a3, 50
+    TEST_CALL ed_view_restore
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_rst_clamp_ok
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 16, str_ev_rst_clamp_cur
+    mv      a0, s1
+    TEST_CALL ed_view_cursor_screen
+    TEST_ASSERT_EQ_IMM a0, 1, str_ev_rst_clamp_vis
+
+    /* Empty document restore clamps to (0, 0) and stays visible */
+    mv      a0, s0
+    la      a1, ed_ut_text_mem
+    li      a2, ED_UT_TEXT_CAP
+    la      a3, ed_ut_hist_mem
+    li      a4, ED_UT_HIST_CAP
+    call    tbuf_init
+    mv      a0, s1
+    li      a1, 100
+    li      a2, 50
+    li      a3, 10
+    TEST_CALL ed_view_restore
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_ev_rst_empty_ok
+    lw      t0, ED_VIEW_OFF_CUR_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_rst_empty_cur
+    lw      t0, ED_VIEW_OFF_TOP_POS(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_rst_empty_top
+    lw      t0, ED_VIEW_OFF_VIEW_COL(s1)
+    TEST_ASSERT_EQ_IMM t0, 0, str_ev_rst_empty_vcol
+
     /* Verify output & attr buffer canaries untouched */
     la      a0, ed_ut_attr
     li      a1, ED_UT_OUT_CAP
@@ -988,6 +1057,20 @@ str_ev_fb_4:         .asciz "ed_view: find_bwd 4"
 str_ev_fb_0:         .asciz "ed_view: find_bwd 0"
 str_ev_fb_gap:       .asciz "ed_view: find_bwd cross-gap"
 str_ev_ff_inv:       .asciz "ed_view: find_fwd len=0"
+str_ev_rst_null:     .asciz "ed_view: restore null"
+str_ev_rst_ok:       .asciz "ed_view: restore ok"
+str_ev_rst_cur:      .asciz "ed_view: restore cur"
+str_ev_rst_top_snap: .asciz "ed_view: restore top snap"
+str_ev_rst_vcol:     .asciz "ed_view: restore vcol"
+str_ev_rst_dcol:     .asciz "ed_view: restore dcol"
+str_ev_rst_sel_clr:  .asciz "ed_view: restore sel clear"
+str_ev_rst_clamp_ok: .asciz "ed_view: restore clamp ok"
+str_ev_rst_clamp_cur:.asciz "ed_view: restore clamp cur"
+str_ev_rst_clamp_vis:.asciz "ed_view: restore clamp vis"
+str_ev_rst_empty_ok: .asciz "ed_view: restore empty ok"
+str_ev_rst_empty_cur:.asciz "ed_view: restore empty cur"
+str_ev_rst_empty_top:.asciz "ed_view: restore empty top"
+str_ev_rst_empty_vcol:.asciz "ed_view: restore empty vcol"
 
 
 /* ============================================================================

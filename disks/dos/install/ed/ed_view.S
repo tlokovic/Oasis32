@@ -504,6 +504,93 @@ ed_view_set_cursor:
 
 
 /* ============================================================================
+ * ed_view_restore(a0=view, a1=cur_pos, a2=top_pos, a3=view_col)
+ *   -> a0=ERR_OK or <0 err
+ * ============================================================================
+ * Safely restores a persisted `{cur_pos, top_pos, view_col}` tuple onto `view`:
+ *   - Clamps `cur_pos` and `top_pos` to `[0, doc_len]`.
+ *   - Snaps `top_pos` to its logical line start via `ed_line_start`.
+ *   - Restores `view_col`, clears any active selection, and sets `cur_pos` +
+ *     `desired_col` via `ed_view_set_cursor`.
+ *   - If either `cur_pos` or `top_pos` exceeded `doc_len` (file shrank
+ *     externally), calls `ed_view_ensure_visible` so the cursor stays on-screen.
+ * ============================================================================ */
+.section .text.ed_view_restore, "ax", @progbits
+.global ed_view_restore
+.type   ed_view_restore, @function
+ed_view_restore:
+    beqz    a0, .Levr_invalid
+    lw      t0, ED_VIEW_OFF_TBUF(a0)
+    beqz    t0, .Levr_invalid
+
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4, 8(sp)
+    sw      s5, 4(sp)
+
+    mv      s0, a0                          /* s0 = view */
+    mv      s1, a1                          /* s1 = cur_pos */
+    mv      s2, a2                          /* s2 = top_pos */
+    mv      s3, a3                          /* s3 = view_col */
+    mv      s4, t0                          /* s4 = tbuf */
+    li      s5, 0                           /* s5 = clamped flag */
+
+    mv      a0, s4
+    call    tbuf_len
+    bltz    a0, .Levr_ret
+
+    bleu    s1, a0, 1f
+    mv      s1, a0
+    li      s5, 1
+1:
+    bleu    s2, a0, 2f
+    mv      s2, a0
+    li      s5, 1
+2:
+    mv      a0, s4
+    mv      a1, s2
+    call    ed_line_start
+    bltz    a0, .Levr_ret
+
+    sw      a0, ED_VIEW_OFF_TOP_POS(s0)
+    sw      s3, ED_VIEW_OFF_VIEW_COL(s0)
+    li      t0, ED_SEL_NONE
+    sw      t0, ED_VIEW_OFF_SEL_ANCHOR(s0)
+
+    mv      a0, s0
+    mv      a1, s1
+    call    ed_view_set_cursor
+    bltz    a0, .Levr_ret
+
+    beqz    s5, .Levr_ok
+    mv      a0, s0
+    call    ed_view_ensure_visible
+    bltz    a0, .Levr_ret
+
+.Levr_ok:
+    li      a0, ERR_OK
+.Levr_ret:
+    lw      s5, 4(sp)
+    lw      s4, 8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+
+.Levr_invalid:
+    li      a0, ERR_INVALID_ARG
+    ret
+.size ed_view_restore, . - ed_view_restore
+
+
+/* ============================================================================
  * ed_view_move_left(a0=view) -> a0=ERR_OK or <0 err
  * ============================================================================ */
 .section .text.ed_view_move_left, "ax", @progbits

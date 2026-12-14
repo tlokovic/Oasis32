@@ -40,10 +40,15 @@ Short-term feature and tooling additions:
 - [x] **Standardize `/tmp/clipboard` (`DOS_CLIPBOARD_PATH`) & migrate `ed` clipboard (`lib/dos/include/dos_abi.h`, `disks/dos/install/ed/`, `docs/helpfiles/ed.txt`, `docs/helpfiles/dos.txt`):**
   - Define `DOS_CLIPBOARD_PATH "/tmp/clipboard"` in `dos_abi.h` and document the convention in `dos.txt` (zero `DOS_RAM`, zero syscalls; any tool can read/write it directly).
   - Switch `ed` copy/cut/paste (`c`, `x`, `v`) to stream directly to/from `/tmp/clipboard` using `ed_io_buf`, enabling cross-file cut/paste, removing the 32 KB `ed_clip_buf` `.bss` buffer (reclaiming 32 KB of TPA slack in `ed`), and lifting the 32 KB clipboard size cap.
+- [ ] **Add pure `ed_state` LRU cache & `ed_view_restore` helper (`disks/dos/install/ed/`, `disks/test_suite/`):**
+  - Implement pure, zero-I/O `ed_state.h` / `ed_state.S`: fixed-format binary cache (`magic = "EDST"`, `version = 1`, `count <= 16`) holding up to 16 LRU entries of `{cursor_pos, top_pos, view_col, canonical_path[256]}` (~4.2 KB max).
+  - Export `ed_state_init`, `ed_state_validate` (magic/version/count/size checks), `ed_state_serialized_size`, `ed_state_get` (lookup by canonical path), and `ed_state_put` (MRU upsert / LRU eviction).
+  - Add `ed_view_restore(view, cur_pos, top_pos, view_col)` to `ed_view.S`: clamps `cur_pos` and `top_pos` to `tbuf_len`, snaps `top_pos` to its line start via `ed_line_start`, restores `view_col`, updates `desired_col`, and clears selection.
+  - Add Tier 1 RAM-only unit tests (`ed_state_test.S` and `ed_view_restore` cases in `ed_view_test.S`) with ABI-trampoline & buffer-canary coverage in `test_suite`.
 - [ ] **Add `rev` (revert), `ed <args>` (file switch), and `/tmp/ed_state` view persistence to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
-  - Replace `q` and `qq` with `rev` (reloads `<file>` from disk, or clears buffer if new, resetting `dirty = 0` and undo history); `Esc` remains the quit shortcut.
+  - Replace `q` and `qq` with `rev` (reloads `<file>` from disk—allowed in `--readonly` mode as a disk reload—or clears buffer if new, resetting `dirty = 0`, undo history, and cursor/viewport to `(0, 0, 0)`); `Esc` remains the quit shortcut.
   - On a dirty file, `Esc` reports `"File has unsaved changes (s to save, rev to revert)"` and `ed <args>` refuses with the same save-or-revert guidance.
-  - Persist a small LRU table of `{canonical_path, cursor_pos, top_row, hscroll}` in `/tmp/ed_state` (disposable cache with magic/version header; `--gotoline` overrides saved position; clamp offsets on reopen; do not persist undo state or selection).
+  - Wire `/tmp/ed_state` persistence (private to `ed`, documented in `ed.txt`) using `ed_state` + `ed_view_restore`: load on startup (`--gotoline` overrides saved position), and save on both `Esc` and `ed <args>` (including `--readonly`, skipping brand-new files never saved to disk; do not persist undo state or selection).
   - `ed <args>` (when clean) saves current view state to `/tmp/ed_state`, enqueues `ed <args>\n` directly in `/sys/cmdqueue` (supporting `--readonly` and `--gotoline` for free), and exits 0.
 - [ ] **Add pure modal `ls [dir]` directory browser to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
   - Command-bar `ls [dir]` opens a pure modal directory view (no command bar or edit/undo chords active while browsing): rows 0..57 listing (reverse-video highlight on selected row), row 58 browsed directory path, row 59 hint bar (`Enter: open  Esc: back`).
