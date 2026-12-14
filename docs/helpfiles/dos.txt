@@ -151,13 +151,16 @@ Any DOS executable can chain follow-up commands by creating or appending
   Esc between queued steps aborts and clears the queue.
 
 
-6. STANDARD ERROR LOG (/tmp/error)
-----------------------------------
+6. STANDARD /tmp CONVENTIONS (/tmp/error, /tmp/clipboard)
+---------------------------------------------------------
 
-Compilers and programs can write their most recent diagnostic or backtrace
-to /tmp/error (DOS_ERROR_LOG_PATH in lib/dos/include/dos_abi.h). Any line
-ending with `at <file>:<line>` can be opened directly in `ed` via the `er`
-error browser (`help er`).
+- /tmp/error (DOS_ERROR_LOG_PATH in lib/dos/include/dos_abi.h): Compilers and
+  programs can write their most recent diagnostic or backtrace here. Any line
+  ending with `at <file>:<line>` can be opened directly in `ed` via the `er`
+  error browser (`help er`).
+- /tmp/clipboard (DOS_CLIPBOARD_PATH in lib/dos/include/dos_abi.h): Shared
+  raw-byte clipboard file used by `ed` (`c`, `x`, `v`) for cross-file cut and
+  paste and directly accessible by any DOS tool or program.
 
 
 SEE ALSO

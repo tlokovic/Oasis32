@@ -37,7 +37,7 @@ Short-term feature and tooling additions:
   - Controls: Up/Down (and Page Up/Down, Home/End) move selection and scroll vertically; Left/Right (and Shift+Left/Right) scroll horizontally; Esc cancels back to DOS; Enter on a matching line appends `ed --gotoline <line> "<path>"\n` (properly quoted/escaped, checking the 127-char `/sys/cmdqueue` limit) to `/sys/cmdqueue` and exits 0.
   - Extract pure `er_parse_loc` and `er_format_ed_cmd` helpers and unit-test them in `test_suite`.
 
-- [ ] **Standardize `/tmp/clipboard` (`DOS_CLIPBOARD_PATH`) & migrate `ed` clipboard (`lib/dos/include/dos_abi.h`, `disks/dos/install/ed/`, `docs/helpfiles/ed.txt`, `docs/helpfiles/dos.txt`):**
+- [x] **Standardize `/tmp/clipboard` (`DOS_CLIPBOARD_PATH`) & migrate `ed` clipboard (`lib/dos/include/dos_abi.h`, `disks/dos/install/ed/`, `docs/helpfiles/ed.txt`, `docs/helpfiles/dos.txt`):**
   - Define `DOS_CLIPBOARD_PATH "/tmp/clipboard"` in `dos_abi.h` and document the convention in `dos.txt` (zero `DOS_RAM`, zero syscalls; any tool can read/write it directly).
   - Switch `ed` copy/cut/paste (`c`, `x`, `v`) to stream directly to/from `/tmp/clipboard` using `ed_io_buf`, enabling cross-file cut/paste, removing the 32 KB `ed_clip_buf` `.bss` buffer (reclaiming 32 KB of TPA slack in `ed`), and lifting the 32 KB clipboard size cap.
 - [ ] **Add `rev` (revert), `ed <args>` (file switch), and `/tmp/ed_state` view persistence to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**

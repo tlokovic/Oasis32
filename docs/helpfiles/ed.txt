@@ -72,9 +72,9 @@ Commands (case-sensitive):
   qq                       Quit immediately, discarding unsaved changes
   gl <line>                Go to 1-based line number
   dl                       Delete the entire line at the edit cursor
-  c                        Copy active selection to clipboard
-  x                        Cut active selection to clipboard
-  v                        Paste clipboard at cursor (replaces selection)
+  c                        Copy active selection to `/tmp/clipboard`
+  x                        Cut active selection to `/tmp/clipboard`
+  v                        Paste `/tmp/clipboard` at cursor (replaces selection)
   f <pattern>              Find <pattern> (case-insensitive)
   F <pattern>              Find <pattern> (case-sensitive)
 
@@ -91,8 +91,9 @@ LIMITS
 - Undo/redo history: 64 KB shared ring buffer. Oldest whole batches are
   evicted as the ring fills; a single deletion larger than ~64 KB succeeds
   on the document and clears undo history.
-- Clipboard: 32 KB (32,768 bytes). Larger copy/cut selections are rejected
-  with "Selection too large".
+- Clipboard: stored in `/tmp/clipboard` (`DOS_CLIPBOARD_PATH`), shared across
+  `ed` sessions and other tools. Paste size is limited only by available
+  space in the 256 KB text buffer.
 - Command bar: 77 characters max; 16-entry history.
 
 EXAMPLES

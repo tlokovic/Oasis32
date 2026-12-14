@@ -73,9 +73,10 @@
 #define DOS_SET_CWD                 0x0131      /* (a0=path_cstr) -> ERR_OK / < 0 */
 
 /* ----------------------------------------------------------------------------
- * Standard File Paths (Command Queue & Error Log)
+ * Standard File Paths (Command Queue, Error Log & Clipboard)
  * ---------------------------------------------------------------------------- */
 #define DOS_CMDQUEUE_PATH           "/sys/cmdqueue"
 #define DOS_ERROR_LOG_PATH          "/tmp/error"
+#define DOS_CLIPBOARD_PATH          "/tmp/clipboard"
 
 #endif /* OASIS32_DOS_ABI_H */

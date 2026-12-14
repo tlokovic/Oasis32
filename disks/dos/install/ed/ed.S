@@ -1112,6 +1112,120 @@ ed_insert_char:
 
 
 /* ============================================================================
+ * ed_clip_write_range(a0 = sel_start, a1 = sel_len) -> a0 = 0 on ok, < 0 err
+ *   Creates `/tmp` if missing and streams `[sel_start, sel_start + sel_len)`
+ *   from `ed_tbuf` to `/tmp/clipboard` via `ed_io_buf` (preserves
+ *   `ed_parent_dir_ctx`).
+ * ============================================================================ */
+.section .text.ed_clip_write_range, "ax", @progbits
+.type   ed_clip_write_range, @function
+ed_clip_write_range:
+    addi    sp, sp, -48                         /* 0..15: tmp_dir_ctx, 16..47: regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+
+    mv      s0, a0                              /* s0 = cur pos */
+    mv      s1, a1                              /* s1 = remaining */
+
+    la      a0, ed_disk_ctx
+    mv      a1, sp                              /* tmp_dir_ctx = root */
+    call    oafs_file_open_root
+    bltz    a0, .Lecw_err
+
+    /* Open or create /tmp */
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_tmp
+    call    oafs_dir_open
+    bgez    a0, .Lecw_chk_tmp
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lecw_err
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_tmp
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    bltz    a0, .Lecw_err
+    j       .Lecw_tmp_ok
+
+.Lecw_chk_tmp:
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lecw_err
+
+.Lecw_tmp_ok:
+    /* Copy ed_tmp_file_ctx -> tmp_dir_ctx (sp) */
+    la      t0, ed_tmp_file_ctx
+    lw      t1,  0(t0); sw t1,  0(sp)
+    lw      t1,  4(t0); sw t1,  4(sp)
+    lw      t1,  8(t0); sw t1,  8(sp)
+    lw      t1, 12(t0); sw t1, 12(sp)
+
+    /* Open+truncate or create /tmp/clipboard */
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_clip
+    call    oafs_dir_open
+    bltz    a0, .Lecw_create
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lecw_err
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_truncate
+    bltz    a0, .Lecw_err
+    j       .Lecw_stream
+
+.Lecw_create:
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lecw_err
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_clip
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    call    oafs_dir_create
+    bltz    a0, .Lecw_err
+
+.Lecw_stream:
+    beqz    s1, .Lecw_ok
+    li      s2, ED_IO_BUF_SIZE
+    bgeu    s1, s2, 1f
+    mv      s2, s1
+1:
+    la      a0, ed_tbuf
+    mv      a1, s0
+    la      a2, ed_io_buf
+    mv      a3, s2
+    call    tbuf_read
+    bltz    a0, .Lecw_err
+
+    la      a0, ed_tmp_file_ctx
+    la      a1, ed_io_buf
+    mv      a2, s2
+    call    oafs_file_write
+    bltz    a0, .Lecw_err
+
+    add     s0, s0, s2
+    sub     s1, s1, s2
+    j       .Lecw_stream
+
+.Lecw_ok:
+    li      a0, 0
+    j       .Lecw_ret
+.Lecw_err:
+    li      a0, -1
+.Lecw_ret:
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_clip_write_range, . - ed_clip_write_range
+
+
+/* ============================================================================
  * ed_copy_sel() / ed_cut_sel() / ed_paste_clip()
  * ============================================================================ */
 .section .text.ed_copy_sel, "ax", @progbits
@@ -1119,24 +1233,16 @@ ed_insert_char:
 ed_copy_sel:
     addi    sp, sp, -16
     sw      ra, 12(sp)
-    sw      s0, 8(sp)
 
     la      a0, ed_view
     call    ed_view_sel_range
     beqz    a0, .Lecs_none
-    sub     s0, a2, a1                          /* s0 = sel_len */
-    li      t0, ED_CLIP_CAP
-    bgtu    s0, t0, .Lecs_too_big
+    sub     a2, a2, a1                          /* sel_len */
+    mv      a0, a1                              /* sel_start */
+    mv      a1, a2                              /* sel_len */
+    call    ed_clip_write_range
+    bltz    a0, .Lecs_fail
 
-    la      a0, ed_tbuf
-    /* a1 = sel_start */
-    la      a2, ed_clip_buf
-    mv      a3, s0
-    call    tbuf_read
-    bltz    a0, .Lecs_ret
-
-    la      t0, ed_clip_len
-    sw      s0, 0(t0)
     la      t0, str_msg_copied
     la      t1, ed_status_msg
     sw      t0, 0(t1)
@@ -1148,13 +1254,12 @@ ed_copy_sel:
     sw      t0, 0(t1)
     j       .Lecs_ret
 
-.Lecs_too_big:
-    la      t0, str_msg_sel_big
+.Lecs_fail:
+    la      t0, str_msg_clip_fail
     la      t1, ed_status_msg
     sw      t0, 0(t1)
 
 .Lecs_ret:
-    lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
@@ -1174,17 +1279,11 @@ ed_cut_sel:
     beqz    a0, .Lexs_none
     mv      s0, a1                              /* s0 = sel_start */
     sub     s1, a2, a1                          /* s1 = sel_len */
-    li      t0, ED_CLIP_CAP
-    bgtu    s1, t0, .Lexs_too_big
 
-    la      a0, ed_tbuf
-    mv      a1, s0
-    la      a2, ed_clip_buf
-    mv      a3, s1
-    call    tbuf_read
-    bltz    a0, .Lexs_ret
-    la      t0, ed_clip_len
-    sw      s1, 0(t0)
+    mv      a0, s0
+    mv      a1, s1
+    call    ed_clip_write_range
+    bltz    a0, .Lexs_fail
 
     la      t0, ed_view
     lw      a1, ED_VIEW_OFF_CUR_POS(t0)
@@ -1219,8 +1318,8 @@ ed_cut_sel:
     sw      t0, 0(t1)
     j       .Lexs_ret
 
-.Lexs_too_big:
-    la      t0, str_msg_sel_big
+.Lexs_fail:
+    la      t0, str_msg_clip_fail
     la      t1, ed_status_msg
     sw      t0, 0(t1)
 
@@ -1236,15 +1335,50 @@ ed_cut_sel:
 .section .text.ed_paste_clip, "ax", @progbits
 .type   ed_paste_clip, @function
 ed_paste_clip:
-    addi    sp, sp, -32
-    sw      ra, 28(sp)
-    sw      s0, 24(sp)
-    sw      s1, 20(sp)
-    sw      s2, 16(sp)
-    sw      s3, 12(sp)
+    addi    sp, sp, -48                         /* 0..15: tmp_dir_ctx, 16..47: regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+    sw      s4, 24(sp)
 
-    la      t0, ed_clip_len
-    lw      s0, 0(t0)                           /* s0 = clip_len */
+    /* Open /tmp/clipboard (missing or 0-byte -> "Clipboard empty") */
+    la      a0, ed_disk_ctx
+    mv      a1, sp
+    call    oafs_file_open_root
+    bltz    a0, .Lepc_fail
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_tmp
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lepc_empty
+    bltz    a0, .Lepc_fail
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lepc_empty
+
+    la      t0, ed_tmp_file_ctx
+    lw      t1,  0(t0); sw t1,  0(sp)
+    lw      t1,  4(t0); sw t1,  4(sp)
+    lw      t1,  8(t0); sw t1,  8(sp)
+    lw      t1, 12(t0); sw t1, 12(sp)
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_clip
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lepc_empty
+    bltz    a0, .Lepc_fail
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lepc_empty
+
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_stat
+    bltz    a0, .Lepc_fail
+    mv      s0, a1                              /* s0 = clip_len */
     beqz    s0, .Lepc_empty
 
     la      a0, ed_view
@@ -1268,7 +1402,7 @@ ed_paste_clip:
     la      a0, ed_tbuf
     call    tbuf_checkpoint
 
-    beqz    s1, .Lepc_ins
+    beqz    s1, .Lepc_stream
     la      a0, ed_tbuf
     mv      a1, s2
     mv      a2, s3
@@ -1277,19 +1411,38 @@ ed_paste_clip:
     la      a0, ed_view
     call    ed_view_sel_clear
 
-.Lepc_ins:
+.Lepc_stream:
+    mv      s4, s2                              /* s4 = cur ins_pos */
+.Lepc_loop:
+    beqz    s0, .Lepc_done
+    li      a2, ED_IO_BUF_SIZE
+    bgeu    s0, a2, 1f
+    mv      a2, s0
+1:
+    la      a0, ed_tmp_file_ctx
+    la      a1, ed_io_buf
+    call    oafs_file_read
+    bltz    a0, .Lepc_fail
+    beqz    a0, .Lepc_done
+    mv      s3, a0                              /* s3 = bytes_read */
+
     la      a0, ed_tbuf
-    mv      a1, s2
-    la      a2, ed_clip_buf
-    mv      a3, s0
+    mv      a1, s4
+    la      a2, ed_io_buf
+    mv      a3, s3
     call    tbuf_insert
     bltz    a0, .Lepc_full
 
+    add     s4, s4, s3
+    sub     s0, s0, s3
+    j       .Lepc_loop
+
+.Lepc_done:
     li      t0, 1
     la      t1, ed_dirty
     sw      t0, 0(t1)
     la      a0, ed_view
-    add     a1, s2, s0
+    mv      a1, s4
     call    ed_view_set_cursor
     la      a0, ed_view
     call    ed_view_ensure_visible
@@ -1305,18 +1458,25 @@ ed_paste_clip:
     sw      t0, 0(t1)
     j       .Lepc_ret
 
+.Lepc_fail:
+    la      t0, str_msg_clip_fail
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lepc_ret
+
 .Lepc_full:
     la      t0, str_msg_buf_full
     la      t1, ed_status_msg
     sw      t0, 0(t1)
 
 .Lepc_ret:
-    lw      s3, 12(sp)
-    lw      s2, 16(sp)
-    lw      s1, 20(sp)
-    lw      s0, 24(sp)
-    lw      ra, 28(sp)
-    addi    sp, sp, 32
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
     ret
 .size ed_paste_clip, . - ed_paste_clip
 
@@ -1761,8 +1921,10 @@ str_msg_copied:     .asciz "Copied"
 str_msg_cut:        .asciz "Cut"
 str_msg_pasted:     .asciz "Pasted"
 str_msg_no_sel:     .asciz "Nothing selected"
-str_msg_sel_big:    .asciz "Selection too large"
+str_msg_clip_fail:  .asciz "Clipboard I/O error"
 str_msg_clip_empty: .asciz "Clipboard empty"
+str_dir_tmp:        .asciz "tmp"
+str_file_clip:      .asciz "clipboard"
 str_msg_not_found:  .asciz "Pattern not found"
 str_msg_no_pat:     .asciz "No search pattern"
 str_msg_no_next:    .asciz "No next match"
@@ -1808,10 +1970,6 @@ ed_io_buf:          .space  ED_IO_BUF_SIZE
 ed_text_mem:        .space  ED_TEXT_CAP
 .balign 4
 ed_hist_mem:        .space  ED_HIST_CAP
-.balign 4
-ed_clip_len:        .space  4
-.balign 4
-ed_clip_buf:        .space  ED_CLIP_CAP
 .balign 4
 ed_search_len:      .space  4
 ed_search_ci:       .space  4

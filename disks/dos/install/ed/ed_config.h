@@ -79,8 +79,7 @@
  * ---------------------------------------------------------------------------- */
 #define ED_TEXT_CAP                 262144      /* 256 KB text slab */
 #define ED_HIST_CAP                 65536       /*  64 KB undo/redo ring */
-#define ED_CLIP_CAP                 32768       /*  32 KB clipboard buffer */
-#define ED_IO_BUF_SIZE              512         /* File load chunk buffer */
+#define ED_IO_BUF_SIZE              512         /* File / clipboard chunk buffer */
 #define ED_PAGE_STEP                29          /* Half of 58-row viewport */
 #define ED_CMD_HIST_ENTRIES         16          /* Command history depth (power of 2) */
 #define ED_CURSOR_BLINK_FRAMES      20
