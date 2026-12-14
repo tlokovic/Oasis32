@@ -1218,19 +1218,19 @@ str_inst_no_vol:        .asciz "No install volume found at LBA 128.\n"
 str_inst_bad_bnd:       .asciz "Install volume exceeds reserved region.\n"
 str_inst_conflict:      .asciz "Install conflict: file/directory type mismatch.\n"
 
-str_dir_sys:            .asciz "sys"
+str_dir_tmp:            .asciz "tmp"
 str_cmdqueue_name:      .asciz "cmdqueue"
 str_cmdq_too_long:      .asciz "Command queue error: line exceeds 127 chars.\n"
 
 /* ============================================================================
- * File-Backed Command Queue (`/sys/cmdqueue`) Helpers
+ * File-Backed Command Queue (`/tmp/cmdqueue`) Helpers
  * ============================================================================ */
 .section .text
 
 /* ----------------------------------------------------------------------------
  * Public: dos_cmdq_clear()
- *   Deletes `/sys/cmdqueue` if the user volume is mounted and the file exists.
- *   Silent no-op if unmounted, `/sys` missing, or `/sys/cmdqueue` missing.
+ *   Deletes `/tmp/cmdqueue` if the user volume is mounted and the file exists.
+ *   Silent no-op if unmounted, `/tmp` missing, or `/tmp/cmdqueue` missing.
  * ---------------------------------------------------------------------------- */
 .global dos_cmdq_clear
 .type   dos_cmdq_clear, @function
@@ -1255,7 +1255,7 @@ dos_cmdq_clear:
 
     mv      a0, sp
     addi    a1, sp, 16
-    la      a2, str_dir_sys
+    la      a2, str_dir_tmp
     call    oafs_dir_open
     bltz    a0, .Lcqc_done
     andi    t0, a1, OAFS_FLAG_DIR
@@ -1301,9 +1301,9 @@ dos_cmdq_check_esc:
 
 /* ----------------------------------------------------------------------------
  * Public: dos_cmdq_pop(a0 = out_cmd128) -> a0 = 1 (popped), 0 (empty), -1 (err)
- *   Reads `/sys/cmdqueue` (up to 1,024 B on stack), pops the first non-empty
+ *   Reads `/tmp/cmdqueue` (up to 1,024 B on stack), pops the first non-empty
  *   command line via `dos_cmdq_pop_line`, and either rewrites/truncates the
- *   remaining lines or deletes `/sys/cmdqueue` once empty or on line error.
+ *   remaining lines or deletes `/tmp/cmdqueue` once empty or on line error.
  * ---------------------------------------------------------------------------- */
 .global dos_cmdq_pop
 .type   dos_cmdq_pop, @function
@@ -1328,21 +1328,21 @@ dos_cmdq_pop:
 
     mv      s0, a0
 
-    /* Open /sys */
+    /* Open /tmp */
     la      a0, dos_oafs_disk
     addi    a1, sp, 1040                /* temp root_ctx */
     call    oafs_file_open_root
     bltz    a0, .Lcqp_none
 
     addi    a0, sp, 1040
-    addi    a1, sp, 1024                /* sys_ctx */
-    la      a2, str_dir_sys
+    addi    a1, sp, 1024                /* tmp_ctx */
+    la      a2, str_dir_tmp
     call    oafs_dir_open
     bltz    a0, .Lcqp_none
     andi    t0, a1, OAFS_FLAG_DIR
     beqz    t0, .Lcqp_none
 
-    /* Open /sys/cmdqueue */
+    /* Open /tmp/cmdqueue */
     addi    a0, sp, 1024
     addi    a1, sp, 1040                /* qfile_ctx */
     la      a2, str_cmdqueue_name

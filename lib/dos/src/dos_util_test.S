@@ -494,7 +494,7 @@ test_dos_util_unit:
     call    test_canary_check
 
     /* ------------------------------------------------------------------------
-     * 6. dos_cmdq_pop_line (/sys/cmdqueue line popper)
+     * 6. dos_cmdq_pop_line (/tmp/cmdqueue line popper)
      * ------------------------------------------------------------------------ */
     la      s0, dos_ut_cmdq
     mv      a0, s0

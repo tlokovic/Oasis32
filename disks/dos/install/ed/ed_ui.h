@@ -25,7 +25,7 @@
  *   ed_format_switch_cmd(a0 = dst, a1 = dst_cap, a2 = path_cstr, a3 = readonly)
  *       -> a0 = total_len (> 0, incl. '\n', NUL-terminated) or ERR_INVALID_ARG
  *       Formats `ed [--readonly] "<escaped_path>"\n` enforcing the 127-char
- *       `/sys/cmdqueue` line limit (excluding '\n') and `dst_cap` (incl. NUL).
+ *       `/tmp/cmdqueue` line limit (excluding '\n') and `dst_cap` (incl. NUL).
  *   ed_ls_format_row(a0 = out80, a1 = name_cstr, a2 = is_dir, a3 = size_u32)
  *       -> (void)
  *       Writes exactly 80 space-padded bytes: `" <name>/"` for directories, or
@@ -101,7 +101,7 @@
 #define ED_CMD_ID_LS            13      /* ls [dir] */
 
 #define ED_FIND_MSG_BUF_SIZE    48      /* "Found match <u32> chars backward\0" */
-#define ED_SWITCH_CMD_MAX_LEN   127     /* DOS `/sys/cmdqueue` line limit excl. '\n' */
+#define ED_SWITCH_CMD_MAX_LEN   127     /* DOS `/tmp/cmdqueue` line limit excl. '\n' */
 #define ED_SWITCH_CMD_BUF_CAP   130     /* 127 + '\n' + '\0' + 1 pad */
 
 /* Status-bar mode passed in a2 to `ed_format_status` */

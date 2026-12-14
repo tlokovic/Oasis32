@@ -1202,7 +1202,7 @@ ed_parse_args:
  * Formats `ed "<escaped_path>"\n` (or `ed --readonly "<escaped_path>"\n` when
  * `readonly != 0`) into `dst`, escaping `\` -> `\\` and `"` -> `\"` and
  * rejecting control bytes (< 0x20 or >= 0x7F). Enforces both `dst_cap` (incl.
- * NUL) and the 127-char `/sys/cmdqueue` line limit (excl. '\n'). Pure leaf.
+ * NUL) and the 127-char `/tmp/cmdqueue` line limit (excl. '\n'). Pure leaf.
  * ============================================================================ */
 .section .text.ed_format_switch_cmd, "ax", @progbits
 .global ed_format_switch_cmd

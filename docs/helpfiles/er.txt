@@ -35,7 +35,7 @@ CONTROLS
   Shift+Left / Right  Scroll horizontally 8 columns
   Enter               If the selected line has a recognized `file:line`,
                       enqueue `ed --gotoline <line> "<file>"` in
-                      `/sys/cmdqueue` and exit to DOS
+                      `/tmp/cmdqueue` and exit to DOS
   Esc                 Cancel and return to DOS
 
 ERROR LOG FORMAT (`/tmp/error`)
@@ -56,7 +56,7 @@ LIMITS
 ------
 - Loads up to 32 KB and up to 1,024 lines of `/tmp/error`.
 - Queued `ed --gotoline <line> "<file>"` commands must fit within the
-  127-character `/sys/cmdqueue` line limit.
+  127-character `/tmp/cmdqueue` line limit.
 
 SEE ALSO
 --------

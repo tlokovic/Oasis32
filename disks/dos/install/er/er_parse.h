@@ -29,7 +29,7 @@
  *       -> a0 = total_len (> 0, includes trailing '\n', NUL-terminated)
  *               or ERR_INVALID_ARG (-2)
  *       Formats `ed --gotoline <line_num> "<escaped_path>"\n` enforcing the
- *       127-char DOS `/sys/cmdqueue` line limit and `dst_cap` (including NUL).
+ *       127-char DOS `/tmp/cmdqueue` line limit and `dst_cap` (including NUL).
  * ============================================================================
  */
 
@@ -41,7 +41,7 @@
 #define ER_LINE_OFF_LEN         0x04    /* u32: line length (excl. \r and \n) */
 #define ER_LINE_SIZE            8
 
-/* Maximum command length (excluding '\n') accepted by DOS `/sys/cmdqueue` */
+/* Maximum command length (excluding '\n') accepted by DOS `/tmp/cmdqueue` */
 #define ER_CMD_MAX_LEN          127
 
 #endif /* OASIS32_ER_PARSE_H */

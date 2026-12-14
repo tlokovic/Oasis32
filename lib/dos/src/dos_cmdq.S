@@ -5,7 +5,7 @@
  * Pure leaf helper with zero OAFS/BIOS dependencies so it can be unit-tested
  * directly in Tier 1 RAM-only tests (`lib/dos/src/dos_util_test.S`).
  *
- * Scans a raw byte buffer representing `/sys/cmdqueue`, skips leading blank or
+ * Scans a raw byte buffer representing `/tmp/cmdqueue`, skips leading blank or
  * whitespace-only lines, strips trailing '\r' (CRLF tolerant), and copies the
  * first non-empty command line into `out_cmd` (NUL-terminated).
  * ============================================================================

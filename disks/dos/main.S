@@ -68,7 +68,7 @@ dos_main:
     la      a0, dos_cmd_submit_buf
     call    dos_cmd_exec
 
-    /* Drain `/sys/cmdqueue` after command completes (abort on non-zero or Esc) */
+    /* Drain `/tmp/cmdqueue` after command completes (abort on non-zero or Esc) */
 .Lmain_drain:
     bnez    a0, .Lmain_drain_abort
 

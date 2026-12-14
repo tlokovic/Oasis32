@@ -9,7 +9,7 @@
  *   help <topic>    Display `/dos/helpfiles/<topic>.txt` (case-insensitive).
  *
  * Validates `/dos/helpfiles/<topic>.txt` exists and enqueues
- * `ed --readonly /dos/helpfiles/<topic>.txt` in `/sys/cmdqueue`
+ * `ed --readonly /dos/helpfiles/<topic>.txt` in `/tmp/cmdqueue`
  * (`DOS_CMDQUEUE_PATH`) so Oasis32 DOS tail-calls the fullscreen viewer
  * immediately upon exit.
  *
@@ -109,16 +109,16 @@ _start:
     andi    t0, a1, OAFS_FLAG_DIR
     bnez    t0, .Lerr_topic_missing
 
-    /* 6. Enqueue `ed --readonly /dos/helpfiles/<filename_buf>\n` in /sys/cmdqueue */
+    /* 6. Enqueue `ed --readonly /dos/helpfiles/<filename_buf>\n` in /tmp/cmdqueue */
     la      a0, disk_ctx
     la      a1, dir_ctx
     call    oafs_file_open_root
     bltz    a0, .Lerr_disk
 
-    /* Open or create /sys */
+    /* Open or create /tmp */
     la      a0, dir_ctx
     la      a1, file_ctx
-    la      a2, str_dir_sys
+    la      a2, str_dir_tmp
     call    oafs_dir_open
     bgez    a0, .Lsys_opened
     li      t0, OAFS_ERR_NOT_FOUND
@@ -126,7 +126,7 @@ _start:
 
     la      a0, dir_ctx
     la      a1, file_ctx
-    la      a2, str_dir_sys
+    la      a2, str_dir_tmp
     li      a3, OAFS_FLAG_DIR
     li      a4, 0
     call    oafs_dir_create
@@ -138,9 +138,9 @@ _start:
     beqz    t0, .Lerr_disk
 
 .Lsys_ready:
-    call    copy_file_to_dir                    /* dir_ctx = /sys */
+    call    copy_file_to_dir                    /* dir_ctx = /tmp */
 
-    /* Open or create /sys/cmdqueue */
+    /* Open or create /tmp/cmdqueue */
     la      a0, dir_ctx
     la      a1, file_ctx
     la      a2, str_cmdqueue
@@ -390,7 +390,7 @@ copy_file_to_dir:
 .section .rodata
 str_dir_dos:            .asciz "dos"
 str_dir_helpfiles:      .asciz "helpfiles"
-str_dir_sys:            .asciz "sys"
+str_dir_tmp:            .asciz "tmp"
 str_cmdqueue:           .asciz "cmdqueue"
 str_ed_pfx:             .asciz "ed --readonly /dos/helpfiles/"
 str_default_toc:        .asciz "toc.txt"

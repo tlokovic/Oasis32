@@ -136,24 +136,19 @@ When an executable returns, DOS always re-syncs disk state (re-opening the
 volume and verifying that CWD still exists, falling back to "/" if not).
 
 
-5. COMMAND QUEUE (/sys/cmdqueue)
---------------------------------
+5. STANDARD /tmp CONVENTIONS (/tmp/cmdqueue, /tmp/error, /tmp/clipboard)
+------------------------------------------------------------------------
 
-Any DOS executable can chain follow-up commands by creating or appending
-'\n'-terminated command lines (<= 127 chars each) to /sys/cmdqueue
-(DOS_CMDQUEUE_PATH in lib/dos/include/dos_abi.h):
-- On zero exit status: DOS pops the first non-empty line (skipping blank or
-  whitespace-only lines), rewrites or deletes /sys/cmdqueue, echoes and
-  dispatches the command, and repeats until the queue is empty.
-- On non-zero exit status: DOS deletes /sys/cmdqueue and stops draining so
-  downstream commands do not run after a failure.
-- Safety: stale /sys/cmdqueue files are cleared on boot/mount, and pressing
-  Esc between queued steps aborts and clears the queue.
-
-
-6. STANDARD /tmp CONVENTIONS (/tmp/error, /tmp/clipboard)
----------------------------------------------------------
-
+- /tmp/cmdqueue (DOS_CMDQUEUE_PATH in lib/dos/include/dos_abi.h): Any DOS
+  executable can chain follow-up commands by creating or appending
+  '\n'-terminated command lines (<= 127 chars each) here:
+  * On zero exit status: DOS pops the first non-empty line (skipping blank or
+    whitespace-only lines), rewrites or deletes /tmp/cmdqueue, echoes and
+    dispatches the command, and repeats until the queue is empty.
+  * On non-zero exit status: DOS deletes /tmp/cmdqueue and stops draining so
+    downstream commands do not run after a failure.
+  * Safety: stale /tmp/cmdqueue files are cleared on boot/mount, and pressing
+    Esc between queued steps aborts and clears the queue.
 - /tmp/error (DOS_ERROR_LOG_PATH in lib/dos/include/dos_abi.h): Compilers and
   programs can write their most recent diagnostic or backtrace here. Any line
   ending with `at <file>:<line>` can be opened directly in `ed` via the `er`

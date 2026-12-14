@@ -77,7 +77,7 @@
 /* ----------------------------------------------------------------------------
  * Standard File Paths (Command Queue, Error Log & Clipboard)
  * ---------------------------------------------------------------------------- */
-#define DOS_CMDQUEUE_PATH           "/sys/cmdqueue"
+#define DOS_CMDQUEUE_PATH           "/tmp/cmdqueue"
 #define DOS_ERROR_LOG_PATH          "/tmp/error"
 #define DOS_CLIPBOARD_PATH          "/tmp/clipboard"
 

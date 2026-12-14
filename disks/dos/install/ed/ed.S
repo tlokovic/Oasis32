@@ -2367,14 +2367,14 @@ ed_enqueue_cmd:
 
     mv      a0, sp
     la      a1, ed_tmp_file_ctx
-    la      a2, str_dir_sys
+    la      a2, str_dir_tmp
     call    oafs_dir_open
     bgez    a0, .Leq_chk_sys
     li      t0, OAFS_ERR_NOT_FOUND
     bne     a0, t0, .Leq_err
     mv      a0, sp
     la      a1, ed_tmp_file_ctx
-    la      a2, str_dir_sys
+    la      a2, str_dir_tmp
     li      a3, OAFS_FLAG_DIR
     li      a4, OAFS_TYPE_NONE
     call    oafs_dir_create
@@ -2821,7 +2821,7 @@ ed_ls_cmd:
 
 
 /* ============================================================================
- * ed_ls_run() -> a0 = 0 (Esc / cancel), 1 (file opened via /sys/cmdqueue)
+ * ed_ls_run() -> a0 = 0 (Esc / cancel), 1 (file opened via /tmp/cmdqueue)
  * ============================================================================
  * Runs the pure modal directory browser loop on the already-loaded
  * `ed_ls_dir_buf` / `ed_ls_entries`. Used by both in-editor `ls [dir]` and
@@ -3082,7 +3082,7 @@ str_msg_rev_fail:   .asciz "Revert failed"
 str_msg_rev_large:  .asciz "File exceeds 256 KB buffer"
 str_msg_bad_path:   .asciz "Invalid path"
 str_msg_cmd_long:   .asciz "Path too long for command queue"
-str_msg_queue_err:  .asciz "Failed to write /sys/cmdqueue"
+str_msg_queue_err:  .asciz "Failed to write /tmp/cmdqueue"
 str_msg_ls_not_found:.asciz "Directory not found"
 str_msg_ls_not_dir: .asciz "Not a directory"
 str_msg_ls_io:      .asciz "Disk I/O error"
@@ -3101,7 +3101,6 @@ str_msg_clip_empty: .asciz "Clipboard empty"
 str_dir_tmp:        .asciz "tmp"
 str_file_clip:      .asciz "clipboard"
 str_file_state:     .asciz "ed_state"
-str_dir_sys:        .asciz "sys"
 str_file_cmdq:      .asciz "cmdqueue"
 str_msg_not_found:  .asciz "Pattern not found"
 str_msg_no_pat:     .asciz "No search pattern"

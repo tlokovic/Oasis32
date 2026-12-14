@@ -17,7 +17,7 @@
  *   - Left / Right        : Scroll horizontally 1 col (Shift: 8 cols)
  *   - Enter               : If the selected line ends with `at <file>:<line>`,
  *                           enqueue `ed --gotoline <line> "<file>"` in
- *                           `/sys/cmdqueue` and exit to DOS
+ *                           `/tmp/cmdqueue` and exit to DOS
  *   - Esc                 : Cancel and return to DOS
  *
  * Pre-flight checks that `/tmp/error` exists, is a regular file, and is
@@ -382,7 +382,7 @@ _start:
     call    er_format_ed_cmd
     bltz    a0, .Lenter_too_long
 
-    /* Enqueue command into /sys/cmdqueue */
+    /* Enqueue command into /tmp/cmdqueue */
     call    er_enqueue_cmd
     bltz    a0, .Lenter_io_err
     j       .Lquit_ok
@@ -617,8 +617,8 @@ er_render:
 
 /* ============================================================================
  * er_enqueue_cmd(a0 = cmd_len) -> a0 = 0 on ok, < 0 on error
- *   Appends `er_cmd_buf[0..cmd_len)` to `/sys/cmdqueue` (creating `/sys` and
- *   `/sys/cmdqueue` if missing).
+ *   Appends `er_cmd_buf[0..cmd_len)` to `/tmp/cmdqueue` (creating `/tmp` and
+ *   `/tmp/cmdqueue` if missing).
  * ============================================================================ */
 .section .text.er_enqueue_cmd, "ax", @progbits
 .type   er_enqueue_cmd, @function
@@ -633,17 +633,17 @@ er_enqueue_cmd:
     call    oafs_file_open_root
     bltz    a0, .Leq_err
 
-    /* Open or create /sys */
+    /* Open or create /tmp */
     la      a0, er_dir_ctx
     la      a1, er_file_ctx
-    la      a2, str_dir_sys
+    la      a2, str_dir_tmp
     call    oafs_dir_open
     bgez    a0, .Leq_sys_chk
     li      t0, OAFS_ERR_NOT_FOUND
     bne     a0, t0, .Leq_err
     la      a0, er_dir_ctx
     la      a1, er_file_ctx
-    la      a2, str_dir_sys
+    la      a2, str_dir_tmp
     li      a3, OAFS_FLAG_DIR
     li      a4, OAFS_TYPE_NONE
     call    oafs_dir_create
@@ -657,7 +657,7 @@ er_enqueue_cmd:
 .Leq_sys_ok:
     call    er_copy_file_to_dir
 
-    /* Open+seek-end or create /sys/cmdqueue */
+    /* Open+seek-end or create /tmp/cmdqueue */
     la      a0, er_dir_ctx
     la      a1, er_file_ctx
     la      a2, str_cmdqueue
@@ -724,11 +724,10 @@ er_copy_file_to_dir:
 .section .rodata
 str_dir_tmp:        .asciz "tmp"
 str_file_error:     .asciz "error"
-str_dir_sys:        .asciz "sys"
 str_cmdqueue:       .asciz "cmdqueue"
 str_title_bar:      .asciz " Error browser (enter to edit, ESC to cancel)"
 str_msg_too_long:   .asciz " Path too long for command queue (127-char limit)"
-str_msg_queue_err:  .asciz " Failed to write /sys/cmdqueue"
+str_msg_queue_err:  .asciz " Failed to write /tmp/cmdqueue"
 str_err_usage:      .asciz "usage: er\n"
 str_err_no_file:    .asciz "er: /tmp/error not found\n"
 str_err_empty:      .asciz "er: /tmp/error is empty\n"

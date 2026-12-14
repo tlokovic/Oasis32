@@ -186,7 +186,7 @@ er_parse_loc:
  *   -> a0=total_len (>0, incl. '\n', NUL-terminated) or ERR_INVALID_ARG (-2)
  * ============================================================================
  * Formats `ed --gotoline <line_num> "<escaped_path>"\n` enforcing the 127-char
- * DOS `/sys/cmdqueue` line limit (excluding '\n') and `dst_cap` (incl. NUL).
+ * DOS `/tmp/cmdqueue` line limit (excluding '\n') and `dst_cap` (incl. NUL).
  * ============================================================================ */
 .section .text.er_format_ed_cmd, "ax", @progbits
 .global er_format_ed_cmd
