@@ -50,12 +50,16 @@ Short-term feature and tooling additions:
   - On a dirty file, `Esc` reports `"File has unsaved changes (s to save, rev to revert)"` and `ed <file>` refuses with the same save-or-revert guidance.
   - Wire `/tmp/ed_state` persistence (private to `ed`, documented in `ed.txt`) using `ed_state` + `ed_view_restore`: load on startup (`--gotoline` overrides saved position), and save on both `Esc` and `ed <file>` (including `--readonly`, skipping brand-new files never saved to disk; do not persist undo state or selection).
   - `ed <file>` (when clean) resolves `<file>` relative to the current file's parent directory, inherits `--readonly` when active, saves current view state to `/tmp/ed_state`, enqueues `ed [--readonly] "<abs_path>"\n` in `/sys/cmdqueue` (enforcing the 127-char limit via a testable `ed_format_switch_cmd` helper), and exits 0.
-- [ ] **Add pure modal `ls [dir]` directory browser to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
+- [x] **Add pure modal `ls [dir]` directory browser to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
   - Command-bar `ls [dir]` opens a pure modal directory view (no command bar or edit/undo chords active while browsing): rows 0..57 listing (reverse-video highlight on selected row), row 58 reverse-video browsed directory path (or transient message), row 59 hint bar (`Enter: open  Esc: back`).
   - Bare `ls` starts in the parent directory of the currently edited file; optional `ls <dir>` resolves relative to that directory (not CWD).
   - Keep native OasisFS entry order (no sorting yet), capped at 128 entries (~7 KB `.bss`), with `../` at the top when not at `/`, trailing `/` on directories (left-aligned name, right-aligned file size at col 78; no horizontal scroll needed since OasisFS names <= 48 chars fit in 80 cols).
   - Controls: `Up`/`Down`, `Page Up`/`Page Down`, `Home`/`End` navigate; `Enter` on `../` or a directory navigates into it (allowed even when dirty); `Enter` on a file saves `/tmp/ed_state`, enqueues `ed [--readonly] "<abs_path>"\n` (inheriting `--readonly` via `ed_format_switch_cmd`) in `/sys/cmdqueue`, and exits 0 if clean (or shows `"Unsaved changes (Esc to return, then s or rev)"` on row 58 if dirty); `Esc` returns immediately to the edit viewport.
   - Unit-test `ed_cmd_parse` (`ls [dir]`), `ed_ls_format_row`, and `ed_ls_format_bar` in `ed_ui_test.S`.
+- [ ] **Support `ed` (no file) and `ed <dir>` opening directly into the modal file browser (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
+  - Make `[path]` optional in `ed_parse_args` (still reject `--gotoline` without a file); `ed [--readonly]` with no path opens the modal browser on CWD.
+  - When `[path]` resolves to an existing directory (including `/`), open the modal browser directly on that directory instead of failing with `"target is a directory"`.
+  - In standalone browser mode, `Enter` on a file opens it via `/sys/cmdqueue` (inheriting `--readonly`), and `Esc` exits cleanly to DOS.
 
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**

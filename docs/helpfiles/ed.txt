@@ -3,18 +3,22 @@ ed ("text editor", DOS installed tool)
 
 USAGE
 -----
-  ed [--readonly] [--gotoline <line>] <file>
+  ed [--readonly] [--gotoline <line>] [path]
 
 DESCRIPTION
 -----------
 Interactive full-screen 80x60 text editor with undo/redo, selection,
-clipboard, and search.
+clipboard, search, and a modal directory browser.
 
-If <file> already exists and fits in the 256 KB text buffer, `ed` loads it
-for editing. If <file> does not exist inside an existing directory, `ed`
-starts with an empty buffer and creates <file> on save. Invalid paths,
-missing parent directories, directories, and files larger than 256 KB fail
-before leaving the DOS shell.
+If [path] is omitted, `ed` opens the modal directory browser on the current
+working directory (pressing `Esc` returns to DOS). If [path] is an existing
+directory, `ed` opens the modal directory browser on that directory.
+
+If [path] is an existing file that fits in the 256 KB text buffer, `ed` loads
+it for editing. If [path] does not exist inside an existing directory, `ed`
+starts with an empty buffer and creates it on save. Invalid paths, missing
+parent directories, and files larger than 256 KB fail before leaving the DOS
+shell.
 
 OPTIONS
 -------
@@ -109,7 +113,8 @@ row 59 shows the control hint bar:
   Enter (on file)          Save view state and open file if clean (inherits
                            `--readonly`; prompts to return and save/revert if
                            dirty)
-  Esc                      Return immediately to the edit viewport
+  Esc                      Return to edit viewport (or exit to DOS when
+                           launched via `ed` / `ed <dir>`)
 
 VIEW PERSISTENCE
 ----------------
@@ -134,6 +139,8 @@ LIMITS
 
 EXAMPLES
 --------
+  ed
+  ed /dos/helpfiles
   ed notes.txt
   ed --gotoline 42 foo.ity
   ed --readonly /dos/helpfiles/toc.txt

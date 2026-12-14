@@ -1170,7 +1170,10 @@ ed_parse_args:
 
 .Lpa_done:
     lw      t0, ED_OPTS_OFF_FNAME(s2)
-    beqz    t0, .Lpa_err                    /* missing <file> */
+    bnez    t0, .Lpa_ok
+    lw      t1, ED_OPTS_OFF_GOTOLINE(s2)
+    bnez    t1, .Lpa_err                    /* --gotoline requires a file */
+.Lpa_ok:
     li      a0, ERR_OK
     j       .Lpa_ret
 

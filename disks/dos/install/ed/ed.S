@@ -5,11 +5,12 @@
  * Packaged in the DOS install volume as `/dos/bin/ed` (DOS executable).
  *
  * Usage:
- *   ed [--readonly] [--gotoline <line>] <file>
+ *   ed [--readonly] [--gotoline <line>] [path]
  *
- * Pre-flight validates CLI args, resolves <file> against CWD, verifies the
- * parent directory exists and <file> is not a directory (and fits in the
- * text slab if it already exists) before disabling the DOS split-pane GUI.
+ * Pre-flight validates CLI args, resolves [path] against CWD (defaulting to
+ * CWD when omitted), and either opens the modal directory browser directly
+ * (if [path] is omitted or is a directory) or verifies the parent directory
+ * exists and loads the file before disabling the DOS split-pane GUI.
  *
  * Fullscreen 80x60 Layout:
  *   - Rows 0..57 : 58-row editable text viewport (non-wrapping, hscroll)
@@ -94,7 +95,7 @@ _start:
 .Lbss_done:
 
     /* ------------------------------------------------------------------------
-     * 1. Parse arguments: ed [--readonly] [--gotoline <line>] <file>
+     * 1. Parse arguments: ed [--readonly] [--gotoline <line>] [path]
      * ------------------------------------------------------------------------ */
     mv      a0, s0
     mv      a1, s1
@@ -123,17 +124,30 @@ _start:
     ecall
     bltz    a0, .Lerr_no_disk
 
+    la      a0, ed_disk_ctx
+    li      a1, DOS_USER_FS_SUPER_LBA
+    call    oafs_disk_open
+    bltz    a0, .Lerr_open_vol
+
+    /* No [path] given -> open modal directory browser on CWD */
+    bnez    s2, .Lhas_path_arg
+    la      t0, ed_cwd_buf
+    la      t1, ed_ls_dir_buf
+1:
+    lbu     t2, 0(t0)
+    sb      t2, 0(t1)
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    bnez    t2, 1b
+    j       .Lenter_dir_browser
+
+.Lhas_path_arg:
     la      a0, ed_cwd_buf
     mv      a1, s2
     la      a2, ed_abs_path_buf
     li      a3, PATH_BUF_SIZE
     call    path_resolve
     bltz    a0, .Lerr_bad_path
-
-    la      a0, ed_disk_ctx
-    li      a1, DOS_USER_FS_SUPER_LBA
-    call    oafs_disk_open
-    bltz    a0, .Lerr_open_vol
 
     la      a0, ed_disk_ctx
     la      a1, ed_parent_dir_ctx
@@ -147,7 +161,7 @@ _start:
     li      a2, PATH_COMPONENT_BUF_SIZE
     call    path_next_component
     bltz    a0, .Lerr_bad_path
-    beqz    a1, .Lerr_is_dir                    /* "/" itself */
+    beqz    a1, .Lopen_abs_dir                  /* "/" itself */
     mv      s3, a0
     beqz    s3, .Lwalk_at_target
 
@@ -197,9 +211,9 @@ _start:
 .Lchk_open_err:
     bltz    a0, .Lerr_io
 
-    /* Reject directories */
+    /* Target is a directory -> open modal directory browser directly */
     andi    t0, a1, OAFS_FLAG_DIR
-    bnez    t0, .Lerr_is_dir
+    bnez    t0, .Lopen_abs_dir
 
     li      t0, 1
     la      t1, ed_file_exists
@@ -271,33 +285,7 @@ _start:
     la      a0, ed_hist
     call    ed_hist_init
 
-    li      a0, 0
-    li      a7, DOS_SET_GUI_ENABLED
-    ecall
-
-    /* Clear 640x480 bitmap framebuffer */
-    li      t0, VIDEO_FRAMEBUF_BASE
-    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
-.Lclear_fb:
-    sw      zero, 0(t0)
-    addi    t0, t0, 4
-    bltu    t0, t1, .Lclear_fb
-
-    li      a7, BIOS_TEXT_CLEAR
-    ecall
-
-    /* Set row 58 (status bar) to reverse video */
-    li      t0, VIDEO_TEXT_ATTR_BASE + (ED_STATUS_ROW * ED_UI_COLS)
-    addi    t1, t0, ED_UI_COLS
-    li      t2, TEXT_ATTR_REVERSE
-.Linit_status_attr:
-    sb      t2, 0(t0)
-    addi    t0, t0, 1
-    bltu    t0, t1, .Linit_status_attr
-
-    li      a7, BIOS_KEYBOARD_FLUSH
-    ecall
-
+    call    ed_enter_fullscreen
     call    ed_render
 
     /* Main keyboard event loop */
@@ -1002,6 +990,24 @@ _start:
     call    ed_render
     j       .Lmain_loop
 
+/* --- Standalone Directory Browser Mode (`ed` or `ed <dir>`) --- */
+.Lopen_abs_dir:
+    la      t0, ed_abs_path_buf
+    la      t1, ed_ls_dir_buf
+2:
+    lbu     t2, 0(t0)
+    sb      t2, 0(t1)
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    bnez    t2, 2b
+
+.Lenter_dir_browser:
+    call    ed_ls_load_dir
+    bltz    a0, .Lerr_io
+    call    ed_enter_fullscreen
+    call    ed_ls_run
+    j       .Lquit_ok
+
 /* --- Clean Exit --- */
 .Lquit_ok:
     li      a0, 1
@@ -1027,9 +1033,6 @@ _start:
 .Lerr_parent_missing:
     la      a0, str_err_parent
     j       .Lprint_err
-.Lerr_is_dir:
-    la      a0, str_err_is_dir
-    j       .Lprint_err
 .Lerr_too_large:
     la      a0, str_err_too_large
     j       .Lprint_err
@@ -1052,6 +1055,43 @@ _start:
     addi    sp, sp, 32
     ret
 .size _start, . - _start
+
+
+/* ============================================================================
+ * ed_enter_fullscreen() -> (void)
+ * ============================================================================
+ * Disables DOS split-pane GUI, clears bitmap/text VRAM, sets row 58 to
+ * reverse video, and flushes pending keyboard events.
+ * ============================================================================ */
+.section .text.ed_enter_fullscreen, "ax", @progbits
+.type   ed_enter_fullscreen, @function
+ed_enter_fullscreen:
+    li      a0, 0
+    li      a7, DOS_SET_GUI_ENABLED
+    ecall
+
+    li      t0, VIDEO_FRAMEBUF_BASE
+    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+1:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 1b
+
+    li      a7, BIOS_TEXT_CLEAR
+    ecall
+
+    li      t0, VIDEO_TEXT_ATTR_BASE + (ED_STATUS_ROW * ED_UI_COLS)
+    addi    t1, t0, ED_UI_COLS
+    li      t2, TEXT_ATTR_REVERSE
+2:
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    bltu    t0, t1, 2b
+
+    li      a7, BIOS_KEYBOARD_FLUSH
+    ecall
+    ret
+.size ed_enter_fullscreen, . - ed_enter_fullscreen
 
 
 /* ============================================================================
@@ -2746,7 +2786,7 @@ ed_ls_cmd:
 
 .Llsc_load:
     call    ed_ls_load_dir
-    beqz    a0, .Llsc_enter_modal
+    beqz    a0, .Llsc_run
     li      t0, -1
     beq     a0, t0, .Llsc_err_not_found
     li      t0, -2
@@ -2766,10 +2806,36 @@ ed_ls_cmd:
     la      t1, ed_status_msg
     sw      t0, 0(t1)
     li      a0, 0
-    j       .Llsc_ret
+    j       .Llsc_done
 
-    /* --- Pure Modal Directory Browser Loop --- */
-.Llsc_enter_modal:
+.Llsc_run:
+    call    ed_ls_run
+.Llsc_done:
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_ls_cmd, . - ed_ls_cmd
+
+
+/* ============================================================================
+ * ed_ls_run() -> a0 = 0 (Esc / cancel), 1 (file opened via /sys/cmdqueue)
+ * ============================================================================
+ * Runs the pure modal directory browser loop on the already-loaded
+ * `ed_ls_dir_buf` / `ed_ls_entries`. Used by both in-editor `ls [dir]` and
+ * standalone `ed` / `ed <dir>` startup.
+ * ============================================================================ */
+.section .text.ed_ls_run, "ax", @progbits
+.type   ed_ls_run, @function
+ed_ls_run:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+
     la      t0, ed_ls_cur
     sw      zero, 0(t0)
     la      t0, ed_ls_top
@@ -2991,7 +3057,7 @@ ed_ls_cmd:
     lw      ra, 28(sp)
     addi    sp, sp, 32
     ret
-.size ed_ls_cmd, . - ed_ls_cmd
+.size ed_ls_run, . - ed_ls_run
 
 
 /* ============================================================================
@@ -2999,12 +3065,11 @@ ed_ls_cmd:
  * ============================================================================ */
 .section .rodata
 
-str_err_usage:      .asciz "usage: ed [--readonly] [--gotoline <line>] <file>\n"
+str_err_usage:      .asciz "usage: ed [--readonly] [--gotoline <line>] [path]\n"
 str_err_no_disk:    .asciz "ed: no disk mounted\n"
 str_err_bad_path:   .asciz "ed: invalid path\n"
 str_err_open_vol:   .asciz "ed: failed to open volume\n"
 str_err_parent:     .asciz "ed: parent directory not found\n"
-str_err_is_dir:     .asciz "ed: target is a directory\n"
 str_err_not_found:  .asciz "ed: file not found\n"
 str_err_too_large:  .asciz "ed: file exceeds 256 KB buffer\n"
 str_err_io:         .asciz "ed: disk I/O error\n"

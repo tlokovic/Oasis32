@@ -850,18 +850,26 @@ test_ed_ui_unit:
     lw      t0, ED_OPTS_OFF_GOTOLINE(s2)
     TEST_ASSERT_EQ_IMM t0, 7, str_eu_pa_ff_gl
 
-    /* 6e. Error cases */
+    /* 6e. Optional [path]: `ed` and `ed --readonly` open CWD browser */
     li      a0, 1
     la      a1, argv_plain
     mv      a2, s2
     TEST_CALL ed_parse_args
-    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_noarg
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_eu_pa_noarg
+    lw      t0, ED_OPTS_OFF_FNAME(s2)
+    TEST_ASSERT_EQ_IMM t0, 0, str_eu_pa_plain_ro
 
     li      a0, 2
     la      a1, argv_ro_only
     mv      a2, s2
     TEST_CALL ed_parse_args
-    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_ro_only
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_eu_pa_ro_only
+    lw      t0, ED_OPTS_OFF_FNAME(s2)
+    TEST_ASSERT_EQ_IMM t0, 0, str_eu_pa_plain_gl
+    lw      t0, ED_OPTS_OFF_READONLY(s2)
+    TEST_ASSERT_EQ_IMM t0, 1, str_eu_pa_rogl_ro
+
+    /* 6f. Error cases */
 
     li      a0, 2
     la      a1, argv_gl_miss
