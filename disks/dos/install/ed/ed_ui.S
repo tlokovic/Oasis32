@@ -420,11 +420,13 @@ ed_cmd_parse:
 
     /* Matched! Load cmd_id (t4+4) and arg_kind (t4+8) */
     lw      t5, 4(t4)                       /* t5 = cmd_id */
-    lw      t1, 8(t4)                       /* t1 = arg_kind: 0=NONE, 1=U32, 2=PAT */
+    lw      t1, 8(t4)                       /* t1 = arg_kind: 0=NONE, 1=U32, 2=PAT, 3=REST */
     beqz    t1, .Lcp_arg_none
     li      t2, 1
     beq     t1, t2, .Lcp_arg_u32
-    j       .Lcp_arg_pat
+    li      t2, 2
+    beq     t1, t2, .Lcp_arg_pat
+    j       .Lcp_arg_rest
 
 .Lcp_tbl_next:
     addi    t4, t4, 12
@@ -443,6 +445,13 @@ ed_cmd_parse:
     addi    a1, t6, 1
     lbu     t1, 0(a1)
     beqz    t1, .Lcp_bad_arg
+    mv      a0, t5
+    ret
+
+/* --- Kind 3: Non-empty rest-of-line after whitespace (`ed <file>`) --- */
+.Lcp_arg_rest:
+    beqz    t0, .Lcp_bad_arg
+    mv      a1, a0
     mv      a0, t5
     ret
 
@@ -489,8 +498,8 @@ ed_cmd_parse:
 
 .section .rodata.ed_cmd_table, "a", @progbits
 .Lcm_save:       .asciz ED_CMD_STR_SAVE
-.Lcm_quit:       .asciz ED_CMD_STR_QUIT
-.Lcm_quit_force: .asciz ED_CMD_STR_QUIT_FORCE
+.Lcm_revert:     .asciz ED_CMD_STR_REVERT
+.Lcm_edit:       .asciz ED_CMD_STR_EDIT
 .Lcm_del_line:   .asciz ED_CMD_STR_DEL_LINE
 .Lcm_goto_line:  .asciz ED_CMD_STR_GOTO_LINE
 .Lcm_copy:       .asciz ED_CMD_STR_COPY
@@ -501,8 +510,8 @@ ed_cmd_parse:
 .balign 4
 ed_cmd_table:
     .word .Lcm_save,       ED_CMD_ID_SAVE,       0
-    .word .Lcm_quit,       ED_CMD_ID_QUIT,       0
-    .word .Lcm_quit_force, ED_CMD_ID_QUIT_FORCE, 0
+    .word .Lcm_revert,     ED_CMD_ID_REVERT,     0
+    .word .Lcm_edit,       ED_CMD_ID_EDIT,       3
     .word .Lcm_del_line,   ED_CMD_ID_DEL_LINE,   0
     .word .Lcm_goto_line,  ED_CMD_ID_GOTO_LINE,  1
     .word .Lcm_copy,       ED_CMD_ID_COPY,       0
@@ -1166,3 +1175,98 @@ ed_parse_args:
 .section .rodata.ed_parse_args, "a", @progbits
 .Lpa_str_readonly:  .asciz "--readonly"
 .Lpa_str_gotoline:  .asciz "--gotoline"
+
+
+/* ============================================================================
+ * ed_format_switch_cmd(a0=dst, a1=dst_cap, a2=path_cstr, a3=readonly)
+ *   -> a0=total_len (>0, incl. '\n', NUL-terminated) or ERR_INVALID_ARG (-2)
+ * ============================================================================
+ * Formats `ed "<escaped_path>"\n` (or `ed --readonly "<escaped_path>"\n` when
+ * `readonly != 0`) into `dst`, escaping `\` -> `\\` and `"` -> `\"` and
+ * rejecting control bytes (< 0x20 or >= 0x7F). Enforces both `dst_cap` (incl.
+ * NUL) and the 127-char `/sys/cmdqueue` line limit (excl. '\n'). Pure leaf.
+ * ============================================================================ */
+.section .text.ed_format_switch_cmd, "ax", @progbits
+.global ed_format_switch_cmd
+.type   ed_format_switch_cmd, @function
+ed_format_switch_cmd:
+    beqz    a0, .Lfsc_err
+    beqz    a2, .Lfsc_err
+    lbu     t0, 0(a2)
+    beqz    t0, .Lfsc_err
+
+    /* max_cmd_bytes (excl. '\n' and NUL) = min(ED_SWITCH_CMD_MAX_LEN, dst_cap - 2) */
+    li      t0, 2
+    bltu    a1, t0, .Lfsc_err
+    addi    t1, a1, -2
+    li      t0, ED_SWITCH_CMD_MAX_LEN
+    bleu    t1, t0, 1f
+    mv      t1, t0
+1:
+    add     t2, a0, t1                      /* t2 = exclusive limit for cmd bytes (excl. '\n') */
+
+    /* Select prefix: "ed \"" or "ed --readonly \"" */
+    la      t3, .Lfsc_pfx
+    beqz    a3, 2f
+    la      t3, .Lfsc_pfx_ro
+2:
+    mv      t4, a0                          /* t4 = out cursor */
+.Lfsc_cpy_pfx:
+    lbu     t5, 0(t3)
+    beqz    t5, .Lfsc_path_loop
+    bgeu    t4, t2, .Lfsc_err
+    sb      t5, 0(t4)
+    addi    t3, t3, 1
+    addi    t4, t4, 1
+    j       .Lfsc_cpy_pfx
+
+.Lfsc_path_loop:
+    lbu     t5, 0(a2)
+    beqz    t5, .Lfsc_close
+    li      t0, 0x20
+    bltu    t5, t0, .Lfsc_err               /* reject control chars */
+    li      t0, 0x7F
+    bgeu    t5, t0, .Lfsc_err               /* reject DEL / non-ASCII */
+
+    li      t0, '"'
+    beq     t5, t0, .Lfsc_esc
+    li      t0, '\\'
+    bne     t5, t0, .Lfsc_lit
+
+.Lfsc_esc:
+    /* Need 2 bytes for '\\' + ch, plus 1 byte later for closing '"' -> t4 + 2 <= t2 */
+    addi    t6, t4, 2
+    bgtu    t6, t2, .Lfsc_err
+    li      t0, '\\'
+    sb      t0, 0(t4)
+    sb      t5, 1(t4)
+    addi    t4, t4, 2
+    addi    a2, a2, 1
+    j       .Lfsc_path_loop
+
+.Lfsc_lit:
+    bgeu    t4, t2, .Lfsc_err
+    sb      t5, 0(t4)
+    addi    t4, t4, 1
+    addi    a2, a2, 1
+    j       .Lfsc_path_loop
+
+.Lfsc_close:
+    bgeu    t4, t2, .Lfsc_err               /* need 1 byte for closing '"' within limit */
+    li      t0, '"'
+    sb      t0, 0(t4)
+    li      t0, '\n'
+    sb      t0, 1(t4)
+    sb      zero, 2(t4)
+    addi    t4, t4, 2
+    sub     a0, t4, a0                      /* total_len incl. '\n' */
+    ret
+
+.Lfsc_err:
+    li      a0, ERR_INVALID_ARG
+    ret
+.size ed_format_switch_cmd, . - ed_format_switch_cmd
+
+.section .rodata.ed_format_switch_cmd, "a", @progbits
+.Lfsc_pfx:          .asciz "ed \""
+.Lfsc_pfx_ro:       .asciz "ed --readonly \""

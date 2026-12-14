@@ -236,13 +236,31 @@ test_ed_ui_unit:
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_SAVE, str_eu_p_s
 
-    la      a0, str_cmd_q
+    la      a0, str_cmd_rev
     TEST_CALL ed_cmd_parse
-    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_QUIT, str_eu_p_q
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_REVERT, str_eu_p_rev
 
-    la      a0, str_cmd_qq
+    la      a0, str_cmd_rev_extra
     TEST_CALL ed_cmd_parse
-    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_QUIT_FORCE, str_eu_p_qq
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_BAD_ARG, str_eu_p_rev_extra
+
+    la      a0, str_cmd_ed_file
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_EDIT, str_eu_p_ed
+    lbu     t0, 0(a1)
+    TEST_ASSERT_EQ_IMM t0, 'f', str_eu_p_ed_arg0
+
+    la      a0, str_cmd_ed_empty
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_BAD_ARG, str_eu_p_ed_empty
+
+    la      a0, str_cmd_q_removed
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_UNKNOWN, str_eu_p_q_unk
+
+    la      a0, str_cmd_qq_removed
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_UNKNOWN, str_eu_p_qq_unk
 
     la      a0, str_cmd_dl
     TEST_CALL ed_cmd_parse
@@ -870,6 +888,58 @@ test_ed_ui_unit:
     TEST_CALL ed_parse_args
     TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_two_f
 
+    /* ------------------------------------------------------------------------
+     * 7. File-switch command formatter (`ed_format_switch_cmd`)
+     * ------------------------------------------------------------------------ */
+    la      a0, ed_ui_ut_swcmd
+    li      a1, ED_SWITCH_CMD_BUF_CAP
+    call    test_canary_init
+
+    /* Normal (rw) */
+    la      a0, ed_ui_ut_swcmd
+    li      a1, ED_SWITCH_CMD_BUF_CAP
+    la      a2, str_sw_p_norm
+    li      a3, 0
+    TEST_CALL ed_format_switch_cmd
+    TEST_ASSERT_EQ_IMM a0, 20, str_eu_sw_norm_len
+    la      a0, ed_ui_ut_swcmd
+    la      a1, str_sw_exp_norm
+    la      a2, str_eu_sw_norm_str
+    call    test_assert_streq
+
+    /* Readonly + escaping '"' and '\' */
+    la      a0, ed_ui_ut_swcmd
+    li      a1, ED_SWITCH_CMD_BUF_CAP
+    la      a2, str_sw_p_esc
+    li      a3, 1
+    TEST_CALL ed_format_switch_cmd
+    TEST_ASSERT_EQ_IMM a0, 25, str_eu_sw_ro_len
+    la      a0, ed_ui_ut_swcmd
+    la      a1, str_sw_exp_ro
+    la      a2, str_eu_sw_ro_str
+    call    test_assert_streq
+
+    /* Empty path -> ERR_INVALID_ARG */
+    la      a0, ed_ui_ut_swcmd
+    li      a1, ED_SWITCH_CMD_BUF_CAP
+    la      a2, str_h_empty
+    li      a3, 0
+    TEST_CALL ed_format_switch_cmd
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_sw_empty
+
+    /* Small dst_cap overflow -> ERR_INVALID_ARG */
+    la      a0, ed_ui_ut_swcmd
+    li      a1, 10
+    la      a2, str_sw_p_norm
+    li      a3, 0
+    TEST_CALL ed_format_switch_cmd
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_sw_cap_ovf
+
+    la      a0, ed_ui_ut_swcmd
+    li      a1, ED_SWITCH_CMD_BUF_CAP
+    la      a2, str_eu_sw_canary
+    call    test_canary_check
+
     la      a0, str_eu_pass
     call    test_pass
 
@@ -889,8 +959,12 @@ test_ed_ui_unit:
 
 str_cmd_empty:      .asciz "   \t  "
 str_cmd_s:          .asciz "  " ED_CMD_STR_SAVE "  "
-str_cmd_q:          .asciz ED_CMD_STR_QUIT
-str_cmd_qq:         .asciz ED_CMD_STR_QUIT_FORCE
+str_cmd_rev:        .asciz " " ED_CMD_STR_REVERT " "
+str_cmd_rev_extra:  .asciz ED_CMD_STR_REVERT " x"
+str_cmd_ed_file:    .asciz " " ED_CMD_STR_EDIT "   foo/bar.txt  "
+str_cmd_ed_empty:   .asciz ED_CMD_STR_EDIT "   "
+str_cmd_q_removed:  .asciz "q"
+str_cmd_qq_removed: .asciz "qq"
 str_cmd_dl:         .asciz ED_CMD_STR_DEL_LINE
 str_cmd_c:          .asciz ED_CMD_STR_COPY
 str_cmd_x:          .asciz ED_CMD_STR_CUT
@@ -944,8 +1018,13 @@ str_eu_fill_full:   .asciz "ed_ui: cmd full reject"
 str_eu_fill_col79:  .asciz "ed_ui: cmd col 79"
 str_eu_p_empty:     .asciz "ed_ui: parse empty"
 str_eu_p_s:         .asciz "ed_ui: parse s"
-str_eu_p_q:         .asciz "ed_ui: parse q"
-str_eu_p_qq:        .asciz "ed_ui: parse qq"
+str_eu_p_rev:       .asciz "ed_ui: parse rev"
+str_eu_p_rev_extra: .asciz "ed_ui: parse rev extra"
+str_eu_p_ed:        .asciz "ed_ui: parse ed"
+str_eu_p_ed_arg0:   .asciz "ed_ui: parse ed arg0"
+str_eu_p_ed_empty:  .asciz "ed_ui: parse ed empty"
+str_eu_p_q_unk:     .asciz "ed_ui: parse q unknown"
+str_eu_p_qq_unk:    .asciz "ed_ui: parse qq unknown"
 str_eu_p_dl:        .asciz "ed_ui: parse dl"
 str_eu_p_c:         .asciz "ed_ui: parse c"
 str_eu_p_x:         .asciz "ed_ui: parse x"
@@ -1074,6 +1153,18 @@ str_eu_pa_gl_bad:   .asciz "ed_ui: pa gl bad"
 str_eu_pa_gl_ovf:   .asciz "ed_ui: pa gl overflow"
 str_eu_pa_two_f:    .asciz "ed_ui: pa two files"
 
+str_sw_p_norm:      .asciz "/dir/notes.txt"
+str_sw_exp_norm:    .asciz "ed \"/dir/notes.txt\"\n"
+str_sw_p_esc:       .asciz "/a\"b\\c"
+str_sw_exp_ro:      .asciz "ed --readonly \"/a\\\"b\\\\c\"\n"
+str_eu_sw_norm_len: .asciz "ed_ui: sw norm len"
+str_eu_sw_norm_str: .asciz "ed_ui: sw norm str"
+str_eu_sw_ro_len:   .asciz "ed_ui: sw ro len"
+str_eu_sw_ro_str:   .asciz "ed_ui: sw ro str"
+str_eu_sw_empty:    .asciz "ed_ui: sw empty"
+str_eu_sw_cap_ovf:  .asciz "ed_ui: sw cap ovf"
+str_eu_sw_canary:   .asciz "ed_ui: sw canaries"
+
 
 /* ============================================================================
  * BSS Scratch Buffers
@@ -1089,3 +1180,4 @@ ed_ui_ut_opts:      .space ED_OPTS_SIZE
 TEST_GUARDED_BUF ed_ui_ut_out80, ED_UI_COLS
 TEST_GUARDED_BUF ed_ui_ut_fmsg, ED_FIND_MSG_BUF_SIZE
 TEST_GUARDED_BUF ed_ui_ut_hist, ED_HIST_SIZE
+TEST_GUARDED_BUF ed_ui_ut_swcmd, ED_SWITCH_CMD_BUF_CAP

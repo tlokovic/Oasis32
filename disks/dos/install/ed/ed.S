@@ -19,7 +19,7 @@
  *
  * Controls:
  *   Tap Left Ctrl           : Toggle focus between edit viewport & command bar
- *   Esc                     : Quit if clean (same as `q`, from either panel)
+ *   Esc                     : Quit if clean (from either panel)
  *   Edit Window:
  *     Printable / Enter/Tab : Insert at cursor (replaces active selection)
  *     Backspace / Delete    : Delete char before / at cursor (or selection)
@@ -31,8 +31,8 @@
  *   Command Bar (`> `):
  *     Up / Down             : Recall command history (non-wrapping, keeps draft)
  *     s                     : Save file
- *     q                     : Quit if clean (else prompts s / qq)
- *     qq                    : Quit unconditionally (discard unsaved changes)
+ *     rev                   : Revert file from disk (or clear if new)
+ *     ed <file>             : Switch to another file (if clean; inherits --readonly)
  *     gl <line>             : Go to 1-based line number
  *     dl                    : Delete whole line at edit cursor
  *     c / x / v             : Copy / Cut selection to clipboard / Paste
@@ -52,6 +52,7 @@
 #include "ed_config.h"
 #include "ed_view.h"
 #include "ed_ui.h"
+#include "ed_state.h"
 
 #define ED_STATUS_ROW               58
 #define ED_CMD_ROW                  59
@@ -193,6 +194,10 @@ _start:
     andi    t0, a1, OAFS_FLAG_DIR
     bnez    t0, .Lerr_is_dir
 
+    li      t0, 1
+    la      t1, ed_file_exists
+    sw      t0, 0(t1)
+
     /* Check file fits in ED_TEXT_CAP */
     la      a0, ed_tmp_file_ctx
     call    oafs_file_stat
@@ -226,10 +231,11 @@ _start:
     li      a3, ED_VIEW_DEFAULT_COLS
     call    ed_view_init
 
-    /* Apply optional --gotoline <line> using the same jump logic as `gl` */
+    /* Apply optional --gotoline <line> (overrides /tmp/ed_state); otherwise
+     * restore saved cursor/viewport position from /tmp/ed_state if present. */
     la      t0, ed_gotoline
     lw      a1, 0(t0)
-    beqz    a1, .Linit_cmd
+    beqz    a1, .Ltry_restore_state
     la      a0, ed_tbuf
     call    ed_line_offset
     bltz    a0, .Linit_cmd
@@ -238,6 +244,18 @@ _start:
     call    ed_view_set_cursor
     la      a0, ed_view
     call    ed_view_ensure_visible
+    j       .Linit_cmd
+
+.Ltry_restore_state:
+    call    ed_state_load_table
+    bltz    a0, .Linit_cmd
+    la      a0, ed_state_tbl
+    la      a1, ed_abs_path_buf
+    call    ed_state_get
+    beqz    a0, .Linit_cmd
+    /* a1=cur_pos, a2=top_pos, a3=view_col */
+    la      a0, ed_view
+    call    ed_view_restore
 
 .Linit_cmd:
     la      a0, ed_cmd
@@ -339,7 +357,17 @@ _start:
     call    ed_cmd_clear
     la      a0, ed_hist
     call    ed_hist_reset
-    j       .Lcmd_do_quit
+    la      t0, ed_dirty
+    lw      t0, 0(t0)
+    bnez    t0, .Lquit_dirty
+    call    ed_state_save_cur
+    j       .Lquit_ok
+
+.Lquit_dirty:
+    la      t0, str_msg_dirty
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lcmd_ok_focus
 
 .Lact_toggle_focus:
     la      t0, ed_status_msg
@@ -455,10 +483,10 @@ _start:
     beq     s2, t0, .Lcmd_ok_focus
     li      t0, ED_CMD_ID_SAVE
     beq     s2, t0, .Lcmd_do_save
-    li      t0, ED_CMD_ID_QUIT
-    beq     s2, t0, .Lcmd_do_quit
-    li      t0, ED_CMD_ID_QUIT_FORCE
-    beq     s2, t0, .Lquit_ok
+    li      t0, ED_CMD_ID_REVERT
+    beq     s2, t0, .Lcmd_do_revert
+    li      t0, ED_CMD_ID_EDIT
+    beq     s2, t0, .Lcmd_do_edit
     li      t0, ED_CMD_ID_DEL_LINE
     beq     s2, t0, .Lcmd_do_del_line
     li      t0, ED_CMD_ID_GOTO_LINE
@@ -496,6 +524,9 @@ _start:
     bltz    a0, .Lcmd_save_fail
     la      t0, ed_dirty
     sw      zero, 0(t0)
+    li      t0, 1
+    la      t1, ed_file_exists
+    sw      t0, 0(t1)
     la      t0, str_msg_saved
     la      t1, ed_status_msg
     sw      t0, 0(t1)
@@ -507,14 +538,18 @@ _start:
     sw      t0, 0(t1)
     j       .Lcmd_ok_focus
 
-.Lcmd_do_quit:
+.Lcmd_do_revert:
+    call    ed_revert_file
+    j       .Lcmd_ok_focus
+
+.Lcmd_do_edit:
     la      t0, ed_dirty
     lw      t0, 0(t0)
-    beqz    t0, .Lquit_ok
-    la      t0, str_msg_dirty_quit
-    la      t1, ed_status_msg
-    sw      t0, 0(t1)
-    j       .Lcmd_ok_focus
+    bnez    t0, .Lquit_dirty
+    mv      a0, s3                              /* arg_ptr inside ed_cmd */
+    call    ed_switch_file
+    bnez    a0, .Lcmd_ok_focus                  /* non-zero = error msg set */
+    j       .Lquit_ok
 
 .Lcmd_do_del_line:
     la      t0, ed_readonly
@@ -1896,6 +1931,481 @@ ed_save_file:
 
 
 /* ============================================================================
+ * ed_revert_file() -> (void)
+ * ============================================================================
+ * Reloads `<file>` from disk (allowed in `--readonly` mode as a refresh), or
+ * clears the buffer if `<file>` does not exist on disk yet. Resets `dirty=0`,
+ * undo history, and cursor/viewport to (0, 0, 0). Validates file existence and
+ * size before clearing the current buffer so failed reverts preserve edits.
+ * ============================================================================ */
+.section .text.ed_revert_file, "ax", @progbits
+.type   ed_revert_file, @function
+ed_revert_file:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    la      a0, ed_parent_dir_ctx
+    la      a1, ed_tmp_file_ctx
+    la      a2, ed_target_name
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lrev_new_empty
+    bltz    a0, .Lrev_fail
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lrev_fail
+
+    /* Check file size before destroying current buffer */
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_stat
+    bltz    a0, .Lrev_fail
+    li      t0, ED_TEXT_CAP
+    bgtu    a1, t0, .Lrev_too_large
+
+    /* Reset tbuf and stream file from disk */
+    la      a0, ed_tbuf
+    la      a1, ed_text_mem
+    li      a2, ED_TEXT_CAP
+    la      a3, ed_hist_mem
+    li      a4, ED_HIST_CAP
+    call    tbuf_init
+    bltz    a0, .Lrev_fail
+
+.Lrev_loop:
+    la      a0, ed_tmp_file_ctx
+    la      a1, ed_io_buf
+    li      a2, ED_IO_BUF_SIZE
+    call    oafs_file_read
+    bltz    a0, .Lrev_fail_reset
+    beqz    a0, .Lrev_loaded
+
+    mv      a2, a0
+    la      a0, ed_tbuf
+    la      a1, ed_io_buf
+    call    tbuf_load_append
+    bltz    a0, .Lrev_fail_reset
+    j       .Lrev_loop
+
+.Lrev_loaded:
+    li      t0, 1
+    la      t1, ed_file_exists
+    sw      t0, 0(t1)
+    j       .Lrev_finish
+
+.Lrev_new_empty:
+    la      a0, ed_tbuf
+    la      a1, ed_text_mem
+    li      a2, ED_TEXT_CAP
+    la      a3, ed_hist_mem
+    li      a4, ED_HIST_CAP
+    call    tbuf_init
+    la      t0, ed_file_exists
+    sw      zero, 0(t0)
+
+.Lrev_finish:
+    la      t0, ed_dirty
+    sw      zero, 0(t0)
+    la      a0, ed_view
+    la      a1, ed_tbuf
+    li      a2, ED_VIEW_DEFAULT_ROWS
+    li      a3, ED_VIEW_DEFAULT_COLS
+    call    ed_view_init
+    la      t0, str_msg_reverted
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lrev_ret
+
+.Lrev_too_large:
+    la      t0, str_msg_rev_large
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    j       .Lrev_ret
+
+.Lrev_fail_reset:
+    /* Mid-stream I/O error after tbuf was cleared: re-sync view safely */
+    la      a0, ed_view
+    la      a1, ed_tbuf
+    li      a2, ED_VIEW_DEFAULT_ROWS
+    li      a3, ED_VIEW_DEFAULT_COLS
+    call    ed_view_init
+.Lrev_fail:
+    la      t0, str_msg_rev_fail
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+
+.Lrev_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_revert_file, . - ed_revert_file
+
+
+/* ============================================================================
+ * ed_state_load_table() -> a0 = 0 (valid table in ed_state_tbl), -1 otherwise
+ * ============================================================================ */
+.section .text.ed_state_load_table, "ax", @progbits
+.type   ed_state_load_table, @function
+ed_state_load_table:
+    addi    sp, sp, -48                         /* 0..15: tmp_dir_ctx, 16..47: regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+
+    la      a0, ed_disk_ctx
+    mv      a1, sp
+    call    oafs_file_open_root
+    bltz    a0, .Lesl_fail
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_tmp
+    call    oafs_dir_open
+    bltz    a0, .Lesl_fail
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lesl_fail
+
+    la      t0, ed_tmp_file_ctx
+    lw      t1,  0(t0); sw t1,  0(sp)
+    lw      t1,  4(t0); sw t1,  4(sp)
+    lw      t1,  8(t0); sw t1,  8(sp)
+    lw      t1, 12(t0); sw t1, 12(sp)
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_state
+    call    oafs_dir_open
+    bltz    a0, .Lesl_fail
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lesl_fail
+
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_stat
+    bltz    a0, .Lesl_fail
+    li      t0, ED_STATE_HDR_SIZE
+    bltu    a1, t0, .Lesl_fail
+    li      t0, ED_STATE_TABLE_SIZE
+    bgtu    a1, t0, .Lesl_fail
+
+    mv      s0, a1                              /* s0 = expected_size */
+    li      s1, 0                               /* s1 = bytes_read */
+.Lesl_read_loop:
+    bgeu    s1, s0, .Lesl_validate
+    la      a0, ed_tmp_file_ctx
+    la      a1, ed_state_tbl
+    add     a1, a1, s1
+    sub     a2, s0, s1
+    call    oafs_file_read
+    bltz    a0, .Lesl_fail
+    beqz    a0, .Lesl_validate
+    add     s1, s1, a0
+    j       .Lesl_read_loop
+
+.Lesl_validate:
+    la      a0, ed_state_tbl
+    mv      a1, s1
+    call    ed_state_validate
+    bltz    a0, .Lesl_fail
+    li      a0, 0
+    j       .Lesl_ret
+
+.Lesl_fail:
+    li      a0, -1
+.Lesl_ret:
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_state_load_table, . - ed_state_load_table
+
+
+/* ============================================================================
+ * ed_state_save_cur() -> (void)
+ * ============================================================================
+ * Updates `/tmp/ed_state` with the current file's `{cur_pos, top_pos, view_col}`.
+ * Skips brand-new files that were never saved to disk (`ed_file_exists == 0`).
+ * Best-effort: I/O errors are silently ignored so exiting is never blocked.
+ * ============================================================================ */
+.section .text.ed_state_save_cur, "ax", @progbits
+.type   ed_state_save_cur, @function
+ed_state_save_cur:
+    la      t0, ed_file_exists
+    lw      t0, 0(t0)
+    bnez    t0, 1f
+    ret
+1:
+    addi    sp, sp, -48                         /* 0..15: tmp_dir_ctx, 16..47: regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+
+    /* Load existing cache if valid, else start fresh */
+    call    ed_state_load_table
+    bgez    a0, .Lessc_put
+    la      a0, ed_state_tbl
+    call    ed_state_init
+
+.Lessc_put:
+    la      t0, ed_view
+    lw      a2, ED_VIEW_OFF_CUR_POS(t0)
+    lw      a3, ED_VIEW_OFF_TOP_POS(t0)
+    lw      a4, ED_VIEW_OFF_VIEW_COL(t0)
+    la      a0, ed_state_tbl
+    la      a1, ed_abs_path_buf
+    call    ed_state_put
+    bltz    a0, .Lessc_ret
+
+    la      a0, ed_state_tbl
+    call    ed_state_serialized_size
+    mv      s0, a0                              /* s0 = write_len */
+
+    /* Open or create /tmp */
+    la      a0, ed_disk_ctx
+    mv      a1, sp
+    call    oafs_file_open_root
+    bltz    a0, .Lessc_ret
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_tmp
+    call    oafs_dir_open
+    bgez    a0, .Lessc_chk_tmp
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lessc_ret
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_tmp
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    bltz    a0, .Lessc_ret
+    j       .Lessc_tmp_ok
+
+.Lessc_chk_tmp:
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lessc_ret
+
+.Lessc_tmp_ok:
+    la      t0, ed_tmp_file_ctx
+    lw      t1,  0(t0); sw t1,  0(sp)
+    lw      t1,  4(t0); sw t1,  4(sp)
+    lw      t1,  8(t0); sw t1,  8(sp)
+    lw      t1, 12(t0); sw t1, 12(sp)
+
+    /* Open+truncate or create /tmp/ed_state */
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_state
+    call    oafs_dir_open
+    bltz    a0, .Lessc_create
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lessc_ret
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_truncate
+    bltz    a0, .Lessc_ret
+    j       .Lessc_write
+
+.Lessc_create:
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lessc_ret
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_state
+    li      a3, 0
+    li      a4, OAFS_TYPE_BIN
+    call    oafs_dir_create
+    bltz    a0, .Lessc_ret
+
+.Lessc_write:
+    la      a0, ed_tmp_file_ctx
+    la      a1, ed_state_tbl
+    mv      a2, s0
+    call    oafs_file_write
+
+.Lessc_ret:
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_state_save_cur, . - ed_state_save_cur
+
+
+/* ============================================================================
+ * ed_switch_file(a0 = arg_ptr) -> a0 = 0 (enqueued & state saved; ready to exit)
+ *                                   or -1 (error; ed_status_msg set)
+ * ============================================================================
+ * Resolves `arg_ptr` (trimmed of trailing whitespace) relative to the current
+ * file's parent directory, formats `ed [--readonly] "<abs_path>"\n`, appends
+ * it to `/sys/cmdqueue`, and saves current view state to `/tmp/ed_state`.
+ * ============================================================================ */
+.section .text.ed_switch_file, "ax", @progbits
+.type   ed_switch_file, @function
+ed_switch_file:
+    addi    sp, sp, -48                         /* 0..15: sys_dir_ctx, 16..47: regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+
+    /* 1. Copy arg_ptr to ed_io_buf and strip trailing spaces/tabs */
+    la      t0, ed_io_buf
+    mv      t1, t0
+1:
+    lbu     t2, 0(a0)
+    sb      t2, 0(t1)
+    beqz    t2, 2f
+    addi    a0, a0, 1
+    addi    t1, t1, 1
+    j       1b
+2:
+    beq     t1, t0, .Lesw_bad_path
+    addi    t1, t1, -1
+    lbu     t2, 0(t1)
+    li      t3, ' '
+    beq     t2, t3, 3f
+    li      t3, '\t'
+    bne     t2, t3, 4f
+3:
+    sb      zero, 0(t1)
+    j       2b
+4:
+    /* 2. Extract parent directory of ed_abs_path_buf into ed_cwd_buf */
+    la      t0, ed_abs_path_buf
+    mv      t1, t0                              /* last_slash */
+    mv      t2, t0
+5:
+    lbu     t3, 0(t2)
+    beqz    t3, 6f
+    li      t4, '/'
+    bne     t3, t4, 55f
+    mv      t1, t2
+55:
+    addi    t2, t2, 1
+    j       5b
+6:
+    la      t5, ed_cwd_buf
+    bne     t1, t0, 7f
+    /* File is directly under "/" -> parent is "/" */
+    li      t3, '/'
+    sb      t3, 0(t5)
+    sb      zero, 1(t5)
+    j       8f
+7:
+    bgeu    t0, t1, 75f
+    lbu     t3, 0(t0)
+    sb      t3, 0(t5)
+    addi    t0, t0, 1
+    addi    t5, t5, 1
+    j       7b
+75:
+    sb      zero, 0(t5)
+8:
+    /* 3. Resolve target path relative to parent dir (in-place into ed_cwd_buf) */
+    la      a0, ed_cwd_buf
+    la      a1, ed_io_buf
+    la      a2, ed_cwd_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lesw_bad_path
+
+    /* 4. Format `ed [--readonly] "<abs_path>"\n` into ed_io_buf */
+    la      a0, ed_io_buf
+    li      a1, ED_IO_BUF_SIZE
+    la      a2, ed_cwd_buf
+    la      t0, ed_readonly
+    lw      a3, 0(t0)
+    call    ed_format_switch_cmd
+    bltz    a0, .Lesw_too_long
+    mv      s0, a0                              /* s0 = cmd_len */
+
+    /* 5. Append to /sys/cmdqueue (creating /sys and /sys/cmdqueue if missing) */
+    la      a0, ed_disk_ctx
+    mv      a1, sp
+    call    oafs_file_open_root
+    bltz    a0, .Lesw_q_err
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_sys
+    call    oafs_dir_open
+    bgez    a0, .Lesw_chk_sys
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lesw_q_err
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_dir_sys
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    bltz    a0, .Lesw_q_err
+    j       .Lesw_sys_ok
+
+.Lesw_chk_sys:
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lesw_q_err
+
+.Lesw_sys_ok:
+    la      t0, ed_tmp_file_ctx
+    lw      t1,  0(t0); sw t1,  0(sp)
+    lw      t1,  4(t0); sw t1,  4(sp)
+    lw      t1,  8(t0); sw t1,  8(sp)
+    lw      t1, 12(t0); sw t1, 12(sp)
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_cmdq
+    call    oafs_dir_open
+    bgez    a0, .Lesw_cq_seek
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lesw_q_err
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, str_file_cmdq
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    call    oafs_dir_create
+    bltz    a0, .Lesw_q_err
+    j       .Lesw_cq_write
+
+.Lesw_cq_seek:
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lesw_q_err
+    la      a0, ed_tmp_file_ctx
+    li      a1, 0
+    li      a2, OAFS_SEEK_END
+    call    oafs_file_seek
+    bltz    a0, .Lesw_q_err
+
+.Lesw_cq_write:
+    la      a0, ed_tmp_file_ctx
+    la      a1, ed_io_buf
+    mv      a2, s0
+    call    oafs_file_write
+    bltz    a0, .Lesw_q_err
+
+    /* 6. Save current view state and signal caller to exit 0 */
+    call    ed_state_save_cur
+    li      a0, 0
+    j       .Lesw_ret
+
+.Lesw_bad_path:
+    la      t0, str_msg_bad_path
+    j       .Lesw_set_err
+.Lesw_too_long:
+    la      t0, str_msg_cmd_long
+    j       .Lesw_set_err
+.Lesw_q_err:
+    la      t0, str_msg_queue_err
+.Lesw_set_err:
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    li      a0, -1
+
+.Lesw_ret:
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_switch_file, . - ed_switch_file
+
+
+/* ============================================================================
  * Read-Only Strings
  * ============================================================================ */
 .section .rodata
@@ -1912,7 +2422,13 @@ str_err_io:         .asciz "ed: disk I/O error\n"
 
 str_msg_saved:      .asciz "Saved"
 str_msg_save_fail:  .asciz "Save failed"
-str_msg_dirty_quit: .asciz ED_CMD_STR_SAVE " to save or " ED_CMD_STR_QUIT_FORCE " to discard changes"
+str_msg_dirty:      .asciz "File has unsaved changes (" ED_CMD_STR_SAVE " to save, " ED_CMD_STR_REVERT " to revert)"
+str_msg_reverted:   .asciz "Reverted"
+str_msg_rev_fail:   .asciz "Revert failed"
+str_msg_rev_large:  .asciz "File exceeds 256 KB buffer"
+str_msg_bad_path:   .asciz "Invalid path"
+str_msg_cmd_long:   .asciz "Path too long for command queue"
+str_msg_queue_err:  .asciz "Failed to write /sys/cmdqueue"
 str_msg_unknown:    .asciz "Unknown command"
 str_msg_bad_arg:    .asciz "Invalid argument"
 str_msg_buf_full:   .asciz "Buffer full"
@@ -1925,6 +2441,9 @@ str_msg_clip_fail:  .asciz "Clipboard I/O error"
 str_msg_clip_empty: .asciz "Clipboard empty"
 str_dir_tmp:        .asciz "tmp"
 str_file_clip:      .asciz "clipboard"
+str_file_state:     .asciz "ed_state"
+str_dir_sys:        .asciz "sys"
+str_file_cmdq:      .asciz "cmdqueue"
 str_msg_not_found:  .asciz "Pattern not found"
 str_msg_no_pat:     .asciz "No search pattern"
 str_msg_no_next:    .asciz "No next match"
@@ -1941,6 +2460,7 @@ ed_readonly:        .space  4
 ed_gotoline:        .space  4
 ed_cli_opts:        .space  ED_OPTS_SIZE
 ed_dirty:           .space  4
+ed_file_exists:     .space  4
 ed_focus:           .space  4
 ed_lctrl_state:     .space  ED_LCTRL_SIZE
 ed_status_msg:      .space  4
@@ -1976,3 +2496,5 @@ ed_search_ci:       .space  4
 ed_search_pat:      .space  80
 .balign 4
 ed_find_msg_buf:    .space  ED_FIND_MSG_BUF_SIZE
+.balign 4
+ed_state_tbl:       .space  ED_STATE_TABLE_SIZE

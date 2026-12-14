@@ -20,6 +20,11 @@
  *   ed_cmd_parse(a0 = cstr) -> a0 = ED_CMD_ID_*, a1 = arg_val_or_ptr
  *       For GOTO_LINE: a1 = 1-based line number.
  *       For FIND_CI / FIND_CS: a1 = pointer to non-empty pattern inside `cstr`.
+ *       For EDIT: a1 = pointer to first non-whitespace char of `<file>` in `cstr`.
+ *   ed_format_switch_cmd(a0 = dst, a1 = dst_cap, a2 = path_cstr, a3 = readonly)
+ *       -> a0 = total_len (> 0, incl. '\n', NUL-terminated) or ERR_INVALID_ARG
+ *       Formats `ed [--readonly] "<escaped_path>"\n` enforcing the 127-char
+ *       `/sys/cmdqueue` line limit (excluding '\n') and `dst_cap` (incl. NUL).
  *   ed_format_status(a0 = out80, a1 = fname_cstr, a2 = status_mode,
  *                    a3 = line_1based, a4 = col_1based, a5 = msg_cstr_or_0)
  *       -> (void)
@@ -75,8 +80,8 @@
 #define ED_CMD_ID_UNKNOWN       1
 #define ED_CMD_ID_BAD_ARG       2
 #define ED_CMD_ID_SAVE          3       /* s */
-#define ED_CMD_ID_QUIT          4       /* q */
-#define ED_CMD_ID_QUIT_FORCE    5       /* qq */
+#define ED_CMD_ID_REVERT        4       /* rev */
+#define ED_CMD_ID_EDIT          5       /* ed <file> */
 #define ED_CMD_ID_DEL_LINE      6       /* dl */
 #define ED_CMD_ID_GOTO_LINE     7       /* gl <line_1based> */
 #define ED_CMD_ID_COPY          8       /* c */
@@ -86,6 +91,8 @@
 #define ED_CMD_ID_FIND_CS       12      /* F <pattern> (case-sensitive) */
 
 #define ED_FIND_MSG_BUF_SIZE    48      /* "Found match <u32> chars backward\0" */
+#define ED_SWITCH_CMD_MAX_LEN   127     /* DOS `/sys/cmdqueue` line limit excl. '\n' */
+#define ED_SWITCH_CMD_BUF_CAP   130     /* 127 + '\n' + '\0' + 1 pad */
 
 /* Status-bar mode passed in a2 to `ed_format_status` */
 #define ED_STATUS_CLEAN         0       /* No suffix */

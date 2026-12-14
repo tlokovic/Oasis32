@@ -35,7 +35,7 @@
 #define ED_KEY_FOCUS_TOGGLE         KEY_LCTRL
 #define ED_MOD_FOCUS_TOGGLE         KEY_MOD_LCTRL
 
-/* Immediate quit shortcut from either panel (behaves like `q`; set KEY_NONE to disable) */
+/* Immediate quit shortcut from either panel (set KEY_NONE to disable) */
 #define ED_KEY_QUIT_SHORTCUT        KEY_ESC
 
 /* ----------------------------------------------------------------------------
@@ -64,8 +64,8 @@
  * Command-Bar Mnemonics (arbitrary-length ASCII strings, case-sensitive)
  * ---------------------------------------------------------------------------- */
 #define ED_CMD_STR_SAVE             "s"
-#define ED_CMD_STR_QUIT             "q"
-#define ED_CMD_STR_QUIT_FORCE       "qq"
+#define ED_CMD_STR_REVERT           "rev"
+#define ED_CMD_STR_EDIT             "ed"
 #define ED_CMD_STR_DEL_LINE         "dl"
 #define ED_CMD_STR_GOTO_LINE        "gl"
 #define ED_CMD_STR_COPY             "c"

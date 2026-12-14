@@ -22,10 +22,12 @@ OPTIONS
                      files). Displays `[READONLY]` in the status bar and
                      blocks edits, undo/redo, cut, paste, delete-line, and
                      save with "Can't modify READONLY file". Navigation,
-                     selection, copy, search, and `gl` remain available.
+                     selection, copy, search, `gl`, `rev`, and `ed <file>`
+                     remain available (`ed <file>` inherits `--readonly`).
   --gotoline <line>  Jump to 1-based line number <line> on startup (same
-                     behavior and clamping as the `gl` command). <line> must
-                     be a positive decimal integer (>= 1).
+                     behavior and clamping as the `gl` command; overrides any
+                     saved position in `/tmp/ed_state`). <line> must be a
+                     positive decimal integer (>= 1).
 
 INTERFACE
 ---------
@@ -56,7 +58,8 @@ EDIT CONTROLS
   Alt + Left / Right       Undo / Redo (restores cursor position)
   Alt + Up / Down          Jump to previous / next search match
   Tap Left Ctrl            Toggle focus to command bar
-  Esc                      Quit if clean (same as `q`, from either panel)
+  Esc                      Quit if clean (from either panel; prompts `s` or
+                           `rev` if the buffer has unsaved changes)
 
 COMMAND BAR
 -----------
@@ -68,8 +71,11 @@ COMMAND BAR
 
 Commands (case-sensitive):
   s                        Save buffer to <file>
-  q                        Quit if no unsaved changes (else prompts s / qq)
-  qq                       Quit immediately, discarding unsaved changes
+  rev                      Revert buffer from disk (or clear if new),
+                           resetting dirty flag, undo history, and cursor/view
+                           to the top of the file (allowed in `--readonly`)
+  ed <file>                Switch to <file> if clean (resolves relative to the
+                           current file's directory; inherits `--readonly`)
   gl <line>                Go to 1-based line number
   dl                       Delete the entire line at the edit cursor
   c                        Copy active selection to `/tmp/clipboard`
@@ -83,6 +89,15 @@ command as the literal pattern (leading/trailing spaces are preserved). It
 searches forward from the cursor and falls back to searching backward if no
 forward match exists, selecting the match. Use `Alt+Down` / `Alt+Up` to step
 to subsequent or previous matches.
+
+VIEW PERSISTENCE
+----------------
+When exiting cleanly (`Esc` or `ed <file>`) on an existing or saved file, `ed`
+records the file's canonical path, cursor offset, top viewport offset, and
+horizontal scroll column in a 16-entry LRU cache at `/tmp/ed_state`. Reopening
+the file restores that position (clamping offsets if the file shrank);
+`--gotoline` overrides any saved position. Selection and undo history are not
+persisted, and `/tmp/ed_state` may be deleted at any time.
 
 LIMITS
 ------
