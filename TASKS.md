@@ -29,12 +29,12 @@ Short-term feature and tooling additions:
   - Accept `--gotoline <line>` in any order with `--readonly` before `<file>`.
   - Validate `<line>` (decimal integer `>= 1`) before leaving the DOS shell.
   - Reuse `ed`'s existing `gl` logic on startup so viewport positioning and past-EOF clamping match in-editor `gl`.
-- [ ] **Standardize `/tmp/error` & add `er` error browser tool (`lib/dos/include/dos_abi.h`, `disks/dos/install/er/`, `disks/CMakeLists.txt`, `docs/helpfiles/er.txt`, `commands.txt`, `toc.txt`, `dos.txt`):**
+- [x] **Standardize `/tmp/error` & add `er` error browser tool (`lib/dos/include/dos_abi.h`, `disks/dos/install/er/`, `disks/dos/CMakeLists.txt`, `docs/helpfiles/er.txt`, `commands.txt`, `dos.txt`):**
   - Define `DOS_ERROR_LOG_PATH "/tmp/error"` in `dos_abi.h` and document the end-of-line `at <file>:<line>` convention (`at` at start-of-line or preceded by whitespace, 1+ spaces/tabs, non-empty `<file>`, `:`, 1+ digits `>= 1` at EOL).
   - Read `/tmp/error`; if missing or empty, print a message to the DOS console and exit cleanly without leaving the shell.
-  - Fullscreen 80×60 UI: rows 0..58 error viewport (no line wrapping, selected line highlighted in reverse video), row 59 reverse-video title bar `"Error browser (enter to edit, ESC to cancel)"`.
-  - Auto-select the first line matching `at <file>:<line>` on startup (falling back to line 0).
-  - Controls: Up/Down (and Page Up/Down, Home/End) scroll vertically by line; Left/Right (and Shift+Left/Right) scroll horizontally; Esc cancels back to DOS; Enter on a matching line appends `ed --gotoline <line> "<path>"\n` (properly quoted/escaped, checking the 127-char `/sys/cmdqueue` limit) to `/sys/cmdqueue` and exits 0.
+  - Fullscreen 80×60 UI: rows 0..58 error viewport (no line wrapping, entire selected line highlighted in reverse video), row 59 reverse-video title bar `"Error browser (enter to edit, ESC to cancel)"`.
+  - Uniform line-by-line navigation: user can visit any line (whether or not it has a `file:line`); auto-select the first line matching `at <file>:<line>` on startup (falling back to line 0).
+  - Controls: Up/Down (and Page Up/Down, Home/End) move selection and scroll vertically; Left/Right (and Shift+Left/Right) scroll horizontally; Esc cancels back to DOS; Enter on a matching line appends `ed --gotoline <line> "<path>"\n` (properly quoted/escaped, checking the 127-char `/sys/cmdqueue` limit) to `/sys/cmdqueue` and exits 0.
   - Extract pure `er_parse_loc` and `er_format_ed_cmd` helpers and unit-test them in `test_suite`.
 
 ### OAXF Suggested Path & Interactive `dl`

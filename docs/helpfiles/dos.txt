@@ -151,6 +151,15 @@ Any DOS executable can chain follow-up commands by creating or appending
   Esc between queued steps aborts and clears the queue.
 
 
+6. STANDARD ERROR LOG (/tmp/error)
+----------------------------------
+
+Compilers and programs can write their most recent diagnostic or backtrace
+to /tmp/error (DOS_ERROR_LOG_PATH in lib/dos/include/dos_abi.h). Any line
+ending with `at <file>:<line>` can be opened directly in `ed` via the `er`
+error browser (`help er`).
+
+
 SEE ALSO
 --------
   `help commands`

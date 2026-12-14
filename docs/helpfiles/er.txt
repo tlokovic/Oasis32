@@ -1,0 +1,66 @@
+er ("error browser", DOS installed tool)
+========================================
+
+USAGE
+-----
+  er
+
+DESCRIPTION
+-----------
+Opens `/tmp/error` (`DOS_ERROR_LOG_PATH`) in a fullscreen 80x60 interactive
+browser so you can inspect recent compiler or runtime diagnostics and jump
+directly to any referenced source location in `ed`.
+
+If `/tmp/error` does not exist or is empty, `er` prints a short message and
+returns without leaving the DOS shell.
+
+INTERFACE
+---------
+- Rows 0..58: 59-row error log viewport. Lines do not wrap; scroll
+  horizontally for lines wider than 80 columns. The currently selected line
+  is highlighted in reverse video.
+- Row 59: Reverse-video title bar ("Error browser (enter to edit, ESC to
+  cancel)"), or a temporary error message cleared on the next keypress.
+
+On startup, `er` selects the first line containing a recognized `file:line`
+location (falling back to line 1 if none match). You can move the selection
+to any line in the file, whether or not it contains a location.
+
+CONTROLS
+--------
+  Up / Down           Move selection up / down one line
+  Page Up / Down      Move selection up / down 29 lines
+  Home / End          Jump to first / last line
+  Left / Right        Scroll horizontally 1 column
+  Shift+Left / Right  Scroll horizontally 8 columns
+  Enter               If the selected line has a recognized `file:line`,
+                      enqueue `ed --gotoline <line> "<file>"` in
+                      `/sys/cmdqueue` and exit to DOS
+  Esc                 Cancel and return to DOS
+
+ERROR LOG FORMAT (`/tmp/error`)
+-------------------------------
+Programs that record diagnostics for `er` should write plain text lines to
+`/tmp/error` (`DOS_ERROR_LOG_PATH` in `lib/dos/include/dos_abi.h`). Any line
+ending with `at <file>:<line>` is navigable by pressing Enter:
+
+  - `at` must appear at the start of the line or after a space or tab,
+  - followed by one or more spaces or tabs,
+  - followed by a non-empty `<file>` path, `:`, and a positive 1-based
+    decimal line number at the end of the line.
+
+If `at ` appears earlier in the message, the last `at <file>:<line>` before
+the end of the line is used.
+
+LIMITS
+------
+- Loads up to 32 KB and up to 1,024 lines of `/tmp/error`.
+- Queued `ed --gotoline <line> "<file>"` commands must fit within the
+  127-character `/sys/cmdqueue` line limit.
+
+SEE ALSO
+--------
+  `help ed`
+  `help dos`
+  `help commands`
+  `help page`
