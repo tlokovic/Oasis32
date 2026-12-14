@@ -37,6 +37,10 @@ Short-term feature and tooling additions:
   - Controls: Up/Down (and Page Up/Down, Home/End) move selection and scroll vertically; Left/Right (and Shift+Left/Right) scroll horizontally; Esc cancels back to DOS; Enter on a matching line appends `ed --gotoline <line> "<path>"\n` (properly quoted/escaped, checking the 127-char `/sys/cmdqueue` limit) to `/sys/cmdqueue` and exits 0.
   - Extract pure `er_parse_loc` and `er_format_ed_cmd` helpers and unit-test them in `test_suite`.
 
+- [ ] **Make clipboard a DOS capability (cross-file cut/paste):**
+  - Provide DOS syscalls to get/set clipboard contents so tools (like `ed`) can copy/cut in one session and paste in another.
+  - Decide storage strategy: modest resident `DOS_RAM` buffer with spill to disk (e.g., `/tmp/clipboard`) vs. pure disk-backed `/tmp/clipboard` behind the syscall or library seam (weighing `DOS_RAM` slack vs. SD wear/latency).
+
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
   - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).
