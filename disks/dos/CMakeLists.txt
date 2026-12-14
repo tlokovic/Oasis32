@@ -66,7 +66,7 @@ oasis32_add_install_bundle(
     LABEL "DOS_INSTALL"
     DIRS
         /bin
-        /sys
+        /lib
         /tmp
         /dos
         /dos/assets

@@ -7,8 +7,9 @@ USAGE
 
 DESCRIPTION
 -----------
-Opens Oasis32 on-system documentation from /dos/helpfiles in `ed --readonly`
-(`help ed`). Press Esc to return to Oasis32 DOS.
+Opens Oasis32 on-system documentation in `ed --readonly` (`help ed`),
+searching `/dos/helpfiles` first and then `/lib/helpfiles` (first match
+wins). Press Esc to return to Oasis32 DOS.
 
 When run with no arguments, `help` opens the table of contents. When given a
 topic name (such as a command name or subsystem topic), it opens that

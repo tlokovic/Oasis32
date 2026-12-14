@@ -5,13 +5,13 @@
  * Packaged in the DOS install volume as `/dos/bin/help` (DOS executable).
  *
  * Usage:
- *   help            Display `/dos/helpfiles/toc.txt`.
- *   help <topic>    Display `/dos/helpfiles/<topic>.txt` (case-insensitive).
+ *   help            Display `toc.txt`.
+ *   help <topic>    Display `<topic>.txt` (case-insensitive).
  *
- * Validates `/dos/helpfiles/<topic>.txt` exists and enqueues
- * `ed --readonly /dos/helpfiles/<topic>.txt` in `/tmp/cmdqueue`
- * (`DOS_CMDQUEUE_PATH`) so Oasis32 DOS tail-calls the fullscreen viewer
- * immediately upon exit.
+ * Searches `/dos/helpfiles/<topic>.txt` first, then `/lib/helpfiles/<topic>.txt`
+ * (first match wins), and enqueues `ed --readonly <matched_path>` in
+ * `/tmp/cmdqueue` (`DOS_CMDQUEUE_PATH`) so Oasis32 DOS tail-calls the
+ * fullscreen viewer immediately upon exit.
  *
  * Reference: docs/helpfiles/help.txt, docs/helpfiles/dos-abi.txt
  * ============================================================================
@@ -33,6 +33,7 @@ _start:
     sw      s0, 24(sp)
     sw      s1, 20(sp)
     sw      s2, 16(sp)
+    sw      s3, 12(sp)
 
     mv      s0, a0                              /* s0 = argc */
     mv      s1, a1                              /* s1 = argv */
@@ -72,44 +73,23 @@ _start:
     call    oafs_disk_open
     bltz    a0, .Lerr_disk
 
-    /* 2. Open root directory */
-    la      a0, disk_ctx
-    la      a1, dir_ctx
-    call    oafs_file_open_root
+    /* 2. Search /dos/helpfiles first, then /lib/helpfiles (first match wins) */
+    la      a0, str_dir_dos
+    call    help_try_open_in
     bltz    a0, .Lerr_disk
+    beqz    a0, .Ltry_lib
+    la      s3, str_ed_pfx_dos
+    j       .Lenqueue
 
-    /* 3. Descend into /dos */
-    la      a0, dir_ctx
-    la      a1, file_ctx
-    la      a2, str_dir_dos
-    call    oafs_dir_open
-    bltz    a0, .Lerr_not_installed
-    andi    t0, a1, OAFS_FLAG_DIR
-    beqz    t0, .Lerr_not_installed
-    call    copy_file_to_dir
-
-    /* 4. Descend into /dos/helpfiles */
-    la      a0, dir_ctx
-    la      a1, file_ctx
-    la      a2, str_dir_helpfiles
-    call    oafs_dir_open
-    bltz    a0, .Lerr_not_installed
-    andi    t0, a1, OAFS_FLAG_DIR
-    beqz    t0, .Lerr_not_installed
-    call    copy_file_to_dir
-
-    /* 5. Open /dos/helpfiles/<topic>.txt */
-    la      a0, dir_ctx
-    la      a1, file_ctx
-    la      a2, filename_buf
-    call    oafs_dir_open
-    li      t0, OAFS_ERR_NOT_FOUND
-    beq     a0, t0, .Lerr_topic_missing
+.Ltry_lib:
+    la      a0, str_dir_lib
+    call    help_try_open_in
     bltz    a0, .Lerr_disk
-    andi    t0, a1, OAFS_FLAG_DIR
-    bnez    t0, .Lerr_topic_missing
+    beqz    a0, .Lerr_topic_missing
+    la      s3, str_ed_pfx_lib
 
-    /* 6. Enqueue `ed --readonly /dos/helpfiles/<filename_buf>\n` in /tmp/cmdqueue */
+.Lenqueue:
+    /* 3. Enqueue `ed --readonly <dir>/helpfiles/<filename_buf>\n` in /tmp/cmdqueue */
     la      a0, disk_ctx
     la      a1, dir_ctx
     call    oafs_file_open_root
@@ -168,9 +148,9 @@ _start:
     bltz    a0, .Lerr_disk
 
 .Lcq_write:
-    /* Build "ed --readonly /dos/helpfiles/<filename_buf>\n" into io_buf */
+    /* Build "ed --readonly <dir>/helpfiles/<filename_buf>\n" into io_buf */
     la      t0, io_buf
-    la      t1, str_ed_pfx
+    mv      t1, s3
 1:
     lbu     t2, 0(t1)
     beqz    t2, 2f
@@ -251,6 +231,7 @@ _start:
     li      a0, 1
 
 .Lret:
+    lw      s3, 12(sp)
     lw      s2, 16(sp)
     lw      s1, 20(sp)
     lw      s0, 24(sp)
@@ -258,6 +239,73 @@ _start:
     addi    sp, sp, 32
     ret
 .size _start, . - _start
+
+/* ============================================================================
+ * help_try_open_in(a0 = top_dir_cstr) -> a0 = 1 (found), 0 (missing), -1 (I/O)
+ *   Checks whether `/<top_dir_cstr>/helpfiles/<filename_buf>` exists as a
+ *   regular file on the already-opened `disk_ctx`.
+ * ============================================================================ */
+.section .text.help_try_open_in, "ax", @progbits
+.type   help_try_open_in, @function
+help_try_open_in:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0,  8(sp)
+    mv      s0, a0
+
+    la      a0, disk_ctx
+    la      a1, dir_ctx
+    call    oafs_file_open_root
+    bltz    a0, .Lhto_io
+
+    /* Descend into /<top_dir_cstr> */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    mv      a2, s0
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lhto_miss
+    bltz    a0, .Lhto_io
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lhto_miss
+    call    copy_file_to_dir
+
+    /* Descend into /<top_dir_cstr>/helpfiles */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, str_dir_helpfiles
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lhto_miss
+    bltz    a0, .Lhto_io
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lhto_miss
+    call    copy_file_to_dir
+
+    /* Open /<top_dir_cstr>/helpfiles/<filename_buf> */
+    la      a0, dir_ctx
+    la      a1, file_ctx
+    la      a2, filename_buf
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lhto_miss
+    bltz    a0, .Lhto_io
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lhto_miss
+
+    li      a0, 1
+    j       .Lhto_ret
+.Lhto_miss:
+    li      a0, 0
+    j       .Lhto_ret
+.Lhto_io:
+    li      a0, -1
+.Lhto_ret:
+    lw      s0,  8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size help_try_open_in, . - help_try_open_in
 
 /* ============================================================================
  * Pure Helper: help_build_filename(a0 = topic_or_null, a1 = dst, a2 = dst_size)
@@ -389,10 +437,12 @@ copy_file_to_dir:
  * ============================================================================ */
 .section .rodata
 str_dir_dos:            .asciz "dos"
+str_dir_lib:            .asciz "lib"
 str_dir_helpfiles:      .asciz "helpfiles"
 str_dir_tmp:            .asciz "tmp"
 str_cmdqueue:           .asciz "cmdqueue"
-str_ed_pfx:             .asciz "ed --readonly /dos/helpfiles/"
+str_ed_pfx_dos:         .asciz "ed --readonly /dos/helpfiles/"
+str_ed_pfx_lib:         .asciz "ed --readonly /lib/helpfiles/"
 str_default_toc:        .asciz "toc.txt"
 
 str_usage:              .asciz "Usage: help [topic]\n"
