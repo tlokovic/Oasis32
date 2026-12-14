@@ -66,6 +66,7 @@
 #define ED_CMD_STR_SAVE             "s"
 #define ED_CMD_STR_REVERT           "rev"
 #define ED_CMD_STR_EDIT             "ed"
+#define ED_CMD_STR_LS               "ls"
 #define ED_CMD_STR_DEL_LINE         "dl"
 #define ED_CMD_STR_GOTO_LINE        "gl"
 #define ED_CMD_STR_COPY             "c"
@@ -82,6 +83,7 @@
 #define ED_IO_BUF_SIZE              512         /* File / clipboard chunk buffer */
 #define ED_PAGE_STEP                29          /* Half of 58-row viewport */
 #define ED_CMD_HIST_ENTRIES         16          /* Command history depth (power of 2) */
+#define ED_LS_MAX_ENTRIES           128         /* Modal `ls` browser entry cap */
 #define ED_CURSOR_BLINK_FRAMES      20
 #define ED_CMD_ENTER_RETURNS_FOCUS  1
 

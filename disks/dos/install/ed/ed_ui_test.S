@@ -262,6 +262,17 @@ test_ed_ui_unit:
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_UNKNOWN, str_eu_p_qq_unk
 
+    la      a0, str_cmd_ls_bare
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_LS, str_eu_p_ls_bare
+    TEST_ASSERT_EQ_IMM a1, 0, str_eu_p_ls_bare_a1
+
+    la      a0, str_cmd_ls_dir
+    TEST_CALL ed_cmd_parse
+    TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_LS, str_eu_p_ls_dir
+    lbu     t0, 0(a1)
+    TEST_ASSERT_EQ_IMM t0, '/', str_eu_p_ls_dir_a0
+
     la      a0, str_cmd_dl
     TEST_CALL ed_cmd_parse
     TEST_ASSERT_EQ_IMM a0, ED_CMD_ID_DEL_LINE, str_eu_p_dl
@@ -940,6 +951,72 @@ test_ed_ui_unit:
     la      a2, str_eu_sw_canary
     call    test_canary_check
 
+    /* ------------------------------------------------------------------------
+     * 8. Modal `ls` row & bar formatters (`ed_ls_format_row`, `ed_ls_format_bar`)
+     * ------------------------------------------------------------------------ */
+    /* 8A: Regular file with size 12345 (right-aligned ending at col 78) */
+    mv      a0, s0
+    la      a1, str_fn_short                /* "notes.txt" */
+    li      a2, 0
+    li      a3, 12345
+    TEST_CALL ed_ls_format_row
+    lbu     t0, 0(s0)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_lsr_f0
+    lbu     t0, 1(s0)
+    TEST_ASSERT_EQ_IMM t0, 'n', str_eu_lsr_f1
+    lbu     t0, 74(s0)
+    TEST_ASSERT_EQ_IMM t0, '1', str_eu_lsr_fs0
+    lbu     t0, 78(s0)
+    TEST_ASSERT_EQ_IMM t0, '5', str_eu_lsr_fs4
+    lbu     t0, 79(s0)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_lsr_f79
+
+    /* 8B: Directory gets trailing '/' and no size digits */
+    mv      a0, s0
+    la      a1, str_ls_dir_sub              /* "sub" */
+    li      a2, 1
+    li      a3, 999
+    TEST_CALL ed_ls_format_row
+    lbu     t0, 1(s0)
+    TEST_ASSERT_EQ_IMM t0, 's', str_eu_lsr_d1
+    lbu     t0, 4(s0)
+    TEST_ASSERT_EQ_IMM t0, '/', str_eu_lsr_dsl
+    lbu     t0, 78(s0)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_lsr_d78
+
+    /* 8C: Bar formatter — short path, long path truncation, transient message */
+    mv      a0, s0
+    la      a1, str_sw_p_norm               /* "/dir/notes.txt" */
+    li      a2, 0
+    TEST_CALL ed_ls_format_bar
+    lbu     t0, 0(s0)
+    TEST_ASSERT_EQ_IMM t0, ' ', str_eu_lsb_p0
+    lbu     t0, 1(s0)
+    TEST_ASSERT_EQ_IMM t0, '/', str_eu_lsb_p1
+
+    mv      a0, s0
+    la      a1, str_fn_long                 /* > 78 chars */
+    li      a2, 0
+    TEST_CALL ed_ls_format_bar
+    lbu     t0, 1(s0)
+    TEST_ASSERT_EQ_IMM t0, '.', str_eu_lsb_d1
+    lbu     t0, 3(s0)
+    TEST_ASSERT_EQ_IMM t0, '.', str_eu_lsb_d3
+
+    mv      a0, s0
+    la      a1, str_sw_p_norm
+    la      a2, str_msg_saved               /* "Saved" */
+    TEST_CALL ed_ls_format_bar
+    lbu     t0, 1(s0)
+    TEST_ASSERT_EQ_IMM t0, 'S', str_eu_lsb_m1
+    lbu     t0, 5(s0)
+    TEST_ASSERT_EQ_IMM t0, 'd', str_eu_lsb_m5
+
+    mv      a0, s0
+    li      a1, ED_UI_COLS
+    la      a2, str_eu_canary
+    call    test_canary_check
+
     la      a0, str_eu_pass
     call    test_pass
 
@@ -965,6 +1042,8 @@ str_cmd_ed_file:    .asciz " " ED_CMD_STR_EDIT "   foo/bar.txt  "
 str_cmd_ed_empty:   .asciz ED_CMD_STR_EDIT "   "
 str_cmd_q_removed:  .asciz "q"
 str_cmd_qq_removed: .asciz "qq"
+str_cmd_ls_bare:    .asciz "  " ED_CMD_STR_LS "  "
+str_cmd_ls_dir:     .asciz ED_CMD_STR_LS "  /dos/bin "
 str_cmd_dl:         .asciz ED_CMD_STR_DEL_LINE
 str_cmd_c:          .asciz ED_CMD_STR_COPY
 str_cmd_x:          .asciz ED_CMD_STR_CUT
@@ -1025,6 +1104,10 @@ str_eu_p_ed_arg0:   .asciz "ed_ui: parse ed arg0"
 str_eu_p_ed_empty:  .asciz "ed_ui: parse ed empty"
 str_eu_p_q_unk:     .asciz "ed_ui: parse q unknown"
 str_eu_p_qq_unk:    .asciz "ed_ui: parse qq unknown"
+str_eu_p_ls_bare:   .asciz "ed_ui: parse ls bare"
+str_eu_p_ls_bare_a1:.asciz "ed_ui: parse ls bare a1"
+str_eu_p_ls_dir:    .asciz "ed_ui: parse ls dir"
+str_eu_p_ls_dir_a0: .asciz "ed_ui: parse ls dir a0"
 str_eu_p_dl:        .asciz "ed_ui: parse dl"
 str_eu_p_c:         .asciz "ed_ui: parse c"
 str_eu_p_x:         .asciz "ed_ui: parse x"
@@ -1164,6 +1247,22 @@ str_eu_sw_ro_str:   .asciz "ed_ui: sw ro str"
 str_eu_sw_empty:    .asciz "ed_ui: sw empty"
 str_eu_sw_cap_ovf:  .asciz "ed_ui: sw cap ovf"
 str_eu_sw_canary:   .asciz "ed_ui: sw canaries"
+
+str_ls_dir_sub:     .asciz "sub"
+str_eu_lsr_f0:      .asciz "ed_ui: ls_row f col0"
+str_eu_lsr_f1:      .asciz "ed_ui: ls_row f col1"
+str_eu_lsr_fs0:     .asciz "ed_ui: ls_row f sz0"
+str_eu_lsr_fs4:     .asciz "ed_ui: ls_row f sz4"
+str_eu_lsr_f79:     .asciz "ed_ui: ls_row f col79"
+str_eu_lsr_d1:      .asciz "ed_ui: ls_row d col1"
+str_eu_lsr_dsl:     .asciz "ed_ui: ls_row d slash"
+str_eu_lsr_d78:     .asciz "ed_ui: ls_row d col78"
+str_eu_lsb_p0:      .asciz "ed_ui: ls_bar p0"
+str_eu_lsb_p1:      .asciz "ed_ui: ls_bar p1"
+str_eu_lsb_d1:      .asciz "ed_ui: ls_bar dot1"
+str_eu_lsb_d3:      .asciz "ed_ui: ls_bar dot3"
+str_eu_lsb_m1:      .asciz "ed_ui: ls_bar msg1"
+str_eu_lsb_m5:      .asciz "ed_ui: ls_bar msg5"
 
 
 /* ============================================================================

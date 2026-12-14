@@ -22,8 +22,9 @@ OPTIONS
                      files). Displays `[READONLY]` in the status bar and
                      blocks edits, undo/redo, cut, paste, delete-line, and
                      save with "Can't modify READONLY file". Navigation,
-                     selection, copy, search, `gl`, `rev`, and `ed <file>`
-                     remain available (`ed <file>` inherits `--readonly`).
+                     selection, copy, search, `gl`, `rev`, `ed <file>`, and
+                     `ls [dir]` remain available (switching files inherits
+                     `--readonly`).
   --gotoline <line>  Jump to 1-based line number <line> on startup (same
                      behavior and clamping as the `gl` command; overrides any
                      saved position in `/tmp/ed_state`). <line> must be a
@@ -76,6 +77,9 @@ Commands (case-sensitive):
                            to the top of the file (allowed in `--readonly`)
   ed <file>                Switch to <file> if clean (resolves relative to the
                            current file's directory; inherits `--readonly`)
+  ls [dir]                 Open modal directory browser (starts in the current
+                           file's directory; optional <dir> resolves relative
+                           to that directory)
   gl <line>                Go to 1-based line number
   dl                       Delete the entire line at the edit cursor
   c                        Copy active selection to `/tmp/clipboard`
@@ -89,6 +93,23 @@ command as the literal pattern (leading/trailing spaces are preserved). It
 searches forward from the cursor and falls back to searching backward if no
 forward match exists, selecting the match. Use `Alt+Down` / `Alt+Up` to step
 to subsequent or previous matches.
+
+DIRECTORY BROWSER (`ls [dir]`)
+------------------------------
+`ls [dir]` opens a pure modal directory view (command bar and edit/undo chords
+are inactive while browsing). Rows 0..57 list up to 128 entries in native
+OasisFS order (`../` at the top when not at `/`, trailing `/` on directories,
+file sizes right-aligned). Row 58 shows the browsed path (or transient error);
+row 59 shows the control hint bar:
+
+  Up / Down                Move selection
+  Page Up / Page Down      Move selection 29 rows
+  Home / End               Jump to first / last entry
+  Enter (on directory)     Navigate into directory (allowed even when dirty)
+  Enter (on file)          Save view state and open file if clean (inherits
+                           `--readonly`; prompts to return and save/revert if
+                           dirty)
+  Esc                      Return immediately to the edit viewport
 
 VIEW PERSISTENCE
 ----------------

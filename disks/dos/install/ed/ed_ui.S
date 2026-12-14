@@ -420,13 +420,15 @@ ed_cmd_parse:
 
     /* Matched! Load cmd_id (t4+4) and arg_kind (t4+8) */
     lw      t5, 4(t4)                       /* t5 = cmd_id */
-    lw      t1, 8(t4)                       /* t1 = arg_kind: 0=NONE, 1=U32, 2=PAT, 3=REST */
+    lw      t1, 8(t4)                       /* t1 = arg_kind: 0=NONE, 1=U32, 2=PAT, 3=REST, 4=OPT_REST */
     beqz    t1, .Lcp_arg_none
     li      t2, 1
     beq     t1, t2, .Lcp_arg_u32
     li      t2, 2
     beq     t1, t2, .Lcp_arg_pat
-    j       .Lcp_arg_rest
+    li      t2, 3
+    beq     t1, t2, .Lcp_arg_rest
+    j       .Lcp_arg_opt_rest
 
 .Lcp_tbl_next:
     addi    t4, t4, 12
@@ -452,6 +454,17 @@ ed_cmd_parse:
 .Lcp_arg_rest:
     beqz    t0, .Lcp_bad_arg
     mv      a1, a0
+    mv      a0, t5
+    ret
+
+/* --- Kind 4: Optional rest-of-line after whitespace (`ls [dir]`) --- */
+.Lcp_arg_opt_rest:
+    beqz    t0, 1f
+    mv      a1, a0
+    mv      a0, t5
+    ret
+1:
+    li      a1, 0
     mv      a0, t5
     ret
 
@@ -500,6 +513,7 @@ ed_cmd_parse:
 .Lcm_save:       .asciz ED_CMD_STR_SAVE
 .Lcm_revert:     .asciz ED_CMD_STR_REVERT
 .Lcm_edit:       .asciz ED_CMD_STR_EDIT
+.Lcm_ls:         .asciz ED_CMD_STR_LS
 .Lcm_del_line:   .asciz ED_CMD_STR_DEL_LINE
 .Lcm_goto_line:  .asciz ED_CMD_STR_GOTO_LINE
 .Lcm_copy:       .asciz ED_CMD_STR_COPY
@@ -512,6 +526,7 @@ ed_cmd_table:
     .word .Lcm_save,       ED_CMD_ID_SAVE,       0
     .word .Lcm_revert,     ED_CMD_ID_REVERT,     0
     .word .Lcm_edit,       ED_CMD_ID_EDIT,       3
+    .word .Lcm_ls,         ED_CMD_ID_LS,         4
     .word .Lcm_del_line,   ED_CMD_ID_DEL_LINE,   0
     .word .Lcm_goto_line,  ED_CMD_ID_GOTO_LINE,  1
     .word .Lcm_copy,       ED_CMD_ID_COPY,       0
@@ -1270,3 +1285,157 @@ ed_format_switch_cmd:
 .section .rodata.ed_format_switch_cmd, "a", @progbits
 .Lfsc_pfx:          .asciz "ed \""
 .Lfsc_pfx_ro:       .asciz "ed --readonly \""
+
+
+/* ============================================================================
+ * ed_ls_format_row(a0=out80, a1=name_cstr, a2=is_dir, a3=size_u32) -> (void)
+ * ============================================================================
+ * Formats exactly 80 space-padded bytes into `out80` (no NUL past byte 79):
+ *   - Leading space at col 0, `name_cstr` starting at col 1 (capped at 64 chars).
+ *   - If `is_dir != 0`: appends `'/'` immediately after name.
+ *   - If `is_dir == 0`: formats decimal `size_u32` right-aligned ending at col 78
+ *     (leaving a trailing space at col 79).
+ * ============================================================================ */
+.section .text.ed_ls_format_row, "ax", @progbits
+.global ed_ls_format_row
+.type   ed_ls_format_row, @function
+ed_ls_format_row:
+    addi    sp, sp, -48                     /* 0..15: dec scratch, 16..47: saved regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+
+    mv      s0, a0                          /* s0 = out80 */
+    mv      s1, a2                          /* s1 = is_dir */
+    mv      s2, a3                          /* s2 = size_u32 */
+
+    /* 1. Space-fill out80[0..79] */
+    mv      t0, s0
+    addi    t1, s0, ED_UI_COLS
+    li      t2, ' '
+.Llfr_fill:
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    bltu    t0, t1, .Llfr_fill
+
+    /* 2. Copy name starting at col 1 (max 64 bytes so size never overlaps) */
+    beqz    a1, .Llfr_size
+    addi    t0, s0, 1
+    addi    t1, s0, 65
+.Llfr_name:
+    bgeu    t0, t1, .Llfr_name_done
+    lbu     t2, 0(a1)
+    beqz    t2, .Llfr_name_done
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    addi    a1, a1, 1
+    j       .Llfr_name
+
+.Llfr_name_done:
+    beqz    s1, .Llfr_size
+    li      t2, '/'
+    sb      t2, 0(t0)
+    j       .Llfr_ret
+
+    /* 3. Regular file: right-align decimal size ending at col 78 (start = 79 - len) */
+.Llfr_size:
+    mv      a0, sp
+    mv      a1, s2
+    call    _ed_fmt_u32                     /* a0 = end ptr in 0(sp).. */
+    sub     t0, a0, sp                      /* t0 = dec_len */
+    li      t1, ED_UI_COLS - 1
+    sub     t1, t1, t0                      /* t1 = start_col (79 - dec_len) */
+    add     t2, s0, t1                      /* dst */
+    mv      t3, sp                          /* src */
+.Llfr_cpy_sz:
+    bgeu    t3, a0, .Llfr_ret
+    lbu     t4, 0(t3)
+    sb      t4, 0(t2)
+    addi    t3, t3, 1
+    addi    t2, t2, 1
+    j       .Llfr_cpy_sz
+
+.Llfr_ret:
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_ls_format_row, . - ed_ls_format_row
+
+
+/* ============================================================================
+ * ed_ls_format_bar(a0=out80, a1=dir_path_cstr, a2=msg_cstr_or_0) -> (void)
+ * ============================================================================
+ * Formats row 58 (reverse-video bar) for the modal `ls` browser:
+ *   - If `msg_cstr_or_0 != 0`: displays `" <msg>"` (truncated at col 79).
+ *   - Else: displays `" <dir_path>"` in cols 1..78, left-truncating with `"..."`
+ *     if `strlen(dir_path) > 78`.
+ * Pure leaf.
+ * ============================================================================ */
+.section .text.ed_ls_format_bar, "ax", @progbits
+.global ed_ls_format_bar
+.type   ed_ls_format_bar, @function
+ed_ls_format_bar:
+    /* 1. Space-fill out80[0..79] */
+    mv      t0, a0
+    addi    t1, a0, ED_UI_COLS
+    li      t2, ' '
+.Llfb_fill:
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    bltu    t0, t1, .Llfb_fill
+
+    /* 2. Transient message mode? */
+    beqz    a2, .Llfb_path
+    addi    t0, a0, 1
+    addi    t1, a0, ED_UI_COLS
+.Llfb_msg:
+    bgeu    t0, t1, .Llfb_ret
+    lbu     t2, 0(a2)
+    beqz    t2, .Llfb_ret
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    addi    a2, a2, 1
+    j       .Llfb_msg
+
+    /* 3. Directory path mode (max 78 cols: cols 1..78) */
+.Llfb_path:
+    beqz    a1, .Llfb_ret
+    mv      t0, a1
+.Llfb_plen:
+    lbu     t1, 0(t0)
+    beqz    t1, .Llfb_plen_done
+    addi    t0, t0, 1
+    j       .Llfb_plen
+.Llfb_plen_done:
+    sub     t0, t0, a1                      /* t0 = path_len */
+    addi    t2, a0, 1                       /* t2 = dst */
+    li      t3, ED_UI_COLS - 2              /* 78 */
+    bleu    t0, t3, .Llfb_cpy
+
+    /* Left-truncate: "..." + last 75 chars */
+    li      t1, '.'
+    sb      t1, 0(t2)
+    sb      t1, 1(t2)
+    sb      t1, 2(t2)
+    addi    t2, t2, 3
+    addi    t4, t3, -3                      /* 75 */
+    sub     t5, t0, t4                      /* skip = path_len - 75 */
+    add     a1, a1, t5
+    mv      t0, t4
+
+.Llfb_cpy:
+    beqz    t0, .Llfb_ret
+    lbu     t1, 0(a1)
+    sb      t1, 0(t2)
+    addi    a1, a1, 1
+    addi    t2, t2, 1
+    addi    t0, t0, -1
+    j       .Llfb_cpy
+
+.Llfb_ret:
+    ret
+.size ed_ls_format_bar, . - ed_ls_format_bar

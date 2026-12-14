@@ -21,10 +21,19 @@
  *       For GOTO_LINE: a1 = 1-based line number.
  *       For FIND_CI / FIND_CS: a1 = pointer to non-empty pattern inside `cstr`.
  *       For EDIT: a1 = pointer to first non-whitespace char of `<file>` in `cstr`.
+ *       For LS: a1 = 0 (bare `ls`) or pointer to first non-whitespace char of `<dir>`.
  *   ed_format_switch_cmd(a0 = dst, a1 = dst_cap, a2 = path_cstr, a3 = readonly)
  *       -> a0 = total_len (> 0, incl. '\n', NUL-terminated) or ERR_INVALID_ARG
  *       Formats `ed [--readonly] "<escaped_path>"\n` enforcing the 127-char
  *       `/sys/cmdqueue` line limit (excluding '\n') and `dst_cap` (incl. NUL).
+ *   ed_ls_format_row(a0 = out80, a1 = name_cstr, a2 = is_dir, a3 = size_u32)
+ *       -> (void)
+ *       Writes exactly 80 space-padded bytes: `" <name>/"` for directories, or
+ *       `" <name>"` left-aligned with decimal `size_u32` right-aligned at col 78.
+ *   ed_ls_format_bar(a0 = out80, a1 = dir_path_cstr, a2 = msg_cstr_or_0)
+ *       -> (void)
+ *       Writes exactly 80 space-padded bytes for row 58: `" <msg>"` if `msg != 0`,
+ *       else `" <dir_path>"` (left-truncated with `"..."` if > 78 chars).
  *   ed_format_status(a0 = out80, a1 = fname_cstr, a2 = status_mode,
  *                    a3 = line_1based, a4 = col_1based, a5 = msg_cstr_or_0)
  *       -> (void)
@@ -89,6 +98,7 @@
 #define ED_CMD_ID_PASTE         10      /* v */
 #define ED_CMD_ID_FIND_CI       11      /* f <pattern> (case-insensitive) */
 #define ED_CMD_ID_FIND_CS       12      /* F <pattern> (case-sensitive) */
+#define ED_CMD_ID_LS            13      /* ls [dir] */
 
 #define ED_FIND_MSG_BUF_SIZE    48      /* "Found match <u32> chars backward\0" */
 #define ED_SWITCH_CMD_MAX_LEN   127     /* DOS `/sys/cmdqueue` line limit excl. '\n' */

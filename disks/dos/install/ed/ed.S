@@ -33,6 +33,7 @@
  *     s                     : Save file
  *     rev                   : Revert file from disk (or clear if new)
  *     ed <file>             : Switch to another file (if clean; inherits --readonly)
+ *     ls [dir]              : Open modal directory browser (relative to file's dir)
  *     gl <line>             : Go to 1-based line number
  *     dl                    : Delete whole line at edit cursor
  *     c / x / v             : Copy / Cut selection to clipboard / Paste
@@ -58,6 +59,12 @@
 #define ED_CMD_ROW                  59
 #define ED_FOCUS_EDIT               0
 #define ED_FOCUS_CMD                1
+
+/* Modal `ls` entry struct (56 bytes, 4-byte aligned) */
+#define ED_LS_ENT_OFF_IS_DIR        0x00
+#define ED_LS_ENT_OFF_SIZE          0x04
+#define ED_LS_ENT_OFF_NAME          0x08
+#define ED_LS_ENTRY_SIZE            (8 + OAFS_NAME_BUF_SIZE) /* 56 */
 
 /* ============================================================================
  * Entry Point (`_start`)
@@ -487,6 +494,8 @@ _start:
     beq     s2, t0, .Lcmd_do_revert
     li      t0, ED_CMD_ID_EDIT
     beq     s2, t0, .Lcmd_do_edit
+    li      t0, ED_CMD_ID_LS
+    beq     s2, t0, .Lcmd_do_ls
     li      t0, ED_CMD_ID_DEL_LINE
     beq     s2, t0, .Lcmd_do_del_line
     li      t0, ED_CMD_ID_GOTO_LINE
@@ -550,6 +559,12 @@ _start:
     call    ed_switch_file
     bnez    a0, .Lcmd_ok_focus                  /* non-zero = error msg set */
     j       .Lquit_ok
+
+.Lcmd_do_ls:
+    mv      a0, s3                              /* 0 or dir_arg_ptr */
+    call    ed_ls_cmd
+    bgtz    a0, .Lquit_ok                       /* 1 = switched file */
+    j       .Lcmd_ok_focus                      /* 0 = returned to edit (or err msg) */
 
 .Lcmd_do_del_line:
     la      t0, ed_readonly
@@ -2229,118 +2244,108 @@ ed_state_save_cur:
 
 
 /* ============================================================================
- * ed_switch_file(a0 = arg_ptr) -> a0 = 0 (enqueued & state saved; ready to exit)
- *                                   or -1 (error; ed_status_msg set)
- * ============================================================================
- * Resolves `arg_ptr` (trimmed of trailing whitespace) relative to the current
- * file's parent directory, formats `ed [--readonly] "<abs_path>"\n`, appends
- * it to `/sys/cmdqueue`, and saves current view state to `/tmp/ed_state`.
+ * Shared Helpers: ed_copy_trim_ws, ed_get_parent_dir, ed_enqueue_cmd
  * ============================================================================ */
-.section .text.ed_switch_file, "ax", @progbits
-.type   ed_switch_file, @function
-ed_switch_file:
-    addi    sp, sp, -48                         /* 0..15: sys_dir_ctx, 16..47: regs */
-    sw      ra, 44(sp)
-    sw      s0, 40(sp)
-
-    /* 1. Copy arg_ptr to ed_io_buf and strip trailing spaces/tabs */
-    la      t0, ed_io_buf
-    mv      t1, t0
+.section .text.ed_copy_trim_ws, "ax", @progbits
+.type   ed_copy_trim_ws, @function
+/* a0 = src_cstr, a1 = dst_buf -> a0 = trimmed len */
+ed_copy_trim_ws:
+    mv      t0, a1
 1:
-    lbu     t2, 0(a0)
-    sb      t2, 0(t1)
-    beqz    t2, 2f
+    lbu     t1, 0(a0)
+    sb      t1, 0(t0)
+    beqz    t1, 2f
     addi    a0, a0, 1
+    addi    t0, t0, 1
+    j       1b
+2:
+    beq     t0, a1, 4f
+    addi    t0, t0, -1
+    lbu     t1, 0(t0)
+    li      t2, ' '
+    beq     t1, t2, 3f
+    li      t2, '\t'
+    bne     t1, t2, 5f
+3:
+    sb      zero, 0(t0)
+    j       2b
+5:
+    addi    t0, t0, 1
+4:
+    sub     a0, t0, a1
+    ret
+.size ed_copy_trim_ws, . - ed_copy_trim_ws
+
+
+.section .text.ed_get_parent_dir, "ax", @progbits
+.type   ed_get_parent_dir, @function
+/* a0 = canonical abs_path, a1 = dst_buf -> (void) */
+ed_get_parent_dir:
+    mv      t0, a0                              /* last_slash */
+    mv      t1, a0
+1:
+    lbu     t2, 0(t1)
+    beqz    t2, 2f
+    li      t3, '/'
+    bne     t2, t3, 15f
+    mv      t0, t1
+15:
     addi    t1, t1, 1
     j       1b
 2:
-    beq     t1, t0, .Lesw_bad_path
-    addi    t1, t1, -1
-    lbu     t2, 0(t1)
-    li      t3, ' '
-    beq     t2, t3, 3f
-    li      t3, '\t'
-    bne     t2, t3, 4f
+    bne     t0, a0, 3f
+    li      t2, '/'
+    sb      t2, 0(a1)
+    sb      zero, 1(a1)
+    ret
 3:
-    sb      zero, 0(t1)
-    j       2b
+    bgeu    a0, t0, 4f
+    lbu     t2, 0(a0)
+    sb      t2, 0(a1)
+    addi    a0, a0, 1
+    addi    a1, a1, 1
+    j       3b
 4:
-    /* 2. Extract parent directory of ed_abs_path_buf into ed_cwd_buf */
-    la      t0, ed_abs_path_buf
-    mv      t1, t0                              /* last_slash */
-    mv      t2, t0
-5:
-    lbu     t3, 0(t2)
-    beqz    t3, 6f
-    li      t4, '/'
-    bne     t3, t4, 55f
-    mv      t1, t2
-55:
-    addi    t2, t2, 1
-    j       5b
-6:
-    la      t5, ed_cwd_buf
-    bne     t1, t0, 7f
-    /* File is directly under "/" -> parent is "/" */
-    li      t3, '/'
-    sb      t3, 0(t5)
-    sb      zero, 1(t5)
-    j       8f
-7:
-    bgeu    t0, t1, 75f
-    lbu     t3, 0(t0)
-    sb      t3, 0(t5)
-    addi    t0, t0, 1
-    addi    t5, t5, 1
-    j       7b
-75:
-    sb      zero, 0(t5)
-8:
-    /* 3. Resolve target path relative to parent dir (in-place into ed_cwd_buf) */
-    la      a0, ed_cwd_buf
-    la      a1, ed_io_buf
-    la      a2, ed_cwd_buf
-    li      a3, PATH_BUF_SIZE
-    call    path_resolve
-    bltz    a0, .Lesw_bad_path
+    sb      zero, 0(a1)
+    ret
+.size ed_get_parent_dir, . - ed_get_parent_dir
 
-    /* 4. Format `ed [--readonly] "<abs_path>"\n` into ed_io_buf */
-    la      a0, ed_io_buf
-    li      a1, ED_IO_BUF_SIZE
-    la      a2, ed_cwd_buf
-    la      t0, ed_readonly
-    lw      a3, 0(t0)
-    call    ed_format_switch_cmd
-    bltz    a0, .Lesw_too_long
-    mv      s0, a0                              /* s0 = cmd_len */
 
-    /* 5. Append to /sys/cmdqueue (creating /sys and /sys/cmdqueue if missing) */
+.section .text.ed_enqueue_cmd, "ax", @progbits
+.type   ed_enqueue_cmd, @function
+/* a0 = cmd_len (in ed_io_buf) -> a0 = 0 ok, -1 err */
+ed_enqueue_cmd:
+    addi    sp, sp, -48                         /* 0..15: sys_dir_ctx, 16..47: regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    mv      s0, a0
+
     la      a0, ed_disk_ctx
     mv      a1, sp
     call    oafs_file_open_root
-    bltz    a0, .Lesw_q_err
+    bltz    a0, .Leq_err
 
     mv      a0, sp
     la      a1, ed_tmp_file_ctx
     la      a2, str_dir_sys
     call    oafs_dir_open
-    bgez    a0, .Lesw_chk_sys
+    bgez    a0, .Leq_chk_sys
     li      t0, OAFS_ERR_NOT_FOUND
-    bne     a0, t0, .Lesw_q_err
+    bne     a0, t0, .Leq_err
     mv      a0, sp
     la      a1, ed_tmp_file_ctx
     la      a2, str_dir_sys
     li      a3, OAFS_FLAG_DIR
     li      a4, OAFS_TYPE_NONE
     call    oafs_dir_create
-    bltz    a0, .Lesw_q_err
-    j       .Lesw_sys_ok
+    bltz    a0, .Leq_err
+    j       .Leq_sys_ok
 
-.Lesw_chk_sys:
+.Leq_chk_sys:
     andi    t0, a1, OAFS_FLAG_DIR
-    beqz    t0, .Lesw_q_err
+    beqz    t0, .Leq_err
 
-.Lesw_sys_ok:
+.Leq_sys_ok:
     la      t0, ed_tmp_file_ctx
     lw      t1,  0(t0); sw t1,  0(sp)
     lw      t1,  4(t0); sw t1,  4(sp)
@@ -2351,35 +2356,82 @@ ed_switch_file:
     la      a1, ed_tmp_file_ctx
     la      a2, str_file_cmdq
     call    oafs_dir_open
-    bgez    a0, .Lesw_cq_seek
+    bgez    a0, .Leq_cq_seek
     li      t0, OAFS_ERR_NOT_FOUND
-    bne     a0, t0, .Lesw_q_err
+    bne     a0, t0, .Leq_err
     mv      a0, sp
     la      a1, ed_tmp_file_ctx
     la      a2, str_file_cmdq
     li      a3, 0
     li      a4, OAFS_TYPE_TEXT
     call    oafs_dir_create
-    bltz    a0, .Lesw_q_err
-    j       .Lesw_cq_write
+    bltz    a0, .Leq_err
+    j       .Leq_cq_write
 
-.Lesw_cq_seek:
+.Leq_cq_seek:
     andi    t0, a1, OAFS_FLAG_DIR
-    bnez    t0, .Lesw_q_err
+    bnez    t0, .Leq_err
     la      a0, ed_tmp_file_ctx
     li      a1, 0
     li      a2, OAFS_SEEK_END
     call    oafs_file_seek
-    bltz    a0, .Lesw_q_err
+    bltz    a0, .Leq_err
 
-.Lesw_cq_write:
+.Leq_cq_write:
     la      a0, ed_tmp_file_ctx
     la      a1, ed_io_buf
     mv      a2, s0
     call    oafs_file_write
+    bltz    a0, .Leq_err
+    li      a0, 0
+    j       .Leq_ret
+
+.Leq_err:
+    li      a0, -1
+.Leq_ret:
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size ed_enqueue_cmd, . - ed_enqueue_cmd
+
+
+/* ============================================================================
+ * ed_switch_file(a0 = arg_ptr) -> a0 = 0 (enqueued & state saved; ready to exit)
+ *                                   or -1 (error; ed_status_msg set)
+ * ============================================================================ */
+.section .text.ed_switch_file, "ax", @progbits
+.type   ed_switch_file, @function
+ed_switch_file:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    la      a1, ed_io_buf
+    call    ed_copy_trim_ws
+    beqz    a0, .Lesw_bad_path
+
+    la      a0, ed_abs_path_buf
+    la      a1, ed_cwd_buf
+    call    ed_get_parent_dir
+
+    la      a0, ed_cwd_buf
+    la      a1, ed_io_buf
+    la      a2, ed_cwd_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lesw_bad_path
+
+    la      a0, ed_io_buf
+    li      a1, ED_IO_BUF_SIZE
+    la      a2, ed_cwd_buf
+    la      t0, ed_readonly
+    lw      a3, 0(t0)
+    call    ed_format_switch_cmd
+    bltz    a0, .Lesw_too_long
+
+    call    ed_enqueue_cmd
     bltz    a0, .Lesw_q_err
 
-    /* 6. Save current view state and signal caller to exit 0 */
     call    ed_state_save_cur
     li      a0, 0
     j       .Lesw_ret
@@ -2398,11 +2450,548 @@ ed_switch_file:
     li      a0, -1
 
 .Lesw_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_switch_file, . - ed_switch_file
+
+
+/* ============================================================================
+ * Modal `ls [dir]` Directory Browser (`ed_ls_cmd`, `ed_ls_load_dir`, `ed_ls_render`)
+ * ============================================================================ */
+.section .text.ed_ls_load_dir, "ax", @progbits
+.type   ed_ls_load_dir, @function
+/* Loads `ed_ls_dir_buf` into `ed_ls_entries[0..ed_ls_count-1]`.
+ * Returns: 0 = ok, -1 = not found, -2 = not a directory, -3 = I/O error. */
+ed_ls_load_dir:
+    addi    sp, sp, -48                         /* 0..15: dir_ctx, 16..47: saved regs */
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+
+    la      a0, ed_disk_ctx
+    mv      a1, sp
+    call    oafs_file_open_root
+    bltz    a0, .Llsld_io
+
+    /* Walk ed_ls_dir_buf components into dir_ctx (sp) */
+    la      s0, ed_ls_dir_buf
+.Llsld_walk:
+    mv      a0, s0
+    la      a1, ed_io_buf                       /* temp component buffer (48 B) */
+    li      a2, PATH_COMPONENT_BUF_SIZE
+    call    path_next_component
+    bltz    a0, .Llsld_not_found
+    beqz    a1, .Llsld_at_dir                   /* "/" itself */
+    mv      s0, a0                              /* next cursor (or 0 if last) */
+
+    mv      a0, sp
+    la      a1, ed_tmp_file_ctx
+    la      a2, ed_io_buf
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Llsld_not_found
+    bltz    a0, .Llsld_io
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Llsld_not_dir
+
+    la      t0, ed_tmp_file_ctx
+    lw      t1,  0(t0); sw t1,  0(sp)
+    lw      t1,  4(t0); sw t1,  4(sp)
+    lw      t1,  8(t0); sw t1,  8(sp)
+    lw      t1, 12(t0); sw t1, 12(sp)
+    bnez    s0, .Llsld_walk
+
+.Llsld_at_dir:
+    li      s1, 0                               /* s1 = count */
+    la      s2, ed_ls_entries                   /* s2 = cur entry ptr */
+
+    /* Prepend ".." if not at "/" */
+    la      t0, ed_ls_dir_buf
+    lbu     t1, 1(t0)
+    beqz    t1, .Llsld_read_loop
+    li      t0, 1
+    sw      t0, ED_LS_ENT_OFF_IS_DIR(s2)
+    sw      zero, ED_LS_ENT_OFF_SIZE(s2)
+    li      t0, '.'
+    sb      t0, (ED_LS_ENT_OFF_NAME + 0)(s2)
+    sb      t0, (ED_LS_ENT_OFF_NAME + 1)(s2)
+    sb      zero, (ED_LS_ENT_OFF_NAME + 2)(s2)
+    addi    s1, s1, 1
+    addi    s2, s2, ED_LS_ENTRY_SIZE
+
+.Llsld_read_loop:
+    li      t0, ED_LS_MAX_ENTRIES
+    bgeu    s1, t0, .Llsld_done
+
+    mv      a0, sp
+    addi    a1, s2, ED_LS_ENT_OFF_NAME
+    call    oafs_dir_read
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Llsld_done
+    bltz    a0, .Llsld_io
+
+    mv      s3, a1                              /* s3 = head_lba */
+    andi    t0, a2, OAFS_FLAG_DIR
+    beqz    t0, .Llsld_reg_file
+
+    li      t0, 1
+    sw      t0, ED_LS_ENT_OFF_IS_DIR(s2)
+    sw      zero, ED_LS_ENT_OFF_SIZE(s2)
+    j       .Llsld_next_ent
+
+.Llsld_reg_file:
+    sw      zero, ED_LS_ENT_OFF_IS_DIR(s2)
+    sw      zero, ED_LS_ENT_OFF_SIZE(s2)
+    la      a0, ed_disk_ctx
+    la      a1, ed_tmp_file_ctx
+    mv      a2, s3
+    call    oafs_file_open_lba
+    bltz    a0, .Llsld_next_ent
+    la      a0, ed_tmp_file_ctx
+    call    oafs_file_stat
+    bltz    a0, .Llsld_next_ent
+    sw      a1, ED_LS_ENT_OFF_SIZE(s2)
+
+.Llsld_next_ent:
+    addi    s1, s1, 1
+    addi    s2, s2, ED_LS_ENTRY_SIZE
+    j       .Llsld_read_loop
+
+.Llsld_done:
+    la      t0, ed_ls_count
+    sw      s1, 0(t0)
+    li      a0, 0
+    j       .Llsld_ret
+
+.Llsld_not_found:
+    li      a0, -1
+    j       .Llsld_ret
+.Llsld_not_dir:
+    li      a0, -2
+    j       .Llsld_ret
+.Llsld_io:
+    li      a0, -3
+
+.Llsld_ret:
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
     lw      s0, 40(sp)
     lw      ra, 44(sp)
     addi    sp, sp, 48
     ret
-.size ed_switch_file, . - ed_switch_file
+.size ed_ls_load_dir, . - ed_ls_load_dir
+
+
+.section .text.ed_ls_ensure_visible, "ax", @progbits
+.type   ed_ls_ensure_visible, @function
+ed_ls_ensure_visible:
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    la      t2, ed_ls_top
+    lw      t3, 0(t2)
+    bltu    t1, t3, 1f
+    addi    t4, t3, ED_VIEW_DEFAULT_ROWS
+    bltu    t1, t4, 2f
+    addi    t3, t1, -(ED_VIEW_DEFAULT_ROWS - 1)
+    sw      t3, 0(t2)
+    ret
+1:
+    sw      t1, 0(t2)
+2:
+    ret
+.size ed_ls_ensure_visible, . - ed_ls_ensure_visible
+
+
+.section .text.ed_ls_render, "ax", @progbits
+.type   ed_ls_render, @function
+ed_ls_render:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4, 8(sp)
+    sw      s5, 4(sp)
+
+    la      t0, ed_ls_top
+    lw      s0, 0(t0)                           /* s0 = idx */
+    la      t0, ed_ls_cur
+    lw      s1, 0(t0)                           /* s1 = cur */
+    la      t0, ed_ls_count
+    lw      s2, 0(t0)                           /* s2 = count */
+    li      s3, VIDEO_TEXT_BUF_BASE             /* s3 = char row ptr */
+    li      s4, VIDEO_TEXT_ATTR_BASE            /* s4 = attr row ptr */
+    li      s5, 0                               /* s5 = row (0..57) */
+
+.Llsr_loop:
+    li      t0, ED_VIEW_DEFAULT_ROWS
+    bgeu    s5, t0, .Llsr_bars
+    bgeu    s0, s2, .Llsr_blank
+
+    li      t0, ED_LS_ENTRY_SIZE
+    mul     t1, s0, t0
+    la      t2, ed_ls_entries
+    add     t2, t2, t1                          /* entry ptr */
+    mv      a0, s3
+    addi    a1, t2, ED_LS_ENT_OFF_NAME
+    lw      a2, ED_LS_ENT_OFF_IS_DIR(t2)
+    lw      a3, ED_LS_ENT_OFF_SIZE(t2)
+    call    ed_ls_format_row
+
+    li      t2, 0
+    bne     s0, s1, 1f
+    li      t2, TEXT_ATTR_REVERSE
+1:
+    mv      t0, s4
+    addi    t1, s4, ED_UI_COLS
+2:
+    sb      t2, 0(t0)
+    addi    t0, t0, 1
+    bltu    t0, t1, 2b
+    j       .Llsr_next
+
+.Llsr_blank:
+    mv      t0, s3
+    mv      t3, s4
+    addi    t1, s3, ED_UI_COLS
+    li      t2, ' '
+3:
+    sb      t2, 0(t0)
+    sb      zero, 0(t3)
+    addi    t0, t0, 1
+    addi    t3, t3, 1
+    bltu    t0, t1, 3b
+
+.Llsr_next:
+    addi    s0, s0, 1
+    addi    s3, s3, ED_UI_COLS
+    addi    s4, s4, ED_UI_COLS
+    addi    s5, s5, 1
+    j       .Llsr_loop
+
+.Llsr_bars:
+    /* Row 58 (reverse-video): directory path or transient message */
+    li      a0, VIDEO_TEXT_BUF_BASE + (ED_STATUS_ROW * ED_UI_COLS)
+    la      a1, ed_ls_dir_buf
+    la      t0, ed_ls_msg
+    lw      a2, 0(t0)
+    call    ed_ls_format_bar
+
+    /* Row 59 (normal): hint bar */
+    li      t0, VIDEO_TEXT_BUF_BASE + (ED_CMD_ROW * ED_UI_COLS)
+    addi    t1, t0, ED_UI_COLS
+    la      t2, str_ls_hint
+4:
+    lbu     t3, 0(t2)
+    beqz    t3, 5f
+    sb      t3, 0(t0)
+    addi    t0, t0, 1
+    addi    t2, t2, 1
+    bltu    t0, t1, 4b
+5:
+    li      t3, ' '
+6:
+    bgeu    t0, t1, .Llsr_ret
+    sb      t3, 0(t0)
+    addi    t0, t0, 1
+    j       6b
+
+.Llsr_ret:
+    lw      s5, 4(sp)
+    lw      s4, 8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_ls_render, . - ed_ls_render
+
+
+.section .text.ed_ls_cmd, "ax", @progbits
+.type   ed_ls_cmd, @function
+/* a0 = optional dir_arg_ptr (or 0) -> a0 = 0 (return to edit), 1 (exit/switch) */
+ed_ls_cmd:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+
+    mv      s0, a0                              /* s0 = optional dir_arg_ptr */
+
+    /* Start from parent directory of currently edited file */
+    la      a0, ed_abs_path_buf
+    la      a1, ed_ls_dir_buf
+    call    ed_get_parent_dir
+
+    beqz    s0, .Llsc_load
+    mv      a0, s0
+    la      a1, ed_io_buf
+    call    ed_copy_trim_ws
+    beqz    a0, .Llsc_load
+
+    la      a0, ed_ls_dir_buf
+    la      a1, ed_io_buf
+    la      a2, ed_ls_dir_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Llsc_err_path
+
+.Llsc_load:
+    call    ed_ls_load_dir
+    beqz    a0, .Llsc_enter_modal
+    li      t0, -1
+    beq     a0, t0, .Llsc_err_not_found
+    li      t0, -2
+    beq     a0, t0, .Llsc_err_not_dir
+    la      t0, str_msg_ls_io
+    j       .Llsc_set_edit_err
+
+.Llsc_err_path:
+    la      t0, str_msg_bad_path
+    j       .Llsc_set_edit_err
+.Llsc_err_not_found:
+    la      t0, str_msg_ls_not_found
+    j       .Llsc_set_edit_err
+.Llsc_err_not_dir:
+    la      t0, str_msg_ls_not_dir
+.Llsc_set_edit_err:
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    li      a0, 0
+    j       .Llsc_ret
+
+    /* --- Pure Modal Directory Browser Loop --- */
+.Llsc_enter_modal:
+    la      t0, ed_ls_cur
+    sw      zero, 0(t0)
+    la      t0, ed_ls_top
+    sw      zero, 0(t0)
+    la      t0, ed_ls_msg
+    sw      zero, 0(t0)
+
+    li      a0, 0
+    li      a1, ED_CURSOR_BLINK_FRAMES
+    li      a7, BIOS_TEXT_SET_CURSOR_STATE
+    ecall
+
+    call    ed_ls_render
+
+.Llsc_key_loop:
+    li      a7, BIOS_KEYBOARD_READ
+    ecall
+    bltz    a0, .Llsc_key_loop
+
+    li      t0, KEY_EVENT_DOWN_BIT | KEY_EVENT_REPEAT_BIT
+    and     t0, a0, t0
+    beqz    t0, .Llsc_key_loop
+
+    andi    s1, a0, KEY_EVENT_CODE_MASK         /* s1 = keycode */
+    li      t0, KEY_LCTRL
+    bgeu    s1, t0, .Llsc_key_loop              /* ignore pure modifiers */
+
+    la      t0, ed_ls_msg
+    lw      s2, 0(t0)                           /* s2 = had_msg */
+    sw      zero, 0(t0)
+
+    li      t0, KEY_ESC
+    beq     s1, t0, .Llsc_cancel
+    li      t0, KEY_ENTER
+    beq     s1, t0, .Llsc_enter
+    li      t0, KEY_KP_ENTER
+    beq     s1, t0, .Llsc_enter
+    li      t0, KEY_UP
+    beq     s1, t0, .Llsc_up
+    li      t0, KEY_DOWN
+    beq     s1, t0, .Llsc_down
+    li      t0, KEY_PAGEUP
+    beq     s1, t0, .Llsc_pgup
+    li      t0, KEY_PAGEDOWN
+    beq     s1, t0, .Llsc_pgdn
+    li      t0, KEY_HOME
+    beq     s1, t0, .Llsc_home
+    li      t0, KEY_END
+    beq     s1, t0, .Llsc_end
+
+.Llsc_maybe_redraw:
+    beqz    s2, .Llsc_key_loop
+.Llsc_redraw:
+    call    ed_ls_render
+    j       .Llsc_key_loop
+
+.Llsc_up:
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    beqz    t1, .Llsc_maybe_redraw
+    addi    t1, t1, -1
+    sw      t1, 0(t0)
+    call    ed_ls_ensure_visible
+    j       .Llsc_redraw
+
+.Llsc_down:
+    la      t2, ed_ls_count
+    lw      t2, 0(t2)
+    beqz    t2, .Llsc_maybe_redraw
+    addi    t2, t2, -1
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    bgeu    t1, t2, .Llsc_maybe_redraw
+    addi    t1, t1, 1
+    sw      t1, 0(t0)
+    call    ed_ls_ensure_visible
+    j       .Llsc_redraw
+
+.Llsc_pgup:
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    beqz    t1, .Llsc_maybe_redraw
+    li      t2, ED_PAGE_STEP
+    bltu    t1, t2, 1f
+    sub     t1, t1, t2
+    j       2f
+1:
+    li      t1, 0
+2:
+    sw      t1, 0(t0)
+    call    ed_ls_ensure_visible
+    j       .Llsc_redraw
+
+.Llsc_pgdn:
+    la      t2, ed_ls_count
+    lw      t2, 0(t2)
+    beqz    t2, .Llsc_maybe_redraw
+    addi    t2, t2, -1
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    bgeu    t1, t2, .Llsc_maybe_redraw
+    addi    t1, t1, ED_PAGE_STEP
+    bleu    t1, t2, 3f
+    mv      t1, t2
+3:
+    sw      t1, 0(t0)
+    call    ed_ls_ensure_visible
+    j       .Llsc_redraw
+
+.Llsc_home:
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    beqz    t1, .Llsc_maybe_redraw
+    sw      zero, 0(t0)
+    call    ed_ls_ensure_visible
+    j       .Llsc_redraw
+
+.Llsc_end:
+    la      t2, ed_ls_count
+    lw      t2, 0(t2)
+    beqz    t2, .Llsc_maybe_redraw
+    addi    t2, t2, -1
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    beq     t1, t2, .Llsc_maybe_redraw
+    sw      t2, 0(t0)
+    call    ed_ls_ensure_visible
+    j       .Llsc_redraw
+
+.Llsc_enter:
+    la      t0, ed_ls_count
+    lw      t0, 0(t0)
+    beqz    t0, .Llsc_maybe_redraw
+
+    la      t0, ed_ls_cur
+    lw      t1, 0(t0)
+    li      t2, ED_LS_ENTRY_SIZE
+    mul     t1, t1, t2
+    la      s1, ed_ls_entries
+    add     s1, s1, t1                          /* s1 = selected entry */
+
+    /* Resolve target path into ed_cwd_buf */
+    la      a0, ed_ls_dir_buf
+    addi    a1, s1, ED_LS_ENT_OFF_NAME
+    la      a2, ed_cwd_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Llsc_modal_bad_path
+
+    lw      t0, ED_LS_ENT_OFF_IS_DIR(s1)
+    beqz    t0, .Llsc_open_file
+
+    /* Navigate into directory (allowed even when dirty) */
+    la      t0, ed_cwd_buf
+    la      t1, ed_ls_dir_buf
+4:
+    lbu     t2, 0(t0)
+    sb      t2, 0(t1)
+    addi    t0, t0, 1
+    addi    t1, t1, 1
+    bnez    t2, 4b
+
+    call    ed_ls_load_dir
+    bltz    a0, .Llsc_modal_io
+    la      t0, ed_ls_cur
+    sw      zero, 0(t0)
+    la      t0, ed_ls_top
+    sw      zero, 0(t0)
+    j       .Llsc_redraw
+
+.Llsc_open_file:
+    la      t0, ed_dirty
+    lw      t0, 0(t0)
+    bnez    t0, .Llsc_modal_dirty
+
+    la      a0, ed_io_buf
+    li      a1, ED_IO_BUF_SIZE
+    la      a2, ed_cwd_buf
+    la      t0, ed_readonly
+    lw      a3, 0(t0)
+    call    ed_format_switch_cmd
+    bltz    a0, .Llsc_modal_too_long
+
+    call    ed_enqueue_cmd
+    bltz    a0, .Llsc_modal_q_err
+
+    call    ed_state_save_cur
+    li      a0, 1                               /* exit 0 */
+    j       .Llsc_ret
+
+.Llsc_modal_dirty:
+    la      t0, str_msg_ls_dirty
+    j       .Llsc_set_modal_msg
+.Llsc_modal_bad_path:
+    la      t0, str_msg_bad_path
+    j       .Llsc_set_modal_msg
+.Llsc_modal_too_long:
+    la      t0, str_msg_cmd_long
+    j       .Llsc_set_modal_msg
+.Llsc_modal_q_err:
+    la      t0, str_msg_queue_err
+    j       .Llsc_set_modal_msg
+.Llsc_modal_io:
+    la      t0, str_msg_ls_io
+.Llsc_set_modal_msg:
+    la      t1, ed_ls_msg
+    sw      t0, 0(t1)
+    j       .Llsc_redraw
+
+.Llsc_cancel:
+    /* Reset L-Ctrl tap state so no stale modifier state leaks back to edit mode */
+    la      t0, ed_lctrl_state
+    sw      zero, ED_LCTRL_OFF_STATE(t0)
+    li      a0, 0
+.Llsc_ret:
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_ls_cmd, . - ed_ls_cmd
 
 
 /* ============================================================================
@@ -2429,6 +3018,11 @@ str_msg_rev_large:  .asciz "File exceeds 256 KB buffer"
 str_msg_bad_path:   .asciz "Invalid path"
 str_msg_cmd_long:   .asciz "Path too long for command queue"
 str_msg_queue_err:  .asciz "Failed to write /sys/cmdqueue"
+str_msg_ls_not_found:.asciz "Directory not found"
+str_msg_ls_not_dir: .asciz "Not a directory"
+str_msg_ls_io:      .asciz "Disk I/O error"
+str_msg_ls_dirty:   .asciz "Unsaved changes (Esc to return, then " ED_CMD_STR_SAVE " or " ED_CMD_STR_REVERT ")"
+str_ls_hint:        .asciz " Enter: open  Esc: back"
 str_msg_unknown:    .asciz "Unknown command"
 str_msg_bad_arg:    .asciz "Invalid argument"
 str_msg_buf_full:   .asciz "Buffer full"
@@ -2498,3 +3092,11 @@ ed_search_pat:      .space  80
 ed_find_msg_buf:    .space  ED_FIND_MSG_BUF_SIZE
 .balign 4
 ed_state_tbl:       .space  ED_STATE_TABLE_SIZE
+.balign 4
+ed_ls_count:        .space  4
+ed_ls_cur:          .space  4
+ed_ls_top:          .space  4
+ed_ls_msg:          .space  4
+ed_ls_dir_buf:      .space  PATH_BUF_SIZE
+.balign 4
+ed_ls_entries:      .space  (ED_LS_MAX_ENTRIES * ED_LS_ENTRY_SIZE)
