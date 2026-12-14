@@ -37,9 +37,14 @@ Short-term feature and tooling additions:
   - Controls: Up/Down (and Page Up/Down, Home/End) move selection and scroll vertically; Left/Right (and Shift+Left/Right) scroll horizontally; Esc cancels back to DOS; Enter on a matching line appends `ed --gotoline <line> "<path>"\n` (properly quoted/escaped, checking the 127-char `/sys/cmdqueue` limit) to `/sys/cmdqueue` and exits 0.
   - Extract pure `er_parse_loc` and `er_format_ed_cmd` helpers and unit-test them in `test_suite`.
 
-- [ ] **Make clipboard a DOS capability (cross-file cut/paste):**
-  - Provide DOS syscalls to get/set clipboard contents so tools (like `ed`) can copy/cut in one session and paste in another.
-  - Decide storage strategy: modest resident `DOS_RAM` buffer with spill to disk (e.g., `/tmp/clipboard`) vs. pure disk-backed `/tmp/clipboard` behind the syscall or library seam (weighing `DOS_RAM` slack vs. SD wear/latency).
+- [ ] **Standardize `/tmp/clipboard` (`DOS_CLIPBOARD_PATH`) & migrate `ed` clipboard (`lib/dos/include/dos_abi.h`, `disks/dos/install/ed/`, `docs/helpfiles/ed.txt`, `docs/helpfiles/dos.txt`):**
+  - Define `DOS_CLIPBOARD_PATH "/tmp/clipboard"` in `dos_abi.h` and document the convention in `dos.txt` (zero `DOS_RAM`, zero syscalls; any tool can read/write it directly).
+  - Switch `ed` copy/cut/paste (`c`, `x`, `v`) to stream directly to/from `/tmp/clipboard` using `ed_io_buf`, enabling cross-file cut/paste, removing the 32 KB `ed_clip_buf` `.bss` buffer (reclaiming 32 KB of TPA slack in `ed`), and lifting the 32 KB clipboard size cap.
+- [ ] **Add `rev` (revert), `ed <args>` (file switch), and `/tmp/ed_state` view persistence to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
+  - Replace `q` and `qq` with `rev` (reloads `<file>` from disk, or clears buffer if new, resetting `dirty = 0` and undo history); `Esc` remains the quit shortcut.
+  - On a dirty file, `Esc` reports `"File has unsaved changes (s to save, rev to revert)"` and `ed <args>` refuses with the same save-or-revert guidance.
+  - Persist a small LRU table of `{canonical_path, cursor_pos, top_row, hscroll}` in `/tmp/ed_state` (disposable cache with magic/version header; `--gotoline` overrides saved position; clamp offsets on reopen; do not persist undo state or selection).
+  - `ed <args>` (when clean) saves current view state to `/tmp/ed_state`, enqueues `ed <args>\n` directly in `/sys/cmdqueue` (supporting `--readonly` and `--gotoline` for free), and exits 0.
 
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
