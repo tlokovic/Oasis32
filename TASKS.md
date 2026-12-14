@@ -45,6 +45,11 @@ Short-term feature and tooling additions:
   - On a dirty file, `Esc` reports `"File has unsaved changes (s to save, rev to revert)"` and `ed <args>` refuses with the same save-or-revert guidance.
   - Persist a small LRU table of `{canonical_path, cursor_pos, top_row, hscroll}` in `/tmp/ed_state` (disposable cache with magic/version header; `--gotoline` overrides saved position; clamp offsets on reopen; do not persist undo state or selection).
   - `ed <args>` (when clean) saves current view state to `/tmp/ed_state`, enqueues `ed <args>\n` directly in `/sys/cmdqueue` (supporting `--readonly` and `--gotoline` for free), and exits 0.
+- [ ] **Add pure modal `ls [dir]` directory browser to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
+  - Command-bar `ls [dir]` opens a pure modal directory view (no command bar or edit/undo chords active while browsing): rows 0..57 listing (reverse-video highlight on selected row), row 58 browsed directory path, row 59 hint bar (`Enter: open  Esc: back`).
+  - Bare `ls` starts in the parent directory of the currently edited file; optional `ls <dir>` resolves relative to that directory (not CWD).
+  - Keep native OasisFS entry order (no sorting yet), with `..` at the top when not at `/`, trailing `/` on directories, and file sizes right-aligned like `ls -l`.
+  - Controls: `Up`/`Down`, `Page Up`/`Page Down`, `Home`/`End` navigate; `Enter` on `..` or a directory navigates into it (allowed even when dirty); `Enter` on a file saves `/tmp/ed_state`, enqueues `ed "<abs_path>"\n` in `/sys/cmdqueue`, and exits 0 if clean (or shows `"Unsaved changes (Esc to return, then s or rev)"` if dirty); `Esc` returns immediately to the edit viewport.
 
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
