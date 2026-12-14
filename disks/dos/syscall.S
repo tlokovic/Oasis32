@@ -9,9 +9,12 @@
  *
  * Implements the §6 OS syscall interface (`lib/dos/include/dos_abi.h`):
  *   0x0100  DOS_SYS_YIELD
+ *   0x0101  DOS_SYS_VERSION
  *   0x0110  DOS_CONSOLE_PUTS
  *   0x0111  DOS_SET_GUI_ENABLED
  *   0x0112  DOS_CONSOLE_CLEAR
+ *   0x0113  DOS_UI_SET_BUSY_PROMPT
+ *   0x0114  DOS_GET_GUI_ENABLED
  *   0x0120  DOS_RESPONSE_SET_ENABLED
  *   0x0121  DOS_RESPONSE_READ
  *   0x0122  DOS_RESPONSE_TRY_READ
@@ -91,6 +94,8 @@ dos_ecall_handler:
 
     li      t0, DOS_SYS_YIELD
     beq     a7, t0, .Lsc_yield
+    li      t0, DOS_SYS_VERSION
+    beq     a7, t0, .Lsc_sys_version
     li      t0, DOS_CONSOLE_PUTS
     beq     a7, t0, .Lsc_console_puts
     li      t0, DOS_SET_GUI_ENABLED
@@ -99,6 +104,8 @@ dos_ecall_handler:
     beq     a7, t0, .Lsc_console_clear
     li      t0, DOS_UI_SET_BUSY_PROMPT
     beq     a7, t0, .Lsc_set_busy_prompt
+    li      t0, DOS_GET_GUI_ENABLED
+    beq     a7, t0, .Lsc_get_gui
     li      t0, DOS_RESPONSE_SET_ENABLED
     beq     a7, t0, .Lsc_resp_set
     li      t0, DOS_RESPONSE_READ
@@ -122,6 +129,11 @@ dos_ecall_handler:
     call    dos_poll_ui
     call    dos_disk_check_removal_nonblocking
     j       .Lsc_ok
+
+/* --- 0x0101: DOS_SYS_VERSION() -> (major<<16)|(minor<<8)|patch --- */
+.Lsc_sys_version:
+    li      a0, DOS_VERSION_PACKED
+    j       .Lsc_ret
 
 /* --- 0x0110: DOS_CONSOLE_PUTS(a0 = cstr_ptr) -> ERR_OK / ERR_INVALID_ARG --- */
 .Lsc_console_puts:
@@ -163,6 +175,13 @@ dos_ecall_handler:
 .Lsc_sbp_go:
     mv      a0, s0
     call    dos_busy_set_label
+    j       .Lsc_ret
+
+/* --- 0x0114: DOS_GET_GUI_ENABLED() -> 0|1 --- */
+.Lsc_get_gui:
+    la      t0, dos_ui_enabled
+    lw      a0, 0(t0)
+    snez    a0, a0
     j       .Lsc_ret
 
 /* --- 0x0120: DOS_RESPONSE_SET_ENABLED(a0 = enabled, a1 = prompt_cstr|0) --- */

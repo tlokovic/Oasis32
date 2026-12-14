@@ -21,6 +21,14 @@
 #include "dos_abi.h"
 
 /* ----------------------------------------------------------------------------
+ * Oasis32 DOS Version (packed 24-bit: (major << 16) | (minor << 8) | patch)
+ * ---------------------------------------------------------------------------- */
+#define DOS_VERSION_MAJOR           1
+#define DOS_VERSION_MINOR           0
+#define DOS_VERSION_PATCH           0
+#define DOS_VERSION_PACKED          ((DOS_VERSION_MAJOR << 16) | (DOS_VERSION_MINOR << 8) | DOS_VERSION_PATCH)
+
+/* ----------------------------------------------------------------------------
  * Split-Pane Display Geometry (80x60 Text Overlay)
  *   Rows  0..56 : Console Output Pane (57 rows)
  *   Row   57    : Separator / Title Bar (1 row)

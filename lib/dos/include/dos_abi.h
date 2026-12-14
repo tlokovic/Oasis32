@@ -56,12 +56,14 @@
 
 /* System / Cooperative Servicing */
 #define DOS_SYS_YIELD               0x0100      /* () -> ERR_OK */
+#define DOS_SYS_VERSION             0x0101      /* () -> (maj<<16)|(min<<8)|pat */
 
 /* Console & Split-Pane UI */
 #define DOS_CONSOLE_PUTS            0x0110      /* (a0=cstr) -> ERR_OK / < 0 */
 #define DOS_SET_GUI_ENABLED         0x0111      /* (a0=0|1) -> ERR_OK */
 #define DOS_CONSOLE_CLEAR           0x0112      /* () -> ERR_OK */
 #define DOS_UI_SET_BUSY_PROMPT      0x0113      /* (a0=label_cstr|0) -> ERR_OK / < 0 */
+#define DOS_GET_GUI_ENABLED         0x0114      /* () -> 0|1 */
 
 /* Interactive Response Input (Command Pane) */
 #define DOS_RESPONSE_SET_ENABLED    0x0120      /* (a0=0|1, a1=prompt_cstr|0) -> ERR_OK / < 0 */

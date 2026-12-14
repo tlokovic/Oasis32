@@ -63,6 +63,13 @@ DOS_SYS_YIELD (a7 = 0x0100)
             scrollback viewport, non-blocking disk-removal check) when the
             DOS UI is enabled; no-op when disabled.
 
+DOS_SYS_VERSION (a7 = 0x0101)
+  Inputs:   None
+  Outputs:  a0 = (major << 16) | (minor << 8) | patch
+  Behavior: Returns the packed 24-bit resident Oasis32 DOS version (e.g.,
+            0x0001_0000 for 1.0.0), matching BIOS_SYS_VERSION
+            (`help bios-sys`).
+
 DOS_CONSOLE_PUTS (a7 = 0x0110)
   Inputs:   a0 = cstr_ptr (NUL-terminated string in Public RAM)
   Outputs:  a0 = ERR_OK (0), or ERR_INVALID_ARG (-2)
@@ -92,6 +99,12 @@ DOS_UI_SET_BUSY_PROMPT (a7 = 0x0113)
             NULL or "" reverts to the default label (the executable basename).
             The spinner (`|`, `/`, `-`, `\`) advances every ~125 ms whenever
             the program yields via DOS_SYS_YIELD or DOS_CONSOLE_PUTS.
+
+DOS_GET_GUI_ENABLED (a7 = 0x0114)
+  Inputs:   None
+  Outputs:  a0 = 0 (DOS UI disabled) or 1 (DOS UI enabled)
+  Behavior: Returns the current split-pane DOS UI ownership state without
+            modifying display or input state.
 
 DOS_RESPONSE_SET_ENABLED (a7 = 0x0120)
   Inputs:   a0 = enabled (0 = off, nonzero = on),
