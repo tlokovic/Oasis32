@@ -24,6 +24,19 @@ Short-term feature and tooling additions:
 
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 
+### Standard Error Log (`/tmp/error`), `ed --gotoline`, and `er` Browser
+- [x] **Add `--gotoline <line>` option to `ed` (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
+  - Accept `--gotoline <line>` in any order with `--readonly` before `<file>`.
+  - Validate `<line>` (decimal integer `>= 1`) before leaving the DOS shell.
+  - Reuse `ed`'s existing `gl` logic on startup so viewport positioning and past-EOF clamping match in-editor `gl`.
+- [ ] **Standardize `/tmp/error` & add `er` error browser tool (`lib/dos/include/dos_abi.h`, `disks/dos/install/er/`, `disks/CMakeLists.txt`, `docs/helpfiles/er.txt`, `commands.txt`, `toc.txt`, `dos.txt`):**
+  - Define `DOS_ERROR_LOG_PATH "/tmp/error"` in `dos_abi.h` and document the end-of-line `at <file>:<line>` convention (`at` at start-of-line or preceded by whitespace, 1+ spaces/tabs, non-empty `<file>`, `:`, 1+ digits `>= 1` at EOL).
+  - Read `/tmp/error`; if missing or empty, print a message to the DOS console and exit cleanly without leaving the shell.
+  - Fullscreen 80×60 UI: rows 0..58 error viewport (no line wrapping, selected line highlighted in reverse video), row 59 reverse-video title bar `"Error browser (enter to edit, ESC to cancel)"`.
+  - Auto-select the first line matching `at <file>:<line>` on startup (falling back to line 0).
+  - Controls: Up/Down (and Page Up/Down, Home/End) scroll vertically by line; Left/Right (and Shift+Left/Right) scroll horizontally; Esc cancels back to DOS; Enter on a matching line appends `ed --gotoline <line> "<path>"\n` (properly quoted/escaped, checking the 127-char `/sys/cmdqueue` limit) to `/sys/cmdqueue` and exits 0.
+  - Extract pure `er_parse_loc` and `er_format_ed_cmd` helpers and unit-test them in `test_suite`.
+
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
   - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).

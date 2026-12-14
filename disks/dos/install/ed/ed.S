@@ -5,7 +5,7 @@
  * Packaged in the DOS install volume as `/dos/bin/ed` (DOS executable).
  *
  * Usage:
- *   ed [--readonly] <file>
+ *   ed [--readonly] [--gotoline <line>] <file>
  *
  * Pre-flight validates CLI args, resolves <file> against CWD, verifies the
  * parent directory exists and <file> is not a directory (and fits in the
@@ -86,33 +86,23 @@ _start:
 .Lbss_done:
 
     /* ------------------------------------------------------------------------
-     * 1. Parse arguments: ed [--readonly] <file>
+     * 1. Parse arguments: ed [--readonly] [--gotoline <line>] <file>
      * ------------------------------------------------------------------------ */
-    li      t0, 2
-    beq     s0, t0, .Larg_two
-    li      t0, 3
-    bne     s0, t0, .Lerr_usage
+    mv      a0, s0
+    mv      a1, s1
+    la      a2, ed_cli_opts
+    call    ed_parse_args
+    bltz    a0, .Lerr_usage
 
-    /* argc == 3: require argv[1] == "--readonly" */
-    lw      a0, 4(s1)
-    la      a1, str_flag_readonly
-    call    str_eq
-    beqz    a0, .Lerr_usage
-    li      t0, 1
-    la      t1, ed_readonly
-    sw      t0, 0(t1)
-    lw      s2, 8(s1)                           /* s2 = argv[2] */
-    j       .Larg_done
+    la      t0, ed_cli_opts
+    lw      s2, ED_OPTS_OFF_FNAME(t0)           /* s2 = <file> */
+    lw      t1, ED_OPTS_OFF_READONLY(t0)
+    la      t2, ed_readonly
+    sw      t1, 0(t2)
+    lw      t1, ED_OPTS_OFF_GOTOLINE(t0)
+    la      t2, ed_gotoline
+    sw      t1, 0(t2)
 
-.Larg_two:
-    /* argc == 2: reject bare `ed --readonly` with no filename */
-    lw      s2, 4(s1)                           /* s2 = argv[1] */
-    mv      a0, s2
-    la      a1, str_flag_readonly
-    call    str_eq
-    bnez    a0, .Lerr_usage
-
-.Larg_done:
     la      t0, ed_fname_ptr
     sw      s2, 0(t0)
 
@@ -236,6 +226,20 @@ _start:
     li      a3, ED_VIEW_DEFAULT_COLS
     call    ed_view_init
 
+    /* Apply optional --gotoline <line> using the same jump logic as `gl` */
+    la      t0, ed_gotoline
+    lw      a1, 0(t0)
+    beqz    a1, .Linit_cmd
+    la      a0, ed_tbuf
+    call    ed_line_offset
+    bltz    a0, .Linit_cmd
+    mv      a1, a0
+    la      a0, ed_view
+    call    ed_view_set_cursor
+    la      a0, ed_view
+    call    ed_view_ensure_visible
+
+.Linit_cmd:
     la      a0, ed_cmd
     call    ed_cmd_clear
 
@@ -1736,8 +1740,7 @@ ed_save_file:
  * ============================================================================ */
 .section .rodata
 
-str_flag_readonly:  .asciz "--readonly"
-str_err_usage:      .asciz "usage: ed [--readonly] <file>\n"
+str_err_usage:      .asciz "usage: ed [--readonly] [--gotoline <line>] <file>\n"
 str_err_no_disk:    .asciz "ed: no disk mounted\n"
 str_err_bad_path:   .asciz "ed: invalid path\n"
 str_err_open_vol:   .asciz "ed: failed to open volume\n"
@@ -1773,6 +1776,8 @@ str_msg_no_prev:    .asciz "No previous match"
 .balign 4
 ed_fname_ptr:       .space  4
 ed_readonly:        .space  4
+ed_gotoline:        .space  4
+ed_cli_opts:        .space  ED_OPTS_SIZE
 ed_dirty:           .space  4
 ed_focus:           .space  4
 ed_lctrl_state:     .space  ED_LCTRL_SIZE

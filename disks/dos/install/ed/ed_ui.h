@@ -35,6 +35,10 @@
  *   ed_hist_push(a0 = hist, a1 = cstr) -> a0 = pushed (0/1)
  *   ed_hist_up(a0 = hist, a1 = cmd) -> a0 = changed (0/1)
  *   ed_hist_down(a0 = hist, a1 = cmd) -> a0 = changed (0/1)
+ *   ed_parse_args(a0 = argc, a1 = argv, a2 = opts)
+ *       -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+ *       Parses `ed [--readonly] [--gotoline <line>] <file>` (flags in any
+ *       order; `<line>` must be a decimal integer >= 1).
  * ============================================================================
  */
 
@@ -99,5 +103,11 @@
 #define ED_HIST_OFF_DRAFT       0x0C    /* char[80]: saved live draft */
 #define ED_HIST_OFF_SLOTS       (ED_HIST_OFF_DRAFT + ED_CMD_HIST_SLOT_SIZE)
 #define ED_HIST_SIZE            (ED_HIST_OFF_SLOTS + (ED_CMD_HIST_ENTRIES * ED_CMD_HIST_SLOT_SIZE))
+
+/* Parsed CLI options (`ed_cli_opts_t`, 12 bytes, 4-byte aligned) */
+#define ED_OPTS_OFF_FNAME       0x00    /* const char *: <file> (required) */
+#define ED_OPTS_OFF_READONLY    0x04    /* u32: 0 or 1 */
+#define ED_OPTS_OFF_GOTOLINE    0x08    /* u32: 0 = unset, else 1-based >= 1 */
+#define ED_OPTS_SIZE            12
 
 #endif /* OASIS32_ED_UI_H */

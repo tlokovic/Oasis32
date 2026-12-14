@@ -27,6 +27,7 @@
  * ============================================================================
  */
 
+#include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
 #include "ed_config.h"
@@ -448,30 +449,16 @@ ed_cmd_parse:
 /* --- Kind 1: Positive unsigned 32-bit decimal (`gl <line>`) --- */
 .Lcp_arg_u32:
     beqz    t0, .Lcp_bad_arg
-    li      t4, 0                           /* val = 0 */
-    li      t3, 0                           /* digit_count = 0 */
-    li      t6, 10
-.Lcp_gl_digits:
-    lbu     t0, 0(a0)
-    li      t1, '0'
-    bltu    t0, t1, .Lcp_gl_end_digits
-    li      t1, '9'
-    bgtu    t0, t1, .Lcp_gl_end_digits
-    sub     t0, t0, t1
-    addi    t0, t0, 9                       /* digit = ch - '0' */
-    li      t1, 429496729
-    bgtu    t4, t1, .Lcp_bad_arg
-    mul     t1, t4, t6
-    add     t2, t1, t0
-    bltu    t2, t1, .Lcp_bad_arg
-    mv      t4, t2
-    addi    t3, t3, 1
-    addi    a0, a0, 1
-    j       .Lcp_gl_digits
-
-.Lcp_gl_end_digits:
-    beqz    t3, .Lcp_bad_arg
-    beqz    t4, .Lcp_bad_arg
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      t5, 8(sp)                       /* save cmd_id */
+    call    _ed_parse_pos_u32               /* a0 = val (0 err), a1 = end_ptr */
+    lw      t5, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    beqz    a0, .Lcp_bad_arg
+    mv      t4, a0                          /* val */
+    mv      a0, a1                          /* end_ptr */
 
 .Lcp_gl_trail:
     lbu     t0, 0(a0)
@@ -1038,3 +1025,144 @@ ed_hist_down:
     li      a0, 0
     ret
 .size ed_hist_down, . - ed_hist_down
+
+
+/* ============================================================================
+ * _ed_parse_pos_u32(a0=cstr) -> a0=val (>=1, or 0 on error), a1=end_ptr
+ * ============================================================================
+ * Parses a positive unsigned 32-bit decimal integer (`1..4294967295`) starting
+ * at `cstr`. Returns 0 on empty/non-digit start, value 0, or u32 overflow.
+ * Pure leaf; preserves s0-s11.
+ * ============================================================================ */
+.section .text._ed_parse_pos_u32, "ax", @progbits
+.type   _ed_parse_pos_u32, @function
+_ed_parse_pos_u32:
+    li      t4, 0                           /* val = 0 */
+    li      t3, 0                           /* digit_count = 0 */
+    li      t6, 10
+.Lppu_digits:
+    lbu     t0, 0(a0)
+    li      t1, '0'
+    bltu    t0, t1, .Lppu_done
+    li      t1, '9'
+    bgtu    t0, t1, .Lppu_done
+    sub     t0, t0, t1
+    addi    t0, t0, 9                       /* digit = ch - '0' */
+    li      t1, 429496729
+    bgtu    t4, t1, .Lppu_err
+    mul     t1, t4, t6
+    add     t2, t1, t0
+    bltu    t2, t1, .Lppu_err
+    mv      t4, t2
+    addi    t3, t3, 1
+    addi    a0, a0, 1
+    j       .Lppu_digits
+
+.Lppu_done:
+    beqz    t3, .Lppu_err
+    beqz    t4, .Lppu_err
+    mv      a1, a0
+    mv      a0, t4
+    ret
+
+.Lppu_err:
+    mv      a1, a0
+    li      a0, 0
+    ret
+.size _ed_parse_pos_u32, . - _ed_parse_pos_u32
+
+
+/* ============================================================================
+ * ed_parse_args(a0=argc, a1=argv, a2=opts) -> a0=ERR_OK / ERR_INVALID_ARG
+ * ============================================================================
+ * Parses `ed [--readonly] [--gotoline <line>] <file>` (flags in any order).
+ * Zeroes `opts` first; requires exactly one `<file>` argument and a positive
+ * decimal u32 (`>= 1`) after `--gotoline`.
+ * ============================================================================ */
+.section .text.ed_parse_args, "ax", @progbits
+.global ed_parse_args
+.type   ed_parse_args, @function
+ed_parse_args:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+
+    mv      s0, a0                          /* s0 = argc */
+    mv      s1, a1                          /* s1 = argv */
+    mv      s2, a2                          /* s2 = opts */
+
+    sw      zero, ED_OPTS_OFF_FNAME(s2)
+    sw      zero, ED_OPTS_OFF_READONLY(s2)
+    sw      zero, ED_OPTS_OFF_GOTOLINE(s2)
+
+    li      s3, 1                           /* s3 = i */
+.Lpa_loop:
+    bge     s3, s0, .Lpa_done
+    slli    t0, s3, 2
+    add     t0, s1, t0
+    lw      a0, 0(t0)                       /* a0 = argv[i] */
+
+    la      a1, .Lpa_str_readonly
+    call    str_eq
+    beqz    a0, .Lpa_chk_gotoline
+    li      t0, 1
+    sw      t0, ED_OPTS_OFF_READONLY(s2)
+    addi    s3, s3, 1
+    j       .Lpa_loop
+
+.Lpa_chk_gotoline:
+    slli    t0, s3, 2
+    add     t0, s1, t0
+    lw      a0, 0(t0)
+    la      a1, .Lpa_str_gotoline
+    call    str_eq
+    beqz    a0, .Lpa_positional
+
+    addi    s3, s3, 1
+    bge     s3, s0, .Lpa_err                /* missing <line> */
+    slli    t0, s3, 2
+    add     t0, s1, t0
+    lw      a0, 0(t0)                       /* argv[i] = <line> */
+    call    _ed_parse_pos_u32               /* a0 = val (0 err), a1 = end_ptr */
+    beqz    a0, .Lpa_err
+    lbu     t0, 0(a1)
+    bnez    t0, .Lpa_err                    /* trailing non-digits */
+    sw      a0, ED_OPTS_OFF_GOTOLINE(s2)
+    addi    s3, s3, 1
+    j       .Lpa_loop
+
+.Lpa_positional:
+    lw      t0, ED_OPTS_OFF_FNAME(s2)
+    bnez    t0, .Lpa_err                    /* extra positional arg */
+    slli    t0, s3, 2
+    add     t0, s1, t0
+    lw      t1, 0(t0)
+    sw      t1, ED_OPTS_OFF_FNAME(s2)
+    addi    s3, s3, 1
+    j       .Lpa_loop
+
+.Lpa_done:
+    lw      t0, ED_OPTS_OFF_FNAME(s2)
+    beqz    t0, .Lpa_err                    /* missing <file> */
+    li      a0, ERR_OK
+    j       .Lpa_ret
+
+.Lpa_err:
+    li      a0, ERR_INVALID_ARG
+
+.Lpa_ret:
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size ed_parse_args, . - ed_parse_args
+
+.section .rodata.ed_parse_args, "a", @progbits
+.Lpa_str_readonly:  .asciz "--readonly"
+.Lpa_str_gotoline:  .asciz "--gotoline"

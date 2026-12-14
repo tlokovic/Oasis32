@@ -3,7 +3,7 @@ ed ("text editor", DOS installed tool)
 
 USAGE
 -----
-  ed [--readonly] <file>
+  ed [--readonly] [--gotoline <line>] <file>
 
 DESCRIPTION
 -----------
@@ -18,11 +18,14 @@ before leaving the DOS shell.
 
 OPTIONS
 -------
-  --readonly    Open an existing file in read-only mode (rejects missing
-                files). Displays `[READONLY]` in the status bar and blocks
-                edits, undo/redo, cut, paste, delete-line, and save with
-                "Can't modify READONLY file". Navigation, selection, copy,
-                search, and `gl` remain available.
+  --readonly         Open an existing file in read-only mode (rejects missing
+                     files). Displays `[READONLY]` in the status bar and
+                     blocks edits, undo/redo, cut, paste, delete-line, and
+                     save with "Can't modify READONLY file". Navigation,
+                     selection, copy, search, and `gl` remain available.
+  --gotoline <line>  Jump to 1-based line number <line> on startup (same
+                     behavior and clamping as the `gl` command). <line> must
+                     be a positive decimal integer (>= 1).
 
 INTERFACE
 ---------
@@ -95,6 +98,7 @@ LIMITS
 EXAMPLES
 --------
   ed notes.txt
+  ed --gotoline 42 foo.ity
   ed --readonly /dos/helpfiles/toc.txt
 
 SEE ALSO

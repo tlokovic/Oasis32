@@ -8,6 +8,7 @@
  * ============================================================================
  */
 
+#include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
 #include "ed_config.h"
@@ -767,6 +768,108 @@ test_ed_ui_unit:
     la      a2, str_eu_h_canary
     call    test_canary_check
 
+    /* ------------------------------------------------------------------------
+     * 6. CLI argument parser (`ed_parse_args`)
+     * ------------------------------------------------------------------------ */
+    la      s2, ed_ui_ut_opts
+
+    /* 6a. Plain `ed foo.txt` */
+    li      a0, 2
+    la      a1, argv_plain
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_eu_pa_plain_rc
+    lw      t0, ED_OPTS_OFF_FNAME(s2)
+    la      t1, str_arg_foo
+    TEST_ASSERT_EQ t0, t1, str_eu_pa_plain_fn
+    lw      t0, ED_OPTS_OFF_READONLY(s2)
+    TEST_ASSERT_EQ_IMM t0, 0, str_eu_pa_plain_ro
+    lw      t0, ED_OPTS_OFF_GOTOLINE(s2)
+    TEST_ASSERT_EQ_IMM t0, 0, str_eu_pa_plain_gl
+
+    /* 6b. `ed --readonly --gotoline 42 foo.txt` */
+    li      a0, 5
+    la      a1, argv_ro_gl
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_eu_pa_rogl_rc
+    lw      t0, ED_OPTS_OFF_FNAME(s2)
+    la      t1, str_arg_foo
+    TEST_ASSERT_EQ t0, t1, str_eu_pa_rogl_fn
+    lw      t0, ED_OPTS_OFF_READONLY(s2)
+    TEST_ASSERT_EQ_IMM t0, 1, str_eu_pa_rogl_ro
+    lw      t0, ED_OPTS_OFF_GOTOLINE(s2)
+    TEST_ASSERT_EQ_IMM t0, 42, str_eu_pa_rogl_gl
+
+    /* 6c. `ed --gotoline 4294967295 --readonly foo.txt` (UINT32_MAX, reversed) */
+    li      a0, 5
+    la      a1, argv_gl_ro_max
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_eu_pa_max_rc
+    lw      t0, ED_OPTS_OFF_READONLY(s2)
+    TEST_ASSERT_EQ_IMM t0, 1, str_eu_pa_max_ro
+    lw      t0, ED_OPTS_OFF_GOTOLINE(s2)
+    TEST_ASSERT_EQ_IMM t0, -1, str_eu_pa_max_gl
+
+    /* 6d. `ed foo.txt --gotoline 7` (flag after filename) */
+    li      a0, 4
+    la      a1, argv_file_first
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_OK, str_eu_pa_ff_rc
+    lw      t0, ED_OPTS_OFF_GOTOLINE(s2)
+    TEST_ASSERT_EQ_IMM t0, 7, str_eu_pa_ff_gl
+
+    /* 6e. Error cases */
+    li      a0, 1
+    la      a1, argv_plain
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_noarg
+
+    li      a0, 2
+    la      a1, argv_ro_only
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_ro_only
+
+    li      a0, 2
+    la      a1, argv_gl_miss
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_gl_miss
+
+    li      a0, 3
+    la      a1, argv_gl_nofile
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_gl_nof
+
+    li      a0, 4
+    la      a1, argv_gl_zero
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_gl_zero
+
+    li      a0, 4
+    la      a1, argv_gl_bad
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_gl_bad
+
+    li      a0, 4
+    la      a1, argv_gl_ovf
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_gl_ovf
+
+    li      a0, 3
+    la      a1, argv_two_files
+    mv      a2, s2
+    TEST_CALL ed_parse_args
+    TEST_ASSERT_EQ_IMM a0, ERR_INVALID_ARG, str_eu_pa_two_f
+
     la      a0, str_eu_pass
     call    test_pass
 
@@ -924,6 +1027,53 @@ str_eu_h_long_len:  .asciz "ed_ui: hist long len"
 str_eu_h_long_cur:  .asciz "ed_ui: hist long cur"
 str_eu_h_canary:    .asciz "ed_ui: hist canaries"
 
+str_arg_ed:         .asciz "ed"
+str_arg_ro:         .asciz "--readonly"
+str_arg_gl:         .asciz "--gotoline"
+str_arg_foo:        .asciz "foo.txt"
+str_arg_bar:        .asciz "bar.txt"
+str_arg_42:         .asciz "42"
+str_arg_7:          .asciz "7"
+str_arg_0:          .asciz "0"
+str_arg_12x:        .asciz "12x"
+str_arg_max:        .asciz "4294967295"
+str_arg_ovf:        .asciz "4294967296"
+
+.balign 4
+argv_plain:         .word str_arg_ed, str_arg_foo
+argv_ro_gl:         .word str_arg_ed, str_arg_ro, str_arg_gl, str_arg_42, str_arg_foo
+argv_gl_ro_max:     .word str_arg_ed, str_arg_gl, str_arg_max, str_arg_ro, str_arg_foo
+argv_file_first:    .word str_arg_ed, str_arg_foo, str_arg_gl, str_arg_7
+argv_ro_only:       .word str_arg_ed, str_arg_ro
+argv_gl_miss:       .word str_arg_ed, str_arg_gl
+argv_gl_nofile:     .word str_arg_ed, str_arg_gl, str_arg_42
+argv_gl_zero:       .word str_arg_ed, str_arg_gl, str_arg_0, str_arg_foo
+argv_gl_bad:        .word str_arg_ed, str_arg_gl, str_arg_12x, str_arg_foo
+argv_gl_ovf:        .word str_arg_ed, str_arg_gl, str_arg_ovf, str_arg_foo
+argv_two_files:     .word str_arg_ed, str_arg_foo, str_arg_bar
+
+str_eu_pa_plain_rc: .asciz "ed_ui: pa plain rc"
+str_eu_pa_plain_fn: .asciz "ed_ui: pa plain fn"
+str_eu_pa_plain_ro: .asciz "ed_ui: pa plain ro"
+str_eu_pa_plain_gl: .asciz "ed_ui: pa plain gl"
+str_eu_pa_rogl_rc:  .asciz "ed_ui: pa ro+gl rc"
+str_eu_pa_rogl_fn:  .asciz "ed_ui: pa ro+gl fn"
+str_eu_pa_rogl_ro:  .asciz "ed_ui: pa ro+gl ro"
+str_eu_pa_rogl_gl:  .asciz "ed_ui: pa ro+gl gl"
+str_eu_pa_max_rc:   .asciz "ed_ui: pa max rc"
+str_eu_pa_max_ro:   .asciz "ed_ui: pa max ro"
+str_eu_pa_max_gl:   .asciz "ed_ui: pa max gl"
+str_eu_pa_ff_rc:    .asciz "ed_ui: pa file-first rc"
+str_eu_pa_ff_gl:    .asciz "ed_ui: pa file-first gl"
+str_eu_pa_noarg:    .asciz "ed_ui: pa no args"
+str_eu_pa_ro_only:  .asciz "ed_ui: pa ro only"
+str_eu_pa_gl_miss:  .asciz "ed_ui: pa gl missing"
+str_eu_pa_gl_nof:   .asciz "ed_ui: pa gl no file"
+str_eu_pa_gl_zero:  .asciz "ed_ui: pa gl 0"
+str_eu_pa_gl_bad:   .asciz "ed_ui: pa gl bad"
+str_eu_pa_gl_ovf:   .asciz "ed_ui: pa gl overflow"
+str_eu_pa_two_f:    .asciz "ed_ui: pa two files"
+
 
 /* ============================================================================
  * BSS Scratch Buffers
@@ -933,6 +1083,8 @@ str_eu_h_canary:    .asciz "ed_ui: hist canaries"
 ed_ui_ut_lctrl:     .space ED_LCTRL_SIZE
 .balign 4
 ed_ui_ut_cmd:       .space ED_CMD_SIZE
+.balign 4
+ed_ui_ut_opts:      .space ED_OPTS_SIZE
 
 TEST_GUARDED_BUF ed_ui_ut_out80, ED_UI_COLS
 TEST_GUARDED_BUF ed_ui_ut_fmsg, ED_FIND_MSG_BUF_SIZE
