@@ -24,6 +24,15 @@ Short-term feature and tooling additions:
 
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 
+### `oasis_term.py` CMake Build & Send Targets Panel
+- [x] **Built-in CMake targets sidebar in `tools/oasis_term.py` (`tools/cmake_targets.py`, `tools/oasis_term.py`, `tools/test_oasis_term.py`):**
+  - Auto-discover enclosing `Oasis32` repo and optional sibling `itty/oasis32` repo relative to `oasis_term.py`; show a resizable, collapsible left-hand panel by default when one or both repos are found (hidden otherwise), toggleable from the right-click context menu.
+  - Discover configured targets purely via CMake File API (`build/.cmake/api/v1/reply/index-*.json` → `codemodel-v2` → target JSONs), never auto-configuring or auto-building on launch; display an empty list when unconfigured.
+  - Passively poll `reply/index-*.json` (filename + `mtime_ns`, or absence) on a ~2 s timer to automatically detect configure creation, updates, and build-dir removal without a Refresh button.
+  - Display two collapsible sections: **Send Targets** (`send_*`) and **All Targets**, with `[Oasis32]` / `[itty]` prefix and target type suffix (e.g. `(utility)`, `(executable)`).
+  - Single-click a target to run `cmake --build <build_dir> --target <target>` on a dedicated background thread (returning keyboard focus to the terminal immediately), streaming output into the console view with distinct styling and propagating `OASIS32_PROXY_PORT` so `send_*` targets transparently delegate through `oasis_term`'s own OAXF loopback proxy.
+  - Provide a **Configure** button at the top of the panel (runs sequentially on whichever of `Oasis32` and `itty` are present, writing `client-oasis-term/query.json` first and streaming output to the console) and a **Cancel** button while a build/configure is running.
+
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
   - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).
