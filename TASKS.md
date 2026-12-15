@@ -31,7 +31,7 @@ Short-term feature and tooling additions:
   - Passively poll `reply/index-*.json` (filename + `mtime_ns`, or absence) on a ~2 s timer to automatically detect configure creation, updates, and build-dir removal without a Refresh button.
   - Display two collapsible sections: **Send Targets** (`send_*`) and **All Targets**, with `[Oasis32]` / `[itty]` prefix and target type suffix (e.g. `(utility)`, `(executable)`).
   - Single-click a target to run `cmake --build <build_dir> --target <target>` on a dedicated background thread (returning keyboard focus to the terminal immediately), streaming output into the console view with distinct styling and propagating `OASIS32_PROXY_PORT` so `send_*` targets transparently delegate through `oasis_term`'s own OAXF loopback proxy.
-  - Provide a **Configure** button at the top of the panel (runs sequentially on whichever of `Oasis32` and `itty` are present, writing `client-oasis-term/query.json` first and streaming output to the console) and a **Cancel** button while a build/configure is running.
+  - Provide **Configure** (runs sequentially on whichever of `Oasis32` and `itty` are present, writing `client-oasis-term/query.json` first and streaming output to the console), **Clean** (`cmake --build <dir> --target clean` on configured repos), and **Cancel** buttons at the top of the panel.
 
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**

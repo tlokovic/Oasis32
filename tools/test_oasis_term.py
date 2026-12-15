@@ -1064,6 +1064,35 @@ class TestCmakeTargets(unittest.TestCase):
                 data, {"requests": [{"kind": "codemodel", "version": 2}]}
             )
 
+    def test_build_clean_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build_dir = os.path.join(tmp, "build")
+            repo = cmake_targets.CmakeRepo(
+                name="Oasis32",
+                source_dir=tmp,
+                build_dir=build_dir,
+            )
+            # Unconfigured repo -> returns error
+            argv, err = cmake_targets.build_clean_command(repo)
+            self.assertIsNone(argv)
+            self.assertIn("not configured", err or "")
+
+            # Configured repo with valid CMAKE_COMMAND -> returns --target clean argv
+            os.makedirs(build_dir)
+            fake_cmake = os.path.join(tmp, "cmake.exe")
+            with open(fake_cmake, "w", encoding="utf-8") as f:
+                f.write("")
+            with open(
+                os.path.join(build_dir, "CMakeCache.txt"), "w", encoding="utf-8"
+            ) as f:
+                f.write(f"CMAKE_COMMAND:INTERNAL={fake_cmake}\n")
+
+            argv, err = cmake_targets.build_clean_command(repo)
+            self.assertIsNone(err)
+            self.assertEqual(
+                argv, [fake_cmake, "--build", build_dir, "--target", "clean"]
+            )
+
     def test_build_runner_streams_output_and_handles_exit_status(self) -> None:
         lines: list[tuple[str, bool]] = []
         done_evt = threading.Event()

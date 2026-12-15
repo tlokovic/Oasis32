@@ -193,6 +193,17 @@ def build_target_command(target: CmakeTarget) -> tuple[list[str] | None, str | N
     return [cmake_exe, "--build", target.repo.build_dir, "--target", target.name], None
 
 
+def build_clean_command(repo: CmakeRepo) -> tuple[list[str] | None, str | None]:
+    """Construct `cmake --build <build_dir> --target clean` for a configured repo."""
+    cache_path = os.path.join(repo.build_dir, "CMakeCache.txt")
+    if not os.path.isfile(cache_path):
+        return None, f"{repo.name} is not configured (no CMakeCache.txt)"
+    cmake_exe = find_cmake_executable(repo.build_dir)
+    if not cmake_exe:
+        return None, "cmake executable not found (checked CMakeCache.txt, PATH, and ~/.pico-sdk)"
+    return [cmake_exe, "--build", repo.build_dir, "--target", "clean"], None
+
+
 def ensure_file_api_query(build_dir: str) -> str:
     """Write the CMake File API `codemodel` v2 query file before configuring."""
     query_dir = os.path.join(

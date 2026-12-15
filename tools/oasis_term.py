@@ -29,6 +29,7 @@ from cmake_targets import (
     CmakeRepo,
     CmakeTarget,
     CmakeTargetWatcher,
+    build_clean_command,
     build_configure_command,
     build_target_command,
     discover_repos,
@@ -1272,6 +1273,24 @@ class OasisTermApp:
         )
         self._btn_cancel_build.pack(side=tk.RIGHT, padx=(4, 0))
 
+        self._btn_clean = tk.Button(
+            panel_hdr,
+            text="Clean",
+            command=self._clean_repos,
+            bg=self.BG_BTN,
+            fg=self.FG_PANEL,
+            activebackground=self.BG_BTN_ACTIVE,
+            activeforeground=self.FG_TERM,
+            disabledforeground=self.FG_PANEL_MUTED,
+            font=("Segoe UI", 8),
+            relief=tk.FLAT,
+            padx=6,
+            pady=1,
+            bd=0,
+            state=tk.NORMAL if self._repos else tk.DISABLED,
+        )
+        self._btn_clean.pack(side=tk.RIGHT, padx=(4, 0))
+
         self._btn_configure = tk.Button(
             panel_hdr,
             text="Configure",
@@ -1599,9 +1618,9 @@ class OasisTermApp:
 
     def _set_build_buttons_running(self, running: bool) -> None:
         tk = self._tk
-        self._btn_configure.configure(
-            state=tk.DISABLED if (running or not self._repos) else tk.NORMAL
-        )
+        idle_state = tk.DISABLED if (running or not self._repos) else tk.NORMAL
+        self._btn_configure.configure(state=idle_state)
+        self._btn_clean.configure(state=idle_state)
         self._btn_cancel_build.configure(state=tk.NORMAL if running else tk.DISABLED)
 
     def _on_target_tree_click(self, event) -> None:
@@ -1672,6 +1691,33 @@ class OasisTermApp:
                 self._events.put(("build_out", (f"[cmake: {repo.name}: {err}]", True)))
                 return
             steps.append((f"configure {repo.name}", argv, repo.source_dir))
+
+        if self._build_runner.start(steps, env_overrides=self._build_env_overrides()):
+            self._set_build_buttons_running(True)
+
+    def _clean_repos(self) -> None:
+        self._root.after_idle(self._text.focus_set)
+        if self._build_runner.is_running():
+            self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
+            return
+        if not self._repos:
+            self._events.put(("notice", "[oasis_term: no CMake repositories detected]"))
+            return
+
+        steps: list[tuple[str, list[str], str]] = []
+        skipped: list[str] = []
+        for repo in self._repos:
+            argv, err = build_clean_command(repo)
+            if err is not None or argv is None:
+                skipped.append(f"{repo.name}: {err}")
+                continue
+            steps.append((f"clean {repo.name}", argv, repo.source_dir))
+
+        for msg in skipped:
+            self._events.put(("build_out", (f"[cmake: skipping clean — {msg}]", False)))
+
+        if not steps:
+            return
 
         if self._build_runner.start(steps, env_overrides=self._build_env_overrides()):
             self._set_build_buttons_running(True)
