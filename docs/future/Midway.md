@@ -1,6 +1,6 @@
 # Midway (`.mw`) — Medium-Level Language Vision & Open Questions
 
-**Role:** A statically typed, `RV32IMAC`-targeted "medium-level language" for Oasis32 that sits halfway between raw RISC-V assembly and C. Designed to run natively under Oasis32 DOS as part of the self-hosted toolchain (see [`SelfHosting.md`](SelfHosting.md) and [`NativeAssembler.md`](NativeAssembler.md)).
+**Role:** A statically typed, `RV32IMAC`-targeted "medium-level language" for Oasis32 that sits halfway between raw RISC-V assembly and C. Designed to run natively under Oasis32 DOS as part of the self-hosted toolchain alongside the Oasm assembler (see [`Oasm.md`](Oasm.md)).
 
 ---
 
@@ -17,17 +17,17 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 
 ## 2. Core Architectural Approach
 
-### 2.1 Two-Stage Pipeline (`Midway -> Native Assembler`)
-Midway compiles `.mw` source into assembly text (`.s`) and delegates instruction encoding, multi-pass address resolution, scoped-block / `place` / `displace` / `output` layout, and `"OAEX"`/`"OA32"`/raw binary packaging to the native assembler ([`NativeAssembler.md`](NativeAssembler.md)).
+### 2.1 Two-Stage Pipeline (`Midway -> Oasm`)
+Midway compiles `.mw` source into Oasm assembly text (`.oasm`) and delegates instruction encoding, multi-pass address resolution, scoped-block / `place` / `displace` / `output` layout, and `"OAEX"`/`"OA32"`/raw binary packaging to Oasm ([`Oasm.md`](Oasm.md)).
 
 * **Whole-program compilation (no `.o` files, no `.h`/`.mw` split, no forward declarations):** Midway traverses the full program in two streaming passes over the DFS module graph:
   1. **Pass 0 (Signature & symbol scan):** Walks all imported/injected files, records constants, global data types, and function/`asm` signatures, and skips function bodies.
-  2. **Pass 1 (Codegen):** Walks the same DFS order and emits `.s` one function at a time with full whole-program type knowledge.
+  2. **Pass 1 (Codegen):** Walks the same DFS order and emits `.oasm` one function at a time with full whole-program type knowledge.
 * **Small, streaming compiler:** RAM holds only the global symbol/signature table, visited-import set, and the current function's locals—no whole-program AST is required in the 392 KB TPA.
-* **Inspectable output:** Generated `.s` files can be read directly on Oasis32 (e.g., in `ed`) to debug codegen or inspect generated instruction sequences.
+* **Inspectable output:** Generated `.oasm` files can be read directly on Oasis32 (e.g., in `ed`) to debug codegen or inspect generated instruction sequences.
 
 ### 2.2 Outer Layer: Scoped-Block Layout & Program Stream
-Outside of functions, `.mw` uses the native assembler's **scoped-block layout model** ([`NativeAssembler.md`](NativeAssembler.md#23-scoped-block-memory-layout-place-displace--virtual-regions)):
+Outside of functions, `.mw` uses Oasm's **scoped-block layout model** ([`Oasm.md`](Oasm.md#23-scoped-block-memory-layout-place-displace--virtual-regions)):
 * **Hierarchical layout blocks & lexical namespaces:** Every `{ ... }` block is both a layout region (with optional `start = <expr>`, `end = <expr>`, `align`, `.start`/`.end`/`.size`, and assembly-time variables like `x = 10 + pc()`) and a lexical namespace (`foo.bar`). Anonymous `{ ... }` blocks hide inner names.
 * **Anchored vs. floating scopes & singleton `place`:**
   * Libraries define top-level **floating scopes** (no `start`), while the entry module anchors memory regions (`app: { start = 0x2001_0000; ... }`) and pulls floating scopes in via **`place`** (at most once).
@@ -35,7 +35,7 @@ Outside of functions, `.mw` uses the native assembler's **scoped-block layout mo
 * **1-level `displace`:** Stages an anchored scope physically inside another scope while assembling it for its logical `start`, exposing `<scope>.logical.*` and `<scope>.effective.*` outside (bare names inside the displaced scope resolve to logical addresses).
 * **Virtual / unemitted regions:** Top-level anchored scopes omitted from `output` (such as `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, or tail `bss`) incur zero emitted bytes and zero runtime cost, while providing typed symbols, assembly-time variables, and compile-time size/overflow checks.
 * **Explicit `output` block:** A single `output "<outfile>" <FORMAT> { entry = <expr>; <scope1>; ... }` block chooses which disjoint anchored scopes are packaged into the final binary.
-* **Multi-file composition (`import` and `inject`):** `import "foo.mw"` for at-most-once DFS module loading (deduplicated by normalized path), and `inject "bar.inj"` for verbatim splicing right at the current position. *(Midway performs `import`/`inject` traversal itself for `.mw` sources during Pass 0 and Pass 1 and emits a flattened `.s` stream; the assembler provides the same directives for standalone assembly or raw `.s` files.)*
+* **Multi-file composition (`import` and `inject`):** `import "foo.mw"` for at-most-once DFS module loading (deduplicated by normalized path), and `inject "bar.inj"` for verbatim splicing right at the current position. *(Midway performs `import`/`inject` traversal itself for `.mw` sources during Pass 0 and Pass 1 and emits a flattened `.oasm` stream; Oasm provides the same directives for standalone `.oasm` assembly.)*
 * Static/persistent ("heap") data and functions are emitted directly inside their enclosing block at the current `pc`. The programmer remains explicitly aware of Oasis32's memory map and BIOS/DOS constraints.
 
 ### 2.3 Inner Layer: Structured, Statically Typed Functions
@@ -54,7 +54,7 @@ Inside a function, code is written in a structured, Rust-flavored LL(1) language
 To handle low-level patterns that do not fit standard-ABI functions without bloating Midway's core language:
 * **No embedded `asm()` inside Midway functions.** Prohibiting inline assembly avoids complex coupling between raw instructions and Midway's stack frame, frame pointer, or temporary register allocation.
 * **Two top-level forms allowed anywhere in the program stream outside Midway functions:**
-  1. **Typed `asm fn` blocks** (the common case): Attach a Midway function signature directly to a raw assembly block. Pass 0 records the signature; Pass 1 emits the label and passes the body verbatim to `.s` (no compiler prologue/epilogue), keeping signature and implementation glued together.
+  1. **Typed `asm fn` blocks** (the common case): Attach a Midway function signature directly to a raw assembly block. Pass 0 records the signature; Pass 1 emits the label and passes the body verbatim to `.oasm` (no compiler prologue/epilogue), keeping signature and implementation glued together.
   2. **Plain `asm { ... }` + optional `extern` declarations** (for non-callable blocks like `_start`, `mtvec_table`, IRQ wrappers, or multi-label blocks): Midway passes the block verbatim and uses `extern` declarations for any labels Midway code needs to call or reference by type.
 * **Bidirectional calling contract:** Midway functions can call `asm` routines and `asm` code can call Midway functions whenever the `asm` routine obeys the standard RV32 ILP32 ABI:
   * Arguments in `a0–a7`, return value in `a0`, return address in `ra`.
@@ -66,7 +66,7 @@ To handle low-level patterns that do not fit standard-ABI functions without bloa
 
 ### 2.5 Intermingled & Function-Local Static ("Heap") Data
 Because Oasis32 user RAM is flat and unprotected (no MMU or per-page W^X), Midway does not force static data into distant `.rodata`/`.bss` sections:
-* **Adjacent to functions (module-local):** Static buffers, state variables, and lookup tables may be declared directly beside the functions that use them in the program stream. Midway/the assembler automatically re-aligns `pc` to a valid RISC-V instruction boundary (2- or 4-byte) before emitting the next function.
+* **Adjacent to functions (module-local):** Static buffers, state variables, and lookup tables may be declared directly beside the functions that use them in the program stream. Midway/Oasm automatically re-aligns `pc` to a valid RISC-V instruction boundary (2- or 4-byte) before emitting the next function.
 * **Inside functions (private, lexically scoped static data & inline string literals):** Functions may declare their own local static data or inline string literals right where they are used; these are strictly private to the function (not referenceable from outside). Midway can queue these declarations while emitting the function body and emit them immediately after the function's epilogue (`ret`) as a per-function literal/static pool—preserving both lexical and physical locality with zero runtime jump-over overhead.
 * **Flash vs. SRAM note:** In SRAM (DOS, tools, `itty`), mutable static data and code intermingle freely. In Flash builds (BIOS at `0x1000_0000`), only read-only data can live alongside code; mutable static state must still be mapped to writable RAM (e.g., USB DPRAM or Scratchpad Banks 8/9).
 
@@ -88,8 +88,8 @@ Restricting Midway functions to structured control flow and standard ILP32 ABI t
 
 Following the spec-first discipline proven on `itty`, with an added bootstrapping advantage:
 
-1. **Spec -> data-driven compliance tests -> Python reference compiler:** Every language feature is specified first, covered by executable compliance tests (`.mw` -> assemble -> run -> verify output/exit code), and implemented in a host Python reference compiler that emits `.s` for the native assembler.
-2. **Host cross-compiler & self-hosting bootstrap:** Unlike an interpreted reference VM, the Python Midway compiler is immediately a working host-side cross-compiler for Oasis32. Once the language and Python compiler stabilize, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway + the Python reference assembler, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
+1. **Spec -> data-driven compliance tests -> Python reference compiler:** Every language feature is specified first, covered by executable compliance tests (`.mw` -> Oasm -> run -> verify output/exit code), and implemented in a host Python reference compiler that emits `.oasm` for Oasm.
+2. **Host cross-compiler & self-hosting bootstrap:** Unlike an interpreted reference VM, the Python Midway compiler is immediately a working host-side cross-compiler for Oasis32. Once the language and Python compiler stabilize, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway + the Python Oasm reference assembler, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
 
 ---
 
@@ -98,4 +98,4 @@ Following the spec-first discipline proven on `itty`, with an added bootstrappin
 1. **Static data initialization & syntax:** Typed static declarations vs. raw `.byte`/`.word` inside blocks, string literal deduplication, and whether unemitted BSS is caller-zeroed vs. loader-zeroed (if `"OAEX"`/`"OA32"` are extended).
 2. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names, and `.` vs. `::` for scoped paths vs. struct fields).
 3. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
-4. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
+4. **Error recovery & non-local exit:** Whether programs rely purely on return codes + a future `DOS_SYS_EXIT(code)` syscall (currently DOS executables exit only by returning from `_start`; adding `DOS_SYS_EXIT` would let deeply nested recursive-descent parsers or error handlers abort cleanly without manual stack unwinding) rather than any language-level unwinding.

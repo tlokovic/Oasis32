@@ -1,13 +1,13 @@
-# Oasis32 Native Assembler — Requirements & Open Questions
+# Oasm (`.oasm`) — Oasis32 Native Assembler Requirements & Open Questions
 
-**Role:** Whole-program, multi-pass `RV32IMAC_Zifencei` assembler running natively on Oasis32 (under Oasis32 DOS). It serves both standalone assembly development and as the backend/layout engine for the Midway compiler (see [`Midway.md`](Midway.md) and [`SelfHosting.md`](SelfHosting.md)).
+**Role:** Whole-program, multi-pass `RV32IMAC_Zifencei` assembler ("Oasis Assembler", file extension `.oasm` on both host and Oasis32) running natively under Oasis32 DOS. It serves both standalone assembly development and as the backend/layout engine for the Midway compiler (see [`Midway.md`](Midway.md)).
 
 ---
 
 ## 1. Core Architectural Premise
 
-* **Whole-program assembly:** No ELF object files, no relocatable sections, and no separate linker. The entry source file (plus any imported/injected files) describes the complete memory layout and output image directly via scoped layout blocks.
-* **Single source of truth for layout & encoding:** By placing instruction encoding, multi-pass address resolution, memory layout, and executable packaging entirely in the assembler, higher-level tools (like Midway) can emit readable assembly text and remain small, single-purpose, and streaming.
+* **Whole-program assembly:** No ELF object files, no relocatable sections, and no separate linker. The entry `.oasm` source file (plus any imported/injected files) describes the complete memory layout and output image directly via scoped layout blocks.
+* **Single source of truth for layout & encoding:** By placing instruction encoding, multi-pass address resolution, memory layout, and executable packaging entirely in Oasm, higher-level tools (like Midway) can emit readable `.oasm` assembly text and remain small, single-purpose, and streaming.
 
 ---
 
@@ -46,7 +46,7 @@ Instead of point-wise global `*=` cursors, memory layout is structured around hi
 * **Virtual / unemitted regions (BSS, VRAM, DPRAM, MMIO):**
   * Defining an anchored scope does **not** automatically emit it into the output file. Top-level anchored scopes omitted from `output` (e.g., `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, Scratchpad Banks 8/9, or tail `bss` starting at `app.end`) act as zero-cost virtual regions with full label, assembly-time variable, and overflow-check support.
 * **Emitted static data:** Emit bytes, halfwords, words, NUL-terminated and raw strings, and zero-filled/repeated padding into the current scope.
-* **Streaming note for `place`/`displace`:** On `OAFS`, the assembler records each scope's `(file_id, file_offset)` during initial scan and seeks/re-streams the scope's source inline when `place` or `displace` is encountered, keeping RAM usage flat without an in-RAM AST.
+* **Streaming note for `place`/`displace`:** On `OAFS`, Oasm records each scope's `(file_id, file_offset)` during initial scan and seeks/re-streams the scope's source inline when `place` or `displace` is encountered, keeping RAM usage flat without an in-RAM AST.
 
 ### 2.4 Multi-File Composition (`import` and `inject`)
 * **`import "<path>"` (at-most-once):** Predictable DFS module inclusion, deduplicated by normalized path so shared libraries, ABI constants, and hardware definitions are loaded at most once in diamond dependency graphs.
@@ -64,8 +64,11 @@ Exactly one `output` block appears across the whole program (typically in the en
   * **Raw flat binary:** Headerless byte stream (for Flash/BIOS images or raw data artifacts).
   * *(Future format note: `"OAEX"` and `"OA32"` v1 describe a single contiguous payload; the `output` model naturally scales if those formats are later extended to support multiple disjoint segments and loader-zeroed BSS regions.)*
 
-### 2.6 On-Machine Resource & Diagnostic Requirements
-* **Streaming inputs larger than RAM:** Source files (especially Midway-generated `.s` files) may exceed Oasis32 DOS's 392 KB TPA. The assembler must stream source files from `OAFS` across passes rather than holding full source text in RAM, keeping only the symbol table (and any constants/macros) resident in RAM.
+### 2.6 On-Machine Resource, I/O & Diagnostic Requirements
+* **Streaming inputs larger than RAM:** Source files (especially Midway-generated `.oasm` files) may exceed Oasis32 DOS's 392 KB TPA. Oasm must stream source files from `OAFS` across passes rather than holding full source text in RAM, keeping only the symbol table (and any constants/macros) resident in RAM.
+  * *RAM sizing check:* Even 4,000 symbols at ~32–48 bytes each is only ~128–192 KB—comfortably inside the 392 KB TPA.
+  * *`OAFS` streaming fit:* `OAFS` v1's doubly-linked blocks work well here without needing a FAT—`next_lba` is embedded in every 512 B sector (496 B payload), so sequential multi-pass streaming incurs zero separate table lookups. At 12.60 MHz SPI0 (~0.5–0.7 ms/sector, ~700–950 KB/s), streaming 256 KB takes ~0.3 s and 1 MB (~30k lines) takes ~1.2–1.5 s per pass.
+* **Buffered I/O (`lib/bufio`) & `oafs_disk` invariant:** Because `oafs_file_read`/`oafs_file_write` are strictly write-through over a single 512 B `sector_buf` per `oafs_disk`, Oasm (and Midway) should use a shared buffered I/O library (`lib/bufio`) with 1–4 KB RAM buffers per open stream to avoid sector-cache thrashing and per-byte SD flushes. Always share **one `oafs_disk`** per writable volume across multiple `oafs_file` streams—never open two `oafs_disk` contexts on the same writable volume, as their cached superblocks would diverge on allocation.
 * **Clear diagnostics:** Report file name, line number, and concise error messages for syntax errors, undefined symbols, out-of-range branches/immediates, and invalid layout overlaps.
 
 ---
@@ -75,9 +78,9 @@ Exactly one `output` block appears across the whole program (typically in the en
 Following the discipline that worked well for `itty`—augmented with an independent ISA oracle:
 
 1. **Spec first**, then **data-driven compliance tests** (source snippets -> expected hex bytes, plus negative error cases).
-2. **Python reference implementation (host):** Implements the full assembler spec (~600–1,000 lines), validating syntax, expressions, scoped-block / `place` / `displace` / `output` layout, and `"OAEX"`/`"OA32"` headers + CRC-32.
-   * **GNU `gas` as ISA oracle:** Verify the Python assembler's RV32IMAC instruction encodings, scrambled `RV32C` bit-fields, `lui`/`auipc` + `addi` `+0x800` rounding, and branch/jump ranges bit-for-bit against host `riscv32-unknown-elf-as` so spec-reading bugs cannot propagate into both implementations.
-   * **Host cross-assembler bonus:** The Python implementation doubles as a host cross-assembler in our native syntax and produces bit-for-bit golden binaries for testing the Oasis32 build.
+2. **Python reference implementation (host):** Implements the full Oasm spec (~600–1,000 lines), validating syntax, expressions, scoped-block / `place` / `displace` / `output` layout, and `"OAEX"`/`"OA32"` headers + CRC-32.
+   * **GNU `gas` as ISA oracle:** Verify the Python Oasm reference implementation's RV32IMAC instruction encodings, scrambled `RV32C` bit-fields, `lui`/`auipc` + `addi` `+0x800` rounding, and branch/jump ranges bit-for-bit against host `riscv32-unknown-elf-as` so spec-reading bugs cannot propagate into both implementations.
+   * **Host cross-assembler bonus:** The Python implementation doubles as a host cross-assembler for `.oasm` sources and produces bit-for-bit golden binaries for testing the Oasis32 build.
 3. **Oasis32 native implementation:** Decompose pure modules (lexer, expression evaluator, symbol table, encoders, CRC-32) for fast RAM-only unit tests (`disks/test_suite`), then validate end-to-end against the data-driven suite and golden outputs from the Python reference implementation.
 
 ---
@@ -87,6 +90,6 @@ Following the discipline that worked well for `itty`—augmented with an indepen
 1. **Directive & expression syntax details:** Exact spelling for data directives (`.byte`/`.word` vs. keyword forms), comment style, and `pc()` expression syntax.
 2. **`RV32C` and pseudo-instruction relaxation policy:** For v1, should any instruction/pseudo depending on an unresolved forward reference emit a fixed pessimistic 32-bit (or 2-instruction) sequence to guarantee 2-pass convergence, or should we support monotonic shrinking across multiple passes for tighter code size?
 3. **Disjoint segments in `"OAEX"` / `"OA32"`:** Whether v1 rejects multiple disjoint scopes in `"OAEX"`/`"OA32"` `output` blocks (until/unless those formats gain multi-segment + zero-fill support) or zero-fills gaps automatically.
-4. **Macros:** Does the assembler need a macro facility if Midway handles higher-level abstractions, or are simple text/parameterized macros still worthwhile for standalone assembly?
-5. **Source-line mapping for Midway:** Should the assembler support a lightweight line-marker directive (e.g., `.line` / source file + line) so errors in Midway-emitted `.s` files can point back to the originating `.mw` line?
+4. **Macros:** Does Oasm need a macro facility if Midway handles higher-level abstractions, or are simple text/parameterized macros still worthwhile for standalone assembly?
+5. **Source-line mapping for Midway:** Should Oasm support a lightweight line-marker directive (e.g., `.line` / source file + line) so errors in Midway-emitted `.oasm` files can point back to the originating `.mw` line?
 6. **`OAFS` header patching:** How Pass 2 writes the 32-byte `"OAEX"`/`"OA32"` header once the final payload CRC-32 is known (in-place seek/overwrite of byte 0 on `OAFS` vs. temp/buffered output).
