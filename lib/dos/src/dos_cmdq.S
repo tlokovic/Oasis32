@@ -126,3 +126,180 @@ dos_cmdq_pop_line:
     mv      a1, a1                          /* next_off = len */
     ret
 .size dos_cmdq_pop_line, . - dos_cmdq_pop_line
+
+/* ----------------------------------------------------------------------------
+ * dos_cmdq_split_semi(a0 = cmd_cstr, a1 = out_buf, a2 = out_cap)
+ *
+ * Arguments:
+ *   a0 = cmd_cstr (NUL-terminated interactive command line)
+ *   a1 = out_buf  (destination buffer for '\n'-terminated queue lines)
+ *   a2 = out_cap  (capacity of out_buf in bytes)
+ *
+ * Returns:
+ *   a0 = DOS_CMDQ_SPLIT_SINGLE   (0)  if no unquoted ';' is present
+ *        DOS_CMDQ_SPLIT_EMPTY    (1)  if unquoted ';' present, all segments blank
+ *        DOS_CMDQ_SPLIT_MULTI    (2)  if >= 1 non-empty '\n'-terminated line written
+ *        DOS_CMDQ_SPLIT_TOO_LONG (-1) if output exceeds out_cap
+ *   a1 = out_len (bytes written to out_buf when a0 == MULTI, else 0)
+ *
+ * Pure leaf: clobbers a0-a1, t0-t6; preserves sp, ra, s0-s11.
+ * ---------------------------------------------------------------------------- */
+.section .text.dos_cmdq_split_semi, "ax", @progbits
+.global dos_cmdq_split_semi
+.type   dos_cmdq_split_semi, @function
+dos_cmdq_split_semi:
+    /* Pass 1: check whether any unquoted ';' exists */
+    mv      t0, a0                          /* t0 = cursor */
+    li      t1, 0                           /* t1 = in_quote (0/1) */
+.Lcs_scan:
+    lbu     t2, 0(t0)
+    beqz    t2, .Lcs_single
+    bnez    t1, .Lcs_scan_in_q
+
+    li      t6, '"'
+    beq     t2, t6, .Lcs_scan_open_q
+    li      t6, ';'
+    beq     t2, t6, .Lcs_has_semi
+    addi    t0, t0, 1
+    j       .Lcs_scan
+
+.Lcs_scan_open_q:
+    li      t1, 1
+    addi    t0, t0, 1
+    j       .Lcs_scan
+
+.Lcs_scan_in_q:
+    li      t6, '"'
+    beq     t2, t6, .Lcs_scan_close_q
+    li      t6, '\\'
+    bne     t2, t6, .Lcs_scan_q_next
+    lbu     t6, 1(t0)
+    beqz    t6, .Lcs_scan_q_next
+    addi    t0, t0, 1                       /* skip escaped byte */
+.Lcs_scan_q_next:
+    addi    t0, t0, 1
+    j       .Lcs_scan
+
+.Lcs_scan_close_q:
+    li      t1, 0
+    addi    t0, t0, 1
+    j       .Lcs_scan
+
+.Lcs_single:
+    li      a0, DOS_CMDQ_SPLIT_SINGLE
+    li      a1, 0
+    ret
+
+    /* Pass 2: split on unquoted ';', trimming spaces/tabs around each segment */
+.Lcs_has_semi:
+    mv      t0, a0                          /* t0 = cursor */
+    li      t5, 0                           /* t5 = out_len */
+
+.Lcs_seg_loop:
+    /* Skip leading spaces and tabs */
+    lbu     t2, 0(t0)
+    beqz    t2, .Lcs_done
+    li      t6, ' '
+    beq     t2, t6, .Lcs_skip_ws
+    li      t6, '\t'
+    beq     t2, t6, .Lcs_skip_ws
+    li      t6, ';'
+    beq     t2, t6, .Lcs_skip_ws
+    j       .Lcs_seg_start
+
+.Lcs_skip_ws:
+    addi    t0, t0, 1
+    j       .Lcs_seg_loop
+
+.Lcs_seg_start:
+    mv      t3, t0                          /* t3 = seg_start */
+    mv      t4, t0                          /* t4 = last_non_ws_end */
+    li      t1, 0                           /* t1 = in_quote */
+
+.Lcs_seg_scan:
+    lbu     t2, 0(t0)
+    beqz    t2, .Lcs_seg_emit
+    bnez    t1, .Lcs_seg_in_q
+
+    li      t6, ';'
+    beq     t2, t6, .Lcs_seg_emit
+    li      t6, '"'
+    beq     t2, t6, .Lcs_seg_open_q
+    li      t6, ' '
+    beq     t2, t6, .Lcs_seg_next
+    li      t6, '\t'
+    beq     t2, t6, .Lcs_seg_next
+    addi    t4, t0, 1                       /* non-ws byte extends trimmed end */
+.Lcs_seg_next:
+    addi    t0, t0, 1
+    j       .Lcs_seg_scan
+
+.Lcs_seg_open_q:
+    li      t1, 1
+    addi    t4, t0, 1
+    addi    t0, t0, 1
+    j       .Lcs_seg_scan
+
+.Lcs_seg_in_q:
+    addi    t4, t0, 1
+    li      t6, '"'
+    beq     t2, t6, .Lcs_seg_close_q
+    li      t6, '\\'
+    bne     t2, t6, .Lcs_seg_q_next
+    lbu     t6, 1(t0)
+    beqz    t6, .Lcs_seg_q_next
+    addi    t0, t0, 1
+    addi    t4, t0, 1
+.Lcs_seg_q_next:
+    addi    t0, t0, 1
+    j       .Lcs_seg_scan
+
+.Lcs_seg_close_q:
+    li      t1, 0
+    addi    t0, t0, 1
+    j       .Lcs_seg_scan
+
+.Lcs_seg_emit:
+    /* Copy [t3, t4) + '\n' into out_buf + t5 */
+    sub     t1, t4, t3                      /* t1 = seg_len (>= 1) */
+    sub     t6, a2, t5                      /* t6 = remaining cap */
+    bgeu    t1, t6, .Lcs_too_long           /* need seg_len + 1 <= rem */
+
+    add     t6, a1, t5                      /* t6 = dst cursor */
+.Lcs_copy:
+    bgeu    t3, t4, .Lcs_copy_done
+    lbu     t2, 0(t3)
+    sb      t2, 0(t6)
+    addi    t3, t3, 1
+    addi    t6, t6, 1
+    j       .Lcs_copy
+
+.Lcs_copy_done:
+    li      t2, '\n'
+    sb      t2, 0(t6)
+    add     t5, t5, t1
+    addi    t5, t5, 1
+
+    /* Advance past terminating ';' if present */
+    lbu     t2, 0(t0)
+    li      t6, ';'
+    bne     t2, t6, .Lcs_seg_loop
+    addi    t0, t0, 1
+    j       .Lcs_seg_loop
+
+.Lcs_done:
+    beqz    t5, .Lcs_empty
+    li      a0, DOS_CMDQ_SPLIT_MULTI
+    mv      a1, t5
+    ret
+
+.Lcs_empty:
+    li      a0, DOS_CMDQ_SPLIT_EMPTY
+    li      a1, 0
+    ret
+
+.Lcs_too_long:
+    li      a0, DOS_CMDQ_SPLIT_TOO_LONG
+    li      a1, 0
+    ret
+.size dos_cmdq_split_semi, . - dos_cmdq_split_semi

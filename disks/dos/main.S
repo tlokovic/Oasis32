@@ -11,6 +11,7 @@
  */
 
 #include "dos_defs.h"
+#include "dos_util.h"
 
 /* ============================================================================
  * Entry Point (.text.entry -> USER_RAM_BASE)
@@ -65,6 +66,23 @@ dos_main:
     j       .Lmain_loop
 
 .Lmain_exec:
+    /* Split interactive semicolon-separated commands eagerly into `/tmp/cmdqueue` */
+    la      a0, dos_cmd_submit_buf
+    la      a1, dos_cmd_split_buf
+    li      a2, DOS_CMD_BUF_SIZE
+    call    dos_cmdq_split_semi
+    beqz    a0, .Lmain_exec_single      /* DOS_CMDQ_SPLIT_SINGLE (0) */
+
+    li      t0, DOS_CMDQ_SPLIT_MULTI
+    bne     a0, t0, .Lmain_loop         /* empty/ws-only around ';' -> quiet no-op */
+
+    la      a0, dos_cmd_split_buf
+    /* a1 already holds out_len */
+    call    dos_cmdq_write
+    bnez    a0, .Lmain_loop
+    j       .Lmain_drain                /* a0 == 0: pop and run queued steps */
+
+.Lmain_exec_single:
     la      a0, dos_cmd_submit_buf
     call    dos_cmd_exec
 
@@ -100,4 +118,6 @@ str_cmdq_aborted:
 .section .bss
 .balign 4
 dos_cmd_submit_buf:
+    .space  DOS_CMD_BUF_SIZE
+dos_cmd_split_buf:
     .space  DOS_CMD_BUF_SIZE

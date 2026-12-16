@@ -24,6 +24,22 @@ Short-term feature and tooling additions:
 
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 
+### DOS Semicolon-Separated Multi-Commands (`;`)
+- [x] **Fail-fast semicolon command chaining in Oasis32 DOS (`lib/dos/src/dos_cmdq.S`, `lib/dos/include/dos_util.h`, `lib/dos/src/dos_util_test.S`, `disks/dos/cmd.S`, `disks/dos/main.S`, `docs/helpfiles/dos.txt`):**
+  - Extract pure leaf `dos_cmdq_split_semi` in `lib/dos/src/dos_cmdq.S` (quote-aware splitting on unquoted `;`, respecting `\"`/`\\` inside `"..."`, skipping empty/whitespace-only segments) with Tier 1 RAM-only unit tests in `lib/dos/src/dos_util_test.S`.
+  - When an interactive prompt line contains an unquoted `;`, eagerly write the split segments to `/tmp/cmdqueue` (requiring a mounted disk) and let DOS's existing `.Lmain_drain` loop echo, execute, support Esc cancellation, and abort on first non-zero exit status; keep the full line as a single command-history entry.
+  - Propagate non-zero exit status from DOS built-in commands (`cd`, `pwd`, `format`, `unformat`, `reinstall`, `restart`) through `dos_cmd_exec` so fail-fast chaining works consistently for both built-ins and executables.
+  - Document `;` chaining (including fail-fast semantics and quoting rules) in `docs/helpfiles/dos.txt`.
+
+### `oasis_term.py` CMake Build & Send Targets Panel
+- [x] **Built-in CMake targets sidebar in `tools/oasis_term.py` (`tools/cmake_targets.py`, `tools/oasis_term.py`, `tools/test_oasis_term.py`):**
+  - Auto-discover enclosing `Oasis32` repo and optional sibling `itty/oasis32` repo relative to `oasis_term.py`; show a resizable, collapsible left-hand panel by default when one or both repos are found (hidden otherwise), toggleable from the right-click context menu.
+  - Discover configured targets purely via CMake File API (`build/.cmake/api/v1/reply/index-*.json` → `codemodel-v2` → target JSONs), never auto-configuring or auto-building on launch; display an empty list when unconfigured.
+  - Passively poll `reply/index-*.json` (filename + `mtime_ns`, or absence) on a ~2 s timer to automatically detect configure creation, updates, and build-dir removal without a Refresh button.
+  - Display two collapsible sections: **Send Targets** (`send_*`) and **All Targets**, with `[Oasis32]` / `[itty]` prefix and target type suffix (e.g. `(utility)`, `(executable)`).
+  - Single-click a target to run `cmake --build <build_dir> --target <target>` on a dedicated background thread (returning keyboard focus to the terminal immediately), streaming output into the console view with distinct styling and propagating `OASIS32_PROXY_PORT` so `send_*` targets transparently delegate through `oasis_term`'s own OAXF loopback proxy.
+  - Provide **Configure** (runs sequentially on whichever of `Oasis32` and `itty` are present, writing `client-oasis-term/query.json` first and streaming output to the console), **Clean** (`cmake --build <dir> --target clean` on configured repos), and **Cancel** buttons at the top of the panel.
+
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
   - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).

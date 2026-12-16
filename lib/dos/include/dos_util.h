@@ -67,13 +67,20 @@
  *       Both boot images (`is_exe == 0`, "OA32") and DOS executables
  *       (`is_exe != 0`, "OAEX") allow trailing data (`file_size >= 32 + payload_size`).
  *
- * Command Queue Line Popper (`lib/dos/src/dos_cmdq.S`):
+ * Command Queue Helpers (`lib/dos/src/dos_cmdq.S`):
  *   dos_cmdq_pop_line(a0 = buf, a1 = len, a2 = out_cmd, a3 = out_cap)
  *       -> a0 = DOS_CMDQ_POP_OK (1) / DOS_CMDQ_POP_EMPTY (0) /
  *               DOS_CMDQ_POP_TOO_LONG (-1),
  *          a1 = next_off (byte offset in `buf` after the consumed line)
  *       Pure leaf: skips blank/whitespace-only lines, strips trailing '\r',
  *       copies first non-empty line into `out_cmd` (NUL-terminated).
+ *   dos_cmdq_split_semi(a0 = cmd_cstr, a1 = out_buf, a2 = out_cap)
+ *       -> a0 = DOS_CMDQ_SPLIT_SINGLE (0) / DOS_CMDQ_SPLIT_EMPTY (1) /
+ *               DOS_CMDQ_SPLIT_MULTI (2) / DOS_CMDQ_SPLIT_TOO_LONG (-1),
+ *          a1 = out_len (bytes written to `out_buf` when a0 == MULTI, else 0)
+ *       Pure leaf: quote-aware split on unquoted ';' (respecting '\"' and '\\'
+ *       inside double quotes), trimming spaces/tabs around each segment and
+ *       emitting '\n'-terminated lines into `out_buf`.
  *
  * Packed `argv` Arena & `user_sp` Builder (`lib/dos/src/dos_argv_pack.S`):
  *   dos_argv_pack(a0 = src_ptrs, a1 = argc, a2 = stack_top, a3 = min_addr)
@@ -103,5 +110,13 @@
 #define DOS_CMDQ_POP_OK             1   /* Non-empty command line copied to out_cmd */
 #define DOS_CMDQ_POP_EMPTY          0   /* Buffer empty or only blank/whitespace lines */
 #define DOS_CMDQ_POP_TOO_LONG       (-1)/* First non-empty line >= out_cap bytes */
+
+/* ----------------------------------------------------------------------------
+ * Status Codes Returned by `dos_cmdq_split_semi` (in a0)
+ * ---------------------------------------------------------------------------- */
+#define DOS_CMDQ_SPLIT_SINGLE       0   /* No unquoted ';' found */
+#define DOS_CMDQ_SPLIT_EMPTY        1   /* Unquoted ';' found, all segments blank */
+#define DOS_CMDQ_SPLIT_MULTI        2   /* >= 1 non-empty '\n'-terminated line written */
+#define DOS_CMDQ_SPLIT_TOO_LONG     (-1)/* Output exceeds out_cap bytes */
 
 #endif /* OASIS32_DOS_UTIL_H */

@@ -24,6 +24,17 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Callable
 
+from cmake_targets import (
+    BuildRunner,
+    CmakeRepo,
+    CmakeTarget,
+    CmakeTargetWatcher,
+    build_clean_command,
+    build_configure_command,
+    build_target_command,
+    discover_repos,
+    ensure_file_api_query,
+)
 from oaxf_core import (
     BYTE_TIMEOUT_S,
     CTRL_TIMEOUT_S,
@@ -53,6 +64,8 @@ from oaxf_detect import (
 
 MAX_SCROLLBACK_LINES = 5000
 GUI_POLL_INTERVAL_MS = 25  # 40 Hz
+CMAKE_POLL_INTERVAL_MS = 2000  # passive File API stat() poll
+DEFAULT_BUILD_PANEL_WIDTH = 290
 RECONNECT_INTERVAL_S = 1.0
 SERIAL_READ_TIMEOUT_S = 0.02
 MAX_READ_CHUNK = 4096
@@ -1120,7 +1133,15 @@ class OasisTermApp:
     BG_TERM = "#111318"
     FG_TERM = "#E6E6E6"
     FG_NOTICE = "#7AA2F7"
+    FG_BUILD_OUT = "#A9B1D6"
+    FG_BUILD_ERR = "#F7768E"
     BG_SELECT = "#2E3C59"
+    BG_PANEL = "#161920"
+    BG_PANEL_HDR = "#1E222B"
+    FG_PANEL = "#D4D8E2"
+    FG_PANEL_MUTED = "#788096"
+    BG_BTN = "#252A36"
+    BG_BTN_ACTIVE = "#32394A"
     BG_STATUS = "#1B1F27"
     FG_STATUS = "#C8CDD5"
     BORDER_STATUS = "#2C323E"
@@ -1133,11 +1154,13 @@ class OasisTermApp:
         baud: int,
         dnd_files_token: str | None = None,
         proxy_port: int = DEFAULT_PROXY_PORT,
+        repos: list[CmakeRepo] | None = None,
     ) -> None:
         import tkinter as tk
-        from tkinter import filedialog
+        from tkinter import filedialog, ttk
 
         self._tk = tk
+        self._ttk = ttk
         self._filedialog = filedialog
         self._root = root
         self._baud = baud
@@ -1149,8 +1172,20 @@ class OasisTermApp:
         self._stats = TermStats(baud=baud)
         self._proxy: OasisProxyServer | None = None
 
+        self._repos: list[CmakeRepo] = discover_repos() if repos is None else list(repos)
+        self._cmake_watcher = CmakeTargetWatcher(self._repos)
+        self._build_panel_visible: bool = bool(self._repos)
+        self._tree_item_targets: dict[str, CmakeTarget] = {}
+        self._send_group_open: bool = True
+        self._all_group_open: bool = True
+        self._build_runner = BuildRunner(
+            on_output=lambda line, is_err: self._events.put(("build_out", (line, is_err))),
+            on_done=lambda ok, cancelled: self._events.put(("build_done", (ok, cancelled))),
+        )
+
         self._root.title("Oasis32 Serial Console")
-        self._root.geometry("920x600")
+        default_geom = "1180x620" if self._build_panel_visible else "920x600"
+        self._root.geometry(default_geom)
         self._root.minsize(480, 260)
         self._root.configure(bg=self.BG_TERM)
 
@@ -1158,6 +1193,7 @@ class OasisTermApp:
         self._build_context_menu()
         self._bind_events()
         self._setup_dnd()
+        self._poll_cmake_targets(force=True)
 
         self._worker = SerialWorker(explicit_port, baud, self._events)
         self._worker.start()
@@ -1183,19 +1219,150 @@ class OasisTermApp:
 
         self._root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._root.after(GUI_POLL_INTERVAL_MS, self._poll_events)
+        self._root.after(CMAKE_POLL_INTERVAL_MS, self._cmake_poll_tick)
 
     def _build_widgets(self) -> None:
         tk = self._tk
+        ttk = self._ttk
+
+        # Horizontal split: optional left Build Targets panel + right Terminal
+        self._paned = tk.PanedWindow(
+            self._root,
+            orient=tk.HORIZONTAL,
+            bg=self.BORDER_STATUS,
+            sashwidth=4,
+            sashrelief=tk.FLAT,
+            bd=0,
+        )
+        self._paned.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        # Left panel: CMake Build Targets
+        self._build_panel = tk.Frame(
+            self._paned,
+            bg=self.BG_PANEL,
+            width=DEFAULT_BUILD_PANEL_WIDTH,
+        )
+
+        panel_hdr = tk.Frame(self._build_panel, bg=self.BG_PANEL_HDR, padx=6, pady=4)
+        panel_hdr.pack(side=tk.TOP, fill=tk.X)
+
+        tk.Label(
+            panel_hdr,
+            text="Build Targets",
+            bg=self.BG_PANEL_HDR,
+            fg=self.FG_PANEL,
+            font=("Segoe UI", 9, "bold"),
+            anchor=tk.W,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self._btn_cancel_build = tk.Button(
+            panel_hdr,
+            text="Cancel",
+            command=self._cancel_build,
+            bg=self.BG_BTN,
+            fg=self.FG_PANEL,
+            activebackground=self.BG_BTN_ACTIVE,
+            activeforeground=self.FG_TERM,
+            disabledforeground=self.FG_PANEL_MUTED,
+            font=("Segoe UI", 8),
+            relief=tk.FLAT,
+            padx=6,
+            pady=1,
+            bd=0,
+            state=tk.DISABLED,
+        )
+        self._btn_cancel_build.pack(side=tk.RIGHT, padx=(4, 0))
+
+        self._btn_clean = tk.Button(
+            panel_hdr,
+            text="Clean",
+            command=self._clean_repos,
+            bg=self.BG_BTN,
+            fg=self.FG_PANEL,
+            activebackground=self.BG_BTN_ACTIVE,
+            activeforeground=self.FG_TERM,
+            disabledforeground=self.FG_PANEL_MUTED,
+            font=("Segoe UI", 8),
+            relief=tk.FLAT,
+            padx=6,
+            pady=1,
+            bd=0,
+            state=tk.NORMAL if self._repos else tk.DISABLED,
+        )
+        self._btn_clean.pack(side=tk.RIGHT, padx=(4, 0))
+
+        self._btn_configure = tk.Button(
+            panel_hdr,
+            text="Configure",
+            command=self._configure_repos,
+            bg=self.BG_BTN,
+            fg=self.FG_PANEL,
+            activebackground=self.BG_BTN_ACTIVE,
+            activeforeground=self.FG_TERM,
+            disabledforeground=self.FG_PANEL_MUTED,
+            font=("Segoe UI", 8),
+            relief=tk.FLAT,
+            padx=6,
+            pady=1,
+            bd=0,
+            state=tk.NORMAL if self._repos else tk.DISABLED,
+        )
+        self._btn_configure.pack(side=tk.RIGHT)
+
+        tk.Frame(self._build_panel, bg=self.BORDER_STATUS, height=1).pack(
+            side=tk.TOP, fill=tk.X
+        )
+
+        tree_frame = tk.Frame(self._build_panel, bg=self.BG_PANEL)
+        tree_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        style = ttk.Style(self._root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "OasisBuild.Treeview",
+            background=self.BG_PANEL,
+            fieldbackground=self.BG_PANEL,
+            foreground=self.FG_PANEL,
+            borderwidth=0,
+            relief=tk.FLAT,
+            font=("Segoe UI", 9),
+            rowheight=22,
+        )
+        style.map(
+            "OasisBuild.Treeview",
+            background=[("selected", self.BG_SELECT)],
+            foreground=[("selected", self.FG_TERM)],
+        )
+
+        self._tree_scrollbar = tk.Scrollbar(tree_frame, orient=tk.VERTICAL)
+        self._tree_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._target_tree = ttk.Treeview(
+            tree_frame,
+            show="tree",
+            selectmode="browse",
+            style="OasisBuild.Treeview",
+            yscrollcommand=self._tree_scrollbar.set,
+        )
+        self._target_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._tree_scrollbar.config(command=self._target_tree.yview)
+        self._target_tree.tag_configure(
+            "group", foreground=self.FG_NOTICE, font=("Segoe UI", 9, "bold")
+        )
+        self._target_tree.tag_configure("placeholder", foreground=self.FG_PANEL_MUTED)
+        self._target_tree.tag_configure("target", foreground=self.FG_PANEL)
 
         # Main terminal frame (Text + Scrollbar)
-        term_frame = tk.Frame(self._root, bg=self.BG_TERM)
-        term_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self._term_frame = tk.Frame(self._paned, bg=self.BG_TERM)
 
-        self._scrollbar = tk.Scrollbar(term_frame, orient=tk.VERTICAL)
+        self._scrollbar = tk.Scrollbar(self._term_frame, orient=tk.VERTICAL)
         self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         self._text = tk.Text(
-            term_frame,
+            self._term_frame,
             bg=self.BG_TERM,
             fg=self.FG_TERM,
             insertbackground=self.FG_TERM,
@@ -1218,6 +1385,17 @@ class OasisTermApp:
         self._scrollbar.config(command=self._text.yview)
 
         self._text.tag_configure("notice", foreground=self.FG_NOTICE)
+        self._text.tag_configure("build_out", foreground=self.FG_BUILD_OUT)
+        self._text.tag_configure("build_err", foreground=self.FG_BUILD_ERR)
+
+        if self._build_panel_visible:
+            self._paned.add(
+                self._build_panel,
+                minsize=180,
+                width=DEFAULT_BUILD_PANEL_WIDTH,
+                stretch="never",
+            )
+        self._paned.add(self._term_frame, minsize=260, stretch="always")
 
         # Thin separator above status bar
         sep = tk.Frame(self._root, bg=self.BORDER_STATUS, height=1)
@@ -1262,6 +1440,12 @@ class OasisTermApp:
         self._menu.add_separator()
         self._menu.add_command(label="Disconnect", command=self._toggle_connection)
         self._menu_toggle_idx = 7
+        self._menu.add_separator()
+        self._menu.add_command(
+            label="Hide build targets" if self._build_panel_visible else "Show build targets",
+            command=self._toggle_build_panel,
+        )
+        self._menu_build_panel_idx = 9
 
     def _setup_dnd(self) -> None:
         if self._dnd_files_token is None:
@@ -1290,6 +1474,9 @@ class OasisTermApp:
         self._text.bind("<Button-3>", self._on_right_click)
         self._text.bind("<Button-1>", lambda _e: self._text.focus_set())
         self._text.bind("<ButtonRelease-1>", self._on_left_release)
+        self._target_tree.bind("<ButtonRelease-1>", self._on_target_tree_click)
+        self._target_tree.bind("<Button-3>", self._on_right_click)
+        self._build_panel.bind("<Button-3>", self._on_right_click)
 
     def _sync_cursor_mark(self) -> None:
         last_line = int(self._text.index("end-1c").split(".")[0])
@@ -1333,6 +1520,215 @@ class OasisTermApp:
             self._worker.request_reconnect()
         else:
             self._worker.request_disconnect()
+
+    def _toggle_build_panel(self) -> None:
+        if self._build_panel_visible:
+            self._paned.forget(self._build_panel)
+            self._build_panel_visible = False
+        else:
+            self._paned.add(
+                self._build_panel,
+                before=self._term_frame,
+                minsize=180,
+                width=DEFAULT_BUILD_PANEL_WIDTH,
+                stretch="never",
+            )
+            self._build_panel_visible = True
+            self._poll_cmake_targets(force=False)
+        self._root.after_idle(self._text.focus_set)
+
+    def _cmake_poll_tick(self) -> None:
+        self._poll_cmake_targets(force=False)
+        self._root.after(CMAKE_POLL_INTERVAL_MS, self._cmake_poll_tick)
+
+    def _poll_cmake_targets(self, *, force: bool = False) -> None:
+        changed, targets = self._cmake_watcher.poll(force=force)
+        if changed:
+            self._populate_target_tree(targets)
+
+    def _populate_target_tree(self, targets: list[CmakeTarget]) -> None:
+        tk = self._tk
+        # Preserve group open/closed state across refreshes.
+        existing_roots = self._target_tree.get_children("")
+        if len(existing_roots) >= 2:
+            self._send_group_open = bool(self._target_tree.item(existing_roots[0], "open"))
+            self._all_group_open = bool(self._target_tree.item(existing_roots[1], "open"))
+
+        self._target_tree.delete(*existing_roots)
+        self._tree_item_targets.clear()
+
+        send_targets = [t for t in targets if t.is_send]
+
+        send_root = self._target_tree.insert(
+            "",
+            tk.END,
+            text=f"Send Targets ({len(send_targets)})",
+            open=self._send_group_open,
+            tags=("group",),
+        )
+        if send_targets:
+            for target in send_targets:
+                iid = self._target_tree.insert(
+                    send_root,
+                    tk.END,
+                    text=target.format_label(),
+                    tags=("target",),
+                )
+                self._tree_item_targets[iid] = target
+        else:
+            placeholder = (
+                "(no configured send targets)"
+                if self._repos
+                else "(no CMake repos detected)"
+            )
+            self._target_tree.insert(
+                send_root, tk.END, text=placeholder, tags=("placeholder",)
+            )
+
+        all_root = self._target_tree.insert(
+            "",
+            tk.END,
+            text=f"All Targets ({len(targets)})",
+            open=self._all_group_open,
+            tags=("group",),
+        )
+        if targets:
+            for target in targets:
+                iid = self._target_tree.insert(
+                    all_root,
+                    tk.END,
+                    text=target.format_label(),
+                    tags=("target",),
+                )
+                self._tree_item_targets[iid] = target
+        else:
+            placeholder = (
+                "(not configured — click Configure)"
+                if self._repos
+                else "(no CMake repos detected)"
+            )
+            self._target_tree.insert(
+                all_root, tk.END, text=placeholder, tags=("placeholder",)
+            )
+
+    def _build_env_overrides(self) -> dict[str, str]:
+        if self._proxy is not None:
+            return {"OASIS32_PROXY_PORT": str(self._proxy.port)}
+        return {"OASIS32_PROXY_PORT": "0"}
+
+    def _set_build_buttons_running(self, running: bool) -> None:
+        tk = self._tk
+        idle_state = tk.DISABLED if (running or not self._repos) else tk.NORMAL
+        self._btn_configure.configure(state=idle_state)
+        self._btn_clean.configure(state=idle_state)
+        self._btn_cancel_build.configure(state=tk.NORMAL if running else tk.DISABLED)
+
+    def _on_target_tree_click(self, event) -> None:
+        region = self._target_tree.identify_region(event.x, event.y)
+        if region not in ("tree", "cell"):
+            return
+        iid = self._target_tree.identify_row(event.y)
+        if not iid:
+            return
+        target = self._tree_item_targets.get(iid)
+        if target is None:
+            return
+        self._run_target_build(target)
+        self._root.after_idle(self._text.focus_set)
+
+    def _run_target_build(self, target: CmakeTarget) -> None:
+        if self._build_runner.is_running():
+            self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
+            return
+        if target.is_send and self._proxy is None and not self._stats.manual_disconnect:
+            self._events.put(
+                (
+                    "build_out",
+                    (
+                        "[cmake: cannot run send target while OAXF proxy is disabled "
+                        "and serial port is open]",
+                        True,
+                    ),
+                )
+            )
+            return
+
+        argv, err = build_target_command(target)
+        if err is not None or argv is None:
+            self._events.put(("build_out", (f"[cmake: {err}]", True)))
+            return
+
+        label = f"[{target.repo.name}] {target.name}"
+        if self._build_runner.start(
+            [(label, argv, target.repo.source_dir)],
+            env_overrides=self._build_env_overrides(),
+        ):
+            self._set_build_buttons_running(True)
+
+    def _configure_repos(self) -> None:
+        self._root.after_idle(self._text.focus_set)
+        if self._build_runner.is_running():
+            self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
+            return
+        if not self._repos:
+            self._events.put(("notice", "[oasis_term: no CMake repositories detected]"))
+            return
+
+        steps: list[tuple[str, list[str], str]] = []
+        for repo in self._repos:
+            try:
+                ensure_file_api_query(repo.build_dir)
+            except OSError as exc:
+                self._events.put(
+                    (
+                        "build_out",
+                        (f"[cmake: failed to write File API query for {repo.name}: {exc}]", True),
+                    )
+                )
+                return
+            argv, err = build_configure_command(repo)
+            if err is not None or argv is None:
+                self._events.put(("build_out", (f"[cmake: {repo.name}: {err}]", True)))
+                return
+            steps.append((f"configure {repo.name}", argv, repo.source_dir))
+
+        if self._build_runner.start(steps, env_overrides=self._build_env_overrides()):
+            self._set_build_buttons_running(True)
+
+    def _clean_repos(self) -> None:
+        self._root.after_idle(self._text.focus_set)
+        if self._build_runner.is_running():
+            self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
+            return
+        if not self._repos:
+            self._events.put(("notice", "[oasis_term: no CMake repositories detected]"))
+            return
+
+        steps: list[tuple[str, list[str], str]] = []
+        skipped: list[str] = []
+        for repo in self._repos:
+            argv, err = build_clean_command(repo)
+            if err is not None or argv is None:
+                skipped.append(f"{repo.name}: {err}")
+                continue
+            steps.append((f"clean {repo.name}", argv, repo.source_dir))
+
+        for msg in skipped:
+            self._events.put(("build_out", (f"[cmake: skipping clean — {msg}]", False)))
+
+        if not steps:
+            return
+
+        if self._build_runner.start(steps, env_overrides=self._build_env_overrides()):
+            self._set_build_buttons_running(True)
+
+    def _cancel_build(self) -> None:
+        self._build_runner.cancel()
+        self._root.after_idle(self._text.focus_set)
+
+    def _on_build_done(self, _ok: bool, _cancelled: bool) -> None:
+        self._set_build_buttons_running(False)
+        self._poll_cmake_targets(force=False)
 
     def _send_file_dialog(self) -> None:
         path = self._filedialog.askopenfilename(title="Send File via OAXF")
@@ -1394,6 +1790,10 @@ class OasisTermApp:
         )
         toggle_label = "Reconnect" if self._stats.manual_disconnect else "Disconnect"
         self._menu.entryconfigure(self._menu_toggle_idx, label=toggle_label)
+        panel_label = (
+            "Hide build targets" if self._build_panel_visible else "Show build targets"
+        )
+        self._menu.entryconfigure(self._menu_build_panel_idx, label=panel_label)
         try:
             self._menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -1475,6 +1875,15 @@ class OasisTermApp:
         self._text.insert("end-1c", message + "\n", ("notice",))
         self._cursor_col = 0
 
+    def _append_build_line(self, message: str, is_error: bool) -> None:
+        last_line = int(self._text.index("end-1c").split(".")[0])
+        line_end_col = int(self._text.index(f"{last_line}.end").split(".")[1])
+        if line_end_col > 0:
+            self._text.insert("end-1c", "\n")
+        tag = "build_err" if is_error else "build_out"
+        self._text.insert("end-1c", message + "\n", (tag,))
+        self._cursor_col = 0
+
     def _trim_scrollback(self) -> None:
         total_lines = int(self._text.index("end-1c").split(".")[0])
         if total_lines > MAX_SCROLLBACK_LINES:
@@ -1531,6 +1940,13 @@ class OasisTermApp:
                 elif kind == "notice":
                     self._append_notice(str(payload))
                     text_dirty = True
+                elif kind == "build_out":
+                    line, is_err = payload  # type: ignore[misc]
+                    self._append_build_line(str(line), bool(is_err))
+                    text_dirty = True
+                elif kind == "build_done":
+                    ok, cancelled = payload  # type: ignore[misc]
+                    self._on_build_done(bool(ok), bool(cancelled))
                 elif kind == "stats":
                     latest_stats = payload  # type: ignore[assignment]
                 elif kind == "recv_started":
@@ -1556,6 +1972,7 @@ class OasisTermApp:
         self._root.after(GUI_POLL_INTERVAL_MS, self._poll_events)
 
     def _on_close(self) -> None:
+        self._build_runner.stop()
         if self._proxy is not None:
             self._proxy.stop()
         self._worker.stop()
