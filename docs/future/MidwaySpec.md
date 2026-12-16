@@ -1,4 +1,4 @@
-# Midway Language Specification (Draft v0.2)
+# Midway Language Specification (v0.3)
 
 Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler with an embedded, statically typed function language. This specification defines the complete language across **Phase 1** (assembler and scoped-block layout core) and **Phase 2** (embedded `@fn`, `@asm_fn`, `@struct`, `@type`, and `@static` layer).
 
@@ -93,11 +93,14 @@ Every `{ ... }` layout block is simultaneously a **layout region** and a **lexic
   * `::` traverses **all compile-time scope paths and properties** (`foo::bar`, `foo::start`, `foo::size`, `foo::x`, `strings::len`, `dos::deployed::tramp::staged::start`, `vram::ctrl`).
   * `.` is strictly for **runtime struct field access** (`vram::ctrl.flags`, `p.next`).
 * **Name resolution & qualified path root:**
-  * Pass 0a/Pass 1 record every symbol under its fully qualified scope path.
+  * Pass 0a/Pass 1 record every symbol under its fully qualified scope path. Duplicate declarations (any mix of scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, or named `@place`/`@displace` with the same name in the same scope) are a **compile-time error**.
   * For both unqualified `sym` and qualified `a::b`, lookup of the leading segment walks outward up the active scope stack from innermost to outermost; the first match wins (no backtracking if `a` exists but lacks `b`). Prefix `::a::b` forces lookup from top-level root to bypass shadowing.
   * Because Pass 1 discovers all symbols before Pass 2 resolves instruction/data references, inner symbols consistently shadow outer symbols regardless of declaration order.
   * Pass-1 layout-affecting directives (`@start`, `@end`, `@align`, `@fill`) may reference Pass-0a pure `@const`s and backward-defined layout `@const`s; forward layout `@const`s are errors in layout directives.
-* **No top-level emission:** Instructions, data directives, labels, `@place`, and `@displace` are forbidden outside of a scope. Top-level items are limited to scopes, `@tmpl`, `@const`, `@struct`, `@type`, `@import`, `@inject`, and `@output`.
+* **Placement rules (top-level vs. inside scopes):**
+  * **Top-level only:** `@import`, `@output`.
+  * **Top-level or inside any outer scope (namespaced under that scope):** scopes `{ ... }`, `@tmpl`, `@const`, `@struct`, `@type`, `@inject`.
+  * **Inside outer scopes only (never top-level):** instructions, labels, `@start`, `@end`, `@align`, `@norvc`, `@u8`..`@i32`, `@text`, `@fill`, `@crc32`, `@place`, `@displace`, `@static`, `@fn`, `@asm_fn`.
 
 ---
 
@@ -165,7 +168,7 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 ```text
 @output "<outfile>" <anchored_scope_path>
 ```
-* One or more `@output` directives may appear in a program. Each writes the emitted bytes of `<anchored_scope>` verbatim to `<outfile>`.
+* One or more `@output` directives may appear in a program. Each writes the emitted bytes of `<anchored_scope>` verbatim to `<outfile>`. Relative `<outfile>` paths resolve relative to the containing source file's directory (with optional CLI output-directory override); two `@output` directives targeting the same normalized path in one build are a **compile-time error**.
 * Anchored scopes not referenced by any `@output` (directly or via `@displace`) emit zero bytes and act as zero-cost **virtual regions** (e.g., `vram`, `dpram`, `bss`).
 * Binary formats (`"OAEX"`, `"OA32"`, multi-segment v2) are expressed in-language using `@tmpl`, nested `@displace`, `@crc32`, and virtual scopes. RP2350 `.uf2` packaging is handled by a separate host tool consuming Midway's raw Flash binary.
 
@@ -179,6 +182,7 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 @const NAME: Type = <const_expr>      // explicitly typed constant (Phase 2)
 ```
 * Emits no bytes and has no memory address (`&NAME` and assignment to `NAME` are errors).
+* Typed `@const NAME: Type = <expr>` supports any primitive type (`u8`..`i32`, `bool`, `*T`, or function pointer); in outer assembly (`li`, `@u32`, etc.), typed `@const`s evaluate to their underlying integer value (`false` = `0`, `true` = `1`).
 * Untyped `@const`s evaluate in **signed 64-bit** integer arithmetic at compile time (avoiding intermediate 32-bit overflow in expressions like `0x2008_0000 - 0x2001_0000`) and range-check when materialized into a concrete 8/16/32-bit width:
   * `/` and `%` **truncate toward zero** (matching C and RV32 `div`/`rem`; divide-by-zero is a compile-time error).
   * `>>` is **arithmetic** (sign-extending) on negative 64-bit values; shift counts `< 0` or `>= 64` are compile-time errors.
@@ -228,9 +232,9 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 * `@i8 <expr>[, <expr> ...]` — emit 1-byte signed value(s) (range `-128..127`).
 * `@u16 <expr>[, <expr> ...]` / `@i16 <expr>[, <expr> ...]` — emit 2-byte little-endian value(s).
 * `@u32 <expr>[, <expr> ...]` / `@i32 <expr>[, <expr> ...]` — emit 4-byte little-endian value(s).
-* `@text "<str>"` — emit raw CP437 string bytes (no automatic NUL).
-* `@fill <count>, <byte>` — emit `<count>` copies of `<byte>` (or advance `pc` by `<count>` in virtual scopes). `<count>` must be Pass-1-resolvable.
-* **`@crc32 <scope>[, <scope2> ...]`:** Reserves 4 bytes in Pass 1 (`pc += 4`); in Pass 2, writes 4 placeholder zeros, feeds emitted bytes of the listed scope(s) in order into an IEEE 802.3 CRC-32 accumulator, and back-patches the 4-byte little-endian CRC at end of Pass 2.
+* `@text "<str>"` — emit raw CP437 string bytes (no automatic NUL); accepts a string literal or a `@tmpl` parameter bound to a string literal.
+* `@fill <count>, <byte>` — emit `<count>` copies of `<byte>` (or advance `pc` by `<count>` in virtual scopes). `<count>` must be Pass-1-resolvable; `<count> == 0` is a valid no-op, and `<count> < 0` is a compile-time error.
+* **`@crc32 <scope>[, <scope2> ...]`:** Reserves 4 bytes in Pass 1 (`pc += 4`); in Pass 2, writes 4 placeholder zeros, feeds emitted bytes of the listed scope(s) in order into an IEEE 802.3 CRC-32 accumulator (reflected polynomial `0xEDB88320`, init `0xFFFFFFFF`, final XOR `0xFFFFFFFF`), and back-patches the 4-byte little-endian CRC at end of Pass 2.
   * Target scope(s) must be emitted in the same `@output` file.
   * Self-referential or nested `@crc32` (a target scope containing `@crc32`) is a fatal error.
 
@@ -331,7 +335,8 @@ Every runtime expression value fits in a single 32-bit register:
 
 ### 9.3 Statements & Control Flow
 All statements inside `@fn` are `;`-terminated except block-ending control flow:
-* Assignment & compound assignment: `=`, `+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. *(No `++` or `--`.)* Evaluation is **left-to-right**, and compound assignments evaluate the LHS address **once**.
+* Expression statements: `<expr>;` (discarding non-`void` return values, e.g. `bios::text_puts("hi\n");`, is permitted).
+* Assignment & compound assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. *(No `++` or `--`.)* Evaluation is **left-to-right**, and compound assignments evaluate the LHS address **once**.
 * Conditionals: `if cond { ... } else if cond2 { ... } else { ... }` (`cond` must have type `bool`; braces required).
 * Loops:
   * `while cond { ... }`
@@ -368,7 +373,7 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
   * `@u32_to_ptr(T, addr)` — `u32` to `*U` or function-pointer type `T`.
 * **Operator precedence (highest to lowest):**
   1. Primary, `()`, `[]`, `.`, `::`, calls
-  2. Unary: `-`, `!` (logical on `bool`), `~` (bitwise on int), `*` (deref), `&` (addr-of)
+  2. Unary: `+`, `-`, `!` (logical on `bool`), `~` (bitwise on int), `*` (deref), `&` (addr-of)
   3. `*`, `/`, `%`
   4. `+`, `-`
   5. `<<`, `>>`
@@ -436,19 +441,3 @@ exe_file {
 
 @output "hello.oasis32-exe" exe_file
 ```
-
----
-
-## 11. Spec Audit Findings (Implementability Review)
-
-Issues surfaced by a fresh-eyes review checking whether two independent implementers (Python host + Oasis32 native) could build compliant, bit-identical implementations from this spec alone.
-
-### 11.1 Minor Clarifications (Remaining)
-* Duplicate declaration errors in the same scope (§3.4).
-* Typed `@const` usage in outer assembly & allowed types (`bool`, `*u8`) (§6.1).
-* Confirm unary `+` asymmetry (§6.3 vs. §9.4) and omission of `*=`, `/=`, `%=` (§9.3).
-* Expression statements discarding non-`void` return values (§9.3, §10).
-* Exact IEEE 802.3 CRC-32 parameters: poly `0xEDB88320` (reflected), init `0xFFFFFFFF`, final XOR `0xFFFFFFFF` (§7.3).
-* `@output` relative path base and duplicate filename collisions (§5.5).
-* Top-level vs. nested placement rules for `@struct`, `@type`, `@tmpl`, `@output`, `@import` (§3.4).
-* `@fill 0, <byte>` as valid no-op and `@text` accepting `@tmpl` string parameters (§7.3).
