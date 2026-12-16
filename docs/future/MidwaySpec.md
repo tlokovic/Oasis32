@@ -136,7 +136,8 @@ inst @place name(arg1, arg2, ...)     // named instantiation (accessible via ins
 * Parameters are untyped and checked upon instantiation (0-arg `@tmpl name() { ... }` is permitted); arguments may be compile-time integer expressions, string literals, or scope references.
 * A `@tmpl` is always **floating** (it may not declare `@start` directly; the enclosing scope controls anchoring).
 * Unlike singleton floating scopes, a `@tmpl` may be instantiated multiple times. Recursive/cyclic `@tmpl` instantiation is a fatal error.
-* **Scoping:** Arguments are lexically bound in the **caller's** scope and resolved when used (Pass 1 or Pass 2, allowing forward symbols like `main::entry`). Free identifiers inside the `@tmpl` body resolve lexically in the template's **definition** scope.
+* **Nested `@tmpl`s:** A `@tmpl` may instantiate external `@tmpl`s (forwarding its own parameters as arguments) and may declare and instantiate private local `@tmpl`s inside its own body. Local `@tmpl`s declared inside a `@tmpl` are private to that template and may **not** be instantiated from outside via an instantiation path (`inst::inner_tmpl(...)` is a compile-time error).
+* **Scoping & evaluation order:** Nested `@place` calls emit inline in top-to-bottom DFS order. Call-site arguments always resolve in the **caller's** context: `@pc` in an argument captures the caller's `pc` at the `@place` site (before entering the template), and forward symbols (like `main::entry`) resolve in Pass 2 in the caller's lexical scope (chaining through enclosing bindings for nested `@tmpl` calls). Free identifiers inside the `@tmpl` body resolve lexically in the template's **definition** scope.
 
 ### 5.3 Nested `@displace` (`::deployed` and `::staged`)
 ```text
