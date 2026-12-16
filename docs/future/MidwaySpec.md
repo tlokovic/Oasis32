@@ -408,3 +408,54 @@ exe_file {
 
 @output "hello.oasis32-exe" exe_file
 ```
+
+---
+
+## 11. Spec Audit Findings (Implementability Review)
+
+Issues surfaced by a fresh-eyes review checking whether two independent implementers (Python host + Oasis32 native) could build compliant, bit-identical implementations from this spec alone.
+
+### 11.1 Blockers & Contradictions (Must Resolve First)
+1. **Reserved `start` property vs. §10 `@fn start` (§3.3 vs. §10):** §3.3 reserves `start`, `end`, `size`, `deployed`, `staged` inside scopes, but §10 declares `@fn start(...)` inside `main { ... }` and references `main::start`.
+2. **`@fill <count> <byte>` grammar ambiguity (§7.3, §10):** Without a comma, `@fill 8 - 1` is ambiguous between `<count>=8, <byte>=-1` and `<count>=7` missing `<byte>`. Needs `@fill <count>, <byte>`.
+3. **Pass 0 / Pass 1 ordering with `@tmpl` (§1, §5.2):** If `@tmpl` can contain Phase-2 declarations (`@fn`, `@static`, `@struct`, `@type`), Pass 0 must expand `@tmpl` to discover instantiated symbols—or `@tmpl` must be restricted to Phase-1 items only.
+4. **ISA, CSR, RVC & pseudo-instruction determinism (§1, §5.4, §7.1):**
+   * Must enumerate exact M-mode instructions, CSR names/numbers (including Hazard3 `Xh3irq`), CSR pseudos (`csrr`/`csrw`/`csrs`/`csrc`/`csrwi`/`csrsi`/`csrci`), and numeric CSR IDs.
+   * Must specify canonical RVC compression & monotonic-shrinking rules (whether explicit `c.*` is supported and whether auto-compression is deterministic) so Python and native builds produce identical addresses and `@crc32` hashes.
+   * Must specify exact expansions for `li`, `la`, `call`, `tail` (scratch reg `t1`?), 1-operand `jal`/`jalr`, and out-of-range branches (error vs. relaxation).
+5. **Compile-time `/` and `%` rounding & `>>` on signed 64-bit ints (§6.1, §6.3):** Python `//`/`%` floors toward $-\infty$ (`-7 // 2 == -4`), whereas C/RV32 `div`/`rem` truncates toward zero (`-7 / 2 == -3`). Must specify truncation-toward-zero (or floor), `>>` signedness, shift-range checks, and 64-bit overflow behavior.
+6. **Nested floating scopes (§3.2):** Clarify whether `inner { ... }` inside floating `outer { ... }` lays out inline when `outer` is `@place`d, or is itself an independent unplaced floating scope.
+7. **Missing `@alignof` builtin (§2.3, §6.2, §8.1):** §8.1 references `@alignof(T)`, which is missing from §2.3 and §6.2/§6.3.
+8. **Sibling non-overlap invariant qualification (§3.2 vs. §3.3):** §3.3 Invariant #3 must qualify "sibling anchored scopes inside the same **anchored** parent scope" (since unplaced namespace containers permit overlapping anchored children).
+9. **`@crc32` target on named `@displace` sites (§5.3, §7.3, §10):** §10 writes `@crc32 body` where `body` is a named displace site (`body @displace app`); §5.3 must state explicitly whether `body` (or `body::staged`) is valid in `@crc32`.
+
+### 11.2 Underspecified Semantics (Divergence Risks)
+* **Lexical (§2):** Block comments spanning newlines in outer layer (newline or space?); standalone `\r` handling; identifier collisions with registers (`a0`, `sp`), mnemonics (`add`, `ret`), and inner keywords (`loop`, `return`) in outer assembly; case sensitivity of mnemonics/registers/CSRs; `_` separator edge cases (`0x_FF`, `1__000`, leading `010`).
+* **Scopes, `@import`/`@inject`, `@tmpl`, `@displace` (§3–§5):**
+  * Relative vs. root-anchored lookup for leading segment of `a::b`; Pass-1 forward-reference & shadowing rules for `@const`/`@place`/`@displace`.
+  * `@import`/`@inject` path base (importing file vs. root vs. CWD), path normalization, cyclic `@import` behavior (no-op vs. error), and allowed syntactic positions.
+  * `@tmpl` argument binding (lexical/deferred, not eager Pass-1 value eval), free-variable scoping (lexical vs. dynamic), cycle prohibition, and 0-arg templates.
+  * `@norvc { ... }` must explicitly **not** create an anonymous lexical scope; exact alignment rule for outer instructions at odd `pc` and `@fn`/`@asm_fn` (2-byte vs. 4-byte).
+  * Recursive address formula for nested `@displace` depth $\ge 2$, `@pc` inside displaced scopes, cycle prohibition, and `@end` in floating scopes.
+* **Type System & `@static` (§8):**
+  * Whether nested `@struct` fields, `[Struct; N]`, `[*T; N]`, `[[T; M]; N]`, empty `@struct`, and self-referential pointer fields (`next: *Node`) are permitted.
+  * `@type` scope (fn-types only or general aliases? structural vs. nominal? inline `fn(...)` types?).
+  * `@sizeof` operand grammar (types + identifiers vs. arbitrary unevaluated expressions; `@sizeof("abc")`).
+  * `@static` Pass-2 address initializers (`p = msg`, `fp = main::start`, `q = &count`), struct-literal initializers, `[T; _]` for non-`u8`, string length mismatch in `[u8; N]`, explicit initializers in virtual scopes, guaranteed `0x00` struct padding, and `&arr` type/legality.
+* **`@fn` & `@asm_fn` (§9):**
+  * Calls with $>8$ arguments (ILP32 stack slots vs. forbidden); sub-word (`u8`/`i8`/`u16`/`i16`/`bool`) register extension convention across `@fn` $\leftrightarrow$ `@asm_fn`; visibility of labels inside `@asm_fn`.
+  * Evaluation order (binary ops, call args, assignment LHS vs. RHS; single-eval LHS for compound assignments).
+  * Inner `{ ... }` block scoping, local/parameter/outer shadowing rules, `for` init/step grammar & `continue` semantics.
+  * `match` scrutinee types, pattern forms (negatives, `@const`, `|`, ranges, duplicates), exhaustiveness (`_` required?), arm delimiters, `break` target.
+  * Definite-return checking for non-`void` `@fn`.
+  * Shift RHS type (`u8 << u32` vs. `u8 << u8`), unary `-` on unsigned, pointer `<`/`<=`/`>`/`>=` & `*void` equality, conversion corner cases (`bool`, same-width, `@bitcast` with `*T`/`bool`, compile-time use), struct literal `..` rules, and tail-pool ordering/deduplication.
+
+### 11.3 Minor Clarifications
+* Duplicate declaration errors in the same scope (§3.4).
+* Typed `@const` usage in outer assembly & allowed types (`bool`, `*u8`) (§6.1).
+* Confirm unary `+` asymmetry (§6.3 vs. §9.4) and omission of `*=`, `/=`, `%=` (§9.3).
+* Expression statements discarding non-`void` return values (§9.3, §10).
+* Exact IEEE 802.3 CRC-32 parameters: poly `0xEDB88320` (reflected), init `0xFFFFFFFF`, final XOR `0xFFFFFFFF` (§7.3).
+* `@output` relative path base and duplicate filename collisions (§5.5).
+* Top-level vs. nested placement rules for `@struct`, `@type`, `@tmpl`, `@output`, `@import` (§3.4).
+* `@fill 0, <byte>` as valid no-op and `@text` accepting `@tmpl` string parameters (§7.3).
