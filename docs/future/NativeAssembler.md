@@ -35,8 +35,10 @@
   * Disjoint hardware/RAM regions in BIOS/OS builds (e.g., Flash code at `0x1000_0000` referencing mutable driver state in USB DPRAM at `0x5010_0000`, Scratchpad Banks 8/9 at `0x2008_0000`, or fixed MMIO/VRAM addresses).
 * **Separate emit address vs. execution address (ACME `!pseudopc` concept):** Assemble a block of code/data so its internal labels and PC-relative references resolve for a runtime destination address while its bytes are emitted inline at the current output address (e.g., DOS's VRAM boot trampoline copied to `0x2007_E440`).
 
-### 2.4 Multi-File Composition
-* **Source inclusion:** Include other assembly files (shared libraries, ABI constants, hardware definitions) into the whole-program stream.
+### 2.4 Multi-File Composition (`import` and `inject`)
+* **`import "<path>"` (at-most-once):** Predictable DFS module inclusion, deduplicated by normalized path so shared libraries, ABI constants, and hardware definitions are emitted at most once in diamond dependency graphs.
+* **`inject "<path>"` (verbatim):** Unconditionally splices the target file's contents right at the current `*` position (with a max nesting depth guard to catch cycles), for repeatable data tables or assembly fragments.
+* *(Optional/future: binary inclusion such as `incbin` for splicing raw assets like fonts or bitmaps directly into the output stream.)*
 
 ### 2.5 Output Packaging
 Direct generation of Oasis32's binary formats without an external linker or post-processor:
@@ -69,5 +71,5 @@ Following the discipline that worked well for `itty`—augmented with an indepen
 3. **Contiguous vs. sparse `*=` semantics:** When `*=` jumps forward in an emitted region, should that emit zero padding, be rejected as an error, or require an explicit directive to switch between emitted output and unemitted/BSS/fixed-address declarations?
 4. **Target format & header declaration:** Should output format (`"OAEX"`, `"OA32"`, raw), `load_addr`, and `entry_addr` be declared via source directives, CLI flags, or a combination (e.g., source directives with CLI override)?
 5. **Macros:** Does the assembler need a macro facility if Midway handles higher-level abstractions, or are simple text/parameterized macros still worthwhile for standalone assembly?
-6. **Source-line mapping for Midway:** Should the assembler support a lightweight line-marker directive (e.g., `.line` / source file + line) so errors in Midway-emitted `.s` files can point back to the originating `.mdw` line?
+6. **Source-line mapping for Midway:** Should the assembler support a lightweight line-marker directive (e.g., `.line` / source file + line) so errors in Midway-emitted `.s` files can point back to the originating `.mw` line?
 7. **`OAFS` header patching:** How Pass 2 writes the 32-byte `"OAEX"`/`"OA32"` header once the final payload CRC-32 is known (in-place seek/overwrite of byte 0 on `OAFS` vs. temp/buffered output).

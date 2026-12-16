@@ -1,4 +1,4 @@
-# Midway (`.mdw`) — Medium-Level Language Vision & Open Questions
+# Midway (`.mw`) — Medium-Level Language Vision & Open Questions
 
 **Role:** A statically typed, `RV32IMAC`-targeted "medium-level language" for Oasis32 that sits halfway between raw RISC-V assembly and C. Designed to run natively under Oasis32 DOS as part of the self-hosted toolchain (see [`SelfHosting.md`](SelfHosting.md) and [`NativeAssembler.md`](NativeAssembler.md)).
 
@@ -18,21 +18,31 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 ## 2. Core Architectural Approach
 
 ### 2.1 Two-Stage Pipeline (`Midway -> Native Assembler`)
-Midway compiles `.mdw` source into assembly text (`.s`) and delegates instruction encoding, multi-pass address resolution, sparse/BSS/`!pseudopc` layout, and `"OAEX"`/`"OA32"`/raw binary packaging to the native assembler ([`NativeAssembler.md`](NativeAssembler.md)).
+Midway compiles `.mw` source into assembly text (`.s`) and delegates instruction encoding, multi-pass address resolution, sparse/BSS/`!pseudopc` layout, and `"OAEX"`/`"OA32"`/raw binary packaging to the native assembler ([`NativeAssembler.md`](NativeAssembler.md)).
 
-* **Small, streaming compiler:** Midway generates code one function at a time, streaming `.s` output to `OAFS`. RAM holds only the global symbol/signature table and the current function's locals—no whole-program AST is required in the 392 KB TPA.
+* **Whole-program compilation (no `.o` files, no `.h`/`.mw` split, no forward declarations):** Midway traverses the full program in two streaming passes over the DFS module graph:
+  1. **Pass 0 (Signature & symbol scan):** Walks all imported/injected files, records constants, global data types, and function/`asm` signatures, and skips function bodies.
+  2. **Pass 1 (Codegen):** Walks the same DFS order and emits `.s` one function at a time with full whole-program type knowledge.
+* **Small, streaming compiler:** RAM holds only the global symbol/signature table, visited-import set, and the current function's locals—no whole-program AST is required in the 392 KB TPA.
 * **Inspectable output:** Generated `.s` files can be read directly on Oasis32 (e.g., in `ed`) to debug codegen or inspect generated instruction sequences.
 
 ### 2.2 Outer Layer: Whole-Program Assembler Stream
-Outside of functions, a `.mdw` program behaves like a whole-program assembler:
-* Explicit origin/location control (`*=` concept) and file includes.
+Outside of functions, a `.mw` program behaves like a whole-program assembler:
+* Explicit origin/location control (`*=` concept).
+* **Multi-file composition (`import` and `inject`):** Shares the same two directives as the native assembler ([`NativeAssembler.md`](NativeAssembler.md#24-multi-file-composition-import-and-inject))—`import "foo.mw"` for at-most-once DFS module loading (deduplicated by normalized path), and `inject "bar.inj"` for verbatim splicing right at `*`. *(Midway performs `import`/`inject` traversal itself for `.mw` sources during Pass 0 and Pass 1 and emits a flattened `.s` stream; the assembler provides the same directives for standalone assembly or raw `.s` files.)*
+* **Layout hygiene for imported modules:** Shared hardware/MMIO/DPRAM definition modules should map fixed addresses using unemitted/scoped address declarations rather than mutating the caller's active `*=` code-emission pointer.
 * Static/persistent ("heap") data is declared directly in the stream (bytes, words, strings, buffers, unemitted BSS, or fixed-address hardware/RAM symbols) and referenced by symbol name.
 * Declaring a function means **"emit this function's code here"** at the current `*` position.
 * The programmer remains explicitly aware of Oasis32's memory map and BIOS/DOS constraints.
 
 ### 2.3 Inner Layer: Structured, Statically Typed Functions
-Inside a function, code is written in a C-like structured language rather than raw instructions:
-* **Static types** mapping directly to RV32 (primitive integer types, pointers, etc.).
+Inside a function, code is written in a structured, Rust-flavored LL(1) language (`fn`, `struct`, `type`, `let`, `name: Type`) rather than raw instructions:
+* **Primitive types (RV32IMAC-native, every value fits in one 32-bit register):**
+  * Integers: `u8`, `i8`, `u16`, `i16`, `u32`, `i32` (no `f32`/`f64`, no `i64`/`u64` in v1).
+  * `bool` (1 B, `0`/`1`, result of comparisons/logical ops), `void` (return type / untyped pointer).
+  * Pointers (`*T`) and named **function-signature types** (e.g., `type EntryFn = fn(u32, **u8) -> i32`) for function pointers / indirect calls (`jalr`).
+* **No implicit conversions:** Operators require matching operand types. Explicit, semantically named conversion builtins make intent clear (`zext`, `sext`, `trunc`, same-width `as_signed`/`as_unsigned` or `bitcast`, and `ptr_to_u32`/`u32_to_ptr`). Untyped integer literals adopt their contextual type with compile-time range checking.
+* **Flat C-style structs:** Support primitive fields, pointers to primitives/structs, and fixed-size primitive arrays, with natural C alignment (1/2/4 bytes). **Pass and return structs by pointer only** (no struct-by-value) so every runtime expression value remains a single 32-bit register.
 * **Lexical scoping and automatic stack locals:** The compiler manages prologue/epilogue, stack frame layout, and local variable storage.
 * **Structured control flow:** `if`/`else`, `while`, `for`, `return` (no `goto`, no jumping into or out of the middle of a function).
 * **Strict function boundaries:** Every Midway function is a distinct region of instructions usable only by calling its entry point under the standard RV32 ILP32 calling convention.
@@ -40,7 +50,9 @@ Inside a function, code is written in a C-like structured language rather than r
 ### 2.4 Raw Assembly Interop (Top-Level Only)
 To handle low-level patterns that do not fit standard-ABI functions without bloating Midway's core language:
 * **No embedded `asm()` inside Midway functions.** Prohibiting inline assembly avoids complex coupling between raw instructions and Midway's stack frame, frame pointer, or temporary register allocation.
-* **Top-level `asm` blocks are allowed anywhere in the program stream outside Midway functions.** Midway passes them verbatim into the emitted `.s` output.
+* **Two top-level forms allowed anywhere in the program stream outside Midway functions:**
+  1. **Typed `asm fn` blocks** (the common case): Attach a Midway function signature directly to a raw assembly block. Pass 0 records the signature; Pass 1 emits the label and passes the body verbatim to `.s` (no compiler prologue/epilogue), keeping signature and implementation glued together.
+  2. **Plain `asm { ... }` + optional `extern` declarations** (for non-callable blocks like `_start`, `mtvec_table`, IRQ wrappers, or multi-label blocks): Midway passes the block verbatim and uses `extern` declarations for any labels Midway code needs to call or reference by type.
 * **Bidirectional calling contract:** Midway functions can call `asm` routines and `asm` code can call Midway functions whenever the `asm` routine obeys the standard RV32 ILP32 ABI:
   * Arguments in `a0–a7`, return value in `a0`, return address in `ra`.
   * `sp` is valid and 16-byte aligned on entry; callee-saved registers (`s0–s11`, `sp`, `gp`, `tp`) are preserved; caller-saved registers (`t0–t6`, `a0–a7`, `ra`) may be clobbered.
@@ -71,24 +83,16 @@ Restricting Midway functions to structured control flow and standard ILP32 ABI t
 
 Following the spec-first discipline proven on `itty`, with an added bootstrapping advantage:
 
-1. **Spec -> data-driven compliance tests -> Python reference compiler:** Every language feature is specified first, covered by executable compliance tests (`.mdw` -> assemble -> run -> verify output/exit code), and implemented in a host Python reference compiler that emits `.s` for the native assembler.
+1. **Spec -> data-driven compliance tests -> Python reference compiler:** Every language feature is specified first, covered by executable compliance tests (`.mw` -> assemble -> run -> verify output/exit code), and implemented in a host Python reference compiler that emits `.s` for the native assembler.
 2. **Host cross-compiler & self-hosting bootstrap:** Unlike an interpreted reference VM, the Python Midway compiler is immediately a working host-side cross-compiler for Oasis32. Once the language and Python compiler stabilize, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway + the Python reference assembler, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
 
 ---
 
 ## 5. Open Questions
 
-1. **Forward type references:** The assembler handles forward *address* references, but Midway still needs a function's or global's *type* before generating a call or access. Should Midway:
-   * Be strictly single-pass and require forward declarations/prototypes (like C), or
-   * Run a lightweight **Pass 0** over the `.mdw` stream to harvest top-level function signatures and global types (no AST, minimal RAM) so forward calls work without manual prototypes?
-2. **Typing symbols defined in `asm` blocks:** Since Midway passes top-level `asm` blocks verbatim to the assembler, how does Midway know the signature/type of an `asm` function or data label that Midway code wants to call or reference (e.g., explicit `extern` / signature declarations alongside or attached to the `asm` block)?
-3. **Type system scope (v1):**
-   * Exact primitive types (`i8`/`u8`/`i16`/`u16`/`i32`/`u32` vs. C names, `void`, `bool`?).
-   * Pointers, pointer arithmetic, arrays, and indexing.
-   * Function pointers / indirect calls (needed for callbacks, VM dispatch tables, and DOS's executable launcher).
-   * `volatile` semantics (or explicit MMIO load/store builtins) if the compiler ever optimizes—critical for MMIO polling and RP2350 APB write-flush reads.
-   * Whether flat structs / record field offsets are included in v1 or deferred (keeping v1 primitive-only as in [`SelfHosting.md`](SelfHosting.md)).
-4. **`ecall` ergonomics:** Should BIOS/DOS syscalls be invoked via a dedicated compiler intrinsic (zero call overhead) or via tiny top-level `asm` wrapper functions?
-5. **Surface syntax:** C-like declarations vs. a cleaner LL(1) syntax (e.g., `fn name(x: u32) -> i32`, `let`, explicit `*=` and `asm { ... }` blocks) that is easier to parse with a small recursive-descent parser.
-6. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
-7. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
+1. **`ecall` ergonomics:** Should BIOS/DOS syscalls be invoked via a dedicated compiler intrinsic (zero call overhead) or via tiny top-level `asm fn` wrapper functions?
+2. **Memory-layout & static-data syntax:** Exact syntax for `*=`, emitted data, unemitted BSS, fixed MMIO/DPRAM mappings, and function-local static data.
+3. **`volatile` / MMIO safety:** Whether to support `volatile` pointer types or explicit MMIO load/store builtins (critical for MMIO polling and RP2350 APB write-flush reads if the compiler ever optimizes).
+4. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names).
+5. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
+6. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
