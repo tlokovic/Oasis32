@@ -1,0 +1,60 @@
+# Oasis32 Native Assembler — Requirements & Open Questions
+
+**Role:** Whole-program, multi-pass `RV32IMAC_Zifencei` assembler running natively on Oasis32 (under Oasis32 DOS). It serves both standalone assembly development and as the backend/layout engine for the Midway compiler (see [`Midway.md`](Midway.md) and [`SelfHosting.md`](SelfHosting.md)).
+
+---
+
+## 1. Core Architectural Premise
+
+* **Whole-program assembly (ACME-style):** No ELF object files, no relocatable sections, and no separate linker. The entry source file (plus any included files) describes the complete memory layout and output image directly.
+* **Single source of truth for layout & encoding:** By placing instruction encoding, multi-pass address resolution, memory layout, and executable packaging entirely in the assembler, higher-level tools (like Midway) can emit readable assembly text and remain small, single-purpose, and streaming.
+
+---
+
+## 2. Required Capabilities
+
+### 2.1 Target ISA & Instruction Control
+* **Full Oasis32 user ISA:** `RV32IMAC_Zifencei` (base 32-bit integer, multiply/divide, atomics if used, compressed 16-bit instructions, and `fence.i`).
+* **System & privileged instructions (for BIOS/OS work):** `ecall`, `mret`, `wfi`, CSR instructions (`csrr`, `csrw`, `csrsi`, `csrci`, `csrrw`, etc.), standard M-mode CSR names (`mstatus`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mtval`), Hazard3 `Xh3irq` CSRs, and architectural hint encodings (e.g., Hazard3 `h3.unblock` / `slt x0, x0, x1`).
+* **Width control:** Ability to suppress compressed (`C`) encodings over a region where hardware requires fixed 4-byte instructions (e.g., the 256-byte-aligned vectored `mtvec` table).
+* **Standard pseudoinstructions:** `li`, `la`, `mv`, `j`, `call`, `ret`, `not`, `neg`, zero/branch helpers (`beqz`, `bnez`, `bltz`, `bgez`, `blez`, `bgtz`, `bgt`, `ble`, `bgtu`, `bleu`), etc., so both human authors and Midway's code generator can emit clean, idiomatic assembly.
+
+### 2.2 Multi-Pass Symbol Resolution & Expressions
+* **Forward and backward references:** Labels for functions, branch targets, and data may be referenced before or after their definition anywhere in the program.
+* **Assembly-time constant expressions:** Integer arithmetic, bitwise operators, shifts, and symbol-offset calculations (e.g., `end - start`, `BASE + OFFSET`) for constants, table sizes, and layout math.
+* **Scoped / local labels:** A mechanism for local branch targets (e.g., per-function or numeric/scoped labels) so Midway can generate loop and conditional labels cleanly without global name collisions.
+* **Deterministic convergence:** Variable-width `RV32IMAC` instructions and multi-instruction pseudos (`li`, `la`, `call`) must not oscillate in size across passes.
+
+### 2.3 Memory Layout, Emitted Data & Sparse/Unemitted Regions
+* **Explicit origin / location counter (`*=` concept):** Place code and data at explicit addresses within Oasis32's flat address space.
+* **Alignment control:** Align the location counter to arbitrary power-of-two boundaries (2, 4, 16, 256 bytes, etc.).
+* **Emitted static data:** Emit bytes, halfwords, words, NUL-terminated and raw strings, and zero-filled/repeated padding into the output image.
+* **Unemitted / BSS / fixed-address regions:** Define symbols and reserve storage at arbitrary addresses *without* emitting bytes into the output binary. This is required for:
+  * Large uninitialized scratch buffers (BSS) in DOS executables so binaries on `OAFS` do not bloat with zeros.
+  * Disjoint hardware/RAM regions in BIOS/OS builds (e.g., Flash code at `0x1000_0000` referencing mutable driver state in USB DPRAM at `0x5010_0000`, Scratchpad Banks 8/9 at `0x2008_0000`, or fixed MMIO/VRAM addresses).
+* **Separate emit address vs. execution address (ACME `!pseudopc` concept):** Assemble a block of code/data so its internal labels and PC-relative references resolve for a runtime destination address while its bytes are emitted inline at the current output address (e.g., DOS's VRAM boot trampoline copied to `0x2007_E440`).
+
+### 2.4 Multi-File Composition
+* **Source inclusion:** Include other assembly files (shared libraries, ABI constants, hardware definitions) into the whole-program stream.
+
+### 2.5 Output Packaging
+Direct generation of Oasis32's binary formats without an external linker or post-processor:
+* **DOS executable (`"OAEX"`):** 32-byte header (`load_addr`, `entry_addr`, `payload_size`, IEEE 802.3 CRC-32) + contiguous payload.
+* **Boot image (`"OA32"`):** 32-byte header + contiguous payload.
+* **Raw flat binary:** Headerless byte stream (for Flash/BIOS images or raw data artifacts).
+
+### 2.6 On-Machine Resource & Diagnostic Requirements
+* **Streaming inputs larger than RAM:** Source files (especially Midway-generated `.s` files) may exceed Oasis32 DOS's 392 KB TPA. The assembler must stream source files from `OAFS` across passes rather than holding full source text in RAM, keeping only the symbol table (and any constants/macros) resident in RAM.
+* **Clear diagnostics:** Report file name, line number, and concise error messages for syntax errors, undefined symbols, out-of-range branches/immediates, and invalid layout overlaps.
+
+---
+
+## 3. Open Questions
+
+1. **Syntax family:** Should directives and syntax follow GNU `gas` conventions (familiar from existing Oasis32 `.S` files) or an ACME-style syntax (`*=`, `!byte`, `!pseudopc`), or a minimal hybrid?
+2. **`RV32C` and pseudo-instruction relaxation policy:** For v1, should any instruction/pseudo depending on an unresolved forward reference emit a fixed pessimistic 32-bit (or 2-instruction) sequence to guarantee 2-pass convergence, or should we support monotonic shrinking across multiple passes for tighter code size?
+3. **Contiguous vs. sparse `*=` semantics:** When `*=` jumps forward in an emitted region, should that emit zero padding, be rejected as an error, or require an explicit directive to switch between emitted output and unemitted/BSS/fixed-address declarations?
+4. **Target format & header declaration:** Should output format (`"OAEX"`, `"OA32"`, raw), `load_addr`, and `entry_addr` be declared via source directives, CLI flags, or a combination (e.g., source directives with CLI override)?
+5. **Macros:** Does the assembler need a macro facility if Midway handles higher-level abstractions, or are simple text/parameterized macros still worthwhile for standalone assembly?
+6. **Source-line mapping for Midway:** Should the assembler support a lightweight line-marker directive (e.g., `.line` / source file + line) so errors in Midway-emitted `.s` files can point back to the originating `.mdw` line?
+7. **Bootstrapping & implementation language:** Should the native assembler be written first in host-assembled RISC-V assembly (under `disks/dos/install/`), or prototyped on the host first?
