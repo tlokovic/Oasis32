@@ -243,14 +243,15 @@ Every runtime expression value fits in a single 32-bit register:
 * **Integers:** `u8`, `i8` (1 B, align 1); `u16`, `i16` (2 B, align 2); `u32`, `i32` (4 B, align 4). *(No `f32`/`f64`, no `i64`/`u64` in v1.)*
 * **Boolean:** `bool` (1 B, align 1; values `false` = `0`, `true` = `1`).
 * **Void:** `void` (valid only in `*void`; void functions omit `-> Type`).
-* **Pointers:** `*T` (4 B, align 4), where `T` is any primitive, `void`, struct, pointer, or array type.
+* **Pointers:** `*T` (4 B, align 4), where `T` is any primitive, `void`, struct, or pointer type. *(Taking `&arr` on a fixed-size array is disallowed; use `arr` directly or `&arr[0]` to obtain `*T`.)*
 * **Fixed-size arrays:** `[T; N]` (size `N * @sizeof(T)`, align `@alignof(T)`), where `N` is a Pass-0 pure constant `> 0`.
   * In expressions, an array (`@static`, struct field, or stack `let`) evaluates to a non-assignable `*T` rvalue pointing to element `0`.
-  * `@sizeof(arr)` returns the full byte size `N * @sizeof(T)`, not `4`.
-* **Named function-signature types:**
+  * `@sizeof` and `@alignof` accept either a **Type** (`@sizeof(DirEntry)`) or a **named variable/field** (`@sizeof(vram::text_buf)`), rejecting arbitrary runtime expressions (`@sizeof(a + b)`, `@sizeof("abc")`). `@sizeof(arr)` returns the full byte size `N * @sizeof(T)`, not `4`.
+* **Type aliases (`@type`):** Transparent/structural aliases for **any** type (including function-signature types; inline `fn(...)` types are also valid anywhere a type is expected):
   ```text
   @type EntryFn = fn(u32, **u8) -> i32
   @type Callback = fn(u32)
+  @type NameBuf = [u8; 32]
   ```
   Function pointers are 4 B (align 4) and invoked via `fp(args...)` (`jalr`).
 
@@ -262,13 +263,13 @@ Every runtime expression value fits in a single 32-bit register:
     flags: u8 = 0,
 }
 ```
-* Fields may be primitives, pointers, function pointers, or fixed-size primitive arrays (with Pass-0 constant lengths).
-* **Layout:** Natural C alignment (1/2/4 B per field; total struct size rounded up to maximum field alignment).
+* Fields may be primitives, pointers (including self-referential `*Node`), function pointers, nested `@struct`s, or fixed-size arrays (`[T; N]` for primitives, pointers, or structs, with Pass-0 constant lengths). Empty `@struct {}` and direct value cycles (`A` containing `B` containing `A`) are fatal errors.
+* **Layout:** Natural C alignment (1/2/4 B per field; total struct size rounded up to maximum field alignment). Emitted padding bytes in `@static` structs are guaranteed `0x00`.
 * **Pointer-only ABI:** Structs may **not** be passed or returned by value, nor assigned wholesale (`s1 = s2`); pass and return `*Struct`.
 * **Initializers:** Fields may declare default compile-time initializers in `@struct`.
   * `@static s: Cfg` (omitted initializer): applies `@struct` defaults (and zeros for remaining fields) at compile time in emitted scopes; reserves space without emitting bytes in virtual scopes (`vram`, `bss`).
   * Stack `let s: Cfg;` (omitted initializer): reserves stack space **uninitialized** with zero runtime cost (ideal before passing `&s` as an out-parameter).
-  * Stack `let s = Cfg {};` or `let s = Cfg { flags: 3, .. };`: explicitly emits initialization stores using specified fields + `@struct` defaults (and zero for any remaining fields).
+  * Stack `let s = Cfg {};` or `let s = Cfg { flags: 3, .. };`: explicitly emits initialization stores using specified fields + `@struct` defaults (and zero for any remaining fields). Omitting `..` requires all fields to be specified; `Cfg {}` is shorthand for `Cfg { .. }`. Struct literals are valid only in `let` and `@static` initializers.
 
 ### 8.3 Typed Static Storage (`@static`)
 ```text
@@ -279,8 +280,9 @@ Every runtime expression value fits in a single 32-bit register:
 @static ctrl: VideoCtrl
 ```
 * Emits typed storage at `pc` (automatically aligning `pc` to the type's natural alignment first) and binds a typed symbol.
-* Omitted initializers emit default field values / zero bytes in output scopes, and reserve space without emitting bytes in virtual scopes (`vram`, `bss`).
-* `[u8; _]` infers array length `N` from the string or array literal initializer.
+* Initializers support scalar constants, Pass-2 addresses (`@static p: *u8 = msg`, `@static fp: EntryFn = main::entry`, `@static q: *u32 = &count`), array literals (`[1, 2, 3]`), string literals for `[u8; N]` / `[u8; _]` (exact length match required when `N` is explicit), and struct literals (`Cfg { flags: 3, .. }`).
+* Omitted initializers emit `@struct` default field values / zero bytes in output scopes. In scopes omitted from `@output` (virtual regions like `vram`, `bss`), initializers are syntactically permitted for reusability, and no bytes are written to disk.
+* `[T; _]` infers array length `N` from any array or string literal initializer.
 
 ### 8.4 Symbol-Kind Contract Across Assembly and `@fn`
 
@@ -311,9 +313,12 @@ Every runtime expression value fits in a single 32-bit register:
 }
 ```
 * **Alignment:** Midway automatically aligns `pc` to a **4-byte** boundary before emitting `@fn` or `@asm_fn`.
+* **ABI & Parameter Rules:**
+  * Maximum **8 parameters** in v1 (passed in `a0–a7`; pass a `*Struct` if more are needed; extensible to ILP32 stack args later).
+  * Sub-word values (`u8`/`u16`/`bool` zero-extended, `i8`/`i16` sign-extended to 32 bits) follow RV32 ILP32 register conventions across `a0–a7` and `a0`.
 * **`@fn` opacity:** Exposes only its callable entry point. Internal labels, locals, `const`s, and `@static`s are strictly private and cannot be referenced from outside.
 * **`@fn` restrictions:** No `goto`, no inline `asm()`, no jumping across function boundaries. Assumes a valid, 16-byte-aligned `sp` on entry and obeys standard RV32 ILP32.
-* **`@asm_fn`:** Registers the Midway type signature in Pass 0 and emits the label + raw RV32 body verbatim with no compiler prologue/epilogue. Used for BIOS/DOS `ecall` wrappers, MMIO/`volatile` helpers (`read_u32`/`write_u32`), and special low-level routines.
+* **`@asm_fn`:** Registers the Midway type signature in Pass 0b and emits the label + raw RV32 body verbatim with no compiler prologue/epilogue. Labels inside `@asm_fn` are **private** to that function (write raw outer assembly if you need exported inner labels). Used for BIOS/DOS `ecall` wrappers, MMIO/`volatile` helpers (`read_u32`/`write_u32`), and special low-level routines.
 
 ### 9.2 Declarations Inside `@fn`
 * **`let` (stack local, mutable by default):**
@@ -321,39 +326,44 @@ Every runtime expression value fits in a single 32-bit register:
   * `let p = &buf[0];` (type inferred when RHS has a concrete type).
   * `let tmp: [u8; 64];` (stack-allocated array or struct).
 * **`const` (local compile-time constant):** `const N = 16;` or `const N: u32 = 16;`.
-* **`@static` (private persistent static storage):** `@static state: u32 = 0;` — queued and emitted into the function's **tail pool** immediately after `ret` (aligned), with zero runtime jump-over overhead.
+* **`@static` (private persistent static storage):** `@static state: u32 = 0;` — queued and emitted into the function's **tail pool** in deterministic source order immediately after `ret` (aligned), with zero runtime jump-over overhead.
+* **Inner `{ ... }` blocks & shadowing:** Bare `{ ... }` blocks inside `@fn` create lexical scopes. Duplicate declarations in the same block are compile-time errors; inner blocks may shadow outer locals, parameters, or outer-scope symbols.
 
 ### 9.3 Statements & Control Flow
 All statements inside `@fn` are `;`-terminated except block-ending control flow:
-* Assignment & compound assignment: `=`, `+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. *(No `++` or `--`.)*
+* Assignment & compound assignment: `=`, `+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. *(No `++` or `--`.)* Evaluation is **left-to-right**, and compound assignments evaluate the LHS address **once**.
 * Conditionals: `if cond { ... } else if cond2 { ... } else { ... }` (`cond` must have type `bool`; braces required).
 * Loops:
   * `while cond { ... }`
   * `loop { ... }`
-  * `for <init>; <cond>; <step> { ... }` *(C-style; `<init>`, `<cond>`, `<step>` each optional; braces required)*
+  * `for <init>; <cond>; <step> { ... }` *(C-style; `<init>` is a `let`, assignment, or empty, scoped to the loop; omitted `<cond>` means `true`, i.e., runs until `break`/`return`; `<step>` is an assignment/call or empty; `continue;` executes `<step>` before re-testing `<cond>`; braces required)*
   * `break;` and `continue;` (affect innermost enclosing loop).
-* Integer `match` (non-fallthrough):
+* Integer/`bool` `match` (non-fallthrough):
   ```text
   match svc_id {
       0x0100 => { return 0; }
-      0x0101 => { return dos_version(); }
+      0x0101 | 0x0102 => { return dos_version(); }
       _ => { return -1; }
   }
   ```
-* `return;` (void `@fn`) or `return expr;` (value-returning `@fn`). No implicit tail-expression return.
+  * Scrutinee may be any integer type (`u8`..`i32`) or `bool`; patterns are compile-time literals or pure `@const`s (including negative literals for signed types), with `a | b` multi-patterns and duplicate-pattern errors.
+  * `_` default arm is optional (if omitted and no arm matches, execution continues after `match`; required if `match` is relied on for definite return). `break;` inside `match` targets the enclosing loop.
+* `return;` (void `@fn`) or `return expr;` (value-returning `@fn`). No implicit tail-expression return. Falling off the end of a non-`void` `@fn` without a definite `return` (structural check over `if`/`else`, exhaustive `match`, and `loop` without `break`) is a compile-time error.
 
 ### 9.4 Expressions, Conversions & Runtime Semantics
-* **No implicit integer conversions:** Binary operators require identical operand types (untyped integer literals and untyped `@const`s adopt the sibling operand's type with compile-time range checking).
+* **Evaluation order:** **Left-to-right** for binary operators, function call arguments, and assignments.
+* **No implicit integer conversions:** Binary operators require identical operand types (untyped integer literals and untyped `@const`s adopt the sibling operand's type with compile-time range checking). Unary `-` on unsigned integer types is a compile-time error.
 * **Pointer operations:**
   * Dereference `*p`, address-of `&lvalue`, auto-deref `p.field` (single-level `*Struct`).
   * `p[i]`, `p + off`, `p - off`, `p += off`, `p -= off` accept `u32`, `i32`, or untyped integer literals and scale by `@sizeof(T)`. (`*void` cannot be indexed or offset.)
-  * `p1 - p2` (same `*T`) yields `i32` element difference.
-  * `null` adopts any `*T` or function-pointer type; supports `==` and `!=`.
+  * `p1 - p2` (same `*T`) yields `i32` element difference (`*void - *void` is an error).
+  * `<`, `<=`, `>`, `>=` are allowed on identical `*T` (unsigned address order); `==` and `!=` are allowed on identical `*T`, identical function-pointer types, or `*T` with `null` (comparing `*T` with `*void` requires `@bitcast`).
+  * `null` adopts any `*T` or function-pointer type.
 * **Conversion builtins:**
-  * `@zext(T, x)` — zero-extend unsigned integer to wider unsigned integer.
-  * `@sext(T, x)` — sign-extend signed integer to wider signed integer.
-  * `@trunc(T, x)` — truncate integer to narrower integer.
-  * `@bitcast(T, x)` — same-width reinterpret (`u32 <-> i32`, `*T <-> *U`, `fn_ptr <-> *void`, etc.).
+  * `@zext(T, x)` — zero-extend unsigned integer to strictly wider unsigned integer (also permits `bool` -> any unsigned integer).
+  * `@sext(T, x)` — sign-extend signed integer to strictly wider signed integer.
+  * `@trunc(T, x)` — truncate integer to strictly narrower integer of the same signedness. *(Same-width `@zext`/`@sext`/`@trunc` is a compile-time error.)*
+  * `@bitcast(T, x)` — same-width reinterpret between any two types of identical byte size (`u32 <-> i32`, `*T <-> *U`, `fn_ptr <-> *void`, etc.; not `bool`).
   * `@ptr_to_u32(p)` — pointer / function pointer to `u32`.
   * `@u32_to_ptr(T, addr)` — `u32` to `*U` or function-pointer type `T`.
 * **Operator precedence (highest to lowest):**
@@ -371,8 +381,8 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
 * **RV32IMAC hardware arithmetic semantics:**
   * Integer `+`, `-`, `*` wrap in two's complement at the **operand's declared width** (`u8`/`i8`/`u16`/`i16` results are masked/sign-extended back to 8 or 16 bits after narrow ALU ops; `u32`/`i32` pay zero extra masking cost).
   * `/` and `%` use RV32M `div`/`divu`/`rem`/`remu` hardware semantics (no trap on divide-by-zero).
-  * `<<` and `>>` mask shift counts to the low 5 bits (`shamt & 31`); `>>` is arithmetic (`sra`) on signed types and logical (`srl`) on unsigned types.
-* **String literals inside `@fn`:** Emit NUL-terminated CP437 bytes into the function's tail pool and evaluate to `*u8`.
+  * `<<` and `>>` accept any **unsigned** integer (`u8`, `u16`, `u32`, or untyped non-negative literal) on the RHS regardless of LHS width, masking the shift count to the low 5 bits (`shamt & 31`); `>>` is arithmetic (`sra`) on signed types and logical (`srl`) on unsigned types, and narrow `<<` masks/sign-extends the result back to 8 or 16 bits.
+* **String literals inside `@fn`:** Emit NUL-terminated CP437 bytes into the function's tail pool (in deterministic source order; no string deduplication in v1) and evaluate to `*u8`.
 
 ---
 
@@ -433,21 +443,7 @@ exe_file {
 
 Issues surfaced by a fresh-eyes review checking whether two independent implementers (Python host + Oasis32 native) could build compliant, bit-identical implementations from this spec alone.
 
-### 11.1 Underspecified Semantics (Divergence Risks — Remaining)
-* **Type System & `@static` (§8):**
-  * Whether nested `@struct` fields, `[Struct; N]`, `[*T; N]`, `[[T; M]; N]`, empty `@struct`, and self-referential pointer fields (`next: *Node`) are permitted.
-  * `@type` scope (fn-types only or general aliases? structural vs. nominal? inline `fn(...)` types?).
-  * `@sizeof` operand grammar (types + identifiers vs. arbitrary unevaluated expressions; `@sizeof("abc")`).
-  * `@static` Pass-2 address initializers (`p = msg`, `fp = main::start`, `q = &count`), struct-literal initializers, `[T; _]` for non-`u8`, string length mismatch in `[u8; N]`, explicit initializers in virtual scopes, guaranteed `0x00` struct padding, and `&arr` type/legality.
-* **`@fn` & `@asm_fn` (§9):**
-  * Calls with $>8$ arguments (ILP32 stack slots vs. forbidden); sub-word (`u8`/`i8`/`u16`/`i16`/`bool`) register extension convention across `@fn` $\leftrightarrow$ `@asm_fn`; visibility of labels inside `@asm_fn`.
-  * Evaluation order (binary ops, call args, assignment LHS vs. RHS; single-eval LHS for compound assignments).
-  * Inner `{ ... }` block scoping, local/parameter/outer shadowing rules, `for` init/step grammar & `continue` semantics.
-  * `match` scrutinee types, pattern forms (negatives, `@const`, `|`, ranges, duplicates), exhaustiveness (`_` required?), arm delimiters, `break` target.
-  * Definite-return checking for non-`void` `@fn`.
-  * Shift RHS type (`u8 << u32` vs. `u8 << u8`), unary `-` on unsigned, pointer `<`/`<=`/`>`/`>=` & `*void` equality, conversion corner cases (`bool`, same-width, `@bitcast` with `*T`/`bool`, compile-time use), struct literal `..` rules, and tail-pool ordering/deduplication.
-
-### 11.2 Minor Clarifications (Remaining)
+### 11.1 Minor Clarifications (Remaining)
 * Duplicate declaration errors in the same scope (§3.4).
 * Typed `@const` usage in outer assembly & allowed types (`bool`, `*u8`) (§6.1).
 * Confirm unary `+` asymmetry (§6.3 vs. §9.4) and omission of `*=`, `/=`, `%=` (§9.3).
