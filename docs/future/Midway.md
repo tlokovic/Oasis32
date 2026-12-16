@@ -217,16 +217,25 @@ Not required for v1, but worth keeping the grammar clean for: **pure functional,
    * `let` is **mutable by default** (`const` for compile-time constants); `: Type` is optional when the RHS has a concrete type, required for untyped literals/constants.
    * Conditionals & loops: `if`/`else`, `while`, `loop`, `break`/`continue`, **C-style `for`** (`for let i: u32 = 0; i < n; i += 1 { ... }`), compound assignment (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`; no `++`/`--`), and **non-fallthrough integer `match`** (`match expr { 0 => { ... }, _ => { ... } }`).
 
-### 8.3 Remaining Syntax Questions (3 Left)
-1. **Pointers, indexing, `null`, and struct field access:** Auto-deref `p.field` on struct pointers (eliminating C's `.` vs. `->`), `p[i]` / `p + offset` index types (`u32`/`i32` scaled by `@sizeof(T)`), and untyped `null` pointer literal.
-2. **Operators & `@` conversion builtins:** Logical `!` vs. bitwise `~`, short-circuiting `&&`/`||`, and exact builtin spelling (`@trunc(u8, x)` / `@zext(u32, b)` / `@u32_to_ptr(*u8, addr)` vs. type-in-name `@trunc_u8(x)`).
-3. **Function-local static data & string literals inside `@fn`:** String literals as `*u8` in the function's tail pool (deduplicated or per-use? Explicit `\0` vs. auto-NUL?), and syntax for function-local static storage (`@static` vs. bare `static`).
+4. **Pointers, arrays, indexing, `null`, and struct field access:**
+   * Auto-deref `.` on single-level struct pointers (`p.field` works for both struct lvalues and `*Struct`; no `->` operator).
+   * Fixed-size arrays (`[T; N]`, whether `@static`, struct field, or stack `let`) evaluate to a non-assignable `*T` rvalue pointer to element 0 in expressions (allowing `buf[i]` and passing `buf` directly as `*T`), while `@sizeof(buf)` returns the full array byte size (`N * @sizeof(T)`).
+   * Pointer indexing (`p[i]`) and arithmetic (`p + off`, `p - off`, `p += off`) accept `u32`, `i32`, or untyped integer literals, automatically scaled by `@sizeof(T)` (`*void` cannot be indexed/offset). `p1 - p2` (same `*T`) yields `i32` element difference.
+   * Untyped `null` pointer literal (value `0`) adopting any `*T` or function-pointer type, supporting `==` / `!=`.
+5. **Operators & `@` conversion builtins:**
+   * Short-circuiting `&&` / `||` and logical `!` on `bool`; bitwise `~` on integers.
+   * Target-type-first `@` conversion builtins: `@zext(T, x)`, `@sext(T, x)`, `@trunc(T, x)`, `@bitcast(T, x)` (same-width int/pointer/fn-ptr reinterpret), `@ptr_to_u32(p)`, `@u32_to_ptr(T, addr)`.
+6. **Function-local static data & string literals inside `@fn`:**
+   * String literals inside `@fn` evaluate to `*u8` pointing to a **NUL-terminated** CP437 byte sequence in the function's tail pool (no cross-function deduplication in v1; outer `@text` stays raw bytes with no auto-NUL).
+   * Function-local static storage uses `@static` inside `@fn` (visually distinguishing tail-pool static memory from stack `let`).
+
+*(All §8 syntax questions are now resolved.)*
 
 ---
 
-## 9. Remaining Architectural Open Questions
+## 9. Architectural Decisions & Implementation Planning Notes
 
-1. **`RV32C` and pseudo-instruction relaxation policy:** For v1, should any instruction/pseudo depending on an unresolved forward reference emit a fixed pessimistic 32-bit (or 2-instruction) sequence to guarantee deterministic convergence, or should we support monotonic shrinking across multiple passes for tighter code size?
-2. **`OAFS` in-place `@crc32` patching:** Confirming whether `OAFS` supports seeking back and overwriting 4 bytes in place at Pass-2 `@crc32` fixup offsets cleanly (or whether a temp/buffered pass is needed).
-3. **Codegen strategy (Phase 2):** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, or step directly to a slightly smarter tree-walk evaluator (a small `t0–t5` expression register stack spilling only on overflow/calls, plus pinning the first few non-address-taken locals in `s1–s9`)—which adds modest compiler complexity while cutting code size significantly if targeting DOS's 64 KB budget.
-4. **Error recovery & non-local exit:** Whether programs rely purely on return codes + a future `DOS_SYS_EXIT(code)` syscall (currently DOS executables exit only by returning from `_start`; adding `DOS_SYS_EXIT` would let deeply nested recursive-descent parsers or error handlers abort cleanly without manual stack unwinding) rather than any language-level unwinding.
+* **No language-level stack unwinding (settled):** Midway does not support exceptions or stack unwinding. Programs use explicit return codes, plus a future `DOS_SYS_EXIT(code)` syscall for clean fatal aborts from deeply nested callers (such as recursive-descent parsers).
+* **`RV32C` & pseudo-instruction relaxation (planning note):** The spec allows **monotonic shrinking** (start pessimistic on Pass 1, only shrink in subsequent pass(es) until fixed point, guaranteeing convergence without oscillation). Implementation may start with fixed pessimistic widths on forward references for v1 and enable monotonic shrinking later without changing the language.
+* **Codegen optimization (planning note):** Code size matters (especially for DOS's 64 KB budget), so the end goal is a reasonably compact code generator (e.g., a small `t0–t5` expression register stack spilling only on overflow/calls, pinning hot non-address-taken locals in `s1–s9`, and basic local optimizations). Implementation may start with a simpler stack-oriented evaluator in v1 as long as it leaves the door open—and because MMIO/`volatile` already uses opaque `@asm_fn` calls, future optimizations remain safe.
+* **`OAFS` in-place `@crc32` patching (implementation detail):** Does not affect the language spec; if `OAFS` needs a helper for seeking back and overwriting 4 bytes in place at Pass-2 `@crc32` fixup offsets (or temp buffering), we will add it at implementation time.
