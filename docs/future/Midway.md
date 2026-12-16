@@ -58,6 +58,7 @@ To handle low-level patterns that do not fit standard-ABI functions without bloa
   * `sp` is valid and 16-byte aligned on entry; callee-saved registers (`s0–s11`, `sp`, `gp`, `tp`) are preserved; caller-saved registers (`t0–t6`, `a0–a7`, `ra`) may be clobbered.
   * Midway functions never assume ownership of `mscratch` or privileged CSRs.
   * Midway and `asm` blocks share the same flat symbol namespace.
+* **Syscalls (`ecall`) via `asm fn` wrappers (no compiler intrinsic):** BIOS and DOS syscalls are exposed through shared standard libraries (`bios.mw`, `dos.mw`) using typed `asm fn` wrappers rather than a dedicated `ecall` intrinsic. Single-return syscalls (~85% of BIOS, 100% of DOS) are 3-instruction wrappers (`li a7, ID; ecall; ret`) with zero register marshalling; multi-return BIOS syscalls (`a0–a5`, e.g., `BIOS_MOUSE_POS_READ`, `BIOS_TIME_US`) accept a `*Struct` or out-pointer and store `a1–a5` into it. On the callee side, single-return BIOS/DOS handlers are plain Midway functions.
 
 ### 2.5 Intermingled & Function-Local Static ("Heap") Data
 Because Oasis32 user RAM is flat and unprotected (no MMU or per-page W^X), Midway does not force static data into distant `.rodata`/`.bss` sections:
@@ -73,7 +74,7 @@ Restricting Midway functions to structured control flow and standard ILP32 ABI t
 
 | Oasis32 Layer | Midway Coverage | What Lives in Top-Level `asm` | Practical Constraints |
 | :--- | :--- | :--- | :--- |
-| **DOS Utilities, Libraries, `itty`** | **~100%** | Thin `ecall` stubs (unless `ecall` is an intrinsic). | Runs in 392 KB TPA; initial 2×–3× codegen size vs. hand-tuned asm is comfortable. VM dispatch loops rewrite computed-goto as `switch` or function-pointer tables. |
+| **DOS Utilities, Libraries, `itty`** | **~100%** | Thin `asm fn` `ecall` wrappers in `bios.mw` / `dos.mw`. | Runs in 392 KB TPA; initial 2×–3× codegen size vs. hand-tuned asm is comfortable. VM dispatch loops rewrite computed-goto as `switch` or function-pointer tables. |
 | **Oasis32 DOS (`disks/dos/`)** | **~98%** | Stack-switching `dos_exe_invoke` shim, `fence.i`, VRAM boot trampoline entry/exit (`sp` switch + jump). (`dos_ecall_handler` fits ILP32 naturally since `a7` is the 8th arg register.) | Resident DOS must fit in its **64 KB** budget (`0x2000_0000–0x2000_FFFF`), so codegen compactness matters more here than in user tools. |
 | **Oasis32 BIOS (`internal/bios/`)** | **~95%** | Reset `_start` (no valid `sp`), vectored `mtvec` table (uncompressed 4-byte `j` entries), IRQ & `ecall` trap wrappers (`mscratch` swap, 16-GPR save/restore, `mret`), CSR/hint helpers, and potentially Core 1's hot scanline loop. | Core 1's HSTX scanline compositor has a hard **31.75 µs (~4,000 cycle)** budget; unoptimized codegen may not meet timing there. Requires unemitted/fixed-address symbols for USB DPRAM and Scratchpad Banks 8/9. |
 
@@ -90,9 +91,8 @@ Following the spec-first discipline proven on `itty`, with an added bootstrappin
 
 ## 5. Open Questions
 
-1. **`ecall` ergonomics:** Should BIOS/DOS syscalls be invoked via a dedicated compiler intrinsic (zero call overhead) or via tiny top-level `asm fn` wrapper functions?
-2. **Memory-layout & static-data syntax:** Exact syntax for `*=`, emitted data, unemitted BSS, fixed MMIO/DPRAM mappings, and function-local static data.
-3. **`volatile` / MMIO safety:** Whether to support `volatile` pointer types or explicit MMIO load/store builtins (critical for MMIO polling and RP2350 APB write-flush reads if the compiler ever optimizes).
-4. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names).
-5. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
-6. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
+1. **Memory-layout & static-data syntax:** Exact syntax for `*=`, emitted data, unemitted BSS, fixed MMIO/DPRAM mappings, and function-local static data.
+2. **`volatile` / MMIO safety:** Whether to support `volatile` pointer types or explicit MMIO load/store builtins (critical for MMIO polling and RP2350 APB write-flush reads if the compiler ever optimizes).
+3. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names).
+4. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
+5. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
