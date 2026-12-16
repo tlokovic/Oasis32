@@ -27,7 +27,7 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 * **Standard pseudoinstructions:** `li`, `la`, `mv`, `j`, `call`, `ret`, `not`, `neg`, branch helpers (`beqz`, `bnez`, `bltz`, `bgez`, `blez`, `bgtz`, `bgt`, `ble`, `bgtu`, `bleu`), etc., keeping standard RISC-V mnemonic syntax and operand order.
 
 ### 2.2 Syntax Convention (`@` Sigil), Constants & Multi-Pass Resolution
-* **`@` sigil for compiler/assembler constructs & builtins:** All non-instruction directives in the outer assembly/layout layer (`@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@align`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, plus Phase 2 `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`) and all compile-time expression builtins (`@pc`, `@sizeof(T)`, `@zext`, `@sext`, `@trunc`, `@bitcast`, `@ptr_to_u32`, `@u32_to_ptr`) begin with `@`. This eliminates keyword collisions with RISC-V mnemonics or user symbols and visually separates compiler/layout constructs from bare keywords inside `@fn` (and any future user-defined `@constfn` calls).
+* **`@` sigil for compiler/assembler constructs & builtins:** All non-instruction directives in the outer assembly/layout layer (`@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, plus Phase 2 `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`) and all compile-time expression builtins (`@pc`, `@sizeof(T)`, `@zext`, `@sext`, `@trunc`, `@bitcast`, `@ptr_to_u32`, `@u32_to_ptr`) begin with `@`. This eliminates keyword collisions with RISC-V mnemonics or user symbols and visually separates compiler/layout constructs from bare keywords inside `@fn` (and any future user-defined `@constfn` calls).
 * **Distinct scopes vs. labels:**
   * **Scopes (`foo { ... }`)** are strictly namespaces and layout regions (exposing `.start`, `.end`, `.size`, and inner symbols)—they are **not** implicitly integer addresses.
   * **Labels (`label:`)** are point addresses in the byte stream.
@@ -47,9 +47,9 @@ Instead of point-wise global `*=` cursors, memory layout is structured around hi
 * **Anchored vs. floating scopes:**
   * **Anchored scope:** Has a concrete address, either by declaring `start = <expr>` or by being nested directly inside an anchored scope. Within an anchored scope, children lay out contiguously, explicit `start`/`end` gaps zero-fill, and sibling overlap / `end < start` / containment violations are fatal errors. Independent anchored scopes (at top level, or nested inside an unplaced namespace scope) occupy independent address spaces and may appear in any order or overlap freely.
   * **Floating scope:** A top-level scope (or child of a floating scope) with no explicit `start`. It is location-agnostic and cannot be referenced in `@output` until pulled into an anchored scope via `@place`. A floating scope that is `@place`d may not contain anchored children (scopes containing anchored children act as pure namespaces).
-* **Optional `start`, `end`, and `@align`:**
+* **Optional `@start`, `@end`, and `@align`:**
   * Every scope exposes `.start`, `.end`, and `.size` (defaulting to the enclosing `pc` before and after its content).
-  * Optional `start = <expr>` (first statement) zero-pads forward to `<expr>` within an enclosing scope (or sets the base address of a top-level anchored scope). Optional `end = <expr>` (last statement) zero-pads trailing space up to `<expr>` and enforces an automatic overflow check (`pc <= end`).
+  * Optional `@start <expr>` (first statement) zero-pads forward to `<expr>` within an enclosing scope (or sets the base address of a top-level anchored scope). Optional `@end <expr>` (last statement) zero-pads trailing space up to `<expr>` and enforces an automatic overflow check (`pc <= end`).
   * `@align <n>` aligns `pc` to arbitrary power-of-two boundaries (2, 4, 16, 256 bytes, etc.), including RISC-V instruction alignment when code follows intermingled odd-length data.
 * **Singleton `@place` (binds address, preserves lexical path):**
   * `@place <floating_scope>` pulls a floating scope into the enclosing scope at the current `pc` (anchoring it if the enclosing scope is anchored, or composing it into a larger floating scope otherwise).
@@ -191,10 +191,42 @@ Not required for v1, but worth keeping the grammar clean for: **pure functional,
 
 ---
 
-## 8. Open Questions & Design Gotchas
+## 8. Syntax Decisions (Checkpoint)
+
+### 8.1 Decided — Phase 1 (Shared Lexical & Outer Assembler Layer)
+1. **Comments & terminators:** `//` line comments and `/* ... */` block comments everywhere. Outer assembly statements are newline-terminated (optional `;` for multiple items on one line); inner `@fn` statements are `;`-terminated (newline-insensitive).
+2. **Encoding, literals & data directives:**
+   * `.mw` source files use **CP437** encoding.
+   * Numeric literals (decimal, hex, binary) and string literals (including escape sequences) follow **`itty`'s** syntax; char literals follow the same escape rules with `\'` instead of `\"`.
+   * Anonymous numeric data: `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32` (numeric values only).
+   * Anonymous string data: `@text "..."` (no `@textz`; users include `\0` explicitly when NUL termination is wanted).
+   * Zero-fill / space reservation: `@fill <count> <byte>` (e.g., `@fill 500 0`).
+3. **Scope bounds:** `@start <expr>` and `@end <expr>` (consistent `@` prefix across all outer directives; `foo.start`, `foo.end`, `foo.size` remain scope properties).
+4. **Width control (`RV32C` suppression):** Block-scoped `@norvc { ... }` (auto-restores on `}`).
+5. **Scoped path separator:** **`::`** for compile-time scope/namespace paths (`foo::bar`, `strings::len(...)`, `vram::ctrl.flags`) and **`.`** for runtime struct fields and properties (tentative; open to revisiting).
+6. **`@tmpl` parameters:** Untyped parameters (`@tmpl oaex_file(app, entry)`), checked at `@place` instantiation; accepts integer expressions, strings, and scope references.
+7. **RISC-V instructions:** Standard `gas` operand order and ABI/x register names (`addi rd, rs1, imm`, `lw rd, offset(rs1)`), supporting full assembly-time expressions including parenthesized expressions (`(BASE + 4)(s0)`, `addi t0, t1, (A + B) * 2`).
+
+### 8.2 Decided — Phase 2 (Embedded Function & Type Layer)
+1. **Type spelling:** Prefix pointers (`*u8`, `**u8`, `*VideoCtrl`), Rust fixed-size arrays (`[u8; 512]`, `[u8; _]` for length-inferred string arrays), and omitted return type for void functions (`@fn init(x: u32) { ... }`; `void` used only for `*void`).
+2. **`@struct` & `@static`:**
+   * `@struct` fields are comma-separated (trailing comma allowed): `@struct DirEntry { name: [u8; 32], size: u32, flags: u8 }`.
+   * `@static` keeps byte arrays vs. pointers explicit (`@static msg: [u8; _] = "hi\0"` emits bytes inline; `@static p: *u8 = ...` emits a 4-byte pointer). Omitted initializers zero-fill in emitted scopes and reserve space in virtual scopes.
+   * Struct initializers: spec both **default field initializers in `@struct` definitions** and **struct instance literals** (Rust-style) upfront, even if implemented incrementally.
+3. **Statements & control flow inside `@fn`:**
+   * `let` is **mutable by default** (`const` for compile-time constants); `: Type` is optional when the RHS has a concrete type, required for untyped literals/constants.
+   * Conditionals & loops: `if`/`else`, `while`, `loop`, `break`/`continue`, **C-style `for`** (`for let i: u32 = 0; i < n; i += 1 { ... }`), compound assignment (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`; no `++`/`--`), and **non-fallthrough integer `match`** (`match expr { 0 => { ... }, _ => { ... } }`).
+
+### 8.3 Remaining Syntax Questions (3 Left)
+1. **Pointers, indexing, `null`, and struct field access:** Auto-deref `p.field` on struct pointers (eliminating C's `.` vs. `->`), `p[i]` / `p + offset` index types (`u32`/`i32` scaled by `@sizeof(T)`), and untyped `null` pointer literal.
+2. **Operators & `@` conversion builtins:** Logical `!` vs. bitwise `~`, short-circuiting `&&`/`||`, and exact builtin spelling (`@trunc(u8, x)` / `@zext(u32, b)` / `@u32_to_ptr(*u8, addr)` vs. type-in-name `@trunc_u8(x)`).
+3. **Function-local static data & string literals inside `@fn`:** String literals as `*u8` in the function's tail pool (deduplicated or per-use? Explicit `\0` vs. auto-NUL?), and syntax for function-local static storage (`@static` vs. bare `static`).
+
+---
+
+## 9. Remaining Architectural Open Questions
 
 1. **`RV32C` and pseudo-instruction relaxation policy:** For v1, should any instruction/pseudo depending on an unresolved forward reference emit a fixed pessimistic 32-bit (or 2-instruction) sequence to guarantee deterministic convergence, or should we support monotonic shrinking across multiple passes for tighter code size?
 2. **`OAFS` in-place `@crc32` patching:** Confirming whether `OAFS` supports seeking back and overwriting 4 bytes in place at Pass-2 `@crc32` fixup offsets cleanly (or whether a temp/buffered pass is needed).
-3. **Exact surface syntax details:** Finalizing comment style, `@static` array/struct initializer syntax, string literal deduplication, conversion builtin names, `.` vs. `::` for scoped paths vs. struct fields, and ergonomic rules for `null`, `ptr[i]`, and `ptr + offset` so strict no-implicit-conversion integer rules don't turn everyday loops into cast soup.
-4. **Codegen strategy (Phase 2):** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, or step directly to a slightly smarter tree-walk evaluator (a small `t0–t5` expression register stack spilling only on overflow/calls, plus pinning the first few non-address-taken locals in `s1–s9`)—which adds modest compiler complexity while cutting code size significantly if targeting DOS's 64 KB budget.
-5. **Error recovery & non-local exit:** Whether programs rely purely on return codes + a future `DOS_SYS_EXIT(code)` syscall (currently DOS executables exit only by returning from `_start`; adding `DOS_SYS_EXIT` would let deeply nested recursive-descent parsers or error handlers abort cleanly without manual stack unwinding) rather than any language-level unwinding.
+3. **Codegen strategy (Phase 2):** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, or step directly to a slightly smarter tree-walk evaluator (a small `t0–t5` expression register stack spilling only on overflow/calls, plus pinning the first few non-address-taken locals in `s1–s9`)—which adds modest compiler complexity while cutting code size significantly if targeting DOS's 64 KB budget.
+4. **Error recovery & non-local exit:** Whether programs rely purely on return codes + a future `DOS_SYS_EXIT(code)` syscall (currently DOS executables exit only by returning from `_start`; adding `DOS_SYS_EXIT` would let deeply nested recursive-descent parsers or error handlers abort cleanly without manual stack unwinding) rather than any language-level unwinding.
