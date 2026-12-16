@@ -18,7 +18,7 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 ## 2. Core Architectural Approach
 
 ### 2.1 Two-Stage Pipeline (`Midway -> Native Assembler`)
-Midway compiles `.mw` source into assembly text (`.s`) and delegates instruction encoding, multi-pass address resolution, sparse/BSS/`!pseudopc` layout, and `"OAEX"`/`"OA32"`/raw binary packaging to the native assembler ([`NativeAssembler.md`](NativeAssembler.md)).
+Midway compiles `.mw` source into assembly text (`.s`) and delegates instruction encoding, multi-pass address resolution, scoped-block / `place` / `displace` / `output` layout, and `"OAEX"`/`"OA32"`/raw binary packaging to the native assembler ([`NativeAssembler.md`](NativeAssembler.md)).
 
 * **Whole-program compilation (no `.o` files, no `.h`/`.mw` split, no forward declarations):** Midway traverses the full program in two streaming passes over the DFS module graph:
   1. **Pass 0 (Signature & symbol scan):** Walks all imported/injected files, records constants, global data types, and function/`asm` signatures, and skips function bodies.
@@ -26,14 +26,17 @@ Midway compiles `.mw` source into assembly text (`.s`) and delegates instruction
 * **Small, streaming compiler:** RAM holds only the global symbol/signature table, visited-import set, and the current function's locals—no whole-program AST is required in the 392 KB TPA.
 * **Inspectable output:** Generated `.s` files can be read directly on Oasis32 (e.g., in `ed`) to debug codegen or inspect generated instruction sequences.
 
-### 2.2 Outer Layer: Whole-Program Assembler Stream
-Outside of functions, a `.mw` program behaves like a whole-program assembler:
-* Explicit origin/location control (`*=` concept).
-* **Multi-file composition (`import` and `inject`):** Shares the same two directives as the native assembler ([`NativeAssembler.md`](NativeAssembler.md#24-multi-file-composition-import-and-inject))—`import "foo.mw"` for at-most-once DFS module loading (deduplicated by normalized path), and `inject "bar.inj"` for verbatim splicing right at `*`. *(Midway performs `import`/`inject` traversal itself for `.mw` sources during Pass 0 and Pass 1 and emits a flattened `.s` stream; the assembler provides the same directives for standalone assembly or raw `.s` files.)*
-* **Layout hygiene for imported modules:** Shared hardware/MMIO/DPRAM definition modules should map fixed addresses using unemitted/scoped address declarations rather than mutating the caller's active `*=` code-emission pointer.
-* Static/persistent ("heap") data is declared directly in the stream (bytes, words, strings, buffers, unemitted BSS, or fixed-address hardware/RAM symbols) and referenced by symbol name.
-* Declaring a function means **"emit this function's code here"** at the current `*` position.
-* The programmer remains explicitly aware of Oasis32's memory map and BIOS/DOS constraints.
+### 2.2 Outer Layer: Scoped-Block Layout & Program Stream
+Outside of functions, `.mw` uses the native assembler's **scoped-block layout model** ([`NativeAssembler.md`](NativeAssembler.md#23-scoped-block-memory-layout-place-displace--virtual-regions)):
+* **Hierarchical layout blocks & lexical namespaces:** Every `{ ... }` block is both a layout region (with optional `start = <expr>`, `end = <expr>`, `align`, `.start`/`.end`/`.size`, and assembly-time variables like `x = 10 + pc()`) and a lexical namespace (`foo.bar`). Anonymous `{ ... }` blocks hide inner names.
+* **Anchored vs. floating scopes & singleton `place`:**
+  * Libraries define top-level **floating scopes** (no `start`), while the entry module anchors memory regions (`app: { start = 0x2001_0000; ... }`) and pulls floating scopes in via **`place`** (at most once).
+  * `place` binds a floating scope's address **without changing its lexical path**, so libraries can reference each other by fixed module paths (`strings.len`) independently of final memory layout. Unplaced floating scopes are simply not emitted.
+* **1-level `displace`:** Stages an anchored scope physically inside another scope while assembling it for its logical `start`, exposing `<scope>.logical.*` and `<scope>.effective.*` outside (bare names inside the displaced scope resolve to logical addresses).
+* **Virtual / unemitted regions:** Top-level anchored scopes omitted from `output` (such as `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, or tail `bss`) incur zero emitted bytes and zero runtime cost, while providing typed symbols, assembly-time variables, and compile-time size/overflow checks.
+* **Explicit `output` block:** A single `output "<outfile>" <FORMAT> { entry = <expr>; <scope1>; ... }` block chooses which disjoint anchored scopes are packaged into the final binary.
+* **Multi-file composition (`import` and `inject`):** `import "foo.mw"` for at-most-once DFS module loading (deduplicated by normalized path), and `inject "bar.inj"` for verbatim splicing right at the current position. *(Midway performs `import`/`inject` traversal itself for `.mw` sources during Pass 0 and Pass 1 and emits a flattened `.s` stream; the assembler provides the same directives for standalone assembly or raw `.s` files.)*
+* Static/persistent ("heap") data and functions are emitted directly inside their enclosing block at the current `pc`. The programmer remains explicitly aware of Oasis32's memory map and BIOS/DOS constraints.
 
 ### 2.3 Inner Layer: Structured, Statically Typed Functions
 Inside a function, code is written in a structured, Rust-flavored LL(1) language (`fn`, `struct`, `type`, `let`, `name: Type`) rather than raw instructions:
@@ -91,8 +94,8 @@ Following the spec-first discipline proven on `itty`, with an added bootstrappin
 
 ## 5. Open Questions
 
-1. **Memory-layout & static-data syntax:** Exact syntax for `*=`, emitted data, unemitted BSS, fixed MMIO/DPRAM mappings, and function-local static data.
+1. **Static data initialization & syntax:** Typed static declarations vs. raw `.byte`/`.word` inside blocks, string literal deduplication, and whether unemitted BSS is caller-zeroed vs. loader-zeroed (if `"OAEX"`/`"OA32"` are extended).
 2. **`volatile` / MMIO safety:** Whether to support `volatile` pointer types or explicit MMIO load/store builtins (critical for MMIO polling and RP2350 APB write-flush reads if the compiler ever optimizes).
-3. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names).
+3. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names, and `.` vs. `::` for scoped paths vs. struct fields).
 4. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
 5. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.

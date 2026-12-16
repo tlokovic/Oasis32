@@ -22,29 +22,47 @@
 ### 2.2 Multi-Pass Symbol Resolution & Basic Assembly-Time Expressions
 * **Forward and backward references:** Labels for functions, branch targets, and data may be referenced before or after their definition anywhere in the program.
 * **Basic assembly-time integer expressions:** Support integer arithmetic (`+`, `-`, `*`, `/`), bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), unary negation, parentheses, and symbol-offset calculations (e.g., `end - start`, `BASE + OFFSET`) for constants, table sizes, and layout math.
-  * *Pass-1 rule:* Layout-affecting expressions (`*=`, unemitted/BSS sizes, alignment) must resolve on Pass 1 (constants and backward references only), while instruction immediates and emitted data values may reference forward symbols.
-* **Scoped / local labels:** A lightweight mechanism for local branch targets (e.g., per-function/local labels cleared at each global label) so Midway can generate loop and conditional labels without bloating the global symbol table in RAM.
+  * *Pass-1 rule:* Layout-affecting expressions (`start =`, `end =`, `align`, buffer sizes) must resolve on Pass 1 (constants and backward references only), while instruction immediates and emitted data values may reference forward symbols.
+* **Assembly-time variables:** Non-layout-generating named values intermixed with code/data inside scopes (e.g., `x = 10 + pc()`), accessible outside via qualified scope paths (`foo.x`).
+* **Hierarchical lexical scopes:** Every `{ ... }` layout block is also a lexical namespace (see §2.3). Pass 1 records every symbol under its fully qualified scope path; Pass 2 resolves unqualified names by walking outward up the active scope stack, ensuring stable forward-reference shadowing. Anonymous `{ ... }` scopes hide their inner names from outside.
 * **Deterministic convergence:** Variable-width `RV32IMAC` instructions and multi-instruction pseudos (`li`, `la`, `call`) must not oscillate in size across passes.
 
-### 2.3 Memory Layout, Emitted Data & Sparse/Unemitted Regions
-* **Explicit origin / location counter (`*=` concept):** Place code and data at explicit addresses within Oasis32's flat address space.
-* **Alignment control:** Align the location counter to arbitrary power-of-two boundaries (2, 4, 16, 256 bytes, etc.), including ensuring RISC-V instruction alignment (2- or 4-byte) when code follows intermingled odd-length data.
-* **Emitted static data:** Emit bytes, halfwords, words, NUL-terminated and raw strings, and zero-filled/repeated padding into the output image.
-* **Unemitted / BSS / fixed-address regions:** Define symbols and reserve storage at arbitrary addresses *without* emitting bytes into the output binary. This is required for:
-  * Large uninitialized scratch buffers (BSS) in DOS executables so binaries on `OAFS` do not bloat with zeros.
-  * Disjoint hardware/RAM regions in BIOS/OS builds (e.g., Flash code at `0x1000_0000` referencing mutable driver state in USB DPRAM at `0x5010_0000`, Scratchpad Banks 8/9 at `0x2008_0000`, or fixed MMIO/VRAM addresses).
-* **Separate emit address vs. execution address (ACME `!pseudopc` concept):** Assemble a block of code/data so its internal labels and PC-relative references resolve for a runtime destination address while its bytes are emitted inline at the current output address (e.g., DOS's VRAM boot trampoline copied to `0x2007_E440`).
+### 2.3 Scoped-Block Memory Layout, `place`, `displace` & Virtual Regions
+Instead of point-wise global `*=` cursors, memory layout is structured around hierarchical **layout blocks (scopes)** (`{ ... }`), which act simultaneously as layout regions and lexical namespaces:
+* **Anchored vs. floating scopes:**
+  * **Anchored scope:** Has a concrete address, either by declaring `start = <expr>` or by being nested directly inside an anchored scope. Within an anchored scope, children lay out contiguously, explicit `start`/`end` gaps zero-fill, and sibling overlap / `end < start` / containment violations are fatal errors. Independent anchored scopes (at top level, or nested inside an unplaced namespace scope) occupy independent address spaces and may appear in any order or overlap freely.
+  * **Floating scope:** A top-level scope (or child of a floating scope) with no explicit `start`. It is location-agnostic and cannot be referenced in `output` until pulled into an anchored scope via `place`. A floating scope that is `place`d may not contain anchored children (scopes containing anchored children act as pure namespaces).
+* **Optional `start`, `end`, and `align`:**
+  * Every scope exposes `.start`, `.end`, and `.size` (defaulting to the enclosing `pc` before and after its content).
+  * Optional `start = <expr>` (first statement) zero-pads forward to `<expr>` within an enclosing scope (or sets the base address of a top-level anchored scope). Optional `end = <expr>` (last statement) zero-pads trailing space up to `<expr>` and enforces an automatic overflow check (`pc <= end`).
+  * Alignment control (`align <n>`) aligns `pc` to arbitrary power-of-two boundaries (2, 4, 16, 256 bytes, etc.), including RISC-V instruction alignment when code follows intermingled odd-length data.
+* **Singleton `place` (binds address, preserves lexical path):**
+  * `place <floating_scope>` pulls a floating scope into the enclosing scope at the current `pc` (anchoring it if the enclosing scope is anchored, or composing it into a larger floating scope otherwise).
+  * A named floating scope may be `place`d **at most once**, and `place` binds its address **without changing its lexical path** (`strings.len` remains `strings.len` regardless of where `main` places `strings`). Unplaced floating scopes are simply not emitted. (To stamp out multiple copies of a fragment, use `inject` inside distinct scopes.)
+* **1-level `displace` (staging an anchored scope elsewhere):**
+  * `displace <anchored_scope>` (at most once) emits an anchored scope's bytes physically at the enclosing scope's current `pc` with no padding, while assembling its code and internal references as if starting at its declared `start` ("logical" address).
+  * Inside the displaced scope, bare references to its own labels resolve to their **logical** ("as-if") addresses; references to outside symbols resolve normally.
+  * Outside code explicitly distinguishes the two views via `<scope>.logical.<sym>` (execution address) and `<scope>.effective.<sym>` (staged load address), including `.start` and `.end` on each view.
+* **Virtual / unemitted regions (BSS, VRAM, DPRAM, MMIO):**
+  * Defining an anchored scope does **not** automatically emit it into the output file. Top-level anchored scopes omitted from `output` (e.g., `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, Scratchpad Banks 8/9, or tail `bss` starting at `app.end`) act as zero-cost virtual regions with full label, assembly-time variable, and overflow-check support.
+* **Emitted static data:** Emit bytes, halfwords, words, NUL-terminated and raw strings, and zero-filled/repeated padding into the current scope.
+* **Streaming note for `place`/`displace`:** On `OAFS`, the assembler records each scope's `(file_id, file_offset)` during initial scan and seeks/re-streams the scope's source inline when `place` or `displace` is encountered, keeping RAM usage flat without an in-RAM AST.
 
 ### 2.4 Multi-File Composition (`import` and `inject`)
-* **`import "<path>"` (at-most-once):** Predictable DFS module inclusion, deduplicated by normalized path so shared libraries, ABI constants, and hardware definitions are emitted at most once in diamond dependency graphs.
-* **`inject "<path>"` (verbatim):** Unconditionally splices the target file's contents right at the current `*` position (with a max nesting depth guard to catch cycles), for repeatable data tables or assembly fragments.
+* **`import "<path>"` (at-most-once):** Predictable DFS module inclusion, deduplicated by normalized path so shared libraries, ABI constants, and hardware definitions are loaded at most once in diamond dependency graphs.
+* **`inject "<path>"` (verbatim):** Unconditionally splices the target file's contents right at the current position (with a max nesting depth guard to catch cycles), for repeatable data tables or assembly fragments.
 * *(Optional/future: binary inclusion such as `incbin` for splicing raw assets like fonts or bitmaps directly into the output stream.)*
 
-### 2.5 Output Packaging
-Direct generation of Oasis32's binary formats without an external linker or post-processor:
-* **DOS executable (`"OAEX"`):** 32-byte header (`load_addr`, `entry_addr`, `payload_size`, IEEE 802.3 CRC-32) + contiguous payload.
-* **Boot image (`"OA32"`):** 32-byte header + contiguous payload.
-* **Raw flat binary:** Headerless byte stream (for Flash/BIOS images or raw data artifacts).
+### 2.5 Output Packaging (`output`)
+Exactly one `output` block appears across the whole program (typically in the entry module), explicitly selecting which anchored scopes to assemble into the final binary:
+* Syntax shape: `output "<outfile>" <FORMAT> { entry = <expr>; <scope1>; <scope2>; ... }`
+* All listed scopes must be **anchored** and **pairwise disjoint** (any order, gaps allowed).
+* Format-specific metadata (such as `entry = <expr>` for `"OAEX"` and `"OA32"`) is expressed as assembly-time variables inside the `output` block, able to reference labels or variables from any scope.
+* Target formats:
+  * **DOS executable (`"OAEX"`):** 32-byte header (`load_addr`, `entry_addr`, `payload_size`, IEEE 802.3 CRC-32) + payload.
+  * **Boot image (`"OA32"`):** 32-byte header + payload.
+  * **Raw flat binary:** Headerless byte stream (for Flash/BIOS images or raw data artifacts).
+  * *(Future format note: `"OAEX"` and `"OA32"` v1 describe a single contiguous payload; the `output` model naturally scales if those formats are later extended to support multiple disjoint segments and loader-zeroed BSS regions.)*
 
 ### 2.6 On-Machine Resource & Diagnostic Requirements
 * **Streaming inputs larger than RAM:** Source files (especially Midway-generated `.s` files) may exceed Oasis32 DOS's 392 KB TPA. The assembler must stream source files from `OAFS` across passes rather than holding full source text in RAM, keeping only the symbol table (and any constants/macros) resident in RAM.
@@ -57,7 +75,7 @@ Direct generation of Oasis32's binary formats without an external linker or post
 Following the discipline that worked well for `itty`—augmented with an independent ISA oracle:
 
 1. **Spec first**, then **data-driven compliance tests** (source snippets -> expected hex bytes, plus negative error cases).
-2. **Python reference implementation (host):** Implements the full assembler spec (~600–1,000 lines), validating syntax, expressions, `*=` / BSS / `!pseudopc` layout, and `"OAEX"`/`"OA32"` headers + CRC-32.
+2. **Python reference implementation (host):** Implements the full assembler spec (~600–1,000 lines), validating syntax, expressions, scoped-block / `place` / `displace` / `output` layout, and `"OAEX"`/`"OA32"` headers + CRC-32.
    * **GNU `gas` as ISA oracle:** Verify the Python assembler's RV32IMAC instruction encodings, scrambled `RV32C` bit-fields, `lui`/`auipc` + `addi` `+0x800` rounding, and branch/jump ranges bit-for-bit against host `riscv32-unknown-elf-as` so spec-reading bugs cannot propagate into both implementations.
    * **Host cross-assembler bonus:** The Python implementation doubles as a host cross-assembler in our native syntax and produces bit-for-bit golden binaries for testing the Oasis32 build.
 3. **Oasis32 native implementation:** Decompose pure modules (lexer, expression evaluator, symbol table, encoders, CRC-32) for fast RAM-only unit tests (`disks/test_suite`), then validate end-to-end against the data-driven suite and golden outputs from the Python reference implementation.
@@ -66,10 +84,9 @@ Following the discipline that worked well for `itty`—augmented with an indepen
 
 ## 4. Open Questions
 
-1. **Syntax family:** Should directives and syntax follow GNU `gas` conventions (familiar from existing Oasis32 `.S` files) or an ACME-style syntax (`*=`, `!byte`, `!pseudopc`), or a minimal hybrid?
+1. **Directive & expression syntax details:** Exact spelling for data directives (`.byte`/`.word` vs. keyword forms), comment style, and `pc()` expression syntax.
 2. **`RV32C` and pseudo-instruction relaxation policy:** For v1, should any instruction/pseudo depending on an unresolved forward reference emit a fixed pessimistic 32-bit (or 2-instruction) sequence to guarantee 2-pass convergence, or should we support monotonic shrinking across multiple passes for tighter code size?
-3. **Contiguous vs. sparse `*=` semantics:** When `*=` jumps forward in an emitted region, should that emit zero padding, be rejected as an error, or require an explicit directive to switch between emitted output and unemitted/BSS/fixed-address declarations?
-4. **Target format & header declaration:** Should output format (`"OAEX"`, `"OA32"`, raw), `load_addr`, and `entry_addr` be declared via source directives, CLI flags, or a combination (e.g., source directives with CLI override)?
-5. **Macros:** Does the assembler need a macro facility if Midway handles higher-level abstractions, or are simple text/parameterized macros still worthwhile for standalone assembly?
-6. **Source-line mapping for Midway:** Should the assembler support a lightweight line-marker directive (e.g., `.line` / source file + line) so errors in Midway-emitted `.s` files can point back to the originating `.mw` line?
-7. **`OAFS` header patching:** How Pass 2 writes the 32-byte `"OAEX"`/`"OA32"` header once the final payload CRC-32 is known (in-place seek/overwrite of byte 0 on `OAFS` vs. temp/buffered output).
+3. **Disjoint segments in `"OAEX"` / `"OA32"`:** Whether v1 rejects multiple disjoint scopes in `"OAEX"`/`"OA32"` `output` blocks (until/unless those formats gain multi-segment + zero-fill support) or zero-fills gaps automatically.
+4. **Macros:** Does the assembler need a macro facility if Midway handles higher-level abstractions, or are simple text/parameterized macros still worthwhile for standalone assembly?
+5. **Source-line mapping for Midway:** Should the assembler support a lightweight line-marker directive (e.g., `.line` / source file + line) so errors in Midway-emitted `.s` files can point back to the originating `.mw` line?
+6. **`OAFS` header patching:** How Pass 2 writes the 32-byte `"OAEX"`/`"OA32"` header once the final payload CRC-32 is known (in-place seek/overwrite of byte 0 on `OAFS` vs. temp/buffered output).
