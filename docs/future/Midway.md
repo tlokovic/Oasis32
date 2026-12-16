@@ -2,6 +2,8 @@
 
 **Role:** A whole-program `RV32IMAC_Zifencei` assembler with an embedded, statically typed, Rust-flavored function language. Midway combines the explicit memory-layout control and raw instruction expression of an assembler with structured functions, static types/structs, and automated stack/ABI management—running natively under Oasis32 DOS as well as on the host.
 
+**Authoritative Specification:** [`MidwaySpec.md`](MidwaySpec.md) (v0.3) is the formal language specification; this document captures architecture rationale, Oasis32 stack fit, TPA/OAFS resource sizing, and development/bootstrapping strategy.
+
 Midway is designed as **one unified language and tool**, built in two phases:
 * **Phase 1 (Assembler & Layout Core):** Full `RV32IMAC_Zifencei` assembly, scoped-block memory layout, `@place`/`@displace`/`@tmpl`, `@const` expressions, `@crc32`, `@output`, and `@import`/`@inject`.
 * **Phase 2 (Embedded Function & Type Layer):** `@fn`, `@asm_fn`, `@struct`, `@type`, and `@static` integrated directly into the same outer syntax, scope stack, and symbol table.
@@ -200,10 +202,10 @@ Not required for v1, but worth keeping the grammar clean for: **pure functional,
    * Numeric literals (decimal, hex, binary) and string literals (including escape sequences) follow **`itty`'s** syntax; char literals follow the same escape rules with `\'` instead of `\"`.
    * Anonymous numeric data: `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32` (numeric values only).
    * Anonymous string data: `@text "..."` (no `@textz`; users include `\0` explicitly when NUL termination is wanted).
-   * Zero-fill / space reservation: `@fill <count> <byte>` (e.g., `@fill 500 0`).
-3. **Scope bounds:** `@start <expr>` and `@end <expr>` (consistent `@` prefix across all outer directives; `foo.start`, `foo.end`, `foo.size` remain scope properties).
-4. **Width control (`RV32C` suppression):** Block-scoped `@norvc { ... }` (auto-restores on `}`).
-5. **Scoped path separator:** **`::`** for compile-time scope/namespace paths (`foo::bar`, `strings::len(...)`, `vram::ctrl.flags`) and **`.`** for runtime struct fields and properties (tentative; open to revisiting).
+   * Zero-fill / space reservation: `@fill <count>, <byte>` (e.g., `@fill 500, 0`).
+3. **Scope bounds:** `@start <expr>` and `@end <expr>` (consistent `@` prefix across all outer directives; `foo::start`, `foo::end`, `foo::size` remain compile-time scope properties).
+4. **Width control (`RV32C` suppression):** Block-scoped `@norvc { ... }` (auto-restores on `}`; does not create a lexical scope).
+5. **Scoped path separator:** **`::`** for all compile-time scope paths and properties (`foo::bar`, `foo::start`, `dos::deployed::tramp::staged::start`, `strings::len(...)`, `vram::ctrl`) and **`.`** strictly for runtime struct fields (`vram::ctrl.flags`, `p.next`).
 6. **`@tmpl` parameters:** Untyped parameters (`@tmpl oaex_file(app, entry)`), checked at `@place` instantiation; accepts integer expressions, strings, and scope references.
 7. **RISC-V instructions:** Standard `gas` operand order and ABI/x register names (`addi rd, rs1, imm`, `lw rd, offset(rs1)`), supporting full assembly-time expressions including parenthesized expressions (`(BASE + 4)(s0)`, `addi t0, t1, (A + B) * 2`).
 
