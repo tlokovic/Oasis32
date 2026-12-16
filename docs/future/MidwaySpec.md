@@ -1,4 +1,4 @@
-# Midway Language Specification (Draft v0.1)
+# Midway Language Specification (Draft v0.2)
 
 Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler with an embedded, statically typed function language. This specification defines the complete language across **Phase 1** (assembler and scoped-block layout core) and **Phase 2** (embedded `@fn`, `@asm_fn`, `@struct`, `@type`, and `@static` layer).
 
@@ -111,7 +111,7 @@ Every `{ ... }` layout block is simultaneously a **layout region** and a **lexic
 ```
 * Incorporates a named floating scope at the enclosing scope's current `pc` (anchoring it if the enclosing scope is anchored, or composing it into a larger floating scope otherwise).
 * **At-most-once & path-preserving:** Each named floating scope may be `@place`d at most once, and `@place` binds its address **without changing its lexical path** (e.g., `strings::len` remains `strings::len` regardless of where `main` places `strings`).
-* Unplaced floating scopes are not emitted.
+* Unplaced floating scopes are not emitted. Referencing a symbol inside an unplaced floating scope (from assembly or `@fn`) is a Pass-2 fatal error.
 
 ### 5.2 Scope Templates (`@tmpl`)
 ```text
@@ -125,22 +125,23 @@ Instantiated inside any scope via `@place`:
 inst @place name(arg1, arg2, ...)     // named instantiation (accessible via inst::...)
 ```
 * Parameters are untyped and checked upon instantiation; arguments may be compile-time integer expressions, string literals, or scope references.
+* A `@tmpl` is always **floating** (it may not declare `@start` directly; the enclosing scope controls anchoring).
 * Unlike singleton floating scopes, a `@tmpl` may be instantiated multiple times.
 * Arguments are evaluated in the **caller's** lexical scope before entering the template body.
 
-### 5.3 Nested `@displace` (`.deployed` and `.staged`)
+### 5.3 Nested `@displace` (`::deployed` and `::staged`)
 ```text
-@displace <anchored_scope_path>       // at-most-once anonymous displace
-d @displace <anchored_scope_path>     // named displace (allows multiple stagings)
+@displace <anchored_scope_path>       // anonymous displace (emits bytes; no staged view)
+d @displace <anchored_scope_path>     // named displace (exposes d::deployed and d::staged)
 ```
 * Emits `<anchored_scope>`'s bytes physically at the enclosing scope's current `pc` with **no padding**, while assembling its code and internal references as if starting at its declared `@start` (**deployed** address).
+* Both anonymous and named `@displace` may be applied to the same anchored scope multiple times (e.g., staging the same `app` into both a `.oasis32-boot` and a `.oasis32-exe` output).
 * **Arbitrary nesting depth:** Each active scope frame tracks `{ deployed_start, staged_start, pc }`, where `staged_start` is always in the **immediate enclosing scope's coordinate system**. On exit, `parent.pc += child.size`.
 * **Internal references:** Bare references inside a displaced scope to its own labels resolve to their **deployed** addresses; references to outside symbols resolve normally.
-* **External views:**
-  * For anonymous `@displace s`: `<s_path>::deployed` and `<s_path>::staged`.
-  * For named `d @displace s`: `d::deployed` and `d::staged`.
-  * Each view exposes `::start`, `::end`, `::size`, and inner symbols (`view::sym`), where `staged_sym = staged_start + (deployed_sym - deployed_start)`.
-* **Outer-to-inner monotonicity invariant:** Across nested displaced scopes, valid view chains consist of **zero or more `::deployed`s followed by zero or more `::staged`s — never `::staged` before `::deployed`**:
+* **External views (`::deployed` and `::staged` exist only on named `d @displace` sites):**
+  * The pre-displaced anchored scope `s` itself does **not** expose `::staged` or `::deployed` (it simply exposes its normal deployed addresses `s::start`, `s::size`, `s::sym`).
+  * A named displace site `d @displace s` exposes `d::deployed` and `d::staged`, each with `::start`, `::end`, `::size`, and inner symbols (`view::sym`), where `staged_sym = staged_start + (deployed_sym - deployed_start)`.
+* **Outer-to-inner monotonicity invariant:** Across nested named displaced scopes, valid view chains consist of **zero or more `::deployed`s followed by zero or more `::staged`s — never `::staged` before `::deployed`**:
   * `dos::deployed::tramp::deployed::start` — valid (both deployed).
   * `dos::deployed::tramp::staged::start` — valid (`dos` deployed, `tramp` still staged inside `dos`).
   * `dos::staged::tramp::staged::start` — valid (neither deployed; raw byte offset in `file`).
@@ -246,7 +247,10 @@ Every runtime expression value fits in a single 32-bit register:
 * Fields may be primitives, pointers, function pointers, or fixed-size primitive arrays (with Pass-0 constant lengths).
 * **Layout:** Natural C alignment (1/2/4 B per field; total struct size rounded up to maximum field alignment).
 * **Pointer-only ABI:** Structs may **not** be passed or returned by value, nor assigned wholesale (`s1 = s2`); pass and return `*Struct`.
-* **Initializers:** Fields may declare default compile-time initializers in `@struct`; Rust-style struct literals (`DirEntry { size: 64, .. }` or all-fields specified) populate remaining fields from defaults or zero (see §11, Snag 5).
+* **Initializers:** Fields may declare default compile-time initializers in `@struct`.
+  * `@static s: Cfg` (omitted initializer): applies `@struct` defaults (and zeros for remaining fields) at compile time in emitted scopes; reserves space without emitting bytes in virtual scopes (`vram`, `bss`).
+  * Stack `let s: Cfg;` (omitted initializer): reserves stack space **uninitialized** with zero runtime cost (ideal before passing `&s` as an out-parameter).
+  * Stack `let s = Cfg {};` or `let s = Cfg { flags: 3, .. };`: explicitly emits initialization stores using specified fields + `@struct` defaults (and zero for any remaining fields).
 
 ### 8.3 Typed Static Storage (`@static`)
 ```text
@@ -347,7 +351,7 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
   10. `&&` (short-circuiting on `bool`)
   11. `||` (short-circuiting on `bool`)
 * **RV32IMAC hardware arithmetic semantics:**
-  * Integer `+`, `-`, `*` wrap in two's complement at the operand's width (narrow `u8`/`i8`/`u16`/`i16` values are widened to 32-bit in registers and masked/sign-extended as needed).
+  * Integer `+`, `-`, `*` wrap in two's complement at the **operand's declared width** (`u8`/`i8`/`u16`/`i16` results are masked/sign-extended back to 8 or 16 bits after narrow ALU ops; `u32`/`i32` pay zero extra masking cost).
   * `/` and `%` use RV32M `div`/`divu`/`rem`/`remu` hardware semantics (no trap on divide-by-zero).
   * `<<` and `>>` mask shift counts to the low 5 bits (`shamt & 31`); `>>` is arithmetic (`sra`) on signed types and logical (`srl`) on unsigned types.
 * **String literals inside `@fn`:** Emit NUL-terminated CP437 bytes into the function's tail pool and evaluate to `*u8`.
@@ -358,7 +362,6 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
 
 ```text
 @tmpl oaex_v1_file(app, entry) {
-    @start 0
     @text "OAEX"
     @u32 1
     @u32 app::start
@@ -399,23 +402,9 @@ app {
 }
 
 exe_file {
+    @start 0
     @place oaex_v1_file(app, main::start)
 }
 
 @output "hello.oasis32-exe" exe_file
 ```
-
----
-
-## 11. Remaining Snags, Gaps & Open Spec Details
-
-1. **Struct default initializers on stack `let` locals (§8.2, §9.2):**
-   For `@static s: Cfg` (omitted initializer), emitting `@struct` field defaults into the binary image is clear. Inside `@fn`, should `let s: Cfg;` leave stack memory uninitialized (requiring `let s = Cfg {};` to apply default field initializers), or always emit initialization stores?
-2. **Narrow-integer intermediate arithmetic (`u8`/`i8`/`u16`/`i16`) (§9.4):**
-   Because RV32 has only 32-bit ALU instructions, `a + b` on two `u8`s can exceed 255 in a 32-bit register. Should Midway mask/sign-extend after every narrow ALU op (strict 8/16-bit wraparound) or only on store/comparison/shift-right/division? (Masking after narrow ops is simple and avoids subtle bugs like `u8(200) + u8(100) < u8(50)` behaving unexpectedly.)
-3. **Top-level `@static` visibility inside `@fn` when in a floating scope that is never `@place`d:**
-   If `@fn` references a `@static` or `@fn` in an unplaced floating scope, Pass 2 must emit a clear error ("symbol `foo::bar` lives in unplaced floating scope `foo`").
-4. **Multiple `@displace` of the same anchored scope in one build (§5.3):**
-   Drafted rule: anonymous `@displace app` is at-most-once (`app::staged::*`), while named `d @displace app` may appear multiple times (e.g., building both `.oasis32-boot` and `.oasis32-exe` in one file), with each `d` exposing its own `d::staged::*` and `d::deployed::*`, and `@crc32 d` hashing that specific displaced copy unambiguously.
-5. **`@start` inside `@tmpl` (caught by the §10 example):**
-   In the §10 example, `exe_file { @place oaex_v1_file(app, main::start) }` has `@start 0` *inside* `oaex_v1_file`, while `exe_file` itself has no `@start`! That's a subtle interaction: either `exe_file` declares `@start 0` itself (and `oaex_v1_file` is floating), OR a `@tmpl` placed inside a floating scope can anchor it. Keeping `@start 0` on `exe_file` (so `@tmpl` is always floating) is cleaner and preserves the "floating scopes never contain anchored children" rule!
