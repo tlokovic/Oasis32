@@ -1,103 +1,186 @@
-# Midway (`.mw`) — Medium-Level Language Vision & Open Questions
+# Midway (`.mw`) — Oasis32 Assembler & Embedded Function Language
 
-**Role:** A statically typed, `RV32IMAC`-targeted "medium-level language" for Oasis32 that sits halfway between raw RISC-V assembly and C. Designed to run natively under Oasis32 DOS as part of the self-hosted toolchain alongside the Oasm assembler (see [`Oasm.md`](Oasm.md)).
+**Role:** A whole-program `RV32IMAC_Zifencei` assembler with an embedded, statically typed, Rust-flavored function language. Midway combines the explicit memory-layout control and raw instruction expression of an assembler with structured functions, static types/structs, and automated stack/ABI management—running natively under Oasis32 DOS as well as on the host.
 
----
-
-## 1. Motivation & Goal
-
-Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assembly cross-assembled from a host. While `itty` provides a high-level, garbage-collected language on Oasis32, systems and performance-sensitive software still need direct control over Oasis32's flat memory map, BIOS/DOS ABIs, and binary layout—without the tedium and error-proneness of hand-managing stack frames, register spills, and branch labels.
-
-**Goal:** Provide a small, predictable, self-hostable language that:
-* Keeps **memory layout explicit** (scoped-block whole-program layout, no linker, no ELF, no `malloc` or hidden runtime).
-* Makes **function bodies structured and typed** (lexical scoping, stack locals, static primitive types, structured loops/conditionals, automatic RV32 ILP32 calling convention).
-* Interoperates seamlessly with **raw RISC-V assembly** at the program-stream level so the entire Oasis32 stack—including OS and BIOS code—is in reach.
+Midway is designed as **one unified language and tool**, built in two phases:
+* **Phase 1 (Assembler & Layout Core):** Full `RV32IMAC_Zifencei` assembly, scoped-block memory layout, `@place`/`@displace`/`@tmpl`, `@const` expressions, `@crc32`, `@output`, and `@import`/`@inject`.
+* **Phase 2 (Embedded Function & Type Layer):** `@fn`, `@asm_fn`, `@struct`, `@type`, and `@static` integrated directly into the same outer syntax, scope stack, and symbol table.
 
 ---
 
-## 2. Core Architectural Approach
+## 1. Motivation, Goal & Long-Term Trajectory
 
-### 2.1 Two-Stage Pipeline (`Midway -> Oasm`)
-Midway compiles `.mw` source into Oasm assembly text (`.oasm`) and delegates instruction encoding, multi-pass address resolution, scoped-block / `place` / `tmpl` / `displace` / `.crc32` / `output` layout, and binary emission to Oasm ([`Oasm.md`](Oasm.md)).
+Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assembly cross-assembled from a host (`gas`/`ld`). While `itty` provides a high-level, garbage-collected language on Oasis32, systems and performance-sensitive software still need direct control over Oasis32's flat memory map, BIOS/DOS ABIs, and binary layout—without the tedium and error-proneness of hand-managing stack frames, register spills, and branch labels.
 
-* **Whole-program compilation (no `.o` files, no `.h`/`.mw` split, no forward declarations):** Midway traverses the full program in two streaming passes over the DFS module graph:
-  1. **Pass 0 (Signature & symbol scan):** Walks all imported/injected files, records constants, global data types, and function/`asm` signatures, and skips function bodies.
-  2. **Pass 1 (Codegen):** Walks the same DFS order and emits `.oasm` one function at a time with full whole-program type knowledge.
-* **Small, streaming compiler:** RAM holds only the global symbol/signature table, visited-import set, and the current function's locals—no whole-program AST is required in the 392 KB TPA.
-* **Inspectable output:** Generated `.oasm` files can be read directly on Oasis32 (e.g., in `ed`) to debug codegen or inspect generated instruction sequences.
+* **No ELF, no `.o` files, no linker, no `malloc`:** The entry `.mw` file (plus `@import`/`@inject` dependencies) describes the complete memory map and output artifacts directly.
+* **One mental model:** Keeping the assembler and structured function language unified eliminates syntax drift, `extern` signature duplication, and separate linker/layout files.
+* **Long-term host-toolchain independence:** Once host Midway (Phase 1) is operational, CMake integration allows gradually porting Oasis32's existing `gas`/`ld` codebase (BIOS, DOS, libraries, tests, tools, `itty`) to `.mw`—reducing external host build dependencies toward just CMake/Ninja and Python (paired with a tiny host UF2 packager for RP2350 BIOS flashing).
 
-### 2.2 Outer Layer: Scoped-Block Layout & Program Stream
-Outside of functions, `.mw` uses Oasm's **scoped-block layout model** ([`Oasm.md`](Oasm.md#23-scoped-block-memory-layout-place-displace--virtual-regions)):
-* **Hierarchical layout blocks & lexical namespaces:** Every `{ ... }` block is both a layout region (with optional `start = <expr>`, `end = <expr>`, `align`, `.start`/`.end`/`.size`, and assembly-time variables like `x = 10 + pc()`) and a lexical namespace (`foo.bar`). Anonymous `{ ... }` blocks hide inner names.
-* **Anchored vs. floating scopes & singleton `place`:**
-  * Libraries define top-level **floating scopes** (no `start`), while the entry module anchors memory regions (`app: { start = 0x2001_0000; ... }`) and pulls floating scopes in via **`place`** (at most once).
-  * `place` binds a floating scope's address **without changing its lexical path**, so libraries can reference each other by fixed module paths (`strings.len`) independently of final memory layout. Unplaced floating scopes are simply not emitted.
-* **1-level `displace`:** Stages an anchored scope physically inside another scope while assembling it for its logical `start`, exposing `<scope>.logical.*` and `<scope>.effective.*` outside (bare names inside the displaced scope resolve to logical addresses).
-* **Virtual / unemitted regions:** Top-level anchored scopes omitted from `output` (such as `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, or tail `bss`) incur zero emitted bytes and zero runtime cost, while providing typed symbols, assembly-time variables, and compile-time size/overflow checks.
-* **Explicit, format-agnostic `output` block:** A single `output "<outfile>" { <scope1>; ... }` block concatenates the listed anchored scopes back-to-back into the final binary. File formats (`"OAEX"`, `"OA32"`, and future multi-segment + loader-zeroed BSS formats) are expressed in-language via reusable `tmpl`s and `.crc32` rather than hardcoded in Oasm.
-* **Multi-file composition (`import` and `inject`):** `import "foo.mw"` for at-most-once DFS module loading (deduplicated by normalized path), and `inject "bar.inj"` for verbatim splicing right at the current position. *(Midway performs `import`/`inject` traversal itself for `.mw` sources during Pass 0 and Pass 1 and emits a flattened `.oasm` stream; Oasm provides the same directives for standalone `.oasm` assembly.)*
-* Static/persistent ("heap") data and functions are emitted directly inside their enclosing block at the current `pc`. The programmer remains explicitly aware of Oasis32's memory map and BIOS/DOS constraints.
+---
 
-### 2.3 Inner Layer: Structured, Statically Typed Functions
-Inside a function, code is written in a structured, Rust-flavored LL(1) language (`fn`, `struct`, `type`, `let`, `name: Type`) rather than raw instructions:
-* **Primitive types (RV32IMAC-native, every value fits in one 32-bit register):**
+## 2. Phase 1 — Assembler & Scoped-Block Layout Core
+
+### 2.1 Target ISA & Instruction Control
+* **Full Oasis32 user ISA:** `RV32IMAC_Zifencei` (base 32-bit integer, multiply/divide, atomics if used, compressed 16-bit instructions, and `fence.i`).
+* **System & privileged instructions (for BIOS/OS work):** `ecall`, `mret`, `wfi`, CSR instructions (`csrr`, `csrw`, `csrsi`, `csrci`, `csrrw`, etc.), standard M-mode CSR names (`mstatus`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mtval`), Hazard3 `Xh3irq` CSRs, and architectural hint encodings (e.g., Hazard3 `h3.unblock` / `slt x0, x0, x1`).
+* **Width control:** Ability to suppress compressed (`C`) encodings over a region where hardware requires fixed 4-byte instructions (e.g., the 256-byte-aligned vectored `mtvec` table).
+* **Standard pseudoinstructions:** `li`, `la`, `mv`, `j`, `call`, `ret`, `not`, `neg`, branch helpers (`beqz`, `bnez`, `bltz`, `bgez`, `blez`, `bgtz`, `bgt`, `ble`, `bgtu`, `bleu`), etc., keeping standard RISC-V mnemonic syntax and operand order.
+
+### 2.2 Syntax Convention (`@` Sigil), Constants & Multi-Pass Resolution
+* **`@` sigil for outer directives:** All non-instruction directives in the outer assembly/layout layer begin with `@` (`@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@align`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, plus Phase 2 `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`). This prevents collisions with RISC-V mnemonics or user symbols and visually separates the layout/assembly layer from bare keywords inside `@fn`.
+* **Distinct scopes vs. labels:**
+  * **Scopes (`foo { ... }`)** are strictly namespaces and layout regions (exposing `.start`, `.end`, `.size`, and inner symbols)—they are **not** implicitly integer addresses.
+  * **Labels (`label:`)** are point addresses in the byte stream.
+  * Optional scope names on `@place` and `@displace` use **prefix naming**, mirroring `foo { ... }` (`hdr @place oaex_header(...)`, `d @displace tramp`).
+* **Assembly-time constants (`@const`) & basic expressions:**
+  * Non-layout-generating compile/assembly-time constants intermixed with code/data inside scopes (e.g., `@const x = 10 + pc()`, accessible outside as `foo.x`).
+  * Supports integer arithmetic (`+`, `-`, `*`, `/`), bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), unary negation, parentheses, and symbol/scope math (`end - start`, `BASE + OFFSET`).
+  * **Optional `: Type` (Go-style):** `@const X = <expr>` is an untyped compile-time integer (Phase 1 & Phase 2; inside `@fn`, it behaves like an untyped integer literal that adopts contextual type with compile-time range checking). In Phase 2, `@const P: Type = <expr>` allows explicitly typed constants (including pointers).
+  * **Pass-resolution tiers:**
+    * *Pure constants* (literals, ops, other pure `@const`s, and `sizeof(Struct)` in Phase 2): valid everywhere, including Pass-0 `@struct`/`@static` array bounds.
+    * *Layout constants* (involving `pc()`, `.start`, `.end`, `.size`, `.effective.*`): valid in Pass-1/Pass-2 outer assembly and inside `@fn` expressions; layout-affecting directives (`start =`, `end =`, `@align`, buffer sizes) require Pass-1-resolvable values (constants and backward references only).
+* **Hierarchical lexical scopes:** Every `{ ... }` layout block is also a lexical namespace. Pass 1 records every symbol under its fully qualified scope path; Pass 2 resolves unqualified names by walking outward up the active scope stack, ensuring stable forward-reference shadowing. Anonymous `{ ... }` scopes hide their inner names from outside.
+* **Deterministic convergence:** Variable-width `RV32IMAC` instructions and multi-instruction pseudos (`li`, `la`, `call`) must not oscillate in size across passes.
+
+### 2.3 Scoped-Block Memory Layout, `@place`, `@tmpl`, `@displace` & Virtual Regions
+Instead of point-wise global `*=` cursors, memory layout is structured around hierarchical **layout blocks (scopes)** (`{ ... }`):
+* **Anchored vs. floating scopes:**
+  * **Anchored scope:** Has a concrete address, either by declaring `start = <expr>` or by being nested directly inside an anchored scope. Within an anchored scope, children lay out contiguously, explicit `start`/`end` gaps zero-fill, and sibling overlap / `end < start` / containment violations are fatal errors. Independent anchored scopes (at top level, or nested inside an unplaced namespace scope) occupy independent address spaces and may appear in any order or overlap freely.
+  * **Floating scope:** A top-level scope (or child of a floating scope) with no explicit `start`. It is location-agnostic and cannot be referenced in `@output` until pulled into an anchored scope via `@place`. A floating scope that is `@place`d may not contain anchored children (scopes containing anchored children act as pure namespaces).
+* **Optional `start`, `end`, and `@align`:**
+  * Every scope exposes `.start`, `.end`, and `.size` (defaulting to the enclosing `pc` before and after its content).
+  * Optional `start = <expr>` (first statement) zero-pads forward to `<expr>` within an enclosing scope (or sets the base address of a top-level anchored scope). Optional `end = <expr>` (last statement) zero-pads trailing space up to `<expr>` and enforces an automatic overflow check (`pc <= end`).
+  * `@align <n>` aligns `pc` to arbitrary power-of-two boundaries (2, 4, 16, 256 bytes, etc.), including RISC-V instruction alignment when code follows intermingled odd-length data.
+* **Singleton `@place` (binds address, preserves lexical path):**
+  * `@place <floating_scope>` pulls a floating scope into the enclosing scope at the current `pc` (anchoring it if the enclosing scope is anchored, or composing it into a larger floating scope otherwise).
+  * A named floating scope may be `@place`d **at most once**, and `@place` binds its address **without changing its lexical path** (`strings.len` remains `strings.len` regardless of where `main` places `strings`). Unplaced floating scopes are simply not emitted.
+* **Scope templates (`@tmpl`) — narrow, structured reuse:**
+  * `@tmpl name(p1, p2, ...) { ... }` defines a parameterized scope body (accepting integer/string/scope arguments) instantiated at `@place` time (`hdr @place name(arg1, arg2)` or anonymous `@place name(...)`).
+  * Unlike syntactic token macros (C `#define` / `gas` `.macro`), `@tmpl` operates strictly at scope-insertion boundaries and cannot splice arbitrary syntax.
+  * Unlike singleton floating scopes, a `@tmpl` may be instantiated multiple times; symbols inside an instantiation live under its prefix name (or are hidden if anonymous).
+* **Nested `@displace` (staging an anchored scope in another coordinate system):**
+  * `@displace <anchored_scope>` (or `d @displace <anchored_scope>`) emits an anchored scope's bytes physically at the enclosing scope's current `pc` with no padding, while assembling its code and internal references as if starting at its declared `start` ("logical" address).
+  * **Arbitrary nesting depth (no extra passes):** Each scope frame tracks `{ logical_start, effective_start, pc }`, where `effective_start` is always in the **immediate enclosing scope's coordinate system**. On closing `}`, the child adds its `size` to `parent.pc`. This cleanly handles multi-level staging (e.g., `file` at `start = 0` -> `@displace dos` at `0x2000_0000` -> `@displace tramp` at `0x2007_E440`), yielding `dos.effective.start` = exact file offset and `tramp.effective.start` = exact RAM source address inside `dos`.
+  * Inside the displaced scope, bare references to its own labels resolve to their **logical** ("as-if") addresses; references to outside symbols resolve normally.
+  * Outside code distinguishes the two views via `<scope>.logical.<sym>` (execution address) and `<scope>.effective.<sym>` (address in the immediate enclosing scope, computed as `effective_start + (sym - logical_start)`), including `.start` and `.end` on each view.
+* **Virtual / unemitted regions (BSS, VRAM, DPRAM, MMIO):**
+  * Defining an anchored scope does **not** automatically emit it into an output file. Top-level anchored scopes omitted from `@output` (e.g., `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, Scratchpad Banks 8/9, or tail `bss` starting at `app.end`) act as zero-cost virtual regions with full label, `@const`, `@static`, and overflow-check support.
+* **Anonymous emitted data & post-assembly `@crc32`:**
+  * Emit unnamed typed values directly into the byte stream via `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32` (replacing `@byte`/`@word`), plus strings and zero-fill/padding.
+  * **`@crc32 <scope[, scope2, ...]>`:** Fixed 4-byte data directive emitting the IEEE 802.3 CRC-32 of one or more emitted scopes, usable anywhere (including inside a `@tmpl`). Works via **reserve + patch-later** with zero extra disk reads:
+    1. Pass 1 advances `pc += 4` and marks target scope(s) for CRC tracking (rejecting self-referential or nested CRCs).
+    2. Pass 2 writes 4 placeholder zero bytes, records `{ patch_file_offset, target_scopes }` in a small fixup list, and feeds bytes emitted for tracked scopes into running 4-byte CRC accumulators.
+    3. At the end of Pass 2, Midway seeks to each `patch_file_offset` and overwrites the 4 bytes with the finalized CRC-32.
+* **Streaming note for `@place`/`@displace`/`@tmpl`:** On `OAFS`, Midway records each scope's `(file_id, file_offset)` during initial scan and seeks/re-streams the scope's source inline when `@place` or `@displace` is encountered (pushing a small parameter-binding frame for `@tmpl`), keeping RAM usage flat without an in-RAM AST.
+
+### 2.4 Multi-File Composition (`@import` and `@inject`)
+* **`@import "<path>"` (at-most-once):** Predictable DFS module inclusion, deduplicated by normalized path so shared libraries, ABI constants, and hardware definitions are loaded at most once in diamond dependency graphs.
+* **`@inject "<path>"` (verbatim):** Unconditionally splices the target file's contents right at the current position (with a max nesting depth guard to catch cycles), for repeatable data tables or assembly fragments.
+* *(Optional/future: binary inclusion such as `@incbin` for splicing raw assets like fonts or bitmaps directly into the output stream.)*
+
+### 2.5 Format-Agnostic Output Packaging (`@output`)
+Instead of hardcoding output format enums or header fields inside Midway, file formats are expressed **in-language** as bytes using `@tmpl`, nested `@displace`, `@crc32`, and virtual scopes:
+* **Syntax shape:** `@output "<outfile>" <anchored_scope>`
+* **One or more `@output` directives** may appear in a program, each writing the emitted bytes of a single anchored scope to `<outfile>` (e.g., emitting both a `.oasis32-boot` and a `.oasis32-exe` from the same build).
+* **In-language Oasis32 formats:**
+  * **DOS executables (`"OAEX"`) & boot images (`"OA32"`):** Expressed as whole-file `@tmpl`s (an anchored scope at `start = 0` emitting the header and `@displace`-ing `app` into the file stream so `app.effective.start` is its exact file offset and `app.logical.start` is its RAM load address).
+  * **Future multi-segment + loader-zeroed BSS formats:** Composed naturally from whole-file/segment `@tmpl`s that `@displace` each LOAD segment into the file scope (automatically yielding exact file offsets via `.effective.start`) while referencing unemitted virtual `bss` scopes' `.start`/`.size` in the segment table.
+  * **Raw flat binary (e.g., BIOS Flash):** Simply `@output "bios.bin" flash`.
+* **RP2350 `.uf2` packaging (host-only):** Because UF2 interleaves a 32-byte header and 224-byte trailer around every 256-byte slice of payload (requiring compile-time loops and byte-slicing) and is only ever needed on the host for USB BOOTSEL flashing (`rp2350-datasheet.pdf §5.5.2–§5.5.3, pp. 365–366, Table 469`), `.uf2` generation stays outside Midway—handled on the host by a small standalone packager (~30-line `bin2uf2.py`) or `picotool` consuming Midway's raw Flash binary.
+
+---
+
+## 3. Phase 2 — Embedded Structured Function & Type Layer
+
+### 3.1 Whole-Program 3-Pass Streaming Compilation
+No `.o` files, no `.h`/`.mw` split, and no forward declarations. Midway traverses the full DFS module graph in three streaming passes:
+1. **Pass 0 (Signature & type scan):** Walks all `@import`/`@inject` files, records pure `@const`s, `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures—**skipping `@fn` bodies completely**.
+2. **Pass 1 (Layout & sizing):** Resolves scopes, `start`/`end`, `@align`, `@place`/`@displace`, layout `@const`s, and compiles `@fn` bodies to determine their exact instruction byte sizes (using fixed worst-case widths for unresolved forward references so sizes never oscillate).
+3. **Pass 2 (Emission & `@crc32` patch):** Emits final machine code and static data directly to `@output` files, then patches `@crc32` fixups.
+* **Inspectability:** An optional `--emit-asm` / disassembly debug flag can dump the expanded RV32 instructions generated for `@fn` bodies for on-machine inspection in `ed`.
+
+### 3.2 Types, Conversions & Structs
+Inside `@fn`, code is written in a structured, Rust-flavored LL(1) language with bare keywords (`let`, `const`, `if`, `else`, `while`, `for`, `return`):
+* **Primitive types (RV32IMAC-native, every runtime value fits in one 32-bit register):**
   * Integers: `u8`, `i8`, `u16`, `i16`, `u32`, `i32` (no `f32`/`f64`, no `i64`/`u64` in v1).
-  * `bool` (1 B, `0`/`1`, result of comparisons/logical ops), `void` (return type / untyped pointer).
-  * Pointers (`*T`) and named **function-signature types** (e.g., `type EntryFn = fn(u32, **u8) -> i32`) for function pointers / indirect calls (`jalr`).
-* **No implicit conversions:** Operators require matching operand types. Explicit, semantically named conversion builtins make intent clear (`zext`, `sext`, `trunc`, same-width `as_signed`/`as_unsigned` or `bitcast`, and `ptr_to_u32`/`u32_to_ptr`). Untyped integer literals adopt their contextual type with compile-time range checking.
-* **Flat C-style structs:** Support primitive fields, pointers to primitives/structs, and fixed-size primitive arrays, with natural C alignment (1/2/4 bytes). **Pass and return structs by pointer only** (no struct-by-value) so every runtime expression value remains a single 32-bit register.
-* **Lexical scoping and automatic stack locals:** The compiler manages prologue/epilogue, stack frame layout, and local variable storage.
-* **Structured control flow:** `if`/`else`, `while`, `for`, `return` (no `goto`, no jumping into or out of the middle of a function).
-* **Strict function boundaries (opaque from outside):** Every Midway function is a distinct region of instructions usable only by calling its entry point under the standard RV32 ILP32 calling convention. Unlike layout scopes, a Midway function does **not** export internal labels, static data, or assembly-time variables for outside dereferencing—anything shared with other code belongs in an enclosing or nearby scope. (This also lets Pass 0 skip function bodies completely.)
+  * `bool` (1 B, `0`/`1`, result of comparisons/logical ops), `void` (return type and untyped pointer `*void`).
+  * Pointers (`*T`) and named **function-signature types** (e.g., `@type EntryFn = fn(u32, **u8) -> i32`) for function pointers / indirect calls (`jalr`).
+* **No implicit conversions:** Operators require matching operand types. Explicit, semantically named conversion builtins make intent clear (`zext`, `sext`, `trunc`, same-width `as_signed`/`as_unsigned` or `bitcast`, and `ptr_to_u32`/`u32_to_ptr`). Untyped integer literals and untyped `@const`s adopt their contextual type with compile-time range checking.
+* **Flat C-style structs (`@struct`):** Support primitive fields, pointers to primitives/structs, and fixed-size primitive arrays (with Pass-0 constant bounds), with natural C alignment (1/2/4 bytes). **Pass and return structs by pointer only** (no struct-by-value) so every runtime expression value remains a single 32-bit register.
 
-### 2.4 Raw Assembly Interop (Top-Level Only)
-To handle low-level patterns that do not fit standard-ABI functions without bloating Midway's core language:
-* **No embedded `asm()` inside Midway functions.** Prohibiting inline assembly avoids complex coupling between raw instructions and Midway's stack frame, frame pointer, or temporary register allocation.
-* **Two top-level forms allowed anywhere in the program stream outside Midway functions:**
-  1. **Typed `asm fn` blocks** (the common case): Attach a Midway function signature directly to a raw assembly block. Pass 0 records the signature; Pass 1 emits the label and passes the body verbatim to `.oasm` (no compiler prologue/epilogue), keeping signature and implementation glued together.
-  2. **Plain `asm { ... }` + optional `extern` declarations** (for non-callable blocks like `_start`, `mtvec_table`, IRQ wrappers, or multi-label blocks): Midway passes the block verbatim and uses `extern` declarations for any labels Midway code needs to call or reference by type.
-* **Bidirectional calling contract:** Midway functions can call `asm` routines and `asm` code can call Midway functions whenever the `asm` routine obeys the standard RV32 ILP32 ABI:
-  * Arguments in `a0–a7`, return value in `a0`, return address in `ra`.
-  * `sp` is valid and 16-byte aligned on entry; callee-saved registers (`s0–s11`, `sp`, `gp`, `tp`) are preserved; caller-saved registers (`t0–t6`, `a0–a7`, `ra`) may be clobbered.
-  * Midway functions never assume ownership of `mscratch` or privileged CSRs.
-  * Midway and `asm` blocks share the same hierarchical scoped symbol namespace.
-* **Syscalls (`ecall`) via `asm fn` wrappers (no compiler intrinsic):** BIOS and DOS syscalls are exposed through shared standard libraries (`bios.mw`, `dos.mw`) using typed `asm fn` wrappers rather than a dedicated `ecall` intrinsic. Single-return syscalls (~85% of BIOS, 100% of DOS) are 3-instruction wrappers (`li a7, ID; ecall; ret`) with zero register marshalling; multi-return BIOS syscalls (`a0–a5`, e.g., `BIOS_MOUSE_POS_READ`, `BIOS_TIME_US`) accept a `*Struct` or out-pointer and store `a1–a5` into it. On the callee side, single-return BIOS/DOS handlers are plain Midway functions.
-* **MMIO / `volatile` via `asm fn` (no `volatile` qualifier or builtin):** Userland rarely needs `volatile` (hardware I/O goes through BIOS `ecall`s). Where BIOS drivers or shared-memory code need guaranteed non-eliminated, non-hoisted, ordered accesses (e.g., MMIO polling loops, FIFOs, RP2350 APB write-flush reads), tiny 2-instruction `asm fn` helpers (`read_u32` / `write_u32`, etc.) act as opaque side-effecting calls—providing full `volatile` semantics even under future optimization with zero type-system or compiler complexity.
+### 3.3 The Data Triad & Symbol-Kind Contract Across the Boundary
+Midway distinguishes three data/constant declarations cleanly:
+* **`@u32 0xFF00`** (and `@u8`, `@i8`, `@u16`, `@i16`, `@i32`): Emit an anonymous value into the byte stream without introducing a named symbol.
+* **`@static foo: u32 = 0xF00`**: Emit typed data into the byte stream *and* bind a typed name `foo` (or reserve typed storage in a virtual unemitted scope like `vram` or `bss`).
+* **`@const foo = 0xF00`** (or `@const foo: u32 = 0xF00`): Compute a compile/assembly-time constant *without* emitting bytes.
 
-### 2.5 Intermingled & Function-Local Static ("Heap") Data
-Because Oasis32 user RAM is flat and unprotected (no MMU or per-page W^X), Midway does not force static data into distant `.rodata`/`.bss` sections:
-* **Adjacent to functions (module-local):** Static buffers, state variables, and lookup tables may be declared directly beside the functions that use them in the program stream. Midway/Oasm automatically re-aligns `pc` to a valid RISC-V instruction boundary (2- or 4-byte) before emitting the next function.
-* **Inside functions (private, lexically scoped static data & inline string literals):** Functions may declare their own local static data or inline string literals right where they are used; these are strictly private to the function (not referenceable from outside). Midway can queue these declarations while emitting the function body and emit them immediately after the function's epilogue (`ret`) as a per-function literal/static pool—preserving both lexical and physical locality with zero runtime jump-over overhead.
-* **Flash vs. SRAM note:** In SRAM (DOS, tools, `itty`), mutable static data and code intermingle freely. In Flash builds (BIOS at `0x1000_0000`), only read-only data can live alongside code; mutable static state must still be mapped to writable RAM (e.g., USB DPRAM or Scratchpad Banks 8/9).
+Every non-local symbol has one of five unambiguous kinds across raw assembly and `@fn`:
 
----
-
-## 3. Expressiveness & Fit Across the Oasis32 Stack
-
-Restricting Midway functions to structured control flow and standard ILP32 ABI trades some micro-level assembly expressiveness/efficiency for simplicity—without blocking any major part of Oasis32:
-
-| Oasis32 Layer | Midway Coverage | What Lives in Top-Level `asm` | Practical Constraints |
+| Outer Declaration | Symbol Kind | In **Raw Assembly** (outside `@fn`) | Inside **`@fn`** (typed Midway) |
 | :--- | :--- | :--- | :--- |
-| **DOS Utilities, Libraries, `itty`** | **~100%** | Thin `asm fn` `ecall` wrappers in `bios.mw` / `dos.mw`. | Runs in 392 KB TPA; initial 2×–3× codegen size vs. hand-tuned asm is comfortable. VM dispatch loops rewrite computed-goto as `switch` or function-pointer tables. |
+| `foo { ... }` | **Scope** | Namespace / layout region (`foo.start`, `foo.size`, `foo.x`) | Namespace only (`foo.start`, `foo.x`, `foo.bar`). Not a value itself. |
+| `@const x = 10 + pc()`<br>`foo.start`, `foo.size`, `tramp.effective.start` | **Compile/assembly-time constant** | Immediate integer (`li t0, x`, `@u32 x`) | **Read-only constant rvalue** (not assignable, cannot take `&x`). Untyped `@const` adopts contextual type; typed `@const` keeps its type. |
+| `my_label:` *(raw label)* | **Raw address label** | Address (`la t0, my_label`, `j my_label`) | **`*void` read-only pointer** ("buyer beware"—requires explicit cast before dereferencing or arithmetic; never auto-dereferenced). |
+| `@static count: u32 = 0`<br>`@static buf: u8[512]`<br>`@static ctrl: VideoCtrl` | **Typed static variable** | Its **address** (`la t0, count`, `la t0, vram.ctrl`) | **Typed mutable lvalue**: `count` reads/writes memory; `&count` yields `*u32`; `vram.ctrl.flags` accesses struct fields directly. |
+| `@fn f(...) -> ...`<br>`@asm_fn g(...) -> ...` | **Typed function** | Entry-point **address** (`call f`, `la t0, f`) | **Callable function** (`f(...)` calls it; `f` as a value is a function pointer). |
+
+### 3.4 Functions (`@fn`), Strict Boundaries & Intermingled Static Data
+* **Structured control flow & stack locals:** Lexical scoping, automatic prologue/epilogue and stack locals, `if`/`else`, `while`, `for`, `return` (no `goto`, no jumping into or out of the middle of a function).
+* **Opaque function boundaries:** Every `@fn` is usable only by calling its entry point under the standard RV32 ILP32 calling convention. Unlike layout scopes, `@fn` does **not** export internal labels, static data, or constants for outside dereferencing—anything shared belongs in an enclosing or nearby scope.
+* **Intermingled & function-local static data:** Because Oasis32 SRAM is flat and unprotected (no MMU or per-page W^X), Midway does not force static data into distant `.rodata`/`.bss` sections:
+  * **Adjacent to functions (module-local):** `@static` buffers, state variables, and tables may live right beside the `@fn`s that use them; Midway automatically re-aligns `pc` to a valid RISC-V instruction boundary (2- or 4-byte) before emitting the next function.
+  * **Inside functions (private static data & inline string literals):** Functions may declare private local static data or inline string literals right where they are used. Midway queues these while emitting the function body and emits them immediately after the function's epilogue (`ret`) as a per-function literal/static pool—preserving both lexical and physical locality with zero runtime jump-over overhead.
+  * **Flash vs. SRAM note:** In SRAM (DOS, tools, `itty`), mutable static data and code intermingle freely. In Flash builds (BIOS at `0x1000_0000`), only read-only data can live alongside code; mutable static state lives in virtual RAM scopes (USB DPRAM or Scratchpad Banks 8/9).
+
+### 3.5 Raw Assembly Interop (`@asm_fn`, `ecall`, MMIO/`volatile`)
+* **No embedded `asm()` inside `@fn`:** Prohibiting inline assembly avoids complex coupling between raw instructions and `@fn`'s stack frame, frame pointer, or temporary registers.
+* **No `asm { ... }` wrapper needed outside `@fn`:** Everything outside `@fn` *is* already raw Midway assembly (`_start`, `mtvec_table`, IRQ/`ecall` trap wrappers, etc.).
+* **Typed `@asm_fn` blocks:** Attach a Midway function signature directly to raw RV32 assembly (`@asm_fn name(a: u32) -> i32 { ...raw rv32... }`). Pass 0 records the signature; Pass 1/2 emit the label and assemble the body verbatim with no compiler prologue/epilogue, keeping signature and implementation glued together.
+* **Bidirectional ILP32 calling contract:** `@fn` and raw assembly call each other freely whenever the assembly obeys standard RV32 ILP32 (`a0–a7` args, `a0` return, `ra` return address, 16-byte-aligned valid `sp`, callee-saved `s0–s11`/`sp`/`gp`/`tp`, caller-saved `t0–t6`/`a0–a7`/`ra`; `@fn` never assumes ownership of `mscratch` or privileged CSRs).
+* **Syscalls (`ecall`) via `@asm_fn` wrappers (no compiler intrinsic):** BIOS and DOS syscalls are exposed through shared standard libraries (`bios.mw`, `dos.mw`). Single-return syscalls (~85% of BIOS, 100% of DOS) are 3-instruction `@asm_fn` wrappers (`li a7, ID; ecall; ret`) with zero register marshalling; multi-return BIOS syscalls (`a0–a5`, e.g., `BIOS_MOUSE_POS_READ`, `BIOS_TIME_US`) accept a `*Struct` or out-pointer and store `a1–a5` into it. On the callee side, single-return BIOS/DOS handlers are plain `@fn`s.
+* **MMIO / `volatile` via `@asm_fn` (no `volatile` qualifier or builtin):** Userland rarely needs `volatile`. Where BIOS drivers or shared-memory code need guaranteed non-eliminated, non-hoisted, ordered accesses (MMIO polling loops, FIFOs, RP2350 APB write-flush reads), tiny 2-instruction `@asm_fn` helpers (`read_u32` / `write_u32`, etc.) act as opaque side-effecting calls—providing full `volatile` semantics even under future optimization with zero type-system complexity.
+
+---
+
+## 4. Expressiveness & Fit Across the Oasis32 Stack
+
+| Oasis32 Layer | `@fn` Coverage | What Lives in Raw Assembly / `@asm_fn` | Practical Constraints |
+| :--- | :--- | :--- | :--- |
+| **DOS Utilities, Libraries, `itty`** | **~100%** | Thin `@asm_fn` `ecall` wrappers in `bios.mw` / `dos.mw`. | Runs in 392 KB TPA; initial 2×–3× codegen size vs. hand-tuned asm is comfortable. VM dispatch loops rewrite computed-goto as `switch` or function-pointer tables. |
 | **Oasis32 DOS (`disks/dos/`)** | **~98%** | Stack-switching `dos_exe_invoke` shim, `fence.i`, VRAM boot trampoline entry/exit (`sp` switch + jump). (`dos_ecall_handler` fits ILP32 naturally since `a7` is the 8th arg register.) | Resident DOS must fit in its **64 KB** budget (`0x2000_0000–0x2000_FFFF`), so codegen compactness matters more here than in user tools. |
-| **Oasis32 BIOS (`internal/bios/`)** | **~95%** | Reset `_start` (no valid `sp`), vectored `mtvec` table (uncompressed 4-byte `j` entries), IRQ & `ecall` trap wrappers (`mscratch` swap, 16-GPR save/restore, `mret`), CSR/hint helpers, and potentially Core 1's hot scanline loop. | Core 1's HSTX scanline compositor has a hard **31.75 µs (~4,000 cycle)** budget; unoptimized codegen may not meet timing there. Requires unemitted/fixed-address symbols for USB DPRAM and Scratchpad Banks 8/9. |
+| **Oasis32 BIOS (`internal/bios/`)** | **~95%** | Reset `_start` (no valid `sp`), vectored `mtvec` table (uncompressed 4-byte `j` entries), IRQ & `ecall` trap wrappers (`mscratch` swap, 16-GPR save/restore, `mret`), CSR/hint helpers, and potentially Core 1's hot scanline loop. | Core 1's HSTX scanline compositor has a hard **31.75 µs (~4,000 cycle)** budget; unoptimized codegen may not meet timing there. Uses virtual RAM scopes for USB DPRAM and Scratchpad Banks 8/9. |
 
 ---
 
-## 4. Development, Verification & Bootstrapping Strategy
+## 5. On-Machine Resource, I/O & Diagnostic Requirements
 
-Following the spec-first discipline proven on `itty`, with an added bootstrapping advantage:
-
-1. **Spec -> data-driven compliance tests -> Python reference compiler:** Every language feature is specified first, covered by executable compliance tests (`.mw` -> Oasm -> run -> verify output/exit code), and implemented in a host Python reference compiler that emits `.oasm` for Oasm.
-2. **Host cross-compiler & self-hosting bootstrap:** Unlike an interpreted reference VM, the Python Midway compiler is immediately a working host-side cross-compiler for Oasis32. Once the language and Python compiler stabilize, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway + the Python Oasm reference assembler, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
+* **392 KB TPA budget (`0x2001_0000–0x2007_1FFF`) & multi-stage chaining option:**
+  * Phase 1 (assembler core): ~25–45 KB code + tables, leaving ~320+ KB for symbols and buffers.
+  * Phase 2 (unified single executable): ~85–105 KB combined code + tables, leaving **~280 KB** free for symbol/type/struct tables and current-function locals (even 4,000 symbols at ~32–48 bytes each is ~128–192 KB).
+  * **Chained-executable escape valve (`mwc` -> Phase-1 backend):** If combined memory ever gets tight—or simply for cleaner modularity and inspectable output—the single user-facing compiler (`mwc`) does not have to stay one monolithic executable in RAM. It can lower `.mw` into an intermediate pure Phase-1 Midway file (all `@fn`/`@struct`/`@static` lowered to raw assembly, e.g., `/tmp/foo.minmw`) and chain-invoke the Phase-1 assembler executable via DOS command/response queuing (`/tmp/cmdqueue`). This gives each stage the full 392 KB TPA and provides an inspectable intermediate assembly artifact for free, while keeping the language and user-facing workflow completely unified.
+* **Streaming inputs larger than RAM (`OAFS`):** Source files may exceed 392 KB; Midway streams source files from `OAFS` across passes rather than holding full source text or a whole-program AST in RAM.
+  * *`OAFS` streaming fit:* `OAFS` v1's doubly-linked blocks embed `next_lba` in every 512 B sector (496 B payload), so sequential multi-pass streaming incurs zero separate table lookups (no FAT migration needed). At 12.60 MHz SPI0 (~0.5–0.7 ms/sector, ~700–950 KB/s), streaming 256 KB takes ~0.3 s and 1 MB (~30k lines) takes ~1.2–1.5 s per pass.
+* **Buffered I/O (`lib/bufio`) & `oafs_disk` invariant:** Because `oafs_file_read`/`oafs_file_write` are strictly write-through over a single 512 B `sector_buf` per `oafs_disk`, Midway should use a shared buffered I/O library (`lib/bufio`) with 1–4 KB RAM buffers per open stream to avoid sector-cache thrashing and per-byte SD flushes. Always share **one `oafs_disk`** per writable volume across multiple `oafs_file` streams—never open two `oafs_disk` contexts on the same writable volume, as their cached superblocks would diverge on allocation.
+* **Clear diagnostics:** Report file name, line number, and concise error messages for syntax errors, type mismatches, undefined symbols, out-of-range branches/immediates, and invalid layout overlaps/overflows.
 
 ---
 
-## 5. Open Questions & Design Gotchas
+## 6. Development, Verification & Bootstrapping Strategy
 
-1. **Static data initialization & syntax:** Typed static declarations vs. raw `.byte`/`.word` inside blocks, string literal deduplication, and whether unemitted BSS is caller-zeroed vs. loader-zeroed (if `"OAEX"`/`"OA32"` are extended).
-2. **Exact surface syntax & Oasm alignment:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, conversion builtin names, and `.` vs. `::` for scoped paths vs. struct fields) while keeping Midway's outer layout syntax (scopes, `place`, `displace`, `output`, `import`, `inject`) a **strict superset of Oasm's** so the two languages mesh seamlessly. Also nail down ergonomic rules for `null`, `ptr[i]`, and `ptr + offset` so strict no-implicit-conversion integer rules don't turn everyday loops into cast soup.
-3. **Symbol-as-address vs. symbol-as-value across the Midway/Oasm boundary:** Make the rule completely unambiguous for when a name denotes a constant/address (e.g., an Oasm assembly-time variable `x = 10 + pc()`, `tramp.effective.start`, or a raw label in an `asm` block) vs. a typed mutable lvalue (e.g., a static global or virtual `vram`/`bss` variable whose address is taken with `&`).
-4. **Pass-0 type sizing vs. Oasm layout expressions:** Midway needs `sizeof(Struct)` and field offsets in Pass 0/1 to emit stack frames and `lw`/`sw` offsets. Fixed array lengths in structs must therefore be restricted to pure Pass-0 compile-time constants (never dependent on `pc()` or Oasm layout-time `.size` values).
-5. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, or step directly to a slightly smarter tree-walk evaluator (a small `t0–t5` expression register stack spilling only on overflow/calls, plus pinning the first few non-address-taken locals in `s1–s9`)—which adds modest compiler complexity while cutting code size significantly if targeting DOS's 64 KB budget.
-6. **Error recovery & non-local exit:** Whether programs rely purely on return codes + a future `DOS_SYS_EXIT(code)` syscall (currently DOS executables exit only by returning from `_start`; adding `DOS_SYS_EXIT` would let deeply nested recursive-descent parsers or error handlers abort cleanly without manual stack unwinding) rather than any language-level unwinding.
+Following the spec-first discipline proven on `itty`, augmented with an independent ISA oracle and a self-hosting bootstrap path:
+
+1. **Spec first**, then **data-driven compliance tests** (Phase 1: `.mw` assembly snippets -> expected hex bytes + negative error cases; Phase 2: `.mw` programs -> run binary -> expected output/exit code).
+2. **Python reference implementation (host):** Built in Phase 1 (~600–1,000 lines for the assembler core), then extended with Phase 2 (`@fn`/`@struct`/`@type`/`@static`).
+   * **GNU `gas` as ISA oracle (Phase 1):** Verify RV32IMAC instruction encodings, scrambled `RV32C` bit-fields, `lui`/`auipc` + `addi` `+0x800` rounding, and branch/jump ranges bit-for-bit against host `riscv32-unknown-elf-as` so spec-reading bugs cannot propagate into both implementations.
+   * **Host cross-compiler & self-hosting bootstrap:** The Python Midway implementation is immediately a working host-side cross-assembler and cross-compiler for Oasis32. Once Phase 1 & Phase 2 stabilize in Python, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
+3. **Pure-module unit testing:** Decompose pure components (lexer, expression evaluator, symbol table, RV32 encoders, CRC-32) for fast RAM-only unit tests (`disks/test_suite`) alongside end-to-end compliance tests.
+
+---
+
+## 7. Open Questions & Design Gotchas
+
+1. **`RV32C` and pseudo-instruction relaxation policy:** For v1, should any instruction/pseudo depending on an unresolved forward reference emit a fixed pessimistic 32-bit (or 2-instruction) sequence to guarantee deterministic convergence, or should we support monotonic shrinking across multiple passes for tighter code size?
+2. **`OAFS` in-place `@crc32` patching:** Confirming whether `OAFS` supports seeking back and overwriting 4 bytes in place at Pass-2 `@crc32` fixup offsets cleanly (or whether a temp/buffered pass is needed).
+3. **Exact surface syntax details:** Finalizing comment style, `pc()` syntax, `@static` array/struct initializer syntax, string literal deduplication, conversion builtin names, `.` vs. `::` for scoped paths vs. struct fields, and ergonomic rules for `null`, `ptr[i]`, and `ptr + offset` so strict no-implicit-conversion integer rules don't turn everyday loops into cast soup.
+4. **Codegen strategy (Phase 2):** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, or step directly to a slightly smarter tree-walk evaluator (a small `t0–t5` expression register stack spilling only on overflow/calls, plus pinning the first few non-address-taken locals in `s1–s9`)—which adds modest compiler complexity while cutting code size significantly if targeting DOS's 64 KB budget.
+5. **Error recovery & non-local exit:** Whether programs rely purely on return codes + a future `DOS_SYS_EXIT(code)` syscall (currently DOS executables exit only by returning from `_start`; adding `DOS_SYS_EXIT` would let deeply nested recursive-descent parsers or error handlers abort cleanly without manual stack unwinding) rather than any language-level unwinding.
