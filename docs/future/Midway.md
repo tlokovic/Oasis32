@@ -27,18 +27,18 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 * **Standard pseudoinstructions:** `li`, `la`, `mv`, `j`, `call`, `ret`, `not`, `neg`, branch helpers (`beqz`, `bnez`, `bltz`, `bgez`, `blez`, `bgtz`, `bgt`, `ble`, `bgtu`, `bleu`), etc., keeping standard RISC-V mnemonic syntax and operand order.
 
 ### 2.2 Syntax Convention (`@` Sigil), Constants & Multi-Pass Resolution
-* **`@` sigil for outer directives:** All non-instruction directives in the outer assembly/layout layer begin with `@` (`@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@align`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, plus Phase 2 `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`). This prevents collisions with RISC-V mnemonics or user symbols and visually separates the layout/assembly layer from bare keywords inside `@fn`.
+* **`@` sigil for compiler/assembler constructs & builtins:** All non-instruction directives in the outer assembly/layout layer (`@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@align`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, plus Phase 2 `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`) and all compile-time expression builtins (`@pc`, `@sizeof(T)`, `@zext`, `@sext`, `@trunc`, `@bitcast`, `@ptr_to_u32`, `@u32_to_ptr`) begin with `@`. This eliminates keyword collisions with RISC-V mnemonics or user symbols and visually separates compiler/layout constructs from bare keywords inside `@fn` (and any future user-defined `@constfn` calls).
 * **Distinct scopes vs. labels:**
   * **Scopes (`foo { ... }`)** are strictly namespaces and layout regions (exposing `.start`, `.end`, `.size`, and inner symbols)—they are **not** implicitly integer addresses.
   * **Labels (`label:`)** are point addresses in the byte stream.
   * Optional scope names on `@place` and `@displace` use **prefix naming**, mirroring `foo { ... }` (`hdr @place oaex_header(...)`, `d @displace tramp`).
 * **Assembly-time constants (`@const`) & basic expressions:**
-  * Non-layout-generating compile/assembly-time constants intermixed with code/data inside scopes (e.g., `@const x = 10 + pc()`, accessible outside as `foo.x`).
+  * Non-layout-generating compile/assembly-time constants intermixed with code/data inside scopes (e.g., `@const x = 10 + @pc`, accessible outside as `foo.x`).
   * Supports integer arithmetic (`+`, `-`, `*`, `/`), bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), unary negation, parentheses, and symbol/scope math (`end - start`, `BASE + OFFSET`).
   * **Optional `: Type` (Go-style):** `@const X = <expr>` is an untyped compile-time integer (Phase 1 & Phase 2; inside `@fn`, it behaves like an untyped integer literal that adopts contextual type with compile-time range checking). In Phase 2, `@const P: Type = <expr>` allows explicitly typed constants (including pointers).
   * **Pass-resolution tiers:**
-    * *Pure constants* (literals, ops, other pure `@const`s, and `sizeof(Struct)` in Phase 2): valid everywhere, including Pass-0 `@struct`/`@static` array bounds.
-    * *Layout constants* (involving `pc()`, `.start`, `.end`, `.size`, `.effective.*`): valid in Pass-1/Pass-2 outer assembly and inside `@fn` expressions; layout-affecting directives (`start =`, `end =`, `@align`, buffer sizes) require Pass-1-resolvable values (constants and backward references only).
+    * *Pure constants* (literals, ops, other pure `@const`s, and `@sizeof(Struct)` in Phase 2): valid everywhere, including Pass-0 `@struct`/`@static` array bounds.
+    * *Layout constants* (involving `@pc`, `.start`, `.end`, `.size`, `.staged.*`, `.deployed.*`): valid in Pass-1/Pass-2 outer assembly and inside `@fn` expressions; layout-affecting directives (`start =`, `end =`, `@align`, buffer sizes) require Pass-1-resolvable values (constants and backward references only).
 * **Hierarchical lexical scopes:** Every `{ ... }` layout block is also a lexical namespace. Pass 1 records every symbol under its fully qualified scope path; Pass 2 resolves unqualified names by walking outward up the active scope stack, ensuring stable forward-reference shadowing. Anonymous `{ ... }` scopes hide their inner names from outside.
 * **Deterministic convergence:** Variable-width `RV32IMAC` instructions and multi-instruction pseudos (`li`, `la`, `call`) must not oscillate in size across passes.
 
@@ -59,10 +59,15 @@ Instead of point-wise global `*=` cursors, memory layout is structured around hi
   * Unlike syntactic token macros (C `#define` / `gas` `.macro`), `@tmpl` operates strictly at scope-insertion boundaries and cannot splice arbitrary syntax.
   * Unlike singleton floating scopes, a `@tmpl` may be instantiated multiple times; symbols inside an instantiation live under its prefix name (or are hidden if anonymous).
 * **Nested `@displace` (staging an anchored scope in another coordinate system):**
-  * `@displace <anchored_scope>` (or `d @displace <anchored_scope>`) emits an anchored scope's bytes physically at the enclosing scope's current `pc` with no padding, while assembling its code and internal references as if starting at its declared `start` ("logical" address).
-  * **Arbitrary nesting depth (no extra passes):** Each scope frame tracks `{ logical_start, effective_start, pc }`, where `effective_start` is always in the **immediate enclosing scope's coordinate system**. On closing `}`, the child adds its `size` to `parent.pc`. This cleanly handles multi-level staging (e.g., `file` at `start = 0` -> `@displace dos` at `0x2000_0000` -> `@displace tramp` at `0x2007_E440`), yielding `dos.effective.start` = exact file offset and `tramp.effective.start` = exact RAM source address inside `dos`.
-  * Inside the displaced scope, bare references to its own labels resolve to their **logical** ("as-if") addresses; references to outside symbols resolve normally.
-  * Outside code distinguishes the two views via `<scope>.logical.<sym>` (execution address) and `<scope>.effective.<sym>` (address in the immediate enclosing scope, computed as `effective_start + (sym - logical_start)`), including `.start` and `.end` on each view.
+  * `@displace <anchored_scope>` (or `d @displace <anchored_scope>`) emits an anchored scope's bytes physically at the enclosing scope's current `pc` with no padding, while assembling its code and internal references as if starting at its declared `start` ("deployed" address).
+  * **Arbitrary nesting depth (no extra passes):** Each scope frame tracks `{ deployed_start, staged_start, pc }`, where `staged_start` is always in the **immediate enclosing scope's coordinate system**. On closing `}`, the child adds its `size` to `parent.pc`. This cleanly handles multi-level staging (e.g., `file` at `start = 0` -> `@displace dos` at `0x2000_0000` -> `@displace tramp` at `0x2007_E440`), yielding `dos.staged.start` = exact file offset and `tramp.staged.start` = exact RAM source address inside `dos`.
+  * Inside the displaced scope, bare references to its own labels resolve to their **deployed** ("as-if") addresses; references to outside symbols resolve normally.
+  * Outside code distinguishes the two views via `<scope>.deployed.<sym>` (final execution/runtime address) and `<scope>.staged.<sym>` (address in the immediate enclosing scope before copying, computed as `staged_start + (sym - deployed_start)`), including `.start` and `.end` on each view.
+  * **Nesting invariant (outer -> inner):** Across nested displaced scopes, valid qualification chains consist of **zero or more `.deployed`s followed by zero or more `.staged`s — never `.staged` before `.deployed`**:
+    * `dos.deployed.tramp.deployed` — valid (both copied to final addresses).
+    * `dos.deployed.tramp.staged` — valid (`dos` deployed to RAM, `tramp` still staged inside `dos`).
+    * `dos.staged.tramp.staged` — valid (neither copied; raw byte offset inside `file`).
+    * `dos.staged.tramp.deployed` — **invalid** (inner cannot be deployed while outer is still staged).
 * **Virtual / unemitted regions (BSS, VRAM, DPRAM, MMIO):**
   * Defining an anchored scope does **not** automatically emit it into an output file. Top-level anchored scopes omitted from `@output` (e.g., `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, Scratchpad Banks 8/9, or tail `bss` starting at `app.end`) act as zero-cost virtual regions with full label, `@const`, `@static`, and overflow-check support.
 * **Anonymous emitted data & post-assembly `@crc32`:**
@@ -83,8 +88,8 @@ Instead of hardcoding output format enums or header fields inside Midway, file f
 * **Syntax shape:** `@output "<outfile>" <anchored_scope>`
 * **One or more `@output` directives** may appear in a program, each writing the emitted bytes of a single anchored scope to `<outfile>` (e.g., emitting both a `.oasis32-boot` and a `.oasis32-exe` from the same build).
 * **In-language Oasis32 formats:**
-  * **DOS executables (`"OAEX"`) & boot images (`"OA32"`):** Expressed as whole-file `@tmpl`s (an anchored scope at `start = 0` emitting the header and `@displace`-ing `app` into the file stream so `app.effective.start` is its exact file offset and `app.logical.start` is its RAM load address).
-  * **Future multi-segment + loader-zeroed BSS formats:** Composed naturally from whole-file/segment `@tmpl`s that `@displace` each LOAD segment into the file scope (automatically yielding exact file offsets via `.effective.start`) while referencing unemitted virtual `bss` scopes' `.start`/`.size` in the segment table.
+  * **DOS executables (`"OAEX"`) & boot images (`"OA32"`):** Expressed as whole-file `@tmpl`s (an anchored scope at `start = 0` emitting the header and `@displace`-ing `app` into the file stream so `app.staged.start` is its exact file offset and `app.deployed.start` is its RAM load address).
+  * **Future multi-segment + loader-zeroed BSS formats:** Composed naturally from whole-file/segment `@tmpl`s that `@displace` each LOAD segment into the file scope (automatically yielding exact file offsets via `.staged.start`) while referencing unemitted virtual `bss` scopes' `.start`/`.size` in the segment table.
   * **Raw flat binary (e.g., BIOS Flash):** Simply `@output "bios.bin" flash`.
 * **RP2350 `.uf2` packaging (host-only):** Because UF2 interleaves a 32-byte header and 224-byte trailer around every 256-byte slice of payload (requiring compile-time loops and byte-slicing) and is only ever needed on the host for USB BOOTSEL flashing (`rp2350-datasheet.pdf §5.5.2–§5.5.3, pp. 365–366, Table 469`), `.uf2` generation stays outside Midway—handled on the host by a small standalone packager (~30-line `bin2uf2.py`) or `picotool` consuming Midway's raw Flash binary.
 
@@ -105,7 +110,7 @@ Inside `@fn`, code is written in a structured, Rust-flavored LL(1) language with
   * Integers: `u8`, `i8`, `u16`, `i16`, `u32`, `i32` (no `f32`/`f64`, no `i64`/`u64` in v1).
   * `bool` (1 B, `0`/`1`, result of comparisons/logical ops), `void` (return type and untyped pointer `*void`).
   * Pointers (`*T`) and named **function-signature types** (e.g., `@type EntryFn = fn(u32, **u8) -> i32`) for function pointers / indirect calls (`jalr`).
-* **No implicit conversions:** Operators require matching operand types. Explicit, semantically named conversion builtins make intent clear (`zext`, `sext`, `trunc`, same-width `as_signed`/`as_unsigned` or `bitcast`, and `ptr_to_u32`/`u32_to_ptr`). Untyped integer literals and untyped `@const`s adopt their contextual type with compile-time range checking.
+* **No implicit conversions:** Operators require matching operand types. Explicit, semantically named `@`-prefixed conversion builtins make intent clear (`@zext`, `@sext`, `@trunc`, same-width `@as_signed`/`@as_unsigned` or `@bitcast`, and `@ptr_to_u32`/`@u32_to_ptr`). Untyped integer literals and untyped `@const`s adopt their contextual type with compile-time range checking.
 * **Flat C-style structs (`@struct`):** Support primitive fields, pointers to primitives/structs, and fixed-size primitive arrays (with Pass-0 constant bounds), with natural C alignment (1/2/4 bytes). **Pass and return structs by pointer only** (no struct-by-value) so every runtime expression value remains a single 32-bit register.
 
 ### 3.3 The Data Triad & Symbol-Kind Contract Across the Boundary
@@ -119,7 +124,7 @@ Every non-local symbol has one of five unambiguous kinds across raw assembly and
 | Outer Declaration | Symbol Kind | In **Raw Assembly** (outside `@fn`) | Inside **`@fn`** (typed Midway) |
 | :--- | :--- | :--- | :--- |
 | `foo { ... }` | **Scope** | Namespace / layout region (`foo.start`, `foo.size`, `foo.x`) | Namespace only (`foo.start`, `foo.x`, `foo.bar`). Not a value itself. |
-| `@const x = 10 + pc()`<br>`foo.start`, `foo.size`, `tramp.effective.start` | **Compile/assembly-time constant** | Immediate integer (`li t0, x`, `@u32 x`) | **Read-only constant rvalue** (not assignable, cannot take `&x`). Untyped `@const` adopts contextual type; typed `@const` keeps its type. |
+| `@const x = 10 + @pc`<br>`foo.start`, `foo.size`, `tramp.staged.start` | **Compile/assembly-time constant** | Immediate integer (`li t0, x`, `@u32 x`) | **Read-only constant rvalue** (not assignable, cannot take `&x`). Untyped `@const` adopts contextual type; typed `@const` keeps its type. |
 | `my_label:` *(raw label)* | **Raw address label** | Address (`la t0, my_label`, `j my_label`) | **`*void` read-only pointer** ("buyer beware"—requires explicit cast before dereferencing or arithmetic; never auto-dereferenced). |
 | `@static count: u32 = 0`<br>`@static buf: u8[512]`<br>`@static ctrl: VideoCtrl` | **Typed static variable** | Its **address** (`la t0, count`, `la t0, vram.ctrl`) | **Typed mutable lvalue**: `count` reads/writes memory; `&count` yields `*u32`; `vram.ctrl.flags` accesses struct fields directly. |
 | `@fn f(...) -> ...`<br>`@asm_fn g(...) -> ...` | **Typed function** | Entry-point **address** (`call f`, `la t0, f`) | **Callable function** (`f(...)` calls it; `f` as a value is a function pointer). |
@@ -177,10 +182,19 @@ Following the spec-first discipline proven on `itty`, augmented with an independ
 
 ---
 
-## 7. Open Questions & Design Gotchas
+## 7. Optional Future Extension: `@constfn`
+
+Not required for v1, but worth keeping the grammar clean for: **pure functional, compile/assembly-time functions** (e.g., `@constfn align_up(x, n) -> (x + n - 1) & ~(n - 1)`) to capture reusable constant math without syntactic macros.
+* **Callable from both layers:** Invocable from outer assembly-time expressions (`@const`, `start =`, `@u32`, etc.) *and* from inside `@fn` bodies—when called inside `@fn`, all arguments must be compile-time resolvable (no runtime variables).
+* **Namespace separation:** Because compiler builtins use `@` (`@pc`, `@sizeof`, `@trunc`), user-defined `@constfn` calls use bare names and remain visually distinct.
+* **Open design point:** Whether `@constfn` parameters/returns are untyped compile-time integers, optionally typed (like `@const`), or require Midway types.
+
+---
+
+## 8. Open Questions & Design Gotchas
 
 1. **`RV32C` and pseudo-instruction relaxation policy:** For v1, should any instruction/pseudo depending on an unresolved forward reference emit a fixed pessimistic 32-bit (or 2-instruction) sequence to guarantee deterministic convergence, or should we support monotonic shrinking across multiple passes for tighter code size?
 2. **`OAFS` in-place `@crc32` patching:** Confirming whether `OAFS` supports seeking back and overwriting 4 bytes in place at Pass-2 `@crc32` fixup offsets cleanly (or whether a temp/buffered pass is needed).
-3. **Exact surface syntax details:** Finalizing comment style, `pc()` syntax, `@static` array/struct initializer syntax, string literal deduplication, conversion builtin names, `.` vs. `::` for scoped paths vs. struct fields, and ergonomic rules for `null`, `ptr[i]`, and `ptr + offset` so strict no-implicit-conversion integer rules don't turn everyday loops into cast soup.
+3. **Exact surface syntax details:** Finalizing comment style, `@static` array/struct initializer syntax, string literal deduplication, conversion builtin names, `.` vs. `::` for scoped paths vs. struct fields, and ergonomic rules for `null`, `ptr[i]`, and `ptr + offset` so strict no-implicit-conversion integer rules don't turn everyday loops into cast soup.
 4. **Codegen strategy (Phase 2):** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, or step directly to a slightly smarter tree-walk evaluator (a small `t0–t5` expression register stack spilling only on overflow/calls, plus pinning the first few non-address-taken locals in `s1–s9`)—which adds modest compiler complexity while cutting code size significantly if targeting DOS's 64 KB budget.
 5. **Error recovery & non-local exit:** Whether programs rely purely on return codes + a future `DOS_SYS_EXIT(code)` syscall (currently DOS executables exit only by returning from `_start`; adding `DOS_SYS_EXIT` would let deeply nested recursive-descent parsers or error handlers abort cleanly without manual stack unwinding) rather than any language-level unwinding.
