@@ -9,8 +9,9 @@ Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler with an embedded
 * **Target ISA:** `RV32IMAC_Zifencei` (32-bit little-endian RISC-V, hardware multiply/divide, compressed 16-bit instructions, `fence.i`), plus M-mode system/privileged instructions and Hazard3 `Xh3irq` CSRs.
 * **Calling Convention:** Standard RISC-V **ILP32** ABI (`a0–a7` args, `a0` return, `ra` return address, 16-byte-aligned `sp`, callee-saved `s0–s11`/`sp`/`gp`/`tp`, caller-saved `t0–t6`/`a0–a7`/`ra`).
 * **Whole-Program Compilation:** No `.o` object files, no ELF sections, no external linker, no heap runtime (`malloc`), and no stack unwinding.
-* **Pass Model:**
-  * **Pass 0 (Signatures & Types — Phase 2):** Walks the full `@import`/`@inject` DFS graph, collecting pure `@const`s, `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
+* **Pass Model (4 fixed passes):**
+  * **Pass 0a (Index):** Walks the full `@import`/`@inject` DFS graph, recording `(file_id, file_offset)` of every scope and `@tmpl` plus pure `@const`s (allowing forward references to `@tmpl` and scopes consistently across the whole program).
+  * **Pass 0b (Signatures & Types — Phase 2):** Walks the DFS graph, expanding `@tmpl` instantiations via seek-and-re-stream to harvest all `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
   * **Pass 1 (Layout & Sizing):** Resolves scopes, `@start`/`@end`/`@align`, `@place`/`@displace`/`@tmpl`, layout `@const`s, and instruction byte sizes (including compiled `@fn` bodies). Layout may converge via **monotonic shrinking** (start pessimistic on Pass 1, only shrink in subsequent pass(es) until fixed point).
   * **Pass 2 (Emission & Patching):** Emits final bytes for every `@output` target and patches `@crc32` placeholders.
 
@@ -35,7 +36,7 @@ Uniform across both outer and inner layers:
 * **`@` sigil:** Reserved exclusively for compiler/assembler directives and expression builtins.
   * *Phase 1 outer directives:* `@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`.
   * *Phase 2 outer/inner directives:* `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`.
-  * *Expression builtins:* `@pc`, `@sizeof`, `@zext`, `@sext`, `@trunc`, `@bitcast`, `@ptr_to_u32`, `@u32_to_ptr`.
+  * *Expression builtins:* `@pc`, `@sizeof`, `@alignof`, `@zext`, `@sext`, `@trunc`, `@bitcast`, `@ptr_to_u32`, `@u32_to_ptr`.
 * **Inner `@fn` bare keywords:** `let`, `const`, `if`, `else`, `while`, `for`, `loop`, `match`, `break`, `continue`, `return`, `null`, `true`, `false`, `fn`, `void`, `bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`.
 
 ### 2.4 Literals
@@ -68,9 +69,10 @@ Every `{ ... }` layout block is simultaneously a **layout region** and a **lexic
 * **Floating scope:** A top-level scope (or child of a floating scope) with no `@start`.
   * Location-agnostic; cannot be passed directly to `@output` until anchored via `@place`.
   * A floating scope that is `@place`d **may not contain anchored children**. (A top-level scope containing anchored children acts purely as a namespace container.)
+  * **Nested floating scopes (`outer { inner { ... } }`):** If `outer` is `@place`d, `inner` is laid out **inline** inside `outer` (and `outer::inner` cannot also be `@place`d independently). Conversely, if `outer` is *not* `@place`d (acting as an organizing namespace container with no direct emitted content), `@place outer::inner` is legal. In short: a floating scope and its descendants may not both be `@place`d.
 
 ### 3.3 `@start`, `@end`, `@align` & Layout Invariants
-* Every anchored scope exposes three read-only compile-time properties (reserved member names `start`, `end`, `size`, `deployed`, `staged` inside scopes):
+* Every anchored scope exposes three read-only compile-time properties (`start`, `end`, `size`, `deployed`, `staged` are **reserved scope member names**—prohibited as names of any scope-level declaration such as nested scopes, labels, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, or named `@place`/`@displace`, while remaining freely usable as `@fn` locals or `@struct` fields):
   * `<scope>::start` — starting address (defaults to enclosing `pc`).
   * `<scope>::end` — address immediately after the scope's content (defaults to final `pc`).
   * `<scope>::size` — byte length (`end - start`).
@@ -83,7 +85,7 @@ Every `{ ... }` layout block is simultaneously a **layout region** and a **lexic
 * **Enforced invariants (fatal errors on violation):**
   1. `end >= start` for every scope.
   2. Containment: every nested anchored scope satisfies `inner.start >= outer.start` and `inner.end <= outer.end`.
-  3. Non-overlap: sibling anchored scopes inside the same parent scope may not overlap.
+  3. Non-overlap: sibling anchored scopes inside the same **anchored** parent scope may not overlap. (Independent anchored scopes at top level or inside an unplaced namespace container may overlap freely.)
 
 ### 3.4 Qualified Paths & Lexical Lookup
 * **`::` vs. `.` (strict compile-time vs. runtime separation):**
@@ -140,7 +142,7 @@ d @displace <anchored_scope_path>     // named displace (exposes d::deployed and
 * **Internal references:** Bare references inside a displaced scope to its own labels resolve to their **deployed** addresses; references to outside symbols resolve normally.
 * **External views (`::deployed` and `::staged` exist only on named `d @displace` sites):**
   * The pre-displaced anchored scope `s` itself does **not** expose `::staged` or `::deployed` (it simply exposes its normal deployed addresses `s::start`, `s::size`, `s::sym`).
-  * A named displace site `d @displace s` exposes `d::deployed` and `d::staged`, each with `::start`, `::end`, `::size`, and inner symbols (`view::sym`), where `staged_sym = staged_start + (deployed_sym - deployed_start)`.
+  * A named displace site `d @displace s` is itself a scope (valid as a target of `@crc32 d`) and exposes two **view selectors**, `d::deployed` and `d::staged` (which must be followed by a member/child name such as `::start`, `::end`, `::size`, or `::sym`, where `staged_sym = staged_start + (deployed_sym - deployed_start)`). Because staging vs. deploying only changes addresses and not emitted bytes, `@crc32 d::staged::child` and `@crc32 d::deployed::child` hash the exact same byte payload.
 * **Outer-to-inner monotonicity invariant:** Across nested named displaced scopes, valid view chains consist of **zero or more `::deployed`s followed by zero or more `::staged`s — never `::staged` before `::deployed`**:
   * `dos::deployed::tramp::deployed::start` — valid (both deployed).
   * `dos::deployed::tramp::staged::start` — valid (`dos` deployed, `tramp` still staged inside `dos`).
@@ -173,17 +175,20 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 @const NAME: Type = <const_expr>      // explicitly typed constant (Phase 2)
 ```
 * Emits no bytes and has no memory address (`&NAME` and assignment to `NAME` are errors).
-* Untyped `@const`s evaluate in signed 64-bit integer arithmetic at compile time (to avoid intermediate 32-bit overflow in expressions like `(0x2008_0000 - 0x2001_0000)`) and range-check when materialized into a concrete 8/16/32-bit width.
+* Untyped `@const`s evaluate in **signed 64-bit** integer arithmetic at compile time (avoiding intermediate 32-bit overflow in expressions like `0x2008_0000 - 0x2001_0000`) and range-check when materialized into a concrete 8/16/32-bit width:
+  * `/` and `%` **truncate toward zero** (matching C and RV32 `div`/`rem`; divide-by-zero is a compile-time error).
+  * `>>` is **arithmetic** (sign-extending) on negative 64-bit values; shift counts `< 0` or `>= 64` are compile-time errors.
+  * 64-bit intermediate arithmetic wraps in two's complement.
 
 ### 6.2 Resolution Tiers
-1. **Pure constants:** Literals, arithmetic/bitwise operators, other pure `@const`s, and `@sizeof(Type)` (Phase 2). Valid everywhere, including Pass-0 `@struct` and `@static` array bounds.
+1. **Pure constants:** Literals, arithmetic/bitwise operators, other pure `@const`s, and `@sizeof(Type)` / `@alignof(Type)` (Phase 2). Valid everywhere, including Pass-0 `@struct` and `@static` array bounds.
 2. **Layout constants:** Expressions involving `@pc`, `<scope>::start`, `<scope>::end`, `<scope>::size`, `::staged`, or `::deployed`.
    * Valid in Pass-1/Pass-2 outer assembly and inside `@fn` expressions.
    * Invalid in Pass-0 `@struct`/`@static` array sizes.
    * Directives that alter layout (`@start`, `@end`, `@align`, `@fill` count) require **Pass-1-resolvable** expressions (constants and backward references only).
 
 ### 6.3 Compile-Time Operators & Precedence (Highest to Lowest)
-1. Primary: literals, `@pc`, `@sizeof(...)`, identifiers / `::` paths, `(expr)`
+1. Primary: literals, `@pc`, `@sizeof(...)`, `@alignof(...)`, identifiers / `::` paths, `(expr)`
 2. Unary: `-`, `+`, `~`
 3. Multiplicative: `*`, `/`, `%`
 4. Additive: `+`, `-`
@@ -197,9 +202,18 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 ## 7. Outer Assembly Layer (Phase 1)
 
 ### 7.1 RISC-V Instructions & Pseudoinstructions
-* Standard `gas` mnemonics, operand order (`rd, rs1, rs2`), ABI register names (`zero`, `ra`, `sp`, `gp`, `tp`, `t0–t6`, `s0–s11`, `a0–a7`, `fp`), `x0–x31`, and M-mode / Hazard3 `Xh3irq` CSR names.
-* Memory operands use `offset(rs1)` where `offset` is any assembly-time expression, including parenthesized expressions (`lw t0, (BASE + 4)(s0)`).
-* Standard pseudoinstructions: `li`, `la`, `mv`, `nop`, `not`, `neg`, `seqz`, `snez`, `sltz`, `sgtz`, `j`, `jr`, `call`, `tail`, `ret`, `beqz`, `bnez`, `blez`, `bgez`, `bltz`, `bgtz`, `bgt`, `ble`, `bgtu`, `bleu`.
+* **Base & Standard Extensions:** Full `RV32IMAC_Zifencei` (`RV32I`, `M`, `A`, explicit `c.*` compressed mnemonics, `fence`, `fence.i`).
+* **System & CSR Instructions:** `ecall`, `ebreak`, `mret`, `wfi`, `csrrw`, `csrrs`, `csrrc`, `csrrwi`, `csrrsi`, `csrrci`, plus CSR pseudoinstructions `csrr`, `csrw`, `csrs`, `csrc`, `csrwi`, `csrsi`, `csrci`.
+* **CSR Names:** Standard M-mode CSRs (`mstatus`, `misa`, `mie`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mtval`, `mip`, `mcycle`, `mcycleh`, `minstret`, `minstreth`, `mhartid`), Hazard3 `Xh3irq` CSRs (`meie`, `meip`, `meinext`, `meicontext`, `meiprio`), and raw 12-bit numeric CSR IDs (`0x000..0xFFF`).
+* **Registers & Memory Operands:** Standard `gas` operand order (`rd, rs1, rs2`), ABI register names (`zero`, `ra`, `sp`, `gp`, `tp`, `t0–t6`, `s0–s11`, `a0–a7`, `fp`) and `x0–x31`. Memory operands use `offset(rs1)` where `offset` is any assembly-time expression, including parenthesized expressions (`lw t0, (BASE + 4)(s0)`).
+* **Standard Pseudoinstructions & Canonical Expansions (matching GNU `gas`):**
+  * 1-instruction: `mv`, `nop`, `not`, `neg`, `seqz`, `snez`, `sltz`, `sgtz`, `j`, `jr`, `ret`, 1-operand `jal`/`jalr`, `beqz`, `bnez`, `blez`, `bgez`, `bltz`, `bgtz`, `bgt`, `ble`, `bgtu`, `bleu`.
+  * Multi-instruction:
+    * `li rd, imm` — `addi rd, zero, imm` if `-2048 <= imm <= 2047`; else `lui rd, hi20` (if `lo12 == 0`); else `lui rd, hi20; addi rd, rd, lo12` where `hi20 = (imm + 0x800) >> 12`.
+    * `la rd, sym` — `auipc rd, hi20; addi rd, rd, lo12` relative to the `auipc` PC.
+    * `call sym` — `auipc ra, hi20; jalr ra, ra, lo12` relative to the `auipc` PC.
+    * `tail sym` — `auipc t1, hi20; jalr zero, t1, lo12` relative to the `auipc` PC.
+* **Determinism (v1):** No silent auto-compression of 32-bit mnemonics into 16-bit `RV32C` (use explicit `c.*` when 16-bit encoding is desired). Out-of-range conditional branches are compile-time errors (no silent branch relaxation). Forward-referenced `li` reserves fixed 2-instruction width in Pass 1 (or shrinks monotonically if monotonic relaxation is enabled identically across implementations).
 
 ### 7.2 Labels
 * `label:` defines a point address at the current `pc` inside the active scope.
@@ -211,7 +225,7 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 * `@u16 <expr>[, <expr> ...]` / `@i16 <expr>[, <expr> ...]` — emit 2-byte little-endian value(s).
 * `@u32 <expr>[, <expr> ...]` / `@i32 <expr>[, <expr> ...]` — emit 4-byte little-endian value(s).
 * `@text "<str>"` — emit raw CP437 string bytes (no automatic NUL).
-* `@fill <count> <byte>` — emit `<count>` copies of `<byte>` (or advance `pc` by `<count>` in virtual scopes). `<count>` must be Pass-1-resolvable.
+* `@fill <count>, <byte>` — emit `<count>` copies of `<byte>` (or advance `pc` by `<count>` in virtual scopes). `<count>` must be Pass-1-resolvable.
 * **`@crc32 <scope>[, <scope2> ...]`:** Reserves 4 bytes in Pass 1 (`pc += 4`); in Pass 2, writes 4 placeholder zeros, feeds emitted bytes of the listed scope(s) in order into an IEEE 802.3 CRC-32 accumulator, and back-patches the 4-byte little-endian CRC at end of Pass 2.
   * Target scope(s) must be emitted in the same `@output` file.
   * Self-referential or nested `@crc32` (a target scope containing `@crc32`) is a fatal error.
@@ -368,7 +382,7 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
     @u32 entry
     @u32 app::size
     @crc32 body
-    @fill 8 0
+    @fill 8, 0
     body @displace app
 }
 
@@ -388,7 +402,7 @@ vram {
 }
 
 main {
-    @fn start(argc: u32, argv: **u8) -> i32 {
+    @fn entry(argc: u32, argv: **u8) -> i32 {
         bios::text_puts("Hello from Midway!\n");
         vram::text_buf[0] = '!';
         return 0;
@@ -403,7 +417,7 @@ app {
 
 exe_file {
     @start 0
-    @place oaex_v1_file(app, main::start)
+    @place oaex_v1_file(app, main::entry)
 }
 
 @output "hello.oasis32-exe" exe_file
@@ -415,21 +429,7 @@ exe_file {
 
 Issues surfaced by a fresh-eyes review checking whether two independent implementers (Python host + Oasis32 native) could build compliant, bit-identical implementations from this spec alone.
 
-### 11.1 Blockers & Contradictions (Must Resolve First)
-1. **Reserved `start` property vs. §10 `@fn start` (§3.3 vs. §10):** §3.3 reserves `start`, `end`, `size`, `deployed`, `staged` inside scopes, but §10 declares `@fn start(...)` inside `main { ... }` and references `main::start`.
-2. **`@fill <count> <byte>` grammar ambiguity (§7.3, §10):** Without a comma, `@fill 8 - 1` is ambiguous between `<count>=8, <byte>=-1` and `<count>=7` missing `<byte>`. Needs `@fill <count>, <byte>`.
-3. **Pass 0 / Pass 1 ordering with `@tmpl` (§1, §5.2):** If `@tmpl` can contain Phase-2 declarations (`@fn`, `@static`, `@struct`, `@type`), Pass 0 must expand `@tmpl` to discover instantiated symbols—or `@tmpl` must be restricted to Phase-1 items only.
-4. **ISA, CSR, RVC & pseudo-instruction determinism (§1, §5.4, §7.1):**
-   * Must enumerate exact M-mode instructions, CSR names/numbers (including Hazard3 `Xh3irq`), CSR pseudos (`csrr`/`csrw`/`csrs`/`csrc`/`csrwi`/`csrsi`/`csrci`), and numeric CSR IDs.
-   * Must specify canonical RVC compression & monotonic-shrinking rules (whether explicit `c.*` is supported and whether auto-compression is deterministic) so Python and native builds produce identical addresses and `@crc32` hashes.
-   * Must specify exact expansions for `li`, `la`, `call`, `tail` (scratch reg `t1`?), 1-operand `jal`/`jalr`, and out-of-range branches (error vs. relaxation).
-5. **Compile-time `/` and `%` rounding & `>>` on signed 64-bit ints (§6.1, §6.3):** Python `//`/`%` floors toward $-\infty$ (`-7 // 2 == -4`), whereas C/RV32 `div`/`rem` truncates toward zero (`-7 / 2 == -3`). Must specify truncation-toward-zero (or floor), `>>` signedness, shift-range checks, and 64-bit overflow behavior.
-6. **Nested floating scopes (§3.2):** Clarify whether `inner { ... }` inside floating `outer { ... }` lays out inline when `outer` is `@place`d, or is itself an independent unplaced floating scope.
-7. **Missing `@alignof` builtin (§2.3, §6.2, §8.1):** §8.1 references `@alignof(T)`, which is missing from §2.3 and §6.2/§6.3.
-8. **Sibling non-overlap invariant qualification (§3.2 vs. §3.3):** §3.3 Invariant #3 must qualify "sibling anchored scopes inside the same **anchored** parent scope" (since unplaced namespace containers permit overlapping anchored children).
-9. **`@crc32` target on named `@displace` sites (§5.3, §7.3, §10):** §10 writes `@crc32 body` where `body` is a named displace site (`body @displace app`); §5.3 must state explicitly whether `body` (or `body::staged`) is valid in `@crc32`.
-
-### 11.2 Underspecified Semantics (Divergence Risks)
+### 11.1 Underspecified Semantics (Divergence Risks — Remaining)
 * **Lexical (§2):** Block comments spanning newlines in outer layer (newline or space?); standalone `\r` handling; identifier collisions with registers (`a0`, `sp`), mnemonics (`add`, `ret`), and inner keywords (`loop`, `return`) in outer assembly; case sensitivity of mnemonics/registers/CSRs; `_` separator edge cases (`0x_FF`, `1__000`, leading `010`).
 * **Scopes, `@import`/`@inject`, `@tmpl`, `@displace` (§3–§5):**
   * Relative vs. root-anchored lookup for leading segment of `a::b`; Pass-1 forward-reference & shadowing rules for `@const`/`@place`/`@displace`.
@@ -450,7 +450,7 @@ Issues surfaced by a fresh-eyes review checking whether two independent implemen
   * Definite-return checking for non-`void` `@fn`.
   * Shift RHS type (`u8 << u32` vs. `u8 << u8`), unary `-` on unsigned, pointer `<`/`<=`/`>`/`>=` & `*void` equality, conversion corner cases (`bool`, same-width, `@bitcast` with `*T`/`bool`, compile-time use), struct literal `..` rules, and tail-pool ordering/deduplication.
 
-### 11.3 Minor Clarifications
+### 11.2 Minor Clarifications (Remaining)
 * Duplicate declaration errors in the same scope (§3.4).
 * Typed `@const` usage in outer assembly & allowed types (`bool`, `*u8`) (§6.1).
 * Confirm unary `+` asymmetry (§6.3 vs. §9.4) and omission of `*=`, `/=`, `%=` (§9.3).
