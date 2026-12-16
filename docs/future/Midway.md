@@ -47,6 +47,12 @@ To handle low-level patterns that do not fit standard-ABI functions without bloa
   * Midway functions never assume ownership of `mscratch` or privileged CSRs.
   * Midway and `asm` blocks share the same flat symbol namespace.
 
+### 2.5 Intermingled & Function-Local Static ("Heap") Data
+Because Oasis32 user RAM is flat and unprotected (no MMU or per-page W^X), Midway does not force static data into distant `.rodata`/`.bss` sections:
+* **Adjacent to functions (module-local):** Static buffers, state variables, and lookup tables may be declared directly beside the functions that use them in the program stream. Midway/the assembler automatically re-aligns `*` to a valid RISC-V instruction boundary (2- or 4-byte) before emitting the next function.
+* **Inside functions (lexically scoped static data & inline string literals):** Functions may declare their own local static data or inline string literals right where they are used. Midway can queue these declarations while emitting the function body and emit them immediately after the function's epilogue (`ret`) as a per-function literal/static pool—preserving both lexical and physical locality with zero runtime jump-over overhead.
+* **Flash vs. SRAM note:** In SRAM (DOS, tools, `itty`), mutable static data and code intermingle freely. In Flash builds (BIOS at `0x1000_0000`), only read-only data can live alongside code; mutable static state must still be mapped to writable RAM (e.g., USB DPRAM or Scratchpad Banks 8/9).
+
 ---
 
 ## 3. Expressiveness & Fit Across the Oasis32 Stack
@@ -61,7 +67,16 @@ Restricting Midway functions to structured control flow and standard ILP32 ABI t
 
 ---
 
-## 4. Open Questions
+## 4. Development, Verification & Bootstrapping Strategy
+
+Following the spec-first discipline proven on `itty`, with an added bootstrapping advantage:
+
+1. **Spec -> data-driven compliance tests -> Python reference compiler:** Every language feature is specified first, covered by executable compliance tests (`.mdw` -> assemble -> run -> verify output/exit code), and implemented in a host Python reference compiler that emits `.s` for the native assembler.
+2. **Host cross-compiler & self-hosting bootstrap:** Unlike an interpreted reference VM, the Python Midway compiler is immediately a working host-side cross-compiler for Oasis32. Once the language and Python compiler stabilize, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway + the Python reference assembler, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
+
+---
+
+## 5. Open Questions
 
 1. **Forward type references:** The assembler handles forward *address* references, but Midway still needs a function's or global's *type* before generating a call or access. Should Midway:
    * Be strictly single-pass and require forward declarations/prototypes (like C), or
@@ -74,7 +89,6 @@ Restricting Midway functions to structured control flow and standard ILP32 ABI t
    * `volatile` semantics (or explicit MMIO load/store builtins) if the compiler ever optimizes—critical for MMIO polling and RP2350 APB write-flush reads.
    * Whether flat structs / record field offsets are included in v1 or deferred (keeping v1 primitive-only as in [`SelfHosting.md`](SelfHosting.md)).
 4. **`ecall` ergonomics:** Should BIOS/DOS syscalls be invoked via a dedicated compiler intrinsic (zero call overhead) or via tiny top-level `asm` wrapper functions?
-5. **Surface syntax:** C-like declarations vs. a cleaner LL(1) syntax (e.g., `fn name(x: u32) -> i32`, `let`, explicit `*=` and `asm { ... }` blocks) that is easier to parse with a small recursive-descent parser in assembly.
+5. **Surface syntax:** C-like declarations vs. a cleaner LL(1) syntax (e.g., `fn name(x: u32) -> i32`, `let`, explicit `*=` and `asm { ... }` blocks) that is easier to parse with a small recursive-descent parser.
 6. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
 7. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
-8. **Bootstrapping path:** Implement Midway v1 in assembly (targeting the native assembler), prototype on the host first, or bootstrap Midway in Midway once v1 is operational?
