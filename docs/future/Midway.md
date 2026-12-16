@@ -18,7 +18,7 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 ## 2. Core Architectural Approach
 
 ### 2.1 Two-Stage Pipeline (`Midway -> Oasm`)
-Midway compiles `.mw` source into Oasm assembly text (`.oasm`) and delegates instruction encoding, multi-pass address resolution, scoped-block / `place` / `displace` / `output` layout, and `"OAEX"`/`"OA32"`/raw binary packaging to Oasm ([`Oasm.md`](Oasm.md)).
+Midway compiles `.mw` source into Oasm assembly text (`.oasm`) and delegates instruction encoding, multi-pass address resolution, scoped-block / `place` / `tmpl` / `displace` / `.crc32` / `output` layout, and binary emission to Oasm ([`Oasm.md`](Oasm.md)).
 
 * **Whole-program compilation (no `.o` files, no `.h`/`.mw` split, no forward declarations):** Midway traverses the full program in two streaming passes over the DFS module graph:
   1. **Pass 0 (Signature & symbol scan):** Walks all imported/injected files, records constants, global data types, and function/`asm` signatures, and skips function bodies.
@@ -34,7 +34,7 @@ Outside of functions, `.mw` uses Oasm's **scoped-block layout model** ([`Oasm.md
   * `place` binds a floating scope's address **without changing its lexical path**, so libraries can reference each other by fixed module paths (`strings.len`) independently of final memory layout. Unplaced floating scopes are simply not emitted.
 * **1-level `displace`:** Stages an anchored scope physically inside another scope while assembling it for its logical `start`, exposing `<scope>.logical.*` and `<scope>.effective.*` outside (bare names inside the displaced scope resolve to logical addresses).
 * **Virtual / unemitted regions:** Top-level anchored scopes omitted from `output` (such as `vram` at `0x2007_2000`, BIOS `dpram` at `0x5010_0000`, or tail `bss`) incur zero emitted bytes and zero runtime cost, while providing typed symbols, assembly-time variables, and compile-time size/overflow checks.
-* **Explicit `output` block:** A single `output "<outfile>" <FORMAT> { entry = <expr>; <scope1>; ... }` block chooses which disjoint anchored scopes are packaged into the final binary.
+* **Explicit, format-agnostic `output` block:** A single `output "<outfile>" { <scope1>; ... }` block concatenates the listed anchored scopes back-to-back into the final binary. File formats (`"OAEX"`, `"OA32"`, and future multi-segment + loader-zeroed BSS formats) are expressed in-language via reusable `tmpl`s and `.crc32` rather than hardcoded in Oasm.
 * **Multi-file composition (`import` and `inject`):** `import "foo.mw"` for at-most-once DFS module loading (deduplicated by normalized path), and `inject "bar.inj"` for verbatim splicing right at the current position. *(Midway performs `import`/`inject` traversal itself for `.mw` sources during Pass 0 and Pass 1 and emits a flattened `.oasm` stream; Oasm provides the same directives for standalone `.oasm` assembly.)*
 * Static/persistent ("heap") data and functions are emitted directly inside their enclosing block at the current `pc`. The programmer remains explicitly aware of Oasis32's memory map and BIOS/DOS constraints.
 
