@@ -72,10 +72,11 @@ Every `{ ... }` layout block is simultaneously a **layout region** and a **lexic
   * **Nested floating scopes (`outer { inner { ... } }`):** If `outer` is `@place`d, `inner` is laid out **inline** inside `outer` (and `outer::inner` cannot also be `@place`d independently). Conversely, if `outer` is *not* `@place`d (acting as an organizing namespace container with no direct emitted content), `@place outer::inner` is legal. In short: a floating scope and its descendants may not both be `@place`d.
 
 ### 3.3 `@start`, `@end`, `@align` & Layout Invariants
-* Every anchored scope exposes three read-only compile-time properties (`start`, `end`, `size`, `deployed`, `staged` are **reserved scope member names**—prohibited as names of any scope-level declaration such as nested scopes, labels, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, or named `@place`/`@displace`, while remaining freely usable as `@fn` locals or `@struct` fields):
+* **Built-in scope properties:** Every anchored scope exposes three read-only compile-time properties:
   * `<scope>::start` — starting address (defaults to enclosing `pc`).
   * `<scope>::end` — address immediately after the scope's content (defaults to final `pc`).
   * `<scope>::size` — byte length (`end - start`).
+* **Reserved scope member names:** `start`, `end`, `size`, `deployed`, and `staged` are reserved as scope member names and may not be used to name any scope-level declaration (nested scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, or named `@place`/`@displace`). They remain freely usable as local variables inside `@fn` or as `@struct` field names.
 * **`@start <expr>`** (must be the **very first** statement in a scope):
   * On a top-level scope: sets the base address of a new address space.
   * On a nested scope inside an anchored scope: requires `<expr> >= pc`; emits zero padding to advance `pc` to `<expr>`.
@@ -84,7 +85,7 @@ Every `{ ... }` layout block is simultaneously a **layout region** and a **lexic
 * **`@align <n>`:** `<n>` must be a Pass-1-resolvable power of two; advances `pc` (zero-padding if emitted) to the next multiple of `<n>`.
 * **Enforced invariants (fatal errors on violation):**
   1. `end >= start` for every scope.
-  2. Containment: every nested anchored scope satisfies `inner.start >= outer.start` and `inner.end <= outer.end`.
+  2. Containment: every nested anchored scope satisfies `inner::start >= outer::start` and `inner::end <= outer::end`.
   3. Non-overlap: sibling anchored scopes inside the same **anchored** parent scope may not overlap. (Independent anchored scopes at top level or inside an unplaced namespace container may overlap freely.)
 
 ### 3.4 Qualified Paths & Lexical Lookup
