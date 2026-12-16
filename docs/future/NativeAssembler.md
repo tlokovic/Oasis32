@@ -6,7 +6,7 @@
 
 ## 1. Core Architectural Premise
 
-* **Whole-program assembly (ACME-style):** No ELF object files, no relocatable sections, and no separate linker. The entry source file (plus any included files) describes the complete memory layout and output image directly.
+* **Whole-program assembly:** No ELF object files, no relocatable sections, and no separate linker. The entry source file (plus any imported/injected files) describes the complete memory layout and output image directly via scoped layout blocks.
 * **Single source of truth for layout & encoding:** By placing instruction encoding, multi-pass address resolution, memory layout, and executable packaging entirely in the assembler, higher-level tools (like Midway) can emit readable assembly text and remain small, single-purpose, and streaming.
 
 ---

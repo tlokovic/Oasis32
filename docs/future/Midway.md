@@ -9,7 +9,7 @@
 Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assembly cross-assembled from a host. While `itty` provides a high-level, garbage-collected language on Oasis32, systems and performance-sensitive software still need direct control over Oasis32's flat memory map, BIOS/DOS ABIs, and binary layout—without the tedium and error-proneness of hand-managing stack frames, register spills, and branch labels.
 
 **Goal:** Provide a small, predictable, self-hostable language that:
-* Keeps **memory layout explicit** (ACME-style whole-program stream, no linker, no ELF, no `malloc` or hidden runtime).
+* Keeps **memory layout explicit** (scoped-block whole-program layout, no linker, no ELF, no `malloc` or hidden runtime).
 * Makes **function bodies structured and typed** (lexical scoping, stack locals, static primitive types, structured loops/conditionals, automatic RV32 ILP32 calling convention).
 * Interoperates seamlessly with **raw RISC-V assembly** at the program-stream level so the entire Oasis32 stack—including OS and BIOS code—is in reach.
 
@@ -48,7 +48,7 @@ Inside a function, code is written in a structured, Rust-flavored LL(1) language
 * **Flat C-style structs:** Support primitive fields, pointers to primitives/structs, and fixed-size primitive arrays, with natural C alignment (1/2/4 bytes). **Pass and return structs by pointer only** (no struct-by-value) so every runtime expression value remains a single 32-bit register.
 * **Lexical scoping and automatic stack locals:** The compiler manages prologue/epilogue, stack frame layout, and local variable storage.
 * **Structured control flow:** `if`/`else`, `while`, `for`, `return` (no `goto`, no jumping into or out of the middle of a function).
-* **Strict function boundaries:** Every Midway function is a distinct region of instructions usable only by calling its entry point under the standard RV32 ILP32 calling convention.
+* **Strict function boundaries (opaque from outside):** Every Midway function is a distinct region of instructions usable only by calling its entry point under the standard RV32 ILP32 calling convention. Unlike layout scopes, a Midway function does **not** export internal labels, static data, or assembly-time variables for outside dereferencing—anything shared with other code belongs in an enclosing or nearby scope. (This also lets Pass 0 skip function bodies completely.)
 
 ### 2.4 Raw Assembly Interop (Top-Level Only)
 To handle low-level patterns that do not fit standard-ABI functions without bloating Midway's core language:
@@ -60,13 +60,14 @@ To handle low-level patterns that do not fit standard-ABI functions without bloa
   * Arguments in `a0–a7`, return value in `a0`, return address in `ra`.
   * `sp` is valid and 16-byte aligned on entry; callee-saved registers (`s0–s11`, `sp`, `gp`, `tp`) are preserved; caller-saved registers (`t0–t6`, `a0–a7`, `ra`) may be clobbered.
   * Midway functions never assume ownership of `mscratch` or privileged CSRs.
-  * Midway and `asm` blocks share the same flat symbol namespace.
+  * Midway and `asm` blocks share the same hierarchical scoped symbol namespace.
 * **Syscalls (`ecall`) via `asm fn` wrappers (no compiler intrinsic):** BIOS and DOS syscalls are exposed through shared standard libraries (`bios.mw`, `dos.mw`) using typed `asm fn` wrappers rather than a dedicated `ecall` intrinsic. Single-return syscalls (~85% of BIOS, 100% of DOS) are 3-instruction wrappers (`li a7, ID; ecall; ret`) with zero register marshalling; multi-return BIOS syscalls (`a0–a5`, e.g., `BIOS_MOUSE_POS_READ`, `BIOS_TIME_US`) accept a `*Struct` or out-pointer and store `a1–a5` into it. On the callee side, single-return BIOS/DOS handlers are plain Midway functions.
+* **MMIO / `volatile` via `asm fn` (no `volatile` qualifier or builtin):** Userland rarely needs `volatile` (hardware I/O goes through BIOS `ecall`s). Where BIOS drivers or shared-memory code need guaranteed non-eliminated, non-hoisted, ordered accesses (e.g., MMIO polling loops, FIFOs, RP2350 APB write-flush reads), tiny 2-instruction `asm fn` helpers (`read_u32` / `write_u32`, etc.) act as opaque side-effecting calls—providing full `volatile` semantics even under future optimization with zero type-system or compiler complexity.
 
 ### 2.5 Intermingled & Function-Local Static ("Heap") Data
 Because Oasis32 user RAM is flat and unprotected (no MMU or per-page W^X), Midway does not force static data into distant `.rodata`/`.bss` sections:
-* **Adjacent to functions (module-local):** Static buffers, state variables, and lookup tables may be declared directly beside the functions that use them in the program stream. Midway/the assembler automatically re-aligns `*` to a valid RISC-V instruction boundary (2- or 4-byte) before emitting the next function.
-* **Inside functions (lexically scoped static data & inline string literals):** Functions may declare their own local static data or inline string literals right where they are used. Midway can queue these declarations while emitting the function body and emit them immediately after the function's epilogue (`ret`) as a per-function literal/static pool—preserving both lexical and physical locality with zero runtime jump-over overhead.
+* **Adjacent to functions (module-local):** Static buffers, state variables, and lookup tables may be declared directly beside the functions that use them in the program stream. Midway/the assembler automatically re-aligns `pc` to a valid RISC-V instruction boundary (2- or 4-byte) before emitting the next function.
+* **Inside functions (private, lexically scoped static data & inline string literals):** Functions may declare their own local static data or inline string literals right where they are used; these are strictly private to the function (not referenceable from outside). Midway can queue these declarations while emitting the function body and emit them immediately after the function's epilogue (`ret`) as a per-function literal/static pool—preserving both lexical and physical locality with zero runtime jump-over overhead.
 * **Flash vs. SRAM note:** In SRAM (DOS, tools, `itty`), mutable static data and code intermingle freely. In Flash builds (BIOS at `0x1000_0000`), only read-only data can live alongside code; mutable static state must still be mapped to writable RAM (e.g., USB DPRAM or Scratchpad Banks 8/9).
 
 ---
@@ -95,7 +96,6 @@ Following the spec-first discipline proven on `itty`, with an added bootstrappin
 ## 5. Open Questions
 
 1. **Static data initialization & syntax:** Typed static declarations vs. raw `.byte`/`.word` inside blocks, string literal deduplication, and whether unemitted BSS is caller-zeroed vs. loader-zeroed (if `"OAEX"`/`"OA32"` are extended).
-2. **`volatile` / MMIO safety:** Whether to support `volatile` pointer types or explicit MMIO load/store builtins (critical for MMIO polling and RP2350 APB write-flush reads if the compiler ever optimizes).
-3. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names, and `.` vs. `::` for scoped paths vs. struct fields).
-4. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
-5. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
+2. **Exact surface syntax:** Finalizing the Rust-flavored LL(1) grammar (statements, expressions, pointer deref/indexing, conversion builtin names, and `.` vs. `::` for scoped paths vs. struct fields).
+3. **Codegen strategy:** Start with a simple stack-oriented expression evaluator (`s0`-relative locals, `t0`/`t1` + stack) for v1, and evaluate later whether lightweight register allocation is needed (e.g., if targeting DOS's 64 KB budget).
+4. **Error recovery & non-local exit:** Whether programs rely purely on return codes + `DOS_SYS_EXIT` (see [`SelfHosting.md`](SelfHosting.md#L118-L119)) rather than any language-level unwinding.
