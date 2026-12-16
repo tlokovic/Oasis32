@@ -33,11 +33,10 @@ Uniform across both outer and inner layers:
 
 ### 2.3 Identifiers, Sigils & Keywords
 * **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`. Case-sensitive.
-* **`@` sigil:** Reserved exclusively for compiler/assembler directives and expression builtins.
-  * *Phase 1 outer directives:* `@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`.
-  * *Phase 2 outer/inner directives:* `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`.
-  * *Expression builtins:* `@pc`, `@sizeof`, `@alignof`, `@zext`, `@sext`, `@trunc`, `@bitcast`, `@ptr_to_u32`, `@u32_to_ptr`.
-* **Inner `@fn` bare keywords:** `let`, `const`, `if`, `else`, `while`, `for`, `loop`, `match`, `break`, `continue`, `return`, `null`, `true`, `false`, `fn`, `void`, `bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`.
+* **`@` sigil (outer layer only):** Used for **all** Midway directives and builtins in the outer assembly/layout layer; **zero `@` sigils appear inside `@fn`**.
+  * *Phase 1 outer directives & builtins:* `@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, `@pc`.
+  * *Phase 2 outer directives & builtins:* `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`, `@sizeof`, `@alignof`.
+* **Inner `@fn` bare keywords & builtins (no `@` sigil):** `let`, `const`, `static`, `if`, `else`, `while`, `for`, `loop`, `match`, `break`, `continue`, `return`, `null`, `true`, `false`, `fn`, `void`, `bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `sizeof`, `alignof`, `zext`, `sext`, `trunc`, `bitcast`, `ptr_to_u32`, `u32_to_ptr`.
 * **Reserved-word separation (outer vs. inner):** Outer reserved words (lowercase-only RISC-V mnemonics, register names `zero`..`t6`/`x0`..`x31`, and CSR names) are reserved only in the outer assembly layer; inner `@fn` bare keywords (`loop`, `return`, `let`, etc.) are reserved only inside `@fn` (so e.g. `loop:` is a valid assembly label, and `let a0: u32 = 0;` is valid inside `@fn`).
 
 ### 2.4 Literals
@@ -250,7 +249,7 @@ Every runtime expression value fits in a single 32-bit register:
 * **Pointers:** `*T` (4 B, align 4), where `T` is any primitive, `void`, struct, or pointer type. *(Taking `&arr` on a fixed-size array is disallowed; use `arr` directly or `&arr[0]` to obtain `*T`.)*
 * **Fixed-size arrays:** `[T; N]` (size `N * @sizeof(T)`, align `@alignof(T)`), where `N` is a Pass-0 pure constant `> 0`.
   * In expressions, an array (`@static`, struct field, or stack `let`) evaluates to a non-assignable `*T` rvalue pointing to element `0`.
-  * `@sizeof` and `@alignof` accept either a **Type** (`@sizeof(DirEntry)`) or a **named variable/field** (`@sizeof(vram::text_buf)`), rejecting arbitrary runtime expressions (`@sizeof(a + b)`, `@sizeof("abc")`). `@sizeof(arr)` returns the full byte size `N * @sizeof(T)`, not `4`.
+  * `@sizeof` / `@alignof` (outer layer) and `sizeof` / `alignof` (inside `@fn`) accept either a **Type** (`sizeof(DirEntry)`) or a **named variable/field** (`sizeof(vram::text_buf)`), rejecting arbitrary runtime expressions (`sizeof(a + b)`, `sizeof("abc")`). `sizeof(arr)` returns the full byte size `N * sizeof(T)`, not `4`.
 * **Type aliases (`@type`):** Transparent/structural aliases for **any** type (including function-signature types; inline `fn(...)` types are also valid anywhere a type is expected):
   ```text
   @type EntryFn = fn(u32, **u8) -> i32
@@ -296,7 +295,7 @@ Every runtime expression value fits in a single 32-bit register:
 | `@const x = ...` / `foo::start` | Compile-time constant | Immediate integer (`li t0, x`) | Read-only rvalue (not assignable; `&x` invalid). |
 | `lbl:` | Raw address label | Address (`la t0, lbl`, `j lbl`) | Read-only **`*void`** ("buyer beware"; cast before use). |
 | `@static v: T` (scalar) | Typed static scalar | Address (`la t0, v`) | Mutable `T` lvalue (`v` reads/writes; `&v` is `*T`). |
-| `@static a: [T; N]` | Typed static array | Address (`la t0, a`) | Non-assignable `*T` rvalue (`a[i]`; `@sizeof(a)` = `N * @sizeof(T)`). |
+| `@static a: [T; N]` | Typed static array | Address (`la t0, a`) | Non-assignable `*T` rvalue (`a[i]`; `sizeof(a)` = `N * sizeof(T)`). |
 | `@static s: Struct` | Typed static struct | Address (`la t0, s`) | Struct lvalue (`s.field`; `&s` is `*Struct`). |
 | `@fn f` / `@asm_fn g` | Typed function | Entry address (`call f`, `la t0, f`) | Callable (`f(...)`); value is function pointer. |
 
@@ -320,7 +319,7 @@ Every runtime expression value fits in a single 32-bit register:
 * **ABI & Parameter Rules:**
   * Maximum **8 parameters** in v1 (passed in `a0–a7`; pass a `*Struct` if more are needed; extensible to ILP32 stack args later).
   * Sub-word values (`u8`/`u16`/`bool` zero-extended, `i8`/`i16` sign-extended to 32 bits) follow RV32 ILP32 register conventions across `a0–a7` and `a0`.
-* **`@fn` opacity:** Exposes only its callable entry point. Internal labels, locals, `const`s, and `@static`s are strictly private and cannot be referenced from outside.
+* **`@fn` opacity:** Exposes only its callable entry point. Internal labels, locals, `const`s, and `static`s are strictly private and cannot be referenced from outside.
 * **`@fn` restrictions:** No `goto`, no inline `asm()`, no jumping across function boundaries. Assumes a valid, 16-byte-aligned `sp` on entry and obeys standard RV32 ILP32.
 * **`@asm_fn`:** Registers the Midway type signature in Pass 0b and emits the label + raw RV32 body verbatim with no compiler prologue/epilogue. Labels inside `@asm_fn` are **private** to that function (write raw outer assembly if you need exported inner labels). Used for BIOS/DOS `ecall` wrappers, MMIO/`volatile` helpers (`read_u32`/`write_u32`), and special low-level routines.
 
@@ -330,7 +329,7 @@ Every runtime expression value fits in a single 32-bit register:
   * `let p = &buf[0];` (type inferred when RHS has a concrete type).
   * `let tmp: [u8; 64];` (stack-allocated array or struct).
 * **`const` (local compile-time constant):** `const N = 16;` or `const N: u32 = 16;`.
-* **`@static` (private persistent static storage):** `@static state: u32 = 0;` — queued and emitted into the function's **tail pool** in deterministic source order immediately after `ret` (aligned), with zero runtime jump-over overhead.
+* **`static` (private persistent static storage):** `static state: u32 = 0;` — queued and emitted into the function's **tail pool** in deterministic source order immediately after `ret` (aligned), with zero runtime jump-over overhead.
 * **Inner `{ ... }` blocks & shadowing:** Bare `{ ... }` blocks inside `@fn` create lexical scopes. Duplicate declarations in the same block are compile-time errors; inner blocks may shadow outer locals, parameters, or outer-scope symbols.
 
 ### 9.3 Statements & Control Flow
@@ -360,17 +359,17 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
 * **No implicit integer conversions:** Binary operators require identical operand types (untyped integer literals and untyped `@const`s adopt the sibling operand's type with compile-time range checking). Unary `-` on unsigned integer types is a compile-time error.
 * **Pointer operations:**
   * Dereference `*p`, address-of `&lvalue`, auto-deref `p.field` (single-level `*Struct`).
-  * `p[i]`, `p + off`, `p - off`, `p += off`, `p -= off` accept `u32`, `i32`, or untyped integer literals and scale by `@sizeof(T)`. (`*void` cannot be indexed or offset.)
+  * `p[i]`, `p + off`, `p - off`, `p += off`, `p -= off` accept `u32`, `i32`, or untyped integer literals and scale by `sizeof(T)`. (`*void` cannot be indexed or offset.)
   * `p1 - p2` (same `*T`) yields `i32` element difference (`*void - *void` is an error).
-  * `<`, `<=`, `>`, `>=` are allowed on identical `*T` (unsigned address order); `==` and `!=` are allowed on identical `*T`, identical function-pointer types, or `*T` with `null` (comparing `*T` with `*void` requires `@bitcast`).
+  * `<`, `<=`, `>`, `>=` are allowed on identical `*T` (unsigned address order); `==` and `!=` are allowed on identical `*T`, identical function-pointer types, or `*T` with `null` (comparing `*T` with `*void` requires `bitcast`).
   * `null` adopts any `*T` or function-pointer type.
-* **Conversion builtins:**
-  * `@zext(T, x)` — zero-extend unsigned integer to strictly wider unsigned integer (also permits `bool` -> any unsigned integer).
-  * `@sext(T, x)` — sign-extend signed integer to strictly wider signed integer.
-  * `@trunc(T, x)` — truncate integer to strictly narrower integer of the same signedness. *(Same-width `@zext`/`@sext`/`@trunc` is a compile-time error.)*
-  * `@bitcast(T, x)` — same-width reinterpret between any two types of identical byte size (`u32 <-> i32`, `*T <-> *U`, `fn_ptr <-> *void`, etc.; not `bool`).
-  * `@ptr_to_u32(p)` — pointer / function pointer to `u32`.
-  * `@u32_to_ptr(T, addr)` — `u32` to `*U` or function-pointer type `T`.
+* **Conversion builtins (bare inside `@fn`):**
+  * `zext(T, x)` — zero-extend unsigned integer to strictly wider unsigned integer (also permits `bool` -> any unsigned integer).
+  * `sext(T, x)` — sign-extend signed integer to strictly wider signed integer.
+  * `trunc(T, x)` — truncate integer to strictly narrower integer of the same signedness. *(Same-width `zext`/`sext`/`trunc` is a compile-time error.)*
+  * `bitcast(T, x)` — same-width reinterpret between any two types of identical byte size (`u32 <-> i32`, `*T <-> *U`, `fn_ptr <-> *void`, etc.; not `bool`).
+  * `ptr_to_u32(p)` — pointer / function pointer to `u32`.
+  * `u32_to_ptr(T, addr)` — `u32` to `*U` or function-pointer type `T`.
 * **Operator precedence (highest to lowest):**
   1. Primary, `()`, `[]`, `.`, `::`, calls
   2. Unary: `+`, `-`, `!` (logical on `bool`), `~` (bitwise on int), `*` (deref), `&` (addr-of)

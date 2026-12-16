@@ -29,7 +29,7 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 * **Standard pseudoinstructions:** `li`, `la`, `mv`, `j`, `call`, `ret`, `not`, `neg`, branch helpers (`beqz`, `bnez`, `bltz`, `bgez`, `blez`, `bgtz`, `bgt`, `ble`, `bgtu`, `bleu`), etc., keeping standard RISC-V mnemonic syntax and operand order.
 
 ### 2.2 Syntax Convention (`@` Sigil), Constants & Multi-Pass Resolution
-* **`@` sigil for compiler/assembler constructs & builtins:** All non-instruction directives in the outer assembly/layout layer (`@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, plus Phase 2 `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`) and all compile-time expression builtins (`@pc`, `@sizeof(T)`, `@zext`, `@sext`, `@trunc`, `@bitcast`, `@ptr_to_u32`, `@u32_to_ptr`) begin with `@`. This eliminates keyword collisions with RISC-V mnemonics or user symbols and visually separates compiler/layout constructs from bare keywords inside `@fn` (and any future user-defined `@constfn` calls).
+* **`@` sigil (outer layer only):** All Midway directives and builtins in the outer assembly/layout layer begin with `@` (`@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, `@pc`, plus Phase 2 `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`, `@sizeof`, `@alignof`). Inside `@fn`, **zero `@` sigils appear**—all keywords and builtins (`let`, `const`, `static`, `sizeof`, `alignof`, `zext`, `sext`, `trunc`, `bitcast`, `ptr_to_u32`, `u32_to_ptr`) are bare.
 * **Distinct scopes vs. labels:**
   * **Scopes (`foo { ... }`)** are strictly namespaces and layout regions (exposing `.start`, `.end`, `.size`, and inner symbols)—they are **not** implicitly integer addresses.
   * **Labels (`label:`)** are point addresses in the byte stream.
@@ -112,7 +112,7 @@ Inside `@fn`, code is written in a structured, Rust-flavored LL(1) language with
   * Integers: `u8`, `i8`, `u16`, `i16`, `u32`, `i32` (no `f32`/`f64`, no `i64`/`u64` in v1).
   * `bool` (1 B, `0`/`1`, result of comparisons/logical ops), `void` (return type and untyped pointer `*void`).
   * Pointers (`*T`) and named **function-signature types** (e.g., `@type EntryFn = fn(u32, **u8) -> i32`) for function pointers / indirect calls (`jalr`).
-* **No implicit conversions:** Operators require matching operand types. Explicit, semantically named `@`-prefixed conversion builtins make intent clear (`@zext`, `@sext`, `@trunc`, same-width `@as_signed`/`@as_unsigned` or `@bitcast`, and `@ptr_to_u32`/`@u32_to_ptr`). Untyped integer literals and untyped `@const`s adopt their contextual type with compile-time range checking.
+* **No implicit conversions:** Operators require matching operand types. Explicit, semantically named conversion builtins make intent clear (`zext`, `sext`, `trunc`, `bitcast`, `ptr_to_u32`, `u32_to_ptr`). Untyped integer literals and untyped `@const`s adopt their contextual type with compile-time range checking.
 * **Flat C-style structs (`@struct`):** Support primitive fields, pointers to primitives/structs, and fixed-size primitive arrays (with Pass-0 constant bounds), with natural C alignment (1/2/4 bytes). **Pass and return structs by pointer only** (no struct-by-value) so every runtime expression value remains a single 32-bit register.
 
 ### 3.3 The Data Triad & Symbol-Kind Contract Across the Boundary
@@ -188,7 +188,7 @@ Following the spec-first discipline proven on `itty`, augmented with an independ
 
 Not required for v1, but worth keeping the grammar clean for: **pure functional, compile/assembly-time functions** (e.g., `@constfn align_up(x, n) -> (x + n - 1) & ~(n - 1)`) to capture reusable constant math without syntactic macros.
 * **Callable from both layers:** Invocable from outer assembly-time expressions (`@const`, `start =`, `@u32`, etc.) *and* from inside `@fn` bodies—when called inside `@fn`, all arguments must be compile-time resolvable (no runtime variables).
-* **Namespace separation:** Because compiler builtins use `@` (`@pc`, `@sizeof`, `@trunc`), user-defined `@constfn` calls use bare names and remain visually distinct.
+* **Namespace separation:** Outer-layer builtins use `@` (`@pc`, `@sizeof`, `@alignof`), while inside `@fn` all keywords and builtins are bare; user-defined `@constfn` calls use bare names in both layers.
 * **Open design point:** Whether `@constfn` parameters/returns are untyped compile-time integers, optionally typed (like `@const`), or require Midway types.
 
 ---
@@ -221,15 +221,15 @@ Not required for v1, but worth keeping the grammar clean for: **pure functional,
 
 4. **Pointers, arrays, indexing, `null`, and struct field access:**
    * Auto-deref `.` on single-level struct pointers (`p.field` works for both struct lvalues and `*Struct`; no `->` operator).
-   * Fixed-size arrays (`[T; N]`, whether `@static`, struct field, or stack `let`) evaluate to a non-assignable `*T` rvalue pointer to element 0 in expressions (allowing `buf[i]` and passing `buf` directly as `*T`), while `@sizeof(buf)` returns the full array byte size (`N * @sizeof(T)`).
-   * Pointer indexing (`p[i]`) and arithmetic (`p + off`, `p - off`, `p += off`) accept `u32`, `i32`, or untyped integer literals, automatically scaled by `@sizeof(T)` (`*void` cannot be indexed/offset). `p1 - p2` (same `*T`) yields `i32` element difference.
+   * Fixed-size arrays (`[T; N]`, whether `@static`, struct field, or stack `let`) evaluate to a non-assignable `*T` rvalue pointer to element 0 in expressions (allowing `buf[i]` and passing `buf` directly as `*T`), while `sizeof(buf)` returns the full array byte size (`N * sizeof(T)`).
+   * Pointer indexing (`p[i]`) and arithmetic (`p + off`, `p - off`, `p += off`) accept `u32`, `i32`, or untyped integer literals, automatically scaled by `sizeof(T)` (`*void` cannot be indexed/offset). `p1 - p2` (same `*T`) yields `i32` element difference.
    * Untyped `null` pointer literal (value `0`) adopting any `*T` or function-pointer type, supporting `==` / `!=`.
-5. **Operators & `@` conversion builtins:**
+5. **Operators & conversion builtins (bare inside `@fn`):**
    * Short-circuiting `&&` / `||` and logical `!` on `bool`; bitwise `~` on integers.
-   * Target-type-first `@` conversion builtins: `@zext(T, x)`, `@sext(T, x)`, `@trunc(T, x)`, `@bitcast(T, x)` (same-width int/pointer/fn-ptr reinterpret), `@ptr_to_u32(p)`, `@u32_to_ptr(T, addr)`.
+   * Target-type-first conversion builtins: `zext(T, x)`, `sext(T, x)`, `trunc(T, x)`, `bitcast(T, x)` (same-width int/pointer/fn-ptr reinterpret), `ptr_to_u32(p)`, `u32_to_ptr(T, addr)`.
 6. **Function-local static data & string literals inside `@fn`:**
    * String literals inside `@fn` evaluate to `*u8` pointing to a **NUL-terminated** CP437 byte sequence in the function's tail pool (no cross-function deduplication in v1; outer `@text` stays raw bytes with no auto-NUL).
-   * Function-local static storage uses `@static` inside `@fn` (visually distinguishing tail-pool static memory from stack `let`).
+   * Function-local static storage uses bare `static` inside `@fn` (matching bare `let` and `const`, with zero `@` sigils inside `@fn`).
 
 *(All §8 syntax questions are now resolved.)*
 
