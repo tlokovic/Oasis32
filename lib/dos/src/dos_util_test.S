@@ -725,6 +725,122 @@ test_dos_util_unit:
     la      a2, str_lbl_ap_canary
     call    test_canary_check
 
+    /* ------------------------------------------------------------------------
+     * 8. dos_cmdq_split_semi (quote-aware semicolon command splitter)
+     * ------------------------------------------------------------------------ */
+    la      s0, dos_ut_split
+    mv      a0, s0
+    li      a1, 128
+    call    test_canary_init
+
+    /* 8.1 Single commands (no unquoted ';') -> SINGLE (0), len 0 */
+    la      a0, str_empty
+    mv      a1, s0
+    li      a2, 128
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_SINGLE, str_lbl_cs_empty
+    TEST_ASSERT_EQ_IMM a1, 0, str_lbl_cs_empty_len
+
+    la      a0, str_cs_plain
+    mv      a1, s0
+    li      a2, 128
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_SINGLE, str_lbl_cs_plain
+
+    la      a0, str_cs_quoted
+    mv      a1, s0
+    li      a2, 128
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_SINGLE, str_lbl_cs_quoted
+
+    la      a0, str_cs_esc_q
+    mv      a1, s0
+    li      a2, 128
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_SINGLE, str_lbl_cs_esc_q
+
+    la      a0, str_cs_unclosed
+    mv      a1, s0
+    li      a2, 128
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_SINGLE, str_lbl_cs_unclosed
+
+    /* 8.2 Only empty/whitespace around ';' -> EMPTY (1), len 0 */
+    la      a0, str_cs_only_semi
+    mv      a1, s0
+    li      a2, 128
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_EMPTY, str_lbl_cs_only_semi
+    TEST_ASSERT_EQ_IMM a1, 0, str_lbl_cs_only_len
+
+    /* 8.3 Multi-command with trimming */
+    la      a0, str_cs_multi
+    mv      a1, s0
+    li      a2, 127
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_MULTI, str_lbl_cs_multi_rc
+    TEST_ASSERT_EQ_IMM a1, 46, str_lbl_cs_multi_len
+    add     t0, s0, a1
+    sb      zero, 0(t0)
+    mv      a0, s0
+    la      a1, str_cs_multi_exp
+    la      a2, str_lbl_cs_multi_str
+    call    test_assert_streq
+
+    /* 8.4 Escaped backslash before closing quote splits after quote */
+    la      a0, str_cs_esc_bs
+    mv      a1, s0
+    li      a2, 127
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_MULTI, str_lbl_cs_esc_bs_rc
+    add     t0, s0, a1
+    sb      zero, 0(t0)
+    mv      a0, s0
+    la      a1, str_cs_esc_bs_exp
+    la      a2, str_lbl_cs_esc_bs_str
+    call    test_assert_streq
+
+    /* 8.5 Leading, trailing, and repeated ';' */
+    la      a0, str_cs_sparse
+    mv      a1, s0
+    li      a2, 127
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_MULTI, str_lbl_cs_sparse_rc
+    TEST_ASSERT_EQ_IMM a1, 7, str_lbl_cs_sparse_len
+    add     t0, s0, a1
+    sb      zero, 0(t0)
+    mv      a0, s0
+    la      a1, str_cs_sparse_exp
+    la      a2, str_lbl_cs_sparse_str
+    call    test_assert_streq
+
+    /* 8.6 Exact-fit (cap=4 for "a;b" -> "a\nb\n") vs 1B short (cap=3) vs cap=0 */
+    la      a0, str_cs_ab
+    mv      a1, s0
+    li      a2, 4
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_MULTI, str_lbl_cs_fit_rc
+    TEST_ASSERT_EQ_IMM a1, 4, str_lbl_cs_fit_len
+
+    la      a0, str_cs_ab
+    mv      a1, s0
+    li      a2, 3
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_TOO_LONG, str_lbl_cs_ovf_rc
+    TEST_ASSERT_EQ_IMM a1, 0, str_lbl_cs_ovf_len
+
+    la      a0, str_cs_ab
+    mv      a1, s0
+    li      a2, 0
+    TEST_CALL dos_cmdq_split_semi
+    TEST_ASSERT_EQ_IMM a0, DOS_CMDQ_SPLIT_TOO_LONG, str_lbl_cs_cap0_rc
+
+    /* 8.7 Canary check on 128 B split buffer */
+    mv      a0, s0
+    li      a1, 128
+    la      a2, str_lbl_cs_canary
+    call    test_canary_check
+
     la      a0, str_pass_dos_util
     call    test_pass
 
@@ -887,10 +1003,45 @@ str_lbl_ap_bad_bnd:     .asciz "argv_pack: min > top"
 str_lbl_ap_wrap1:       .asciz "argv_pack: argc=0xFFFFFFFF"
 str_lbl_ap_wrap2:       .asciz "argv_pack: argc=0x40000000"
 str_lbl_ap_canary:      .asciz "argv_pack: canary"
+str_cs_plain:           .asciz "ls -l"
+str_cs_quoted:          .asciz "echo \"a ; b\""
+str_cs_esc_q:           .asciz "echo \"a \\\" ; b\""
+str_cs_unclosed:        .asciz "echo \"unclosed ; b"
+str_cs_only_semi:       .asciz " ; \t ; "
+str_cs_multi:           .asciz "  dl ittyinst ; ittyinst -f ; lib/ittytest/ittytest  "
+str_cs_multi_exp:       .asciz "dl ittyinst\nittyinst -f\nlib/ittytest/ittytest\n"
+str_cs_esc_bs:          .asciz "echo \"a \\\\\" ; ls"
+str_cs_esc_bs_exp:      .asciz "echo \"a \\\\\"\nls\n"
+str_cs_sparse:          .asciz "; ls ; ; pwd ;"
+str_cs_sparse_exp:      .asciz "ls\npwd\n"
+str_cs_ab:              .asciz "a;b"
+str_lbl_cs_empty:       .asciz "split_semi: empty"
+str_lbl_cs_empty_len:   .asciz "split_semi: empty len"
+str_lbl_cs_plain:       .asciz "split_semi: plain"
+str_lbl_cs_quoted:      .asciz "split_semi: quoted ;"
+str_lbl_cs_esc_q:       .asciz "split_semi: escaped quote"
+str_lbl_cs_unclosed:    .asciz "split_semi: unclosed quote"
+str_lbl_cs_only_semi:   .asciz "split_semi: only ;"
+str_lbl_cs_only_len:    .asciz "split_semi: only ; len"
+str_lbl_cs_multi_rc:    .asciz "split_semi: multi rc"
+str_lbl_cs_multi_len:   .asciz "split_semi: multi len"
+str_lbl_cs_multi_str:   .asciz "split_semi: multi str"
+str_lbl_cs_esc_bs_rc:   .asciz "split_semi: esc bs rc"
+str_lbl_cs_esc_bs_str:  .asciz "split_semi: esc bs str"
+str_lbl_cs_sparse_rc:   .asciz "split_semi: sparse rc"
+str_lbl_cs_sparse_len:  .asciz "split_semi: sparse len"
+str_lbl_cs_sparse_str:  .asciz "split_semi: sparse str"
+str_lbl_cs_fit_rc:      .asciz "split_semi: exact fit rc"
+str_lbl_cs_fit_len:     .asciz "split_semi: exact fit len"
+str_lbl_cs_ovf_rc:      .asciz "split_semi: 1B overflow rc"
+str_lbl_cs_ovf_len:     .asciz "split_semi: 1B overflow len"
+str_lbl_cs_cap0_rc:     .asciz "split_semi: cap 0 rc"
+str_lbl_cs_canary:      .asciz "split_semi: canary"
 
 .section .bss
     TEST_GUARDED_BUF dos_ut_hdr, BOOT_HEADER_SIZE
     TEST_GUARDED_BUF dos_ut_cmdq, 16
+    TEST_GUARDED_BUF dos_ut_split, 128
     TEST_GUARDED_BUF dos_ut_argv_arena, 512
 .balign 4
 dos_ut_src_ptrs:

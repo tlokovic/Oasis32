@@ -83,12 +83,19 @@ Keyboard Controls (DOS UI Active):
   Ctrl+Up / Ctrl+Down   Scroll console pane one line at a time
   Enter                 Run non-empty command (disabled while exe runs)
 
-Quoting and Escaping:
+Quoting, Escaping, and Command Chaining:
 - Arguments are split on spaces and tabs. Use double quotes ("...") to
-  include spaces or escape sequences. Outside quotes, '\' is literal.
+  include spaces, semicolons, or escape sequences. Outside quotes, '\' is
+  literal.
 - Inside double quotes, strictly these C-style escapes are supported:
   \\ (backslash), \" (quote), \n (LF), \r (CR), \t (tab), and \xHH (two hex
   digits, 0x01..0xFF; \x00 is rejected). Any other \ sequence is an error.
+- Multiple commands may be chained on one prompt line with unquoted ';',
+  e.g. `dl app ; app -f`. DOS writes the split steps to /tmp/cmdqueue (which
+  requires a mounted disk) and runs them in order as a single history entry.
+  Chaining is fail-fast: any non-zero exit status (from a built-in or
+  executable) or pressing Esc between steps aborts and clears the remaining
+  queue. Empty/whitespace-only segments around ';' are ignored.
 
 
 3. COMMAND RESOLUTION AND EXECUTABLE TYPES

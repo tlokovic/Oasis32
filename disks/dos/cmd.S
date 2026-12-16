@@ -223,6 +223,7 @@ dos_cmd_exec:
     lw      t0, 4(s0)                   /* handler fn ptr */
     mv      a0, s1                      /* pass argc in a0 */
     jalr    ra, t0, 0
+    mv      s1, a0                      /* preserve built-in exit status */
 
     li      a0, 0
     li      a1, 0
@@ -231,7 +232,8 @@ dos_cmd_exec:
     li      t1, 1
     la      t2, dos_enter_enabled
     sw      t1, 0(t2)
-    j       .Lexec_ret_ok
+    mv      a0, s1
+    j       .Lexec_ret
 
 .Ldisp_exe_bare:
     mv      a0, s1                      /* argc */
@@ -290,6 +292,7 @@ cmd_restart:
     call    dos_launch_boot_image
 
 .Lrst_ret:
+    li      a0, 1                       /* returning from restart means error */
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
@@ -711,14 +714,20 @@ cmd_reinstall:
     beq     a0, t0, .Lreinst_check_disk
     la      a0, str_usage_reinstall
     call    dos_console_puts
-    j       .Lreinst_ret
+    j       .Lreinst_err
 
 .Lreinst_check_disk:
     call    dos_disk_ensure_mounted
-    bltz    a0, .Lreinst_ret
+    bltz    a0, .Lreinst_err
     call    dos_open_install_vol
-    bltz    a0, .Lreinst_ret
+    bltz    a0, .Lreinst_err
     call    dos_do_install_opened
+    bltz    a0, .Lreinst_err
+    li      a0, 0
+    j       .Lreinst_ret
+
+.Lreinst_err:
+    li      a0, 1
 
 .Lreinst_ret:
     lw      ra, 12(sp)
@@ -733,11 +742,16 @@ cmd_pwd:
     sw      ra, 12(sp)
 
     call    dos_disk_ensure_mounted
-    bltz    a0, .Lpwd_ret
+    bltz    a0, .Lpwd_err
     la      a0, dos_cwd_buf
     call    dos_console_puts
     li      a0, 0x0A
     call    dos_console_putc
+    li      a0, 0
+    j       .Lpwd_ret
+
+.Lpwd_err:
+    li      a0, 1
 
 .Lpwd_ret:
     lw      ra, 12(sp)
@@ -758,16 +772,17 @@ cmd_cd:
     bleu    s0, t0, .Lcd_check_disk
     la      a0, str_usage_cd
     call    dos_console_puts
-    j       .Lcd_ret
+    j       .Lcd_fail
 
 .Lcd_check_disk:
     call    dos_disk_ensure_mounted
-    bltz    a0, .Lcd_ret
+    bltz    a0, .Lcd_fail
 
     li      t0, 1
     bne     s0, t0, .Lcd_with_arg
     call    dos_cwd_reset_root
     call    dos_ui_render_sep
+    li      a0, 0
     j       .Lcd_ret
 
 .Lcd_with_arg:
@@ -793,15 +808,19 @@ cmd_cd:
     li      a2, PATH_BUF_SIZE
     call    str_copy
     call    dos_ui_render_sep
+    li      a0, 0
     j       .Lcd_ret
 
 .Lcd_not_dir:
     la      a0, str_err_not_dir
     call    dos_console_puts
-    j       .Lcd_ret
+    j       .Lcd_fail
 
 .Lcd_err:
     call    dos_print_err
+
+.Lcd_fail:
+    li      a0, 1
 
 .Lcd_ret:
     lw      s0, 8(sp)
@@ -986,7 +1005,8 @@ cmd_format:
 
     la      a0, str_fmt_ok
     call    dos_console_puts
-    j       .Lfmt_ret
+    li      a0, 0
+    j       .Lfmt_done
 
 .Lfmt_no_dev:
     la      a0, str_err_no_dev
@@ -997,6 +1017,8 @@ cmd_format:
     call    dos_print_err
 
 .Lfmt_ret:
+    li      a0, 1
+.Lfmt_done:
     lw      s3, 12(sp)
     lw      s2, 16(sp)
     lw      s1, 20(sp)
@@ -1125,7 +1147,8 @@ cmd_unformat:
     call    dos_disk_set_state
     la      a0, str_unf_ok
     call    dos_console_puts
-    j       .Lunf_ret
+    li      a0, 0
+    j       .Lunf_exit
 
 .Lunf_no_dev:
     la      a0, str_err_no_dev
@@ -1136,6 +1159,8 @@ cmd_unformat:
     call    dos_print_err
 
 .Lunf_ret:
+    li      a0, 1
+.Lunf_exit:
     lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
@@ -1421,6 +1446,110 @@ dos_cmdq_pop:
 
 .Lcqp_none_early:
     li      a0, 0
+    ret
+
+/* ----------------------------------------------------------------------------
+ * Public: dos_cmdq_write(a0 = buf, a1 = len) -> a0 = 0 (ok) or 1 (error)
+ *   Creates or overwrites `/tmp/cmdqueue` with `buf[0..len-1]` (creating `/tmp`
+ *   if absent). Requires a mounted user volume; prints a diagnostic on failure.
+ * ---------------------------------------------------------------------------- */
+.global dos_cmdq_write
+.type   dos_cmdq_write, @function
+dos_cmdq_write:
+    /* Stack (64 B, 16-byte aligned):
+     *   0..15  : tmp_ctx   (16 B)
+     *   16..31 : qfile_ctx (16 B)
+     *   48..63 : saved s0-s1, ra
+     */
+    addi    sp, sp, -64
+    sw      ra, 60(sp)
+    sw      s0, 56(sp)                  /* buf */
+    sw      s1, 52(sp)                  /* len */
+    mv      s0, a0
+    mv      s1, a1
+
+    call    dos_disk_ensure_mounted
+    bltz    a0, .Lcqw_fail_quiet
+
+    /* Open root into qfile_ctx temporarily, then open/create /tmp into tmp_ctx */
+    la      a0, dos_oafs_disk
+    addi    a1, sp, 16
+    call    oafs_file_open_root
+    bltz    a0, .Lcqw_err
+
+    addi    a0, sp, 16
+    mv      a1, sp
+    la      a2, str_dir_tmp
+    call    oafs_dir_open
+    beqz    a0, .Lcqw_tmp_ok
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lcqw_err
+
+    addi    a0, sp, 16
+    mv      a1, sp
+    la      a2, str_dir_tmp
+    li      a3, OAFS_FLAG_DIR
+    li      a4, OAFS_TYPE_NONE
+    call    oafs_dir_create
+    bltz    a0, .Lcqw_err
+    j       .Lcqw_open_q
+
+.Lcqw_tmp_ok:
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lcqw_not_dir
+
+.Lcqw_open_q:
+    mv      a0, sp
+    addi    a1, sp, 16
+    la      a2, str_cmdqueue_name
+    call    oafs_dir_open
+    beqz    a0, .Lcqw_q_exists
+    li      t0, OAFS_ERR_NOT_FOUND
+    bne     a0, t0, .Lcqw_err
+
+    mv      a0, sp
+    addi    a1, sp, 16
+    la      a2, str_cmdqueue_name
+    li      a3, 0
+    li      a4, OAFS_TYPE_TEXT
+    call    oafs_dir_create
+    bltz    a0, .Lcqw_err
+    j       .Lcqw_write
+
+.Lcqw_q_exists:
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lcqw_err_inv
+
+.Lcqw_write:
+    addi    a0, sp, 16
+    mv      a1, s0
+    mv      a2, s1
+    call    oafs_file_write
+    bltz    a0, .Lcqw_err
+
+    addi    a0, sp, 16
+    call    oafs_file_truncate
+    bltz    a0, .Lcqw_err
+
+    li      a0, 0
+    j       .Lcqw_ret
+
+.Lcqw_not_dir:
+    la      a0, str_err_not_dir
+    call    dos_console_puts
+    j       .Lcqw_fail_quiet
+
+.Lcqw_err_inv:
+    li      a0, ERR_INVALID_ARG
+.Lcqw_err:
+    call    dos_print_err
+.Lcqw_fail_quiet:
+    li      a0, 1
+.Lcqw_ret:
+    lw      s1, 52(sp)
+    lw      s0, 56(sp)
+    lw      ra, 60(sp)
+    addi    sp, sp, 64
     ret
 
 .section .rodata

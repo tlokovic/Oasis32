@@ -24,6 +24,13 @@ Short-term feature and tooling additions:
 
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 
+### DOS Semicolon-Separated Multi-Commands (`;`)
+- [x] **Fail-fast semicolon command chaining in Oasis32 DOS (`lib/dos/src/dos_cmdq.S`, `lib/dos/include/dos_util.h`, `lib/dos/src/dos_util_test.S`, `disks/dos/cmd.S`, `disks/dos/main.S`, `docs/helpfiles/dos.txt`):**
+  - Extract pure leaf `dos_cmdq_split_semi` in `lib/dos/src/dos_cmdq.S` (quote-aware splitting on unquoted `;`, respecting `\"`/`\\` inside `"..."`, skipping empty/whitespace-only segments) with Tier 1 RAM-only unit tests in `lib/dos/src/dos_util_test.S`.
+  - When an interactive prompt line contains an unquoted `;`, eagerly write the split segments to `/tmp/cmdqueue` (requiring a mounted disk) and let DOS's existing `.Lmain_drain` loop echo, execute, support Esc cancellation, and abort on first non-zero exit status; keep the full line as a single command-history entry.
+  - Propagate non-zero exit status from DOS built-in commands (`cd`, `pwd`, `format`, `unformat`, `reinstall`, `restart`) through `dos_cmd_exec` so fail-fast chaining works consistently for both built-ins and executables.
+  - Document `;` chaining (including fail-fast semantics and quoting rules) in `docs/helpfiles/dos.txt`.
+
 ### `oasis_term.py` CMake Build & Send Targets Panel
 - [x] **Built-in CMake targets sidebar in `tools/oasis_term.py` (`tools/cmake_targets.py`, `tools/oasis_term.py`, `tools/test_oasis_term.py`):**
   - Auto-discover enclosing `Oasis32` repo and optional sibling `itty/oasis32` repo relative to `oasis_term.py`; show a resizable, collapsible left-hand panel by default when one or both repos are found (hidden otherwise), toggleable from the right-click context menu.
