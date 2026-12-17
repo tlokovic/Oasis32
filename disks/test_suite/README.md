@@ -8,6 +8,7 @@
 
 1. **Tier 1 — Pure RAM-Only Unit Tests (always runs first):**
    * `lib/strings/src/strings_test.S` (`test_strings_unit`)
+   * `lib/draw/src/draw_test.S` (`test_draw_unit`)
    * `lib/path/src/path_test.S` (`test_path_unit`, hermetic A.1–A.5 only)
    * `lib/font/src/font_test.S` (`test_font_unit`)
    * `lib/pack/src/pack_test.S` (`test_pack_unit`)

@@ -77,19 +77,19 @@ Optional BIOS/Core 1 enhancement allowing user programs to redirect `FRAMEBUF` (
 Pure RV32IMAC user-space static library (`oasis32_draw`) for 1bpp 640×480 graphics with screen-aligned 8×8 glyph fill patterns. Shared by native Oasis32 programs and Itty's `draw.imod`.
 
 ### Architecture
-- **Pure, RAM-testable core:** Takes explicit `fb_base` (38,400 B) and `font_base` (2,048 B) pointers (zero BIOS/DOS dependencies), so it runs directly against `VIDEO_FRAMEBUF_BASE`/`VIDEO_FONT_RAM_BASE`, arbitrary RAM test buffers, or future relocated framebuffers (`CONFIGURABLE_VRAM`).
-- **Screen-aligned 8×8 glyph patterns:** `pattern_glyph` in `0..255` indexes `font_base[glyph * 8 + (y & 7)]` once per scanline; opaque overwrite (`dst = (dst & ~mask) | (pat & mask)`), blasting interior bytes/words (`pat * 0x01010101`) so solid (`0x00`/`0xDB`) and dithered/custom glyphs run at identical speed.
-- **Clipping & primitives:** All coordinates clip silently to `[0..639] × [0..479]`:
-  - `draw_pixel(fb, x, y, on)` / `draw_get_pixel(fb, x, y)`
-  - `draw_hline(fb, font, x0, x1, y, glyph)` (core word-aligned span filler)
-  - `draw_line(fb, font, x1, y1, x2, y2, width, glyph)` (`width == 1` thin Bresenham; `width > 1` perpendicular quad via integer `isqrt` → 2× `draw_trifill`)
-  - `draw_rectfill(fb, font, x, y, w, h, glyph)`
-  - `draw_trifill(fb, font, x1, y1, x2, y2, x3, y3, glyph)` (consistent shared-edge fill rule)
+- **Pure, RAM-testable core (`draw_ctx`):** All public functions take a caller-owned, 4-byte-aligned 8-byte `draw_ctx` (`{ fb_base, font_base }`, `DRAW_CTX_SIZE = 8`) in `a0` (zero BIOS/DOS dependencies, zero `.data`/`.bss`), keeping every signature—including 8-arg `draw_trifill`—entirely in `a0`–`a7` with no stack arguments. `fb_base` (38,400 B) must be 4-byte aligned; `font_base` is 2,048 B (256 × 8 B glyph-major). Runs directly against `VIDEO_FRAMEBUF_BASE`/`VIDEO_FONT_RAM_BASE`, arbitrary RAM test buffers, or future relocated framebuffers (`CONFIGURABLE_VRAM`).
+- **Screen-aligned 8×8 glyph patterns:** `glyph` is masked with `& 0xFF` and indexes `font_base[(glyph & 0xFF) * 8 + (y & 7)]` once per scanline; opaque overwrite (`dst = (dst & ~mask) | (pat & mask)`), blasting interior 32-bit words (`pat * 0x01010101`) so solid (`0x00`/`0xDB`) and dithered/custom glyphs run at identical speed.
+- **Clipping, safe range, & primitives:** All coordinates clip silently to `[0..639] × [0..479]`; documented safe signed coordinate range is `[-16384, 16383]` (guarantees overflow-free 32-bit integer arithmetic in `draw_trifill` and `draw_line`):
+  - `draw_pixel(ctx, x, y, on)` (`on == 0` black, `on != 0` white) / `draw_get_pixel(ctx, x, y)` (`0` or `1`; `0` out-of-bounds)
+  - `draw_hline(ctx, x0, x1, y, glyph)` (half-open `[x0, x1)`, `x1 <= x0` is a no-op; core word-aligned span filler)
+  - `draw_rectfill(ctx, x, y, w, h, glyph)` (covers `[x, x+w) × [y, y+h)`; `w <= 0` or `h <= 0` is a no-op)
+  - `draw_trifill(ctx, x1, y1, x2, y2, x3, y3, glyph)` (exact integer top-left fill rule: `y in [y_min, y_max)`, `x in [ceil(x_left(y)), ceil(x_right(y)))`, guaranteeing zero gaps and zero overlaps on shared complementary edges)
+  - `draw_line(ctx, x1, y1, x2, y2, width, glyph)` (`width <= 0` no-op; `width == 1` patterned thin Bresenham; `width > 1` butt-capped perpendicular quad via integer `draw_isqrt` → 2× `draw_trifill`, with zero-length fallback to centered `width × width` `draw_rectfill`)
 
 ### Tasks
-- [ ] **Public API & docs:** Define `lib/draw/include/draw.h` and write `docs/helpfiles/draw-api.txt` (add to `docs/helpfiles/toc.txt`).
-- [ ] **Implement `oasis32_draw`:** Implement `draw_pixel`, `draw_get_pixel`, `draw_hline`, `draw_line` (Bresenham + `isqrt` perpendicular quad), `draw_rectfill`, and `draw_trifill` in `lib/draw/src/` and register in `lib/CMakeLists.txt`.
-- [ ] **Tier 1 RAM unit tests:** Add `draw_test` to `disks/test_suite` covering clipping (negative/off-screen), word/byte boundary alignment, glyph patterns, thin vs. wide lines, and triangle shared edges.
+- [x] **Public API & docs:** Define `lib/draw/include/draw.h` and write `docs/helpfiles/draw-api.txt` (add to `docs/helpfiles/toc.txt`).
+- [x] **Implement `oasis32_draw`:** Implement `draw_pixel`, `draw_get_pixel`, `draw_hline`, `draw_rectfill`, `draw_trifill`, `draw_isqrt`, and `draw_line` in `lib/draw/src/` (per-function `.text.<fn>` sections for `--gc-sections`) and register in `lib/CMakeLists.txt`.
+- [x] **Tier 1 RAM unit tests:** Add `draw_test` to `disks/test_suite` covering clipping (negative/off-screen), word/byte boundary alignment, glyph patterns, thin vs. wide lines, `draw_isqrt`, and triangle shared edges (zero gaps, zero overlaps).
 
 ---
 

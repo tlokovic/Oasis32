@@ -1,0 +1,131 @@
+draw-api ("2D drawing", lib/draw RISC-V Library API)
+====================================================
+
+Library: oasis32_draw (lib/draw/, public header lib/draw/include/draw.h).
+Pure RV32IMAC user-space static library with zero BIOS/DOS dependencies and
+zero `.data`/`.bss`. Each routine lives in its own `.text.<name>` section so
+`--gc-sections` strips unused primitives. Calling convention: RISC-V ILP32
+(`a0`-`a7` inputs, `a0` return value where applicable, `s0`-`s11`/`sp`/`gp`/
+`tp` preserved).
+
+See `help video` for the 640x480 1bpp framebuffer and FONT_RAM bit layouts.
+
+
+1. DRAWING CONTEXT (`draw_ctx`)
+-------------------------------
+
+Callers pass a 4-byte-aligned 8-byte `draw_ctx` in `a0`:
+
+  Offset  Constant           Size  Field
+  ------  -----------------  ----  -----------------------------------------
+  +0x00   DRAW_CTX_OFF_FB    4 B   fb_base   (4-byte aligned, 38,400 B)
+  +0x04   DRAW_CTX_OFF_FONT  4 B   font_base (2,048 B, 256 x 8 B glyphs)
+
+  DRAW_CTX_SIZE = 8
+
+For live video output, populate `fb_base = VIDEO_FRAMEBUF_BASE` (0x2007_2000)
+and `font_base = VIDEO_FONT_RAM_BASE` (0x2007_B600). Any 4-byte-aligned
+38,400 B RAM buffer and 2,048 B font table may be substituted for off-screen
+rendering or unit tests.
+
+
+2. PATTERNS, CLIPPING, AND COORDINATE RANGE
+-------------------------------------------
+
+- Bit order: LSB-left (bit 0 = leftmost pixel, 1 = white, 0 = black), matching
+  `FRAMEBUF` and `FONT_RAM` (`help video`).
+- Screen-aligned 8x8 glyph patterns: `glyph` is masked with `& 0xFF` and
+  indexes `font_base[(glyph & 0xFF) * 8 + (y & 7)]` once per scanline. Writes
+  are opaque overwrites (`dst = (dst & ~mask) | (pat & mask)`), replicating
+  the 8-bit row byte across 32-bit interior words (`pat * 0x01010101`).
+  Convenience CP437 constants in `draw.h`:
+    DRAW_GLYPH_BLACK    (0x00)   DRAW_GLYPH_WHITE    (0xDB)
+    DRAW_GLYPH_DITHER25 (0xB0)   DRAW_GLYPH_DITHER50 (0xB1)
+    DRAW_GLYPH_DITHER75 (0xB2)
+- Clipping: all primitives clip silently to [0..639] x [0..479].
+- Safe coordinate range: [-16384, 16383] (`DRAW_COORD_MIN`..`DRAW_COORD_MAX`).
+  Within this range, all internal 32-bit products in `draw_trifill` and
+  `draw_line` are guaranteed free of signed 32-bit overflow.
+
+
+3. PIXEL PRIMITIVES
+-------------------
+
+draw_pixel
+  Inputs:   a0 = ctx, a1 = x, a2 = y, a3 = on
+  Outputs:  none
+  Notes:    Pure leaf function (zero stack). Sets pixel (x, y) to 1 if
+            `on != 0`, or clears it to 0 if `on == 0`. Clips silently if
+            (x, y) is outside [0..639] x [0..479]. Does not read `font_base`.
+
+draw_get_pixel
+  Inputs:   a0 = ctx, a1 = x, a2 = y
+  Outputs:  a0 = 1 if pixel (x, y) is set, else 0
+  Notes:    Pure leaf function (zero stack). Returns 0 for out-of-bounds
+            coordinates. Does not read `font_base`.
+
+
+4. SPAN, RECTANGLE, AND TRIANGLE PRIMITIVES
+-------------------------------------------
+
+draw_hline
+  Inputs:   a0 = ctx, a1 = x0, a2 = x1, a3 = y, a4 = glyph
+  Outputs:  none
+  Notes:    Pure leaf function (zero stack). Fills the half-open horizontal
+            span [x0, x1) on scanline `y` (pixels x0 .. x1-1) with the
+            screen-aligned 8x8 pattern `glyph & 0xFF`. If `x1 <= x0` or the
+            span clips to empty, returns without writing. Requires 4-byte-
+            aligned `fb_base`.
+
+draw_rectfill
+  Inputs:   a0 = ctx, a1 = x, a2 = y, a3 = w, a4 = h, a5 = glyph
+  Outputs:  none
+  Notes:    Fills the axis-aligned rectangle [x, x+w) x [y, y+h) using
+            `draw_hline`. If `w <= 0` or `h <= 0`, returns without writing.
+
+draw_trifill
+  Inputs:   a0 = ctx, a1 = x1, a2 = y1, a3 = x2, a4 = y2,
+            a5 = x3, a6 = y3, a7 = glyph
+  Outputs:  none
+  Notes:    Fills the triangle (x1,y1)-(x2,y2)-(x3,y3) using the exact integer
+            top-left fill rule:
+              * Scanlines y in [y_min, y_max) (top edge included, bottom
+                excluded).
+              * On each scanline y, each non-horizontal edge (xa,ya)->(xb,yb)
+                with ya < yb evaluates x(y) = ceil(xa + (xb-xa)*(y-ya)/(yb-ya))
+                and fills the half-open span [min(xA,xB), max(xA,xB)).
+            Two triangles sharing an edge with identical opposing vertices
+            produce zero gaps and zero overlapping pixels on every scanline.
+            Degenerate (collinear or zero-height) triangles draw nothing.
+
+
+5. LINE AND MATH PRIMITIVES
+---------------------------
+
+draw_line
+  Inputs:   a0 = ctx, a1 = x1, a2 = y1, a3 = x2, a4 = y2,
+            a5 = width, a6 = glyph
+  Outputs:  none
+  Notes:    Draws a line segment from (x1,y1) to (x2,y2) with pattern
+            `glyph & 0xFF`:
+              * width <= 0: no-op.
+              * width == 1: inclusive integer Bresenham line applying the
+                screen-aligned `glyph` pattern to each pixel.
+              * width > 1:  butt-capped perpendicular quad of thickness
+                `width` computed via `draw_isqrt` and rasterized as two
+                shared-edge `draw_trifill` calls. If x1 == x2 and y1 == y2,
+                falls back to a centered `width x width` `draw_rectfill`.
+
+draw_isqrt
+  Inputs:   a0 = n (uint32_t)
+  Outputs:  a0 = floor(sqrt(n)) (0..65535)
+  Notes:    Pure leaf function (zero stack). Exact 32-bit unsigned integer
+            square root.
+
+
+SEE ALSO
+--------
+  `help video`
+  `help cp437`
+  `help font-format`
+  `help toc`

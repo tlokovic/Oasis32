@@ -23,6 +23,7 @@ oasis32_add_disk_executable(test_suite
     main.S
     # Tier 1 — Pure RAM-only unit tests
     "${CMAKE_SOURCE_DIR}/lib/strings/src/strings_test.S"
+    "${CMAKE_SOURCE_DIR}/lib/draw/src/draw_test.S"
     "${CMAKE_SOURCE_DIR}/lib/path/src/path_test.S"
     "${CMAKE_SOURCE_DIR}/lib/font/src/font_test.S"
     "${CMAKE_SOURCE_DIR}/lib/pack/src/pack_test.S"
@@ -55,6 +56,7 @@ target_link_libraries(test_suite-oasis32-boot PRIVATE
     oasis32_test_harness
     oasis32_test_sink_bios
     oasis32_strings
+    oasis32_draw
     oasis32_path
     oasis32_font
     oasis32_pack

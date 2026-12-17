@@ -82,6 +82,7 @@ test_suite_main:
      * Tier 1: Pure RAM-only unit tests (zero SD I/O, always runs first)
      * ------------------------------------------------------------------------ */
     call    test_strings_unit
+    call    test_draw_unit
     call    test_path_unit
     call    test_font_unit
     call    test_pack_unit
