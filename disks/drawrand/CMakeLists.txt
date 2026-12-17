@@ -1,0 +1,8 @@
+oasis32_add_disk_executable(drawrand
+    drawrand.S
+)
+
+target_link_libraries(drawrand-oasis32-boot PRIVATE
+    oasis32_draw
+    oasis32_rng
+)
