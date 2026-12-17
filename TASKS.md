@@ -72,6 +72,45 @@ Optional BIOS/Core 1 enhancement allowing user programs to redirect `FRAMEBUF` (
 
 ---
 
+## DRAW_LIBRARY: 2D Framebuffer Drawing Library (`lib/draw/`)
+
+Pure RV32IMAC user-space static library (`oasis32_draw`) for 1bpp 640×480 graphics with screen-aligned 8×8 glyph fill patterns. Shared by native Oasis32 programs and Itty's `draw.imod`.
+
+### Architecture
+- **Pure, RAM-testable core:** Takes explicit `fb_base` (38,400 B) and `font_base` (2,048 B) pointers (zero BIOS/DOS dependencies), so it runs directly against `VIDEO_FRAMEBUF_BASE`/`VIDEO_FONT_RAM_BASE`, arbitrary RAM test buffers, or future relocated framebuffers (`CONFIGURABLE_VRAM`).
+- **Screen-aligned 8×8 glyph patterns:** `pattern_glyph` in `0..255` indexes `font_base[glyph * 8 + (y & 7)]` once per scanline; opaque overwrite (`dst = (dst & ~mask) | (pat & mask)`), blasting interior bytes/words (`pat * 0x01010101`) so solid (`0x00`/`0xDB`) and dithered/custom glyphs run at identical speed.
+- **Clipping & primitives:** All coordinates clip silently to `[0..639] × [0..479]`:
+  - `draw_pixel(fb, x, y, on)` / `draw_get_pixel(fb, x, y)`
+  - `draw_hline(fb, font, x0, x1, y, glyph)` (core word-aligned span filler)
+  - `draw_line(fb, font, x1, y1, x2, y2, width, glyph)` (`width == 1` thin Bresenham; `width > 1` perpendicular quad via integer `isqrt` → 2× `draw_trifill`)
+  - `draw_rectfill(fb, font, x, y, w, h, glyph)`
+  - `draw_trifill(fb, font, x1, y1, x2, y2, x3, y3, glyph)` (consistent shared-edge fill rule)
+
+### Tasks
+- [ ] **Public API & docs:** Define `lib/draw/include/draw.h` and write `docs/helpfiles/draw-api.txt` (add to `docs/helpfiles/toc.txt`).
+- [ ] **Implement `oasis32_draw`:** Implement `draw_pixel`, `draw_get_pixel`, `draw_hline`, `draw_line` (Bresenham + `isqrt` perpendicular quad), `draw_rectfill`, and `draw_trifill` in `lib/draw/src/` and register in `lib/CMakeLists.txt`.
+- [ ] **Tier 1 RAM unit tests:** Add `draw_test` to `disks/test_suite` covering clipping (negative/off-screen), word/byte boundary alignment, glyph patterns, thin vs. wide lines, and triangle shared edges.
+
+---
+
+## RNG_LIBRARY: Pseudorandom Number Generator Library (`lib/rng/`)
+
+Pure RV32IMAC user-space static library (`oasis32_rng`) providing fast, high-quality, deterministic PRNG streams over caller-owned state. Shared by native Oasis32 programs and Itty's `rng.imod`.
+
+### Architecture
+- **Algorithm & state:** `xoshiro128++` (pure 32-bit add/xor/rotate, passes BigCrush/PractRand, $2^{128}-1$ period) stored in a caller-owned, 4-byte-aligned 16-byte `rng_state` struct (`uint32_t s[4]`, little-endian), seeded from a 32-bit integer via `SplitMix32` (guarantees non-zero state and uncorrelated sequential seeds).
+- **API (pure leaves, zero BIOS/DOS deps):**
+  - `rng_seed(state_ptr, seed32)` — initialize 16-byte `rng_state` via `SplitMix32`.
+  - `rng_next_u32(state_ptr)` — advance state and return next `uint32_t`.
+  - `rng_range(state_ptr, lo, hi)` — unbiased half-open `[lo, hi)` via rejection sampling (zero modulo bias).
+
+### Tasks
+- [ ] **Public API & docs:** Define `lib/rng/include/rng.h` (including `RNG_STATE_SIZE = 16`) and write `docs/helpfiles/rng-api.txt` (add to `docs/helpfiles/toc.txt`).
+- [ ] **Implement `oasis32_rng`:** Implement `rng_seed`, `rng_next_u32`, and `rng_range` in `lib/rng/src/` and register in `lib/CMakeLists.txt`.
+- [ ] **Tier 1 RAM unit tests:** Add `rng_test` to `disks/test_suite` verifying exact reference `xoshiro128++`/`SplitMix32` test vectors, seed independence, and `rng_range` bounds/edge cases.
+
+---
+
 ## CLEANUPS: Drift, Hygiene & Minor Polish
 
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
