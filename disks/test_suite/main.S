@@ -83,6 +83,7 @@ test_suite_main:
      * ------------------------------------------------------------------------ */
     call    test_strings_unit
     call    test_draw_unit
+    call    test_rng_unit
     call    test_path_unit
     call    test_font_unit
     call    test_pack_unit

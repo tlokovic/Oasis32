@@ -98,16 +98,16 @@ Pure RV32IMAC user-space static library (`oasis32_draw`) for 1bpp 640×480 graph
 Pure RV32IMAC user-space static library (`oasis32_rng`) providing fast, high-quality, deterministic PRNG streams over caller-owned state. Shared by native Oasis32 programs and Itty's `rng.imod`.
 
 ### Architecture
-- **Algorithm & state:** `xoshiro128++` (pure 32-bit add/xor/rotate, passes BigCrush/PractRand, $2^{128}-1$ period) stored in a caller-owned, 4-byte-aligned 16-byte `rng_state` struct (`uint32_t s[4]`, little-endian), seeded from a 32-bit integer via `SplitMix32` (guarantees non-zero state and uncorrelated sequential seeds).
-- **API (pure leaves, zero BIOS/DOS deps):**
-  - `rng_seed(state_ptr, seed32)` — initialize 16-byte `rng_state` via `SplitMix32`.
-  - `rng_next_u32(state_ptr)` — advance state and return next `uint32_t`.
-  - `rng_range(state_ptr, lo, hi)` — unbiased half-open `[lo, hi)` via rejection sampling (zero modulo bias).
+- **Algorithm & state:** Canonical Blackman & Vigna `xoshiro128++` (`rotl(s[0]+s[3], 7) + s[0]`, `t = s[1] << 9`, `rotl(s[3], 11)`, $2^{128}-1$ period) stored in a caller-owned, 4-byte-aligned 16-byte `rng_state` struct (`uint32_t s[4]`, little-endian), seeded from a 32-bit integer via bijective `SplitMix32` (`seed += 0x9E3779B9`; `z = (seed ^ (seed >> 16)) * 0x85EBCA6B`; `z = (z ^ (z >> 13)) * 0xC2B2AE35`; `out = z ^ (z >> 16)` — guarantees non-zero state for all $2^{32}$ seeds including `0`).
+- **API (zero BIOS/DOS deps, zero `.data`/`.bss`, per-function `.text.<name>` sections):**
+  - `rng_seed(state_ptr, seed32)` — pure leaf; initialize 16-byte `rng_state` via 4 `SplitMix32` steps.
+  - `rng_next_u32(state_ptr)` — pure leaf; advance state and return next `uint32_t`.
+  - `rng_range(state_ptr, lo, hi)` — signed `int32_t` half-open `[lo, hi)` via unbiased rejection sampling (`span = (uint32_t)hi - (uint32_t)lo`, `threshold = (-span) % span`); returns `lo` without advancing state if `hi <= lo`.
 
 ### Tasks
-- [ ] **Public API & docs:** Define `lib/rng/include/rng.h` (including `RNG_STATE_SIZE = 16`) and write `docs/helpfiles/rng-api.txt` (add to `docs/helpfiles/toc.txt`).
-- [ ] **Implement `oasis32_rng`:** Implement `rng_seed`, `rng_next_u32`, and `rng_range` in `lib/rng/src/` and register in `lib/CMakeLists.txt`.
-- [ ] **Tier 1 RAM unit tests:** Add `rng_test` to `disks/test_suite` verifying exact reference `xoshiro128++`/`SplitMix32` test vectors, seed independence, and `rng_range` bounds/edge cases.
+- [x] **Public API & docs:** Define `lib/rng/include/rng.h` (including `RNG_STATE_SIZE = 16`) and write `docs/helpfiles/rng-api.txt` (add to `docs/helpfiles/toc.txt`).
+- [x] **Implement `oasis32_rng`:** Implement `rng_seed`, `rng_next_u32`, and `rng_range` in `lib/rng/src/` (per-function `.text.<fn>` sections for `--gc-sections`) and register in `lib/CMakeLists.txt`.
+- [x] **Tier 1 RAM unit tests:** Add `rng_test` to `disks/test_suite` verifying exact reference `xoshiro128++`/`SplitMix32` test vectors, seed independence, and `rng_range` bounds/edge cases.
 
 ---
 
