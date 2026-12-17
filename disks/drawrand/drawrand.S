@@ -35,9 +35,9 @@
 #define PIXEL_Y_MAX                 490
 
 #define LINE_W_MIN                  1
-#define LINE_W_MAX                  8
+#define LINE_W_MAX                  20
 
-#define NUM_PATTERNS                5
+#define NUM_PATTERNS                7
 
 /* ============================================================================
  * Entry Point
@@ -349,6 +349,8 @@ pat_table:
     .byte   DRAW_GLYPH_DITHER25         /* 0xB0 */
     .byte   DRAW_GLYPH_DITHER50         /* 0xB1 */
     .byte   DRAW_GLYPH_DITHER75         /* 0xB2 */
+    .byte   0x01                        /* SMILEY */
+    .byte   0x07                        /* BULLET */
 
 str_title:
     .asciz  "Random drawing test"
