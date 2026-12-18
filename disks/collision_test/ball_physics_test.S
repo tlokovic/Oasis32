@@ -360,6 +360,65 @@ test_ball_physics_unit:
     lw      t1, BALL_OFF_SLEEPING(t0)
     TEST_ASSERT_EQ_IMM t1, 0, str_bp_fail_ramp_slp
 
+    /* ------------------------------------------------------------------------
+     * 7. Asymmetric V-crevice: drops in and reliably sleeps via 3x3 anchor
+     *    Left wall (2:1 steep):  x = 32 - (y_off >> 1) for y = 20..52
+     *    Right wall (1:1 slope): x = 32 + y_off        for y = 20..52
+     * ------------------------------------------------------------------------ */
+    call    bp_test_clear_fb
+    li      s0, 0                       /* y_off = 0..32 (bottom at y=52) */
+.Lbp_t_vcrev:
+    li      t0, 52
+    sub     s1, t0, s0                  /* y = 52 - y_off */
+    srli    t1, s0, 1
+    li      t2, 32
+    sub     a0, t2, t1                  /* left wall x */
+    mv      a1, s1
+    call    bp_test_set_pixel
+    addi    a0, a0, -1                  /* 2 px thick */
+    mv      a1, s1
+    call    bp_test_set_pixel
+
+    li      t2, 32
+    add     a0, t2, s0                  /* right wall x */
+    mv      a1, s1
+    call    bp_test_set_pixel
+    addi    a0, a0, 1                   /* 2 px thick */
+    mv      a1, s1
+    call    bp_test_set_pixel
+
+    addi    s0, s0, 1
+    li      t0, 33
+    blt     s0, t0, .Lbp_t_vcrev
+
+    la      a0, bp_test_state
+    li      a1, 34
+    li      a2, 16
+    TEST_CALL ball_init
+
+    li      s0, 0
+.Lbp_t_vcrev_loop:
+    la      a0, bp_test_state
+    la      a1, bp_test_masks
+    la      a2, bp_test_fb
+    li      a3, BP_TEST_W
+    li      a4, BP_TEST_H
+    TEST_CALL ball_step_frame
+
+    la      t0, bp_test_state
+    lw      t1, BALL_OFF_SLEEPING(t0)
+    bnez    t1, .Lbp_t_vcrev_ok
+
+    addi    s0, s0, 1
+    li      t2, 300
+    blt     s0, t2, .Lbp_t_vcrev_loop
+
+    la      a0, str_bp_fail_vcrev_slp
+    mv      a1, s0
+    li      a2, 1
+    j       test_fail
+
+.Lbp_t_vcrev_ok:
     /* Verify buffer canaries untouched */
     la      a0, bp_test_fb
     li      a1, BP_TEST_FB_SIZE
@@ -472,6 +531,7 @@ str_bp_fail_tunnel_cx:   .asciz "bp tunnel: cx >= wall"
 str_bp_fail_tunnel_vx:   .asciz "bp tunnel: vx >= 0"
 str_bp_fail_ramp_cx:     .asciz "bp ramp: did not roll"
 str_bp_fail_ramp_slp:    .asciz "bp ramp: false sleep"
+str_bp_fail_vcrev_slp:   .asciz "bp vcrev: did not sleep"
 str_bp_fail_canary_fb:   .asciz "bp canary: fb"
 str_bp_fail_canary_st:   .asciz "bp canary: state"
 

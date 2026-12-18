@@ -220,7 +220,9 @@ Run `sprite_fb_repulsion` with two concentric `16×16` masks centered at `(7.5, 
   - Restitution: `RESTITUTION_Q8 = 166` (`e ≈ 0.65`), `V_BOUNCE_MIN = 192` (`0.75 px/frame`).
   - Impact tangential damping: `IMPACT_TANG_Q8 = 230` (`≈ 0.90`).
   - Rolling resistance: `ROLL_FRIC_SUB = 1` (or Q8 drag `254/256` per substep along tangent).
-  - Sleep: `V_STOP = 48` (`~0.19 px/frame`), static friction cone `MU_S_Q8 = 64` (`0.25`, `|nx| * 256 < MU_S_Q8 * (-ny)`), `SLEEP_FRAMES = 12` consecutive frames.
+  - Sleep:
+    - Fast flat-floor sleep: `V_STOP = 48` (`~0.19 px/frame`), static friction cone `MU_S_Q8 = 64` (`0.25`, `|nx| * 256 < MU_S_Q8 * (-ny)`), `SLEEP_FRAMES = 12` consecutive frames.
+    - Displacement-windowed crevice sleep: while grounded with `|v| < 128` (`0.5 px/frame`), staying within a `3×3` pixel anchor box (`|dx|, |dy| <= 1`) for `STILL_FRAMES = 24` frames (`0.4 s`) enters sleep — handles wedged asymmetric crevices and 1–2 px micro-oscillation without false-sleeping at ramp apexes.
   - Depenetration cap: `MAX_DEPEN_STEPS = 8`.
 
 ### Bresenham Depenetration Semantics

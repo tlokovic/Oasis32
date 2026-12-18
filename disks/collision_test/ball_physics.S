@@ -37,6 +37,9 @@ ball_init:
     sw      zero, BALL_OFF_SLEEP_CNT(a0)
     sw      zero, BALL_OFF_LAST_NX(a0)
     sw      zero, BALL_OFF_LAST_NY(a0)
+    sw      a1, BALL_OFF_ANCHOR_X(a0)
+    sw      a2, BALL_OFF_ANCHOR_Y(a0)
+    sw      zero, BALL_OFF_STILL_CNT(a0)
     ret
 .size ball_init, . - ball_init
 
@@ -158,6 +161,7 @@ ball_hit:
     sw      a1, BALL_OFF_VY(s0)
     sw      zero, BALL_OFF_SLEEPING(s0)
     sw      zero, BALL_OFF_SLEEP_CNT(s0)
+    sw      zero, BALL_OFF_STILL_CNT(s0)
 
     lw      s0, 8(sp)
     lw      ra, 12(sp)
@@ -350,6 +354,7 @@ ball_step_frame:
     /* Floor erased under sleeping ball -> wake up */
     sw      zero, BALL_OFF_SLEEPING(s0)
     sw      zero, BALL_OFF_SLEEP_CNT(s0)
+    sw      zero, BALL_OFF_STILL_CNT(s0)
     sw      zero, BALL_OFF_GROUNDED(s0)
 
 .Lbsf_run_substeps:
@@ -575,10 +580,10 @@ ball_step_frame:
     sw      t0, 24(sp)
     bnez    t0, .Lbsf_sub_loop
 
-    /* 4. Per-frame rolling drag & static-friction-cone sleep hysteresis */
+    /* 4. Per-frame rolling drag & dual sleep hysteresis */
     lw      t0, 28(sp)                  /* grounded */
     sw      t0, BALL_OFF_GROUNDED(s0)
-    beqz    t0, .Lbsf_reset_sleep
+    beqz    t0, .Lbsf_reset_both_sleep
 
     /* Rolling drag once per frame (truncates cleanly toward 0) */
     li      t1, BALL_ROLL_DRAG_Q8
@@ -588,17 +593,18 @@ ball_step_frame:
     mul     s8, s8, t1
     div     s8, s8, t2
 
-    /* Speed check: vx^2 + vy^2 < BALL_V_STOP_SQ */
+    /* Compute v2 = vx^2 + vy^2 (kept in t0 for both sleep checks) */
     mul     t1, s7, s7
     mul     t2, s8, s8
-    add     t1, t1, t2
-    li      t2, BALL_V_STOP_SQ
-    bgeu    t1, t2, .Lbsf_reset_sleep
+    add     t0, t1, t2
 
-    /* Static friction cone: ny < 0 && (|nx| << 8) < MU_S_Q8 * (-ny) */
+    /* 4a. Fast flat-floor / gentle-slope sleep (static friction cone) */
+    li      t2, BALL_V_STOP_SQ
+    bgeu    t0, t2, .Lbsf_reset_cone_sleep
+
     lw      t1, BALL_OFF_LAST_NX(s0)
     lw      t2, BALL_OFF_LAST_NY(s0)
-    bgez    t2, .Lbsf_reset_sleep       /* not supported from below */
+    bgez    t2, .Lbsf_reset_cone_sleep  /* not supported from below */
     bgez    t1, 1f
     neg     t1, t1                      /* |nx| */
 1:
@@ -606,24 +612,65 @@ ball_step_frame:
     slli    t1, t1, 8                   /* |nx| * 256 */
     li      t3, BALL_MU_S_Q8
     mul     t2, t2, t3                  /* MU_S_Q8 * (-ny) */
-    bge     t1, t2, .Lbsf_reset_sleep   /* slope too steep to rest */
+    bge     t1, t2, .Lbsf_reset_cone_sleep
 
-    /* Increment sleep counter */
     lw      t1, BALL_OFF_SLEEP_CNT(s0)
     addi    t1, t1, 1
     sw      t1, BALL_OFF_SLEEP_CNT(s0)
     li      t2, BALL_SLEEP_FRAMES
-    blt     t1, t2, .Lbsf_store_state
+    bge     t1, t2, .Lbsf_enter_sleep
+    j       .Lbsf_check_still_sleep
 
-    /* Enter sleep state */
+.Lbsf_reset_cone_sleep:
+    sw      zero, BALL_OFF_SLEEP_CNT(s0)
+
+    /* 4b. Displacement-windowed sleep (handles wedged / oscillating crevices) */
+.Lbsf_check_still_sleep:
+    addi    t1, s5, BALL_POS_HALF
+    srai    t1, t1, BALL_POS_SHIFT      /* cx */
+    addi    t2, s6, BALL_POS_HALF
+    srai    t2, t2, BALL_POS_SHIFT      /* cy */
+
+    li      t3, BALL_V_STILL_SQ
+    bgeu    t0, t3, .Lbsf_reset_still
+
+    lw      t3, BALL_OFF_ANCHOR_X(s0)
+    sub     t3, t1, t3
+    bgez    t3, 2f
+    neg     t3, t3
+2:
+    li      t4, BALL_STILL_RADIUS
+    bgt     t3, t4, .Lbsf_reset_still
+
+    lw      t3, BALL_OFF_ANCHOR_Y(s0)
+    sub     t3, t2, t3
+    bgez    t3, 3f
+    neg     t3, t3
+3:
+    bgt     t3, t4, .Lbsf_reset_still
+
+    lw      t3, BALL_OFF_STILL_CNT(s0)
+    addi    t3, t3, 1
+    sw      t3, BALL_OFF_STILL_CNT(s0)
+    li      t4, BALL_STILL_FRAMES
+    blt     t3, t4, .Lbsf_store_state
+
+.Lbsf_enter_sleep:
     li      s7, 0
     li      s8, 0
     li      t1, 1
     sw      t1, BALL_OFF_SLEEPING(s0)
     j       .Lbsf_store_state
 
-.Lbsf_reset_sleep:
+.Lbsf_reset_still:
+    sw      t1, BALL_OFF_ANCHOR_X(s0)
+    sw      t2, BALL_OFF_ANCHOR_Y(s0)
+    sw      zero, BALL_OFF_STILL_CNT(s0)
+    j       .Lbsf_store_state
+
+.Lbsf_reset_both_sleep:
     sw      zero, BALL_OFF_SLEEP_CNT(s0)
+    sw      zero, BALL_OFF_STILL_CNT(s0)
 
 .Lbsf_store_state:
     sw      s5, BALL_OFF_FX(s0)

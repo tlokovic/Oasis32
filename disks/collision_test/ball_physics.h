@@ -39,7 +39,10 @@
 #define BALL_OFF_SLEEP_CNT      24      /* int32_t: consecutive settle frames */
 #define BALL_OFF_LAST_NX        28      /* int32_t: Q1.8 surface normal X */
 #define BALL_OFF_LAST_NY        32      /* int32_t: Q1.8 surface normal Y */
-#define BALL_STATE_SIZE         36
+#define BALL_OFF_ANCHOR_X       36      /* int32_t: integer px sleep anchor X */
+#define BALL_OFF_ANCHOR_Y       40      /* int32_t: integer px sleep anchor Y */
+#define BALL_OFF_STILL_CNT      44      /* int32_t: frames inside 3x3 anchor box */
+#define BALL_STATE_SIZE         48
 
 /* ----------------------------------------------------------------------------
  * Sensor Mask Table (`ball_masks`, 12 bytes, 4-byte aligned)
@@ -82,6 +85,9 @@
 #define BALL_V_STOP_SQ          2304    /* 48 * 48 */
 #define BALL_MU_S_Q8            64      /* 0.25 static friction cone (~14 deg) */
 #define BALL_SLEEP_FRAMES       12      /* consecutive frames before sleep */
+#define BALL_V_STILL_SQ         16384   /* 128 * 128 (0.5 px/frame) crevice cap */
+#define BALL_STILL_RADIUS       1       /* 3x3 pixel anchor box (|dx|,|dy| <= 1) */
+#define BALL_STILL_FRAMES       24      /* 0.4 s in 3x3 box -> crevice sleep */
 #define BALL_MAX_DEPEN_STEPS    8       /* max Bresenham depenetration steps */
 
 #endif /* OASIS32_BALL_PHYSICS_H */
