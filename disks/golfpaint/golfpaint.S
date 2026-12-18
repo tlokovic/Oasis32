@@ -244,6 +244,8 @@ main_loop:
     li      t2, KEY_BACKSPACE
     bne     t1, t2, .Lkbd_check_help
     call    clear_backing_with_border
+    la      t0, has_last_draw
+    sw      zero, 0(t0)
     j       .Lpoll_kbd
 
 .Lkbd_check_help:
@@ -259,8 +261,6 @@ main_loop:
     mv      s0, a1
     mv      s1, a2
     li      s4, 0
-    mv      s5, s0
-    mv      s6, s1
     la      t0, hud_last_cnt
     li      t1, -1
     sw      t1, 0(t0)                       /* force HUD redraw */
@@ -377,8 +377,35 @@ main_loop:
     beqz    t2, .Lpoll_btn
     beqz    t1, .Lleft_up
 
-    /* Left button pressed: begin stroke and stamp brush into backing store */
+    /* Left button pressed: Shift-click continues a straight line from last
+     * draw/erase point; normal click starts a fresh stroke at click point. */
     li      s4, 1
+    la      t0, has_last_draw
+    lw      t1, 0(t0)
+    beqz    t1, .Lleft_fresh_stamp
+
+    la      a0, kbd_state_buf
+    li      a7, BIOS_KEYBOARD_STATE
+    ecall                                   /* a1 = KEY_MOD_* bitmask */
+    andi    t2, a1, KEY_MOD_LSHIFT
+    beqz    t2, .Lleft_fresh_stamp
+
+    /* Shift-click: draw/erase brush along line (last_draw -> cur) */
+    mv      a0, s5
+    mv      a1, s6
+    mv      a2, s0
+    mv      a3, s1
+    mv      a4, s2
+    mv      a5, s3
+    call    draw_brush_line
+    mv      s5, s0
+    mv      s6, s1
+    j       .Lpoll_btn
+
+.Lleft_fresh_stamp:
+    la      t0, has_last_draw
+    li      t1, 1
+    sw      t1, 0(t0)
     mv      s5, s0
     mv      s6, s1
     mv      a0, s0
@@ -472,6 +499,22 @@ main_loop:
     la      t1, frame_has_vec
     sw      t0, 0(t1)
 
+    /* Determine whether to draw transient Shift straight-line guide:
+     * active only when not drawing/erasing, a prior draw point exists, and
+     * Left Shift is currently held. */
+    li      t0, 0
+    bnez    s4, .Lguide_store_flag
+    la      t1, has_last_draw
+    lw      t1, 0(t1)
+    beqz    t1, .Lguide_store_flag
+    la      a0, kbd_state_buf
+    li      a7, BIOS_KEYBOARD_STATE
+    ecall                                   /* a1 = KEY_MOD_* */
+    andi    t0, a1, KEY_MOD_LSHIFT
+.Lguide_store_flag:
+    la      t1, frame_has_guide
+    sw      t0, 0(t1)
+
     /* Update VBLANK-latched Sprite 0 cursor before VSYNC */
     mv      a0, s0
     mv      a1, s1
@@ -513,6 +556,20 @@ main_loop:
     call    draw_line
 
 .Lskip_vec_draw:
+    /* 7b. Draw transient 1-px Shift guide line (last_draw -> cur) if active */
+    la      t0, frame_has_guide
+    lw      t0, 0(t0)
+    beqz    t0, .Lskip_guide_draw
+    la      a0, ctx_live_fb
+    mv      a1, s5                          /* x1 = last_draw_x */
+    mv      a2, s6                          /* y1 = last_draw_y */
+    mv      a3, s0                          /* x2 = cur_x */
+    mv      a4, s1                          /* y2 = cur_y */
+    li      a5, 1                           /* width = 1 */
+    li      a6, DRAW_GLYPH_WHITE
+    call    draw_line
+
+.Lskip_guide_draw:
     /* 8. Update non-destructive HUD telemetry and poll audio bip timer */
     mv      a0, s7
     mv      a1, s8
@@ -1433,6 +1490,7 @@ str_help_screen:
     .ascii  "\n\n"
     .ascii  "Move mouse: Probe repulsion vector (48 px line)\n\n"
     .ascii  "Left click/drag: Draw or erase terrain into backing store\n\n"
+    .ascii  "LShift + Left click: Straight line from last draw/erase point\n\n"
     .ascii  "Right click: Toggle tool (Pencil/Eraser)\n\n"
     .ascii  "Scroll up/down: Change probe/brush size (2x2..16x16)\n\n"
     .ascii  "D: Drop ball at mouse cursor (resets Strokes to 0)\n\n"
@@ -1614,6 +1672,10 @@ hud_last_state:
     .space  4
 frame_has_vec:
     .space  4
+frame_has_guide:
+    .space  4
+has_last_draw:
+    .space  4
 strokes_count:
     .space  4
 show_probe_hud:
@@ -1622,6 +1684,9 @@ bip_active:
     .space  4
 bip_start_us:
     .space  4
+.balign 4
+kbd_state_buf:
+    .space  KEY_STATE_BUF_SIZE
 .balign 4
 ball_state:
     .space  BALL_STATE_SIZE
