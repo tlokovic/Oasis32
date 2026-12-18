@@ -152,3 +152,48 @@ An interactive variant of `disks/paint_demo` (`disks/paint_demo/paint_demo.S`) f
 - **Right click:** Toggle Pencil / Eraser.
 - **Mouse wheel:** Change circular sprite/brush size (`2×2` .. `16×16`).
 - **Clear / Help / Quit:** Same keyboard shortcuts as `paint_demo` (e.g., `F1` help, `Esc`/exit in DOS build).
+
+---
+
+## Appendix A: Target Game & Proposed Ball Physics (Phase 2 Prototype)
+
+### Target Game Goal
+**"2D golf on floating platforms"** — a single ball launched via aimed/powered hits across hand-drawn floating platforms, slopes, holes, tunnels, spires, and hazards toward a target hole.
+- Players should be able to draw/edit levels and immediately playtest them on the same 1bpp bitmap (favoring hand-drawn pixel terrain over vector collision geometry).
+- Limiting dynamic physics to **one ball against static terrain** avoids multi-body stacking and constraint-graph complexity, keeping the solver compact and predictable on Oasis32.
+
+### Physics Requirements & Failure Modes to Avoid
+- **Plausible bouncing & rolling:** Crisp bounces off walls, platforms, and sharp spires; smooth rolling up and down slopes with momentum and friction; plausible valley settling.
+- **Guaranteed resting equilibrium:** Every shot must reliably converge to a clean rest state (no endless micro-bouncing or valley oscillation), while still distinguishing a momentary `v == 0` at a ramp apex from true rest.
+- **No tunneling through thin hand-drawn lines:** Fast shots must not skip across 1–2 px platforms or walls.
+- **No "toe-stubbing" on stair-stepped slopes:** Shallow pixel slopes (e.g., 1-in-5 risers) must not bounce a rolling ball backward off a 1-pixel vertical step.
+
+### Dual-Mask Sensor Pattern
+Run `sprite_fb_repulsion` with two concentric `16×16` masks centered at `(7.5, 7.5)` (e.g., a `12×12` solid ball mask and a `14×14` or `16×16` expanded feeler mask):
+1. **Ball mask (hard contact):** Detects actual overlap and supplies the Bresenham depenetration direction.
+2. **Feeler mask (surface normal & grounded sensor):** Detects contact/near-contact without penetration and averages over a wider arc of pixels, smoothing out stair-step risers and producing a clean upward normal (`rx ≈ 0, ry < 0`) in V-valleys.
+
+### Chosen Physics Model: Substepped Projection + Impulse + Feeler + Sleep
+*(Preferred over penalty/spring-damper—which sinks into thin lines and jitters on discrete pixel boundaries—and over full contact-manifold solvers, which are unnecessary for a single body on a 1bpp bitmap.)*
+
+1. **Fixed-point state & substepping:**
+   - Maintain ball position `(fx, fy)` and velocity `(vx, vy)` in fixed point; derive integer sprite coordinates `(sx, sy)` when querying `sprite_fb_repulsion`.
+   - Substep each 60 Hz frame so displacement per substep is at most `1–2` pixels, preventing tunneling through thin hand-drawn lines and keeping any overlap under half the ball's diameter.
+2. **Collision & bounce (with restitution threshold):**
+   - If `ball_mask` collides:
+     - Walk `(sx, sy)` along `(rx, ry)` via Bresenham until clear (with a small step cap; stop if `rx == 0 && ry == 0`), updating `(fx, fy)` accordingly.
+     - Query `feeler_mask` at the cleared position for the smoothed unit normal $\hat{n}$ (falling back to the penetration normal if the feeler misses).
+     - Compute inward normal velocity $v_n = \vec{v} \cdot \hat{n}$. If $v_n < 0$:
+       - If $|v_n| > v_{\text{bounce\_min}}$: reflect $v_n' = -e \cdot v_n$ and apply impact friction to tangential velocity $\vec{v}_t$.
+       - Else: clamp $v_n' = 0$ (kills micro-bouncing and transitions smoothly into rolling).
+3. **Rolling & slope motion (when grounded):**
+   - If `feeler_mask` hits, the ball is grounded with normal $\hat{n}$.
+   - Cancel inward normal acceleration/velocity while letting the tangential component of gravity accelerate the ball down slopes, opposed by rolling resistance along the tangent.
+   - In a V-valley, the feeler contacts both walls simultaneously, averaging $\hat{n}$ to straight up ($n_x \approx 0$) so lateral momentum bleeds off cleanly via friction.
+4. **Guaranteed resting equilibrium (static friction + sleep hysteresis):**
+   - **Static friction cone:** When grounded and $|\vec{v}| < v_{\text{stop}}$, check whether the slope is gentle enough to hold the ball: $|n_x| < \mu_s \cdot (-n_y)$. Flat floors and valleys satisfy this (`n_x ≈ 0`), whereas a steep ramp apex does not (so the ball rolls back down instead of freezing mid-ramp).
+   - **Sleep counter:** Once grounded and below $v_{\text{stop}}$ (with static friction satisfied) for $K$ consecutive frames (e.g., 10–15 frames), snap $\vec{v} = (0, 0)$ and mark the ball **at rest**.
+
+### Phased Rollout in `disks/collision_test`
+- **Phase 1 (Probe Demo):** Visually verify `sprite_fb_repulsion` on hand-drawn shallow slopes, V-valleys, sharp spires, thin 1–2 px walls, and screen edges using the mouse cursor and transient vector line.
+- **Phase 2 (Optional Physics Prototype):** If Phase 1 looks solid, prototype the substepped ball physics above directly inside `collision_test` (drop/launch a ball onto the drawn backing store) before porting the gameplay and `video.imod` binding to Itty.
