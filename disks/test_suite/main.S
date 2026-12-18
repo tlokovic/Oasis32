@@ -99,6 +99,7 @@ test_suite_main:
     call    test_ed_ui_unit
     call    test_ed_state_unit
     call    test_er_parse_unit
+    call    test_sprite_fb_repulsion_unit
 
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive disk/hardware integration tests (safety-gated)

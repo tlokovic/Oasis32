@@ -132,19 +132,21 @@ Test `sprite_fb_repulsion` directly on small synthetic buffers (e.g., `32×32`, 
 An interactive variant of `disks/paint_demo` (`disks/paint_demo/paint_demo.S`) for visually testing and feel-checking `sprite_fb_repulsion` on drawn shapes, corners, slopes, valleys, thin walls, and screen edges—without implementing any game physics yet.
 
 ### Key Differences from `paint_demo`
-1. **Even-Sized Circular Sprites Centered at `(7.5, 7.5)`:**
-   - Replace `paint_demo`'s `(7, 7)`-centered mixed odd/even brushes with **even-sized** circular `16×16` sprites centered at `(7.5, 7.5)` (e.g., diameters `2, 4, 6, 8, 10, 12, 14, 16`), so brush/probe geometry matches the `15*N - 2*sum` centering invariant.
-   - Mouse cursor hotspot aligns to the sprite center (`sx = cur_x - 8`, `sy = cur_y - 8`, or `-7`—consistent between drawing, sprite display, and repulsion query).
-2. **Backing-Store Framebuffer (`38,400` B in `.bss`):**
-   - All Pencil/Eraser drawing modifies the **backing store**, never live `VIDEO_FRAMEBUF_BASE` directly.
+1. **Boot-Image-Only Target & Co-Located Kernel:**
+   - Built as an Oasis32 boot image (`collision_test.oasis32-boot`), with `sprite_fb_repulsion.S` and `sprite_fb_repulsion_test.S` co-located under `disks/collision_test/` (and the unit tests wired into `disks/test_suite` Tier 1).
+2. **Even-Sized Circular Sprites Centered at `(7.5, 7.5)`:**
+   - Replace `paint_demo`'s `(7, 7)`-centered mixed odd/even brushes with **even-sized** circular `16×16` sprites centered at `(7.5, 7.5)` (diameters `2, 4, 6, 8, 10, 12, 14, 16`; default `12×12`), so brush/probe geometry matches the `15*N - 2*sum` centering invariant.
+   - Mouse cursor hotspot aligns consistently to `sx = cur_x - 8`, `sy = cur_y - 8` across sprite OAM, `stamp_brush`, and `sprite_fb_repulsion`, with the transient vector drawn from `(cur_x, cur_y)`.
+3. **Backing-Store Framebuffer (`38,400` B in `.bss`):**
+   - Zeroed at startup along with `.bss`; all Pencil/Eraser drawing modifies the **backing store**, never live `VIDEO_FRAMEBUF_BASE` directly.
    - `sprite_fb_repulsion` always queries the **backing store**, so the transient vector overlay never interferes with collision sensing.
-3. **Per-Frame Compute, VBLANK Present & Transient Vector Overlay:**
+4. **Per-Frame Compute, VBLANK Present & Transient Vector Overlay:**
    - On each frame:
-     1. Call `sprite_fb_repulsion(active_mask, backing_fb, 640, 480, sx, sy)` (and compute the transient line endpoints) *before* VSYNC so it does not consume VBLANK time.
+     1. Call `sprite_fb_repulsion(active_mask, backing_fb, 640, 480, sx, sy)` and compute the normalized transient line endpoints *before* VSYNC so it does not consume VBLANK time.
      2. Pace the frame with `BIOS_VIDEO_WAIT_VSYNC`.
      3. Copy the `38,400`-byte backing store to `VIDEO_FRAMEBUF_BASE` (9,600-word `lw`/`sw` loop).
-     4. If `count > 0` and `(rx != 0 || ry != 0)`, draw the transient line on `VIDEO_FRAMEBUF_BASE` from the cursor center in the direction of `(rx, ry)` using `lib/draw` (`draw_line`, optionally normalized to a readable arrow length using `draw_isqrt`).
-     5. Optionally display live `count`, `rx`, `ry` on the non-destructive text overlay HUD so exact symmetry (`rx == 0` on flat floors, etc.) can be verified by eye.
+     4. If `count > 0` and `(rx != 0 || ry != 0)`, draw a **48 px normalized width-1 white line** on `VIDEO_FRAMEBUF_BASE` from `(cur_x, cur_y)` in the direction of `(rx, ry)` using `lib/draw` (`draw_isqrt` + `draw_line` with `DRAW_GLYPH_WHITE`).
+     5. Display live `N`, `rx`, `ry` on the non-destructive text overlay HUD (bottom-center, redrawn only when values change) so exact symmetry (`rx == 0` on flat floors, etc.) can be verified by eye.
 
 ### Controls (Inherited from `paint_demo`)
 - **Mouse move:** Moves the active circular sprite and continuously updates the restitution vector overlay.
