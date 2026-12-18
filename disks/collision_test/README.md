@@ -1,0 +1,154 @@
+# `collision_test` — Sprite-vs-Framebuffer Repulsion Primitive & Interactive Probe Demo
+
+## 1. Motivation & Approach
+
+### Problem Statement
+A 2D ball-physics game on Oasis32 (eventually written in Itty) needs a fast, reusable collision primitive for a `16×16` sprite ball interacting with arbitrary geometry drawn directly into a 1bpp row-major, LSB-left framebuffer (either Oasis32's live `640×480` `FRAMEBUF` or an off-screen backing/world buffer with the same pixel layout).
+
+A single primitive can serve all three physics queries:
+1. **Collision detection** — Does the sprite's `16×16` opacity mask overlap any lit (`1`) pixels in the framebuffer?
+2. **Collision restitution (depenetration)** — Rather than backtracking along the ball's velocity vector (which behaves poorly on slopes and corners), walk the ball via Bresenham stepping along the *aggregate push direction* of all overlapping pixels until clear.
+3. **Non-penetrating surface normal / slope sensing** — Run the exact same query with a slightly inflated "feeler" mask centered on the ball (e.g., a `14×14` or `16×16` feeler around a `12×12` ball). Even when the ball itself is not penetrating or moving, the feeler samples nearby stair-stepped pixels to estimate the local surface normal and nudge the ball down a slope.
+
+### Aggregate Repulsion Vector & Even-Sized Centering
+For every overlapping pixel `(px, py)` in sprite-local coordinates (`0..15`), contribute a vector pointing from the colliding pixel toward the sprite center `(cx, cy)`:
+
+$$\vec{r} = \sum_{(px, py) \in \text{overlap}} (cx - px,\; cy - py)$$
+
+- **Why `15 - 2*px` (even-sized `16×16`):** The exact geometric center of `0..15` is `(7.5, 7.5)`. Using integer `(7, 7)` introduces a 1-unit asymmetry per pixel (`7 - 0 = +7` vs. `7 - 15 = -8`), which would cause a ball resting on a flat horizontal floor to drift sideways. Scaling by `2` keeps all math exact integers:
+
+  $$r_x = \sum (15 - 2 \cdot px) = 15 \cdot N - 2 \sum px$$
+  $$r_y = \sum (15 - 2 \cdot py) = 15 \cdot N - 2 \sum py$$
+
+  where $N$ is the total count of overlapping pixels (`0..256`).
+  - Symmetric pairs `(px, 15 - px)` cancel to exact `0` (`+15 + (-15) = 0`).
+  - Doubling both components leaves vector direction and quadrant unchanged for Bresenham walking and fixed-point normal calculations.
+  - Bounds: $0 \le N \le 256$, and $|r_x|, |r_y| \le 1024$ (achieved when exactly half the `16×16` sprite overlaps: $16 \times (15+13+\dots+1) = 1024$). No 16-bit or 32-bit overflow is possible.
+
+### Boundary & Degenerate-Case Semantics
+- **Out-of-bounds = colliding (`1`):** Any pixel outside `[0, fb_width) × [0, fb_height)` is treated as solid (`1`). A sprite partially crossing a screen edge is automatically pushed back into bounds.
+- **One-sided pinch (valley):** Symmetric left/right contacts cancel in `rx` while summing upward in `ry`, yielding a clean escape vector.
+- **Surrounded / symmetric pinch (`count > 0`, `rx == 0`, `ry == 0`):** Callers distinguish this from a miss (`count == 0`). With timestep clamping keeping penetration under half the ball's diameter this should be rare; when it occurs, the depenetration loop should stop cleanly ("stay put") rather than diverging or looping infinitely.
+
+### Why Arbitrary Buffers Matter
+Even this interactive test demo needs a separate backing-store framebuffer so the transient restitution-vector overlay drawn onto live `FRAMEBUF` does not collide with the probe on the next frame. Keeping the assembly kernel parameterized by `(fb, fb_width, fb_height)` makes it immediately reusable for off-screen world buffers, double-buffered demos, and small synthetic unit-test buffers.
+
+---
+
+## 2. Proposed Assembly Interface
+
+Pure RV32IMAC function with zero BIOS/DOS/Itty dependencies, zero `.data`/`.bss`, PIC-safe (PC-relative `.rodata` only), and alignment-safe (byte loads only for `fb`, halfword loads for `sprite_mask`).
+
+```text
+sprite_fb_repulsion
+  Inputs (RISC-V ILP32):
+    a0 = sprite_mask   const uint16_t* (2-byte aligned, 16 rows x uint16_t = 32 B,
+                                        LSB-left opacity mask; bit 0 = leftmost px)
+    a1 = fb            const uint8_t*  (1bpp row-major framebuffer, LSB-left)
+    a2 = fb_width      int32_t         (width in pixels; MUST be a multiple of 8, > 0)
+    a3 = fb_height     int32_t         (height in pixels; > 0)
+    a4 = sx            int32_t         (signed top-left X of sprite relative to fb)
+    a5 = sy            int32_t         (signed top-left Y of sprite relative to fb)
+
+  Outputs:
+    a0 = count         uint32_t        (number of overlapping pixels, 0..256)
+    a1 = rx            int32_t         (15 * count - 2 * sum_px; 0 if count == 0)
+    a2 = ry            int32_t         (15 * count - 2 * sum_py; 0 if count == 0)
+```
+
+*(Note: Returning `(a0, a1, a2)` is a compact assembly convention; if a C-ABI-compatible wrapper is ever needed, a 3-instruction adapter can store `rx`/`ry` through out-pointers.)*
+
+### Future Itty Binding (Deferred Until After Demo Validation)
+Once validated in assembly, `itty`'s `video.imod` can wrap this kernel directly as:
+- `sprite_fb_repulsion(pat, x, y, out_map) -> bool`
+  - Reads opacity plane `VIDEO_SPRITE_PAT_BASE + pat * 64 + 32` against `VIDEO_FRAMEBUF_BASE` (`640×480`).
+  - Runs the GC-free assembly kernel **first**, then writes `out_map["count"]`, `out_map["rx"]`, `out_map["ry"]` (zeroed on miss) and returns `count != 0`.
+  - Can later be extended with an off-screen buffer variant without changing the kernel.
+
+---
+
+## 3. Proposed Algorithm
+
+Oasis32 framebuffers and sprite masks are **LSB-left** (`bit 0` = leftmost pixel) and **little-endian** (`docs/helpfiles/video.txt`).
+
+### Setup (Once Per Call)
+1. `stride = fb_width >> 3` (bytes per scanline).
+2. `byte_x = sx >> 3` (arithmetic right shift `srai`, handles negative `sx` cleanly).
+3. `bit_off = sx & 7` (`0..7`).
+4. Initialize accumulators: `total_count = 0`, `sum_px = 0`, `sum_py = 0`.
+
+### Per-Row Loop (`py = 0 .. 15`)
+1. Load `mask_row = sprite_mask[py]` (`lhu`). If `mask_row == 0`, skip row.
+2. Compute `y = sy + py`.
+   - **Vertical OOB (`y < 0` or `y >= fb_height`):** `fb_row = 0xFFFF`, so `overlap = mask_row`.
+   - **Vertical in-bounds:** Row pointer is `row_ptr = fb + y * stride`.
+     For `bit_off ∈ 0..7`, 16 consecutive pixels span at most **3 bytes** (`7 + 16 = 23 <= 24` bits):
+     ```text
+       byte_x+0           byte_x+1           byte_x+2
+       [7 6 5 4 3 2 1 0]  [7 6 5 4 3 2 1 0]  [7 6 5 4 3 2 1 0]
+              └─────────────── 16 pixels ───────────────┘
+              ^ bit_off
+     ```
+     Because `fb_width` is an exact multiple of 8, both left (`col < 0`) and right (`col >= stride`) edges fall on exact byte boundaries:
+     - Load `b0`, `b1`, `b2` from `row_ptr[byte_x + 0..2]` via `lbu`, substituting `0xFF` for any column `< 0` or `>= stride`. (No horizontal bit-clipping mask is needed!)
+     - `fb_bits = b0 | (b1 << 8) | (b2 << 16)`
+     - `fb_row = (fb_bits >> bit_off) & 0xFFFF`
+     - `overlap = mask_row & fb_row`
+3. **Fast skip:** `beqz overlap, next_row`. (On non-colliding rows/frames, the loop does only the loads, shift, mask, and branch—~15 insns/row, ~2 µs at 126 MHz.)
+4. **Accumulate `(k, row_sum_px)` via 16-byte PC-relative nibble LUT:**
+   - Each 4-bit nibble `n ∈ 0..15` has `pop[n] ∈ 0..4` and `sum_pos[n] ∈ 0..6`.
+   - Pack both into one byte: `LUT[n] = (pop[n] << 4) | sum_pos[n]` (**16 bytes total** in `.rodata`).
+   - Split `overlap` into 4 nibbles `n0..n3` (at bit offsets `0, 4, 8, 12`):
+     - `k = pop0 + pop1 + pop2 + pop3`
+     - `row_sum_px = sum0 + (sum1 + 4*pop1) + (sum2 + 8*pop2) + (sum3 + 12*pop3)`
+   - Update totals:
+     - `total_count += k`
+     - `sum_px += row_sum_px`
+     - `sum_py += k * py` (single-cycle `mul` on RV32IMAC)
+
+### Finalize (Once After the Loop)
+```text
+if total_count == 0:
+    return (0, 0, 0)
+rx = (total_count << 4) - total_count - (sum_px << 1)   // 15*N - 2*sum_px
+ry = (total_count << 4) - total_count - (sum_py << 1)   // 15*N - 2*sum_py
+return (total_count, rx, ry)
+```
+
+### Unit Test Plan (Before or Alongside the Demo)
+Test `sprite_fb_repulsion` directly on small synthetic buffers (e.g., `32×32`, `stride = 4`):
+- Empty buffer (in-bounds) → `(0, 0, 0)`
+- Single-pixel overlap at corners `(0,0)`, `(15,0)`, `(0,15)`, `(15,15)` across all `bit_off ∈ 0..7`
+- Symmetric horizontal floor → `rx == 0`, `ry < 0` (pushes up)
+- Symmetric vertical wall → `ry == 0`, `rx != 0`
+- 45° diagonal slope → `|rx| == |ry|`
+- Left, right, top, and bottom OOB overhang (including `sx = -1`, `sx = fb_width - 15`, `sx = fb_width - 16` boundary)
+- Fully submerged / fully OOB symmetric sprite → `count == sprite_area`, `rx == 0`, `ry == 0`
+
+---
+
+## 4. Proposed Demo Program (`disks/collision_test`)
+
+An interactive variant of `disks/paint_demo` (`disks/paint_demo/paint_demo.S`) for visually testing and feel-checking `sprite_fb_repulsion` on drawn shapes, corners, slopes, valleys, thin walls, and screen edges—without implementing any game physics yet.
+
+### Key Differences from `paint_demo`
+1. **Even-Sized Circular Sprites Centered at `(7.5, 7.5)`:**
+   - Replace `paint_demo`'s `(7, 7)`-centered mixed odd/even brushes with **even-sized** circular `16×16` sprites centered at `(7.5, 7.5)` (e.g., diameters `2, 4, 6, 8, 10, 12, 14, 16`), so brush/probe geometry matches the `15*N - 2*sum` centering invariant.
+   - Mouse cursor hotspot aligns to the sprite center (`sx = cur_x - 8`, `sy = cur_y - 8`, or `-7`—consistent between drawing, sprite display, and repulsion query).
+2. **Backing-Store Framebuffer (`38,400` B in `.bss`):**
+   - All Pencil/Eraser drawing modifies the **backing store**, never live `VIDEO_FRAMEBUF_BASE` directly.
+   - `sprite_fb_repulsion` always queries the **backing store**, so the transient vector overlay never interferes with collision sensing.
+3. **Per-Frame Compute, VBLANK Present & Transient Vector Overlay:**
+   - On each frame:
+     1. Call `sprite_fb_repulsion(active_mask, backing_fb, 640, 480, sx, sy)` (and compute the transient line endpoints) *before* VSYNC so it does not consume VBLANK time.
+     2. Pace the frame with `BIOS_VIDEO_WAIT_VSYNC`.
+     3. Copy the `38,400`-byte backing store to `VIDEO_FRAMEBUF_BASE` (9,600-word `lw`/`sw` loop).
+     4. If `count > 0` and `(rx != 0 || ry != 0)`, draw the transient line on `VIDEO_FRAMEBUF_BASE` from the cursor center in the direction of `(rx, ry)` using `lib/draw` (`draw_line`, optionally normalized to a readable arrow length using `draw_isqrt`).
+     5. Optionally display live `count`, `rx`, `ry` on the non-destructive text overlay HUD so exact symmetry (`rx == 0` on flat floors, etc.) can be verified by eye.
+
+### Controls (Inherited from `paint_demo`)
+- **Mouse move:** Moves the active circular sprite and continuously updates the restitution vector overlay.
+- **Left drag:** Draw (Pencil) or erase (Eraser) into the backing store with Bresenham stroke interpolation.
+- **Right click:** Toggle Pencil / Eraser.
+- **Mouse wheel:** Change circular sprite/brush size (`2×2` .. `16×16`).
+- **Clear / Help / Quit:** Same keyboard shortcuts as `paint_demo` (e.g., `F1` help, `Esc`/exit in DOS build).
