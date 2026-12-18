@@ -47,8 +47,11 @@
 #define LABEL_COL               2           /* Active tool ("Pencil" / "Eraser") */
 #define LABEL_ROW               58
 
-#define HUD_COL                 11          /* Compact cursor + ball telemetry */
-#define HUD_ROW                 58
+#define STROKES_COL             34          /* Centered "Strokes: N" on row 58 */
+#define STROKES_ROW             58
+
+#define HUD_COL                 17          /* Centered probe/ball HUD (45 chars) */
+#define HUD_ROW                 56          /* Two lines above Strokes when shown */
 
 #define HELP_HINT_COL           68          /* Bottom-right "F1 for help" */
 #define HELP_HINT_ROW           58
@@ -265,15 +268,39 @@ main_loop:
     mv      a1, s0
     mv      a2, s1
     call    ball_init
+    la      t0, strokes_count
+    sw      zero, 0(t0)
+    call    draw_strokes_label
     j       .Lpoll_kbd
 
 .Lkbd_check_hit:
     li      t2, KEY_H
-    bne     t1, t2, .Lpoll_kbd
+    bne     t1, t2, .Lkbd_check_probe
     la      a0, ball_state
     mv      a1, s0
     mv      a2, s1
     call    ball_hit
+    la      t0, strokes_count
+    lw      t1, 0(t0)
+    addi    t1, t1, 1
+    sw      t1, 0(t0)
+    call    draw_strokes_label
+    j       .Lpoll_kbd
+
+.Lkbd_check_probe:
+    li      t2, KEY_P
+    bne     t1, t2, .Lpoll_kbd
+    la      t0, show_probe_hud
+    lw      t1, 0(t0)
+    xori    t1, t1, 1
+    sw      t1, 0(t0)
+    bnez    t1, .Lprobe_show
+    call    clear_hud_telemetry
+    j       .Lpoll_kbd
+.Lprobe_show:
+    la      t0, hud_last_cnt
+    li      t1, -1
+    sw      t1, 0(t0)                       /* force immediate HUD redraw */
     j       .Lpoll_kbd
 
     /* 2. Drain all queued mouse position & scroll-wheel events */
@@ -584,13 +611,91 @@ fmt_i32_pad:
 .size fmt_i32_pad, . - fmt_i32_pad
 
 /* ============================================================================
+ * clear_hud_telemetry()
+ *   Erases the 45-char probe/ball HUD line at (HUD_COL, HUD_ROW).
+ * ============================================================================ */
+.type clear_hud_telemetry, @function
+clear_hud_telemetry:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    li      a0, HUD_COL
+    li      a1, HUD_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    la      a0, str_hud_blank
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size clear_hud_telemetry, . - clear_hud_telemetry
+
+/* ============================================================================
+ * draw_strokes_label()
+ *   Writes "Strokes: <N>   " centered at (STROKES_COL, STROKES_ROW).
+ * ============================================================================ */
+.type draw_strokes_label, @function
+draw_strokes_label:
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    /* 0(sp)..31(sp) = line buffer */
+
+    mv      t0, sp
+    li      t1, 'S'
+    sb      t1, 0(t0)
+    li      t1, 't'
+    sb      t1, 1(t0)
+    li      t1, 'r'
+    sb      t1, 2(t0)
+    li      t1, 'o'
+    sb      t1, 3(t0)
+    li      t1, 'k'
+    sb      t1, 4(t0)
+    li      t1, 'e'
+    sb      t1, 5(t0)
+    li      t1, 's'
+    sb      t1, 6(t0)
+    li      t1, ':'
+    sb      t1, 7(t0)
+    li      t1, ' '
+    sb      t1, 8(t0)
+
+    la      t2, strokes_count
+    lw      a0, 0(t2)
+    addi    a1, t0, 9
+    li      a2, 5                           /* pad so old digits are cleared */
+    call    fmt_i32_pad
+    sb      zero, 0(a0)
+
+    li      a0, STROKES_COL
+    li      a1, STROKES_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+
+    mv      a0, sp
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+.size draw_strokes_label, . - draw_strokes_label
+
+/* ============================================================================
  * draw_hud_telemetry(a0 = count, a1 = rx, a2 = ry)
- *   Redraws compact dual telemetry at (HUD_COL, HUD_ROW) only when any
- *   displayed value (cursor N/rx/ry or ball vx/vy/state) changed:
+ *   When `show_probe_hud != 0`, redraws compact dual telemetry at
+ *   (HUD_COL, HUD_ROW) only when any displayed value changed:
  *     "N:xxx rx:xxxxx ry:xxxxx | vx:xxxxx vy:xxxxx S"
  * ============================================================================ */
 .type draw_hud_telemetry, @function
 draw_hud_telemetry:
+    la      t0, show_probe_hud
+    lw      t0, 0(t0)
+    beqz    t0, .Lhud_ret
+
     la      t2, ball_state
     lw      t3, BALL_OFF_VX(t2)
     lw      t4, BALL_OFF_VY(t2)
@@ -616,6 +721,7 @@ draw_hud_telemetry:
     bne     t4, t1, .Lhud_redraw
     lw      t1, 20(t0)
     bne     t6, t1, .Lhud_redraw
+.Lhud_ret:
     ret
 
 .Lhud_redraw:
@@ -788,6 +894,7 @@ draw_normal_overlay:
 
     mv      a0, s0
     call    draw_tool_label
+    call    draw_strokes_label
 
     lw      s0, 8(sp)
     lw      ra, 12(sp)
@@ -1187,16 +1294,19 @@ str_pencil:
     .asciz  "Pencil"
 str_eraser:
     .asciz  "Eraser"
+str_hud_blank:
+    .asciz  "                                             "
 
 str_help_screen:
     .ascii  "Oasis32 GolfPaint\n"
     .ascii  "\n\n"
-    .ascii  "Move mouse: Probe repulsion vector (48 px line + HUD)\n\n"
+    .ascii  "Move mouse: Probe repulsion vector (48 px line)\n\n"
     .ascii  "Left click/drag: Draw or erase terrain into backing store\n\n"
     .ascii  "Right click: Toggle tool (Pencil/Eraser)\n\n"
     .ascii  "Scroll up/down: Change probe/brush size (2x2..16x16)\n\n"
-    .ascii  "D: Drop ball at mouse cursor (zero velocity)\n\n"
-    .ascii  "H: Hit ball toward mouse cursor (proportional, capped)\n\n"
+    .ascii  "D: Drop ball at mouse cursor (resets Strokes to 0)\n\n"
+    .ascii  "H: Hit ball toward mouse cursor (+1 Stroke)\n\n"
+    .ascii  "P: Toggle physics/probe telemetry HUD\n\n"
     .ascii  "Backspace: Clear drawing\n\n"
     .ascii  "F1: This help screen\n\n"
 #ifdef GOLFPAINT_DOS_EXE
@@ -1372,6 +1482,10 @@ hud_last_vy:
 hud_last_state:
     .space  4
 frame_has_vec:
+    .space  4
+strokes_count:
+    .space  4
+show_probe_hud:
     .space  4
 .balign 4
 ball_state:

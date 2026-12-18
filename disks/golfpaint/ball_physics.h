@@ -76,7 +76,7 @@
 #define BALL_V_MAX_SQ           16777216 /* 4096 * 4096 */
 #define BALL_HIT_SCALE          16      /* v = (target - ball) * 16 (256 px -> V_MAX) */
 
-#define BALL_RESTITUTION_Q8     166     /* e ~= 0.65 bounce restitution */
+#define BALL_RESTITUTION_Q8     102     /* e ~= 0.4 bounce restitution */
 #define BALL_V_BOUNCE_MIN       192     /* 0.75 px/frame minimum bounce speed */
 #define BALL_IMPACT_TANG_Q8     230     /* ~= 0.90 tangential retention on bounce */
 #define BALL_ROLL_DRAG_Q8       248     /* ~= 0.969 per-frame rolling drag */
