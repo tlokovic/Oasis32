@@ -131,9 +131,10 @@ ball_normalize_q8:
 .size ball_normalize_q8, . - ball_normalize_q8
 
 /* ============================================================================
- * Public: ball_hit(a0 = state, a1 = target_x, a2 = target_y)
+ * Public: ball_hit(a0 = state, a1 = target_x, a2 = target_y) -> a0 = speed
  *   Imparts velocity v = (target - ball_center) * BALL_HIT_SCALE, radially
- *   clamped to BALL_V_MAX, and wakes the ball.
+ *   clamped to BALL_V_MAX, wakes the ball, and returns resulting speed
+ *   `isqrt(vx^2 + vy^2)` in `a0` (0..BALL_V_MAX).
  * ============================================================================ */
 .section .text.ball_hit, "ax", @progbits
 .global ball_hit
@@ -162,6 +163,12 @@ ball_hit:
     sw      zero, BALL_OFF_SLEEPING(s0)
     sw      zero, BALL_OFF_SLEEP_CNT(s0)
     sw      zero, BALL_OFF_STILL_CNT(s0)
+
+    /* Return resulting hit speed = draw_isqrt(vx^2 + vy^2) */
+    mul     t0, a0, a0
+    mul     t1, a1, a1
+    add     a0, t0, t1
+    call    draw_isqrt
 
     lw      s0, 8(sp)
     lw      ra, 12(sp)
@@ -317,6 +324,7 @@ ball_step_frame:
      *   20(sp) = saved_ry (pen_ry or gry)
      *   24(sp) = sub_rem
      *   28(sp) = grounded
+     *   32(sp) = max_impact (0 if no bounce > BALL_V_BOUNCE_MIN)
      */
 
     mv      s0, a0                      /* state */
@@ -324,6 +332,7 @@ ball_step_frame:
     mv      s2, a2                      /* fb */
     mv      s3, a3                      /* w */
     mv      s4, a4                      /* h */
+    sw      zero, 32(sp)                /* max_impact = 0 */
 
     lw      s5, BALL_OFF_FX(s0)         /* fx */
     lw      s6, BALL_OFF_FY(s0)         /* fy */
@@ -484,6 +493,11 @@ ball_step_frame:
     li      t6, BALL_V_BOUNCE_MIN
     ble     t5, t6, .Lbsf_cancel_only
 
+    /* Record peak bounce impact speed for caller (e.g. audio bip) */
+    lw      s11, 32(sp)
+    ble     t5, s11, 1f
+    sw      t5, 32(sp)
+1:
     /* Reflect normal component and damp tangential component */
     li      t6, BALL_RESTITUTION_Q8
     mul     t5, t5, t6
@@ -679,6 +693,7 @@ ball_step_frame:
     sw      s8, BALL_OFF_VY(s0)
 
 .Lbsf_ret:
+    lw      a0, 32(sp)                  /* return max_impact */
     lw      s11, 44(sp)
     lw      s10, 48(sp)
     lw      s9, 52(sp)

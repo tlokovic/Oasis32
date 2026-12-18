@@ -37,6 +37,14 @@
 
 #define VEC_LENGTH              48          /* Normalized repulsion vector length (px) */
 
+/* Configurable Piezo Audio Bip Parameters */
+#define BIP_DURATION_MS         20          /* Bip length in milliseconds */
+#define BIP_DURATION_US         (BIP_DURATION_MS * 1000)
+#define BIP_HIT_FREQ_MIN        300         /* Hz for softest 'H' hit */
+#define BIP_HIT_FREQ_MAX        1100        /* Hz for full-power (V_MAX) 'H' hit */
+#define BIP_BOUNCE_FREQ_MIN     220         /* Hz for softest bounce (> V_BOUNCE_MIN) */
+#define BIP_BOUNCE_FREQ_MAX     880         /* Hz for hardest bounce (V_MAX) */
+
 #define TOOL_PENCIL             0
 #define TOOL_ERASER             1
 
@@ -247,6 +255,7 @@ main_loop:
     bne     t1, t2, .Lkbd_check_drop
 
     /* Show help screen, then refresh mouse position with stroke inactive */
+    call    bip_stop
     mv      a0, s3
     call    show_help_screen
     li      a7, BIOS_MOUSE_STATE
@@ -279,7 +288,16 @@ main_loop:
     la      a0, ball_state
     mv      a1, s0
     mv      a2, s1
-    call    ball_hit
+    call    ball_hit                        /* a0 = hit_speed (0..BALL_V_MAX) */
+    beqz    a0, .Lhit_skip_bip
+    /* freq = BIP_HIT_FREQ_MIN + speed * (MAX - MIN) / BALL_V_MAX */
+    li      t0, (BIP_HIT_FREQ_MAX - BIP_HIT_FREQ_MIN)
+    mul     a0, a0, t0
+    li      t0, BALL_V_MAX
+    divu    a0, a0, t0
+    addi    a0, a0, BIP_HIT_FREQ_MIN
+    call    bip_start
+.Lhit_skip_bip:
     la      t0, strokes_count
     lw      t1, 0(t0)
     addi    t1, t1, 1
@@ -380,12 +398,27 @@ main_loop:
 
     /* 4. Pre-VSYNC compute: step ball physics + cursor repulsion probe */
 .Lframe_compute:
+    call    bip_poll
+
     la      a0, ball_state
     la      a1, ball_masks_tbl
     la      a2, backing_fb
     li      a3, VIDEO_WIDTH
     li      a4, VIDEO_HEIGHT
-    call    ball_step_frame
+    call    ball_step_frame                 /* a0 = max bounce impact (or 0) */
+    beqz    a0, .Lball_no_bip
+    /* Map impact in [BALL_V_BOUNCE_MIN .. BALL_V_MAX] -> [MIN .. MAX] Hz */
+    addi    a0, a0, -BALL_V_BOUNCE_MIN
+    li      t0, (BALL_V_MAX - BALL_V_BOUNCE_MIN)
+    bleu    a0, t0, 1f
+    mv      a0, t0
+1:
+    li      t1, (BIP_BOUNCE_FREQ_MAX - BIP_BOUNCE_FREQ_MIN)
+    mul     a0, a0, t1
+    divu    a0, a0, t0
+    addi    a0, a0, BIP_BOUNCE_FREQ_MIN
+    call    bip_start
+.Lball_no_bip:
     call    update_ball_sprite
 
     /* active_mask = brush_bitmaps + (brush_idx << 5) */
@@ -484,15 +517,17 @@ main_loop:
     call    draw_line
 
 .Lskip_vec_draw:
-    /* 8. Update non-destructive HUD telemetry if (count, rx, ry) changed */
+    /* 8. Update non-destructive HUD telemetry and poll audio bip timer */
     mv      a0, s7
     mv      a1, s8
     mv      a2, s9
     call    draw_hud_telemetry
+    call    bip_poll
     j       main_loop
 
 #ifdef GOLFPAINT_DOS_EXE
 .Lgolfpaint_exit:
+    call    bip_stop
     /* Clear bitmap framebuffer and disable all sprites before returning to DOS */
     li      t0, VIDEO_FRAMEBUF_BASE
     li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
@@ -533,6 +568,57 @@ main_loop:
     ret
 #endif
 .size _start, . - _start
+
+/* ============================================================================
+ * Non-Blocking Piezo Audio Bip State Machine
+ *   - bip_start(a0 = freq_hz): starts tone and records `BIOS_TIME_US` start
+ *   - bip_poll(): silences tone once `(now_us - start_us) >= BIP_DURATION_US`
+ *   - bip_stop(): immediately silences tone if active
+ * ============================================================================ */
+.section .text
+.type bip_start, @function
+bip_start:
+    li      a7, BIOS_AUDIO_TONE
+    ecall
+    li      a7, BIOS_TIME_US
+    ecall
+    la      t0, bip_start_us
+    sw      a0, 0(t0)
+    la      t0, bip_active
+    li      t1, 1
+    sw      t1, 0(t0)
+    ret
+.size bip_start, . - bip_start
+
+.type bip_stop, @function
+bip_stop:
+    la      t0, bip_active
+    lw      t1, 0(t0)
+    beqz    t1, 1f
+    sw      zero, 0(t0)
+    li      a0, AUDIO_FREQ_OFF
+    li      a7, BIOS_AUDIO_TONE
+    ecall
+1:
+    ret
+.size bip_stop, . - bip_stop
+
+.type bip_poll, @function
+bip_poll:
+    la      t0, bip_active
+    lw      t1, 0(t0)
+    beqz    t1, 1f
+    li      a7, BIOS_TIME_US
+    ecall                                   /* a0 = now_us_lo */
+    la      t0, bip_start_us
+    lw      t1, 0(t0)
+    sub     t0, a0, t1                      /* wrap-safe elapsed_us */
+    li      t1, BIP_DURATION_US
+    bltu    t0, t1, 1f
+    tail    bip_stop
+1:
+    ret
+.size bip_poll, . - bip_poll
 
 /* ============================================================================
  * init_brush_patterns()
@@ -1486,6 +1572,10 @@ frame_has_vec:
 strokes_count:
     .space  4
 show_probe_hud:
+    .space  4
+bip_active:
+    .space  4
+bip_start_us:
     .space  4
 .balign 4
 ball_state:

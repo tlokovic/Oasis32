@@ -14,11 +14,12 @@
  *
  * Public functions (in `ball_physics.S`, RV32IMAC, zero BIOS/video deps):
  *   - ball_init(a0=state, a1=cx, a2=cy)
- *   - ball_hit(a0=state, a1=target_x, a2=target_y)
+ *   - ball_hit(a0=state, a1=target_x, a2=target_y) -> a0=hit_speed (0..BALL_V_MAX)
  *   - ball_depenetrate(a0=ball_mask, a1=fb, a2=w, a3=h,
  *                      a4=sx, a5=sy, a6=rx, a7=ry)
  *       -> a0=new_sx, a1=new_sy, a2=cleared (1=clear, 0=stuck/cap)
  *   - ball_step_frame(a0=state, a1=masks, a2=fb, a3=w, a4=h)
+ *       -> a0=max_bounce_impact (0 if no bounce, else -v_n > BALL_V_BOUNCE_MIN)
  *
  * Reference: disks/golfpaint/README.md §5
  * ============================================================================
