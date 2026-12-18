@@ -46,4 +46,5 @@ FORMATS, PROTOCOLS & LIBRARIES
   `help draw-api`        lib/draw RISC-V 2D framebuffer drawing library API
   `help rand-api`        lib/rand RISC-V pseudorandom number generator API
   `help font-format`     Custom .font binary format and lib/font API
+  `help gfp-format`      GolfPaint .gfp v1 course binary format
   `help cp437`           ASCII and default CP437 character set table

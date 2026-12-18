@@ -1,0 +1,99 @@
+GFP-FORMAT (Oasis32 GolfPaint Course Binary Format)
+===================================================
+
+The Oasis32 GolfPaint format stores a 1-bit-per-pixel monochrome terrain
+bitmap matching Oasis32 Video RAM (`help video`), along with course metadata
+(tee position, pin position, par, and best stroke count). Conventionally,
+files use the .oasis32-gfp extension on the host and .gfp on OasisFS.
+
+
+1. HEADER LAYOUT (40 BYTES, LITTLE-ENDIAN)
+------------------------------------------
+
+A .gfp v1 file consists of a 40-byte packed little-endian header followed
+immediately by packed 1bpp pixel data starting at offset +0x28:
+
+  Offset  Size  Type       Field      Value / Role
+  ------  ----  ---------  ---------  ---------------------------------------
+  +0x00    4 B  uint32_t   magic      "OGFP" (0x5046_474F little-endian)
+  +0x04    4 B  uint32_t   version    Format version (1 for v1)
+  +0x08    4 B  uint32_t   width      Course width in pixels (> 0; 640 std)
+  +0x0C    4 B  uint32_t   height     Course height in pixels (> 0; 480 std)
+  +0x10    4 B  int32_t    tee_x      Tee X pixel (0..width-1; < 0 = unset)
+  +0x14    4 B  int32_t    tee_y      Tee Y pixel (0..height-1; < 0 = unset)
+  +0x18    4 B  int32_t    pin_x      Pin X pixel (0..width-1; < 0 = unset)
+  +0x1C    4 B  int32_t    pin_y      Pin Y pixel (0..height-1; < 0 = unset)
+  +0x20    4 B  uint32_t   par        Course par (0 = TBD)
+  +0x24    4 B  uint32_t   best       Best stroke count (0 = not completed)
+  +0x28    var  uint8[]    data       Packed 1bpp row-major pixel data
+
+Field Descriptions:
+- magic: 4-byte ASCII identifier "OGFP" (bytes 0x4F, 0x47, 0x46, 0x50;
+  0x5046_474F as a little-endian uint32_t).
+- version: Format version number; must be 1 in v1.
+- width, height: Course bitmap dimensions in pixels (both > 0). Standard
+  full-screen GolfPaint courses are 640x480.
+- tee_x, tee_y: Signed pixel coordinates of the tee marker. If either tee_x
+  or tee_y is negative (< 0), the tee is undefined. Otherwise both must lie
+  within [0, width) x [0, height).
+- pin_x, pin_y: Signed pixel coordinates of the pin marker. If either pin_x
+  or pin_y is negative (< 0), the pin is undefined. Otherwise both must lie
+  within [0, width) x [0, height).
+- par: Target stroke count for the course (0 = TBD).
+- best: Lowest completed stroke count achieved on this course (0 = not yet
+  completed). Cleared to 0 whenever course geometry, tee, or pin is edited.
+- data: Raw packed bitmap bytes, row_bytes * height bytes in length.
+
+Because the header is 40 bytes (0x28), pixel data begins on a 4-byte-aligned
+offset.
+
+
+2. PIXEL DATA ENCODING (+0x28..END)
+-----------------------------------
+
+Pixel data matches Oasis32 FRAMEBUF (`help video`) directly so whole bytes
+and aligned 32-bit words can be copied into Video RAM or a backing store
+without bit reversal or polarity inversion:
+
+- Row order: Top-to-bottom (row 0 = top, row height - 1 = bottom), stored in
+  row-major order.
+- Row stride: Each row starts on a fresh byte boundary:
+    row_bytes = (width + 7) >> 3
+  Total pixel payload size is row_bytes * height bytes, and total file size
+  is 40 + row_bytes * height bytes.
+- Bit order (LSB-left): Within each byte, bit 0 (0x01) is the leftmost pixel
+  and bit 7 (0x80) is the rightmost pixel. Because Oasis32 is little-endian,
+  within any aligned 32-bit word bit 0 is leftmost and bit 31 is rightmost.
+- Polarity: 1 = white (solid terrain), 0 = black (empty space).
+- Row tail padding: If width is not a multiple of 8, the unused high bits
+  (bits (width & 7)..7) of the last byte in each row must be set to 0.
+
+Full-Screen Standard Course (640x480):
+- width = 640, height = 480, row_bytes = 80 (20 32-bit words).
+- Pixel data is 38,400 bytes (0x9600), matching VIDEO_FRAMEBUF_SIZE exactly.
+- Total file size is 38,440 bytes (0x9628).
+
+
+3. VALIDATION RULES
+-------------------
+
+A reader validating a .gfp v1 file must reject it unless all of the
+following hold:
+1. file_size >= 40.
+2. magic == 0x5046_474F (ASCII "OGFP").
+3. version == 1.
+4. width > 0 and height > 0.
+5. row_bytes = (width + 7) >> 3 and payload_size = row_bytes * height do not
+   overflow 32-bit unsigned arithmetic, and file_size == 40 + payload_size.
+6. Tee is either undefined (tee_x < 0 or tee_y < 0) or in-bounds
+   (0 <= tee_x < width and 0 <= tee_y < height).
+7. Pin is either undefined (pin_x < 0 or pin_y < 0) or in-bounds
+   (0 <= pin_x < width and 0 <= pin_y < height).
+
+
+SEE ALSO
+--------
+  `help video`
+  `help font-format`
+  `help draw-api`
+  `help memmap`

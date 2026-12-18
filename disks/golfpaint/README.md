@@ -269,17 +269,13 @@ ball_step_frame(state, masks, fb, w, h) -> max_bounce_impact:
 
     # 3. Per-frame rolling drag & dual sleep hysteresis
     state.grounded = grounded
-    if not grounded:
-        state.sleep_cnt = 0
-        state.still_cnt = 0
-        return max_impact
-
-    state.vx = trunc_div(state.vx * ROLL_DRAG_Q8, 256)
-    state.vy = trunc_div(state.vy * ROLL_DRAG_Q8, 256)
+    if grounded:
+        state.vx = trunc_div(state.vx * ROLL_DRAG_Q8, 256)
+        state.vy = trunc_div(state.vy * ROLL_DRAG_Q8, 256)
     v2 = state.vx * state.vx + state.vy * state.vy
 
     # 3a. Fast flat-floor / gentle-slope sleep (12 frames = 0.2 s)
-    if v2 < V_STOP^2 and state.last_ny < 0 and abs(state.last_nx) * 256 < MU_S_Q8 * (-state.last_ny):
+    if grounded and v2 < V_STOP^2 and state.last_ny < 0 and abs(state.last_nx) * 256 < MU_S_Q8 * (-state.last_ny):
         state.sleep_cnt += 1
         if state.sleep_cnt >= SLEEP_FRAMES:
             state.vx = 0; state.vy = 0; state.sleeping = 1
@@ -287,12 +283,13 @@ ball_step_frame(state, masks, fb, w, h) -> max_bounce_impact:
     else:
         state.sleep_cnt = 0
 
-    # 3b. Displacement-windowed crevice sleep (24 frames = 0.4 s in 3x3 box)
+    # 3b. Displacement-windowed crevice sleep (24 frames = 0.4 s in 3x3 box;
+    #     tolerates 1-px micro-hop `grounded==0` flickers, sleeps on grounded frame)
     cx = (state.fx + 1024) >> 11
     cy = (state.fy + 1024) >> 11
     if v2 < V_STILL_SQ and abs(cx - state.anchor_x) <= 1 and abs(cy - state.anchor_y) <= 1:
         state.still_cnt += 1
-        if state.still_cnt >= STILL_FRAMES:
+        if state.still_cnt >= STILL_FRAMES and grounded:
             state.vx = 0; state.vy = 0; state.sleeping = 1
     else:
         state.anchor_x = cx;  state.anchor_y = cy;  state.still_cnt = 0

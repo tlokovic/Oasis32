@@ -67,7 +67,7 @@ Turn `disks/golfpaint` from a standalone physics sandbox into a DOS-hosted 2D go
   - **TEST:** Same crosshair/aim-line/left-click hit physics as PLAY, plus `d` to drop ball at cursor; does not track `Strokes` or update `Best`.
 
 ### Tasks
-- [ ] **`.gfp` format spec & pure codec (`docs/helpfiles/gfp-format.txt`, `docs/helpfiles/toc.txt`, `disks/golfpaint/gfp_format.h`, `gfp_format.S`, `gfp_format_test.S`):**
+- [x] **`.gfp` format spec & pure codec (`docs/helpfiles/gfp-format.txt`, `docs/helpfiles/toc.txt`, `disks/golfpaint/gfp_format.h`, `gfp_format.S`, `gfp_format_test.S`):**
   - Write `docs/helpfiles/gfp-format.txt` (pure 7-bit ASCII, `<= 80` cols, linked from `toc.txt`, passes `dos_audit_helpfiles`).
   - Implement pure RV32IMAC header encode/decode/validate helpers in `gfp_format.S` with Tier 1 RAM unit tests wired into `disks/test_suite`.
 - [ ] **DOS-only conversion, CLI `<file.gfp>` load/save & dirty prompt (`disks/golfpaint/CMakeLists.txt`, `disks/golfpaint/golfpaint.S`):**

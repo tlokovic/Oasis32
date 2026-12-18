@@ -50,6 +50,8 @@ oasis32_add_disk_executable(test_suite
     "${CMAKE_SOURCE_DIR}/disks/golfpaint/sprite_fb_repulsion_test.S"
     "${CMAKE_SOURCE_DIR}/disks/golfpaint/ball_physics.S"
     "${CMAKE_SOURCE_DIR}/disks/golfpaint/ball_physics_test.S"
+    "${CMAKE_SOURCE_DIR}/disks/golfpaint/gfp_format.S"
+    "${CMAKE_SOURCE_DIR}/disks/golfpaint/gfp_format_test.S"
     # Tier 2 — Destructive SD/hardware integration tests (safety-gated)
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_sd_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_sd_test.S"
