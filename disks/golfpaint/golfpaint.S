@@ -144,7 +144,9 @@ _start:
     li      t1, -1
     sw      t1, 0(t0)
 
-    /* 1. Clear live 640x480 1 bpp bitmap framebuffer (38,400 bytes) */
+    /* 1. Initialize backing store with 2 px border and clear live framebuffer */
+    call    clear_backing_with_border
+
     li      t0, VIDEO_FRAMEBUF_BASE
     li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
 .Lclear_fb:
@@ -241,13 +243,7 @@ main_loop:
 .Lkbd_check_clear:
     li      t2, KEY_BACKSPACE
     bne     t1, t2, .Lkbd_check_help
-    la      t0, backing_fb
-    li      t1, VIDEO_FRAMEBUF_SIZE
-    add     t1, t0, t1
-1:
-    sw      zero, 0(t0)
-    addi    t0, t0, 4
-    bltu    t0, t1, 1b
+    call    clear_backing_with_border
     j       .Lpoll_kbd
 
 .Lkbd_check_help:
@@ -619,6 +615,55 @@ bip_poll:
 1:
     ret
 .size bip_poll, . - bip_poll
+
+/* ============================================================================
+ * clear_backing_with_border()
+ *   Zeroes `backing_fb` (640x480, 38,400 B) and draws a solid 2-pixel white
+ *   border along all four screen edges (rows 0..1, 478..479; cols 0..1,
+ *   638..639). Leaf function.
+ * ============================================================================ */
+.type clear_backing_with_border, @function
+clear_backing_with_border:
+    /* Clear entire backing store */
+    la      t0, backing_fb
+    li      t1, VIDEO_FRAMEBUF_SIZE
+    add     t1, t0, t1
+1:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 1b
+
+    /* Top 2 rows (y = 0..1 -> 160 bytes = 40 words) */
+    la      t0, backing_fb
+    addi    t1, t0, (2 * DRAW_STRIDE_BYTES)
+    li      t2, -1
+2:
+    sw      t2, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 2b
+
+    /* Middle rows (y = 2..477): left 2 px (0x03) and right 2 px (0xC0) */
+    la      t1, backing_fb
+    li      t3, ((VIDEO_HEIGHT - 2) * DRAW_STRIDE_BYTES)
+    add     t1, t1, t3
+    li      t3, 0x03
+    li      t4, 0xC0
+3:
+    sb      t3, 0(t0)
+    sb      t4, (DRAW_STRIDE_BYTES - 1)(t0)
+    addi    t0, t0, DRAW_STRIDE_BYTES
+    bltu    t0, t1, 3b
+
+    /* Bottom 2 rows (y = 478..479 -> 160 bytes = 40 words) */
+    la      t1, backing_fb
+    li      t3, VIDEO_FRAMEBUF_SIZE
+    add     t1, t1, t3
+4:
+    sw      t2, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 4b
+    ret
+.size clear_backing_with_border, . - clear_backing_with_border
 
 /* ============================================================================
  * init_brush_patterns()
