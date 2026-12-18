@@ -1,26 +1,26 @@
 /*
  * ============================================================================
- * Oasis32 PRNG Library — SplitMix32 Seeder (`rng_seed.S`)
+ * Oasis32 PRNG Library — SplitMix32 Seeder (`rand_seed.S`)
  * ============================================================================
  * Pure leaf function (zero stack, zero `.data`/`.bss`).
- * Initializes 16-byte `rng_state` (`uint32_t s[4]`) via four bijective
+ * Initializes 16-byte `rand_state` (`uint32_t s[4]`) via four bijective
  * SplitMix32 (Weyl + MurmurHash3 fmix32) steps.
  * ============================================================================
  */
 
-#include "rng.h"
+#include "rand.h"
 
 /* ============================================================================
- * Public: rng_seed(a0 = state, a1 = seed32)
+ * Public: rand_seed(a0 = state, a1 = seed32)
  * ============================================================================ */
-.section .text.rng_seed, "ax", @progbits
-.global rng_seed
-.type   rng_seed, @function
-rng_seed:
+.section .text.rand_seed, "ax", @progbits
+.global rand_seed
+.type   rand_seed, @function
+rand_seed:
     li      t0, 0x9E3779B9              /* golden-ratio Weyl increment */
     li      t1, 0x85EBCA6B              /* MurmurHash3 fmix32 mul 1 */
     li      t2, 0xC2B2AE35              /* MurmurHash3 fmix32 mul 2 */
-    addi    t3, a0, RNG_STATE_SIZE
+    addi    t3, a0, RAND_STATE_SIZE
 
 .Lrs_loop:
     add     a1, a1, t0                  /* seed += 0x9E3779B9 */
@@ -36,4 +36,4 @@ rng_seed:
     addi    a0, a0, 4
     bltu    a0, t3, .Lrs_loop
     ret
-.size rng_seed, . - rng_seed
+.size rand_seed, . - rand_seed

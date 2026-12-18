@@ -2,7 +2,7 @@
  * ============================================================================
  * Oasis32 Random Drawing Demo (`disks/drawrand`, boot image)
  * ============================================================================
- * Exercises `oasis32_draw` and `oasis32_rng` by continuously drawing random
+ * Exercises `oasis32_draw` and `oasis32_rand` by continuously drawing random
  * pixels, lines, filled rectangles, and filled triangles with screen-aligned
  * CP437 glyph patterns and off-screen clipping.
  *
@@ -18,7 +18,7 @@
 #include "abi/devices.h"
 #include "abi/keycodes.h"
 #include "draw.h"
-#include "rng.h"
+#include "rand.h"
 
 /* Tunable delay (microseconds) between shapes when slow mode is enabled */
 #define DRAWRAND_SLOW_DELAY_US      250000
@@ -110,7 +110,7 @@ drawrand_main:
     ecall                               /* a0 = us_lo */
     mv      a1, a0
     mv      a0, s1
-    call    rng_seed
+    call    rand_seed
 
     /* Flush any stale keypresses before entering main loop */
     li      a7, BIOS_KEYBOARD_FLUSH
@@ -152,7 +152,7 @@ drawrand_main:
     mv      a0, s1
     li      a1, 0
     li      a2, 4
-    call    rng_range
+    call    rand_range
     beqz    a0, .Ldo_pixel
     li      t0, 1
     beq     a0, t0, .Ldo_line
@@ -163,13 +163,13 @@ drawrand_main:
     /* ---- Case 0: Random Pixel in [-10, 650) x [-10, 490) ---- */
 .Ldo_pixel:
     mv      a0, s1; li a1, PIXEL_X_MIN; li a2, PIXEL_X_MAX
-    call    rng_range
+    call    rand_range
     mv      s4, a0                      /* x */
     mv      a0, s1; li a1, PIXEL_Y_MIN; li a2, PIXEL_Y_MAX
-    call    rng_range
+    call    rand_range
     mv      s5, a0                      /* y */
     mv      a0, s1; li a1, 0; li a2, 2
-    call    rng_range
+    call    rand_range
     mv      a3, a0                      /* on (0|1) */
     mv      a0, s0
     mv      a1, s4
@@ -186,7 +186,7 @@ drawrand_main:
     mv      s6, a0                      /* x2 */
     mv      s7, a1                      /* y2 */
     mv      a0, s1; li a1, LINE_W_MIN; li a2, LINE_W_MAX
-    call    rng_range
+    call    rand_range
     mv      s8, a0                      /* width */
     call    pick_pattern
     mv      a6, a0                      /* glyph */
@@ -264,11 +264,11 @@ pick_shape_xy:
     sw      s10, 8(sp)
 
     mv      a0, s1; li a1, SHAPE_X_MIN; li a2, SHAPE_X_MAX
-    call    rng_range
+    call    rand_range
     mv      s10, a0
 
     mv      a0, s1; li a1, SHAPE_Y_MIN; li a2, SHAPE_Y_MAX
-    call    rng_range
+    call    rand_range
     mv      a1, a0
     mv      a0, s10
 
@@ -286,7 +286,7 @@ pick_pattern:
     sw      ra, 12(sp)
 
     mv      a0, s1; li a1, 0; li a2, NUM_PATTERNS
-    call    rng_range
+    call    rand_range
     la      t0, pat_table
     add     t0, t0, a0
     lbu     a0, 0(t0)
@@ -363,4 +363,4 @@ g_draw_ctx:
     .space  DRAW_CTX_SIZE
     .balign 4
 g_rng_state:
-    .space  RNG_STATE_SIZE
+    .space  RAND_STATE_SIZE

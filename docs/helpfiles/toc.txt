@@ -44,6 +44,6 @@ FORMATS, PROTOCOLS & LIBRARIES
   `help glob-api`        lib/glob RISC-V wildcard globbing library API
   `help textbuf-api`     lib/textbuf RISC-V undo-managed text buffer API
   `help draw-api`        lib/draw RISC-V 2D framebuffer drawing library API
-  `help rng-api`         lib/rng RISC-V pseudorandom number generator API
+  `help rand-api`        lib/rand RISC-V pseudorandom number generator API
   `help font-format`     Custom .font binary format and lib/font API
   `help cp437`           ASCII and default CP437 character set table

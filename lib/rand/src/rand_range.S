@@ -1,22 +1,22 @@
 /*
  * ============================================================================
- * Oasis32 PRNG Library — Unbiased Bounded Range (`rng_range.S`)
+ * Oasis32 PRNG Library — Unbiased Bounded Range (`rand_range.S`)
  * ============================================================================
  * Returns a uniformly distributed signed int32 in half-open [lo, hi) using
  * unsigned rejection sampling (zero modulo bias). Zero `.data`/`.bss`.
  * ============================================================================
  */
 
-#include "rng.h"
+#include "rand.h"
 
 /* ============================================================================
- * Public: rng_range(a0 = state, a1 = lo, a2 = hi) -> a0 = int32 in [lo, hi)
+ * Public: rand_range(a0 = state, a1 = lo, a2 = hi) -> a0 = int32 in [lo, hi)
  *   If hi <= lo (signed), returns lo immediately without advancing state.
  * ============================================================================ */
-.section .text.rng_range, "ax", @progbits
-.global rng_range
-.type   rng_range, @function
-rng_range:
+.section .text.rand_range, "ax", @progbits
+.global rand_range
+.type   rand_range, @function
+rand_range:
     bgt     a2, a1, .Lrr_valid
     mv      a0, a1
     ret
@@ -37,7 +37,7 @@ rng_range:
 
 .Lrr_retry:
     mv      a0, s0
-    call    rng_next_u32
+    call    rand_next_u32
     bltu    a0, s3, .Lrr_retry
 
     remu    a0, a0, s2
@@ -50,4 +50,4 @@ rng_range:
     lw      ra, 28(sp)
     addi    sp, sp, 32
     ret
-.size rng_range, . - rng_range
+.size rand_range, . - rand_range

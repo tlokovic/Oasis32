@@ -1,7 +1,7 @@
-rng-api ("PRNG", lib/rng RISC-V Library API)
-============================================
+rand-api ("PRNG", lib/rand RISC-V Library API)
+==============================================
 
-Library: oasis32_rng (lib/rng/, public header lib/rng/include/rng.h).
+Library: oasis32_rand (lib/rand/, public header lib/rand/include/rand.h).
 Pure RV32IMAC user-space static library with zero BIOS/DOS dependencies and
 zero `.data`/`.bss`. Each routine lives in its own `.text.<name>` section so
 `--gc-sections` strips unused functions. Calling convention: RISC-V ILP32
@@ -9,24 +9,24 @@ zero `.data`/`.bss`. Each routine lives in its own `.text.<name>` section so
 `tp` preserved).
 
 
-1. STATE STRUCTURE (`rng_state`)
+1. STATE STRUCTURE (`rand_state`)
 --------------------------------
 
-Callers allocate a 4-byte-aligned 16-byte `rng_state` buffer (`uint32_t s[4]`,
+Callers allocate a 4-byte-aligned 16-byte `rand_state` buffer (`uint32_t s[4]`,
 little-endian) in stack or `.bss`:
 
   Offset  Constant          Size  Field
   ------  ----------------  ----  -------------------------------------------
-  +0x00   RNG_STATE_OFF_S0  4 B   s[0]
-  +0x04   RNG_STATE_OFF_S1  4 B   s[1]
-  +0x08   RNG_STATE_OFF_S2  4 B   s[2]
-  +0x0C   RNG_STATE_OFF_S3  4 B   s[3]
+  +0x00   RAND_STATE_OFF_S0  4 B   s[0]
+  +0x04   RAND_STATE_OFF_S1  4 B   s[1]
+  +0x08   RAND_STATE_OFF_S2  4 B   s[2]
+  +0x0C   RAND_STATE_OFF_S3  4 B   s[3]
 
-  RNG_STATE_SIZE = 16
+  RAND_STATE_SIZE = 16
 
-Multiple independent streams may coexist by maintaining separate `rng_state`
-buffers. Always initialize a state with `rng_seed` before calling
-`rng_next_u32` or `rng_range` (an all-zero state is a fixed point of
+Multiple independent streams may coexist by maintaining separate `rand_state`
+buffers. Always initialize a state with `rand_seed` before calling
+`rand_next_u32` or `rand_range` (an all-zero state is a fixed point of
 `xoshiro128++`).
 
 
@@ -55,32 +55,32 @@ Generator (Blackman & Vigna `xoshiro128++`, period 2^128 - 1):
   s[3]   = rotl(s[3], 11)
   return result
 
-Range Sampling (`rng_range`, unbiased rejection sampling):
+Range Sampling (`rand_range`, unbiased rejection sampling):
   For signed int32 `lo < hi`:
     span      = (uint32_t)hi - (uint32_t)lo
     threshold = (-span) % span      (unsigned: (2^32 - span) % span)
-    repeat r = rng_next_u32(state) until r >= threshold
+    repeat r = rand_next_u32(state) until r >= threshold
     return lo + (r % span)
 
 
 3. FUNCTIONS
 ------------
 
-rng_seed
-  Inputs:   a0 = state (`rng_state *`, 4-byte aligned, 16 B)
+rand_seed
+  Inputs:   a0 = state (`rand_state *`, 4-byte aligned, 16 B)
             a1 = seed32 (uint32_t)
   Outputs:  none
   Notes:    Pure leaf function (zero stack). Initializes `s[0..3]` via four
             `SplitMix32` steps.
 
-rng_next_u32
-  Inputs:   a0 = state (`rng_state *`, 4-byte aligned, 16 B)
+rand_next_u32
+  Inputs:   a0 = state (`rand_state *`, 4-byte aligned, 16 B)
   Outputs:  a0 = next pseudorandom uint32_t
   Notes:    Pure leaf function (zero stack). Advances `state` in place using
             `xoshiro128++`.
 
-rng_range
-  Inputs:   a0 = state (`rng_state *`, 4-byte aligned, 16 B)
+rand_range
+  Inputs:   a0 = state (`rand_state *`, 4-byte aligned, 16 B)
             a1 = lo (signed int32)
             a2 = hi (signed int32, exclusive)
   Outputs:  a0 = uniformly distributed signed int32 in [lo, hi)

@@ -1,25 +1,25 @@
 /*
  * ============================================================================
- * Oasis32 PRNG Library — xoshiro128++ Core (`rng_next.S`)
+ * Oasis32 PRNG Library — xoshiro128++ Core (`rand_next.S`)
  * ============================================================================
  * Pure leaf function (zero stack, zero `.data`/`.bss`).
  * Canonical Blackman & Vigna xoshiro128++ (period 2^128 - 1).
  * ============================================================================
  */
 
-#include "rng.h"
+#include "rand.h"
 
 /* ============================================================================
- * Public: rng_next_u32(a0 = state) -> a0 = next uint32_t
+ * Public: rand_next_u32(a0 = state) -> a0 = next uint32_t
  * ============================================================================ */
-.section .text.rng_next_u32, "ax", @progbits
-.global rng_next_u32
-.type   rng_next_u32, @function
-rng_next_u32:
-    lw      t0, RNG_STATE_OFF_S0(a0)
-    lw      t1, RNG_STATE_OFF_S1(a0)
-    lw      t2, RNG_STATE_OFF_S2(a0)
-    lw      t3, RNG_STATE_OFF_S3(a0)
+.section .text.rand_next_u32, "ax", @progbits
+.global rand_next_u32
+.type   rand_next_u32, @function
+rand_next_u32:
+    lw      t0, RAND_STATE_OFF_S0(a0)
+    lw      t1, RAND_STATE_OFF_S1(a0)
+    lw      t2, RAND_STATE_OFF_S2(a0)
+    lw      t3, RAND_STATE_OFF_S3(a0)
 
     /* result = rotl(s[0] + s[3], 7) + s[0] */
     add     t4, t0, t3
@@ -41,11 +41,11 @@ rng_next_u32:
     srli    t6, t3, 21
     or      t3, t5, t6
 
-    sw      t0, RNG_STATE_OFF_S0(a0)
-    sw      t1, RNG_STATE_OFF_S1(a0)
-    sw      t2, RNG_STATE_OFF_S2(a0)
-    sw      t3, RNG_STATE_OFF_S3(a0)
+    sw      t0, RAND_STATE_OFF_S0(a0)
+    sw      t1, RAND_STATE_OFF_S1(a0)
+    sw      t2, RAND_STATE_OFF_S2(a0)
+    sw      t3, RAND_STATE_OFF_S3(a0)
 
     mv      a0, t4
     ret
-.size rng_next_u32, . - rng_next_u32
+.size rand_next_u32, . - rand_next_u32
