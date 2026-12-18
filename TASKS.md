@@ -54,6 +54,21 @@ Short-term feature and tooling additions:
 
 ---
 
+## OFFSITE_BACKUPS: One-Command Serial Backups to Host
+
+Low-friction way to copy non-trivial user programs and data off Oasis32 onto the host Windows machine (e.g., into a local private GitHub repo for periodic commits) so accidental wipes during rapid iteration never lose work.
+
+### Idea
+- **Oasis32 DOS command (e.g., `backup <dir>`):** Packs the target directory into a `.pack` archive and sends it over serial (OAXF) with a preamble identifying it as a backup transfer.
+- **`oasis_term.py` auto-receive:** Recognize the backup preamble on the serial stream and automatically save the incoming `.pack` file (or unpack/save it) into a configured host backup directory (e.g., a private GitHub repo working copy ready to commit/push later).
+
+### Tasks
+- [ ] **Design protocol & UX:** Settle command name/flags, backup preamble (or OAXF flag/suggested path), host backup directory config in `oasis_term.py`, and whether to store `.pack` files directly or auto-unpack them into the backup repo.
+- [ ] **Implement Oasis32 backup tool:** Pack directory and stream over serial with the backup preamble, plus `docs/helpfiles/` entry.
+- [ ] **Implement `oasis_term.py` backup receiver:** Detect preamble, receive and save backup automatically with clear console feedback, plus unit tests in `tools/test_oasis_term.py`.
+
+---
+
 ## CONFIGURABLE_VRAM: VBLANK-Latched Relocatable Video Buffer Bases
 
 Optional BIOS/Core 1 enhancement allowing user programs to redirect `FRAMEBUF` (and optionally other video buffers) to arbitrary valid addresses in Main SRAM (`0x2000_0000..0x2007_FFFF`) for zero-copy double buffering (page flipping), while preserving `0x2007_2000..0x2007_FFFF` as the 100% backwards-compatible boot/DOS default.
@@ -93,21 +108,21 @@ Pure RV32IMAC user-space static library (`oasis32_draw`) for 1bpp 640×480 graph
 
 ---
 
-## RNG_LIBRARY: Pseudorandom Number Generator Library (`lib/rng/`)
+## RAND_LIBRARY: Pseudorandom Number Generator Library (`lib/rand/`)
 
-Pure RV32IMAC user-space static library (`oasis32_rng`) providing fast, high-quality, deterministic PRNG streams over caller-owned state. Shared by native Oasis32 programs and Itty's `rng.imod`.
+Pure RV32IMAC user-space static library (`oasis32_rand`) providing fast, high-quality, deterministic PRNG streams over caller-owned state. Shared by native Oasis32 programs and Itty's `rand.imod`.
 
 ### Architecture
-- **Algorithm & state:** Canonical Blackman & Vigna `xoshiro128++` (`rotl(s[0]+s[3], 7) + s[0]`, `t = s[1] << 9`, `rotl(s[3], 11)`, $2^{128}-1$ period) stored in a caller-owned, 4-byte-aligned 16-byte `rng_state` struct (`uint32_t s[4]`, little-endian), seeded from a 32-bit integer via bijective `SplitMix32` (`seed += 0x9E3779B9`; `z = (seed ^ (seed >> 16)) * 0x85EBCA6B`; `z = (z ^ (z >> 13)) * 0xC2B2AE35`; `out = z ^ (z >> 16)` — guarantees non-zero state for all $2^{32}$ seeds including `0`).
+- **Algorithm & state:** Canonical Blackman & Vigna `xoshiro128++` (`rotl(s[0]+s[3], 7) + s[0]`, `t = s[1] << 9`, `rotl(s[3], 11)`, $2^{128}-1$ period) stored in a caller-owned, 4-byte-aligned 16-byte `rand_state` struct (`uint32_t s[4]`, little-endian), seeded from a 32-bit integer via bijective `SplitMix32` (`seed += 0x9E3779B9`; `z = (seed ^ (seed >> 16)) * 0x85EBCA6B`; `z = (z ^ (z >> 13)) * 0xC2B2AE35`; `out = z ^ (z >> 16)` — guarantees non-zero state for all $2^{32}$ seeds including `0`).
 - **API (zero BIOS/DOS deps, zero `.data`/`.bss`, per-function `.text.<name>` sections):**
-  - `rng_seed(state_ptr, seed32)` — pure leaf; initialize 16-byte `rng_state` via 4 `SplitMix32` steps.
-  - `rng_next_u32(state_ptr)` — pure leaf; advance state and return next `uint32_t`.
-  - `rng_range(state_ptr, lo, hi)` — signed `int32_t` half-open `[lo, hi)` via unbiased rejection sampling (`span = (uint32_t)hi - (uint32_t)lo`, `threshold = (-span) % span`); returns `lo` without advancing state if `hi <= lo`.
+  - `rand_seed(state_ptr, seed32)` — pure leaf; initialize 16-byte `rand_state` via 4 `SplitMix32` steps.
+  - `rand_next_u32(state_ptr)` — pure leaf; advance state and return next `uint32_t`.
+  - `rand_range(state_ptr, lo, hi)` — signed `int32_t` half-open `[lo, hi)` via unbiased rejection sampling (`span = (uint32_t)hi - (uint32_t)lo`, `threshold = (-span) % span`); returns `lo` without advancing state if `hi <= lo`.
 
 ### Tasks
-- [x] **Public API & docs:** Define `lib/rng/include/rng.h` (including `RNG_STATE_SIZE = 16`) and write `docs/helpfiles/rng-api.txt` (add to `docs/helpfiles/toc.txt`).
-- [x] **Implement `oasis32_rng`:** Implement `rng_seed`, `rng_next_u32`, and `rng_range` in `lib/rng/src/` (per-function `.text.<fn>` sections for `--gc-sections`) and register in `lib/CMakeLists.txt`.
-- [x] **Tier 1 RAM unit tests:** Add `rng_test` to `disks/test_suite` verifying exact reference `xoshiro128++`/`SplitMix32` test vectors, seed independence, and `rng_range` bounds/edge cases.
+- [x] **Public API & docs:** Define `lib/rand/include/rand.h` (including `RAND_STATE_SIZE = 16`) and write `docs/helpfiles/rand-api.txt` (add to `docs/helpfiles/toc.txt`).
+- [x] **Implement `oasis32_rand`:** Implement `rand_seed`, `rand_next_u32`, and `rand_range` in `lib/rand/src/` (per-function `.text.<fn>` sections for `--gc-sections`) and register in `lib/CMakeLists.txt`.
+- [x] **Tier 1 RAM unit tests:** Add `rand_test` to `disks/test_suite` verifying exact reference `xoshiro128++`/`SplitMix32` test vectors, seed independence, and `rand_range` bounds/edge cases.
 
 ---
 
