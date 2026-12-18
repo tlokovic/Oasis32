@@ -100,6 +100,7 @@ test_suite_main:
     call    test_ed_state_unit
     call    test_er_parse_unit
     call    test_sprite_fb_repulsion_unit
+    call    test_ball_physics_unit
 
     /* ------------------------------------------------------------------------
      * Tier 2: Destructive disk/hardware integration tests (safety-gated)

@@ -197,5 +197,56 @@ Run `sprite_fb_repulsion` with two concentric `16×16` masks centered at `(7.5, 
    - **Sleep counter:** Once grounded and below $v_{\text{stop}}$ (with static friction satisfied) for $K$ consecutive frames (e.g., 10–15 frames), snap $\vec{v} = (0, 0)$ and mark the ball **at rest**.
 
 ### Phased Rollout in `disks/collision_test`
-- **Phase 1 (Probe Demo):** Visually verify `sprite_fb_repulsion` on hand-drawn shallow slopes, V-valleys, sharp spires, thin 1–2 px walls, and screen edges using the mouse cursor and transient vector line.
-- **Phase 2 (Optional Physics Prototype):** If Phase 1 looks solid, prototype the substepped ball physics above directly inside `collision_test` (drop/launch a ball onto the drawn backing store) before porting the gameplay and `video.imod` binding to Itty.
+- **Phase 1 (Probe Demo — Done):** Visually verify `sprite_fb_repulsion` on hand-drawn shallow slopes, V-valleys, sharp spires, thin 1–2 px walls, and screen edges using the mouse cursor and transient vector line.
+- **Phase 2 (Ball Physics Prototype — Settled Spec):** Prototype the substepped ball physics directly inside `collision_test` using a pure, unit-tested `ball_physics.S` module before porting the gameplay and `video.imod` binding to Itty.
+
+---
+
+## 5. Phase 2 Settled Specification (`ball_physics.S` + Demo Integration)
+
+### 3-Mask Sensor Configuration (All Configurable Constants)
+- **`BALL_BRUSH` (`Brush 4`, `10×10`):** Hard contact detection and Bresenham depenetration.
+- **`GROUND_BRUSH` (`Brush 5`, `12×12`, 1 px halo):** Grounded/touching predicate (eliminates hover and triggers wake-on-erase).
+- **`FEELER_BRUSH` (`Brush 7`, `16×16`, 3 px halo):** Queried on bounce and while grounded to compute the smoothed unit surface normal $\hat{n}$ (falling back to `GROUND_BRUSH` or penetration normal if `FEELER_BRUSH` cancels to `(0, 0)`).
+
+### Fixed-Point Units & Tunable Constants
+- **`N_SUB = 8`** substeps per 60 Hz frame (480 Hz physics tick).
+- **Position `(fx, fy)`:** Q21.11 (`2048 = 1 px`, ball center); integer center `cx = (fx + 1024) >> 11`, sprite top-left `sx = cx - 8`.
+- **Velocity `(vx, vy)`:** Q24.8 (`256 = 1 px/frame = 60 px/s`). Each substep advances `fx += vx; fy += vy;` with zero shift or low-speed truncation.
+- **Speed cap:** `V_MAX = 4096` (`16 px/frame` = `2 px/substep`, `960 px/s`), enforced radially via `draw_isqrt`.
+- **Unit normal `(nx, ny)`:** Q1.8 (`256 = 1.0`), computed from `(rx, ry)` via `draw_isqrt`.
+- **Initial tuning defaults** (all `#define` constants in `ball_physics.h` for easy iteration):
+  - Gravity: `G_SUB = 4` (`32` Q24.8/frame = `0.125 px/frame²` ≈ `450 px/s²`).
+  - Restitution: `RESTITUTION_Q8 = 166` (`e ≈ 0.65`), `V_BOUNCE_MIN = 192` (`0.75 px/frame`).
+  - Impact tangential damping: `IMPACT_TANG_Q8 = 230` (`≈ 0.90`).
+  - Rolling resistance: `ROLL_FRIC_SUB = 1` (or Q8 drag `254/256` per substep along tangent).
+  - Sleep: `V_STOP = 48` (`~0.19 px/frame`), static friction cone `MU_S_Q8 = 64` (`0.25`, `|nx| * 256 < MU_S_Q8 * (-ny)`), `SLEEP_FRAMES = 12` consecutive frames.
+  - Depenetration cap: `MAX_DEPEN_STEPS = 8`.
+
+### Bresenham Depenetration Semantics
+- Walk `(sx, sy)` along the fixed initial `(rx, ry)` ray via integer Bresenham stepping, re-querying `sprite_fb_repulsion(ball_mask, ...)` after each step until `count == 0` or `MAX_DEPEN_STEPS` is reached.
+- Update `(fx, fy)` by the integer displacement `(Δsx << 11, Δsy << 11)` so untouched axes retain their sub-pixel fraction (preventing slow horizontal rolling from stalling).
+- If `rx == 0 && ry == 0` or the cap is exceeded without clearing, revert to the substep's prior clear `(fx, fy)` and zero velocity.
+
+### Pure Module & Unit Test Plan
+- **`disks/collision_test/ball_physics.h` + `ball_physics.S`:** Pure RV32IMAC, zero BIOS/video dependencies, operating on a caller-owned `ball_state` struct (`fx, fy, vx, vy, grounded, sleeping, sleep_cnt, last_nx, last_ny`) plus `(fb, fb_width, fb_height, masks)`:
+  - `ball_init(state, cx, cy)` — places ball at integer center `(cx, cy)` with zero velocity, awake.
+  - `ball_hit(state, target_x, target_y)` — imparts velocity `v = (target - ball) * 16` (so a 256 px vector hits `V_MAX = 4096`), radially clamped to `V_MAX`, and wakes ball.
+  - `ball_depenetrate(ball_mask, fb, w, h, sx, sy, rx, ry) -> (a0=new_sx, a1=new_sy, a2=cleared)` — Bresenham walk-out primitive.
+  - `ball_step_frame(state, masks, fb, w, h)` — wake-on-erase check, `N_SUB` substeps, and per-frame sleep hysteresis.
+- **`disks/collision_test/ball_physics_test.S`** (wired into `disks/test_suite` Tier 1):
+  - `ball_depenetrate` on floor, wall, 45° slope, and surrounded/cap-exceeded fallback.
+  - Free-fall bounce and guaranteed sleep on a flat floor.
+  - Wake-on-erase when floor pixels under a sleeping ball are cleared.
+  - Rolling down a slope without stalling, and not sleeping on a steep ramp apex.
+  - V-valley convergence to rest.
+  - Anti-tunneling at `V_MAX` against a 1 px wall.
+  - ABI preservation (`TEST_CALL`) and buffer canaries.
+
+### Demo Integration (`collision_test.S`)
+- **Sprites:** Hardware Sprite 0 remains the XOR mouse cursor (with Phase 1's repulsion vector line still active); Hardware Sprite 1 renders the ball (`BALL_BRUSH`, `SPRITE_BLEND_XOR` so any overlap is immediately visible).
+- **Startup & Controls:**
+  - Startup: ball spawns at screen center `(320, 240)` and falls/bounces/settles on the bottom screen edge.
+  - `d`: teleport ball to mouse cursor `(cur_x, cur_y)` with zero velocity and wake it.
+  - `h`: hit ball toward mouse cursor (`v = dist * 16`, radially capped at `V_MAX = 4096`) and wake it.
+- **Compact Dual HUD (row 58):** Shows both the cursor probe (`N/rx/ry`) and ball telemetry (`v`, `G`/`A` grounded/air, `S` sleeping) cleanly between `Pencil`/`Eraser` and `F1 for help`.

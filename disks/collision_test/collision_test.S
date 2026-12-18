@@ -24,6 +24,7 @@
 #include "abi/keycodes.h"
 #include "draw.h"
 #include "strings.h"
+#include "ball_physics.h"
 
 #define BRUSH_COUNT             8
 #define BRUSH_DEFAULT           5           /* 12x12 circle (matches Phase 2 ball) */
@@ -41,7 +42,7 @@
 #define LABEL_COL               2           /* Active tool ("Pencil" / "Eraser") */
 #define LABEL_ROW               58
 
-#define HUD_COL                 24          /* Live "N:xxx  rx:xxxxx  ry:xxxxx" */
+#define HUD_COL                 11          /* Compact cursor + ball telemetry */
 #define HUD_ROW                 58
 
 #define HELP_HINT_COL           68          /* Bottom-right "F1 for help" */
@@ -164,6 +165,13 @@ _start:
     mv      a2, s2
     call    update_cursor_sprite
 
+    /* 7. Spawn physics ball at screen center (320, 240) */
+    la      a0, ball_state
+    li      a1, VIDEO_WIDTH / 2
+    li      a2, VIDEO_HEIGHT / 2
+    call    ball_init
+    call    update_ball_sprite
+
 /* ============================================================================
  * Main 60 Hz Interactive Probe Loop
  * ============================================================================ */
@@ -202,7 +210,7 @@ main_loop:
 
 .Lkbd_check_help:
     li      t2, KEY_F1
-    bne     t1, t2, .Lpoll_kbd
+    bne     t1, t2, .Lkbd_check_drop
 
     /* Show help screen, then refresh mouse position with stroke inactive */
     mv      a0, s3
@@ -218,6 +226,24 @@ main_loop:
     li      t1, -1
     sw      t1, 0(t0)                       /* force HUD redraw */
     j       .Lframe_compute
+
+.Lkbd_check_drop:
+    li      t2, KEY_D
+    bne     t1, t2, .Lkbd_check_hit
+    la      a0, ball_state
+    mv      a1, s0
+    mv      a2, s1
+    call    ball_init
+    j       .Lpoll_kbd
+
+.Lkbd_check_hit:
+    li      t2, KEY_H
+    bne     t1, t2, .Lpoll_kbd
+    la      a0, ball_state
+    mv      a1, s0
+    mv      a2, s1
+    call    ball_hit
+    j       .Lpoll_kbd
 
     /* 2. Drain all queued mouse position & scroll-wheel events */
 .Lpoll_pos:
@@ -294,8 +320,16 @@ main_loop:
     li      s4, 0
     j       .Lpoll_btn
 
-    /* 4. Pre-VSYNC compute: query sprite_fb_repulsion & normalized vector */
+    /* 4. Pre-VSYNC compute: step ball physics + cursor repulsion probe */
 .Lframe_compute:
+    la      a0, ball_state
+    la      a1, ball_masks_tbl
+    la      a2, backing_fb
+    li      a3, VIDEO_WIDTH
+    li      a4, VIDEO_HEIGHT
+    call    ball_step_frame
+    call    update_ball_sprite
+
     /* active_mask = brush_bitmaps + (brush_idx << 5) */
     slli    t0, s2, 5
     la      a0, brush_bitmaps
@@ -478,11 +512,24 @@ fmt_i32_pad:
 
 /* ============================================================================
  * draw_hud_telemetry(a0 = count, a1 = rx, a2 = ry)
- *   Redraws "N:xxx   rx:xxxxx  ry:xxxxx" at (HUD_COL, HUD_ROW) only when
- *   (count, rx, ry) differs from the cached values.
+ *   Redraws compact dual telemetry at (HUD_COL, HUD_ROW) only when any
+ *   displayed value (cursor N/rx/ry or ball vx/vy/state) changed:
+ *     "N:xxx rx:xxxxx ry:xxxxx | vx:xxxxx vy:xxxxx S"
  * ============================================================================ */
 .type draw_hud_telemetry, @function
 draw_hud_telemetry:
+    la      t2, ball_state
+    lw      t3, BALL_OFF_VX(t2)
+    lw      t4, BALL_OFF_VY(t2)
+    lw      t5, BALL_OFF_SLEEPING(t2)
+    li      t6, 'S'
+    bnez    t5, .Lhud_state_ok
+    lw      t5, BALL_OFF_GROUNDED(t2)
+    li      t6, 'G'
+    bnez    t5, .Lhud_state_ok
+    li      t6, 'A'
+
+.Lhud_state_ok:
     la      t0, hud_last_cnt
     lw      t1, 0(t0)
     bne     a0, t1, .Lhud_redraw
@@ -490,23 +537,38 @@ draw_hud_telemetry:
     bne     a1, t1, .Lhud_redraw
     lw      t1, 8(t0)
     bne     a2, t1, .Lhud_redraw
+    lw      t1, 12(t0)
+    bne     t3, t1, .Lhud_redraw
+    lw      t1, 16(t0)
+    bne     t4, t1, .Lhud_redraw
+    lw      t1, 20(t0)
+    bne     t6, t1, .Lhud_redraw
     ret
 
 .Lhud_redraw:
     sw      a0, 0(t0)
     sw      a1, 4(t0)
     sw      a2, 8(t0)
+    sw      t3, 12(t0)
+    sw      t4, 16(t0)
+    sw      t6, 20(t0)
 
-    addi    sp, sp, -48
-    sw      ra, 44(sp)
-    sw      s0, 40(sp)
-    sw      s1, 36(sp)
-    sw      s2, 32(sp)
-    /* 0(sp)..31(sp) = 32-byte line buffer */
+    addi    sp, sp, -96
+    sw      ra, 92(sp)
+    sw      s0, 88(sp)
+    sw      s1, 84(sp)
+    sw      s2, 80(sp)
+    sw      s3, 76(sp)
+    sw      s4, 72(sp)
+    sw      s5, 68(sp)
+    /* 0(sp)..63(sp) = 64-byte line buffer */
 
     mv      s0, a0                          /* count */
     mv      s1, a1                          /* rx */
     mv      s2, a2                          /* ry */
+    mv      s3, t3                          /* vx */
+    mv      s4, t4                          /* vy */
+    mv      s5, t6                          /* state char ('S'/'G'/'A') */
 
     /* "N:" */
     mv      t0, sp
@@ -516,7 +578,7 @@ draw_hud_telemetry:
     sb      t1, 1(t0)
     addi    a1, t0, 2
     mv      a0, s0
-    li      a2, 5                           /* e.g. "256  " */
+    li      a2, 4
     call    fmt_i32_pad
 
     /* "rx:" */
@@ -528,7 +590,7 @@ draw_hud_telemetry:
     sb      t1, 2(a0)
     addi    a1, a0, 3
     mv      a0, s1
-    li      a2, 7                           /* e.g. "-1024  " */
+    li      a2, 6
     call    fmt_i32_pad
 
     /* "ry:" */
@@ -540,9 +602,40 @@ draw_hud_telemetry:
     sb      t1, 2(a0)
     addi    a1, a0, 3
     mv      a0, s2
-    li      a2, 6                           /* e.g. "-1024 " */
+    li      a2, 6
     call    fmt_i32_pad
-    sb      zero, 0(a0)                     /* NUL-terminate */
+
+    /* "| vx:" */
+    li      t1, '|'
+    sb      t1, 0(a0)
+    li      t1, ' '
+    sb      t1, 1(a0)
+    li      t1, 'v'
+    sb      t1, 2(a0)
+    li      t1, 'x'
+    sb      t1, 3(a0)
+    li      t1, ':'
+    sb      t1, 4(a0)
+    addi    a1, a0, 5
+    mv      a0, s3
+    li      a2, 6
+    call    fmt_i32_pad
+
+    /* "vy:" */
+    li      t1, 'v'
+    sb      t1, 0(a0)
+    li      t1, 'y'
+    sb      t1, 1(a0)
+    li      t1, ':'
+    sb      t1, 2(a0)
+    addi    a1, a0, 3
+    mv      a0, s4
+    li      a2, 6
+    call    fmt_i32_pad
+
+    /* state char + NUL */
+    sb      s5, 0(a0)
+    sb      zero, 1(a0)
 
     li      a0, HUD_COL
     li      a1, HUD_ROW
@@ -553,11 +646,14 @@ draw_hud_telemetry:
     li      a7, BIOS_TEXT_PUTS
     ecall
 
-    lw      s2, 32(sp)
-    lw      s1, 36(sp)
-    lw      s0, 40(sp)
-    lw      ra, 44(sp)
-    addi    sp, sp, 48
+    lw      s5, 68(sp)
+    lw      s4, 72(sp)
+    lw      s3, 76(sp)
+    lw      s2, 80(sp)
+    lw      s1, 84(sp)
+    lw      s0, 88(sp)
+    lw      ra, 92(sp)
+    addi    sp, sp, 96
     ret
 .size draw_hud_telemetry, . - draw_hud_telemetry
 
@@ -759,6 +855,36 @@ update_cursor_sprite:
     sb      t3, SPRITE_OAM_OFF_FLAGS(t2)
     ret
 .size update_cursor_sprite, . - update_cursor_sprite
+
+/* ============================================================================
+ * update_ball_sprite()
+ *   Positions Hardware Sprite 1 at the rounded integer ball position using
+ *   BALL_BRUSH_IDX in XOR blend mode.
+ * ============================================================================ */
+.type update_ball_sprite, @function
+update_ball_sprite:
+    la      t2, ball_state
+    lw      t0, BALL_OFF_FX(t2)
+    lw      t1, BALL_OFF_FY(t2)
+    addi    t0, t0, BALL_POS_HALF
+    srai    t0, t0, BALL_POS_SHIFT
+    addi    t0, t0, -BALL_HOTSPOT           /* spr_x = cx - 8 */
+    addi    t1, t1, BALL_POS_HALF
+    srai    t1, t1, BALL_POS_SHIFT
+    addi    t1, t1, -BALL_HOTSPOT           /* spr_y = cy - 8 */
+    slli    t0, t0, 16
+    srli    t0, t0, 16
+    slli    t1, t1, 16
+    or      t0, t0, t1                      /* packed [spr_y:16 | spr_x:16] */
+
+    li      t2, VIDEO_SPRITE_OAM_BASE + SPRITE_OAM_STRIDE
+    sw      t0, SPRITE_OAM_OFF_X(t2)
+    li      t3, BALL_BRUSH_IDX
+    sb      t3, SPRITE_OAM_OFF_PAT(t2)
+    li      t3, SPRITE_FLAG_ENABLE | SPRITE_BLEND_XOR
+    sb      t3, SPRITE_OAM_OFF_FLAGS(t2)
+    ret
+.size update_ball_sprite, . - update_ball_sprite
 
 /* ============================================================================
  * stamp_brush(a0 = cx, a1 = cy, a2 = brush_idx, a3 = tool_mode)
@@ -975,6 +1101,11 @@ ctx_live_fb:
     .word   VIDEO_FRAMEBUF_BASE
     .word   VIDEO_FONT_RAM_BASE
 
+ball_masks_tbl:
+    .word   brush_bitmaps + (BALL_BRUSH_IDX * 32)
+    .word   brush_bitmaps + (BALL_GROUND_BRUSH_IDX * 32)
+    .word   brush_bitmaps + (BALL_FEELER_BRUSH_IDX * 32)
+
 str_title:
     .asciz  "Oasis32 Collision Test"
 str_help_hint:
@@ -985,12 +1116,14 @@ str_eraser:
     .asciz  "Eraser"
 
 str_help_screen:
-    .ascii  "Oasis32 Collision Test (Phase 1 Probe)\n"
+    .ascii  "Oasis32 Collision Test (Phase 2 Ball Physics)\n"
     .ascii  "\n\n"
-    .ascii  "Move mouse: Probe repulsion vector (48 px line + N/rx/ry HUD)\n\n"
-    .ascii  "Left click/drag: Draw or erase into backing store\n\n"
+    .ascii  "Move mouse: Probe repulsion vector (48 px line + HUD)\n\n"
+    .ascii  "Left click/drag: Draw or erase terrain into backing store\n\n"
     .ascii  "Right click: Toggle tool (Pencil/Eraser)\n\n"
     .ascii  "Scroll up/down: Change probe/brush size (2x2..16x16)\n\n"
+    .ascii  "D: Drop ball at mouse cursor (zero velocity)\n\n"
+    .ascii  "H: Hit ball toward mouse cursor (proportional, capped)\n\n"
     .ascii  "Backspace: Clear drawing\n\n"
     .ascii  "F1: This help screen\n\n"
     .ascii  "ESC: Reboot\n\n"
@@ -1155,8 +1288,17 @@ hud_last_rx:
     .space  4
 hud_last_ry:
     .space  4
+hud_last_vx:
+    .space  4
+hud_last_vy:
+    .space  4
+hud_last_state:
+    .space  4
 frame_has_vec:
     .space  4
+.balign 4
+ball_state:
+    .space  BALL_STATE_SIZE
 .balign 4
 backing_fb:
     .space  VIDEO_FRAMEBUF_SIZE
