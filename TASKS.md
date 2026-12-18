@@ -54,6 +54,41 @@ Short-term feature and tooling additions:
 
 ---
 
+## GOLFPAINT: GolfPaint DOS Game & Course Editor (`disks/golfpaint/`)
+
+Turn `disks/golfpaint` from a standalone physics sandbox into a DOS-hosted 2D golf course editor & game with `.gfp` course persistence, three modes (`PLAY` / `EDIT` / `TEST`), and victory audio.
+
+### Architecture & Key Details
+- **DOS-only executable:** Drop `golfpaint_boot`; build `golfpaint.oasis32-exe` requiring a `<file.gfp>` CLI argument (like `fontedit`). Existing `.gfp` files load and start in `PLAY`; non-existent paths start in `EDIT` with a blank 2-px-bordered canvas and are created on first save.
+- **`.gfp` binary format (`docs/helpfiles/gfp-format.txt`):** Modeled on `docs/future/img-format.txt` with a 40-byte little-endian header (`magic = "OGFP"`, `version = 1`, `width = 640`, `height = 480`, signed `tee_x`, `tee_y`, `pin_x`, `pin_y` where `< 0` = undefined, `par` where `0` = TBD, `best` where `0` = not yet completed) followed at `+0x28` by 38,400 B of 1bpp row-major LSB-left pixel data (38,440 B total; full rewrite on save is instantaneous).
+- **Modes (cycled via `m`; `s` saves from any mode):**
+  - **PLAY:** Crosshair cursor (center hotspot). If Tee or Pin is undefined, prints a centered error and waits for `m` (cycle mode) or `ESC` (quit). Otherwise, ball spawns just above Tee and drops in place; while sleeping, draws a dotted aim line (`DRAW_GLYPH_DITHER25`) from ball to cursor (which also serves as the sleep indicator) and left-click hits (`+1` Stroke); while moving, no aim line and no hitting. Minimal HUD: `Par: $PAR  Strokes: $STROKES  Best: $BEST` (`?` when 0; no title/mode banner, no debug telemetry). Ball contacting Pin triggers a non-blocking victory tune, updates `Best` in memory (and rewrites `.gfp` on disk iff `file_exists && !dirty`), and displays `` `r` to restart ``. `r` restarts at any time; `ESC` quits to DOS immediately.
+  - **EDIT:** Brush cursor; **left-click paints**, **right-click erases** (both with Bresenham drag and Left-Shift dotted guide line + straight-line draw/erase). Shows Tee & Pin sprites when defined (editable `brush_row` ASCII art in `golfpaint.S`: little post-with-rectangle sign and little post-with-triangle flag). `t` places Tee, `p` places Pin, `+`/`-` adjust `Par`, `s` saves. HUD: `Par: $PAR  Best: $BEST` (`?` when 0). Any edit other than changing `Par` clears `Best` to `0` and marks dirty (changing `Par` marks dirty without clearing `Best`). `ESC` prompts to save if dirty.
+  - **TEST:** Same crosshair/aim-line/left-click hit physics as PLAY, plus `d` to drop ball at cursor; does not track `Strokes` or update `Best`.
+
+### Tasks
+- [ ] **`.gfp` format spec & pure codec (`docs/helpfiles/gfp-format.txt`, `docs/helpfiles/toc.txt`, `disks/golfpaint/gfp_format.h`, `gfp_format.S`, `gfp_format_test.S`):**
+  - Write `docs/helpfiles/gfp-format.txt` (pure 7-bit ASCII, `<= 80` cols, linked from `toc.txt`, passes `dos_audit_helpfiles`).
+  - Implement pure RV32IMAC header encode/decode/validate helpers in `gfp_format.S` with Tier 1 RAM unit tests wired into `disks/test_suite`.
+- [ ] **DOS-only conversion, CLI `<file.gfp>` load/save & dirty prompt (`disks/golfpaint/CMakeLists.txt`, `disks/golfpaint/golfpaint.S`):**
+  - Remove `golfpaint_boot` target and `#ifdef GOLFPAINT_DOS_EXE` conditionals.
+  - Require `<file.gfp>` on the command line (print usage and return non-zero if missing); load existing `.gfp` (starting in `PLAY`) or initialize blank 2-px-bordered canvas (starting in `EDIT`, `file_exists = 0`).
+  - Implement `s` save from any mode (full `.gfp` write, clear `dirty`, set `file_exists = 1`) and `ESC` dirty-save prompt in `EDIT` mode (following `fontedit` UX).
+- [ ] **Mode framework (`m` cycle), editable sprites (crosshair/tee/pin), & mode HUDs (`disks/golfpaint/golfpaint.S`):**
+  - Add `PLAY` / `EDIT` / `TEST` mode state cycled with `m`; if Tee or Pin is undefined in `PLAY`, display centered error and wait for `m` or `ESC`.
+  - Add editable 16×16 `brush_row` ASCII-art sprites for crosshair, Tee (little post with rectangle sign — ball spawns just above it), and Pin (little post with triangle flag). Sprite 0 = crosshair (`PLAY`/`TEST`) or brush (`EDIT`); Sprite 1 = ball; Sprites 2–3 = Tee & Pin when defined.
+  - Render mode-appropriate row-58 HUDs (`Par`/`Strokes`/`Best` with `?` for 0; no title/mode text in `PLAY`) and remove the old debug telemetry HUD.
+- [ ] **EDIT mode controls (`disks/golfpaint/golfpaint.S`):**
+  - Switch to left-click = paint, right-click = erase (including drag and Left-Shift straight-line draw/erase), with a dotted (`DRAW_GLYPH_DITHER25`) Shift guide line.
+  - Add `t` (place Tee), `p` (place Pin), `+`/`-` (adjust `Par`), and dirty/`Best`-clearing rules (clear `Best` on any edit other than `Par`).
+- [ ] **PLAY & TEST gameplay, dotted aim line, pin goal & victory tune (`disks/golfpaint/golfpaint.S`):**
+  - In `PLAY`/`TEST`, spawn ball just above Tee; draw dotted (`DRAW_GLYPH_DITHER25`) aim line from ball to crosshair only while ball is sleeping, and bind left-click hit exclusively to that sleeping state; support `r` restart anytime and `d` drop in `TEST`.
+  - Add Pin contact detection (small bounding box around Pin), extend the non-blocking piezo state machine to play a short victory tune, update `Best` (persisting to disk iff `file_exists && !dirty`), and show `` `r` to restart ``.
+- [ ] **Update `disks/golfpaint/README.md` and `F1` help screen:**
+  - Sync `F1` help and `disks/golfpaint/README.md` with the final DOS-hosted 3-mode game and `.gfp` format.
+
+---
+
 ## OFFSITE_BACKUPS: One-Command Serial Backups to Host
 
 Low-friction way to copy non-trivial user programs and data off Oasis32 onto the host Windows machine (e.g., into a local private GitHub repo for periodic commits) so accidental wipes during rapid iteration never lose work.
