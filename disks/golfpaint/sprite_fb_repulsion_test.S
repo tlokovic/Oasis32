@@ -421,7 +421,7 @@ mask_sym_4x4:
     .hword  0x03C0, 0x03C0, 0x03C0, 0x03C0
     .hword  0, 0, 0, 0, 0, 0
 
-str_pass_sfr:            .asciz "Tier 1 (collision_test): sprite_fb_repulsion"
+str_pass_sfr:            .asciz "Tier 1 (golfpaint): sprite_fb_repulsion"
 str_fail_empty_cnt:      .asciz "sfr empty: count"
 str_fail_empty_rx:       .asciz "sfr empty: rx"
 str_fail_empty_ry:       .asciz "sfr empty: ry"

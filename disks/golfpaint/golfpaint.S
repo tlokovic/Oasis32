@@ -1,20 +1,22 @@
 /*
  * ============================================================================
- * Oasis32 Disk Demo — Interactive Collision Repulsion Probe (collision_test)
+ * Oasis32 Disk Demo — GolfPaint (golfpaint)
  * ============================================================================
- * Adapted from `disks/paint_demo/paint_demo.S` using strictly the public
- * Oasis32 BIOS ABI (`include/abi/`), `oasis32_draw`, and `oasis32_strings`:
+ * Interactive 1bpp terrain painter + substepped 2D ball physics sandbox,
+ * adapted from `disks/paint_demo/paint_demo.S` using strictly the public
+ * Oasis32 BIOS/DOS ABIs (`include/abi/`), `oasis32_draw`, and `oasis32_strings`:
  *   - 8 even-sized symmetric circular 16x16 brush/probe patterns (2x2..16x16)
  *     centered at (7.5, 7.5), matching the `15*N - 2*sum` repulsion invariant.
  *   - All Pencil/Eraser drawing modifies a 38,400-byte `.bss` backing store;
- *     `sprite_fb_repulsion` queries the backing store so the transient vector
- *     overlay never interferes with collision sensing.
- *   - Per frame: query `sprite_fb_repulsion` and compute normalized 48 px
- *     vector endpoints before VSYNC; after `BIOS_VIDEO_WAIT_VSYNC`, blit the
- *     backing store to `VIDEO_FRAMEBUF_BASE`, draw the width-1 white vector
- *     line via `lib/draw`, and update the non-destructive `N / rx / ry` HUD.
+ *     `sprite_fb_repulsion` and `ball_physics` query the backing store so the
+ *     transient vector overlay never interferes with collision sensing.
+ *   - Per frame: step ball physics (`ball_step_frame`), update Sprite 1, query
+ *     cursor `sprite_fb_repulsion`, and compute normalized 48 px vector
+ *     endpoints before VSYNC; after `BIOS_VIDEO_WAIT_VSYNC`, blit the backing
+ *     store to `VIDEO_FRAMEBUF_BASE`, draw the width-1 white vector line via
+ *     `lib/draw`, and update the non-destructive dual HUD.
  *
- * Reference: disks/collision_test/README.md
+ * Reference: disks/golfpaint/README.md
  * ============================================================================
  */
 
@@ -22,6 +24,9 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
+#ifdef GOLFPAINT_DOS_EXE
+#include "dos_abi.h"
+#endif
 #include "draw.h"
 #include "strings.h"
 #include "ball_physics.h"
@@ -36,7 +41,7 @@
 #define TOOL_ERASER             1
 
 /* Configurable HUD & Help Screen positions (80x60 text grid) */
-#define TITLE_COL               28          /* Centered "Oasis32 Collision Test" (22 chars) */
+#define TITLE_COL               31          /* Centered "Oasis32 GolfPaint" (17 chars) */
 #define TITLE_ROW               2
 
 #define LABEL_COL               2           /* Active tool ("Pencil" / "Eraser") */
@@ -91,6 +96,28 @@
 .type _start, @function
 
 _start:
+#ifdef GOLFPAINT_DOS_EXE
+    /* Preserve caller registers (returning DOS executable) and disable DOS UI */
+    addi    sp, sp, -64
+    sw      ra, 60(sp)
+    sw      s0, 56(sp)
+    sw      s1, 52(sp)
+    sw      s2, 48(sp)
+    sw      s3, 44(sp)
+    sw      s4, 40(sp)
+    sw      s5, 36(sp)
+    sw      s6, 32(sp)
+    sw      s7, 28(sp)
+    sw      s8, 24(sp)
+    sw      s9, 20(sp)
+    sw      s10, 16(sp)
+    sw      s11, 12(sp)
+
+    li      a0, 0
+    li      a7, DOS_SET_GUI_ENABLED
+    ecall
+#endif
+
     /* 0. Zero `.bss` (`[__bss_start, __bss_end)` — includes `backing_fb`) */
     la      t0, __bss_start
     la      t1, __bss_end
@@ -193,8 +220,12 @@ main_loop:
     andi    t1, a0, KEY_EVENT_CODE_MASK     /* keycode */
     li      t2, KEY_ESC
     bne     t1, t2, .Lkbd_check_clear
+#ifdef GOLFPAINT_DOS_EXE
+    j       .Lgolfpaint_exit
+#else
     li      a7, BIOS_SYS_REBOOT
     ecall
+#endif
 
 .Lkbd_check_clear:
     li      t2, KEY_BACKSPACE
@@ -432,6 +463,48 @@ main_loop:
     mv      a2, s9
     call    draw_hud_telemetry
     j       main_loop
+
+#ifdef GOLFPAINT_DOS_EXE
+.Lgolfpaint_exit:
+    /* Clear bitmap framebuffer and disable all sprites before returning to DOS */
+    li      t0, VIDEO_FRAMEBUF_BASE
+    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+1:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 1b
+
+    li      t0, VIDEO_SPRITE_OAM_BASE
+    li      t1, VIDEO_SPRITE_OAM_BASE + VIDEO_SPRITE_OAM_SIZE
+2:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 2b
+
+    li      a7, BIOS_KEYBOARD_FLUSH
+    ecall
+    li      a7, BIOS_MOUSE_POS_FLUSH
+    ecall
+    li      a7, BIOS_MOUSE_BUTTON_FLUSH
+    ecall
+
+    lw      s11, 12(sp)
+    lw      s10, 16(sp)
+    lw      s9,  20(sp)
+    lw      s8,  24(sp)
+    lw      s7,  28(sp)
+    lw      s6,  32(sp)
+    lw      s5,  36(sp)
+    lw      s4,  40(sp)
+    lw      s3,  44(sp)
+    lw      s2,  48(sp)
+    lw      s1,  52(sp)
+    lw      s0,  56(sp)
+    lw      ra,  60(sp)
+    addi    sp, sp, 64
+    li      a0, 0
+    ret
+#endif
 .size _start, . - _start
 
 /* ============================================================================
@@ -1107,7 +1180,7 @@ ball_masks_tbl:
     .word   brush_bitmaps + (BALL_FEELER_BRUSH_IDX * 32)
 
 str_title:
-    .asciz  "Oasis32 Collision Test"
+    .asciz  "Oasis32 GolfPaint"
 str_help_hint:
     .asciz  "F1 for help"
 str_pencil:
@@ -1116,7 +1189,7 @@ str_eraser:
     .asciz  "Eraser"
 
 str_help_screen:
-    .ascii  "Oasis32 Collision Test (Phase 2 Ball Physics)\n"
+    .ascii  "Oasis32 GolfPaint\n"
     .ascii  "\n\n"
     .ascii  "Move mouse: Probe repulsion vector (48 px line + HUD)\n\n"
     .ascii  "Left click/drag: Draw or erase terrain into backing store\n\n"
@@ -1126,7 +1199,11 @@ str_help_screen:
     .ascii  "H: Hit ball toward mouse cursor (proportional, capped)\n\n"
     .ascii  "Backspace: Clear drawing\n\n"
     .ascii  "F1: This help screen\n\n"
+#ifdef GOLFPAINT_DOS_EXE
+    .ascii  "ESC: Quit\n\n"
+#else
     .ascii  "ESC: Reboot\n\n"
+#endif
     .ascii  "\n\n"
     .asciz  "(ESC to leave this help screen)"
 

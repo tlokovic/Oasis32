@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Collision Test — Phase 2 Ball Physics Header (`ball_physics.h`)
+ * Oasis32 GolfPaint — Phase 2 Ball Physics Header (`ball_physics.h`)
  * ============================================================================
  * Pure #define header usable from RISC-V `.S` assembly.
  *
@@ -20,7 +20,7 @@
  *       -> a0=new_sx, a1=new_sy, a2=cleared (1=clear, 0=stuck/cap)
  *   - ball_step_frame(a0=state, a1=masks, a2=fb, a3=w, a4=h)
  *
- * Reference: disks/collision_test/README.md §5
+ * Reference: disks/golfpaint/README.md §5
  * ============================================================================
  */
 
@@ -53,7 +53,7 @@
 #define BALL_MASKS_SIZE         12
 
 /* ----------------------------------------------------------------------------
- * Configurable Brush Indices (into collision_test's 8 even-sized brushes)
+ * Configurable Brush Indices (into golfpaint's 8 even-sized brushes)
  * ---------------------------------------------------------------------------- */
 #define BALL_BRUSH_IDX          4       /* 10x10 circle */
 #define BALL_GROUND_BRUSH_IDX   5       /* 12x12 circle (1 px halo) */

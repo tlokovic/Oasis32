@@ -506,7 +506,7 @@ bp_mask_feeler:
     bp_brush_row "...##########..."
     bp_brush_row ".....######....."
 
-str_pass_bp:             .asciz "Tier 1 (collision_test): ball_physics"
+str_pass_bp:             .asciz "Tier 1 (golfpaint): ball_physics"
 str_bp_fail_init_fx:     .asciz "bp init: fx"
 str_bp_fail_init_fy:     .asciz "bp init: fy"
 str_bp_fail_init_vx:     .asciz "bp init: vx"

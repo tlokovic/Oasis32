@@ -1,4 +1,4 @@
-# `collision_test` — Sprite-vs-Framebuffer Repulsion Primitive & Interactive Probe Demo
+# `golfpaint` — Sprite-vs-Framebuffer Repulsion Primitive & 2D Ball Physics Sandbox
 
 ## 1. Motivation & Approach
 
@@ -127,13 +127,13 @@ Test `sprite_fb_repulsion` directly on small synthetic buffers (e.g., `32×32`, 
 
 ---
 
-## 4. Proposed Demo Program (`disks/collision_test`)
+## 4. Demo Program (`disks/golfpaint`)
 
 An interactive variant of `disks/paint_demo` (`disks/paint_demo/paint_demo.S`) for visually testing and feel-checking `sprite_fb_repulsion` on drawn shapes, corners, slopes, valleys, thin walls, and screen edges—without implementing any game physics yet.
 
 ### Key Differences from `paint_demo`
-1. **Boot-Image-Only Target & Co-Located Kernel:**
-   - Built as an Oasis32 boot image (`collision_test.oasis32-boot`), with `sprite_fb_repulsion.S` and `sprite_fb_repulsion_test.S` co-located under `disks/collision_test/` (and the unit tests wired into `disks/test_suite` Tier 1).
+1. **Boot Image & DOS Executable Targets + Co-Located Kernel:**
+   - Built as both an Oasis32 boot image (`golfpaint_boot.oasis32-boot`) and a returning DOS executable (`golfpaint.oasis32-exe`, compiled with `-DGOLFPAINT_DOS_EXE`), with `sprite_fb_repulsion.S`, `ball_physics.S`, and their Tier 1 unit tests co-located under `disks/golfpaint/` (and wired into `disks/test_suite` Tier 1).
 2. **Even-Sized Circular Sprites Centered at `(7.5, 7.5)`:**
    - Replace `paint_demo`'s `(7, 7)`-centered mixed odd/even brushes with **even-sized** circular `16×16` sprites centered at `(7.5, 7.5)` (diameters `2, 4, 6, 8, 10, 12, 14, 16`; default `12×12`), so brush/probe geometry matches the `15*N - 2*sum` centering invariant.
    - Mouse cursor hotspot aligns consistently to `sx = cur_x - 8`, `sy = cur_y - 8` across sprite OAM, `stamp_brush`, and `sprite_fb_repulsion`, with the transient vector drawn from `(cur_x, cur_y)`.
@@ -196,9 +196,9 @@ Run `sprite_fb_repulsion` with two concentric `16×16` masks centered at `(7.5, 
    - **Static friction cone:** When grounded and $|\vec{v}| < v_{\text{stop}}$, check whether the slope is gentle enough to hold the ball: $|n_x| < \mu_s \cdot (-n_y)$. Flat floors and valleys satisfy this (`n_x ≈ 0`), whereas a steep ramp apex does not (so the ball rolls back down instead of freezing mid-ramp).
    - **Sleep counter:** Once grounded and below $v_{\text{stop}}$ (with static friction satisfied) for $K$ consecutive frames (e.g., 10–15 frames), snap $\vec{v} = (0, 0)$ and mark the ball **at rest**.
 
-### Phased Rollout in `disks/collision_test`
+### Phased Rollout in `disks/golfpaint`
 - **Phase 1 (Probe Demo — Done):** Visually verify `sprite_fb_repulsion` on hand-drawn shallow slopes, V-valleys, sharp spires, thin 1–2 px walls, and screen edges using the mouse cursor and transient vector line.
-- **Phase 2 (Ball Physics Prototype — Settled Spec):** Prototype the substepped ball physics directly inside `collision_test` using a pure, unit-tested `ball_physics.S` module before porting the gameplay and `video.imod` binding to Itty.
+- **Phase 2 (Ball Physics Prototype — Done):** Substepped ball physics inside `golfpaint` using a pure, unit-tested `ball_physics.S` module before porting the gameplay and `video.imod` binding to Itty.
 
 ---
 
@@ -231,12 +231,12 @@ Run `sprite_fb_repulsion` with two concentric `16×16` masks centered at `(7.5, 
 - If `rx == 0 && ry == 0` or the cap is exceeded without clearing, revert to the substep's prior clear `(fx, fy)` and zero velocity.
 
 ### Pure Module & Unit Test Plan
-- **`disks/collision_test/ball_physics.h` + `ball_physics.S`:** Pure RV32IMAC, zero BIOS/video dependencies, operating on a caller-owned `ball_state` struct (`fx, fy, vx, vy, grounded, sleeping, sleep_cnt, last_nx, last_ny`) plus `(fb, fb_width, fb_height, masks)`:
+- **`disks/golfpaint/ball_physics.h` + `ball_physics.S`:** Pure RV32IMAC, zero BIOS/video dependencies, operating on a caller-owned `ball_state` struct (`fx, fy, vx, vy, grounded, sleeping, sleep_cnt, last_nx, last_ny`) plus `(fb, fb_width, fb_height, masks)`:
   - `ball_init(state, cx, cy)` — places ball at integer center `(cx, cy)` with zero velocity, awake.
   - `ball_hit(state, target_x, target_y)` — imparts velocity `v = (target - ball) * 16` (so a 256 px vector hits `V_MAX = 4096`), radially clamped to `V_MAX`, and wakes ball.
   - `ball_depenetrate(ball_mask, fb, w, h, sx, sy, rx, ry) -> (a0=new_sx, a1=new_sy, a2=cleared)` — Bresenham walk-out primitive.
   - `ball_step_frame(state, masks, fb, w, h)` — wake-on-erase check, `N_SUB` substeps, and per-frame sleep hysteresis.
-- **`disks/collision_test/ball_physics_test.S`** (wired into `disks/test_suite` Tier 1):
+- **`disks/golfpaint/ball_physics_test.S`** (wired into `disks/test_suite` Tier 1):
   - `ball_depenetrate` on floor, wall, 45° slope, and surrounded/cap-exceeded fallback.
   - Free-fall bounce and guaranteed sleep on a flat floor.
   - Wake-on-erase when floor pixels under a sleeping ball are cleared.
@@ -245,7 +245,7 @@ Run `sprite_fb_repulsion` with two concentric `16×16` masks centered at `(7.5, 
   - Anti-tunneling at `V_MAX` against a 1 px wall.
   - ABI preservation (`TEST_CALL`) and buffer canaries.
 
-### Demo Integration (`collision_test.S`)
+### Demo Integration (`golfpaint.S`)
 - **Sprites:** Hardware Sprite 0 remains the XOR mouse cursor (with Phase 1's repulsion vector line still active); Hardware Sprite 1 renders the ball (`BALL_BRUSH`, `SPRITE_BLEND_XOR` so any overlap is immediately visible).
 - **Startup & Controls:**
   - Startup: ball spawns at screen center `(320, 240)` and falls/bounces/settles on the bottom screen edge.

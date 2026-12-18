@@ -30,7 +30,7 @@
  *     a1 = rx           int32_t         (0 if count == 0)
  *     a2 = ry           int32_t         (0 if count == 0)
  *
- * Reference: disks/collision_test/README.md
+ * Reference: disks/golfpaint/README.md
  * ============================================================================
  */
 

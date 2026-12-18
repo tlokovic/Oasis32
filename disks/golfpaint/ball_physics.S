@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Oasis32 Collision Test — Phase 2 Substepped Ball Physics (`ball_physics.S`)
+ * Oasis32 GolfPaint — Phase 2 Substepped Ball Physics (`ball_physics.S`)
  * ============================================================================
  * Pure RV32IMAC module with zero BIOS/DOS/video dependencies and zero
  * `.data`/`.bss`. Uses `sprite_fb_repulsion` and `draw_isqrt`.
@@ -12,7 +12,7 @@
  *                      a4=sx, a5=sy, a6=rx, a7=ry) -> (a0=sx, a1=sy, a2=cleared)
  *   - ball_step_frame(a0=state, a1=masks, a2=fb, a3=w, a4=h)
  *
- * Reference: disks/collision_test/README.md §5
+ * Reference: disks/golfpaint/README.md §5
  * ============================================================================
  */
 
