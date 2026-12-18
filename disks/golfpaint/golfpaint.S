@@ -24,16 +24,25 @@
 #include "abi/bios_abi.h"
 #include "abi/devices.h"
 #include "abi/keycodes.h"
-#ifdef GOLFPAINT_DOS_EXE
 #include "dos_abi.h"
-#endif
 #include "draw.h"
+#include "oafs.h"
+#include "path.h"
 #include "strings.h"
 #include "ball_physics.h"
+#include "gfp_format.h"
 
 #define BRUSH_COUNT             8
 #define BRUSH_DEFAULT           5           /* 12x12 circle (matches Phase 2 ball) */
 #define BRUSH_HOTSPOT           8           /* sx = cur_x - 8, sy = cur_y - 8 */
+
+#define PAT_CROSSHAIR           8           /* 16x16 crosshair cursor */
+#define PAT_TEE                 9           /* 16x16 Tee sign (post + rect) */
+#define PAT_PIN                 10          /* 16x16 Pin flag (post + triangle) */
+#define SPRITE_PAT_TOTAL        11          /* 8 brushes + crosshair + tee + pin */
+
+#define TEE_BALL_SPAWN_DY       18          /* Ball spawns 18 px above tee_y */
+#define STATUS_TIMEOUT_FRAMES   90          /* Auto-clear "Saved" after 1.5 s */
 
 #define VEC_LENGTH              48          /* Normalized repulsion vector length (px) */
 
@@ -47,6 +56,13 @@
 
 #define TOOL_PENCIL             0
 #define TOOL_ERASER             1
+
+#define MODE_PLAY               0
+#define MODE_EDIT               1
+#define MODE_TEST               2
+
+#define STATUS_ROW              59
+#define STATUS_COL              2
 
 /* Configurable HUD & Help Screen positions (80x60 text grid) */
 #define TITLE_COL               31          /* Centered "Oasis32 GolfPaint" (17 chars) */
@@ -107,8 +123,7 @@
 .type _start, @function
 
 _start:
-#ifdef GOLFPAINT_DOS_EXE
-    /* Preserve caller registers (returning DOS executable) and disable DOS UI */
+    /* Preserve caller registers (returning DOS executable) */
     addi    sp, sp, -64
     sw      ra, 60(sp)
     sw      s0, 56(sp)
@@ -124,10 +139,8 @@ _start:
     sw      s10, 16(sp)
     sw      s11, 12(sp)
 
-    li      a0, 0
-    li      a7, DOS_SET_GUI_ENABLED
-    ecall
-#endif
+    mv      s0, a0                          /* s0 = argc */
+    mv      s1, a1                          /* s1 = argv */
 
     /* 0. Zero `.bss` (`[__bss_start, __bss_end)` — includes `backing_fb`) */
     la      t0, __bss_start
@@ -139,14 +152,161 @@ _start:
     j       .Lbss_zero
 .Lbss_done:
 
+    /* 0b. Require `<file.gfp>` CLI argument (argc == 2) */
+    li      t0, 2
+    bne     s0, t0, .Lerr_usage
+    lw      s2, 4(s1)                       /* s2 = argv[1] */
+
+    /* Get DOS CWD and resolve path */
+    la      a0, cwd_buf
+    li      a1, PATH_BUF_SIZE
+    li      a7, DOS_GET_CWD
+    ecall
+    bltz    a0, .Lerr_no_disk
+
+    la      a0, cwd_buf
+    mv      a1, s2
+    la      a2, abs_path_buf
+    li      a3, PATH_BUF_SIZE
+    call    path_resolve
+    bltz    a0, .Lerr_bad_path
+
+    /* Open user OasisFS volume */
+    la      a0, disk_ctx
+    li      a1, DOS_USER_FS_SUPER_LBA
+    call    oafs_disk_open
+    bltz    a0, .Lerr_open_vol
+
+    /* Walk to parent directory and isolate final filename */
+    la      a0, disk_ctx
+    la      a1, parent_dir_ctx
+    call    oafs_file_open_root
+    bltz    a0, .Lerr_io
+
+    la      s3, abs_path_buf
+.Lwalk_parent:
+    mv      a0, s3
+    la      a1, target_name_buf
+    li      a2, PATH_COMPONENT_BUF_SIZE
+    call    path_next_component
+    bltz    a0, .Lerr_bad_path
+    beqz    a1, .Lerr_is_dir
+    mv      s3, a0
+    beqz    s3, .Lwalk_at_target
+
+    la      a0, parent_dir_ctx
+    la      a1, tmp_file_ctx
+    la      a2, target_name_buf
+    call    oafs_dir_open
+    bltz    a0, .Lerr_parent
+    andi    t0, a1, OAFS_FLAG_DIR
+    beqz    t0, .Lerr_parent
+
+    /* Copy tmp_file_ctx -> parent_dir_ctx (16 bytes) */
+    la      t0, tmp_file_ctx
+    la      t1, parent_dir_ctx
+    lw      t2, 0(t0)
+    sw      t2, 0(t1)
+    lw      t2, 4(t0)
+    sw      t2, 4(t1)
+    lw      t2, 8(t0)
+    sw      t2, 8(t1)
+    lw      t2, 12(t0)
+    sw      t2, 12(t1)
+    j       .Lwalk_parent
+
+.Lwalk_at_target:
+    /* Enforce ".gfp" extension (at least 1 char before ".gfp") */
+    la      a0, target_name_buf
+    call    str_len
+    li      t0, 5
+    bltu    a0, t0, .Lerr_bad_ext
+    la      t1, target_name_buf
+    add     a0, t1, a0
+    addi    a0, a0, -4
+    la      a1, str_gfp_ext
+    call    str_eq
+    beqz    a0, .Lerr_bad_ext
+
+    /* Probe target file: load if it exists (start PLAY), else blank (start EDIT) */
+    la      a0, parent_dir_ctx
+    la      a1, tmp_file_ctx
+    la      a2, target_name_buf
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Linit_new_course
+    bltz    a0, .Lerr_io
+
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lerr_is_dir
+
+    la      a0, tmp_file_ctx
+    call    oafs_file_stat
+    bltz    a0, .Lerr_io
+    li      t0, GFP_STD_FILE_SIZE
+    bne     a1, t0, .Lerr_bad_gfp
+
+    /* Read 40-byte header and validate via gfp_hdr_decode */
+    la      a0, tmp_file_ctx
+    la      a1, gfp_hdr_buf
+    li      a2, GFP_HEADER_SIZE
+    call    oafs_file_read
+    li      t0, GFP_HEADER_SIZE
+    bne     a0, t0, .Lerr_io
+
+    la      a0, gfp_hdr_buf
+    li      a1, GFP_STD_FILE_SIZE
+    la      a2, course_meta
+    call    gfp_hdr_decode
+    li      t0, GFP_STD_PAYLOAD_SIZE
+    bne     a0, t0, .Lerr_bad_gfp
+
+    la      t0, course_meta
+    lw      t1, GFP_META_OFF_WIDTH(t0)
+    li      t2, GFP_STD_WIDTH
+    bne     t1, t2, .Lerr_bad_gfp
+    lw      t1, GFP_META_OFF_HEIGHT(t0)
+    li      t2, GFP_STD_HEIGHT
+    bne     t1, t2, .Lerr_bad_gfp
+
+    /* Read 38,400-byte 1bpp bitmap directly into backing_fb */
+    la      a0, tmp_file_ctx
+    la      a1, backing_fb
+    li      a2, GFP_STD_PAYLOAD_SIZE
+    call    oafs_file_read
+    li      t0, GFP_STD_PAYLOAD_SIZE
+    bne     a0, t0, .Lerr_io
+
+    la      t0, course_file_exists
+    li      t1, 1
+    sw      t1, 0(t0)
+    la      t0, game_mode
+    li      t1, MODE_PLAY
+    sw      t1, 0(t0)
+    j       .Lenter_ui
+
+.Linit_new_course:
+    la      a0, course_meta
+    call    gfp_meta_init
+    call    clear_backing_with_border
+    la      t0, course_file_exists
+    sw      zero, 0(t0)
+    la      t0, game_mode
+    li      t1, MODE_EDIT
+    sw      t1, 0(t0)
+
+.Lenter_ui:
+    /* Disable DOS split-pane UI */
+    li      a0, 0
+    li      a7, DOS_SET_GUI_ENABLED
+    ecall
+
     /* Invalidate HUD cache so first frame always renders telemetry */
     la      t0, hud_last_cnt
     li      t1, -1
     sw      t1, 0(t0)
 
-    /* 1. Initialize backing store with 2 px border and clear live framebuffer */
-    call    clear_backing_with_border
-
+    /* 1. Clear live framebuffer */
     li      t0, VIDEO_FRAMEBUF_BASE
     li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
 .Lclear_fb:
@@ -167,7 +327,7 @@ _start:
     li      t1, VIDEO_CTRL_NORMAL
     sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
 
-    /* 4. Load 8 even-sized circular brush patterns into SPRITE_PAT[0..7] */
+    /* 4. Load 8 brush + crosshair + tee + pin patterns into SPRITE_PAT[0..10] */
     call    init_brush_patterns
 
     /* 5. Clear text overlay and hide blinking hardware cursor */
@@ -197,20 +357,16 @@ _start:
     mv      s5, s0
     mv      s6, s1
 
-    mv      a0, s3
-    call    draw_normal_overlay
+    /* 7. Enter initial mode (PLAY if loaded existing .gfp, EDIT if new) */
+    la      t0, game_mode
+    lw      a0, 0(t0)
+    call    enter_mode
 
     mv      a0, s0
     mv      a1, s1
     mv      a2, s2
     call    update_cursor_sprite
-
-    /* 7. Spawn physics ball at screen center (320, 240) */
-    la      a0, ball_state
-    li      a1, VIDEO_WIDTH / 2
-    li      a2, VIDEO_HEIGHT / 2
-    call    ball_init
-    call    update_ball_sprite
+    call    update_course_sprites
 
 /* ============================================================================
  * Main 60 Hz Interactive Probe Loop
@@ -232,18 +388,63 @@ main_loop:
 
     andi    t1, a0, KEY_EVENT_CODE_MASK     /* keycode */
     li      t2, KEY_ESC
+    bne     t1, t2, .Lkbd_check_save
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_EDIT
+    bne     t0, t2, .Lgolfpaint_exit
+    la      t0, course_dirty
+    lw      t0, 0(t0)
+    beqz    t0, .Lgolfpaint_exit
+    call    bip_stop
+    call    prompt_save_on_exit             /* a0: 1=exit, 0=cancel */
+    bnez    a0, .Lgolfpaint_exit
+    j       .Lpoll_kbd
+
+.Lkbd_check_save:
+    li      t2, KEY_S
+    bne     t1, t2, .Lkbd_check_mode
+    call    bip_stop
+    call    save_gfp_file
+    bnez    a0, .Lsave_failed
+    la      t0, course_dirty
+    sw      zero, 0(t0)
+    la      t0, course_file_exists
+    li      t1, 1
+    sw      t1, 0(t0)
+    call    draw_mode_hud
+    la      a0, str_status_saved
+    call    show_status_msg
+    j       .Lpoll_kbd
+.Lsave_failed:
+    la      a0, str_status_save_err
+    call    show_status_msg
+    j       .Lpoll_kbd
+
+.Lkbd_check_mode:
+    li      t2, KEY_M
     bne     t1, t2, .Lkbd_check_clear
-#ifdef GOLFPAINT_DOS_EXE
-    j       .Lgolfpaint_exit
-#else
-    li      a7, BIOS_SYS_REBOOT
-    ecall
-#endif
+    la      t0, game_mode
+    lw      a0, 0(t0)
+    addi    a0, a0, 1
+    li      t2, 3
+    blt     a0, t2, 1f
+    li      a0, MODE_PLAY
+1:
+    li      s4, 0                           /* cancel any active drag */
+    call    enter_mode
+    j       .Lpoll_kbd
 
 .Lkbd_check_clear:
     li      t2, KEY_BACKSPACE
     bne     t1, t2, .Lkbd_check_help
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_EDIT
+    bne     t0, t2, .Lpoll_kbd
     call    clear_backing_with_border
+    call    mark_course_edited
+    call    draw_mode_hud
     la      t0, has_last_draw
     sw      zero, 0(t0)
     j       .Lpoll_kbd
@@ -261,60 +462,98 @@ main_loop:
     mv      s0, a1
     mv      s1, a2
     li      s4, 0
-    la      t0, hud_last_cnt
-    li      t1, -1
-    sw      t1, 0(t0)                       /* force HUD redraw */
     j       .Lframe_compute
 
 .Lkbd_check_drop:
     li      t2, KEY_D
-    bne     t1, t2, .Lkbd_check_hit
+    bne     t1, t2, .Lkbd_check_restart
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_TEST
+    bne     t0, t2, .Lpoll_kbd
     la      a0, ball_state
     mv      a1, s0
     mv      a2, s1
     call    ball_init
-    la      t0, strokes_count
-    sw      zero, 0(t0)
-    call    draw_strokes_label
     j       .Lpoll_kbd
 
-.Lkbd_check_hit:
-    li      t2, KEY_H
-    bne     t1, t2, .Lkbd_check_probe
-    la      a0, ball_state
-    mv      a1, s0
-    mv      a2, s1
-    call    ball_hit                        /* a0 = hit_speed (0..BALL_V_MAX) */
-    beqz    a0, .Lhit_skip_bip
-    /* freq = BIP_HIT_FREQ_MIN + speed * (MAX - MIN) / BALL_V_MAX */
-    li      t0, (BIP_HIT_FREQ_MAX - BIP_HIT_FREQ_MIN)
-    mul     a0, a0, t0
-    li      t0, BALL_V_MAX
-    divu    a0, a0, t0
-    addi    a0, a0, BIP_HIT_FREQ_MIN
-    call    bip_start
-.Lhit_skip_bip:
-    la      t0, strokes_count
-    lw      t1, 0(t0)
-    addi    t1, t1, 1
-    sw      t1, 0(t0)
-    call    draw_strokes_label
+.Lkbd_check_restart:
+    li      t2, KEY_R
+    bne     t1, t2, .Lkbd_check_tee
+    la      t0, game_mode
+    lw      a0, 0(t0)
+    li      t2, MODE_EDIT
+    beq     a0, t2, .Lpoll_kbd
+    call    enter_mode
     j       .Lpoll_kbd
 
-.Lkbd_check_probe:
+.Lkbd_check_tee:
+    li      t2, KEY_T
+    bne     t1, t2, .Lkbd_check_pin
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_EDIT
+    bne     t0, t2, .Lpoll_kbd
+    la      t0, course_meta
+    sw      s0, GFP_META_OFF_TEE_X(t0)
+    sw      s1, GFP_META_OFF_TEE_Y(t0)
+    call    mark_course_edited
+    j       .Lpoll_kbd
+
+.Lkbd_check_pin:
     li      t2, KEY_P
-    bne     t1, t2, .Lpoll_kbd
-    la      t0, show_probe_hud
-    lw      t1, 0(t0)
-    xori    t1, t1, 1
-    sw      t1, 0(t0)
-    bnez    t1, .Lprobe_show
-    call    clear_hud_telemetry
+    bne     t1, t2, .Lkbd_check_par_up
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_EDIT
+    bne     t0, t2, .Lpoll_kbd
+    la      t0, course_meta
+    sw      s0, GFP_META_OFF_PIN_X(t0)
+    sw      s1, GFP_META_OFF_PIN_Y(t0)
+    call    mark_course_edited
     j       .Lpoll_kbd
-.Lprobe_show:
-    la      t0, hud_last_cnt
-    li      t1, -1
-    sw      t1, 0(t0)                       /* force immediate HUD redraw */
+
+.Lkbd_check_par_up:
+    li      t2, KEY_EQUAL
+    beq     t1, t2, .Lpar_inc
+    li      t2, KEY_KP_PLUS
+    bne     t1, t2, .Lkbd_check_par_dn
+.Lpar_inc:
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_EDIT
+    bne     t0, t2, .Lpoll_kbd
+    la      t0, course_meta
+    lw      t1, GFP_META_OFF_PAR(t0)
+    li      t2, 99
+    bgeu    t1, t2, .Lpoll_kbd
+    addi    t1, t1, 1
+    sw      t1, GFP_META_OFF_PAR(t0)
+    la      t0, course_dirty
+    li      t1, 1
+    sw      t1, 0(t0)                       /* Par edit marks dirty, keeps Best */
+    call    draw_mode_hud
+    j       .Lpoll_kbd
+
+.Lkbd_check_par_dn:
+    li      t2, KEY_MINUS
+    beq     t1, t2, .Lpar_dec
+    li      t2, KEY_KP_MINUS
+    bne     t1, t2, .Lpoll_kbd
+.Lpar_dec:
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_EDIT
+    bne     t0, t2, .Lpoll_kbd
+    la      t0, course_meta
+    lw      t1, GFP_META_OFF_PAR(t0)
+    beqz    t1, .Lpoll_kbd
+    addi    t1, t1, -1
+    sw      t1, GFP_META_OFF_PAR(t0)
+    la      t0, course_dirty
+    li      t1, 1
+    sw      t1, 0(t0)                       /* Par edit marks dirty, keeps Best */
+    call    draw_mode_hud
     j       .Lpoll_kbd
 
     /* 2. Drain all queued mouse position & scroll-wheel events */
@@ -327,8 +566,12 @@ main_loop:
     mv      s0, a1
     mv      s1, a2
 
-    /* Wheel up (dwheel > 0) increases brush size; wheel down (< 0) decreases */
+    /* Wheel changes brush size in EDIT mode only */
     beqz    a5, .Lpos_check_draw
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t1, MODE_EDIT
+    bne     t0, t1, .Lpos_check_draw
     add     s2, s2, a5
     bgez    s2, 1f
     li      s2, 0
@@ -346,6 +589,7 @@ main_loop:
     mv      a4, s2
     mv      a5, s3
     call    draw_brush_line
+    call    mark_course_edited
     mv      s5, s0
     mv      s6, s1
     j       .Lpoll_pos
@@ -363,34 +607,83 @@ main_loop:
     li      t1, MOUSE_EVENT_DOWN_BIT
     and     t1, a0, t1
 
-    /* Right button press toggles Pencil <-> Eraser */
-    andi    t2, t0, MOUSE_BTN_RIGHT
-    beqz    t2, .Lcheck_left_btn
-    beqz    t1, .Lpoll_btn
-    xori    s3, s3, 1
-    mv      a0, s3
-    call    draw_tool_label
-    j       .Lpoll_btn
+    /* In EDIT mode: left paints, right erases.
+     * In PLAY/TEST: left-click hits ball ONLY when sleeping (aim line shown). */
+    la      t2, game_mode
+    lw      t2, 0(t2)
+    li      t3, MODE_EDIT
+    beq     t2, t3, .Lbtn_edit
 
-.Lcheck_left_btn:
+    /* PLAY/TEST: check left button down */
     andi    t2, t0, MOUSE_BTN_LEFT
     beqz    t2, .Lpoll_btn
-    beqz    t1, .Lleft_up
+    beqz    t1, .Lpoll_btn
+    call    can_aim_hit
+    beqz    a0, .Lpoll_btn
 
-    /* Left button pressed: Shift-click continues a straight line from last
-     * draw/erase point; normal click starts a fresh stroke at click point. */
+    la      a0, ball_state
+    mv      a1, s0
+    mv      a2, s1
+    call    ball_hit                        /* a0 = hit_speed (0..BALL_V_MAX) */
+    beqz    a0, .Lplay_hit_no_bip
+    li      t0, (BIP_HIT_FREQ_MAX - BIP_HIT_FREQ_MIN)
+    mul     a0, a0, t0
+    li      t0, BALL_V_MAX
+    divu    a0, a0, t0
+    addi    a0, a0, BIP_HIT_FREQ_MIN
+    call    bip_start
+.Lplay_hit_no_bip:
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t2, MODE_PLAY
+    bne     t0, t2, .Lpoll_btn
+    la      t0, strokes_count
+    lw      t1, 0(t0)
+    addi    t1, t1, 1
+    sw      t1, 0(t0)
+    call    draw_mode_hud
+    j       .Lpoll_btn
+
+.Lbtn_edit:
+    andi    t2, t0, MOUSE_BTN_LEFT
+    beqz    t2, .Lcheck_right_btn
+    beqz    t1, .Ledit_left_up
+    li      s3, TOOL_PENCIL
+    j       .Ledit_stroke_down
+
+.Ledit_left_up:
+    li      t2, TOOL_PENCIL
+    bne     s3, t2, .Lpoll_btn
+    li      s4, 0
+    j       .Lpoll_btn
+
+.Lcheck_right_btn:
+    andi    t2, t0, MOUSE_BTN_RIGHT
+    beqz    t2, .Lpoll_btn
+    beqz    t1, .Ledit_right_up
+    li      s3, TOOL_ERASER
+    j       .Ledit_stroke_down
+
+.Ledit_right_up:
+    li      t2, TOOL_ERASER
+    bne     s3, t2, .Lpoll_btn
+    li      s4, 0
+    j       .Lpoll_btn
+
+.Ledit_stroke_down:
+    /* Shift-click continues a straight line from last draw/erase point using
+     * current tool (paint for left, erase for right); normal click stamps. */
     li      s4, 1
     la      t0, has_last_draw
     lw      t1, 0(t0)
-    beqz    t1, .Lleft_fresh_stamp
+    beqz    t1, .Ledit_fresh_stamp
 
     la      a0, kbd_state_buf
     li      a7, BIOS_KEYBOARD_STATE
     ecall                                   /* a1 = KEY_MOD_* bitmask */
     andi    t2, a1, KEY_MOD_LSHIFT
-    beqz    t2, .Lleft_fresh_stamp
+    beqz    t2, .Ledit_fresh_stamp
 
-    /* Shift-click: draw/erase brush along line (last_draw -> cur) */
     mv      a0, s5
     mv      a1, s6
     mv      a2, s0
@@ -398,11 +691,12 @@ main_loop:
     mv      a4, s2
     mv      a5, s3
     call    draw_brush_line
+    call    mark_course_edited
     mv      s5, s0
     mv      s6, s1
     j       .Lpoll_btn
 
-.Lleft_fresh_stamp:
+.Ledit_fresh_stamp:
     la      t0, has_last_draw
     li      t1, 1
     sw      t1, 0(t0)
@@ -413,16 +707,27 @@ main_loop:
     mv      a2, s2
     mv      a3, s3
     call    stamp_brush
+    call    mark_course_edited
     j       .Lpoll_btn
 
-.Lleft_up:
-    li      s4, 0
-    j       .Lpoll_btn
-
-    /* 4. Pre-VSYNC compute: step ball physics + cursor repulsion probe */
+    /* 4. Pre-VSYNC compute: step ball physics (PLAY/TEST) & guide flag */
 .Lframe_compute:
     call    bip_poll
 
+    /* Only run ball physics in PLAY (when playable & not yet won) or TEST */
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t1, MODE_EDIT
+    beq     t0, t1, .Lskip_physics
+    li      t1, MODE_PLAY
+    bne     t0, t1, .Lrun_physics
+    call    is_course_playable
+    beqz    a0, .Lskip_physics
+    la      t0, play_won
+    lw      t0, 0(t0)
+    bnez    t0, .Lplay_already_won
+
+.Lrun_physics:
     la      a0, ball_state
     la      a1, ball_masks_tbl
     la      a2, backing_fb
@@ -442,67 +747,32 @@ main_loop:
     addi    a0, a0, BIP_BOUNCE_FREQ_MIN
     call    bip_start
 .Lball_no_bip:
+    /* In PLAY mode, check Pin contact */
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t1, MODE_PLAY
+    bne     t0, t1, .Lplay_already_won
+    call    check_pin_goal
+
+.Lplay_already_won:
     call    update_ball_sprite
+    j       .Lcheck_shift_guide
 
-    /* active_mask = brush_bitmaps + (brush_idx << 5) */
-    slli    t0, s2, 5
-    la      a0, brush_bitmaps
-    add     a0, a0, t0
-    la      a1, backing_fb
-    li      a2, VIDEO_WIDTH
-    li      a3, VIDEO_HEIGHT
-    addi    a4, s0, -BRUSH_HOTSPOT          /* sx = cur_x - 8 */
-    addi    a5, s1, -BRUSH_HOTSPOT          /* sy = cur_y - 8 */
-    call    sprite_fb_repulsion
+.Lskip_physics:
+    /* Disable Sprite 1 (ball) in EDIT or unplayable PLAY */
+    li      t0, VIDEO_SPRITE_OAM_BASE + SPRITE_OAM_STRIDE
+    sw      zero, 0(t0)
+    sw      zero, 4(t0)
 
-    mv      s7, a0                          /* count */
-    mv      s8, a1                          /* rx */
-    mv      s9, a2                          /* ry */
-
-    /* Compute normalized 48-px vector endpoint if count > 0 and (rx|ry) != 0 */
-    li      t0, 0                           /* has_vec = 0 */
-    beqz    s7, .Lvec_store_flag
-    or      t1, s8, s9
-    beqz    t1, .Lvec_store_flag
-
-    mul     t1, s8, s8
-    mul     t2, s9, s9
-    add     a0, t1, t2                      /* rx^2 + ry^2 <= 2,097,152 */
-    call    draw_isqrt                      /* a0 = mag >= 1 */
-    srli    t2, a0, 1                       /* half_mag = mag >> 1 */
-
-    /* dx = round(rx * VEC_LENGTH / mag) */
-    li      t3, VEC_LENGTH
-    mul     t1, s8, t3
-    bltz    t1, 1f
-    add     t1, t1, t2
-    j       2f
-1:
-    sub     t1, t1, t2
-2:
-    div     t1, t1, a0
-    add     s10, s0, t1                     /* vec_x2 = cur_x + dx */
-
-    /* dy = round(ry * VEC_LENGTH / mag) */
-    mul     t1, s9, t3
-    bltz    t1, 3f
-    add     t1, t1, t2
-    j       4f
-3:
-    sub     t1, t1, t2
-4:
-    div     t1, t1, a0
-    add     s11, s1, t1                     /* vec_y2 = cur_y + dy */
-    li      t0, 1                           /* has_vec = 1 */
-
-.Lvec_store_flag:
-    la      t1, frame_has_vec
-    sw      t0, 0(t1)
-
+.Lcheck_shift_guide:
     /* Determine whether to draw transient Shift straight-line guide:
-     * active only when not drawing/erasing, a prior draw point exists, and
-     * Left Shift is currently held. */
+     * active only in EDIT when not drawing/erasing, a prior draw point exists,
+     * and Left Shift is currently held. */
     li      t0, 0
+    la      t1, game_mode
+    lw      t1, 0(t1)
+    li      t2, MODE_EDIT
+    bne     t1, t2, .Lguide_store_flag
     bnez    s4, .Lguide_store_flag
     la      t1, has_last_draw
     lw      t1, 0(t1)
@@ -515,11 +785,12 @@ main_loop:
     la      t1, frame_has_guide
     sw      t0, 0(t1)
 
-    /* Update VBLANK-latched Sprite 0 cursor before VSYNC */
+    /* Update VBLANK-latched Sprites 0, 2, 3 before VSYNC */
     mv      a0, s0
     mv      a1, s1
     mv      a2, s2
     call    update_cursor_sprite
+    call    update_course_sprites
 
     /* 5. Pace to 60 Hz VSYNC */
     li      a7, BIOS_VIDEO_WAIT_VSYNC
@@ -542,45 +813,69 @@ main_loop:
     addi    t1, t1, 16
     bltu    t1, t2, .Lblit_loop
 
-    /* 7. Draw transient repulsion vector line on live framebuffer */
-    la      t0, frame_has_vec
-    lw      t0, 0(t0)
-    beqz    t0, .Lskip_vec_draw
-    la      a0, ctx_live_fb
-    mv      a1, s0                          /* x1 = cur_x */
-    mv      a2, s1                          /* y1 = cur_y */
-    mv      a3, s10                         /* x2 = vec_x2 */
-    mv      a4, s11                         /* y2 = vec_y2 */
-    li      a5, 1                           /* width = 1 */
-    li      a6, DRAW_GLYPH_WHITE
-    call    draw_line
-
-.Lskip_vec_draw:
-    /* 7b. Draw transient 1-px Shift guide line (last_draw -> cur) if active */
+    /* 7. Draw transient 1-px dotted Shift guide (EDIT) or aim line (PLAY/TEST) */
     la      t0, frame_has_guide
     lw      t0, 0(t0)
-    beqz    t0, .Lskip_guide_draw
+    beqz    t0, .Lcheck_aim_draw
     la      a0, ctx_live_fb
     mv      a1, s5                          /* x1 = last_draw_x */
     mv      a2, s6                          /* y1 = last_draw_y */
     mv      a3, s0                          /* x2 = cur_x */
     mv      a4, s1                          /* y2 = cur_y */
     li      a5, 1                           /* width = 1 */
-    li      a6, DRAW_GLYPH_WHITE
+    li      a6, DRAW_GLYPH_DITHER25
+    call    draw_line
+    j       .Lskip_guide_draw
+
+.Lcheck_aim_draw:
+    call    can_aim_hit
+    beqz    a0, .Lskip_guide_draw
+    la      t0, ball_state
+    lw      a1, BALL_OFF_FX(t0)
+    lw      a2, BALL_OFF_FY(t0)
+    addi    a1, a1, BALL_POS_HALF
+    srai    a1, a1, BALL_POS_SHIFT          /* ball center X */
+    addi    a2, a2, BALL_POS_HALF
+    srai    a2, a2, BALL_POS_SHIFT          /* ball center Y */
+    la      a0, ctx_live_fb
+    mv      a3, s0                          /* cursor X */
+    mv      a4, s1                          /* cursor Y */
+    li      a5, 1                           /* width = 1 */
+    li      a6, DRAW_GLYPH_DITHER25
     call    draw_line
 
 .Lskip_guide_draw:
-    /* 8. Update non-destructive HUD telemetry and poll audio bip timer */
-    mv      a0, s7
-    mv      a1, s8
-    mv      a2, s9
-    call    draw_hud_telemetry
+    /* 8. Auto-clear transient status message & poll audio bip timer */
+    la      t0, status_timer_frames
+    lw      t1, 0(t0)
+    beqz    t1, .Lno_status_tick
+    addi    t1, t1, -1
+    sw      t1, 0(t0)
+    bnez    t1, .Lno_status_tick
+    call    clear_status_row
+.Lno_status_tick:
     call    bip_poll
+
+    /* If a new Best save was deferred until the victory tune finishes, save now */
+    la      t0, pending_best_save
+    lw      t1, 0(t0)
+    beqz    t1, .Lno_deferred_save
+    la      t2, bip_active
+    lw      t2, 0(t2)
+    bnez    t2, .Lno_deferred_save
+    sw      zero, 0(t0)
+    call    save_gfp_file
+.Lno_deferred_save:
     j       main_loop
 
-#ifdef GOLFPAINT_DOS_EXE
 .Lgolfpaint_exit:
     call    bip_stop
+    la      t0, pending_best_save
+    lw      t1, 0(t0)
+    beqz    t1, .Lexit_no_save
+    sw      zero, 0(t0)
+    call    save_gfp_file
+.Lexit_no_save:
     /* Clear bitmap framebuffer and disable all sprites before returning to DOS */
     li      t0, VIDEO_FRAMEBUF_BASE
     li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
@@ -603,6 +898,42 @@ main_loop:
     li      a7, BIOS_MOUSE_BUTTON_FLUSH
     ecall
 
+    li      a0, 0
+    j       .Lreturn_dos
+
+/* Pre-UI CLI / file-load error exits (print to DOS console, return 1) */
+.Lerr_usage:
+    la      a0, str_usage
+    j       .Lerr_print
+.Lerr_no_disk:
+    la      a0, str_err_no_disk
+    j       .Lerr_print
+.Lerr_bad_path:
+    la      a0, str_err_bad_path
+    j       .Lerr_print
+.Lerr_open_vol:
+    la      a0, str_err_open_vol
+    j       .Lerr_print
+.Lerr_parent:
+    la      a0, str_err_parent
+    j       .Lerr_print
+.Lerr_is_dir:
+    la      a0, str_err_is_dir
+    j       .Lerr_print
+.Lerr_bad_ext:
+    la      a0, str_err_bad_ext
+    j       .Lerr_print
+.Lerr_bad_gfp:
+    la      a0, str_err_bad_gfp
+    j       .Lerr_print
+.Lerr_io:
+    la      a0, str_err_io
+.Lerr_print:
+    li      a7, DOS_CONSOLE_PUTS
+    ecall
+    li      a0, 1
+
+.Lreturn_dos:
     lw      s11, 12(sp)
     lw      s10, 16(sp)
     lw      s9,  20(sp)
@@ -617,20 +948,254 @@ main_loop:
     lw      s0,  56(sp)
     lw      ra,  60(sp)
     addi    sp, sp, 64
-    li      a0, 0
     ret
-#endif
 .size _start, . - _start
 
 /* ============================================================================
- * Non-Blocking Piezo Audio Bip State Machine
- *   - bip_start(a0 = freq_hz): starts tone and records `BIOS_TIME_US` start
- *   - bip_poll(): silences tone once `(now_us - start_us) >= BIP_DURATION_US`
- *   - bip_stop(): immediately silences tone if active
+ * Course Persistence & Dirty-Prompt Helpers
+ * ============================================================================ */
+.type mark_course_edited, @function
+mark_course_edited:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    la      t0, course_meta
+    lw      t2, GFP_META_OFF_BEST(t0)       /* non-zero if Best just cleared */
+    sw      zero, GFP_META_OFF_BEST(t0)
+    la      t0, course_dirty
+    lw      t1, 0(t0)
+    li      t3, 1
+    sw      t3, 0(t0)
+    beqz    t1, 1f                          /* dirty transitioned 0 -> 1 */
+    beqz    t2, 2f                          /* Best was already 0 */
+1:
+    call    draw_mode_hud
+2:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size mark_course_edited, . - mark_course_edited
+
+/* save_gfp_file() -> a0 (ERR_OK or < 0)
+ *   Silences audio, prints centered " SAVING " banner, writes 40-byte .gfp
+ *   header + 38,400-byte backing_fb to SD, and restores the mode HUD. */
+.type save_gfp_file, @function
+save_gfp_file:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+
+    call    bip_stop
+    la      t0, pending_best_save
+    sw      zero, 0(t0)
+
+    /* Display centered reverse-video " SAVING " indicator */
+    li      a0, 36
+    li      a1, 28
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    li      a0, TEXT_ATTR_REVERSE
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+    la      a0, str_saving_banner
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+    la      a0, course_meta
+    la      a1, gfp_hdr_buf
+    call    gfp_hdr_encode
+    bltz    a0, .Lsgf_finish
+
+    la      a0, parent_dir_ctx
+    la      a1, tmp_file_ctx
+    la      a2, target_name_buf
+    call    oafs_dir_open
+    li      t0, OAFS_ERR_NOT_FOUND
+    beq     a0, t0, .Lsgf_create
+    bltz    a0, .Lsgf_finish
+
+    andi    t0, a1, OAFS_FLAG_DIR
+    bnez    t0, .Lsgf_inv
+
+    la      a0, tmp_file_ctx
+    call    oafs_file_truncate
+    bltz    a0, .Lsgf_finish
+    j       .Lsgf_write
+
+.Lsgf_create:
+    la      a0, parent_dir_ctx
+    la      a1, tmp_file_ctx
+    la      a2, target_name_buf
+    li      a3, 0
+    li      a4, 0
+    call    oafs_dir_create
+    bltz    a0, .Lsgf_finish
+
+.Lsgf_write:
+    la      a0, tmp_file_ctx
+    la      a1, gfp_hdr_buf
+    li      a2, GFP_HEADER_SIZE
+    call    oafs_file_write
+    li      t0, GFP_HEADER_SIZE
+    bne     a0, t0, .Lsgf_io
+
+    la      a0, tmp_file_ctx
+    la      a1, backing_fb
+    li      a2, GFP_STD_PAYLOAD_SIZE
+    call    oafs_file_write
+    li      t0, GFP_STD_PAYLOAD_SIZE
+    bne     a0, t0, .Lsgf_io
+
+    li      a0, ERR_OK
+    j       .Lsgf_finish
+.Lsgf_inv:
+    li      a0, ERR_INVALID_ARG
+    j       .Lsgf_finish
+.Lsgf_io:
+    li      a0, ERR_IO
+.Lsgf_finish:
+    mv      s0, a0                          /* preserve return code */
+    call    draw_mode_hud                   /* clear " SAVING " banner */
+    mv      a0, s0
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size save_gfp_file, . - save_gfp_file
+
+/* clear_status_row() — clears row 59 (TEXT_BUF and TEXT_ATTR) */
+.type clear_status_row, @function
+clear_status_row:
+    li      t0, STATUS_ROW * VIDEO_TEXT_COLS
+    li      t1, VIDEO_TEXT_BUF_BASE
+    add     t1, t1, t0
+    li      t2, VIDEO_TEXT_ATTR_BASE
+    add     t2, t2, t0
+    li      t3, VIDEO_TEXT_COLS
+1:
+    beqz    t3, 2f
+    sb      zero, 0(t1)
+    sb      zero, 0(t2)
+    addi    t1, t1, 1
+    addi    t2, t2, 1
+    addi    t3, t3, -1
+    j       1b
+2:
+    ret
+.size clear_status_row, . - clear_status_row
+
+/* show_status_msg(a0 = cstr) — prints a timed status message on row 59 */
+.type show_status_msg, @function
+show_status_msg:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    mv      s0, a0
+
+    call    clear_status_row
+    li      a0, STATUS_COL
+    li      a1, STATUS_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    mv      a0, s0
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    la      t0, status_timer_frames
+    li      t1, STATUS_TIMEOUT_FRAMES
+    sw      t1, 0(t0)
+
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size show_status_msg, . - show_status_msg
+
+/* prompt_save_on_exit() -> a0 (1 = quit to DOS, 0 = cancel) */
+.type prompt_save_on_exit, @function
+prompt_save_on_exit:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    call    clear_status_row
+    li      a0, STATUS_COL
+    li      a1, STATUS_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    li      a0, TEXT_ATTR_REVERSE
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+    la      a0, str_prompt_save
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    li      a0, TEXT_ATTR_NORMAL
+    li      a7, BIOS_TEXT_SET_ATTR
+    ecall
+
+.Lpse_wait:
+    li      a7, BIOS_KEYBOARD_READ
+    ecall
+    li      t0, KEY_EVENT_DOWN_BIT
+    and     t0, a0, t0
+    beqz    t0, .Lpse_wait
+    li      t0, KEY_EVENT_REPEAT_BIT
+    and     t0, a0, t0
+    bnez    t0, .Lpse_wait
+    andi    t1, a0, KEY_EVENT_CODE_MASK
+
+    li      t2, KEY_Y
+    bne     t1, t2, .Lpse_check_n
+    call    save_gfp_file
+    bnez    a0, .Lpse_save_err
+    la      t0, course_dirty
+    sw      zero, 0(t0)
+    la      t0, course_file_exists
+    li      t1, 1
+    sw      t1, 0(t0)
+    li      a0, 1
+    j       .Lpse_done
+
+.Lpse_save_err:
+    la      a0, str_status_save_err
+    call    show_status_msg
+    li      a0, 0
+    j       .Lpse_done
+
+.Lpse_check_n:
+    li      t2, KEY_N
+    bne     t1, t2, .Lpse_check_esc
+    li      a0, 1
+    j       .Lpse_done
+
+.Lpse_check_esc:
+    li      t2, KEY_ESC
+    bne     t1, t2, .Lpse_wait
+    call    clear_status_row
+    li      a0, 0
+
+.Lpse_done:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size prompt_save_on_exit, . - prompt_save_on_exit
+
+/* ============================================================================
+ * Non-Blocking Piezo Audio Bip & Multi-Note Sequencer
+ *   - bip_start(a0 = freq_hz): plays a single BIP_DURATION_US tone
+ *   - tune_start(a0 = note_tbl): starts { uint16_t freq, uint16_t dur_ms }[]
+ *   - bip_poll(): advances note / silences tone via wrap-safe BIOS_TIME_US
+ *   - bip_stop(): immediately silences tone and clears sequencer
  * ============================================================================ */
 .section .text
 .type bip_start, @function
 bip_start:
+    la      t0, tune_ptr
+    sw      zero, 0(t0)
+    la      t0, bip_dur_us
+    li      t1, BIP_DURATION_US
+    sw      t1, 0(t0)
     li      a7, BIOS_AUDIO_TONE
     ecall
     li      a7, BIOS_TIME_US
@@ -643,8 +1208,33 @@ bip_start:
     ret
 .size bip_start, . - bip_start
 
+.type tune_start, @function
+tune_start:
+    la      t0, tune_ptr
+    sw      a0, 0(t0)
+    lhu     t1, 2(a0)                       /* dur_ms */
+    beqz    t1, bip_stop
+    li      t2, 1000
+    mul     t1, t1, t2                      /* dur_us */
+    la      t0, bip_dur_us
+    sw      t1, 0(t0)
+    lhu     a0, 0(a0)                       /* freq_hz */
+    li      a7, BIOS_AUDIO_TONE
+    ecall
+    li      a7, BIOS_TIME_US
+    ecall
+    la      t0, bip_start_us
+    sw      a0, 0(t0)
+    la      t0, bip_active
+    li      t1, 1
+    sw      t1, 0(t0)
+    ret
+.size tune_start, . - tune_start
+
 .type bip_stop, @function
 bip_stop:
+    la      t0, tune_ptr
+    sw      zero, 0(t0)
     la      t0, bip_active
     lw      t1, 0(t0)
     beqz    t1, 1f
@@ -666,8 +1256,17 @@ bip_poll:
     la      t0, bip_start_us
     lw      t1, 0(t0)
     sub     t0, a0, t1                      /* wrap-safe elapsed_us */
-    li      t1, BIP_DURATION_US
+    la      t2, bip_dur_us
+    lw      t1, 0(t2)
     bltu    t0, t1, 1f
+
+    /* Note/bip elapsed: advance tune if active, else stop */
+    la      t0, tune_ptr
+    lw      t1, 0(t0)
+    beqz    t1, .Lbp_stop
+    addi    a0, t1, 4
+    tail    tune_start
+.Lbp_stop:
     tail    bip_stop
 1:
     ret
@@ -730,9 +1329,9 @@ clear_backing_with_border:
 .section .text
 .type init_brush_patterns, @function
 init_brush_patterns:
-    la      t0, brush_bitmaps               /* src pointer (32 B per brush) */
+    la      t0, brush_bitmaps               /* src pointer (32 B per pattern) */
     li      t1, VIDEO_SPRITE_PAT_BASE       /* dst pattern base */
-    li      t2, BRUSH_COUNT
+    li      t2, SPRITE_PAT_TOTAL
 .Lpat_loop:
     li      t3, 8                           /* 8 words = 32 bytes per plane */
 .Lword_loop:
@@ -799,230 +1398,410 @@ fmt_i32_pad:
 .size fmt_i32_pad, . - fmt_i32_pad
 
 /* ============================================================================
- * clear_hud_telemetry()
- *   Erases the 45-char probe/ball HUD line at (HUD_COL, HUD_ROW).
+ * Mode & Course Helpers: is_course_playable, enter_mode, fmt_opt_u32, draw_mode_hud
  * ============================================================================ */
-.type clear_hud_telemetry, @function
-clear_hud_telemetry:
+.type is_course_playable, @function
+is_course_playable:
+    la      t0, course_meta
+    lw      t1, GFP_META_OFF_TEE_X(t0)
+    bltz    t1, 1f
+    lw      t1, GFP_META_OFF_TEE_Y(t0)
+    bltz    t1, 1f
+    lw      t1, GFP_META_OFF_PIN_X(t0)
+    bltz    t1, 1f
+    lw      t1, GFP_META_OFF_PIN_Y(t0)
+    bltz    t1, 1f
+    li      a0, 1
+    ret
+1:
+    li      a0, 0
+    ret
+.size is_course_playable, . - is_course_playable
+
+/* can_aim_hit() -> a0 (1 if PLAY/TEST, playable, not won, and ball sleeping) */
+.type can_aim_hit, @function
+can_aim_hit:
     addi    sp, sp, -16
     sw      ra, 12(sp)
-
-    li      a0, HUD_COL
-    li      a1, HUD_ROW
-    li      a7, BIOS_TEXT_SET_CURSOR_POS
-    ecall
-
-    la      a0, str_hud_blank
-    li      a7, BIOS_TEXT_PUTS
-    ecall
-
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t1, MODE_EDIT
+    beq     t0, t1, .Lcah_no
+    li      t1, MODE_PLAY
+    bne     t0, t1, .Lcah_chk_sleep
+    call    is_course_playable
+    beqz    a0, .Lcah_no
+    la      t0, play_won
+    lw      t0, 0(t0)
+    bnez    t0, .Lcah_no
+.Lcah_chk_sleep:
+    la      t0, ball_state
+    lw      a0, BALL_OFF_SLEEPING(t0)
+    j       .Lcah_ret
+.Lcah_no:
+    li      a0, 0
+.Lcah_ret:
     lw      ra, 12(sp)
     addi    sp, sp, 16
     ret
-.size clear_hud_telemetry, . - clear_hud_telemetry
+.size can_aim_hit, . - can_aim_hit
 
-/* ============================================================================
- * draw_strokes_label()
- *   Writes "Strokes: <N>   " centered at (STROKES_COL, STROKES_ROW).
- * ============================================================================ */
-.type draw_strokes_label, @function
-draw_strokes_label:
-    addi    sp, sp, -48
-    sw      ra, 44(sp)
-    /* 0(sp)..31(sp) = line buffer */
+/* check_pin_goal() — tests ball center against Pin bounding box in PLAY mode.
+ *   On contact: freezes ball, updates Best (persisting iff file_exists && !dirty),
+ *   redraws HUD with "`r` to restart", and plays victory tune. */
+.type check_pin_goal, @function
+check_pin_goal:
+    la      t0, ball_state
+    lw      t1, BALL_OFF_FX(t0)
+    lw      t2, BALL_OFF_FY(t0)
+    addi    t1, t1, BALL_POS_HALF
+    srai    t1, t1, BALL_POS_SHIFT          /* bx */
+    addi    t2, t2, BALL_POS_HALF
+    srai    t2, t2, BALL_POS_SHIFT          /* by */
 
-    mv      t0, sp
-    li      t1, 'S'
-    sb      t1, 0(t0)
-    li      t1, 't'
-    sb      t1, 1(t0)
-    li      t1, 'r'
-    sb      t1, 2(t0)
-    li      t1, 'o'
-    sb      t1, 3(t0)
-    li      t1, 'k'
-    sb      t1, 4(t0)
-    li      t1, 'e'
-    sb      t1, 5(t0)
-    li      t1, 's'
-    sb      t1, 6(t0)
-    li      t1, ':'
-    sb      t1, 7(t0)
-    li      t1, ' '
-    sb      t1, 8(t0)
+    la      t3, course_meta
+    lw      t4, GFP_META_OFF_PIN_X(t3)
+    lw      t5, GFP_META_OFF_PIN_Y(t3)
 
-    la      t2, strokes_count
-    lw      a0, 0(t2)
-    addi    a1, t0, 9
-    li      a2, 5                           /* pad so old digits are cleared */
-    call    fmt_i32_pad
-    sb      zero, 0(a0)
+    /* |bx - pin_x| <= 8 */
+    sub     t6, t1, t4
+    bgez    t6, 1f
+    neg     t6, t6
+1:
+    li      t1, 8
+    bgt     t6, t1, .Lcpg_ret
 
-    li      a0, STROKES_COL
-    li      a1, STROKES_ROW
-    li      a7, BIOS_TEXT_SET_CURSOR_POS
-    ecall
+    /* pin_y - 16 <= by <= pin_y + 4 */
+    addi    t1, t5, -16
+    blt     t2, t1, .Lcpg_ret
+    addi    t1, t5, 4
+    bgt     t2, t1, .Lcpg_ret
 
-    mv      a0, sp
-    li      a7, BIOS_TEXT_PUTS
-    ecall
+    /* Pin contacted! */
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
 
-    lw      ra, 44(sp)
-    addi    sp, sp, 48
-    ret
-.size draw_strokes_label, . - draw_strokes_label
+    la      t0, play_won
+    li      t1, 1
+    sw      t1, 0(t0)
 
-/* ============================================================================
- * draw_hud_telemetry(a0 = count, a1 = rx, a2 = ry)
- *   When `show_probe_hud != 0`, redraws compact dual telemetry at
- *   (HUD_COL, HUD_ROW) only when any displayed value changed:
- *     "N:xxx rx:xxxxx ry:xxxxx | vx:xxxxx vy:xxxxx S"
- * ============================================================================ */
-.type draw_hud_telemetry, @function
-draw_hud_telemetry:
-    la      t0, show_probe_hud
-    lw      t0, 0(t0)
-    beqz    t0, .Lhud_ret
+    la      t0, ball_state
+    sw      zero, BALL_OFF_VX(t0)
+    sw      zero, BALL_OFF_VY(t0)
+    li      t1, 1
+    sw      t1, BALL_OFF_SLEEPING(t0)
 
-    la      t2, ball_state
-    lw      t3, BALL_OFF_VX(t2)
-    lw      t4, BALL_OFF_VY(t2)
-    lw      t5, BALL_OFF_SLEEPING(t2)
-    li      t6, 'S'
-    bnez    t5, .Lhud_state_ok
-    lw      t5, BALL_OFF_GROUNDED(t2)
-    li      t6, 'G'
-    bnez    t5, .Lhud_state_ok
-    li      t6, 'A'
-
-.Lhud_state_ok:
-    la      t0, hud_last_cnt
+    /* Update Best if strokes > 0 && (best == 0 || strokes < best) */
+    la      t0, strokes_count
     lw      t1, 0(t0)
-    bne     a0, t1, .Lhud_redraw
-    lw      t1, 4(t0)
-    bne     a1, t1, .Lhud_redraw
-    lw      t1, 8(t0)
-    bne     a2, t1, .Lhud_redraw
-    lw      t1, 12(t0)
-    bne     t3, t1, .Lhud_redraw
-    lw      t1, 16(t0)
-    bne     t4, t1, .Lhud_redraw
-    lw      t1, 20(t0)
-    bne     t6, t1, .Lhud_redraw
-.Lhud_ret:
+    beqz    t1, .Lcpg_hud_tune
+    la      t2, course_meta
+    lw      t3, GFP_META_OFF_BEST(t2)
+    beqz    t3, .Lcpg_new_best
+    bgeu    t1, t3, .Lcpg_hud_tune
+
+.Lcpg_new_best:
+    sw      t1, GFP_META_OFF_BEST(t2)
+    /* Defer disk save until victory tune completes iff file_exists && !dirty */
+    la      t0, course_file_exists
+    lw      t0, 0(t0)
+    beqz    t0, .Lcpg_hud_tune
+    la      t0, course_dirty
+    lw      t0, 0(t0)
+    bnez    t0, .Lcpg_hud_tune
+    la      t0, pending_best_save
+    li      t1, 1
+    sw      t1, 0(t0)
+
+.Lcpg_hud_tune:
+    call    draw_mode_hud
+    la      a0, victory_tune
+    call    tune_start
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+.Lcpg_ret:
     ret
+.size check_pin_goal, . - check_pin_goal
 
-.Lhud_redraw:
-    sw      a0, 0(t0)
-    sw      a1, 4(t0)
-    sw      a2, 8(t0)
-    sw      t3, 12(t0)
-    sw      t4, 16(t0)
-    sw      t6, 20(t0)
+/* enter_mode(a0 = new_mode) */
+.type enter_mode, @function
+enter_mode:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    mv      s0, a0
 
+    call    bip_stop
+    /* Flush any deferred Best save before switching/restarting */
+    la      t0, pending_best_save
+    lw      t1, 0(t0)
+    beqz    t1, 1f
+    sw      zero, 0(t0)
+    call    save_gfp_file
+1:
+    la      t0, game_mode
+    sw      s0, 0(t0)
+
+    /* Reset per-mode ball & win state */
+    la      t0, strokes_count
+    sw      zero, 0(t0)
+    la      t0, play_won
+    sw      zero, 0(t0)
+    la      t0, status_timer_frames
+    sw      zero, 0(t0)
+
+    li      t1, MODE_PLAY
+    beq     s0, t1, .Lem_play
+    li      t1, MODE_TEST
+    beq     s0, t1, .Lem_test
+    j       .Lem_hud
+
+.Lem_play:
+    call    is_course_playable
+    beqz    a0, .Lem_hud
+    la      t0, course_meta
+    lw      a1, GFP_META_OFF_TEE_X(t0)
+    lw      a2, GFP_META_OFF_TEE_Y(t0)
+    addi    a2, a2, -TEE_BALL_SPAWN_DY
+    bgez    a2, 1f
+    li      a2, 8
+1:
+    la      a0, ball_state
+    call    ball_init
+    j       .Lem_hud
+
+.Lem_test:
+    la      t0, course_meta
+    lw      a1, GFP_META_OFF_TEE_X(t0)
+    lw      a2, GFP_META_OFF_TEE_Y(t0)
+    bltz    a1, .Lem_test_center
+    bltz    a2, .Lem_test_center
+    addi    a2, a2, -TEE_BALL_SPAWN_DY
+    bgez    a2, 2f
+    li      a2, 8
+2:
+    la      a0, ball_state
+    call    ball_init
+    j       .Lem_hud
+
+.Lem_test_center:
+    la      a0, ball_state
+    li      a1, VIDEO_WIDTH / 2
+    li      a2, VIDEO_HEIGHT / 2
+    call    ball_init
+
+.Lem_hud:
+    call    draw_mode_hud
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size enter_mode, . - enter_mode
+
+/* fmt_opt_u32(a0 = val, a1 = dst) -> a0 = next_dst ("?" if 0, else decimal) */
+.type fmt_opt_u32, @function
+fmt_opt_u32:
+    bnez    a0, .Lfou_num
+    li      t0, '?'
+    sb      t0, 0(a1)
+    addi    a0, a1, 1
+    ret
+.Lfou_num:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    mv      s0, a1
+    li      a2, 12
+    call    str_u32_to_dec
+    add     a0, s0, a0
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size fmt_opt_u32, . - fmt_opt_u32
+
+/* str_append(a0 = dst, a1 = src) -> a0 = next_dst (copies without NUL) */
+.type str_append, @function
+str_append:
+1:
+    lbu     t0, 0(a1)
+    beqz    t0, 2f
+    sb      t0, 0(a0)
+    addi    a0, a0, 1
+    addi    a1, a1, 1
+    j       1b
+2:
+    ret
+.size str_append, . - str_append
+
+/* draw_mode_hud() — clears text overlay and renders HUD for current game_mode */
+.type draw_mode_hud, @function
+draw_mode_hud:
     addi    sp, sp, -96
     sw      ra, 92(sp)
     sw      s0, 88(sp)
     sw      s1, 84(sp)
-    sw      s2, 80(sp)
-    sw      s3, 76(sp)
-    sw      s4, 72(sp)
-    sw      s5, 68(sp)
-    /* 0(sp)..63(sp) = 64-byte line buffer */
+    /* 0(sp)..79(sp) = 80-byte line buffer */
 
-    mv      s0, a0                          /* count */
-    mv      s1, a1                          /* rx */
-    mv      s2, a2                          /* ry */
-    mv      s3, t3                          /* vx */
-    mv      s4, t4                          /* vy */
-    mv      s5, t6                          /* state char ('S'/'G'/'A') */
-
-    /* "N:" */
-    mv      t0, sp
-    li      t1, 'N'
-    sb      t1, 0(t0)
-    li      t1, ':'
-    sb      t1, 1(t0)
-    addi    a1, t0, 2
-    mv      a0, s0
-    li      a2, 4
-    call    fmt_i32_pad
-
-    /* "rx:" */
-    li      t1, 'r'
-    sb      t1, 0(a0)
-    li      t1, 'x'
-    sb      t1, 1(a0)
-    li      t1, ':'
-    sb      t1, 2(a0)
-    addi    a1, a0, 3
-    mv      a0, s1
-    li      a2, 6
-    call    fmt_i32_pad
-
-    /* "ry:" */
-    li      t1, 'r'
-    sb      t1, 0(a0)
-    li      t1, 'y'
-    sb      t1, 1(a0)
-    li      t1, ':'
-    sb      t1, 2(a0)
-    addi    a1, a0, 3
-    mv      a0, s2
-    li      a2, 6
-    call    fmt_i32_pad
-
-    /* "| vx:" */
-    li      t1, '|'
-    sb      t1, 0(a0)
-    li      t1, ' '
-    sb      t1, 1(a0)
-    li      t1, 'v'
-    sb      t1, 2(a0)
-    li      t1, 'x'
-    sb      t1, 3(a0)
-    li      t1, ':'
-    sb      t1, 4(a0)
-    addi    a1, a0, 5
-    mv      a0, s3
-    li      a2, 6
-    call    fmt_i32_pad
-
-    /* "vy:" */
-    li      t1, 'v'
-    sb      t1, 0(a0)
-    li      t1, 'y'
-    sb      t1, 1(a0)
-    li      t1, ':'
-    sb      t1, 2(a0)
-    addi    a1, a0, 3
-    mv      a0, s4
-    li      a2, 6
-    call    fmt_i32_pad
-
-    /* state char + NUL */
-    sb      s5, 0(a0)
-    sb      zero, 1(a0)
-
-    li      a0, HUD_COL
-    li      a1, HUD_ROW
-    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    li      a7, BIOS_TEXT_CLEAR
     ecall
 
+    la      t0, game_mode
+    lw      s0, 0(t0)
+
+    li      t1, MODE_PLAY
+    beq     s0, t1, .Ldmh_play
+    li      t1, MODE_EDIT
+    beq     s0, t1, .Ldmh_edit
+
+    /* MODE_TEST: title on row 2, F1 hint on row 58 */
+    li      a0, 28
+    li      a1, TITLE_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_title_test
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    li      a0, HELP_HINT_COL
+    li      a1, HELP_HINT_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_help_hint
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    j       .Ldmh_done
+
+.Ldmh_play:
+    /* PLAY: no title/mode; centered "Par: X  Strokes: Y  Best: Z" on row 58 */
+    call    is_course_playable
+    bnez    a0, .Ldmh_play_chk_win
+    li      a0, 19
+    li      a1, 28
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_err_no_tee_pin
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    j       .Ldmh_play_hud
+
+.Ldmh_play_chk_win:
+    la      t0, play_won
+    lw      t0, 0(t0)
+    beqz    t0, .Ldmh_play_hud
+    li      a0, 33
+    li      a1, 28
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_r_to_restart
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+.Ldmh_play_hud:
+    mv      a0, sp
+    la      a1, str_lbl_par
+    call    str_append
+    mv      s1, a0
+    la      t0, course_meta
+    lw      a0, GFP_META_OFF_PAR(t0)
+    mv      a1, s1
+    call    fmt_opt_u32
+    la      a1, str_lbl_strokes
+    call    str_append
+    mv      s1, a0
+    la      t0, strokes_count
+    lw      a0, 0(t0)
+    mv      a1, s1
+    li      a2, 12
+    call    str_u32_to_dec
+    add     a0, s1, a0
+    la      a1, str_lbl_best
+    call    str_append
+    mv      s1, a0
+    la      t0, course_meta
+    lw      a0, GFP_META_OFF_BEST(t0)
+    mv      a1, s1
+    call    fmt_opt_u32
+    sb      zero, 0(a0)
+
+    /* Center line on row 58: col = (80 - len) / 2 */
+    sub     t0, a0, sp
+    li      t1, VIDEO_TEXT_COLS
+    sub     t0, t1, t0
+    srli    a0, t0, 1
+    li      a1, STROKES_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    mv      a0, sp
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+    j       .Ldmh_done
+
+.Ldmh_edit:
+    /* EDIT: title (+ [Modified] if dirty) on row 2; Par/Best + F1 on row 58 */
+    li      a0, 28
+    li      a1, TITLE_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_title_edit
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+    la      t0, course_dirty
+    lw      t0, 0(t0)
+    beqz    t0, 1f
+    li      a0, 54
+    li      a1, TITLE_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_modified
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+1:
+    mv      a0, sp
+    la      a1, str_lbl_par
+    call    str_append
+    mv      s1, a0
+    la      t0, course_meta
+    lw      a0, GFP_META_OFF_PAR(t0)
+    mv      a1, s1
+    call    fmt_opt_u32
+    la      a1, str_lbl_best
+    call    str_append
+    mv      s1, a0
+    la      t0, course_meta
+    lw      a0, GFP_META_OFF_BEST(t0)
+    mv      a1, s1
+    call    fmt_opt_u32
+    sb      zero, 0(a0)
+
+    sub     t0, a0, sp
+    li      t1, VIDEO_TEXT_COLS
+    sub     t0, t1, t0
+    srli    a0, t0, 1
+    li      a1, STROKES_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
     mv      a0, sp
     li      a7, BIOS_TEXT_PUTS
     ecall
 
-    lw      s5, 68(sp)
-    lw      s4, 72(sp)
-    lw      s3, 76(sp)
-    lw      s2, 80(sp)
+    li      a0, HELP_HINT_COL
+    li      a1, HELP_HINT_ROW
+    li      a7, BIOS_TEXT_SET_CURSOR_POS
+    ecall
+    la      a0, str_help_hint
+    li      a7, BIOS_TEXT_PUTS
+    ecall
+
+.Ldmh_done:
     lw      s1, 84(sp)
     lw      s0, 88(sp)
     lw      ra, 92(sp)
     addi    sp, sp, 96
     ret
-.size draw_hud_telemetry, . - draw_hud_telemetry
+.size draw_mode_hud, . - draw_mode_hud
 
 /* ============================================================================
  * draw_tool_label(a0 = tool_mode)
@@ -1052,43 +1831,6 @@ draw_tool_label:
     addi    sp, sp, 16
     ret
 .size draw_tool_label, . - draw_tool_label
-
-/* ============================================================================
- * draw_normal_overlay(a0 = tool_mode)
- *   Draws the title, active tool label, and bottom-right help hint.
- * ============================================================================ */
-.type draw_normal_overlay, @function
-draw_normal_overlay:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-    sw      s0, 8(sp)
-    mv      s0, a0
-
-    li      a0, TITLE_COL
-    li      a1, TITLE_ROW
-    li      a7, BIOS_TEXT_SET_CURSOR_POS
-    ecall
-    la      a0, str_title
-    li      a7, BIOS_TEXT_PUTS
-    ecall
-
-    li      a0, HELP_HINT_COL
-    li      a1, HELP_HINT_ROW
-    li      a7, BIOS_TEXT_SET_CURSOR_POS
-    ecall
-    la      a0, str_help_hint
-    li      a7, BIOS_TEXT_PUTS
-    ecall
-
-    mv      a0, s0
-    call    draw_tool_label
-    call    draw_strokes_label
-
-    lw      s0, 8(sp)
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
-    ret
-.size draw_normal_overlay, . - draw_normal_overlay
 
 /* ============================================================================
  * draw_multiline_at(a0 = start_col, a1 = start_row, a2 = cstr_ptr)
@@ -1185,8 +1927,7 @@ show_help_screen:
     li      t1, VIDEO_CTRL_NORMAL
     sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
 
-    mv      a0, s0
-    call    draw_normal_overlay
+    call    draw_mode_hud
 
     /* Discard any mouse/keyboard events queued while viewing help */
     li      a7, BIOS_MOUSE_POS_FLUSH
@@ -1216,6 +1957,13 @@ update_cursor_sprite:
     slli    t1, t1, 16
     or      t0, t0, t1                      /* packed [spr_y:16 | spr_x:16] */
 
+    /* Use brush_idx in EDIT mode, PAT_CROSSHAIR in PLAY/TEST */
+    la      t2, game_mode
+    lw      t2, 0(t2)
+    li      t3, MODE_EDIT
+    beq     t2, t3, 1f
+    li      a2, PAT_CROSSHAIR
+1:
     li      t2, VIDEO_SPRITE_OAM_BASE
     sw      t0, SPRITE_OAM_OFF_X(t2)        /* atomic (x, y) update */
     sb      a2, SPRITE_OAM_OFF_PAT(t2)
@@ -1223,6 +1971,62 @@ update_cursor_sprite:
     sb      t3, SPRITE_OAM_OFF_FLAGS(t2)
     ret
 .size update_cursor_sprite, . - update_cursor_sprite
+
+/* ============================================================================
+ * update_course_sprites()
+ *   Updates Sprite 2 (Tee sign) and Sprite 3 (Pin flag) from `course_meta`.
+ *   Bottom of each 16x16 post aligns to (x, y) via (x - 8, y - 15).
+ * ============================================================================ */
+.type update_course_sprites, @function
+update_course_sprites:
+    la      t4, course_meta
+
+    /* Sprite 2: Tee */
+    li      t2, VIDEO_SPRITE_OAM_BASE + (2 * SPRITE_OAM_STRIDE)
+    lw      t0, GFP_META_OFF_TEE_X(t4)
+    lw      t1, GFP_META_OFF_TEE_Y(t4)
+    bltz    t0, .Lucs_hide_tee
+    bltz    t1, .Lucs_hide_tee
+    addi    t0, t0, -8
+    addi    t1, t1, -15
+    slli    t0, t0, 16
+    srli    t0, t0, 16
+    slli    t1, t1, 16
+    or      t0, t0, t1
+    sw      t0, SPRITE_OAM_OFF_X(t2)
+    li      t3, PAT_TEE
+    sb      t3, SPRITE_OAM_OFF_PAT(t2)
+    li      t3, SPRITE_FLAG_ENABLE | SPRITE_BLEND_XOR
+    sb      t3, SPRITE_OAM_OFF_FLAGS(t2)
+    j       .Lucs_pin
+.Lucs_hide_tee:
+    sw      zero, 0(t2)
+    sw      zero, 4(t2)
+
+.Lucs_pin:
+    /* Sprite 3: Pin */
+    li      t2, VIDEO_SPRITE_OAM_BASE + (3 * SPRITE_OAM_STRIDE)
+    lw      t0, GFP_META_OFF_PIN_X(t4)
+    lw      t1, GFP_META_OFF_PIN_Y(t4)
+    bltz    t0, .Lucs_hide_pin
+    bltz    t1, .Lucs_hide_pin
+    addi    t0, t0, -8
+    addi    t1, t1, -15
+    slli    t0, t0, 16
+    srli    t0, t0, 16
+    slli    t1, t1, 16
+    or      t0, t0, t1
+    sw      t0, SPRITE_OAM_OFF_X(t2)
+    li      t3, PAT_PIN
+    sb      t3, SPRITE_OAM_OFF_PAT(t2)
+    li      t3, SPRITE_FLAG_ENABLE | SPRITE_BLEND_XOR
+    sb      t3, SPRITE_OAM_OFF_FLAGS(t2)
+    ret
+.Lucs_hide_pin:
+    sw      zero, 0(t2)
+    sw      zero, 4(t2)
+    ret
+.size update_course_sprites, . - update_course_sprites
 
 /* ============================================================================
  * update_ball_sprite()
@@ -1476,8 +2280,33 @@ ball_masks_tbl:
 
 str_title:
     .asciz  "Oasis32 GolfPaint"
+str_title_edit:
+    .asciz  "Oasis32 GolfPaint [EDIT]"
+str_title_test:
+    .asciz  "Oasis32 GolfPaint [TEST]"
+str_modified:
+    .asciz  "[Modified]"
+str_lbl_par:
+    .asciz  "Par: "
+str_lbl_strokes:
+    .asciz  "  Strokes: "
+str_lbl_best:
+    .asciz  "  Best: "
+str_err_no_tee_pin:
+    .asciz  "Course needs Tee and Pin (press M to edit)"
+str_r_to_restart:
+    .asciz  "`r` to restart"
 str_help_hint:
     .asciz  "F1 for help"
+
+/* Victory tune: { uint16_t freq_hz, uint16_t dur_ms }, terminated by {0, 0} */
+.balign 4
+victory_tune:
+    .hword  523, 100                        /* C5 */
+    .hword  659, 100                        /* E5 */
+    .hword  784, 100                        /* G5 */
+    .hword  1047, 220                       /* C6 */
+    .hword  0, 0
 str_pencil:
     .asciz  "Pencil"
 str_eraser:
@@ -1485,25 +2314,41 @@ str_eraser:
 str_hud_blank:
     .asciz  "                                             "
 
+str_gfp_ext:            .asciz ".gfp"
+str_usage:              .asciz "Usage: golfpaint <file.gfp>\n"
+str_err_no_disk:        .asciz "golfpaint: no disk mounted\n"
+str_err_bad_path:       .asciz "golfpaint: invalid path\n"
+str_err_open_vol:       .asciz "golfpaint: failed to open volume\n"
+str_err_parent:         .asciz "golfpaint: parent directory not found\n"
+str_err_is_dir:         .asciz "golfpaint: path is a directory\n"
+str_err_bad_ext:        .asciz "golfpaint: filename must end with .gfp\n"
+str_err_bad_gfp:        .asciz "golfpaint: invalid .gfp file\n"
+str_err_io:             .asciz "golfpaint: disk I/O error\n"
+str_status_saved:       .asciz "Saved"
+str_status_save_err:    .asciz "Save error!"
+str_saving_banner:      .asciz " SAVING "
+str_prompt_save:        .asciz " Unsaved changes! Save? (y/n, Esc=cancel) "
+
 str_help_screen:
-    .ascii  "Oasis32 GolfPaint\n"
-    .ascii  "\n\n"
-    .ascii  "Move mouse: Probe repulsion vector (48 px line)\n\n"
-    .ascii  "Left click/drag: Draw or erase terrain into backing store\n\n"
-    .ascii  "LShift + Left click: Straight line from last draw/erase point\n\n"
-    .ascii  "Right click: Toggle tool (Pencil/Eraser)\n\n"
-    .ascii  "Scroll up/down: Change probe/brush size (2x2..16x16)\n\n"
-    .ascii  "D: Drop ball at mouse cursor (resets Strokes to 0)\n\n"
-    .ascii  "H: Hit ball toward mouse cursor (+1 Stroke)\n\n"
-    .ascii  "P: Toggle physics/probe telemetry HUD\n\n"
-    .ascii  "Backspace: Clear drawing\n\n"
-    .ascii  "F1: This help screen\n\n"
-#ifdef GOLFPAINT_DOS_EXE
-    .ascii  "ESC: Quit\n\n"
-#else
-    .ascii  "ESC: Reboot\n\n"
-#endif
-    .ascii  "\n\n"
+    .ascii  "Oasis32 GolfPaint  (Usage: golfpaint <file.gfp>)\n"
+    .ascii  "\n"
+    .ascii  "Global Keys:\n"
+    .ascii  "  M: Cycle mode (PLAY -> EDIT -> TEST)\n"
+    .ascii  "  S: Save .gfp course file\n"
+    .ascii  "  F1: This help screen\n"
+    .ascii  "  ESC: Quit to DOS (prompts to save if dirty in EDIT)\n\n"
+    .ascii  "PLAY Mode:\n"
+    .ascii  "  Left click (when dotted aim line shown): Hit ball (+1 Stroke)\n"
+    .ascii  "  R: Restart from Tee at any time\n\n"
+    .ascii  "EDIT Mode:\n"
+    .ascii  "  Left click/drag: Paint terrain     Right click/drag: Erase\n"
+    .ascii  "  LShift + click: Straight line from last draw/erase point\n"
+    .ascii  "  Scroll wheel: Change brush size (2x2..16x16)\n"
+    .ascii  "  T / P: Place Tee / Pin at cursor   + / -: Adjust Par\n"
+    .ascii  "  Backspace: Clear course to 2 px border\n\n"
+    .ascii  "TEST Mode:\n"
+    .ascii  "  Same aiming & physics as PLAY, plus D to drop ball at cursor\n"
+    .ascii  "  (does not track Strokes or update Best)\n\n"
     .asciz  "(ESC to leave this help screen)"
 
 /* 8 even-sized symmetric circles centered at (7.5, 7.5): 2x2 .. 16x16 */
@@ -1653,6 +2498,60 @@ brush_bitmaps:
     brush_row "...##########..."
     brush_row ".....######....."
 
+    /* Pattern 8 (PAT_CROSSHAIR): 16x16 crosshair centered at (8, 8) */
+    brush_row "................"
+    brush_row "........#......."
+    brush_row "........#......."
+    brush_row "........#......."
+    brush_row "........#......."
+    brush_row "........#......."
+    brush_row "................"
+    brush_row "................"
+    brush_row "..#####...#####."
+    brush_row "................"
+    brush_row "................"
+    brush_row "........#......."
+    brush_row "........#......."
+    brush_row "........#......."
+    brush_row "........#......."
+    brush_row "........#......."
+
+    /* Pattern 9 (PAT_TEE): 16x16 Tee sign (vertical post + rectangle on top) */
+    brush_row "................"
+    brush_row "................"
+    brush_row "................"
+    brush_row "....########...."
+    brush_row "....#......#...."
+    brush_row "....#......#...."
+    brush_row "....#......#...."
+    brush_row "....########...."
+    brush_row ".......##......."
+    brush_row ".......##......."
+    brush_row ".......##......."
+    brush_row ".......##......."
+    brush_row ".......##......."
+    brush_row ".......##......."
+    brush_row ".......##......."
+    brush_row ".....######....."
+
+    /* Pattern 10 (PAT_PIN): 16x16 Pin flag (vertical post + triangle flag) */
+    brush_row ".......#........"
+    brush_row ".......##......."
+    brush_row ".......####....."
+    brush_row ".......######..."
+    brush_row ".......########."
+    brush_row ".......######..."
+    brush_row ".......####....."
+    brush_row ".......##......."
+    brush_row ".......#........"
+    brush_row ".......#........"
+    brush_row ".......#........"
+    brush_row ".......#........"
+    brush_row ".......#........"
+    brush_row ".......#........"
+    brush_row ".......#........"
+    brush_row ".....#####......"
+
 /* ============================================================================
  * Uninitialized Data (.bss): Backing-Store Framebuffer & Small State
  * ============================================================================ */
@@ -1684,6 +2583,44 @@ bip_active:
     .space  4
 bip_start_us:
     .space  4
+bip_dur_us:
+    .space  4
+tune_ptr:
+    .space  4
+game_mode:
+    .space  4
+play_won:
+    .space  4
+pending_best_save:
+    .space  4
+status_timer_frames:
+    .space  4
+course_file_exists:
+    .space  4
+course_dirty:
+    .space  4
+.balign 4
+course_meta:
+    .space  GFP_META_SIZE
+.balign 4
+gfp_hdr_buf:
+    .space  GFP_HEADER_SIZE
+.balign 4
+disk_ctx:
+    .space  OAFS_DISK_SIZE
+.balign 4
+parent_dir_ctx:
+    .space  OAFS_FILE_SIZE
+.balign 4
+tmp_file_ctx:
+    .space  OAFS_FILE_SIZE
+.balign 4
+cwd_buf:
+    .space  PATH_BUF_SIZE
+abs_path_buf:
+    .space  PATH_BUF_SIZE
+target_name_buf:
+    .space  PATH_COMPONENT_BUF_SIZE
 .balign 4
 kbd_state_buf:
     .space  KEY_STATE_BUF_SIZE

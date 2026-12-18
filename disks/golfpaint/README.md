@@ -1,25 +1,25 @@
 # `golfpaint` — 1bpp Sprite-vs-Framebuffer Collision & 2D Ball Physics Reference
 
-`disks/golfpaint` is an interactive 1bpp terrain painter and 2D ball-physics sandbox for Oasis32, built as both a standalone boot image (`golfpaint_boot.oasis32-boot`) and a returning DOS executable (`golfpaint.oasis32-exe`).
+`disks/golfpaint` is an interactive 1bpp 2D golf course editor and physics game for Oasis32 DOS (`golfpaint.oasis32-exe`), loading and saving `.gfp` course files (`docs/helpfiles/gfp-format.txt`).
 
-This document describes the **implemented** collision primitive and physics solver in enough detail to reimplement cleanly by hand (e.g., in Itty).
+This document describes the **implemented** collision primitive, physics solver, and DOS game architecture in enough detail to reimplement cleanly by hand (e.g., in Itty).
 
 ---
 
 ## 1. Architecture & File Map
 
-The implementation separates pure collision/physics logic from video/input/audio glue:
+The implementation separates pure collision/physics/codec logic from video/input/audio/filesystem glue:
 
 | File | Responsibility | Dependencies |
 | :--- | :--- | :--- |
 | `sprite_fb_repulsion.S` | `16×16` sprite mask vs. arbitrary 1bpp framebuffer overlap & aggregate repulsion vector | Pure RV32IMAC (zero `.data`/`.bss`, PIC-safe) |
 | `ball_physics.h` / `ball_physics.S` | Substepped 2D ball physics (`ball_init`, `ball_hit`, `ball_depenetrate`, `ball_step_frame`) | `sprite_fb_repulsion`, `draw_isqrt` |
-| `golfpaint.S` | Interactive painter, backing store, VSYNC blit, Hardware Sprites 0 & 1, dual HUD, piezo audio | Public BIOS/DOS ABI, `oasis32_draw`, `oasis32_strings` |
-| `sprite_fb_repulsion_test.S` | Tier 1 RAM unit tests for `sprite_fb_repulsion` | Linked into `disks/test_suite` |
-| `ball_physics_test.S` | Tier 1 RAM unit tests for `ball_physics` | Linked into `disks/test_suite` |
+| `gfp_format.h` / `gfp_format.S` | `.gfp` v1 40-byte header encode/decode/validation (`docs/helpfiles/gfp-format.txt`) | Pure RV32IMAC leaf functions |
+| `golfpaint.S` | DOS CLI `<file.gfp>` loader/saver, `PLAY`/`EDIT`/`TEST` modes, backing store, Sprites 0–3, HUDs, piezo audio | Public BIOS/DOS ABI, `oasis32_oafs`, `oasis32_path`, `oasis32_draw`, `oasis32_strings` |
+| `*_test.S` (`sprite_fb_repulsion`, `ball_physics`, `gfp_format`) | Tier 1 RAM unit tests | Linked into `disks/test_suite` |
 
 ### Why a Backing-Store Framebuffer Is Required
-All terrain drawing (Pencil/Eraser) modifies a `38,400`-byte `.bss` backing store (`backing_fb`), never live `VIDEO_FRAMEBUF_BASE`. Both `sprite_fb_repulsion` (cursor probe) and `ball_physics` query `backing_fb`, which is blitted to `VIDEO_FRAMEBUF_BASE` after `BIOS_VIDEO_WAIT_VSYNC` before drawing any transient overlays (such as the cursor repulsion line). Transient overlays therefore never interfere with collision sensing.
+All terrain drawing (Paint/Erase) modifies a `38,400`-byte `.bss` backing store (`backing_fb`), never live `VIDEO_FRAMEBUF_BASE`. `ball_physics` queries `backing_fb`, which is blitted to `VIDEO_FRAMEBUF_BASE` after `BIOS_VIDEO_WAIT_VSYNC` before drawing any transient overlays (the dotted aim line in `PLAY`/`TEST` or the dotted Left-Shift straight-line guide in `EDIT`). Transient overlays therefore never interfere with collision sensing.
 
 ---
 
@@ -303,35 +303,34 @@ ball_step_frame(state, masks, fb, w, h) -> max_bounce_impact:
 
 ---
 
-## 6. Non-Blocking Piezo Audio
+## 6. Non-Blocking Piezo Audio & Victory Sequencer
 
-`golfpaint.S` maps impact magnitudes returned by `ball_hit` and `ball_step_frame` to a short piezo bip using `BIOS_AUDIO_TONE` + wrap-safe 32-bit microsecond polling via `BIOS_TIME_US`:
+`golfpaint.S` drives the piezo buzzer via `BIOS_AUDIO_TONE` + wrap-safe 32-bit microsecond polling via `BIOS_TIME_US`:
 
 - **Configurable parameters (`golfpaint.S`):**
-  - `BIP_DURATION_MS = 20` (duration in ms; polled around 60 Hz VSYNC)
+  - `BIP_DURATION_MS = 20` (bip length in ms; polled around 60 Hz VSYNC)
   - `BIP_HIT_FREQ_MIN / MAX = 300 .. 1100` Hz (mapped linearly over `hit_speed ∈ [0, BALL_V_MAX]`)
   - `BIP_BOUNCE_FREQ_MIN / MAX = 220 .. 880` Hz (mapped linearly over `impact ∈ [BALL_V_BOUNCE_MIN, BALL_V_MAX]`)
-- **State machine:** `bip_start(freq)` starts the tone and timestamps `bip_start_us`; `bip_poll()` silences it once `(uint32_t)(now_us - bip_start_us) >= BIP_DURATION_US`; `bip_stop()` silences immediately on `F1` help or DOS exit.
+- **State machine:** `bip_start(freq)` plays a single bip; `tune_start(note_tbl)` steps through `{ uint16_t freq_hz, uint16_t dur_ms }[]` (used for the `C5-E5-G5-C6` victory arpeggio on Pin contact); `bip_poll()` advances or silences when `(uint32_t)(now_us - bip_start_us) >= bip_dur_us`; `bip_stop()` silences immediately on `F1` help, SD save, mode switch, or DOS exit.
+- **Post-tune `Best` save:** On a new `Best` in `PLAY` mode (when `file_exists && !dirty`), the victory tune plays immediately and the `.gfp` disk rewrite is deferred until the tune finishes (flashing `" SAVING "` centered on screen during the SD write, and also flushing on early `R`/`M`/`ESC`).
 
 ---
 
-## 7. Controls, Build Targets & Unit Tests
+## 7. DOS CLI, Modes, Controls & Unit Tests
 
-### Interactive Controls (`golfpaint`)
-- **Mouse move:** Moves XOR brush cursor (Sprite 0) and updates the 48 px repulsion vector probe.
-- **Left click/drag:** Draw (Pencil) or erase (Eraser) into `backing_fb` with Bresenham stroke interpolation.
-- **Right click:** Toggle Pencil / Eraser.
-- **Mouse wheel:** Cycle even-sized circular brush (`2×2` .. `16×16`).
-- **`D`:** Teleport/drop ball (Sprite 1) at mouse cursor with zero velocity and reset `Strokes` to `0`.
-- **`H`:** Hit ball toward mouse cursor (proportional to distance, capped at `V_MAX`), `+1` Stroke, and play pitch-scaled hit bip.
-- **`P`:** Toggle physics/probe telemetry HUD (`N/rx/ry | vx/vy S/G/A`, hidden by default; shown 2 lines above `Strokes`).
-- **`Backspace`:** Clear drawing (also wakes a sleeping ball if terrain beneath it disappears).
-- **`F1`:** Help screen (`ESC` returns).
-- **`ESC`:** Reboot (boot image) or return cleanly to Oasis32 DOS (DOS executable).
+### Command-Line Usage & Persistence
+- `golfpaint <file.gfp>` (requires `.gfp` extension and valid parent directory on OasisFS).
+- Existing `.gfp` files load and start in **`PLAY`** mode; non-existent paths initialize a blank 2-px-bordered canvas and start in **`EDIT`** mode (created on first save).
+- **`S`** saves the full 38,440 B `.gfp` from any mode (displaying `" SAVING "` centered during SD I/O and a 1.5 s `"Saved"` confirmation).
+
+### Three Modes (Cycled with `M`)
+- **`PLAY`:** Crosshair cursor (Sprite 0), ball (Sprite 1), Tee sign (Sprite 2), Pin flag (Sprite 3). If Tee or Pin is undefined, displays an error until you press `M` or `ESC`. Otherwise spawns the ball 18 px above `tee_y`; while sleeping, draws a dotted aim line (`DRAW_GLYPH_DITHER25`) from ball to crosshair and left-click hits (`+1` Stroke). Minimal row-58 HUD: `Par: X  Strokes: Y  Best: Z` (`?` when 0). Contacting the Pin (`|bx - pin_x| <= 8`, `pin_y - 16 <= by <= pin_y + 4`) plays the victory tune, updates `Best` (persisting to disk after the tune iff `file_exists && !dirty`), and shows `` `r` to restart ``. `R` restarts anytime; `ESC` quits immediately to DOS.
+- **`EDIT`:** Brush cursor (Sprite 0); **left-click/drag paints**, **right-click/drag erases**; `LShift` previews a dotted guide line (`DRAW_GLYPH_DITHER25`) and `LShift` + click draws/erases a straight line from the last stroke point; scroll wheel resizes brush (`2×2..16×16`). `T` places Tee, `P` places Pin, `+`/`-` adjust `Par`, `Backspace` clears to 2 px border. Any edit other than `Par` clears `Best` to `0` and marks dirty (`Par` marks dirty without clearing `Best`). `ESC` prompts `Unsaved changes! Save? (y/n, Esc=cancel)` when dirty.
+- **`TEST`:** Same crosshair/aim-line/left-click hit physics and `R` restart as `PLAY`, plus `D` to drop ball at cursor; does not track `Strokes` or update `Best`.
 
 ### Build Targets & Verification
-- **Boot image:** `golfpaint_boot-oasis32-boot` (`build/disks/golfpaint/golfpaint_boot.oasis32-boot`)
-- **DOS executable:** `golfpaint-oasis32-exe` (`build/disks/golfpaint/golfpaint.oasis32-exe`, compiled with `-DGOLFPAINT_DOS_EXE`)
+- **DOS executable:** `golfpaint-oasis32-exe` (`build/disks/golfpaint/golfpaint.oasis32-exe`)
 - **Tier 1 unit tests (`test_suite-oasis32-boot`):**
   - `sprite_fb_repulsion_test.S`: empty buffer/mask, 4 corners × all 8 `bit_off` alignments, horizontal floor, left/right walls, 45° diagonal, all 4 OOB edges + max `±1024`, fully OOB/submerged symmetric sprites, ABI & canary checks.
   - `ball_physics_test.S`: `ball_init`, `ball_hit` + radial clamp, `ball_depenetrate` (floor + zero vector), free-fall bounce & sleep on flat floor, wake-on-erase, anti-tunneling at `V_MAX` against a 1 px wall, 45° ramp rolling without false sleep, asymmetric V-crevice settling, ABI & canary checks.
+  - `gfp_format_test.S`: `gfp_meta_init`, `.gfp` v1 header encode/decode round-trips (default, populated, odd widths, partial negative coords), and rejection of NULL/size/magic/version/dims/overflow/OOB-coord errors.
