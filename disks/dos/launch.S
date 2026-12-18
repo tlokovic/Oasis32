@@ -561,12 +561,32 @@ dos_launch_exe:
 
     call    dos_busy_exit
 
+    /* Unconditionally clear FRAMEBUF, disable all sprites, and restore
+     * default VIDEO_CTRL (preserving FONT_RAM for tools like `font`). */
+    li      t0, VIDEO_FRAMEBUF_BASE
+    li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+1:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 1b
+
+    li      t0, VIDEO_CTRL_BASE
+    li      t1, VIDEO_SPRITE_PAT_BASE
+2:
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t1, 2b
+
+    li      t0, VIDEO_CTRL_BASE
+    li      t1, VIDEO_CTRL_LATCH_OAM_BIT
+    sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
+
     la      t0, dos_ui_enabled
     lw      t0, 0(t0)
-    bnez    t0, 1f
+    bnez    t0, 3f
     li      a0, 1
     call    dos_set_gui_enabled
-1:
+3:
     call    dos_disk_resync_after_exe
 
     /* Print non-zero exit status if a0 != 0 */

@@ -47,6 +47,11 @@ An executable coexists with DOS in two modes:
   direct ownership of Video RAM (graphics, sprites, custom text) and BIOS
   keyboard/mouse queues. Call DOS_SET_GUI_ENABLED(1) (or simply return) to
   restore the split-pane shell UI.
+- Post-exit display cleanup: whenever any executable returns (exit code 0 or
+  non-zero), DOS unconditionally clears FRAMEBUF, disables all sprites in
+  SPRITE_OAM, restores default VIDEO_CTRL (LATCH_OAM, all layers enabled),
+  and re-enables the split-pane UI if it was disabled. FONT_RAM is preserved
+  so tools such as `font` can change the active console font.
 
 
 3. RESIDENT DOS SYSCALLS (a7 >= 0x0100)
