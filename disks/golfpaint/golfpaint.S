@@ -3121,24 +3121,24 @@ cloud_pat_1:
 cloud_pat_2:
     /* CLOUD_GLYPH_2 (0xF4) */
     font_row "........"
-    font_row "#...#..."
+    font_row ".#...#.."
     font_row "........"
-    font_row "..#...#."
+    font_row "...#...#"
     font_row "........"
-    font_row "#...#..."
+    font_row ".#...#.."
     font_row "........"
-    font_row "..#...#."
+    font_row "...#...#"
 
 cloud_pat_3:
     /* CLOUD_GLYPH_3 (0xF5) */
     font_row "........"
-    font_row "..#...#."
+    font_row "...#...#"
     font_row "........"
-    font_row "#...#..."
+    font_row ".#...#.."
     font_row "........"
-    font_row "..#...#."
+    font_row "...#...#"
     font_row "........"
-    font_row "#...#..."
+    font_row ".#...#.."
 
 /* ============================================================================
  * Uninitialized Data (.bss): Backing-Store Framebuffer & Small State
