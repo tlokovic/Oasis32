@@ -41,6 +41,12 @@
 #define PAT_PIN                 10          /* 16x16 Pin flag (post + triangle) */
 #define SPRITE_PAT_TOTAL        11          /* 8 brushes + crosshair + tee + pin */
 
+#define CLOUD_GLYPH_0           0xF2
+#define CLOUD_GLYPH_1           0xF3
+#define CLOUD_GLYPH_2           0xF4
+#define CLOUD_GLYPH_3           0xF5
+#define CLOUD_GLYPH_COUNT       4
+
 #define TEE_BALL_SPAWN_DY       18          /* Ball spawns 18 px above tee_y */
 #define STATUS_TIMEOUT_FRAMES   90          /* Auto-clear "Saved" after 1.5 s */
 
@@ -99,6 +105,21 @@
         .set _b_bit, _b_bit << 1
     .endr
     .hword _b_val
+.endm
+
+/* Assemble-time 8-pixel ASCII-art glyph row encoder (char 0 -> bit 0 LSB):
+ *   '#' = set bit (1)
+ *   '.' = clear bit (0) */
+.macro font_row str
+    .set _f_val, 0
+    .set _f_bit, 1
+    .irpc _c, "\str"
+        .ifc "\_c", "#"
+            .set _f_val, _f_val | _f_bit
+        .endif
+        .set _f_bit, _f_bit << 1
+    .endr
+    .byte _f_val
 .endm
 
 /* ============================================================================
@@ -329,6 +350,9 @@ _start:
 
     /* 4. Load 8 brush + crosshair + tee + pin patterns into SPRITE_PAT[0..10] */
     call    init_brush_patterns
+
+    /* 4b. Load cloud glyph patterns into VIDEO_FONT_RAM[CLOUD_GLYPH_0..3] */
+    call    init_cloud_glyphs
 
     /* 5. Clear text overlay and hide blinking hardware cursor */
     li      a7, BIOS_TEXT_CLEAR
@@ -1348,6 +1372,26 @@ init_brush_patterns:
     bnez    t2, .Lpat_loop
     ret
 .size init_brush_patterns, . - init_brush_patterns
+
+/* ============================================================================
+ * init_cloud_glyphs()
+ *   Copies cloud_pat_0..3 (4 x 8 B = 32 B) from .rodata into active font RAM
+ *   at glyphs CLOUD_GLYPH_0..CLOUD_GLYPH_3 (0xF2..0xF5).
+ * ============================================================================ */
+.type init_cloud_glyphs, @function
+init_cloud_glyphs:
+    la      t0, cloud_pat_0
+    li      t1, VIDEO_FONT_RAM_BASE + (CLOUD_GLYPH_0 * VIDEO_FONT_GLYPH_HEIGHT)
+    li      t2, (CLOUD_GLYPH_COUNT * VIDEO_FONT_GLYPH_HEIGHT) / 4
+1:
+    lw      t3, 0(t0)
+    sw      t3, 0(t1)
+    addi    t0, t0, 4
+    addi    t1, t1, 4
+    addi    t2, t2, -1
+    bnez    t2, 1b
+    ret
+.size init_cloud_glyphs, . - init_cloud_glyphs
 
 /* ============================================================================
  * fmt_i32_pad(a0 = val, a1 = dst, a2 = min_width) -> a0 = next_dst
@@ -2552,6 +2596,52 @@ brush_bitmaps:
     brush_row ".......#........"
     brush_row ".......#........"
     brush_row ".....#####......"
+
+/* 8x8 cloud glyph patterns copied to VIDEO_FONT_RAM[CLOUD_GLYPH_0..3] */
+.balign 4
+cloud_pat_0:
+    /* CLOUD_GLYPH_0 (0xF2) */
+    font_row "#...#..."
+    font_row "........"
+    font_row "..#...#."
+    font_row "........"
+    font_row "#...#..."
+    font_row "........"
+    font_row "..#...#."
+    font_row "........"
+
+cloud_pat_1:
+    /* CLOUD_GLYPH_1 (0xF3) */
+    font_row "..#...#."
+    font_row "........"
+    font_row "#...#..."
+    font_row "........"
+    font_row "..#...#."
+    font_row "........"
+    font_row "#...#..."
+    font_row "........"
+
+cloud_pat_2:
+    /* CLOUD_GLYPH_2 (0xF4) */
+    font_row "........"
+    font_row "#...#..."
+    font_row "........"
+    font_row "..#...#."
+    font_row "........"
+    font_row "#...#..."
+    font_row "........"
+    font_row "..#...#."
+
+cloud_pat_3:
+    /* CLOUD_GLYPH_3 (0xF5) */
+    font_row "........"
+    font_row "..#...#."
+    font_row "........"
+    font_row "#...#..."
+    font_row "........"
+    font_row "..#...#."
+    font_row "........"
+    font_row "#...#..."
 
 /* ============================================================================
  * Uninitialized Data (.bss): Backing-Store Framebuffer & Small State
