@@ -68,6 +68,16 @@ draw_hline:
     slli    t3, t3, 2
     add     t3, t0, t3                  /* t3 = last word addr */
 
+    /* Dispatch once per scanline on ctx->blend (unknown falls back to OPAQUE) */
+    lw      t0, DRAW_CTX_OFF_BLEND(a0)
+    li      t6, DRAW_BLEND_OR
+    beq     t0, t6, .Ldh_or
+    li      t6, DRAW_BLEND_XOR
+    beq     t0, t6, .Ldh_xor
+
+    /* ------------------------------------------------------------------------
+     * DRAW_BLEND_OPAQUE: dst = (dst & ~mask) | (pat32 & mask)
+     * ------------------------------------------------------------------------ */
     beq     t2, t3, .Ldh_single_word
 
     /* Multi-word span: masked first word */
@@ -100,6 +110,78 @@ draw_hline:
     lw      t6, 0(t2)
     xor     t0, t6, t1
     and     t0, t0, t4
+    xor     t6, t6, t0
+    sw      t6, 0(t2)
+    ret
+
+    /* ------------------------------------------------------------------------
+     * DRAW_BLEND_OR: dst |= (pat32 & mask)
+     * ------------------------------------------------------------------------ */
+.Ldh_or:
+    beqz    t1, .Ldh_ret
+    beq     t2, t3, .Ldh_or_single
+
+    and     t0, t1, t4
+    lw      t6, 0(t2)
+    or      t6, t6, t0
+    sw      t6, 0(t2)
+
+    addi    t2, t2, 4
+    bgeu    t2, t3, .Ldh_or_last
+.Ldh_or_interior:
+    lw      t6, 0(t2)
+    or      t6, t6, t1
+    sw      t6, 0(t2)
+    addi    t2, t2, 4
+    bltu    t2, t3, .Ldh_or_interior
+
+.Ldh_or_last:
+    and     t0, t1, t5
+    lw      t6, 0(t3)
+    or      t6, t6, t0
+    sw      t6, 0(t3)
+    ret
+
+.Ldh_or_single:
+    and     t4, t4, t5
+    and     t0, t1, t4
+    lw      t6, 0(t2)
+    or      t6, t6, t0
+    sw      t6, 0(t2)
+    ret
+
+    /* ------------------------------------------------------------------------
+     * DRAW_BLEND_XOR: dst ^= (pat32 & mask)
+     * ------------------------------------------------------------------------ */
+.Ldh_xor:
+    beqz    t1, .Ldh_ret
+    beq     t2, t3, .Ldh_xor_single
+
+    and     t0, t1, t4
+    lw      t6, 0(t2)
+    xor     t6, t6, t0
+    sw      t6, 0(t2)
+
+    addi    t2, t2, 4
+    bgeu    t2, t3, .Ldh_xor_last
+.Ldh_xor_interior:
+    lw      t6, 0(t2)
+    xor     t6, t6, t1
+    sw      t6, 0(t2)
+    addi    t2, t2, 4
+    bltu    t2, t3, .Ldh_xor_interior
+
+.Ldh_xor_last:
+    and     t0, t1, t5
+    lw      t6, 0(t3)
+    xor     t6, t6, t0
+    sw      t6, 0(t3)
+    ret
+
+.Ldh_xor_single:
+    and     t4, t4, t5
+    and     t0, t1, t4
+    lw      t6, 0(t2)
     xor     t6, t6, t0
     sw      t6, 0(t2)
 

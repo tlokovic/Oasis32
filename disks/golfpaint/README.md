@@ -19,7 +19,7 @@ The implementation separates pure collision/physics/codec logic from video/input
 | `*_test.S` (`sprite_fb_repulsion`, `ball_physics`, `gfp_format`) | Tier 1 RAM unit tests | Linked into `disks/test_suite` |
 
 ### Why a Backing-Store Framebuffer Is Required
-All terrain drawing (Paint/Erase) modifies a `38,400`-byte `.bss` backing store (`backing_fb`), never live `VIDEO_FRAMEBUF_BASE`. `ball_physics` queries `backing_fb`, which is blitted to `VIDEO_FRAMEBUF_BASE` after `BIOS_VIDEO_WAIT_VSYNC` before drawing any transient overlays (the dotted aim line in `PLAY`/`TEST` or the dotted Left-Shift straight-line guide in `EDIT`). Transient overlays therefore never interfere with collision sensing.
+All terrain drawing (Paint/Erase) modifies a `38,400`-byte `.bss` backing store (`backing_fb`), never live `VIDEO_FRAMEBUF_BASE`. `ball_physics` queries `backing_fb`, which is blitted to `VIDEO_FRAMEBUF_BASE` after `BIOS_VIDEO_WAIT_VSYNC` before drawing any transient overlays (the solid XOR aim line in `PLAY`/`TEST` or the dotted XOR Left-Shift straight-line guide in `EDIT`). Transient overlays therefore never interfere with collision sensing.
 
 ---
 
@@ -324,7 +324,7 @@ ball_step_frame(state, masks, fb, w, h) -> max_bounce_impact:
 - **`S`** saves the full 38,440 B `.gfp` from any mode (displaying `" SAVING "` centered during SD I/O and a 1.5 s `"Saved"` confirmation).
 
 ### Three Modes (Cycled with `M`)
-- **`PLAY`:** Crosshair cursor (Sprite 0), ball (Sprite 1), Tee sign (Sprite 2), Pin flag (Sprite 3). If Tee or Pin is undefined, displays an error until you press `M` or `ESC`. Otherwise spawns the ball 18 px above `tee_y`; while sleeping, draws a dotted aim line (`DRAW_GLYPH_DITHER25`) from ball to crosshair and left-click hits (`+1` Stroke). Minimal row-58 HUD: `Par: X  Strokes: Y  Best: Z` (`?` when 0). Contacting the Pin (`|bx - pin_x| <= 8`, `pin_y - 16 <= by <= pin_y + 4`) plays the victory tune, updates `Best` (persisting to disk after the tune iff `file_exists && !dirty`), and shows `` `r` to restart ``. `R` restarts anytime; `ESC` quits immediately to DOS.
+- **`PLAY`:** Crosshair cursor (Sprite 0), ball (Sprite 1), Tee sign (Sprite 2), Pin flag (Sprite 3). If Tee or Pin is undefined, displays an error until you press `M` or `ESC`. Otherwise spawns the ball 18 px above `tee_y`; while sleeping, draws a solid XOR aim line (`DRAW_GLYPH_WHITE` + `DRAW_BLEND_XOR`) from ball to crosshair and left-click hits (`+1` Stroke). Minimal row-58 HUD: `Par: X  Strokes: Y  Best: Z` (`?` when 0). Contacting the Pin (`|bx - pin_x| <= 8`, `pin_y - 16 <= by <= pin_y + 4`) plays the victory tune, updates `Best` (persisting to disk after the tune iff `file_exists && !dirty`), and shows `` `r` to restart ``. `R` restarts anytime; `ESC` quits immediately to DOS.
 - **`EDIT`:** Brush cursor (Sprite 0); **left-click/drag paints**, **right-click/drag erases**; `LShift` previews a dotted guide line (`DRAW_GLYPH_DITHER25`) and `LShift` + click draws/erases a straight line from the last stroke point; scroll wheel resizes brush (`2×2..16×16`). `T` places Tee, `P` places Pin, `+`/`-` adjust `Par`, `Backspace` clears to 2 px border. Any edit other than `Par` clears `Best` to `0` and marks dirty (`Par` marks dirty without clearing `Best`). `ESC` prompts `Unsaved changes! Save? (y/n, Esc=cancel)` when dirty.
 - **`TEST`:** Same crosshair/aim-line/left-click hit physics and `R` restart as `PLAY`, plus `D` to drop ball at cursor; does not track `Strokes` or update `Best`.
 

@@ -473,7 +473,134 @@ test_draw_unit:
     blt     s1, t0, .Ldt_wdiag_chk
 
     /* ------------------------------------------------------------------------
-     * 7. Verify buffer canaries (zero out-of-bounds writes)
+     * 7. Blend modes: DRAW_BLEND_OR & DRAW_BLEND_XOR (hline, thin & wide line)
+     * ------------------------------------------------------------------------ */
+    /* 7a. draw_hline OR: checkerboard (0x05) over solid white (80 px) keeps 80;
+     *     black (0x00) OR over white keeps 80. */
+    call    draw_test_clear_fb
+    li      t0, DRAW_BLEND_OPAQUE
+    sw      t0, DRAW_CTX_OFF_BLEND(s0)
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 90
+    li      a3, 12
+    li      a4, 0xDB
+    TEST_CALL draw_hline
+
+    li      t0, DRAW_BLEND_OR
+    sw      t0, DRAW_CTX_OFF_BLEND(s0)
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 90
+    li      a3, 12
+    li      a4, 0x05
+    TEST_CALL draw_hline
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 90
+    li      a3, 12
+    li      a4, 0x00
+    TEST_CALL draw_hline
+    call    draw_test_count_pixels
+    TEST_ASSERT_EQ_IMM a0, 80, lbl_blend_or_hl
+
+    /* 7b. draw_hline XOR: checkerboard over 80 white px leaves 40;
+     *     second XOR with checkerboard restores 80; XOR with 0xDB clears to 0. */
+    li      t0, DRAW_BLEND_XOR
+    sw      t0, DRAW_CTX_OFF_BLEND(s0)
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 90
+    li      a3, 12
+    li      a4, 0x05
+    TEST_CALL draw_hline
+    call    draw_test_count_pixels
+    TEST_ASSERT_EQ_IMM a0, 40, lbl_blend_xor_hl1
+
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 90
+    li      a3, 12
+    li      a4, 0x05
+    TEST_CALL draw_hline
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 90
+    li      a3, 12
+    li      a4, 0xDB
+    TEST_CALL draw_hline
+    call    draw_test_count_pixels
+    TEST_ASSERT_EQ_IMM a0, 0, lbl_blend_xor_hl2
+
+    /* 7c. Thin draw_line OR & XOR:
+     *     OR with 0x05 on empty fb sets half of 20 px = 10;
+     *     XOR with 0xDB twice over 20-px line cancels back to 10 (restores). */
+    call    draw_test_clear_fb
+    li      t0, DRAW_BLEND_OR
+    sw      t0, DRAW_CTX_OFF_BLEND(s0)
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 20
+    li      a3, 29
+    li      a4, 20
+    li      a5, 1
+    li      a6, 0x05
+    TEST_CALL draw_line
+    call    draw_test_count_pixels
+    TEST_ASSERT_EQ_IMM a0, 10, lbl_blend_or_thin
+
+    li      t0, DRAW_BLEND_XOR
+    sw      t0, DRAW_CTX_OFF_BLEND(s0)
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 20
+    li      a3, 29
+    li      a4, 20
+    li      a5, 1
+    li      a6, 0xDB
+    TEST_CALL draw_line
+    call    draw_test_count_pixels
+    TEST_ASSERT_EQ_IMM a0, 10, lbl_blend_xor_thin1
+
+    mv      a0, s0
+    li      a1, 10
+    li      a2, 20
+    li      a3, 29
+    li      a4, 20
+    li      a5, 1
+    li      a6, 0xDB
+    TEST_CALL draw_line
+    call    draw_test_count_pixels
+    TEST_ASSERT_EQ_IMM a0, 10, lbl_blend_xor_thin2
+
+    /* 7d. Wide diagonal draw_line XOR (2 triangles): draw twice -> 0 pixels */
+    call    draw_test_clear_fb
+    li      t0, DRAW_BLEND_XOR
+    sw      t0, DRAW_CTX_OFF_BLEND(s0)
+    mv      a0, s0
+    li      a1, 20
+    li      a2, 20
+    li      a3, 60
+    li      a4, 50
+    li      a5, 4
+    li      a6, 0xDB
+    TEST_CALL draw_line
+    mv      a0, s0
+    li      a1, 20
+    li      a2, 20
+    li      a3, 60
+    li      a4, 50
+    li      a5, 4
+    li      a6, 0xDB
+    TEST_CALL draw_line
+    call    draw_test_count_pixels
+    TEST_ASSERT_EQ_IMM a0, 0, lbl_blend_xor_wide
+
+    li      t0, DRAW_BLEND_OPAQUE
+    sw      t0, DRAW_CTX_OFF_BLEND(s0)
+
+    /* ------------------------------------------------------------------------
+     * 8. Verify buffer canaries (zero out-of-bounds writes)
      * ------------------------------------------------------------------------ */
     la      a0, draw_test_fb
     li      a1, DRAW_FB_SIZE
@@ -551,5 +678,12 @@ lbl_line_wide_zero: .asciz "draw_line_wide_zero"
 lbl_line_wide_h3:   .asciz "draw_line_wide_h3"
 lbl_line_wide_v3:   .asciz "draw_line_wide_v3"
 lbl_line_wide_diag: .asciz "draw_line_wide_diag"
+lbl_blend_or_hl:    .asciz "draw_blend_or_hl"
+lbl_blend_xor_hl1:  .asciz "draw_blend_xor_hl1"
+lbl_blend_xor_hl2:  .asciz "draw_blend_xor_hl2"
+lbl_blend_or_thin:  .asciz "draw_blend_or_thin"
+lbl_blend_xor_thin1:.asciz "draw_blend_xor_thin1"
+lbl_blend_xor_thin2:.asciz "draw_blend_xor_thin2"
+lbl_blend_xor_wide: .asciz "draw_blend_xor_wide"
 lbl_canary_fb:      .asciz "draw_canary_fb"
 lbl_canary_font:    .asciz "draw_canary_font"

@@ -841,7 +841,7 @@ main_loop:
     mv      a3, s0                          /* cursor X */
     mv      a4, s1                          /* cursor Y */
     li      a5, 1                           /* width = 1 */
-    li      a6, DRAW_GLYPH_DITHER25
+    li      a6, DRAW_GLYPH_WHITE            /* solid XOR aim line */
     call    draw_line
 
 .Lskip_guide_draw:
@@ -2272,6 +2272,7 @@ draw_brush_line:
 ctx_live_fb:
     .word   VIDEO_FRAMEBUF_BASE
     .word   VIDEO_FONT_RAM_BASE
+    .word   DRAW_BLEND_XOR
 
 ball_masks_tbl:
     .word   brush_bitmaps + (BALL_BRUSH_IDX * 32)

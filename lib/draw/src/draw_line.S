@@ -157,14 +157,20 @@ draw_line:
      * Thin line (width == 1): inclusive patterned integer Bresenham (leaf)
      * ------------------------------------------------------------------------ */
 .Ldl_thin:
-    addi    sp, sp, -16
-    sw      s0, 12(sp)
-    sw      s1, 8(sp)
-    sw      s2, 4(sp)
-    sw      s3, 0(sp)
+    addi    sp, sp, -32
+    sw      s0, 28(sp)
+    sw      s1, 24(sp)
+    sw      s2, 20(sp)
+    sw      s3, 16(sp)
+    sw      s4, 12(sp)
 
     lw      s0, DRAW_CTX_OFF_FB(a0)     /* fb_base */
     lw      s1, DRAW_CTX_OFF_FONT(a0)   /* font_base */
+    lw      s4, DRAW_CTX_OFF_BLEND(a0)  /* blend mode (0=OPAQUE, 1=OR, 2=XOR) */
+    li      t0, DRAW_BLEND_XOR
+    bleu    s4, t0, 1f
+    li      s4, DRAW_BLEND_OPAQUE       /* unknown falls back to OPAQUE */
+1:
     andi    t0, a6, 0xFF
     slli    t0, t0, 3
     add     s1, s1, t0                  /* font_glyph_base = font + (g&0xFF)*8 */
@@ -204,16 +210,32 @@ draw_line:
     sll     t2, t2, t1                  /* bit_mask = 1 << (x & 7) */
     and     t0, t0, t2                  /* pat_bit */
 
-    /* Opaque overwrite in fb_base[y*80 + (x>>3)] */
+    /* For OR/XOR, pat_bit == 0 is a no-op -> skip mul + load + store */
+    beqz    s4, .Ldl_thin_addr
+    beqz    t0, .Ldl_thin_step
+
+.Ldl_thin_addr:
     li      t3, DRAW_STRIDE_BYTES
     mul     t3, a2, t3
     srli    t4, a1, 3
     add     t3, t3, t4
     add     t3, s0, t3
     lbu     t4, 0(t3)
+
+    li      t5, DRAW_BLEND_OR
+    beq     s4, t5, .Ldl_thin_or
+    li      t5, DRAW_BLEND_XOR
+    beq     s4, t5, .Ldl_thin_xor
+
+    /* OPAQUE: (dst & ~bit_mask) | pat_bit */
     not     t5, t2
     and     t4, t4, t5
+.Ldl_thin_or:
     or      t4, t4, t0
+    j       .Ldl_thin_store
+.Ldl_thin_xor:
+    xor     t4, t4, t0
+.Ldl_thin_store:
     sb      t4, 0(t3)
 
 .Ldl_thin_step:
@@ -231,11 +253,12 @@ draw_line:
     j       .Ldl_thin_loop
 
 .Ldl_thin_done:
-    lw      s3, 0(sp)
-    lw      s2, 4(sp)
-    lw      s1, 8(sp)
-    lw      s0, 12(sp)
-    addi    sp, sp, 16
+    lw      s4, 12(sp)
+    lw      s3, 16(sp)
+    lw      s2, 20(sp)
+    lw      s1, 24(sp)
+    lw      s0, 28(sp)
+    addi    sp, sp, 32
 .Ldl_ret:
     ret
 .size draw_line, . - draw_line

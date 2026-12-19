@@ -14,14 +14,24 @@ See `help video` for the 640x480 1bpp framebuffer and FONT_RAM bit layouts.
 1. DRAWING CONTEXT (`draw_ctx`)
 -------------------------------
 
-Callers pass a 4-byte-aligned 8-byte `draw_ctx` in `a0`:
+Callers pass a 4-byte-aligned 12-byte `draw_ctx` in `a0`:
 
-  Offset  Constant           Size  Field
-  ------  -----------------  ----  -----------------------------------------
-  +0x00   DRAW_CTX_OFF_FB    4 B   fb_base   (4-byte aligned, 38,400 B)
-  +0x04   DRAW_CTX_OFF_FONT  4 B   font_base (2,048 B, 256 x 8 B glyphs)
+  Offset  Constant            Size  Field
+  ------  ------------------  ----  -----------------------------------------
+  +0x00   DRAW_CTX_OFF_FB     4 B   fb_base   (4-byte aligned, 38,400 B)
+  +0x04   DRAW_CTX_OFF_FONT   4 B   font_base (2,048 B, 256 x 8 B glyphs)
+  +0x08   DRAW_CTX_OFF_BLEND  4 B   blend     (DRAW_BLEND_*, default 0)
 
-  DRAW_CTX_SIZE = 8
+  DRAW_CTX_SIZE = 12
+
+Blend mode constants (matching `SPRITE_BLEND_*` values):
+  DRAW_BLEND_OPAQUE (0)   dst = pat          (overwrite, default)
+  DRAW_BLEND_OR     (1)   dst = dst | pat    (set lit pattern bits only)
+  DRAW_BLEND_XOR    (2)   dst = dst ^ pat    (invert lit pattern bits)
+
+Unknown `blend` values fall back to `DRAW_BLEND_OPAQUE`. `draw_hline`,
+`draw_rectfill`, `draw_trifill`, and `draw_line` honor `ctx->blend`;
+`draw_pixel` is always opaque.
 
 For live video output, populate `fb_base = VIDEO_FRAMEBUF_BASE` (0x2007_2000)
 and `font_base = VIDEO_FONT_RAM_BASE` (0x2007_B600). Any 4-byte-aligned
@@ -36,8 +46,9 @@ rendering or unit tests.
   `FRAMEBUF` and `FONT_RAM` (`help video`).
 - Screen-aligned 8x8 glyph patterns: `glyph` is masked with `& 0xFF` and
   indexes `font_base[(glyph & 0xFF) * 8 + (y & 7)]` once per scanline. Writes
-  are opaque overwrites (`dst = (dst & ~mask) | (pat & mask)`), replicating
-  the 8-bit row byte across 32-bit interior words (`pat * 0x01010101`).
+  combine the pattern with existing pixels using `ctx->blend` (`OPAQUE`,
+  `OR`, or `XOR`), replicating the 8-bit row byte across 32-bit interior
+  words (`pat * 0x01010101`).
   Convenience CP437 constants in `draw.h`:
     DRAW_GLYPH_BLACK    (0x00)   DRAW_GLYPH_WHITE    (0xDB)
     DRAW_GLYPH_DITHER25 (0xB0)   DRAW_GLYPH_DITHER50 (0xB1)

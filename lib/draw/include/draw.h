@@ -8,10 +8,14 @@
  * screen-aligned 8x8 glyph fill patterns. Zero BIOS/DOS dependencies and zero
  * `.data`/`.bss`.
  *
- * All public functions take a 4-byte-aligned 8-byte caller-owned `draw_ctx`
+ * All public functions take a 4-byte-aligned 12-byte caller-owned `draw_ctx`
  * pointer in `a0`:
  *   +0x00  fb_base    (4-byte aligned, 38,400 B, 640x480 1bpp LSB-left)
  *   +0x04  font_base  (2,048 B, 256 x 8 B glyph-major, LSB-left)
+ *   +0x08  blend      (DRAW_BLEND_OPAQUE=0, DRAW_BLEND_OR=1, DRAW_BLEND_XOR=2)
+ *
+ * `draw_pixel` is always opaque (explicit `on = 0|1`); `draw_hline`,
+ * `draw_rectfill`, `draw_trifill`, and `draw_line` honor `ctx->blend`.
  *
  * Documented safe signed coordinate range: [DRAW_COORD_MIN, DRAW_COORD_MAX]
  * ([-16384, 16383]). All coordinates clip silently to [0..639] x [0..479].
@@ -34,11 +38,21 @@
 #define OASIS32_LIB_DRAW_H
 
 /* ----------------------------------------------------------------------------
- * Drawing Context Layout (`draw_ctx`, 8 bytes, 4-byte aligned)
+ * Drawing Context Layout (`draw_ctx`, 12 bytes, 4-byte aligned)
  * ---------------------------------------------------------------------------- */
 #define DRAW_CTX_OFF_FB             0       /* uint32_t fb_base (4-byte aligned) */
 #define DRAW_CTX_OFF_FONT           4       /* uint32_t font_base (2,048 B) */
-#define DRAW_CTX_SIZE               8
+#define DRAW_CTX_OFF_BLEND          8       /* uint32_t blend (DRAW_BLEND_*) */
+#define DRAW_CTX_SIZE               12
+
+/* ----------------------------------------------------------------------------
+ * Blend Modes (stored in `draw_ctx + DRAW_CTX_OFF_BLEND`)
+ *   Values match SPRITE_BLEND_* (0=OPAQUE, 1=OR, 2=XOR); unknown values fall
+ *   back to DRAW_BLEND_OPAQUE.
+ * ---------------------------------------------------------------------------- */
+#define DRAW_BLEND_OPAQUE           0       /* dst = pat (overwrite) */
+#define DRAW_BLEND_OR               1       /* dst = dst | pat */
+#define DRAW_BLEND_XOR              2       /* dst = dst ^ pat */
 
 /* ----------------------------------------------------------------------------
  * Framebuffer & Font Geometry Constants
