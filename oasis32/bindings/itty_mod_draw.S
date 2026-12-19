@@ -42,6 +42,7 @@ _imod_hdr:
 _draw_ctx:
     .word   VIDEO_FRAMEBUF_BASE
     .word   VIDEO_FONT_RAM_BASE
+    .word   DRAW_BLEND_OPAQUE
 
 /* ----------------------------------------------------------------------------
  * Internal leaf validators:
