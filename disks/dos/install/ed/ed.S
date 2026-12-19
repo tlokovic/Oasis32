@@ -19,17 +19,22 @@
  *   - Row  59    : 1-row command prompt (`> `)
  *
  * Controls:
- *   Tap Left Ctrl           : Toggle focus between edit viewport & command bar
- *   Esc                     : Quit if clean (from either panel)
  *   Edit Window:
+ *     Caps Lock             : Focus command bar (no-op while in command bar)
+ *     Esc                   : Quit if clean
  *     Printable / Enter/Tab : Insert at cursor (replaces active selection)
  *     Backspace / Delete    : Delete char before / at cursor (or selection)
  *     Arrows / Home / End   : Move cursor (hold Shift to start/extend selection)
  *     Page Up / Page Down   : Move cursor +/- 29 lines (Shift extends selection)
  *     Ctrl+Arrows           : Scroll viewport +/- 1 row/col (Shift: +/- 8)
+ *     Ctrl+S                : Save file immediately
+ *     Ctrl+C / Ctrl+X / V   : Copy / Cut selection to clipboard / Paste
+ *     Ctrl+Z / Ctrl+Y       : Undo / Redo (snaps cursor to `out_curspos`)
+ *     Ctrl+L                : Open modal directory browser (like bare `ls`)
  *     Alt+Left / Alt+Right  : Undo / Redo (snaps cursor to `out_curspos`)
  *     Alt+Up / Alt+Down     : Previous / Next search match
  *   Command Bar (`> `):
+ *     Esc                   : Exit command bar (return focus to edit viewport)
  *     Up / Down             : Recall command history (non-wrapping, keeps draft)
  *     s                     : Save file
  *     rev                   : Revert file from disk (or clear if new)
@@ -293,22 +298,23 @@ _start:
     li      a7, BIOS_KEYBOARD_READ
     ecall
 
-    /* Feed every event (press & release) to focus-toggle detector */
+    /* Feed every event (press & release) to command-bar focus detector */
     mv      a1, a0
     la      a0, ed_lctrl_state
     call    ed_focus_feed
     beqz    a0, .Lmain_loop                     /* ED_LCTRL_ACT_NONE */
 
     li      t0, ED_LCTRL_ACT_TOGGLE
-    beq     a0, t0, .Lact_toggle_focus
+    beq     a0, t0, .Lact_enter_cmd
 
     li      t0, ED_LCTRL_ACT_TOGGLE_AND_EV
     bne     a0, t0, .Ldispatch_event
 
-    /* Rollover: toggle focus first, then dispatch stripped event in a1 */
+    /* Rollover: enter command bar if in edit window, then dispatch event in a1 */
     la      t0, ed_focus
     lw      t1, 0(t0)
-    xori    t1, t1, 1
+    bnez    t1, .Ldispatch_event
+    li      t1, ED_FOCUS_CMD
     sw      t1, 0(t0)
     li      s0, 1                               /* force redraw (focus changed) */
     j       .Ldispatch_ev_with_s0
@@ -333,13 +339,7 @@ _start:
     la      t0, ed_status_msg
     lw      t1, 0(t0)
     sw      zero, 0(t0)
-    or      s0, s0, t1                          /* redraw if focus toggled OR msg cleared */
-
-    /* Immediate quit shortcut from either panel (disabled if KEY_NONE) */
-#if ED_KEY_QUIT_SHORTCUT != KEY_NONE
-    li      t0, ED_KEY_QUIT_SHORTCUT
-    beq     s2, t0, .Lact_esc_quit
-#endif
+    or      s0, s0, t1                          /* redraw if focus changed OR msg cleared */
 
     /* Dispatch by active panel focus */
     la      t0, ed_focus
@@ -364,12 +364,13 @@ _start:
     sw      t0, 0(t1)
     j       .Lcmd_ok_focus
 
-.Lact_toggle_focus:
-    la      t0, ed_status_msg
-    sw      zero, 0(t0)
+.Lact_enter_cmd:
     la      t0, ed_focus
     lw      t1, 0(t0)
-    xori    t1, t1, 1
+    bnez    t1, .Lmain_loop                     /* no-op while already in command bar */
+    la      t2, ed_status_msg
+    sw      zero, 0(t2)
+    li      t1, ED_FOCUS_CMD
     sw      t1, 0(t0)
     j       .Lredraw
 
@@ -377,6 +378,8 @@ _start:
  * Command-Bar Input Dispatch (`ed_focus == ED_FOCUS_CMD`)
  * ============================================================================ */
 .Lcmd_dispatch:
+    li      t0, KEY_ESC
+    beq     s2, t0, .Lcmd_exit
     li      t0, KEY_ENTER
     beq     s2, t0, .Lcmd_exec
     li      t0, KEY_KP_ENTER
@@ -410,6 +413,11 @@ _start:
     mv      a1, a0
     la      a0, ed_cmd
     call    ed_cmd_insert
+    j       .Lredraw
+
+.Lcmd_exit:
+    la      t0, ed_focus
+    sw      zero, 0(t0)                         /* return focus to edit viewport */
     j       .Lredraw
 
 .Lcmd_bs:
@@ -514,25 +522,7 @@ _start:
     j       .Lcmd_ok_focus
 
 .Lcmd_do_save:
-    la      t0, ed_readonly
-    lw      t0, 0(t0)
-    bnez    t0, .Lcmd_readonly
-    call    ed_save_file
-    bltz    a0, .Lcmd_save_fail
-    la      t0, ed_dirty
-    sw      zero, 0(t0)
-    li      t0, 1
-    la      t1, ed_file_exists
-    sw      t0, 0(t1)
-    la      t0, str_msg_saved
-    la      t1, ed_status_msg
-    sw      t0, 0(t1)
-    j       .Lcmd_ok_focus
-
-.Lcmd_save_fail:
-    la      t0, str_msg_save_fail
-    la      t1, ed_status_msg
-    sw      t0, 0(t1)
+    call    ed_save_action
     j       .Lcmd_ok_focus
 
 .Lcmd_do_revert:
@@ -665,6 +655,12 @@ _start:
  * Edit-Window Input Dispatch (`ed_focus == ED_FOCUS_EDIT`)
  * ============================================================================ */
 .Ledit_dispatch:
+    /* Immediate quit shortcut from edit viewport (disabled if KEY_NONE) */
+#if ED_KEY_QUIT_SHORTCUT != KEY_NONE
+    li      t0, ED_KEY_QUIT_SHORTCUT
+    beq     s2, t0, .Lact_esc_quit
+#endif
+
     /* Check Alt-action chords (Undo / Redo / Prev Match / Next Match) */
     andi    t0, s3, ED_MOD_ALT_ACTION
     beqz    t0, .Lchk_ctrl
@@ -680,8 +676,8 @@ _start:
     j       .Lmaybe_redraw
 
 .Lchk_ctrl:
-    /* Check viewport scroll chords (without moving logical cursor) */
-    andi    t0, s3, ED_MOD_SCROLL
+    /* Check viewport scroll chords and edit-window Ctrl shortcuts */
+    andi    t0, s3, ED_MOD_CTRL_ACTION
     beqz    t0, .Lchk_special
 
     li      t1, ED_KEY_SCROLL_UP
@@ -692,6 +688,21 @@ _start:
     beq     s2, t1, .Lact_scroll_left
     li      t1, ED_KEY_SCROLL_RIGHT
     beq     s2, t1, .Lact_scroll_right
+
+    li      t1, ED_KEY_SAVE
+    beq     s2, t1, .Lact_save
+    li      t1, ED_KEY_COPY
+    beq     s2, t1, .Lact_copy
+    li      t1, ED_KEY_CUT
+    beq     s2, t1, .Lact_cut
+    li      t1, ED_KEY_PASTE
+    beq     s2, t1, .Lact_paste
+    li      t1, ED_KEY_UNDO_CTRL
+    beq     s2, t1, .Lact_undo
+    li      t1, ED_KEY_REDO_CTRL
+    beq     s2, t1, .Lact_redo
+    li      t1, ED_KEY_LS
+    beq     s2, t1, .Lact_ls
     j       .Lmaybe_redraw
 
 .Lchk_special:
@@ -963,6 +974,34 @@ _start:
     mv      a1, s2
     call    ed_view_set_cursor
     j       .Lensure_and_redraw
+
+.Lact_save:
+    call    ed_save_action
+    j       .Lredraw
+
+.Lact_copy:
+    call    ed_copy_sel
+    j       .Lredraw
+
+.Lact_cut:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lact_readonly
+    call    ed_cut_sel
+    j       .Lredraw
+
+.Lact_paste:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    bnez    t0, .Lact_readonly
+    call    ed_paste_clip
+    j       .Lredraw
+
+.Lact_ls:
+    li      a0, 0
+    call    ed_ls_cmd
+    bgtz    a0, .Lquit_ok                       /* 1 = switched file */
+    j       .Lredraw
 
 .Lact_find_prev:
     call    ed_find_prev
@@ -1917,6 +1956,46 @@ ed_render:
     addi    sp, sp, 32
     ret
 .size ed_render, . - ed_render
+
+
+/* ============================================================================
+ * ed_save_action() -> (void)
+ * ============================================================================
+ * Shared save handler for command-bar `s` and edit-window `Ctrl+S`.
+ * Checks `--readonly`, writes buffer via `ed_save_file`, updates `ed_dirty`
+ * and `ed_file_exists`, and sets `ed_status_msg`.
+ * ============================================================================ */
+.section .text.ed_save_action, "ax", @progbits
+.type   ed_save_action, @function
+ed_save_action:
+    la      t0, ed_readonly
+    lw      t0, 0(t0)
+    beqz    t0, 1f
+    la      t0, str_msg_readonly
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    ret
+1:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    call    ed_save_file
+    bltz    a0, 2f
+    la      t0, ed_dirty
+    sw      zero, 0(t0)
+    li      t0, 1
+    la      t1, ed_file_exists
+    sw      t0, 0(t1)
+    la      t0, str_msg_saved
+    j       3f
+2:
+    la      t0, str_msg_save_fail
+3:
+    la      t1, ed_status_msg
+    sw      t0, 0(t1)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size ed_save_action, . - ed_save_action
 
 
 /* ============================================================================

@@ -45,11 +45,11 @@ INTERFACE
   temporary command feedback cleared on the next keypress.
 - Row 59: Single-row command bar (`> `).
 
-Tap Left Ctrl (press and release without holding it as a chord) to toggle
-focus between the edit viewport and the command bar. Pressing Enter in the
-command bar executes the command and returns focus to the edit viewport.
+Press Caps Lock in the edit viewport to move focus to the command bar. While
+in the command bar, Caps Lock is a no-op; press Esc to return to the edit
+viewport, or Enter to execute the command and return to the edit viewport.
 Partial command-bar input and history browsing state are preserved if you
-toggle focus away before pressing Enter.
+exit the command bar with Esc before pressing Enter.
 
 EDIT CONTROLS
 -------------
@@ -60,11 +60,15 @@ EDIT CONTROLS
   Shift + Navigation       Start or extend selection
   Ctrl + Arrows            Scroll viewport 1 row/col without moving cursor
   Shift + Ctrl + Arrows    Scroll viewport 8 rows/cols without moving cursor
+  Ctrl + S                 Save buffer to <file> immediately
+  Ctrl + C / X / V         Copy / Cut selection to `/tmp/clipboard`, Paste
+  Ctrl + Z / Y             Undo / Redo (restores cursor position)
+  Ctrl + L                 Open modal directory browser (like bare `ls`)
   Alt + Left / Right       Undo / Redo (restores cursor position)
   Alt + Up / Down          Jump to previous / next search match
-  Tap Left Ctrl            Toggle focus to command bar
-  Esc                      Quit if clean (from either panel; prompts `s` or
-                           `rev` if the buffer has unsaved changes)
+  Caps Lock                Focus command bar
+  Esc                      Quit if clean (prompts `s` or `rev` if the buffer
+                           has unsaved changes)
 
 COMMAND BAR
 -----------
@@ -73,6 +77,7 @@ COMMAND BAR
   Left, Right, Home, End   Move command-bar cursor
   Backspace, Delete        Edit command-bar text
   Enter                    Execute command and return focus to edit viewport
+  Esc                      Exit command bar and return focus to edit viewport
 
 Commands (case-sensitive):
   s                        Save buffer to <file>

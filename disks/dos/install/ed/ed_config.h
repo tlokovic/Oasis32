@@ -19,23 +19,21 @@
 #include "abi/keycodes.h"
 
 /* ----------------------------------------------------------------------------
- * Focus Toggle Key (switches between edit viewport and command bar)
+ * Command-Bar Focus Key (enters command bar from edit viewport; no-op in cmd)
  *
  * Examples to try:
- *   1) Left Ctrl (default, rollover-tolerant modifier tap):
- *        #define ED_KEY_FOCUS_TOGGLE     KEY_LCTRL
- *        #define ED_MOD_FOCUS_TOGGLE     KEY_MOD_LCTRL
- *   2) Caps Lock (non-modifier, immediate press toggle; BIOS ignores CapsLock):
+ *   1) Caps Lock (default, non-modifier immediate press; BIOS ignores CapsLock):
  *        #define ED_KEY_FOCUS_TOGGLE     KEY_CAPSLOCK
  *        #define ED_MOD_FOCUS_TOGGLE     0
- *   3) Escape (non-modifier; also set ED_KEY_QUIT_SHORTCUT to KEY_NONE below):
- *        #define ED_KEY_FOCUS_TOGGLE     KEY_ESC
- *        #define ED_MOD_FOCUS_TOGGLE     0
+ *   2) Left Ctrl (rollover-tolerant modifier tap):
+ *        #define ED_KEY_FOCUS_TOGGLE     KEY_LCTRL
+ *        #define ED_MOD_FOCUS_TOGGLE     KEY_MOD_LCTRL
  * ---------------------------------------------------------------------------- */
-#define ED_KEY_FOCUS_TOGGLE         KEY_LCTRL
-#define ED_MOD_FOCUS_TOGGLE         KEY_MOD_LCTRL
+#define ED_KEY_FOCUS_TOGGLE         KEY_CAPSLOCK
+#define ED_MOD_FOCUS_TOGGLE         0
 
-/* Immediate quit shortcut from either panel (set KEY_NONE to disable) */
+/* Immediate quit shortcut from edit viewport (set KEY_NONE to disable);
+ * in the command bar, KEY_ESC exits the command bar back to the edit viewport. */
 #define ED_KEY_QUIT_SHORTCUT        KEY_ESC
 
 /* ----------------------------------------------------------------------------
@@ -52,6 +50,16 @@
 #define ED_KEY_SCROLL_LEFT          KEY_LEFT
 #define ED_KEY_SCROLL_RIGHT         KEY_RIGHT
 #define ED_SCROLL_FAST_STEP         8
+
+/* Edit-window Ctrl chords (inactive in command bar) */
+#define ED_MOD_CTRL_ACTION          (KEY_MOD_LCTRL | KEY_MOD_RCTRL)
+#define ED_KEY_SAVE                 KEY_S
+#define ED_KEY_COPY                 KEY_C
+#define ED_KEY_CUT                  KEY_X
+#define ED_KEY_PASTE                KEY_V
+#define ED_KEY_UNDO_CTRL            KEY_Z
+#define ED_KEY_REDO_CTRL            KEY_Y
+#define ED_KEY_LS                   KEY_L
 
 /* Undo / Redo & Search Match Navigation */
 #define ED_MOD_ALT_ACTION           (KEY_MOD_LALT | KEY_MOD_RALT)
