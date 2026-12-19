@@ -200,7 +200,7 @@ test_ball_physics_unit:
     li      s1, 0                       /* saw_bounce flag */
 .Lbp_t_fall_loop:
     la      a0, bp_test_state
-    la      a1, bp_test_masks
+    la      a1, bp_test_cfg
     la      a2, bp_test_fb
     li      a3, BP_TEST_W
     li      a4, BP_TEST_H
@@ -243,7 +243,7 @@ test_ball_physics_unit:
      * ------------------------------------------------------------------------ */
     call    bp_test_clear_fb
     la      a0, bp_test_state
-    la      a1, bp_test_masks
+    la      a1, bp_test_cfg
     la      a2, bp_test_fb
     li      a3, BP_TEST_W
     li      a4, BP_TEST_H
@@ -287,7 +287,7 @@ test_ball_physics_unit:
     li      s0, 2
 .Lbp_t_tunnel_loop:
     la      a0, bp_test_state
-    la      a1, bp_test_masks
+    la      a1, bp_test_cfg
     la      a2, bp_test_fb
     li      a3, BP_TEST_W
     li      a4, BP_TEST_H
@@ -338,7 +338,7 @@ test_ball_physics_unit:
     li      s0, 30
 .Lbp_t_ramp_loop:
     la      a0, bp_test_state
-    la      a1, bp_test_masks
+    la      a1, bp_test_cfg
     la      a2, bp_test_fb
     li      a3, BP_TEST_W
     li      a4, BP_TEST_H
@@ -399,7 +399,7 @@ test_ball_physics_unit:
     li      s0, 0
 .Lbp_t_vcrev_loop:
     la      a0, bp_test_state
-    la      a1, bp_test_masks
+    la      a1, bp_test_cfg
     la      a2, bp_test_fb
     li      a3, BP_TEST_W
     li      a4, BP_TEST_H
@@ -446,10 +446,14 @@ test_ball_physics_unit:
  * ============================================================================ */
 .section .rodata
 .balign 4
-bp_test_masks:
+bp_test_cfg:
     .word   bp_mask_ball
     .word   bp_mask_ground
     .word   bp_mask_feeler
+    .word   BALL_RESTITUTION_Q8
+    .word   BALL_V_BOUNCE_MIN
+    .word   BALL_IMPACT_TANG_Q8
+    .word   BALL_ROLL_DRAG_Q8
 
 .balign 2
 bp_mask_ball:

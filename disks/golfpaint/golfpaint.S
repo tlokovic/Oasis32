@@ -40,6 +40,13 @@
 #define PAT_TEE                 9           /* 16x16 Tee sign (post + rect) */
 #define PAT_PIN                 10          /* 16x16 Pin flag (post + triangle) */
 #define SPRITE_PAT_TOTAL        11          /* 8 brushes + crosshair + tee + pin */
+#define PAT_BALL                11          /* 16x16 ball (separate px & mask) */
+
+/* GolfPaint Ball Physics Tuning (passed to ball_step_frame via golf_ball_cfg) */
+#define GOLF_BALL_RESTITUTION_Q8    BALL_RESTITUTION_Q8     /* e ~= 0.4 */
+#define GOLF_BALL_V_BOUNCE_MIN      BALL_V_BOUNCE_MIN       /* 0.75 px/frame */
+#define GOLF_BALL_IMPACT_TANG_Q8    BALL_IMPACT_TANG_Q8     /* ~= 0.90 */
+#define GOLF_BALL_ROLL_DRAG_Q8      BALL_ROLL_DRAG_Q8       /* ~= 0.969 */
 
 #define CLOUD_GLYPH_0           0xF2
 #define CLOUD_GLYPH_1           0xF3
@@ -795,15 +802,15 @@ main_loop:
 
 .Lrun_physics:
     la      a0, ball_state
-    la      a1, ball_masks_tbl
+    la      a1, golf_ball_cfg
     la      a2, backing_fb
     li      a3, VIDEO_WIDTH
     li      a4, VIDEO_HEIGHT
     call    ball_step_frame                 /* a0 = max bounce impact (or 0) */
     beqz    a0, .Lball_no_bip
-    /* Map impact in [BALL_V_BOUNCE_MIN .. BALL_V_MAX] -> [MIN .. MAX] Hz */
-    addi    a0, a0, -BALL_V_BOUNCE_MIN
-    li      t0, (BALL_V_MAX - BALL_V_BOUNCE_MIN)
+    /* Map impact in [GOLF_BALL_V_BOUNCE_MIN .. BALL_V_MAX] -> [MIN .. MAX] Hz */
+    addi    a0, a0, -GOLF_BALL_V_BOUNCE_MIN
+    li      t0, (BALL_V_MAX - GOLF_BALL_V_BOUNCE_MIN)
     bleu    a0, t0, 1f
     mv      a0, t0
 1:
@@ -1420,6 +1427,22 @@ init_brush_patterns:
     addi    t1, t1, 32                      /* skip past mask plane to next pat */
     addi    t2, t2, -1
     bnez    t2, .Lpat_loop
+
+    /* Load PAT_BALL with distinct pixel (outline) and mask (solid) planes */
+    la      t0, ball_sprite_px
+    la      t4, ball_sprite_mask
+    li      t1, VIDEO_SPRITE_PAT_BASE + (PAT_BALL * SPRITE_PAT_STRIDE)
+    li      t3, 8                           /* 8 words = 32 bytes per plane */
+.Lball_pat_loop:
+    lw      t5, 0(t0)
+    sw      t5, SPRITE_PAT_PIXEL_OFF(t1)
+    lw      t5, 0(t4)
+    sw      t5, SPRITE_PAT_MASK_OFF(t1)
+    addi    t0, t0, 4
+    addi    t4, t4, 4
+    addi    t1, t1, 4
+    addi    t3, t3, -1
+    bnez    t3, .Lball_pat_loop
     ret
 .size init_brush_patterns, . - init_brush_patterns
 
@@ -2424,9 +2447,9 @@ update_ball_sprite:
 
     li      t2, VIDEO_SPRITE_OAM_BASE + SPRITE_OAM_STRIDE
     sw      t0, SPRITE_OAM_OFF_X(t2)
-    li      t3, BALL_BRUSH_IDX
+    li      t3, PAT_BALL
     sb      t3, SPRITE_OAM_OFF_PAT(t2)
-    li      t3, SPRITE_FLAG_ENABLE | SPRITE_BLEND_XOR
+    li      t3, SPRITE_FLAG_ENABLE | SPRITE_BLEND_OPAQUE
     sb      t3, SPRITE_OAM_OFF_FLAGS(t2)
     ret
 .size update_ball_sprite, . - update_ball_sprite
@@ -2653,10 +2676,14 @@ ctx_live_fb_or:
     .word   VIDEO_FONT_RAM_BASE
     .word   DRAW_BLEND_OR
 
-ball_masks_tbl:
-    .word   brush_bitmaps + (BALL_BRUSH_IDX * 32)
-    .word   brush_bitmaps + (BALL_GROUND_BRUSH_IDX * 32)
-    .word   brush_bitmaps + (BALL_FEELER_BRUSH_IDX * 32)
+golf_ball_cfg:
+    .word   ball_mask_hard
+    .word   ball_mask_ground
+    .word   ball_mask_feeler
+    .word   GOLF_BALL_RESTITUTION_Q8
+    .word   GOLF_BALL_V_BOUNCE_MIN
+    .word   GOLF_BALL_IMPACT_TANG_Q8
+    .word   GOLF_BALL_ROLL_DRAG_Q8
 
 str_title:
     .asciz  "Oasis32 GolfPaint"
@@ -2931,6 +2958,90 @@ brush_bitmaps:
     brush_row ".......#........"
     brush_row ".......#........"
     brush_row ".....#####......"
+
+/* ============================================================================
+ * Ball Sprite & Physics Sensor Patterns (forked from brush_bitmaps)
+ *   - ball_sprite_px / ball_sprite_mask: loaded into PAT_BALL (OPAQUE blend)
+ *   - ball_mask_hard / ball_mask_ground / ball_mask_feeler: passed to
+ *     ball_step_frame via golf_ball_cfg
+ * ============================================================================ */
+.balign 4
+ball_sprite_px:
+    /* 10x10 hollow circle outline centered at (7.5, 7.5) */
+    brush_row "................"
+    brush_row "................"
+    brush_row "................"
+    brush_row "......####......"
+    brush_row "....########...."
+    brush_row "....##....##...."
+    brush_row "...##......##..."
+    brush_row "...##......##..."
+    brush_row "...##......##..."
+    brush_row "...##......##..."
+    brush_row "....##....##...."
+    brush_row "....########...."
+    brush_row "......####......"
+    brush_row "................"
+    brush_row "................"
+    brush_row "................"
+
+ball_sprite_mask:
+ball_mask_hard:
+    /* 10x10 hard contact sensor mask */
+    brush_row "................"
+    brush_row "................"
+    brush_row "................"
+    brush_row "......####......"
+    brush_row "....########...."
+    brush_row "....########...."
+    brush_row "...##########..."
+    brush_row "...##########..."
+    brush_row "...##########..."
+    brush_row "...##########..."
+    brush_row "....########...."
+    brush_row "....########...."
+    brush_row "......####......"
+    brush_row "................"
+    brush_row "................"
+    brush_row "................"
+
+ball_mask_ground:
+    /* 12x12 grounded halo sensor mask */
+    brush_row "................"
+    brush_row "................"
+    brush_row "......####......"
+    brush_row "....########...."
+    brush_row "...##########..."
+    brush_row "...##########..."
+    brush_row "..############.."
+    brush_row "..############.."
+    brush_row "..############.."
+    brush_row "..############.."
+    brush_row "...##########..."
+    brush_row "...##########..."
+    brush_row "....########...."
+    brush_row "......####......"
+    brush_row "................"
+    brush_row "................"
+
+ball_mask_feeler:
+    /* 16x16 smoothed normal feeler sensor mask */
+    brush_row ".....######....."
+    brush_row "...##########..."
+    brush_row "..############.."
+    brush_row ".##############."
+    brush_row ".##############."
+    brush_row "################"
+    brush_row "################"
+    brush_row "################"
+    brush_row "################"
+    brush_row "################"
+    brush_row "################"
+    brush_row ".##############."
+    brush_row ".##############."
+    brush_row "..############.."
+    brush_row "...##########..."
+    brush_row ".....######....."
 
 /* 8x8 cloud glyph patterns copied to VIDEO_FONT_RAM[CLOUD_GLYPH_0..3] */
 .balign 4

@@ -10,7 +10,7 @@
  *   - ball_hit(a0=state, a1=target_x, a2=target_y)
  *   - ball_depenetrate(a0=ball_mask, a1=fb, a2=w, a3=h,
  *                      a4=sx, a5=sy, a6=rx, a7=ry) -> (a0=sx, a1=sy, a2=cleared)
- *   - ball_step_frame(a0=state, a1=masks, a2=fb, a3=w, a4=h)
+ *   - ball_step_frame(a0=state, a1=cfg, a2=fb, a3=w, a4=h)
  *
  * Reference: disks/golfpaint/README.md §5
  * ============================================================================
@@ -328,7 +328,7 @@ ball_step_frame:
      */
 
     mv      s0, a0                      /* state */
-    mv      s1, a1                      /* masks */
+    mv      s1, a1                      /* cfg */
     mv      s2, a2                      /* fb */
     mv      s3, a3                      /* w */
     mv      s4, a4                      /* h */
@@ -351,7 +351,7 @@ ball_step_frame:
     lw      t0, BALL_OFF_SLEEPING(s0)
     beqz    t0, .Lbsf_run_substeps
 
-    lw      a0, BALL_MASK_OFF_GROUND(s1)
+    lw      a0, BALL_CFG_OFF_MASK_GROUND(s1)
     mv      a1, s2
     mv      a2, s3
     mv      a3, s4
@@ -397,7 +397,7 @@ ball_step_frame:
     addi    s10, t0, -BALL_HOTSPOT
 
     /* 2. Hard contact check (BALL_BRUSH) */
-    lw      a0, BALL_MASK_OFF_BALL(s1)
+    lw      a0, BALL_CFG_OFF_MASK_BALL(s1)
     mv      a1, s2
     mv      a2, s3
     mv      a3, s4
@@ -412,7 +412,7 @@ ball_step_frame:
     sw      a1, 16(sp)                  /* pen_rx */
     sw      a2, 20(sp)                  /* pen_ry */
 
-    lw      a0, BALL_MASK_OFF_BALL(s1)
+    lw      a0, BALL_CFG_OFF_MASK_BALL(s1)
     mv      a6, a1                      /* rx */
     mv      a7, a2                      /* ry */
     mv      a1, s2
@@ -450,7 +450,7 @@ ball_step_frame:
     mv      s10, a1                     /* sy = new_sy */
 
     /* Query FEELER_BRUSH at cleared position for smoothed surface normal */
-    lw      a0, BALL_MASK_OFF_FEELER(s1)
+    lw      a0, BALL_CFG_OFF_MASK_FEELER(s1)
     mv      a1, s2
     mv      a2, s3
     mv      a3, s4
@@ -488,9 +488,9 @@ ball_step_frame:
     sub     t3, s7, t1                  /* vtx */
     sub     t4, s8, t2                  /* vty */
 
-    /* Check restitution threshold: if (-v_n) > BALL_V_BOUNCE_MIN -> bounce */
+    /* Check restitution threshold: if (-v_n) > cfg->v_bounce_min -> bounce */
     neg     t5, t0                      /* -v_n > 0 */
-    li      t6, BALL_V_BOUNCE_MIN
+    lw      t6, BALL_CFG_OFF_V_BOUNCE_MIN(s1)
     ble     t5, t6, .Lbsf_cancel_only
 
     /* Record peak bounce impact speed for caller (e.g. audio bip) */
@@ -499,11 +499,11 @@ ball_step_frame:
     sw      t5, 32(sp)
 1:
     /* Reflect normal component and damp tangential component */
-    li      t6, BALL_RESTITUTION_Q8
+    lw      t6, BALL_CFG_OFF_RESTITUTION_Q8(s1)
     mul     t5, t5, t6
     srai    t5, t5, 8                   /* v_n_ref = (-v_n * e) >> 8 */
 
-    li      t6, BALL_IMPACT_TANG_Q8
+    lw      t6, BALL_CFG_OFF_IMPACT_TANG_Q8(s1)
     li      s11, 256
     mul     t3, t3, t6
     div     t3, t3, s11                 /* vtx' = vtx * IMPACT_TANG / 256 */
@@ -524,7 +524,7 @@ ball_step_frame:
 
     /* 3. Grounded check (GROUND_BRUSH, 1 px halo) */
 .Lbsf_ground_check:
-    lw      a0, BALL_MASK_OFF_GROUND(s1)
+    lw      a0, BALL_CFG_OFF_MASK_GROUND(s1)
     mv      a1, s2
     mv      a2, s3
     mv      a3, s4
@@ -543,7 +543,7 @@ ball_step_frame:
     sw      a2, 20(sp)                  /* gry */
 
     /* Query FEELER_BRUSH for smoothed slope/valley normal */
-    lw      a0, BALL_MASK_OFF_FEELER(s1)
+    lw      a0, BALL_CFG_OFF_MASK_FEELER(s1)
     mv      a1, s2
     mv      a2, s3
     mv      a3, s4
@@ -576,7 +576,7 @@ ball_step_frame:
     srai    t0, t0, 8                   /* v_n */
     bgez    t0, .Lbsf_sub_next
     neg     t3, t0                      /* -v_n > 0 */
-    li      t4, BALL_V_BOUNCE_MIN
+    lw      t4, BALL_CFG_OFF_V_BOUNCE_MIN(s1)
     ble     t3, t4, 1f
     sw      zero, 28(sp)                /* fast approach -> not grounded yet */
     j       .Lbsf_sub_next
@@ -600,7 +600,7 @@ ball_step_frame:
     beqz    t5, .Lbsf_skip_drag
 
     /* Rolling drag once per frame when grounded (truncates cleanly toward 0) */
-    li      t1, BALL_ROLL_DRAG_Q8
+    lw      t1, BALL_CFG_OFF_ROLL_DRAG_Q8(s1)
     li      t2, 256
     mul     s7, s7, t1
     div     s7, s7, t2

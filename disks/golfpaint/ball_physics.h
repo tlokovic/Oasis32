@@ -18,8 +18,8 @@
  *   - ball_depenetrate(a0=ball_mask, a1=fb, a2=w, a3=h,
  *                      a4=sx, a5=sy, a6=rx, a7=ry)
  *       -> a0=new_sx, a1=new_sy, a2=cleared (1=clear, 0=stuck/cap)
- *   - ball_step_frame(a0=state, a1=masks, a2=fb, a3=w, a4=h)
- *       -> a0=max_bounce_impact (0 if no bounce, else -v_n > BALL_V_BOUNCE_MIN)
+ *   - ball_step_frame(a0=state, a1=cfg, a2=fb, a3=w, a4=h)
+ *       -> a0=max_bounce_impact (0 if no bounce, else -v_n > cfg->v_bounce_min)
  *
  * Reference: disks/golfpaint/README.md §5
  * ============================================================================
@@ -46,20 +46,21 @@
 #define BALL_STATE_SIZE         48
 
 /* ----------------------------------------------------------------------------
- * Sensor Mask Table (`ball_masks`, 12 bytes, 4-byte aligned)
+ * Physics Configuration Struct (`ball_cfg`, 28 bytes, 4-byte aligned)
+ *   Passed in `a1` to `ball_step_frame`. Lets callers supply custom 16x16
+ *   collision masks and tune bounce/drag parameters without breaking unit tests.
  * ---------------------------------------------------------------------------- */
-#define BALL_MASK_OFF_BALL      0       /* const uint16_t*: hard contact mask */
-#define BALL_MASK_OFF_GROUND    4       /* const uint16_t*: 1-px grounded mask */
-#define BALL_MASK_OFF_FEELER    8       /* const uint16_t*: smoothed normal mask */
-#define BALL_MASKS_SIZE         12
+#define BALL_CFG_OFF_MASK_BALL      0   /* const uint16_t*: hard contact mask */
+#define BALL_CFG_OFF_MASK_GROUND    4   /* const uint16_t*: 1-px grounded mask */
+#define BALL_CFG_OFF_MASK_FEELER    8   /* const uint16_t*: smoothed normal mask */
+#define BALL_CFG_OFF_RESTITUTION_Q8 12  /* int32_t: Q0.8 bounce restitution */
+#define BALL_CFG_OFF_V_BOUNCE_MIN   16  /* int32_t: Q24.8 min bounce speed */
+#define BALL_CFG_OFF_IMPACT_TANG_Q8 20  /* int32_t: Q0.8 tangential retention */
+#define BALL_CFG_OFF_ROLL_DRAG_Q8   24  /* int32_t: Q0.8 per-frame rolling drag */
+#define BALL_CFG_SIZE               28
 
-/* ----------------------------------------------------------------------------
- * Configurable Brush Indices (into golfpaint's 8 even-sized brushes)
- * ---------------------------------------------------------------------------- */
-#define BALL_BRUSH_IDX          4       /* 10x10 circle */
-#define BALL_GROUND_BRUSH_IDX   5       /* 12x12 circle (1 px halo) */
-#define BALL_FEELER_BRUSH_IDX   7       /* 16x16 circle (3 px halo) */
-#define BALL_HOTSPOT            8       /* sx = cx - 8, sy = cy - 8 */
+/* 16x16 sensor mask hotspot: top-left sx = cx - 8, sy = cy - 8 */
+#define BALL_HOTSPOT            8
 
 /* ----------------------------------------------------------------------------
  * Fixed-Point & Substepping Constants
