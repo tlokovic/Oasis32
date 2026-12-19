@@ -47,6 +47,40 @@
 #define CLOUD_GLYPH_3           0xF5
 #define CLOUD_GLYPH_COUNT       4
 
+/* Cloud triangle simulation parameters (PLAY mode only, Q24.8 fixed point) */
+#define CLOUD_COUNT             4
+#define CLOUD_FP_SHIFT          BALL_VEL_SHIFT              /* Q24.8: 256 = 1 px */
+#define CLOUD_FP_ONE            (1 << CLOUD_FP_SHIFT)       /* 256 */
+#define CLOUD_FP_HALF           (1 << (CLOUD_FP_SHIFT - 1)) /* 128 */
+
+#define CLOUD_SPAWN_MIN_X       (-100)
+#define CLOUD_SPAWN_MAX_X       640
+#define CLOUD_RESPAWN_MIN_X     (-640)
+#define CLOUD_RESPAWN_MAX_X     (-1)
+#define CLOUD_SPAWN_MIN_Y       0
+#define CLOUD_SPAWN_MAX_Y       480
+#define CLOUD_WIDTH_MIN         50
+#define CLOUD_WIDTH_MAX         200
+#define CLOUD_HEIGHT_MIN        50
+#define CLOUD_HEIGHT_MAX        200
+#define CLOUD_VX_MIN            1
+#define CLOUD_VX_MAX            4
+#define CLOUD_VY_MIN            (-3)
+#define CLOUD_VY_MAX            3
+
+/* Fixed-point (Q24.8) velocity bounds — override directly for sub-pixel tuning */
+#define CLOUD_VX_MIN_FP         (CLOUD_VX_MIN * CLOUD_FP_ONE)
+#define CLOUD_VX_MAX_FP         (CLOUD_VX_MAX * CLOUD_FP_ONE)
+#define CLOUD_VY_MIN_FP         (CLOUD_VY_MIN * CLOUD_FP_ONE)
+#define CLOUD_VY_MAX_FP         (CLOUD_VY_MAX * CLOUD_FP_ONE)
+
+#define CLOUD_V_OFF_X           0           /* int32_t: Q24.8 vertex X */
+#define CLOUD_V_OFF_Y           4           /* int32_t: Q24.8 vertex Y */
+#define CLOUD_V_OFF_VX          8           /* int32_t: Q24.8 velocity X */
+#define CLOUD_V_OFF_VY          12          /* int32_t: Q24.8 velocity Y */
+#define CLOUD_V_SIZE            16
+#define CLOUD_STRIDE            (3 * CLOUD_V_SIZE) /* 48 bytes per triangle */
+
 #define TEE_BALL_SPAWN_DY       18          /* Ball spawns 18 px above tee_y */
 #define STATUS_TIMEOUT_FRAMES   90          /* Auto-clear "Saved" after 1.5 s */
 
@@ -734,9 +768,17 @@ main_loop:
     call    mark_course_edited
     j       .Lpoll_btn
 
-    /* 4. Pre-VSYNC compute: step ball physics (PLAY/TEST) & guide flag */
+    /* 4. Pre-VSYNC compute: step clouds (PLAY), ball physics (PLAY/TEST) & guide */
 .Lframe_compute:
     call    bip_poll
+
+    /* Step drifting clouds in PLAY mode */
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t1, MODE_PLAY
+    bne     t0, t1, 1f
+    call    clouds_step
+1:
 
     /* Only run ball physics in PLAY (when playable & not yet won) or TEST */
     la      t0, game_mode
@@ -836,6 +878,14 @@ main_loop:
     addi    t0, t0, 16
     addi    t1, t1, 16
     bltu    t1, t2, .Lblit_loop
+
+    /* 6b. Draw drifting clouds (PLAY mode only, DRAW_BLEND_OR over live FB) */
+    la      t0, game_mode
+    lw      t0, 0(t0)
+    li      t1, MODE_PLAY
+    bne     t0, t1, 1f
+    call    clouds_draw
+1:
 
     /* 7. Draw transient 1-px dotted Shift guide (EDIT) or aim line (PLAY/TEST) */
     la      t0, frame_has_guide
@@ -1394,6 +1444,284 @@ init_cloud_glyphs:
 .size init_cloud_glyphs, . - init_cloud_glyphs
 
 /* ============================================================================
+ * PRNG & Cloud Triangle Simulation (PLAY mode only)
+ *   - rng_next() -> a0 (uint32_t xorshift32)
+ *   - rng_range(a0=lo, a1=hi) -> a0 (int32_t in [lo, hi] inclusive)
+ *   - cloud_spawn(a0=cloud_ptr, a1=is_respawn)
+ *   - clouds_init(), clouds_step(), clouds_draw()
+ * ============================================================================ */
+.type rng_next, @function
+rng_next:
+    la      t0, rng_state
+    lw      a0, 0(t0)
+    bnez    a0, 1f
+    li      a0, 0x6D2B79F5
+1:
+    slli    t1, a0, 13
+    xor     a0, a0, t1
+    srli    t1, a0, 17
+    xor     a0, a0, t1
+    slli    t1, a0, 5
+    xor     a0, a0, t1
+    sw      a0, 0(t0)
+    ret
+.size rng_next, . - rng_next
+
+.type rng_range, @function
+rng_range:
+    bge     a0, a1, .Lrr_ret_lo
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+
+    mv      s0, a0                          /* lo */
+    sub     s1, a1, a0                      /* hi - lo */
+    addi    s1, s1, 1                       /* span = hi - lo + 1 */
+    call    rng_next                        /* a0 = rand32 */
+    remu    a0, a0, s1
+    add     a0, a0, s0                      /* lo + (rand32 % span) */
+
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+.Lrr_ret_lo:
+    ret
+.size rng_range, . - rng_range
+
+/* cloud_spawn(a0 = cloud_ptr, a1 = is_respawn) */
+.type cloud_spawn, @function
+cloud_spawn:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4, 8(sp)
+    sw      s5, 4(sp)
+
+    mv      s0, a0                          /* cloud_ptr */
+
+    /* Vertex 0 X: initial spawn vs off-left respawn */
+    bnez    a1, .Lcs_respawn_x
+    li      a0, CLOUD_SPAWN_MIN_X * CLOUD_FP_ONE
+    li      a1, CLOUD_SPAWN_MAX_X * CLOUD_FP_ONE
+    j       .Lcs_pick_v0x
+.Lcs_respawn_x:
+    li      a0, CLOUD_RESPAWN_MIN_X * CLOUD_FP_ONE
+    li      a1, CLOUD_RESPAWN_MAX_X * CLOUD_FP_ONE
+.Lcs_pick_v0x:
+    call    rng_range
+    mv      s1, a0                          /* s1 = v0x (Q24.8) */
+    sw      s1, CLOUD_V_OFF_X(s0)
+
+    /* Vertex 0 Y */
+    li      a0, CLOUD_SPAWN_MIN_Y * CLOUD_FP_ONE
+    li      a1, CLOUD_SPAWN_MAX_Y * CLOUD_FP_ONE
+    call    rng_range
+    mv      s2, a0                          /* s2 = v0y (Q24.8) */
+    sw      s2, CLOUD_V_OFF_Y(s0)
+
+    /* Vertices 1 and 2: each chooses independent width/height relative to v0 */
+    addi    s3, s0, CLOUD_V_SIZE            /* &cloud->v[1] */
+    li      s4, 2
+.Lcs_v_loop:
+    li      a0, CLOUD_WIDTH_MIN * CLOUD_FP_ONE
+    li      a1, CLOUD_WIDTH_MAX * CLOUD_FP_ONE
+    call    rng_range
+    sub     a0, s1, a0                      /* v0x - width */
+    mv      a1, s1                          /* v0x */
+    call    rng_range
+    sw      a0, CLOUD_V_OFF_X(s3)
+
+    li      a0, CLOUD_HEIGHT_MIN * CLOUD_FP_ONE
+    li      a1, CLOUD_HEIGHT_MAX * CLOUD_FP_ONE
+    call    rng_range
+    srli    s5, a0, 1                       /* height / 2 */
+    sub     a0, s2, s5                      /* v0y - height/2 */
+    add     a1, s2, s5                      /* v0y + height/2 */
+    call    rng_range
+    sw      a0, CLOUD_V_OFF_Y(s3)
+
+    addi    s3, s3, CLOUD_V_SIZE
+    addi    s4, s4, -1
+    bnez    s4, .Lcs_v_loop
+
+    /* Independent fixed-point velocities for all 3 vertices */
+    mv      s3, s0
+    li      s4, 3
+.Lcs_vel_loop:
+    li      a0, CLOUD_VX_MIN_FP
+    li      a1, CLOUD_VX_MAX_FP
+    call    rng_range
+    sw      a0, CLOUD_V_OFF_VX(s3)
+
+    li      a0, CLOUD_VY_MIN_FP
+    li      a1, CLOUD_VY_MAX_FP
+    call    rng_range
+    sw      a0, CLOUD_V_OFF_VY(s3)
+
+    addi    s3, s3, CLOUD_V_SIZE
+    addi    s4, s4, -1
+    bnez    s4, .Lcs_vel_loop
+
+    lw      s5, 4(sp)
+    lw      s4, 8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+.size cloud_spawn, . - cloud_spawn
+
+/* clouds_init() — seeds PRNG and spawns all CLOUD_COUNT clouds */
+.type clouds_init, @function
+clouds_init:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+
+    li      a7, BIOS_TIME_US
+    ecall
+    la      t0, rng_state
+    lw      t1, 0(t0)
+    xor     t1, t1, a0
+    bnez    t1, 1f
+    li      t1, 0x6D2B79F5
+1:
+    sw      t1, 0(t0)
+
+    la      s0, clouds_state
+    li      s1, CLOUD_COUNT
+.Lci_loop:
+    mv      a0, s0
+    li      a1, 0                           /* initial spawn */
+    call    cloud_spawn
+    addi    s0, s0, CLOUD_STRIDE
+    addi    s1, s1, -1
+    bnez    s1, .Lci_loop
+
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size clouds_init, . - clouds_init
+
+/* clouds_step() — advances all vertices and respawns clouds fully right of 640 */
+.type clouds_step, @function
+clouds_step:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+
+    la      s0, clouds_state
+    li      s1, CLOUD_COUNT
+.Lcst_loop:
+    /* Advance all 3 vertices and check if all 3 X >= 640 (in Q24.8) */
+    li      t6, VIDEO_WIDTH * CLOUD_FP_ONE
+
+    lw      t0, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    lw      t1, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_VX)(s0)
+    add     t0, t0, t1
+    sw      t0, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    lw      t2, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+    lw      t3, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_VY)(s0)
+    add     t2, t2, t3
+    sw      t2, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+
+    lw      t1, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    lw      t2, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_VX)(s0)
+    add     t1, t1, t2
+    sw      t1, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    lw      t2, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+    lw      t3, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_VY)(s0)
+    add     t2, t2, t3
+    sw      t2, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+
+    lw      t2, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    lw      t3, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_VX)(s0)
+    add     t2, t2, t3
+    sw      t2, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    lw      t3, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+    lw      t4, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_VY)(s0)
+    add     t3, t3, t4
+    sw      t3, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+
+    blt     t0, t6, .Lcst_next
+    blt     t1, t6, .Lcst_next
+    blt     t2, t6, .Lcst_next
+
+    mv      a0, s0
+    li      a1, 1                           /* respawn */
+    call    cloud_spawn
+
+.Lcst_next:
+    addi    s0, s0, CLOUD_STRIDE
+    addi    s1, s1, -1
+    bnez    s1, .Lcst_loop
+
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size clouds_step, . - clouds_step
+
+/* clouds_draw() — renders clouds 0..3 with CLOUD_GLYPH_0..3 via DRAW_BLEND_OR */
+.type clouds_draw, @function
+clouds_draw:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0, 8(sp)
+    sw      s1, 4(sp)
+    sw      s2, 0(sp)
+
+    la      s0, clouds_state
+    li      s1, CLOUD_GLYPH_0
+    li      s2, CLOUD_GLYPH_0 + CLOUD_COUNT
+.Lcd_loop:
+    la      a0, ctx_live_fb_or
+    lw      a1, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    addi    a1, a1, CLOUD_FP_HALF
+    srai    a1, a1, CLOUD_FP_SHIFT
+    lw      a2, (0 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+    addi    a2, a2, CLOUD_FP_HALF
+    srai    a2, a2, CLOUD_FP_SHIFT
+    lw      a3, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    addi    a3, a3, CLOUD_FP_HALF
+    srai    a3, a3, CLOUD_FP_SHIFT
+    lw      a4, (1 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+    addi    a4, a4, CLOUD_FP_HALF
+    srai    a4, a4, CLOUD_FP_SHIFT
+    lw      a5, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_X)(s0)
+    addi    a5, a5, CLOUD_FP_HALF
+    srai    a5, a5, CLOUD_FP_SHIFT
+    lw      a6, (2 * CLOUD_V_SIZE + CLOUD_V_OFF_Y)(s0)
+    addi    a6, a6, CLOUD_FP_HALF
+    srai    a6, a6, CLOUD_FP_SHIFT
+    mv      a7, s1
+    call    draw_trifill
+
+    addi    s0, s0, CLOUD_STRIDE
+    addi    s1, s1, 1
+    bltu    s1, s2, .Lcd_loop
+
+    lw      s2, 0(sp)
+    lw      s1, 4(sp)
+    lw      s0, 8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+.size clouds_draw, . - clouds_draw
+
+/* ============================================================================
  * fmt_i32_pad(a0 = val, a1 = dst, a2 = min_width) -> a0 = next_dst
  *   Formats signed 32-bit `val` in decimal at `dst`, right-padded with spaces
  *   to at least `min_width` characters. Does not NUL-terminate.
@@ -1602,6 +1930,7 @@ enter_mode:
     j       .Lem_hud
 
 .Lem_play:
+    call    clouds_init
     call    is_course_playable
     beqz    a0, .Lem_hud
     la      t0, course_meta
@@ -2318,6 +2647,12 @@ ctx_live_fb:
     .word   VIDEO_FONT_RAM_BASE
     .word   DRAW_BLEND_XOR
 
+.balign 4
+ctx_live_fb_or:
+    .word   VIDEO_FRAMEBUF_BASE
+    .word   VIDEO_FONT_RAM_BASE
+    .word   DRAW_BLEND_OR
+
 ball_masks_tbl:
     .word   brush_bitmaps + (BALL_BRUSH_IDX * 32)
     .word   brush_bitmaps + (BALL_GROUND_BRUSH_IDX * 32)
@@ -2718,6 +3053,12 @@ kbd_state_buf:
 .balign 4
 ball_state:
     .space  BALL_STATE_SIZE
+.balign 4
+rng_state:
+    .space  4
+.balign 4
+clouds_state:
+    .space  (CLOUD_COUNT * CLOUD_STRIDE)
 .balign 4
 backing_fb:
     .space  VIDEO_FRAMEBUF_SIZE
