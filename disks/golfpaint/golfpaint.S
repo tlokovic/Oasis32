@@ -838,25 +838,70 @@ main_loop:
     sw      zero, 4(t0)
 
 .Lcheck_shift_guide:
-    /* Determine whether to draw transient Shift straight-line guide:
-     * active only in EDIT when not drawing/erasing, a prior draw point exists,
-     * and Left Shift is currently held. */
+    /* In EDIT mode: query held keys once to (a) determine whether to draw
+     * transient Shift straight-line guide, and (b) drag Tee/Pin while T/P held. */
     li      t0, 0
     la      t1, game_mode
     lw      t1, 0(t1)
     li      t2, MODE_EDIT
     bne     t1, t2, .Lguide_store_flag
-    bnez    s4, .Lguide_store_flag
-    la      t1, has_last_draw
-    lw      t1, 0(t1)
-    beqz    t1, .Lguide_store_flag
+
     la      a0, kbd_state_buf
     li      a7, BIOS_KEYBOARD_STATE
-    ecall                                   /* a1 = KEY_MOD_* */
+    ecall                                   /* a0 = count (0..6), a1 = KEY_MOD_* */
+
+    li      t0, 0                           /* default frame_has_guide = 0 */
+    bnez    s4, .Ledit_store_guide
+    la      t1, has_last_draw
+    lw      t1, 0(t1)
+    beqz    t1, .Ledit_store_guide
     andi    t0, a1, KEY_MOD_LSHIFT
+.Ledit_store_guide:
+    la      t1, frame_has_guide
+    sw      t0, 0(t1)
+
+    /* Scan held keycodes for KEY_T (drag Tee) and KEY_P (drag Pin) */
+    blez    a0, .Ledit_keys_done
+    la      t1, kbd_state_buf
+    add     t2, t1, a0
+    li      t0, 0                           /* moved flag */
+.Ledit_tp_loop:
+    lbu     t3, 0(t1)
+    li      t4, KEY_T
+    bne     t3, t4, .Ledit_tp_chk_p
+    la      t4, course_meta
+    lw      t5, GFP_META_OFF_TEE_X(t4)
+    lw      t6, GFP_META_OFF_TEE_Y(t4)
+    bne     t5, s0, .Ledit_tp_set_t
+    beq     t6, s1, .Ledit_tp_next
+.Ledit_tp_set_t:
+    sw      s0, GFP_META_OFF_TEE_X(t4)
+    sw      s1, GFP_META_OFF_TEE_Y(t4)
+    li      t0, 1
+    j       .Ledit_tp_next
+.Ledit_tp_chk_p:
+    li      t4, KEY_P
+    bne     t3, t4, .Ledit_tp_next
+    la      t4, course_meta
+    lw      t5, GFP_META_OFF_PIN_X(t4)
+    lw      t6, GFP_META_OFF_PIN_Y(t4)
+    bne     t5, s0, .Ledit_tp_set_p
+    beq     t6, s1, .Ledit_tp_next
+.Ledit_tp_set_p:
+    sw      s0, GFP_META_OFF_PIN_X(t4)
+    sw      s1, GFP_META_OFF_PIN_Y(t4)
+    li      t0, 1
+.Ledit_tp_next:
+    addi    t1, t1, 1
+    bltu    t1, t2, .Ledit_tp_loop
+    beqz    t0, .Ledit_keys_done
+    call    mark_course_edited
+    j       .Ledit_keys_done
+
 .Lguide_store_flag:
     la      t1, frame_has_guide
     sw      t0, 0(t1)
+.Ledit_keys_done:
 
     /* Update VBLANK-latched Sprites 0, 2, 3 before VSYNC */
     mv      a0, s0
@@ -904,7 +949,7 @@ main_loop:
     mv      a3, s0                          /* x2 = cur_x */
     mv      a4, s1                          /* y2 = cur_y */
     li      a5, 1                           /* width = 1 */
-    li      a6, DRAW_GLYPH_DITHER25
+    li      a6, DRAW_GLYPH_DITHER50
     call    draw_line
     j       .Lskip_guide_draw
 
@@ -1813,7 +1858,7 @@ is_course_playable:
     ret
 .size is_course_playable, . - is_course_playable
 
-/* can_aim_hit() -> a0 (1 if PLAY/TEST, playable, not won, and ball sleeping) */
+/* can_aim_hit() -> a0 (1 in TEST always; 1 in PLAY iff playable, !won, sleeping) */
 .type can_aim_hit, @function
 can_aim_hit:
     addi    sp, sp, -16
@@ -1822,16 +1867,18 @@ can_aim_hit:
     lw      t0, 0(t0)
     li      t1, MODE_EDIT
     beq     t0, t1, .Lcah_no
-    li      t1, MODE_PLAY
-    bne     t0, t1, .Lcah_chk_sleep
+    li      t1, MODE_TEST
+    beq     t0, t1, .Lcah_yes
     call    is_course_playable
     beqz    a0, .Lcah_no
     la      t0, play_won
     lw      t0, 0(t0)
     bnez    t0, .Lcah_no
-.Lcah_chk_sleep:
     la      t0, ball_state
     lw      a0, BALL_OFF_SLEEPING(t0)
+    j       .Lcah_ret
+.Lcah_yes:
+    li      a0, 1
     j       .Lcah_ret
 .Lcah_no:
     li      a0, 0
@@ -1938,12 +1985,16 @@ enter_mode:
     la      t0, game_mode
     sw      s0, 0(t0)
 
-    /* Reset per-mode ball & win state */
+    /* Reset per-mode ball, edit-guide & win state */
     la      t0, strokes_count
     sw      zero, 0(t0)
     la      t0, play_won
     sw      zero, 0(t0)
     la      t0, status_timer_frames
+    sw      zero, 0(t0)
+    la      t0, has_last_draw
+    sw      zero, 0(t0)
+    la      t0, frame_has_guide
     sw      zero, 0(t0)
 
     li      t1, MODE_PLAY
@@ -2751,10 +2802,10 @@ str_help_screen:
     .ascii  "  Left click/drag: Paint terrain     Right click/drag: Erase\n"
     .ascii  "  LShift + click: Straight line from last draw/erase point\n"
     .ascii  "  Scroll wheel: Change brush size (2x2..16x16)\n"
-    .ascii  "  T / P: Place Tee / Pin at cursor   + / -: Adjust Par\n"
+    .ascii  "  Hold T / P: Drag Tee / Pin to cursor  + / -: Adjust Par\n"
     .ascii  "  Backspace: Clear course to 2 px border\n\n"
     .ascii  "TEST Mode:\n"
-    .ascii  "  Same aiming & physics as PLAY, plus D to drop ball at cursor\n"
+    .ascii  "  Aim & hit anytime (even mid-flight), plus D to drop at cursor\n"
     .ascii  "  (does not track Strokes or update Best)\n\n"
     .asciz  "(ESC to leave this help screen)"
 
