@@ -1,4 +1,4 @@
-# Midway Language Specification (v0.3)
+# Midway Language Specification (v0.4)
 
 Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler with an embedded, statically typed function language. This specification defines the complete language across **Phase 1** (assembler and scoped-block layout core) and **Phase 2** (embedded `@fn`, `@asm_fn`, `@struct`, `@type`, and `@static` layer).
 
@@ -10,10 +10,10 @@ Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler with an embedded
 * **Calling Convention:** Standard RISC-V **ILP32** ABI (`a0–a7` args, `a0` return, `ra` return address, 16-byte-aligned `sp`, callee-saved `s0–s11`/`sp`/`gp`/`tp`, caller-saved `t0–t6`/`a0–a7`/`ra`).
 * **Whole-Program Compilation:** No `.o` object files, no ELF sections, no external linker, no heap runtime (`malloc`), and no stack unwinding.
 * **Pass Model (4 fixed passes):**
-  * **Pass 0a (Index):** Walks the full `@import`/`@inject` DFS graph, recording `(file_id, file_offset)` of every scope and `@tmpl` plus pure `@const`s (allowing forward references to `@tmpl` and scopes consistently across the whole program).
-  * **Pass 0b (Signatures & Types — Phase 2):** Walks the DFS graph, expanding `@tmpl` instantiations via seek-and-re-stream to harvest all `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
-  * **Pass 1 (Layout & Sizing):** Resolves scopes, `@start`/`@end`/`@align`, `@place`/`@displace`/`@tmpl`, layout `@const`s, and instruction byte sizes (including compiled `@fn` bodies). Layout may converge via **monotonic shrinking** (start pessimistic on Pass 1, only shrink in subsequent pass(es) until fixed point).
-  * **Pass 2 (Emission & Patching):** Emits final bytes for every `@output` target and patches `@crc32` placeholders.
+  * **Pass 0a (Index):** Walks the `@import` module graph (deduplicated by normalized file path; cyclic `@import`s terminate via a visited-files set), recording `(file_id, file_offset)` of every scope, `@placeable`, and `@tmpl`, resolving `@use` aliases, and evaluating pure `@const`s.
+  * **Pass 0b (Signatures & Types — Phase 2):** Walks each visited module once, expanding `@inst` template instantiations via seek-and-re-stream to harvest all `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
+  * **Pass 1 (Layout & Sizing):** Lays out anchored scopes (and `@placeable` scopes reached transitively via `@place`), resolving `@start`/`@end`/`@align`, `@place`/`@displace`/`@inst`, layout `@const`s, and instruction byte sizes (including compiled `@fn` bodies). Unplaced `@placeable` scopes are skipped. Layout may converge via **monotonic shrinking** (start pessimistic on Pass 1, only shrink in subsequent pass(es) until fixed point).
+  * **Pass 2 (Emission & Patching):** Emits final bytes for every `@output` target, resolves all references (reporting a fatal error on any reference into an unplaced `@placeable`), and patches `@crc32` placeholders.
 
 ---
 
@@ -34,7 +34,7 @@ Uniform across both outer and inner layers:
 ### 2.3 Identifiers, Sigils & Keywords
 * **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`. Case-sensitive.
 * **`@` sigil (outer layer only):** Used for **all** Midway directives and builtins in the outer assembly/layout layer; **zero `@` sigils appear inside `@fn`**.
-  * *Phase 1 outer directives & builtins:* `@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@tmpl`, `@place`, `@displace`, `@crc32`, `@output`, `@import`, `@inject`, `@pc`.
+  * *Phase 1 outer directives & builtins:* `@start`, `@end`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@placeable`, `@place`, `@displace`, `@tmpl`, `@inst`, `@use`, `@crc32`, `@output`, `@import`, `@pc`.
   * *Phase 2 outer directives & builtins:* `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`, `@sizeof`, `@alignof`.
 * **Inner `@fn` bare keywords & builtins (no `@` sigil):** `let`, `const`, `static`, `if`, `else`, `while`, `for`, `loop`, `match`, `break`, `continue`, `return`, `null`, `true`, `false`, `fn`, `void`, `bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `sizeof`, `alignof`, `zext`, `sext`, `trunc`, `bitcast`, `ptr_to_u32`, `u32_to_ptr`.
 * **Reserved-word separation (outer vs. inner):** Outer reserved words (lowercase-only RISC-V mnemonics, register names `zero`..`t6`/`x0`..`x31`, and CSR names) are reserved only in the outer assembly layer; inner `@fn` bare keywords (`loop`, `return`, `let`, etc.) are reserved only inside `@fn` (so e.g. `loop:` is a valid assembly label, and `let a0: u32 = 0;` is valid inside `@fn`).
@@ -56,106 +56,119 @@ Uniform across both outer and inner layers:
 
 ## 3. Scopes, Namespaces & Name Resolution
 
-### 3.1 Scopes (`{ ... }`)
-Every `{ ... }` layout block is simultaneously a **layout region** and a **lexical namespace**:
-* **Named scope:** `name { ... }`
-* **Anonymous scope:** `{ ... }` (receives an untypeable internal name, hiding its inner symbols from outside).
-* **Scopes are not integers:** A scope name cannot be used directly where an integer/address is expected; use `name::start`, `name::end`, or `name::size`.
+### 3.1 Scope Kinds
+Every `{ ... }` block in the outer layer is a lexical namespace, and falls into one of four unambiguous kinds at its definition site:
+* **Namespace (`name { ... }` at top level or inside a namespace, without `@start` or `@placeable`, plus every `.mw` file/module):** Pure container for declarations (`@const`, `@struct`, `@type`, `@tmpl`, `@use`, top-level `@import`, anchored scopes, `@placeable` scopes, and nested namespaces). Has no `pc` and emits no bytes directly.
+* **Anchored layout scope (`name { @start <expr> ... }` at top level or inside a namespace):** Defines a concrete address space starting at `<expr>`. Independent anchored scopes may appear in any order or overlap freely. May be passed to `@output` or `@displace`, or left unemitted as a virtual region (`vram`, `dpram`, `bss`).
+* **Placeable layout scope (`name @placeable { ... }` at top level or inside a namespace):** Defines a location-agnostic layout unit whose address is pending until anchored via `@place`. Cannot contain `@start`, `@end`, or nested `@placeable` declarations.
+* **Inline child layout scope (`name { ... }` or anonymous `{ ... }` inside an anchored or `@placeable` scope):** Lays out contiguously inside its parent's `pc`. Anonymous `{ ... }` scopes hide their inner symbols from outside.
 
-### 3.2 Anchored vs. Floating Scopes
-* **Anchored scope:** Has a concrete address, either by declaring `@start <expr>` as its first statement or by being nested directly inside an anchored scope.
-  * Within an anchored scope, children lay out contiguously.
-  * Independent anchored scopes (at top level, or inside an unplaced namespace scope) occupy independent address spaces and may appear in any order or overlap freely.
-* **Floating scope:** A top-level scope (or child of a floating scope) with no `@start`.
-  * Location-agnostic; cannot be passed directly to `@output` until anchored via `@place`.
-  * A floating scope that is `@place`d **may not contain anchored children**. (A top-level scope containing anchored children acts purely as a namespace container.)
-  * **Nested floating scopes (`outer { inner { ... } }`):** If `outer` is `@place`d, `inner` is laid out **inline** inside `outer` (and `outer::inner` cannot also be `@place`d independently). Conversely, if `outer` is *not* `@place`d (acting as an organizing namespace container with no direct emitted content), `@place outer::inner` is legal. In short: a floating scope and its descendants may not both be `@place`d.
+* **Scopes are not integers:** A scope name cannot be used directly where an integer/address is expected; use `name::start`, `name::end`, or `name::size` (valid on anchored scopes and placed `@placeable` scopes; invalid on pure namespaces).
+
+### 3.2 Anchoring & Unplaced `@placeable` Scopes
+* A `@placeable` scope becomes **anchored** if and only if it is `@place`d (directly or transitively through another `@placeable`) into an **anchored** scope (including unemitted virtual scopes such as `vram` or `bss`).
+* Declaring a `@placeable` scope does **not** require placing it: unplaced `@placeable` scopes are skipped in Pass 1 and Pass 2 and emit zero bytes.
+* **Unplaced-reference check:** Any reference to a symbol (or `::start`/`::end`/`::size`) inside an unplaced `@placeable` from an anchored scope—or from anything emitted into an `@output` image—is a **Pass-2 fatal error**. (`@use` declarations are compile-time aliases, not references, so `@use code::*` in an imported module does not trigger an error when `code` is unused.)
 
 ### 3.3 `@start`, `@end`, `@align` & Layout Invariants
-* **Built-in scope properties:** Every anchored scope exposes three read-only compile-time properties:
+* **Built-in scope properties:** Every anchored (or placed) layout scope exposes three read-only compile-time properties:
   * `<scope>::start` — starting address (defaults to enclosing `pc`).
   * `<scope>::end` — address immediately after the scope's content (defaults to final `pc`).
   * `<scope>::size` — byte length (`end - start`).
-* **Reserved scope member names:** `start`, `end`, `size`, `deployed`, and `staged` are reserved as scope member names and may not be used to name any scope-level declaration (nested scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, or named `@place`/`@displace`). They remain freely usable as local variables inside `@fn` or as `@struct` field names.
-* **`@start <expr>`** (must be the **very first** statement in a scope):
-  * On a top-level scope: sets the base address of a new address space.
-  * On a nested scope inside an anchored scope: requires `<expr> >= pc`; emits zero padding to advance `pc` to `<expr>`.
-* **`@end <expr>`** (must be the **very last** statement in a scope; forbidden in floating scopes):
+* **Reserved scope member names:** `start`, `end`, and `size` are reserved as scope member names and may not be used to name any scope-level declaration (nested scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, `@import`, `@use` alias, or named `@place`/`@displace`). They remain freely usable as local variables inside `@fn` or as `@struct` field names.
+* **`@start <expr>`** (must be the **very first** statement in a scope; forbidden inside `@placeable`):
+  * On a top-level or namespace-nested scope: establishes an anchored scope at base address `<expr>`.
+  * On an inline child scope inside an anchored scope: requires `<expr> >= pc`; emits zero padding to advance `pc` to `<expr>`.
+* **`@end <expr>`** (must be the **very last** statement in a scope; forbidden inside `@placeable`):
   * Requires `<expr> >= pc` (fatal overflow error if content exceeds `<expr>`); emits zero padding to advance `pc` to `<expr>`.
 * **`@align <n>`:** `<n>` must be a Pass-1-resolvable power of two; advances `pc` (zero-padding if emitted) to the next multiple of `<n>`.
 * **Enforced invariants (fatal errors on violation):**
-  1. `end >= start` for every scope.
-  2. Containment: every nested anchored scope satisfies `inner::start >= outer::start` and `inner::end <= outer::end`.
-  3. Non-overlap: sibling anchored scopes inside the same **anchored** parent scope may not overlap. (Independent anchored scopes at top level or inside an unplaced namespace container may overlap freely.)
+  1. `end >= start` for every layout scope.
+  2. Containment: every nested layout scope satisfies `inner::start >= outer::start` and `inner::end <= outer::end`.
+  3. Non-overlap: sibling layout scopes inside the same parent layout scope may not overlap. (Independent anchored scopes at top level or inside a namespace may overlap freely.)
 
-### 3.4 Qualified Paths & Lexical Lookup
+### 3.4 Qualified Paths, Lexical Lookup & `@use`
 * **`::` vs. `.` (strict compile-time vs. runtime separation):**
-  * `::` traverses **all compile-time scope paths and properties** (`foo::bar`, `foo::start`, `foo::size`, `foo::x`, `strings::len`, `dos::deployed::tramp::staged::start`, `vram::ctrl`).
-  * `.` is strictly for **runtime struct field access** (`vram::ctrl.flags`, `p.next`).
-* **Name resolution & qualified path root:**
-  * Pass 0a/Pass 1 record every symbol under its fully qualified scope path. Duplicate declarations (any mix of scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, or named `@place`/`@displace` with the same name in the same scope) are a **compile-time error**.
-  * For both unqualified `sym` and qualified `a::b`, lookup of the leading segment walks outward up the active scope stack from innermost to outermost; the first match wins (no backtracking if `a` exists but lacks `b`). Prefix `::a::b` forces lookup from top-level root to bypass shadowing.
+  * `::` traverses **all compile-time scope paths and properties** (`foo::bar`, `foo::start`, `foo::size`, `foo::x`, `strings::len`, `file::d_dos::d_tramp::start`, `bios::vram::ctrl`).
+  * `.` is strictly for **runtime struct field access** (`bios::vram::ctrl.flags`, `p.next`).
+* **Name resolution & module root `::`:**
+  * Pass 0a/Pass 1 record every symbol under its fully qualified scope path. Duplicate declarations (any mix of scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, `@import`, `@use` alias, or named `@place`/`@displace` with the same name in the same scope) are a **compile-time error**.
+  * For both unqualified `sym` and qualified `a::b`, lookup of the leading segment walks outward up the active scope stack from innermost to outermost; the first match wins (no backtracking if `a` exists but lacks `b`). Prefix `::a::b` forces lookup from **the current file's module root** to bypass local shadowing.
   * Because Pass 1 discovers all symbols before Pass 2 resolves instruction/data references, inner symbols consistently shadow outer symbols regardless of declaration order.
   * Pass-1 layout-affecting directives (`@start`, `@end`, `@align`, `@fill`) may reference Pass-0a pure `@const`s and backward-defined layout `@const`s; forward layout `@const`s are errors in layout directives.
-* **Placement rules (top-level vs. inside scopes):**
-  * **Top-level only:** `@import`, `@output`.
-  * **Top-level or inside any outer scope (namespaced under that scope):** scopes `{ ... }`, `@tmpl`, `@const`, `@struct`, `@type`, `@inject`.
-  * **Inside outer scopes only (never top-level):** instructions, labels, `@start`, `@end`, `@align`, `@norvc`, `@u8`..`@i32`, `@text`, `@fill`, `@crc32`, `@place`, `@displace`, `@static`, `@fn`, `@asm_fn`.
+* **Symbol aliasing & re-exporting (`@use`):**
+  ```text
+  @use <scope_path>::<sym>              // bind <sym> in the current scope
+  alias @use <scope_path>::<sym>        // bind <sym> under <alias> in the current scope
+  @use <scope_path>::*                  // bind all direct members of <scope_path>
+  ```
+  * Preserves the exact symbol kind (`@fn`, `@asm_fn`, `@static`, raw label, `@const`, `@struct`, `@type`, `@tmpl`, or scope) with zero layout cost.
+  * `@use <scope_path>::*` excludes reserved scope properties (`start`, `end`, `size`) and private `@import` bindings of `<scope_path>`. Duplicate or conflicting names introduced by `@use` in the same scope are compile-time errors.
+  * `@use` is a compile-time alias, not a reference—it does not force an unused `@placeable` target to be placed.
+* **Placement rules (namespaces vs. layout scopes):**
+  * **File top-level only:** `@import`, `@output`.
+  * **Namespaces or layout scopes:** nested `{ ... }` scopes, `@tmpl`, `@inst` (when expanded items are legal at that site), `@const`, `@struct`, `@type`, `@use`.
+  * **Namespaces only (top-level or inside a namespace):** `@placeable`.
+  * **Layout scopes only (anchored, `@placeable`, or inline child):** instructions, labels, `@align`, `@norvc`, `@u8`..`@i32`, `@text`, `@fill`, `@crc32`, `@place`, `@displace`, `@static`, `@fn`, `@asm_fn` (plus `@start` and `@end` in anchored scopes).
 
 ---
 
-## 4. Multi-File Composition
+## 4. Multi-File Composition (`@import`)
 
-* **`@import "<path>"` (at-most-once, top-level only):** Loads the referenced `.mw` file in deterministic DFS order, deduplicated by normalized path (collapsing `.`/`..`, `/` separators, case-sensitive). Cyclic `@import` graphs (`A -> B -> A`) are a **fatal compile-time error**.
-* **`@inject "<path>"` (verbatim, top-level or inside any outer layout scope):** Unconditionally splices the referenced file's contents at the current lexical and layout position (forbidden inside `@fn`; guarded by a maximum nesting depth of 16 to catch cycles).
-* **Path resolution:** Absolute paths resolve on the filesystem; relative paths resolve relative to the importing/injecting file's directory first, and may fall back to implementation/system-defined search directories (e.g., standard library paths).
-
----
-
-## 5. Layout Composition: `@place`, `@tmpl`, `@displace`, `@norvc` & `@output`
-
-### 5.1 Singleton `@place` (Floating Scopes)
 ```text
-@place <floating_scope_path>
+name @import "<path>"
 ```
-* Incorporates a named floating scope at the enclosing scope's current `pc` (anchoring it if the enclosing scope is anchored, or composing it into a larger floating scope otherwise).
-* **At-most-once & path-preserving:** Each named floating scope may be `@place`d at most once, and `@place` binds its address **without changing its lexical path** (e.g., `strings::len` remains `strings::len` regardless of where `main` places `strings`).
-* Unplaced floating scopes are not emitted. Referencing a symbol inside an unplaced floating scope (from assembly or `@fn`) is a Pass-2 fatal error.
+* **Hermetic, module-scoped & deduplicated:** Top-level only. Loads the referenced `.mw` file as a **namespace** and binds it to `name` in the importing file's top-level namespace. Each module chooses its own local import names freely; import bindings are local to the importing file (not transitively exposed unless explicitly re-exported with `@use`).
+* **Singleton per file & cyclic imports allowed:** Files are deduplicated by normalized path (collapsing `.`/`..`, `/` separators, case-sensitive), so multiple files importing the same path share one singleton module regardless of local alias name. **Cyclic `@import` graphs (`A -> B -> A`) are permitted**—Pass 0a/0b visit each file once, while semantic cycles (`@const`, `@struct` value containment, `@tmpl`, `@place`, `@displace`, `@start`) remain fatal errors.
+* **Path resolution:** Absolute paths resolve on the filesystem; relative paths resolve relative to the importing file's directory first, and may fall back to implementation/system-defined search directories (e.g., standard library paths).
 
-### 5.2 Scope Templates (`@tmpl`)
+---
+
+## 5. Layout Composition: `@place`, `@displace`, `@tmpl`/`@inst`, `@norvc` & `@output`
+
+### 5.1 `@place` (Positioning `@placeable` Scopes)
+```text
+@place <placeable_scope_path>           // anonymous placement
+alias @place <placeable_scope_path>     // named placement (optional alias in enclosing scope)
+```
+* Incorporates a `@placeable` scope at the enclosing layout scope's current `pc` (anchoring it if the enclosing scope is anchored, or composing it into a larger `@placeable` scope otherwise).
+* **At-most-once & path-preserving:** Each `@placeable` scope may be `@place`d at most once (placing it twice would create conflicting addresses through its original lexical path).
+* **Equivalent paths:** Referring through the original lexical path (`strings::code::len`) or through an optional placed alias (`app::s::len`) resolves to the **exact same** addresses. If the enclosing scope is later `@displace`d (`body @displace app`), traversing through the displaced name (`body::s::len`) yields the displaced (effective) address.
+
+### 5.2 `@displace` (Path-Based Coordinate Systems)
+```text
+@displace <anchored_scope_path>         // anonymous displace (emits bytes; no alias)
+alias @displace <anchored_scope_path>   // named displace (alias yields effective addresses)
+```
+* Emits an **anchored** scope's bytes physically at the enclosing layout scope's current `pc` with **no padding**, while assembling its code and internal references as if starting at its declared `@start` (**logical** address).
+* **Repeatable:** The same anchored scope may be `@displace`d any number of times (e.g., staging `app` into both a `.oasis32-boot` and a `.oasis32-exe` output). Cyclic `@displace` is a fatal error.
+* **Uniform path-offset rule (arbitrary nesting depth):** Every path `root::c1::c2::...::sym` resolves by starting at `root::start` and adding the relative byte offsets of each step along the path:
+  * Referring through the scope's **original path** (`s::sym`, `s::start`) yields its **logical** ("as-if") addresses.
+  * Referring through a **`@displace`d alias** (`d::sym`, `d::start`) yields its **effective** (physical / staged) addresses in the enclosing coordinate system.
+  * Example (`file` at `@start 0` → `d_dos @displace dos` at `@start 0x2000_0000` → `d_tramp @displace tramp` at `@start 0x2007_E440`):
+    * `tramp::start` → `0x2007_E440` (logical address of `tramp`).
+    * `dos::d_tramp::start` → RAM address of `tramp` inside `dos`.
+    * `file::d_dos::d_tramp::start` → raw byte offset of `tramp` inside `file`.
+* **What shifts across `@displace` edges:** Only overtly location-bearing symbols shift (`::start`, `::end`, raw labels, `@static`, `@fn`, `@asm_fn`, and nested scopes). Pure values (`::size` and all `@const`s) never shift.
+* **Internal references & `@crc32`:** Bare references inside a displaced scope to its own labels (and `@pc`) resolve to their **logical** addresses. A named displace site `d @displace s` is a valid target of `@crc32 d`.
+
+### 5.3 Templates (`@tmpl`) & Instantiation (`@inst`)
 ```text
 @tmpl name(p1, p2, ...) {
     ...
 }
 ```
-Instantiated inside any scope via `@place`:
+Instantiated in any outer scope (top-level or inside a scope; never inside `@fn`) via `@inst`:
 ```text
-@place name(arg1, arg2, ...)          // anonymous instantiation (inner names hidden)
-inst @place name(arg1, arg2, ...)     // named instantiation (accessible via inst::...)
+@inst name(arg1, arg2, ...)             // splices body directly into current scope
+hdr { @inst name(arg1, arg2, ...) }     // wrap in a scope explicitly when a scope is wanted
 ```
-* Parameters are untyped and checked upon instantiation (0-arg `@tmpl name() { ... }` is permitted); arguments may be compile-time integer expressions, string literals, or scope references.
-* A `@tmpl` is always **floating** (it may not declare `@start` directly; the enclosing scope controls anchoring).
-* Unlike singleton floating scopes, a `@tmpl` may be instantiated multiple times. Recursive/cyclic `@tmpl` instantiation is a fatal error.
-* **Nested `@tmpl`s:** A `@tmpl` may instantiate external `@tmpl`s (forwarding its own parameters as arguments) and may declare and instantiate private local `@tmpl`s inside its own body. Local `@tmpl`s declared inside a `@tmpl` are private to that template and may **not** be instantiated from outside via an instantiation path (`inst::inner_tmpl(...)` is a compile-time error).
-* **Scoping & evaluation order:** Nested `@place` calls emit inline in top-to-bottom DFS order. Call-site arguments always resolve in the **caller's** context: `@pc` in an argument captures the caller's `pc` at the `@place` site (before entering the template), and forward symbols (like `main::entry`) resolve in Pass 2 in the caller's lexical scope (chaining through enclosing bindings for nested `@tmpl` calls). Free identifiers inside the `@tmpl` body resolve lexically in the template's **definition** scope.
-
-### 5.3 Nested `@displace` (`::deployed` and `::staged`)
-```text
-@displace <anchored_scope_path>       // anonymous displace (emits bytes; no staged view)
-d @displace <anchored_scope_path>     // named displace (exposes d::deployed and d::staged)
-```
-* Emits `<anchored_scope>`'s bytes physically at the enclosing scope's current `pc` with **no padding**, while assembling its code and internal references as if starting at its declared `@start` (**deployed** address).
-* Both anonymous and named `@displace` may be applied to the same anchored scope multiple times (e.g., staging the same `app` into both a `.oasis32-boot` and a `.oasis32-exe` output).
-* **Arbitrary nesting depth:** Each active scope frame tracks `{ deployed_start, staged_start, pc }`, where `staged_start` is always in the **immediate enclosing scope's coordinate system**. On exit, `parent.pc += child.size`. For depth $\ge 2$, each `::staged` step shifts by `(d_i.staged_start - d_i.deployed_start)` relative to its parent. Cyclic `@displace` is a fatal error.
-* **Internal references:** Bare references inside a displaced scope to its own labels (and `@pc`) resolve to their **deployed** addresses; references to outside symbols resolve normally.
-* **External views (`::deployed` and `::staged` exist only on named `d @displace` sites):**
-  * The pre-displaced anchored scope `s` itself does **not** expose `::staged` or `::deployed` (it simply exposes its normal deployed addresses `s::start`, `s::size`, `s::sym`).
-  * A named displace site `d @displace s` is itself a scope (valid as a target of `@crc32 d`) and exposes two **view selectors**, `d::deployed` and `d::staged` (which must be followed by a member/child name such as `::start`, `::end`, `::size`, or `::sym`, where `staged_sym = staged_start + (deployed_sym - deployed_start)`). Because staging vs. deploying only changes addresses and not emitted bytes, `@crc32 d::staged::child` and `@crc32 d::deployed::child` hash the exact same byte payload.
-* **Outer-to-inner monotonicity invariant:** Across nested named displaced scopes, valid view chains consist of **zero or more `::deployed`s followed by zero or more `::staged`s — never `::staged` before `::deployed`**:
-  * `dos::deployed::tramp::deployed::start` — valid (both deployed).
-  * `dos::deployed::tramp::staged::start` — valid (`dos` deployed, `tramp` still staged inside `dos`).
-  * `dos::staged::tramp::staged::start` — valid (neither deployed; raw byte offset in `file`).
-  * `dos::staged::tramp::deployed::start` — **fatal error** (inner cannot be deployed while outer is still staged).
+* **No implicit scope creation:** `@inst` splices the template's body directly into the instantiating scope as structured statements (templates cannot manipulate unbalanced syntax). All declarations emitted by the template land directly in the instantiating scope and are subject to normal duplicate-name checks (wrap internal helper names in an anonymous `{ ... }` block inside the template if it must be `@inst`ed multiple times in the same scope).
+* **Parameters & repeatability:** Parameters are untyped and checked at instantiation (0-arg `@tmpl name() { ... }` is permitted); arguments may be compile-time integer expressions, string literals, or scope references. Templates may be instantiated any number of times; recursive/cyclic `@inst` is a fatal error.
+* **Lexical scoping (hermetic free variables):**
+  * Call-site arguments always resolve in the **caller's** context (`@pc` in an argument captures the caller's `pc` at the `@inst` site; forward symbols resolve in Pass 2 in the caller's lexical scope).
+  * Unqualified identifiers inside the `@tmpl` body resolve in order: (1) template parameters, (2) declarations introduced by this `@tmpl` expansion itself, and (3) the template's **definition-site** lexical scope chain (with `::` meaning the template's own module root). Caller-side declarations outside the template can never accidentally shadow free variables inside the template.
+* **Nested `@tmpl`s:** A `@tmpl` may `@inst` external `@tmpl`s (forwarding its parameters) and may declare and `@inst` private local `@tmpl`s inside its own body.
 
 ### 5.4 Width Control (`@norvc`)
 ```text
@@ -191,7 +204,7 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 
 ### 6.2 Resolution Tiers
 1. **Pure constants:** Literals, arithmetic/bitwise operators, other pure `@const`s, and `@sizeof(Type)` / `@alignof(Type)` (Phase 2). Valid everywhere, including Pass-0 `@struct` and `@static` array bounds.
-2. **Layout constants:** Expressions involving `@pc`, `<scope>::start`, `<scope>::end`, `<scope>::size`, `::staged`, or `::deployed`.
+2. **Layout constants:** Expressions involving `@pc`, `<scope>::start`, `<scope>::end`, or `<scope>::size`.
    * Valid in Pass-1/Pass-2 outer assembly and inside `@fn` expressions.
    * Invalid in Pass-0 `@struct`/`@static` array sizes.
    * Directives that alter layout (`@start`, `@end`, `@align`, `@fill` count) require **Pass-1-resolvable** expressions (constants and backward references only).
@@ -407,24 +420,28 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
 }
 
 bios {
-    @asm_fn text_puts(s: *u8) -> i32 {
-        li a7, 0x82
-        ecall
-        ret
+    vram {
+        @start 0x2007_2000
+        @static framebuf: [u8; 38400]
+        @static text_buf: [u8; 4800]
+        @end 0x2008_0000
     }
+
+    code @placeable {
+        @asm_fn text_puts(s: *u8) -> i32 {
+            li a7, 0x82
+            ecall
+            ret
+        }
+    }
+
+    @use code::*
 }
 
-vram {
-    @start 0x2007_2000
-    @static framebuf: [u8; 38400]
-    @static text_buf: [u8; 4800]
-    @end 0x2008_0000
-}
-
-main {
+main @placeable {
     @fn entry(argc: u32, argv: **u8) -> i32 {
         bios::text_puts("Hello from Midway!\n");
-        vram::text_buf[0] = '!';
+        bios::vram::text_buf[0] = '!';
         return 0;
     }
 }
@@ -432,12 +449,12 @@ main {
 app {
     @start 0x2001_0000
     @place main
-    @place bios
+    @place bios::code
 }
 
 exe_file {
     @start 0
-    @place oaex_v1_file(app, main::entry)
+    @inst oaex_v1_file(app, main::entry)
 }
 
 @output "hello.oasis32-exe" exe_file
