@@ -4,9 +4,9 @@
 
 **Authoritative Language Specification:** [`MidwaySpec.md`](MidwaySpec.md) (v0.4). This document captures motivation, design rationale, Oasis32 stack fit, TPA/OAFS resource sizing, and development/bootstrapping plans without duplicating the formal rules.
 
-Midway is planned as **one unified language and tool**, delivered in two phases:
-* **Phase 1 (Assembler & Layout Core):** Full `RV32IMAC_Zifencei` assembly, scoped-block memory layout (`@at`/`@place`/`@displace`), `@tmpl`/`@inst`, `@use`, `@const`, `@crc32`, `@output`, and hermetic `@import`.
-* **Phase 2 (Embedded Function & Type Layer):** `@fn`, `@asm_fn`, `@struct`, `@type`, and `@static` integrated directly into the same outer syntax, scope stack, and symbol table.
+Midway is planned as **one unified language and tool**, delivered in two conformance stages:
+* **Stage 1 — Midway Core:** Complete `RV32IMAC_Zifencei` assembler, scoped-block memory layout (`@at`/`@place`/`@displace`), `@tmpl`/`@inst`, `@use`, `@const`, `@crc32`, `@output`, and hermetic `@import`.
+* **Stage 2 — Midway Plus:** Purely additive superset adding `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`, and typed `@const` integrated directly into the same outer syntax, scope stack, and symbol table.
 
 ---
 
@@ -16,7 +16,7 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 
 * **No ELF, no `.o` files, no linker, no `malloc`:** The entry `.mw` file (plus `@import`ed modules) describes the complete memory map and output artifacts directly.
 * **One mental model:** Keeping the assembler and structured function language unified eliminates syntax drift, `extern` signature duplication, and separate linker/layout files.
-* **Long-term host-toolchain independence:** Once host Midway (Phase 1) is operational, CMake integration allows gradually porting Oasis32's existing `gas`/`ld` codebase (BIOS, DOS, libraries, tests, tools, `itty`) to `.mw`—reducing external host build dependencies toward just CMake/Ninja and Python (paired with a tiny host UF2 packager for RP2350 BIOS flashing).
+* **Long-term host-toolchain independence:** Once host Midway Core is operational, CMake integration allows gradually porting Oasis32's existing `gas`/`ld` codebase (BIOS, DOS, libraries, tests, tools, `itty`) to `.mw`—reducing external host build dependencies toward just CMake/Ninja and Python (paired with a tiny host UF2 packager for RP2350 BIOS flashing).
 
 ---
 
@@ -45,10 +45,10 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 ## 4. On-Machine Resource, I/O & Diagnostic Constraints
 
 * **392 KB TPA budget (`0x2001_0000–0x2007_1FFF`) & multi-stage chaining option:**
-  * Phase 1 (assembler core): ~25–45 KB code + tables, leaving ~320+ KB for symbols and buffers.
-  * Phase 2 (unified single executable): ~85–105 KB combined code + tables, leaving **~280 KB** free for symbol/type/struct tables and current-function locals (even 4,000 symbols at ~32–48 bytes each is ~128–192 KB).
-  * **Chained-executable escape valve (`mwc` -> Phase-1 backend):** If combined memory ever gets tight—or for cleaner modularity and inspectable output—`mwc` can lower `.mw` into an intermediate pure Phase-1 Midway file (e.g., `/tmp/foo.minmw`) and chain-invoke the Phase-1 assembler executable via DOS command/response queuing (`/tmp/cmdqueue`), giving each stage the full 392 KB TPA while keeping the user-facing workflow unified.
-* **Streaming inputs larger than RAM (`OAFS`):** Source files may exceed 392 KB, so Midway streams files across passes rather than holding source text or a whole-program AST in RAM (see [`MidwaySpec.md §11`](MidwaySpec.md#11-reference-compilation-strategy-non-normative)).
+  * Midway Core (assembler): ~25–45 KB code + tables, leaving ~320+ KB for symbols and buffers.
+  * Midway Plus (unified single executable): ~85–105 KB combined code + tables, leaving **~280 KB** free for symbol/type/struct tables and current-function locals (even 4,000 symbols at ~32–48 bytes each is ~128–192 KB).
+  * **Chained-executable escape valve (`mwc` -> Core backend):** If combined memory ever gets tight—or for cleaner modularity and inspectable output—`mwc` can lower Midway Plus into an intermediate Midway Core file (e.g., `/tmp/foo.minmw`) and chain-invoke the Midway Core assembler executable via DOS command/response queuing (`/tmp/cmdqueue`), giving each stage the full 392 KB TPA while keeping the user-facing workflow unified.
+* **Streaming inputs larger than RAM (`OAFS`):** Source files may exceed 392 KB, so Midway streams files across passes rather than holding source text or a whole-program AST in RAM (see [`MidwaySpec.md` Appendix](MidwaySpec.md#appendix--reference-compilation-strategy-non-normative)).
   * *`OAFS` streaming fit:* `OAFS` v1's doubly-linked blocks embed `next_lba` in every 512 B sector (496 B payload), so sequential multi-pass streaming incurs zero separate table lookups. At 12.60 MHz SPI0 (~0.5–0.7 ms/sector, ~700–950 KB/s), streaming 256 KB takes ~0.3 s and 1 MB (~30k lines) takes ~1.2–1.5 s per pass.
 * **Buffered I/O (`lib/bufio`) & `oafs_disk` invariant:** Because `oafs_file_read`/`oafs_file_write` are write-through over a single 512 B `sector_buf` per `oafs_disk`, Midway should use `lib/bufio` with 1–4 KB RAM buffers per open stream, and always share **one `oafs_disk`** per writable volume across multiple `oafs_file` streams so cached superblocks never diverge on allocation.
 * **Inspectability & diagnostics:** Report file name, line number, and concise error messages for syntax, type, symbol, range, and layout errors; support an optional `--emit-asm` / disassembly flag for on-machine inspection of `@fn` codegen in `ed`.
@@ -59,10 +59,10 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 
 Following the spec-first discipline proven on `itty`, augmented with an independent ISA oracle and a self-hosting bootstrap path:
 
-1. **Spec first**, then **data-driven compliance tests** (Phase 1: `.mw` assembly snippets -> expected hex bytes + negative error cases; Phase 2: `.mw` programs -> run binary -> expected output/exit code).
-2. **Python reference implementation (host):** Built in Phase 1 (~600–1,000 lines for the assembler core), then extended with Phase 2 (`@fn`/`@struct`/`@type`/`@static`).
-   * **GNU `gas` as ISA oracle (Phase 1):** Verify RV32IMAC instruction encodings, scrambled `RV32C` bit-fields, `lui`/`auipc` + `addi` `+0x800` rounding, and branch/jump ranges bit-for-bit against host `riscv32-unknown-elf-as` so spec-reading bugs cannot propagate into both implementations.
-   * **Host cross-compiler & self-hosting bootstrap:** The Python Midway implementation is immediately a working host-side cross-assembler and cross-compiler for Oasis32. Once Phase 1 & Phase 2 stabilize in Python, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
+1. **Spec first**, then **data-driven compliance tests** (Midway Core: `.mw` assembly snippets -> expected hex bytes + negative error cases; Midway Plus: `.mw` programs -> run binary -> expected output/exit code).
+2. **Python reference implementation (host):** Built for Midway Core first (~600–1,000 lines), then extended to Midway Plus (`@fn`/`@struct`/`@type`/`@static`).
+   * **GNU `gas` as ISA oracle (Midway Core):** Verify RV32IMAC instruction encodings, scrambled `RV32C` bit-fields, `lui`/`auipc` + `addi` `+0x800` rounding, and branch/jump ranges bit-for-bit against host `riscv32-unknown-elf-as` so spec-reading bugs cannot propagate into both implementations.
+   * **Host cross-compiler & self-hosting bootstrap:** The Python Midway implementation is immediately a working host-side cross-assembler and cross-compiler for Oasis32. Once Midway Core & Midway Plus stabilize in Python, **the native Oasis32 Midway compiler can be written in Midway itself**, cross-compiled on the host with Python Midway, deployed as an `"OAEX"` on Oasis32, and then self-hosted (compiling itself on Oasis32).
 3. **Pure-module unit testing:** Decompose pure components (lexer, expression evaluator, symbol table, RV32 encoders, CRC-32) for fast RAM-only unit tests (`disks/test_suite`) alongside end-to-end compliance tests.
 
 ---
