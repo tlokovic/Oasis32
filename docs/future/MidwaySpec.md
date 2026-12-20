@@ -30,7 +30,7 @@ Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler and embedded sys
 ### 2.3 Identifiers, `@` Sigil & Reserved Words
 * **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`. Case-sensitive.
 * **`@` sigil:** All Midway Core directives and builtins begin with `@`:
-  `@at`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@place`, `@displace`, `@tmpl`, `@inst`, `@use`, `@crc32`, `@output`, `@import`, `@pc`.
+  `@at`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@place`, `@displace`, `@tmpl`, `@inst`, `@use`, `@crc32`, `@output`, `@import`, `@line`, `@pc`.
 * **Reserved words:** Lowercase RISC-V mnemonics, register names (`zero`..`t6`, `x0`..`x31`, `fp`), and CSR names are reserved.
 
 ### 2.4 Literals
@@ -100,7 +100,7 @@ Distinct from static layout type (`namespace` / `anchored` / `pending`), every l
   * `@use` is a compile-time alias, not a reference—it does not force an unused `@at ?` target to be placed.
 * **Placement rules (by layout type):**
   * **File top-level only:** `@import`, `@output`.
-  * **Any scope (`namespace`, `anchored`, or `pending`):** `[name] { ... }`, `@tmpl`, `@inst` (when expanded items are legal at that site), `@const`, `@use`.
+  * **Any scope (`namespace`, `anchored`, or `pending`):** `[name] { ... }`, `@tmpl`, `@inst` (when expanded items are legal at that site), `@const`, `@use`, `@line`.
   * **`namespace` only:** `name @at ? { ... }`.
   * **`namespace` or `anchored` only:** `[name] @at <range> { ... }`.
   * **Layout scopes only (`anchored` or `pending`):** instructions, labels, `@align`, `@norvc`, `@u8`..`@i32`, `@text`, `@fill`, `@crc32`, `@place`, `@displace`.
@@ -115,6 +115,12 @@ name @import "<path>"
 * **Hermetic, module-scoped & deduplicated:** Top-level only. Loads the referenced `.mw` file as a **`namespace`** and binds it to `name` in the importing file's top-level namespace. Each module chooses its own local import names freely; import bindings are local to the importing file (not transitively exposed unless explicitly re-exported with `@use`).
 * **Singleton per file & cyclic imports allowed:** Files are deduplicated by normalized path (collapsing `.`/`..`, `/` separators, case-sensitive), so multiple files importing the same path share one singleton module regardless of local alias name. **Cyclic `@import` graphs (`A -> B -> A`) are permitted**, while semantic cycles (`@const`, `@tmpl`, `@place`, `@displace`, `@at`) remain fatal errors.
 * **Path resolution:** Absolute paths resolve on the filesystem; relative paths resolve relative to the importing file's directory first, and may fall back to implementation/system-defined search directories (e.g., standard library paths).
+* **`@line` (diagnostic source/line tagging):**
+  ```text
+  @line <line_number> "<filename>"
+  @line <line_number>
+  ```
+  Valid anywhere in the outer layer (top-level or inside any scope). Sets the logical line number (a positive integer literal) and optional filename reported in diagnostics for the following line. Emits zero bytes, introduces no symbols, and affects **diagnostics only** (it does not alter the physical file directory used to resolve relative `@import` or `@output` paths).
 
 ---
 
@@ -303,6 +309,8 @@ exe_file @at 0 {
 
 Midway Plus is a **purely additive** extension to Midway Core. Every Midway Core rule in Part I remains unchanged; Part II adds static types, typed static storage, typed constants, and embedded structured functions obeying the standard RISC-V **ILP32** calling convention (`a0–a7` args, `a0` return, `ra` return address, 16-byte-aligned `sp`, callee-saved `s0–s11`/`sp`/`gp`/`tp`, caller-saved `t0–t6`/`a0–a7`/`ra`, no heap runtime, no stack unwinding).
 
+* **Normative Lowerability Invariant:** Every valid Midway Plus program must be type-checkable and lowerable into a valid **Midway Core** program without performing any address assignment, instruction sizing, or layout passes. Any Midway Plus construct that would require layout-time addresses to type-check or lower is invalid by design.
+
 ---
 
 ## 8. Additive Lexical & Scope Extensions
@@ -330,6 +338,7 @@ Midway Plus is a **purely additive** extension to Midway Core. Every Midway Core
   ```
   * Supports any primitive type (`u8`..`i32`, `bool`, `*T`, or function pointer); in outer assembly (`li`, `@u32`, etc.), typed `@const`s evaluate to their underlying integer value (`false` = `0`, `true` = `1`). `&NAME` and assignment to `NAME` are errors.
   * `@sizeof(...)` and `@alignof(...)` are added to primary compile-time expressions and count as **pure constants** (§6.2). Pure constants are required for fixed-size array bounds (`[T; N]`), `@struct` field arrays, and `match` patterns; final expressions (including `@fn` and `@static` forward references) are valid in `@static` initializers and inside `@fn`.
+  * **Untyped constants inside `@fn`:** Untyped **pure** constants adopt their contextual integer type with compile-time range checking. Untyped **layout-dependent** constants (involving `@pc`, `::start`, `::end`, or `::size`) have concrete type **`u32`** inside `@fn` (use `trunc(...)` or `bitcast(...)` if another type is needed), preserving layout-independent type-checking.
 
 ---
 
@@ -450,7 +459,7 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
 
 ### 10.4 Expressions, Conversions & Runtime Semantics
 * **Evaluation order:** **Left-to-right** for binary operators, function call arguments, and assignments.
-* **No implicit integer conversions:** Binary operators require identical operand types (untyped integer literals and untyped `@const`s adopt the sibling operand's type with compile-time range checking). Unary `-` on unsigned integer types is a compile-time error.
+* **No implicit integer conversions:** Binary operators require identical operand types (untyped integer literals and untyped pure `@const`s adopt the sibling operand's type with compile-time range checking; untyped layout-dependent constants have type `u32`). Unary `-` on unsigned integer types is a compile-time error.
 * **Pointer operations:**
   * Dereference `*p`, address-of `&lvalue`, auto-deref `p.field` (single-level `*Struct`).
   * `p[i]`, `p + off`, `p - off`, `p += off`, `p -= off` accept `u32`, `i32`, or untyped integer literals and scale by `sizeof(T)`. (`*void` cannot be indexed or offset.)
@@ -536,9 +545,13 @@ exe_file @at 0 {
 
 # Appendix — Reference Compilation Strategy (Non-Normative)
 
-Parts I and II define Midway's language semantics independent of compiler internals. To run comfortably within Oasis32's 392 KB TPA without holding full source text or a whole-program AST in RAM, the reference compiler streams source files across fixed passes:
+Parts I and II define Midway's language semantics independent of compiler internals. Because Midway Plus is guaranteed lowerable to Midway Core without running any layout passes, the reference compiler is structured as a clean **two-stage streaming pipeline** (`Midway Plus → .core.mw → Midway Core → binary`) so each stage fits comfortably in Oasis32's 392 KB TPA without holding full source text or a whole-program AST in RAM:
 
-* **Pass 0a (Index — Core & Plus):** Walks the `@import` module graph once (deduplicated by normalized file path; cyclic `@import`s terminate via a visited-files set), recording `(file_id, file_offset)` of every scope and `@tmpl`, resolving `@use` aliases, and evaluating pure `@const`s.
-* **Pass 0b (Signatures & Types — Plus only):** Walks each visited module once, expanding `@inst` instantiations via seek-and-re-stream to harvest all `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
-* **Pass 1 (Layout & Sizing — Core & Plus):** Lays out `anchored` scopes (and `@at ?` scopes reached transitively via `@place`, seeking/re-streaming their source inline), resolving `@at`/`@align`, `@place`/`@displace`/`@inst`, layout-time expressions, `@crc32` 4-byte reservations, and instruction byte sizes (including compiled `@fn` bodies in Plus). Unresolved `@at ?` scopes are skipped. Layout may optionally converge via **monotonic shrinking** (start pessimistic, only shrink in subsequent pass(es) until fixed point).
-* **Pass 2 (Emission & Patching — Core & Plus):** Emits final bytes for every `@output` target, resolves all final expressions (reporting an error on any reference from a resolved scope into an unresolved scope), writes 4 placeholder zero bytes for each `@crc32` while feeding tracked scope bytes into running 4-byte CRC accumulators, and seeks back to patch each `@crc32` placeholder at the end of emission.
+### Stage A — Midway Plus Front-End (Lowers `.mw` → `.core.mw`)
+* **Pass P0 (Index & Signatures):** Walks the `@import` module graph once (deduplicated by normalized file path; cyclic `@import`s terminate via a visited-files set), recording scopes, `@tmpl`s, `@use` aliases, pure `@const`s, `@type` aliases, `@struct` layouts, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
+* **Pass P1 (Type-Check & Lower):** Streams source files, emitting `@line` tags for diagnostics, passing Midway Core constructs through verbatim, expanding `@inst` for templates containing Plus constructs, and lowering `@static`, `@asm_fn`, `@fn`, typed `@const`, and `@sizeof`/`@alignof` into pure Midway Core (`.core.mw`).
+
+### Stage B — Midway Core Back-End (Assembles `.core.mw` → `@output`)
+* **Pass C0 (Index):** Walks the `@import` module graph once (visited-files set), recording `(file_id, file_offset)` of every scope and `@tmpl`, resolving `@use` aliases, and evaluating pure `@const`s.
+* **Pass C1 (Layout & Sizing):** Lays out `anchored` scopes (and `@at ?` scopes reached transitively via `@place`, seeking/re-streaming their source inline), resolving `@at`/`@align`, `@place`/`@displace`/`@inst`, layout-time expressions, `@crc32` 4-byte reservations, and instruction byte sizes. Unresolved `@at ?` scopes are skipped. Layout may optionally converge via **monotonic shrinking** (start pessimistic, only shrink in subsequent pass(es) until fixed point).
+* **Pass C2 (Emission & Patching):** Emits final bytes for every `@output` target, resolves all final expressions (reporting an error on any reference from a resolved scope into an unresolved scope), writes 4 placeholder zero bytes for each `@crc32` while feeding tracked scope bytes into running 4-byte CRC accumulators, and seeks back to patch each `@crc32` placeholder at the end of emission.
