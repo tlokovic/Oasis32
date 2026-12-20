@@ -51,35 +51,40 @@ Uniform across both outer and inner layers:
 
 ## 3. Scopes, Namespaces & Name Resolution
 
-### 3.1 Scope Kinds
-Every `{ ... }` block in the outer layer is a lexical namespace, and falls into one of four unambiguous kinds on its header line:
-* **Namespace (`name { ... }` at top level or inside a namespace, plus every `.mw` file/module):** Pure container for declarations (`@const`, `@struct`, `@type`, `@tmpl`, `@use`, top-level `@import`, anchored scopes, `@at ?` pending scopes, and nested namespaces). Has no `pc` and emits no bytes directly.
-* **Anchored layout scope (`name @at <start> { ... }` or `name @at <start>..<end> { ... }` at top level or inside a namespace):** Defines a concrete address space starting at `<start>` (and optionally bounded at exclusive `<end>`). Independent anchored scopes may appear in any order or overlap freely. May be passed to `@output` or `@displace`, or left unemitted as a virtual region (`vram`, `dpram`, `bss`).
-* **Location-pending layout scope (`name @at ? { ... }` at top level or inside a namespace):** Defines a location-pending layout unit whose address is determined when anchored via `@place`. Cannot contain `@at` child clauses (neither `@at <range>` nor nested `@at ?`).
-* **Inline child layout scope (`name { ... }`, `{ ... }`, or `name @at <range> { ... }` inside an anchored or `@at ?` scope):** Lays out contiguously inside its parent's `pc` (with optional `@at <range>` bounds when inside an anchored scope). Anonymous `{ ... }` scopes hide their inner symbols from outside.
+### 3.1 Scope Layout Types (`namespace`, `anchored`, `pending`)
+Every `{ ... }` block in the outer layer is a lexical namespace with one of three static **layout types** (every `.mw` file/module root is always `namespace`):
+* **`namespace`** — no layout, no `pc`, emits no bytes directly. Pure container for declarations (`@const`, `@struct`, `@type`, `@tmpl`, `@use`, top-level `@import`, and child scopes).
+* **`anchored`** — concrete layout specified up front (or inherited from an `anchored` parent).
+* **`pending`** — location-pending (or inherited from a `pending` parent); awaits placement via `@place`.
 
-* **Scopes are not integers:** A scope name cannot be used directly where an integer/address is expected; use `name::start`, `name::end`, or `name::size` (valid on anchored scopes and placed `@at ?` scopes; invalid on pure namespaces).
+**Scope header & transition rules:**
+* **`[name] { ... }`** — introduces a new lexical scope that **inherits its parent's layout type**. Inside `anchored` or `pending`, lays out contiguously at the parent's `pc`. Anonymous `{ ... }` scopes hide their inner symbols from outside.
+* **`name @at ? { ... }`** — valid **only** in a `namespace` scope; introduces a **`pending`** root scope (must be named, since it is the handle passed to `@place`).
+* **`[name] @at <range> { ... }`** — valid in a `namespace` or `anchored` scope (never in `pending`); introduces an **`anchored`** scope. In a `namespace`, must specify a `start` and opens an independent address space (independent anchored scopes may appear in any order or overlap freely); in an `anchored` scope, pads/bounds within the parent's address space.
 
-### 3.2 Anchoring & Unplaced `@at ?` Scopes
-* A location-pending (`@at ?`) scope becomes **anchored** if and only if it is `@place`d (directly or transitively through another `@at ?` scope) into an **anchored** scope (including unemitted virtual scopes such as `vram` or `bss`).
-* Declaring an `@at ?` scope does **not** require placing it: an unplaced `@at ?` scope is simply omitted from layout and output.
-* **Unplaced-reference check:** Any reference to a symbol (or `::start`/`::end`/`::size`) inside an unplaced `@at ?` scope from an anchored scope—or from anything emitted into an `@output` image—is a **compile-time error**. (`@use` declarations are compile-time aliases, not references, so `@use code::*` in an imported module does not trigger an error when `code` is unused.)
+* **Scopes are not integers:** A scope name cannot be used directly where an integer/address is expected; use `name::start`, `name::end`, or `name::size` (valid on **resolved** layout scopes; invalid on `namespace` or **unresolved** scopes).
+
+### 3.2 Layout Resolution (`resolved` vs. `unresolved`)
+Distinct from static layout type (`namespace` / `anchored` / `pending`), every layout scope (`anchored` or `pending`) has a **layout state**:
+* **Resolved:** Every `anchored` scope is resolved. A `pending` scope (along with any nested `{ ... }` `pending` children) becomes **resolved** if and only if its enclosing `@at ?` root is `@place`d (directly or transitively through another `@at ?` scope) into a **resolved** scope (including unemitted virtual scopes such as `vram` or `bss`).
+* **Unresolved:** An unplaced `@at ?` scope and its nested `pending` children. Declaring a `@at ?` scope does **not** require placing it: unresolved scopes are simply omitted from layout and output.
+* **Unresolved-reference check:** Any reference to a symbol (or `::start`/`::end`/`::size`) inside an **unresolved** scope from any **resolved** scope is a **compile-time error**. (`@use` declarations are compile-time aliases, not references, so `@use code::*` in an imported module does not trigger an error when `code` is unused.)
 
 ### 3.3 `@at`, `@align` & Layout Invariants
-* **Built-in scope properties:** Every anchored (or placed) layout scope exposes three read-only compile-time properties:
+* **Built-in scope properties:** Every **resolved** layout scope exposes three read-only compile-time properties:
   * `<scope>::start` — starting address (defaults to enclosing `pc`).
   * `<scope>::end` — exclusive address immediately after the scope's content (defaults to final `pc`).
   * `<scope>::size` — byte length (`end - start`).
 * **Reserved scope member names:** `start`, `end`, and `size` are reserved as scope member names and may not be used to name any scope-level declaration (nested scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, `@import`, `@use` alias, or named `@place`/`@displace`). They remain freely usable as local variables inside `@fn` or as `@struct` field names.
-* **`@at <range>` (scope header clause; half-open `[start, end)`; expressions resolve in the surrounding scope; forbidden inside `@at ?` scopes):**
-  * `name @at <start> { ... }` (or `name @at <start>.. { ... }`): sets `start` with no fixed `end`. On a top-level or namespace-nested scope, establishes a new anchored address space; on an inline child inside an anchored scope, requires `<start> >= pc` and zero-pads forward to `<start>`.
-  * `name @at <start>..<end> { ... }`: sets both `start` and exclusive `end`; zero-pads trailing space up to `<end>` and enforces an automatic overflow check (`pc <= end`). When `<end>` is given upfront, `<scope>::end` and `<scope>::size` are known at layout time before the body finishes.
-  * `name @at ..<end> { ... }` (or anonymous `@at ..<end> { ... }`): **inline child inside an anchored scope only**; starts at the enclosing `pc` and zero-pads / overflow-checks up to `<end>` (e.g., `hdr @at ..(@pc + 32) { ... }`).
+* **`@at <range>` (scope header clause; half-open `[start, end)`; expressions resolve in the surrounding scope; valid in `namespace` or `anchored` scopes only):**
+  * `[name] @at <start> { ... }` (or `[name] @at <start>.. { ... }`): sets `start` with no fixed `end`. In a `namespace`, establishes a new independent `anchored` address space (must be named); in an `anchored` scope, requires `<start> >= pc` and zero-pads forward to `<start>`.
+  * `[name] @at <start>..<end> { ... }`: sets both `start` and exclusive `end`; zero-pads trailing space up to `<end>` and enforces an automatic overflow check (`pc <= end`). When `<end>` is given upfront, `<scope>::end` and `<scope>::size` are known at layout time before the body finishes.
+  * `[name] @at ..<end> { ... }`: valid in an **`anchored`** scope only; starts at the enclosing `pc` and zero-pads / overflow-checks up to `<end>` (e.g., `hdr @at ..(@pc + 32) { ... }`).
 * **`@align <n>`:** `<n>` must be a layout-time power of two (see §6.2); advances `pc` (zero-padding if emitted) to the next multiple of `<n>`.
 * **Enforced invariants (fatal errors on violation):**
-  1. `end >= start` for every layout scope.
+  1. `end >= start` for every resolved layout scope.
   2. Containment: every nested layout scope satisfies `inner::start >= outer::start` and `inner::end <= outer::end`.
-  3. Non-overlap: sibling layout scopes inside the same parent layout scope may not overlap. (Independent anchored scopes at top level or inside a namespace may overlap freely.)
+  3. Non-overlap: sibling layout scopes inside the same parent layout scope may not overlap. (Independent `anchored` scopes inside a `namespace` may overlap freely.)
 
 ### 3.4 Qualified Paths, Lexical Lookup & `@use`
 * **`::` vs. `.` (strict compile-time vs. runtime separation):**
@@ -99,11 +104,12 @@ Every `{ ... }` block in the outer layer is a lexical namespace, and falls into 
   * Preserves the exact symbol kind (`@fn`, `@asm_fn`, `@static`, raw label, `@const`, `@struct`, `@type`, `@tmpl`, or scope) with zero layout cost.
   * `@use <scope_path>::*` excludes reserved scope properties (`start`, `end`, `size`) and private `@import` bindings of `<scope_path>`. Duplicate or conflicting names introduced by `@use` in the same scope are compile-time errors.
   * `@use` is a compile-time alias, not a reference—it does not force an unused `@at ?` target to be placed.
-* **Placement rules (namespaces vs. layout scopes):**
+* **Placement rules (by layout type):**
   * **File top-level only:** `@import`, `@output`.
-  * **Namespaces or layout scopes:** nested `{ ... }` scopes, `@tmpl`, `@inst` (when expanded items are legal at that site), `@const`, `@struct`, `@type`, `@use`.
-  * **Namespaces only (top-level or inside a namespace):** `@at ?` scopes.
-  * **Layout scopes only (anchored, `@at ?`, or inline child):** instructions, labels, `@align`, `@norvc`, `@u8`..`@i32`, `@text`, `@fill`, `@crc32`, `@place`, `@displace`, `@static`, `@fn`, `@asm_fn` (plus `@at <range>` on child scopes inside anchored scopes).
+  * **Any outer scope (`namespace`, `anchored`, or `pending`):** `[name] { ... }`, `@tmpl`, `@inst` (when expanded items are legal at that site), `@const`, `@struct`, `@type`, `@use`.
+  * **`namespace` only:** `name @at ? { ... }`.
+  * **`namespace` or `anchored` only:** `[name] @at <range> { ... }`.
+  * **Layout scopes only (`anchored` or `pending`):** instructions, labels, `@align`, `@norvc`, `@u8`..`@i32`, `@text`, `@fill`, `@crc32`, `@place`, `@displace`, `@static`, `@fn`, `@asm_fn`.
 
 ---
 
@@ -120,22 +126,22 @@ name @import "<path>"
 
 ## 5. Layout Composition: `@place`, `@displace`, `@tmpl`/`@inst`, `@norvc` & `@output`
 
-### 5.1 `@place` (Positioning `@at ?` Scopes)
+### 5.1 `@place` (Positioning `@at ?` Pending Roots)
 ```text
-@place <pending_scope_path>             // anonymous placement
-alias @place <pending_scope_path>       // named placement (optional alias in enclosing scope)
+@place <pending_root_path>              // anonymous placement
+alias @place <pending_root_path>        // named placement (optional alias in enclosing scope)
 ```
-* Incorporates a location-pending (`@at ?`) scope at the enclosing layout scope's current `pc` (anchoring it if the enclosing scope is anchored, or composing it into a larger `@at ?` scope otherwise).
+* Target must be a `pending` root scope (declared with `@at ?`, not a nested `{ ... }` child inside one). Incorporates it at the enclosing layout scope's current `pc` (resolving it if the enclosing scope is resolved, or composing it into a larger `pending` scope otherwise).
 * **At-most-once & path-preserving:** Each `@at ?` scope may be `@place`d at most once (placing it twice would create conflicting addresses through its original lexical path).
 * **Equivalent paths:** Referring through the original lexical path (`strings::code::len`) or through an optional placed alias (`app::s::len`) resolves to the **exact same** addresses. If the enclosing scope is later `@displace`d (`body @displace app`), traversing through the displaced name (`body::s::len`) yields the displaced (effective) address.
 
 ### 5.2 `@displace` (Path-Based Coordinate Systems)
 ```text
-@displace <anchored_scope_path>         // anonymous displace (emits bytes; no alias)
-alias @displace <anchored_scope_path>   // named displace (alias yields effective addresses)
+@displace <resolved_scope_path>         // anonymous displace (emits bytes; no alias)
+alias @displace <resolved_scope_path>   // named displace (alias yields effective addresses)
 ```
-* Emits an **anchored** scope's bytes physically at the enclosing layout scope's current `pc` with **no padding**, while assembling its code and internal references as if starting at its declared `@at` start (**logical** address).
-* **Repeatable:** The same anchored scope may be `@displace`d any number of times (e.g., staging `app` into both a `.oasis32-boot` and a `.oasis32-exe` output). Cyclic `@displace` is a fatal error.
+* Target must be a **resolved** layout scope (either `anchored` or a placed `@at ?` scope). Emits the target scope's bytes physically at the enclosing layout scope's current `pc` with **no padding**, while assembling its code and internal references against its resolved **logical** address.
+* **Repeatable:** The same resolved scope may be `@displace`d any number of times (e.g., staging `app` into both a `.oasis32-boot` and a `.oasis32-exe` output, or placing `tramp @at ?` inside virtual `vram` and `@displace`-ing `tramp` inside `dos`). Cyclic `@place`/`@displace` is a fatal error.
 * **Uniform path-offset rule (arbitrary nesting depth):** Every path `root::c1::c2::...::sym` resolves by starting at `root::start` and adding the relative byte offsets of each step along the path:
   * Referring through the scope's **original path** (`s::sym`, `s::start`) yields its **logical** ("as-if") addresses.
   * Referring through a **`@displace`d alias** (`d::sym`, `d::start`) yields its **effective** (physical / staged) addresses in the enclosing coordinate system.
@@ -174,10 +180,10 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 
 ### 5.5 Output Packaging (`@output`)
 ```text
-@output "<outfile>" <anchored_scope_path>
+@output "<outfile>" <resolved_scope_path>
 ```
-* One or more `@output` directives may appear in a program. Each writes the emitted bytes of `<anchored_scope>` verbatim to `<outfile>`. Relative `<outfile>` paths resolve relative to the containing source file's directory (with optional CLI output-directory override); two `@output` directives targeting the same normalized path in one build are a **compile-time error**.
-* Anchored scopes not referenced by any `@output` (directly or via `@displace`) emit zero bytes and act as zero-cost **virtual regions** (e.g., `vram`, `dpram`, `bss`).
+* One or more `@output` directives may appear in a program. Each writes the emitted bytes of `<resolved_scope>` verbatim to `<outfile>`. Relative `<outfile>` paths resolve relative to the containing source file's directory (with optional CLI output-directory override); two `@output` directives targeting the same normalized path in one build are a **compile-time error**.
+* Resolved scopes not referenced by any `@output` (directly or via `@displace`) emit zero bytes and act as zero-cost **virtual regions** (e.g., `vram`, `dpram`, `bss`).
 * Binary formats (`"OAEX"`, `"OA32"`, multi-segment v2) are expressed in-language using `@tmpl`, nested `@displace`, `@crc32`, and virtual scopes. RP2350 `.uf2` packaging is handled by a separate host tool consuming Midway's raw Flash binary.
 
 ---
@@ -200,7 +206,7 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 Compile-time expressions fall into three causal tiers based on what information they depend on:
 1. **Pure constants:** Depend only on literals, operators, other pure `@const`s, and `@sizeof(Type)` / `@alignof(Type)` (never on addresses, `@pc`, or scope layout). Valid everywhere, and **required** where type or structure sizes must be known independent of memory layout (`[T; N]` array bounds, `@struct` field arrays, `match` patterns).
 2. **Layout-time expressions:** Pure constants plus previously laid-out addresses, `@pc`, and scope properties (`::start`, `::end`, `::size`), with **no forward references** to not-yet-laid-out symbols. **Required** in directives that determine memory layout itself (`@at`, `@align`, `@fill` count).
-3. **Final expressions:** Any compile-time expression, including forward references to labels, `@fn`, `@static`, `@const`, and anchored scope properties anywhere in the program. Valid in all non-layout contexts (instruction operands, data directives `@u8`..`@i32`, `@static` initializers, and `@fn` expressions).
+3. **Final expressions:** Any compile-time expression, including forward references to labels, `@fn`, `@static`, `@const`, and resolved scope properties anywhere in the program. Valid in all non-layout contexts (instruction operands, data directives `@u8`..`@i32`, `@static` initializers, and `@fn` expressions).
 
 ### 6.3 Compile-Time Operators & Precedence (Highest to Lowest)
 1. Primary: literals, `@pc`, `@sizeof(...)`, `@alignof(...)`, identifiers / `::` paths, `(expr)`
@@ -457,5 +463,5 @@ The rules in §1–§9 define Midway's language semantics independent of compile
 
 * **Pass 0a (Index):** Walks the `@import` module graph once (deduplicated by normalized file path; cyclic `@import`s terminate via a visited-files set), recording `(file_id, file_offset)` of every scope and `@tmpl`, resolving `@use` aliases, and evaluating pure `@const`s.
 * **Pass 0b (Signatures & Types — Phase 2):** Walks each visited module once, expanding `@inst` instantiations via seek-and-re-stream to harvest all `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
-* **Pass 1 (Layout & Sizing):** Lays out anchored scopes (and `@at ?` scopes reached transitively via `@place`, seeking/re-streaming their source inline), resolving `@at`/`@align`, `@place`/`@displace`/`@inst`, layout-time expressions, `@crc32` 4-byte reservations, and instruction byte sizes (including compiled `@fn` bodies). Unplaced `@at ?` scopes are skipped. Layout may optionally converge via **monotonic shrinking** (start pessimistic, only shrink in subsequent pass(es) until fixed point).
-* **Pass 2 (Emission & Patching):** Emits final bytes for every `@output` target, resolves all final expressions (reporting an error on any reference into an unplaced `@at ?` scope), writes 4 placeholder zero bytes for each `@crc32` while feeding tracked scope bytes into running 4-byte CRC accumulators, and seeks back to patch each `@crc32` placeholder at the end of emission.
+* **Pass 1 (Layout & Sizing):** Lays out `anchored` scopes (and `@at ?` scopes reached transitively via `@place`, seeking/re-streaming their source inline), resolving `@at`/`@align`, `@place`/`@displace`/`@inst`, layout-time expressions, `@crc32` 4-byte reservations, and instruction byte sizes (including compiled `@fn` bodies). Unresolved `@at ?` scopes are skipped. Layout may optionally converge via **monotonic shrinking** (start pessimistic, only shrink in subsequent pass(es) until fixed point).
+* **Pass 2 (Emission & Patching):** Emits final bytes for every `@output` target, resolves all final expressions (reporting an error on any reference from a resolved scope into an unresolved scope), writes 4 placeholder zero bytes for each `@crc32` while feeding tracked scope bytes into running 4-byte CRC accumulators, and seeks back to patch each `@crc32` placeholder at the end of emission.
