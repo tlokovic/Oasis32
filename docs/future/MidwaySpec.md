@@ -8,12 +8,7 @@ Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler with an embedded
 
 * **Target ISA:** `RV32IMAC_Zifencei` (32-bit little-endian RISC-V, hardware multiply/divide, compressed 16-bit instructions, `fence.i`), plus M-mode system/privileged instructions and Hazard3 `Xh3irq` CSRs.
 * **Calling Convention:** Standard RISC-V **ILP32** ABI (`a0–a7` args, `a0` return, `ra` return address, 16-byte-aligned `sp`, callee-saved `s0–s11`/`sp`/`gp`/`tp`, caller-saved `t0–t6`/`a0–a7`/`ra`).
-* **Whole-Program Compilation:** No `.o` object files, no ELF sections, no external linker, no heap runtime (`malloc`), and no stack unwinding.
-* **Pass Model (4 fixed passes):**
-  * **Pass 0a (Index):** Walks the `@import` module graph (deduplicated by normalized file path; cyclic `@import`s terminate via a visited-files set), recording `(file_id, file_offset)` of every scope, `@placeable`, and `@tmpl`, resolving `@use` aliases, and evaluating pure `@const`s.
-  * **Pass 0b (Signatures & Types — Phase 2):** Walks each visited module once, expanding `@inst` template instantiations via seek-and-re-stream to harvest all `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
-  * **Pass 1 (Layout & Sizing):** Lays out anchored scopes (and `@placeable` scopes reached transitively via `@place`), resolving `@start`/`@end`/`@align`, `@place`/`@displace`/`@inst`, layout `@const`s, and instruction byte sizes (including compiled `@fn` bodies). Unplaced `@placeable` scopes are skipped. Layout may converge via **monotonic shrinking** (start pessimistic on Pass 1, only shrink in subsequent pass(es) until fixed point).
-  * **Pass 2 (Emission & Patching):** Emits final bytes for every `@output` target, resolves all references (reporting a fatal error on any reference into an unplaced `@placeable`), and patches `@crc32` placeholders.
+* **Whole-Program Compilation:** No `.o` object files, no ELF sections, no external linker, no heap runtime (`malloc`), and no stack unwinding. *(For the reference 4-pass streaming compilation strategy, see §11.)*
 
 ---
 
@@ -60,15 +55,15 @@ Uniform across both outer and inner layers:
 Every `{ ... }` block in the outer layer is a lexical namespace, and falls into one of four unambiguous kinds at its definition site:
 * **Namespace (`name { ... }` at top level or inside a namespace, without `@start` or `@placeable`, plus every `.mw` file/module):** Pure container for declarations (`@const`, `@struct`, `@type`, `@tmpl`, `@use`, top-level `@import`, anchored scopes, `@placeable` scopes, and nested namespaces). Has no `pc` and emits no bytes directly.
 * **Anchored layout scope (`name { @start <expr> ... }` at top level or inside a namespace):** Defines a concrete address space starting at `<expr>`. Independent anchored scopes may appear in any order or overlap freely. May be passed to `@output` or `@displace`, or left unemitted as a virtual region (`vram`, `dpram`, `bss`).
-* **Placeable layout scope (`name @placeable { ... }` at top level or inside a namespace):** Defines a location-agnostic layout unit whose address is pending until anchored via `@place`. Cannot contain `@start`, `@end`, or nested `@placeable` declarations.
+* **Placeable layout scope (`name @placeable { ... }` at top level or inside a namespace):** Defines a location-pending layout unit whose address is determined when anchored via `@place`. Cannot contain `@start`, `@end`, or nested `@placeable` declarations.
 * **Inline child layout scope (`name { ... }` or anonymous `{ ... }` inside an anchored or `@placeable` scope):** Lays out contiguously inside its parent's `pc`. Anonymous `{ ... }` scopes hide their inner symbols from outside.
 
 * **Scopes are not integers:** A scope name cannot be used directly where an integer/address is expected; use `name::start`, `name::end`, or `name::size` (valid on anchored scopes and placed `@placeable` scopes; invalid on pure namespaces).
 
 ### 3.2 Anchoring & Unplaced `@placeable` Scopes
 * A `@placeable` scope becomes **anchored** if and only if it is `@place`d (directly or transitively through another `@placeable`) into an **anchored** scope (including unemitted virtual scopes such as `vram` or `bss`).
-* Declaring a `@placeable` scope does **not** require placing it: unplaced `@placeable` scopes are skipped in Pass 1 and Pass 2 and emit zero bytes.
-* **Unplaced-reference check:** Any reference to a symbol (or `::start`/`::end`/`::size`) inside an unplaced `@placeable` from an anchored scope—or from anything emitted into an `@output` image—is a **Pass-2 fatal error**. (`@use` declarations are compile-time aliases, not references, so `@use code::*` in an imported module does not trigger an error when `code` is unused.)
+* Declaring a `@placeable` scope does **not** require placing it: an unplaced `@placeable` scope is simply omitted from layout and output.
+* **Unplaced-reference check:** Any reference to a symbol (or `::start`/`::end`/`::size`) inside an unplaced `@placeable` from an anchored scope—or from anything emitted into an `@output` image—is a **compile-time error**. (`@use` declarations are compile-time aliases, not references, so `@use code::*` in an imported module does not trigger an error when `code` is unused.)
 
 ### 3.3 `@start`, `@end`, `@align` & Layout Invariants
 * **Built-in scope properties:** Every anchored (or placed) layout scope exposes three read-only compile-time properties:
@@ -81,7 +76,7 @@ Every `{ ... }` block in the outer layer is a lexical namespace, and falls into 
   * On an inline child scope inside an anchored scope: requires `<expr> >= pc`; emits zero padding to advance `pc` to `<expr>`.
 * **`@end <expr>`** (must be the **very last** statement in a scope; forbidden inside `@placeable`):
   * Requires `<expr> >= pc` (fatal overflow error if content exceeds `<expr>`); emits zero padding to advance `pc` to `<expr>`.
-* **`@align <n>`:** `<n>` must be a Pass-1-resolvable power of two; advances `pc` (zero-padding if emitted) to the next multiple of `<n>`.
+* **`@align <n>`:** `<n>` must be a layout-time power of two (see §6.2); advances `pc` (zero-padding if emitted) to the next multiple of `<n>`.
 * **Enforced invariants (fatal errors on violation):**
   1. `end >= start` for every layout scope.
   2. Containment: every nested layout scope satisfies `inner::start >= outer::start` and `inner::end <= outer::end`.
@@ -92,10 +87,10 @@ Every `{ ... }` block in the outer layer is a lexical namespace, and falls into 
   * `::` traverses **all compile-time scope paths and properties** (`foo::bar`, `foo::start`, `foo::size`, `foo::x`, `strings::len`, `file::d_dos::d_tramp::start`, `bios::vram::ctrl`).
   * `.` is strictly for **runtime struct field access** (`bios::vram::ctrl.flags`, `p.next`).
 * **Name resolution & module root `::`:**
-  * Pass 0a/Pass 1 record every symbol under its fully qualified scope path. Duplicate declarations (any mix of scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, `@import`, `@use` alias, or named `@place`/`@displace` with the same name in the same scope) are a **compile-time error**.
+  * Duplicate declarations (any mix of scope, label, `@const`, `@static`, `@fn`, `@asm_fn`, `@struct`, `@type`, `@tmpl`, `@import`, `@use` alias, or named `@place`/`@displace` with the same name in the same scope) are a **compile-time error**.
   * For both unqualified `sym` and qualified `a::b`, lookup of the leading segment walks outward up the active scope stack from innermost to outermost; the first match wins (no backtracking if `a` exists but lacks `b`). Prefix `::a::b` forces lookup from **the current file's module root** to bypass local shadowing.
-  * Because Pass 1 discovers all symbols before Pass 2 resolves instruction/data references, inner symbols consistently shadow outer symbols regardless of declaration order.
-  * Pass-1 layout-affecting directives (`@start`, `@end`, `@align`, `@fill`) may reference Pass-0a pure `@const`s and backward-defined layout `@const`s; forward layout `@const`s are errors in layout directives.
+  * All declarations within a scope are visible throughout that scope regardless of declaration order, so inner declarations consistently shadow outer ones—including for forward references.
+  * Layout-affecting directives (`@start`, `@end`, `@align`, `@fill` count) require **layout-time expressions** (pure constants and previously laid-out symbols; see §6.2).
 * **Symbol aliasing & re-exporting (`@use`):**
   ```text
   @use <scope_path>::<sym>              // bind <sym> in the current scope
@@ -119,7 +114,7 @@ Every `{ ... }` block in the outer layer is a lexical namespace, and falls into 
 name @import "<path>"
 ```
 * **Hermetic, module-scoped & deduplicated:** Top-level only. Loads the referenced `.mw` file as a **namespace** and binds it to `name` in the importing file's top-level namespace. Each module chooses its own local import names freely; import bindings are local to the importing file (not transitively exposed unless explicitly re-exported with `@use`).
-* **Singleton per file & cyclic imports allowed:** Files are deduplicated by normalized path (collapsing `.`/`..`, `/` separators, case-sensitive), so multiple files importing the same path share one singleton module regardless of local alias name. **Cyclic `@import` graphs (`A -> B -> A`) are permitted**—Pass 0a/0b visit each file once, while semantic cycles (`@const`, `@struct` value containment, `@tmpl`, `@place`, `@displace`, `@start`) remain fatal errors.
+* **Singleton per file & cyclic imports allowed:** Files are deduplicated by normalized path (collapsing `.`/`..`, `/` separators, case-sensitive), so multiple files importing the same path share one singleton module regardless of local alias name. **Cyclic `@import` graphs (`A -> B -> A`) are permitted**, while semantic cycles (`@const`, `@struct` value containment, `@tmpl`, `@place`, `@displace`, `@start`) remain fatal errors.
 * **Path resolution:** Absolute paths resolve on the filesystem; relative paths resolve relative to the importing file's directory first, and may fall back to implementation/system-defined search directories (e.g., standard library paths).
 
 ---
@@ -166,7 +161,7 @@ hdr { @inst name(arg1, arg2, ...) }     // wrap in a scope explicitly when a sco
 * **No implicit scope creation:** `@inst` splices the template's body directly into the instantiating scope as structured statements (templates cannot manipulate unbalanced syntax). All declarations emitted by the template land directly in the instantiating scope and are subject to normal duplicate-name checks (wrap internal helper names in an anonymous `{ ... }` block inside the template if it must be `@inst`ed multiple times in the same scope).
 * **Parameters & repeatability:** Parameters are untyped and checked at instantiation (0-arg `@tmpl name() { ... }` is permitted); arguments may be compile-time integer expressions, string literals, or scope references. Templates may be instantiated any number of times; recursive/cyclic `@inst` is a fatal error.
 * **Lexical scoping (hermetic free variables):**
-  * Call-site arguments always resolve in the **caller's** context (`@pc` in an argument captures the caller's `pc` at the `@inst` site; forward symbols resolve in Pass 2 in the caller's lexical scope).
+  * Call-site arguments always resolve in the **caller's** context (`@pc` in an argument captures the caller's `pc` at the `@inst` site; forward symbols resolve in the caller's lexical scope).
   * Unqualified identifiers inside the `@tmpl` body resolve in order: (1) template parameters, (2) declarations introduced by this `@tmpl` expansion itself, and (3) the template's **definition-site** lexical scope chain (with `::` meaning the template's own module root). Caller-side declarations outside the template can never accidentally shadow free variables inside the template.
 * **Nested `@tmpl`s:** A `@tmpl` may `@inst` external `@tmpl`s (forwarding its parameters) and may declare and `@inst` private local `@tmpl`s inside its own body.
 
@@ -202,12 +197,11 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
   * `>>` is **arithmetic** (sign-extending) on negative 64-bit values; shift counts `< 0` or `>= 64` are compile-time errors.
   * 64-bit intermediate arithmetic wraps in two's complement.
 
-### 6.2 Resolution Tiers
-1. **Pure constants:** Literals, arithmetic/bitwise operators, other pure `@const`s, and `@sizeof(Type)` / `@alignof(Type)` (Phase 2). Valid everywhere, including Pass-0 `@struct` and `@static` array bounds.
-2. **Layout constants:** Expressions involving `@pc`, `<scope>::start`, `<scope>::end`, or `<scope>::size`.
-   * Valid in Pass-1/Pass-2 outer assembly and inside `@fn` expressions.
-   * Invalid in Pass-0 `@struct`/`@static` array sizes.
-   * Directives that alter layout (`@start`, `@end`, `@align`, `@fill` count) require **Pass-1-resolvable** expressions (constants and backward references only).
+### 6.2 Expression Resolution Tiers
+Compile-time expressions fall into three causal tiers based on what information they depend on:
+1. **Pure constants:** Depend only on literals, operators, other pure `@const`s, and `@sizeof(Type)` / `@alignof(Type)` (never on addresses, `@pc`, or scope layout). Valid everywhere, and **required** where type or structure sizes must be known independent of memory layout (`[T; N]` array bounds, `@struct` field arrays, `match` patterns).
+2. **Layout-time expressions:** Pure constants plus previously laid-out addresses, `@pc`, and scope properties (`::start`, `::end`, `::size`), with **no forward references** to not-yet-laid-out symbols. **Required** in directives that determine memory layout itself (`@start`, `@end`, `@align`, `@fill` count).
+3. **Final expressions:** Any compile-time expression, including forward references to labels, `@fn`, `@static`, `@const`, and anchored scope properties anywhere in the program. Valid in all non-layout contexts (instruction operands, data directives `@u8`..`@i32`, `@static` initializers, and `@fn` expressions).
 
 ### 6.3 Compile-Time Operators & Precedence (Highest to Lowest)
 1. Primary: literals, `@pc`, `@sizeof(...)`, `@alignof(...)`, identifiers / `::` paths, `(expr)`
@@ -235,7 +229,7 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
     * `la rd, sym` — `auipc rd, hi20; addi rd, rd, lo12` relative to the `auipc` PC.
     * `call sym` — `auipc ra, hi20; jalr ra, ra, lo12` relative to the `auipc` PC.
     * `tail sym` — `auipc t1, hi20; jalr zero, t1, lo12` relative to the `auipc` PC.
-* **Determinism & Alignment (v1):** No silent auto-compression of 32-bit mnemonics into 16-bit `RV32C` (use explicit `c.*` when 16-bit encoding is desired). Out-of-range conditional branches are compile-time errors (no silent branch relaxation). Emitting a raw outer assembly instruction at an unaligned (odd) `pc` is a fatal error (use explicit `@align 2` or `@align 4`). Forward-referenced `li` reserves fixed 2-instruction width in Pass 1 (or shrinks monotonically if monotonic relaxation is enabled identically across implementations).
+* **Determinism & Alignment (v1):** No silent auto-compression of 32-bit mnemonics into 16-bit `RV32C` (use explicit `c.*` when 16-bit encoding is desired). Out-of-range conditional branches are compile-time errors (no silent branch relaxation). Emitting a raw outer assembly instruction at an unaligned (odd) `pc` is a fatal error (use explicit `@align 2` or `@align 4`). When `li`'s immediate is not yet known at layout time (e.g., a forward reference), it uses a fixed 2-instruction width (`lui` + `addi`), unless monotonic shrinking is enabled identically across implementations.
 
 ### 7.2 Labels
 * `label:` defines a point address at the current `pc` inside the active scope.
@@ -247,8 +241,8 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 * `@u16 <expr>[, <expr> ...]` / `@i16 <expr>[, <expr> ...]` — emit 2-byte little-endian value(s).
 * `@u32 <expr>[, <expr> ...]` / `@i32 <expr>[, <expr> ...]` — emit 4-byte little-endian value(s).
 * `@text "<str>"` — emit raw CP437 string bytes (no automatic NUL); accepts a string literal or a `@tmpl` parameter bound to a string literal.
-* `@fill <count>, <byte>` — emit `<count>` copies of `<byte>` (or advance `pc` by `<count>` in virtual scopes). `<count>` must be Pass-1-resolvable; `<count> == 0` is a valid no-op, and `<count> < 0` is a compile-time error.
-* **`@crc32 <scope>[, <scope2> ...]`:** Reserves 4 bytes in Pass 1 (`pc += 4`); in Pass 2, writes 4 placeholder zeros, feeds emitted bytes of the listed scope(s) in order into an IEEE 802.3 CRC-32 accumulator (reflected polynomial `0xEDB88320`, init `0xFFFFFFFF`, final XOR `0xFFFFFFFF`), and back-patches the 4-byte little-endian CRC at end of Pass 2.
+* `@fill <count>, <byte>` — emit `<count>` copies of `<byte>` (or advance `pc` by `<count>` in virtual scopes). `<count>` must be a layout-time expression (§6.2); `<count> == 0` is a valid no-op, and `<count> < 0` is a compile-time error.
+* **`@crc32 <scope>[, <scope2> ...]`:** Emits a fixed 4-byte little-endian IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`, init `0xFFFFFFFF`, final XOR `0xFFFFFFFF`) computed over the emitted bytes of the listed scope(s) in order.
   * Target scope(s) must be emitted in the same `@output` file.
   * Self-referential or nested `@crc32` (a target scope containing `@crc32`) is a fatal error.
 
@@ -262,7 +256,7 @@ Every runtime expression value fits in a single 32-bit register:
 * **Boolean:** `bool` (1 B, align 1; values `false` = `0`, `true` = `1`).
 * **Void:** `void` (valid only in `*void`; void functions omit `-> Type`).
 * **Pointers:** `*T` (4 B, align 4), where `T` is any primitive, `void`, struct, or pointer type. *(Taking `&arr` on a fixed-size array is disallowed; use `arr` directly or `&arr[0]` to obtain `*T`.)*
-* **Fixed-size arrays:** `[T; N]` (size `N * @sizeof(T)`, align `@alignof(T)`), where `N` is a Pass-0 pure constant `> 0`.
+* **Fixed-size arrays:** `[T; N]` (size `N * @sizeof(T)`, align `@alignof(T)`), where `N` is a pure constant `> 0` (§6.2).
   * In expressions, an array (`@static`, struct field, or stack `let`) evaluates to a non-assignable `*T` rvalue pointing to element `0`.
   * `@sizeof` / `@alignof` (outer layer) and `sizeof` / `alignof` (inside `@fn`) accept either a **Type** (`sizeof(DirEntry)`) or a **named variable/field** (`sizeof(vram::text_buf)`), rejecting arbitrary runtime expressions (`sizeof(a + b)`, `sizeof("abc")`). `sizeof(arr)` returns the full byte size `N * sizeof(T)`, not `4`.
 * **Type aliases (`@type`):** Transparent/structural aliases for **any** type (including function-signature types; inline `fn(...)` types are also valid anywhere a type is expected):
@@ -281,7 +275,7 @@ Every runtime expression value fits in a single 32-bit register:
     flags: u8 = 0,
 }
 ```
-* Fields may be primitives, pointers (including self-referential `*Node`), function pointers, nested `@struct`s, or fixed-size arrays (`[T; N]` for primitives, pointers, or structs, with Pass-0 constant lengths). Empty `@struct {}` and direct value cycles (`A` containing `B` containing `A`) are fatal errors.
+* Fields may be primitives, pointers (including self-referential `*Node`), function pointers, nested `@struct`s, or fixed-size arrays (`[T; N]` for primitives, pointers, or structs, with pure-constant lengths). Empty `@struct {}` and direct value cycles (`A` containing `B` containing `A`) are fatal errors.
 * **Layout:** Natural C alignment (1/2/4 B per field; total struct size rounded up to maximum field alignment). Emitted padding bytes in `@static` structs are guaranteed `0x00`.
 * **Pointer-only ABI:** Structs may **not** be passed or returned by value, nor assigned wholesale (`s1 = s2`); pass and return `*Struct`.
 * **Initializers:** Fields may declare default compile-time initializers in `@struct`.
@@ -298,7 +292,7 @@ Every runtime expression value fits in a single 32-bit register:
 @static ctrl: VideoCtrl
 ```
 * Emits typed storage at `pc` (automatically aligning `pc` to the type's natural alignment first) and binds a typed symbol.
-* Initializers support scalar constants, Pass-2 addresses (`@static p: *u8 = msg`, `@static fp: EntryFn = main::entry`, `@static q: *u32 = &count`), array literals (`[1, 2, 3]`), string literals for `[u8; N]` / `[u8; _]` (exact length match required when `N` is explicit), and struct literals (`Cfg { flags: 3, .. }`).
+* Initializers support scalar constants, final addresses (`@static p: *u8 = msg`, `@static fp: EntryFn = main::entry`, `@static q: *u32 = &count`), array literals (`[1, 2, 3]`), string literals for `[u8; N]` / `[u8; _]` (exact length match required when `N` is explicit), and struct literals (`Cfg { flags: 3, .. }`).
 * Omitted initializers emit `@struct` default field values / zero bytes in output scopes. In scopes omitted from `@output` (virtual regions like `vram`, `bss`), initializers are syntactically permitted for reusability, and no bytes are written to disk.
 * `[T; _]` infers array length `N` from any array or string literal initializer.
 
@@ -336,7 +330,7 @@ Every runtime expression value fits in a single 32-bit register:
   * Sub-word values (`u8`/`u16`/`bool` zero-extended, `i8`/`i16` sign-extended to 32 bits) follow RV32 ILP32 register conventions across `a0–a7` and `a0`.
 * **`@fn` opacity:** Exposes only its callable entry point. Internal labels, locals, `const`s, and `static`s are strictly private and cannot be referenced from outside.
 * **`@fn` restrictions:** No `goto`, no inline `asm()`, no jumping across function boundaries. Assumes a valid, 16-byte-aligned `sp` on entry and obeys standard RV32 ILP32.
-* **`@asm_fn`:** Registers the Midway type signature in Pass 0b and emits the label + raw RV32 body verbatim with no compiler prologue/epilogue. Labels inside `@asm_fn` are **private** to that function (write raw outer assembly if you need exported inner labels). Used for BIOS/DOS `ecall` wrappers, MMIO/`volatile` helpers (`read_u32`/`write_u32`), and special low-level routines.
+* **`@asm_fn`:** Attaches a Midway type signature to a raw RV32 assembly body and emits the label + body verbatim with no compiler prologue/epilogue. Labels inside `@asm_fn` are **private** to that function (write raw outer assembly if you need exported inner labels). Used for BIOS/DOS `ecall` wrappers, MMIO/`volatile` helpers (`read_u32`/`write_u32`), and special low-level routines.
 
 ### 9.2 Declarations Inside `@fn`
 * **`let` (stack local, mutable by default):**
@@ -459,3 +453,14 @@ exe_file {
 
 @output "hello.oasis32-exe" exe_file
 ```
+
+---
+
+## 11. Reference Compilation Strategy (Non-Normative)
+
+The rules in §1–§9 define Midway's language semantics independent of compiler internals. To run comfortably within Oasis32's 392 KB TPA without holding full source text or a whole-program AST in RAM, the reference compiler streams source files across **4 fixed passes**:
+
+* **Pass 0a (Index):** Walks the `@import` module graph once (deduplicated by normalized file path; cyclic `@import`s terminate via a visited-files set), recording `(file_id, file_offset)` of every scope, `@placeable`, and `@tmpl`, resolving `@use` aliases, and evaluating pure `@const`s.
+* **Pass 0b (Signatures & Types — Phase 2):** Walks each visited module once, expanding `@inst` instantiations via seek-and-re-stream to harvest all `@struct` layouts, `@type` aliases, `@static` types, and `@fn`/`@asm_fn` signatures while skipping `@fn` bodies.
+* **Pass 1 (Layout & Sizing):** Lays out anchored scopes (and `@placeable` scopes reached transitively via `@place`, seeking/re-streaming their source inline), resolving `@start`/`@end`/`@align`, `@place`/`@displace`/`@inst`, layout-time expressions, `@crc32` 4-byte reservations, and instruction byte sizes (including compiled `@fn` bodies). Unplaced `@placeable` scopes are skipped. Layout may optionally converge via **monotonic shrinking** (start pessimistic, only shrink in subsequent pass(es) until fixed point).
+* **Pass 2 (Emission & Patching):** Emits final bytes for every `@output` target, resolves all final expressions (reporting an error on any reference into an unplaced `@placeable`), writes 4 placeholder zero bytes for each `@crc32` while feeding tracked scope bytes into running 4-byte CRC accumulators, and seeks back to patch each `@crc32` placeholder at the end of emission.
