@@ -170,7 +170,7 @@ hdr { @inst name(arg1, arg2, ...) }     // wrap in a scope explicitly when a sco
     ...
 }
 ```
-Forces uncompressed 32-bit encodings for all RISC-V instructions inside the block (required e.g. for `mtvec` vectored trap tables). Automatically restores the enclosing `RVC` setting at `}`. `@norvc { ... }` does **not** create an anonymous lexical scope (labels declared inside remain visible in the enclosing scope).
+Forces uncompressed 32-bit encodings for all RISC-V instructions inside the block (required e.g. for `mtvec` vectored trap tables); explicit `c.*` compressed mnemonics inside `@norvc { ... }` are a **compile-time error**. Automatically restores the enclosing `RVC` setting at `}`. `@norvc { ... }` does **not** create an anonymous lexical scope (labels declared inside remain visible in the enclosing scope).
 
 ### 5.5 Output Packaging (`@output`)
 ```text
@@ -415,7 +415,7 @@ Every runtime expression value fits in a single 32-bit register:
   * Sub-word values (`u8`/`u16`/`bool` zero-extended, `i8`/`i16` sign-extended to 32 bits) follow RV32 ILP32 register conventions across `a0–a7` and `a0`.
 * **`@fn` opacity:** Exposes only its callable entry point. Internal labels, locals, `const`s, and `static`s are strictly private and cannot be referenced from outside.
 * **`@fn` restrictions:** No `goto`, no inline `asm()`, no jumping across function boundaries. Assumes a valid, 16-byte-aligned `sp` on entry and obeys standard RV32 ILP32.
-* **`@asm_fn`:** Attaches a Midway Plus type signature to a raw RV32 assembly body and emits the label + body verbatim with no compiler prologue/epilogue. Labels inside `@asm_fn` are **private** to that function (write raw outer assembly if you need exported inner labels). Used for BIOS/DOS `ecall` wrappers, MMIO/`volatile` helpers (`read_u32`/`write_u32`), and special low-level routines.
+* **`@asm_fn`:** Attaches a Midway Plus type signature to a raw RV32 assembly body and emits the label + body verbatim with no compiler prologue/epilogue. Labels inside `@asm_fn` are **private** to that function (write raw outer assembly if you need exported inner labels). An enclosing `@norvc { ... }` applies to `@asm_fn` (and `@fn`) bodies, and `@norvc { ... }` may also be used inside an `@asm_fn` body. Used for BIOS/DOS `ecall` wrappers, MMIO/`volatile` helpers (`read_u32`/`write_u32`), and special low-level routines.
 
 ### 10.2 Declarations Inside `@fn`
 * **`let` (stack local, mutable by default):**
