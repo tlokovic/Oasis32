@@ -5,7 +5,7 @@
 **Authoritative Language Specification:** [`MidwaySpec.md`](MidwaySpec.md) (v0.4). This document captures motivation, design rationale, Oasis32 stack fit, TPA/OAFS resource sizing, and development/bootstrapping plans without duplicating the formal rules.
 
 Midway is planned as **one unified language and tool**, delivered in two phases:
-* **Phase 1 (Assembler & Layout Core):** Full `RV32IMAC_Zifencei` assembly, scoped-block memory layout (`@placeable`/`@place`/`@displace`), `@tmpl`/`@inst`, `@use`, `@const`, `@crc32`, `@output`, and hermetic `@import`.
+* **Phase 1 (Assembler & Layout Core):** Full `RV32IMAC_Zifencei` assembly, scoped-block memory layout (`@at`/`@place`/`@displace`), `@tmpl`/`@inst`, `@use`, `@const`, `@crc32`, `@output`, and hermetic `@import`.
 * **Phase 2 (Embedded Function & Type Layer):** `@fn`, `@asm_fn`, `@struct`, `@type`, and `@static` integrated directly into the same outer syntax, scope stack, and symbol table.
 
 ---
@@ -22,7 +22,7 @@ Oasis32's BIOS, DOS, utilities, and `itty` were all written in raw RISC-V assemb
 
 ## 2. Key Design Rationale
 
-* **Scoped layout instead of linker scripts:** Separating pure namespaces, anchored scopes (`@at`), and location-pending units (`@placeable`) lets library modules expose clean public symbol names (`@use`) without coupling callers to final memory placement, while a single layout file decides where everything lives (`@place`) and how images are packaged (`@displace`).
+* **Scoped layout instead of linker scripts:** Separating pure namespaces, anchored scopes (`@at <range>`), and location-pending units (`@at ?`) lets library modules expose clean public symbol names (`@use`) without coupling callers to final memory placement, while a single layout file decides where everything lives (`@place`) and how images are packaged (`@displace`).
 * **In-language binary packaging (except `.uf2`):** DOS executables (`"OAEX"`), boot images (`"OA32"`), multi-segment formats, and raw Flash images are expressed in-language via `@tmpl`/`@inst`, `@displace`, `@crc32`, and virtual unemitted scopes rather than hardcoded format enums. RP2350 `.uf2` packaging stays outside Midway (handled on the host by a ~30-line `bin2uf2.py` or `picotool`), because UF2 interleaves headers/trailers around every 256-byte slice and is only ever needed on the host for USB BOOTSEL flashing (`rp2350-datasheet.pdf §5.5.2–§5.5.3, pp. 365–366, Table 469`).
 * **Clean outer/inner syntax boundary:** Using `@` exclusively on outer directives/builtins keeps assembly mnemonics, register names, and labels clash-free, while keeping `@fn` bodies free of `@` sigils so structured code reads cleanly.
 * **Single-register runtime values:** Restricting runtime expression values to 32-bit registers (pointer-only struct ABI, no `i64`/`f32`/`f64` in v1) keeps code generation compact and predictable on RV32.
