@@ -30,7 +30,7 @@ set_source_files_properties(src/boot_menu_background.S PROPERTIES
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_BINARY_DIR}"
 )
 
-oasis32_add_bios_executable(oasis32_bios
+set(_bios_gas_sources
     src/boot.S
     src/clocks.S
     src/sys.S
@@ -50,4 +50,16 @@ oasis32_add_bios_executable(oasis32_bios
     src/oaxf_rx.S
     src/bootloader.S
     src/main.S
+)
+
+oasis32_add_bios_executable(oasis32_bios ${_bios_gas_sources})
+
+# Temporary non-relaxed reference build (-march=rv32ima_zifencei_zicsr -Wl,--no-relax)
+# for Midway Core bit-identical BIOS verification (Validation Interregnum).
+oasis32_add_bios_executable(oasis32_bios_norelax NO_RELAX ${_bios_gas_sources})
+
+# Coexisting Midway Core BIOS build (`bios_mw.bin` + `bios_mw.uf2`)
+oasis32_add_midway_bios(bios_mw src/bios_mw.mw
+    INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${_boot_menu_bg_bin}"
 )

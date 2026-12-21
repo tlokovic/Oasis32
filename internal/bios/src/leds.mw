@@ -1,0 +1,70 @@
+// ============================================================================
+// Oasis32 BIOS — Status LED Driver (SIO GP26=Red, GP27=Green, GP28=Blue)
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+regs @import "hw/rp2350_regs.mw"
+pins @import "hw/oasis32_pins.mw"
+
+@use bios::*
+@use dev::*
+@use regs::*
+@use pins::*
+
+code @at ? {
+    leds_init:
+        li      t0, SIO_BASE
+        li      t1, SIO_LED_ALL_MASK
+        sw      t1, SIO_GPIO_OUT_CLR_OFF(t0)
+        sw      t1, SIO_GPIO_OE_SET_OFF(t0)
+
+        li      t0, IO_BANK0_BASE
+        li      t1, IO_FUNCSEL_SIO
+        sw      t1, IO_LED_RED_CTRL_OFF(t0)
+        sw      t1, IO_LED_GREEN_CTRL_OFF(t0)
+        sw      t1, IO_LED_BLUE_CTRL_OFF(t0)
+
+        li      t0, PADS_BANK0_BASE + ATOMIC_CLR
+        li      t1, (PADS_ISO_BIT | PADS_OD_BIT)
+        sw      t1, PADS_LED_RED_OFF(t0)
+        sw      t1, PADS_LED_GREEN_OFF(t0)
+        sw      t1, PADS_LED_BLUE_OFF(t0)
+        ret
+
+    led_write:
+        li      t0, LED_COUNT
+        bgeu    a0, t0, led_write_inval
+
+        addi    t0, a0, 26
+        li      t1, 1
+        sll     t1, t1, t0
+        li      t2, SIO_BASE
+        beqz    a1, led_write_off
+        sw      t1, SIO_GPIO_OUT_SET_OFF(t2)
+        li      a0, ERR_OK
+        ret
+    led_write_off:
+        sw      t1, SIO_GPIO_OUT_CLR_OFF(t2)
+        li      a0, ERR_OK
+        ret
+    led_write_inval:
+        li      a0, ERR_INVALID_ARG
+        ret
+
+    led_read:
+        li      t0, LED_COUNT
+        bgeu    a0, t0, led_read_inval
+
+        li      t2, SIO_BASE
+        lw      t1, SIO_GPIO_OUT_OFF(t2)
+        addi    t0, a0, 26
+        srl     a0, t1, t0
+        andi    a0, a0, 1
+        ret
+    led_read_inval:
+        li      a0, ERR_INVALID_ARG
+        ret
+}
+
+@use code::*

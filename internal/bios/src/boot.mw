@@ -1,0 +1,81 @@
+// ============================================================================
+// Oasis32 BIOS — Reset Entry, PICOBIN IMAGE_DEF & Early Bring-Up (`boot.mw`)
+// ============================================================================
+
+regs    @import "hw/rp2350_regs.mw"
+flash   @import "bios_flash.mw"
+ram     @import "bios_ram.mw"
+clocks  @import "clocks.mw"
+timer   @import "timer.mw"
+leds    @import "leds.mw"
+piezo   @import "piezo.mw"
+uart0   @import "uart0.mw"
+input   @import "input.mw"
+sd      @import "sd.mw"
+video   @import "video.mw"
+abi     @import "abi_dispatch.mw"
+main    @import "main.mw"
+
+@use regs::*
+@use flash::*
+@use ram::*
+
+boot_entry @at ? {
+    _start:
+        la      sp, scratch8::core0_stack::end
+        li      t0, BIOS_CORE0_IRQ_STACK_TOP
+        csrw    mscratch, t0
+        j       code::bios_boot_init
+}
+
+picobin_block @at ? {
+    picobin_image_def:
+        @u32 PICOBIN_MARKER_START
+        @u32 PICOBIN_IMAGE_TYPE_RISCV
+        @u32 PICOBIN_ITEM_LAST_1WORD
+        @u32 PICOBIN_NEXT_BLOCK_SELF
+        @u32 PICOBIN_MARKER_END
+}
+
+code @at ? {
+    bios_boot_init:
+        // 1. Bring up 12 MHz XOSC -> 126.000 MHz PLL_SYS
+        call    clocks::clocks_init_126mhz
+
+        // 2. Release active peripheral set from reset
+        li      t0, RESETS_BASE + ATOMIC_CLR
+        li      t1, (RESET_BIT_BUSCTRL | RESET_BIT_DMA | RESET_BIT_HSTX | RESET_BIT_IO_BANK0 | RESET_BIT_PADS_BANK0 | RESET_BIT_PWM | RESET_BIT_SPI0 | RESET_BIT_TIMER0 | RESET_BIT_UART0 | RESET_BIT_UART1 | RESET_BIT_USBCTRL)
+        sw      t1, RESETS_RESET_OFF(t0)
+
+        li      t0, RESETS_BASE
+    wait_resets:
+        lw      t2, RESETS_DONE_OFF(t0)
+        and     t2, t2, t1
+        bne     t2, t1, wait_resets
+
+        // 3. Zero-initialize the 4 KB BIOS-private USB DPRAM
+        li      t0, BIOS_DPRAM_BASE
+        li      t1, BIOS_DPRAM_BASE + BIOS_DPRAM_SIZE
+    zero_dpram:
+        sw      zero, 0(t0)
+        addi    t0, t0, 4
+        bltu    t0, t1, zero_dpram
+
+        // 4. Initialize resident drivers
+        call    timer::timer_init
+        call    leds::leds_init
+        call    piezo::piezo_init
+        call    uart0::uart0_init
+        call    input::input_init
+        call    sd::sd_hw_init
+        call    video::video_init
+
+        // 5. Install Vectored mtvec trap table and enable Core 0 global IRQs
+        la      t0, abi::mtvec_sec::mtvec_table
+        ori     t0, t0, BIOS_MTVEC_MODE_VECTORED
+        csrw    mtvec, t0
+        csrsi   mstatus, MSTATUS_MIE_BIT
+
+        // 6. Enter BIOS main
+        j       main::bios_main
+}

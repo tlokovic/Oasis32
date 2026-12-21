@@ -1,0 +1,55 @@
+// ============================================================================
+// Oasis32 BIOS Private — Clock, Baud, SPI, PWM & DMA Configuration
+// ============================================================================
+// Mirrors `internal/bios/include/bios_config.h`.
+
+bios @import "bios.mw"
+
+@const BIOS_VERSION_MAJOR           = 0
+@const BIOS_VERSION_MINOR           = 1
+@const BIOS_VERSION_PATCH           = 0
+@const BIOS_VERSION_PACKED          = ((BIOS_VERSION_MAJOR << 16) | (BIOS_VERSION_MINOR << 8) | BIOS_VERSION_PATCH)
+
+// XOSC (12 MHz) & PLL_SYS (126.000 MHz)
+@const CFG_XOSC_STARTUP_1MS         = 47
+@const CFG_XOSC_CTRL_ENABLE_12M     = 0x00FA_BAA0
+@const CFG_PLL_SYS_REFDIV           = 1
+@const CFG_PLL_SYS_FBDIV            = 126
+@const CFG_PLL_SYS_PRIM_6_2         = ((6 << 16) | (2 << 12))
+
+// TIMER0 1 MHz (1 us) tick
+@const CFG_TICKS_CYCLES_1US         = 12
+
+// Host Serial Port (UART0) Baud Divisors @ clk_peri = 126 MHz
+@const CFG_CLK_PERI_HZ              = 126_000_000
+@const CFG_HOST_SERIAL_BRD64        = ((4 * CFG_CLK_PERI_HZ + (bios::SERIAL_BAUD / 2)) / bios::SERIAL_BAUD)
+@const CFG_HOST_SERIAL_IBRD         = (CFG_HOST_SERIAL_BRD64 >> 6)
+@const CFG_HOST_SERIAL_FBRD         = (CFG_HOST_SERIAL_BRD64 & 63)
+
+// CH9350 HID Bridge (UART1) — 115,200 baud @ 126 MHz
+@const CFG_HID_UART1_IBRD           = 68
+@const CFG_HID_UART1_FBRD           = 23
+
+// SPI0 (SD Card) Divisors @ clk_peri = 126 MHz
+@const CFG_SPI_CR0_INIT_394K        = ((19 << 8) | 0x07)
+@const CFG_SPI_CPSR_INIT_394K       = 16
+@const CFG_SPI_CR0_RUN_12M6         = ((0  << 8) | 0x07)
+@const CFG_SPI_CPSR_RUN_12M6        = 10
+
+// PWM Piezo Base Divider (126 MHz / 126.0 = 1 MHz tick)
+@const CFG_PWM_PIEZO_DIV_126        = (126 << 4)
+
+// HSTX 1 bpp DVI Timing & DMA Channels (640x480 @ 60 Hz, 25.2 MHz pixel clk)
+@const CFG_HSTX_EXPAND_TMDS_1BPP    = 0x0019_1919
+@const CFG_HSTX_EXPAND_SHIFT_1BPP   = 0x0001_0100
+@const CFG_HSTX_CSR_DVI_ENABLE      = 0x5005_0203
+
+@const CFG_DMA_DREQ_HSTX            = 52
+@const CFG_DMA_CTRL_PING            = ((52 << 17) | (1 << 13) | (1 << 4) | (2 << 2) | 1)
+@const CFG_DMA_CTRL_PONG            = ((52 << 17) | (0 << 13) | (1 << 4) | (2 << 2) | 1)
+
+@const CFG_MODE_V_FRONT_PORCH       = 10
+@const CFG_MODE_V_SYNC_END          = 12
+@const CFG_MODE_V_BLANK_END         = 45
+@const CFG_MODE_V_ACTIVE            = 480
+@const CFG_MODE_V_TOTAL             = 525

@@ -1,0 +1,886 @@
+// ============================================================================
+// Oasis32 BIOS — Keyboard & Mouse Driver (CH9350 over UART1, State 2)
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+keys @import "keycodes.mw"
+regs @import "hw/rp2350_regs.mw"
+pins @import "hw/oasis32_pins.mw"
+cfg  @import "bios_config.mw"
+ram  @import "bios_ram.mw"
+sys  @import "sys.mw"
+
+@use bios::*
+@use dev::*
+@use keys::*
+@use regs::*
+@use pins::*
+@use cfg::*
+@use ram::*
+
+// CH9350 State 2 framing constants
+@const CH9350_SYNC1                 = 0x57
+@const CH9350_SYNC2                 = 0xAB
+@const CH9350_ST_SYNC1              = 0
+@const CH9350_ST_SYNC2              = 1
+@const CH9350_ST_CMD                = 2
+@const CH9350_ST_PAYLOAD            = 3
+
+@const CH9350_CMD_KBD               = 0x01
+@const CH9350_CMD_MOUSE_REL         = 0x02
+@const CH9350_CMD_MOUSE_ABS         = 0x04
+@const CH9350_KBD_ROLLOVER          = 0x01
+@const KBD_MOD_KEYCODE_BASE         = 0xE0
+
+// BIOS_HID_STATE_BASE (0x5010_0200, 512 B) field offsets
+@const HID_OFF_PARSER_ST            = 0x00
+@const HID_OFF_PARSER_CMD           = 0x01
+@const HID_OFF_PARSER_LEN           = 0x02
+@const HID_OFF_PARSER_IDX           = 0x03
+@const HID_OFF_PAYLOAD              = 0x04
+@const HID_OFF_KBD_MODS             = 0x0C
+@const HID_OFF_KBD_COUNT            = 0x0D
+@const HID_OFF_KBD_KEYS             = 0x0E
+@const HID_OFF_MOUSE_BTNS           = 0x14
+@const HID_OFF_MOUSE_X              = 0x16
+@const HID_OFF_MOUSE_Y              = 0x18
+@const HID_OFF_KBD_HEAD             = 0x1C
+@const HID_OFF_KBD_TAIL             = 0x1D
+@const HID_OFF_MPOS_HEAD            = 0x1E
+@const HID_OFF_MPOS_TAIL            = 0x1F
+@const HID_OFF_MBTN_HEAD            = 0x20
+@const HID_OFF_MBTN_TAIL            = 0x21
+@const HID_OFF_RPT_KEY              = 0x22
+@const HID_OFF_RESET_ARMED          = 0x23
+@const HID_OFF_RPT_DELAY_MS         = 0x24
+@const HID_OFF_RPT_RATE_MS          = 0x26
+
+@const KBD_REPEAT_DEFAULT_DELAY_MS  = 500
+@const KBD_REPEAT_DEFAULT_RATE_MS   = 50
+@const KBD_REPEAT_MAX_MS            = 65535
+
+@const HID_OFF_KBD_RING             = 0x040
+@const HID_KBD_RING_MASK            = 31
+@const HID_OFF_MPOS_RING            = 0x0C0
+@const HID_MPOS_RING_MASK           = 15
+@const HID_OFF_MBTN_RING            = 0x140
+@const HID_MBTN_RING_MASK           = 15
+
+@const MOUSE_INIT_X                 = (VIDEO_WIDTH / 2)
+@const MOUSE_INIT_Y                 = (VIDEO_HEIGHT / 2)
+
+code @at ? {
+    input_init:
+        li      t0, BIOS_HID_STATE_BASE
+        li      t1, MOUSE_INIT_X
+        sh      t1, HID_OFF_MOUSE_X(t0)
+        li      t1, MOUSE_INIT_Y
+        sh      t1, HID_OFF_MOUSE_Y(t0)
+        li      t1, KBD_REPEAT_DEFAULT_DELAY_MS
+        sh      t1, HID_OFF_RPT_DELAY_MS(t0)
+        li      t1, KBD_REPEAT_DEFAULT_RATE_MS
+        sh      t1, HID_OFF_RPT_RATE_MS(t0)
+
+        li      t0, UART1_BASE
+        sw      zero, UART_CR_OFF(t0)
+
+        li      t1, CFG_HID_UART1_IBRD
+        sw      t1, UART_IBRD_OFF(t0)
+        li      t1, CFG_HID_UART1_FBRD
+        sw      t1, UART_FBRD_OFF(t0)
+        li      t1, UART_LCR_8N1_FIFO
+        sw      t1, UART_LCR_H_OFF(t0)
+
+        li      t1, UART_IFLS_RX_1_8
+        sw      t1, UART_IFLS_OFF(t0)
+        li      t1, 0x7FF
+        sw      t1, UART_ICR_OFF(t0)
+        li      t1, (UART_IMSC_RXIM_BIT | UART_IMSC_RTIM_BIT)
+        sw      t1, UART_IMSC_OFF(t0)
+
+        li      t1, UART_CR_EN_TX_RX
+        sw      t1, UART_CR_OFF(t0)
+
+        li      t0, IO_BANK0_BASE
+        li      t1, IO_FUNCSEL_UART
+        sw      t1, IO_UART1_TX_CTRL_OFF(t0)
+        sw      t1, IO_UART1_RX_CTRL_OFF(t0)
+
+        li      t0, PADS_BANK0_BASE + ATOMIC_CLR
+        li      t1, (PADS_ISO_BIT | PADS_OD_BIT)
+        sw      t1, PADS_UART1_TX_OFF(t0)
+        li      t1, (PADS_ISO_BIT | PADS_PDE_BIT)
+        sw      t1, PADS_UART1_RX_OFF(t0)
+
+        li      t0, PADS_BANK0_BASE + ATOMIC_SET
+        li      t1, (PADS_IE_BIT | PADS_PUE_BIT)
+        sw      t1, PADS_UART1_RX_OFF(t0)
+
+        li      t0, TIMER0_BASE
+        li      t1, TIMER_ALARM0_BIT
+        sw      t1, TIMER_ARMED_OFF(t0)
+        sw      t1, TIMER_INTR_OFF(t0)
+        li      t0, TIMER0_BASE + ATOMIC_SET
+        sw      t1, TIMER_INTE_OFF(t0)
+
+        li      t0, H3_IRQ_TIMER0_0_MEIEA
+        csrs    CSR_MEIEA, t0
+        li      t0, H3_IRQ_UART1_MEIEA
+        csrs    CSR_MEIEA, t0
+        li      t0, MIE_MEIE_BIT
+        csrs    mie, t0
+        ret
+
+    input_uart1_irq_handler:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        sw      s0, 24(sp)
+        sw      s1, 20(sp)
+        sw      s2, 16(sp)
+
+        li      s0, UART1_BASE
+        li      s1, BIOS_HID_STATE_BASE
+
+    uart1_drain_loop:
+        lw      t0, UART_FR_OFF(s0)
+        andi    t0, t0, UART_FR_RXFE_BIT
+        bnez    t0, uart1_drain_done
+
+        lw      s2, UART_DR_OFF(s0)
+        andi    s2, s2, 0xFF
+
+        lbu     t0, HID_OFF_PARSER_ST(s1)
+        beqz    t0, st_sync1
+        li      t1, CH9350_ST_SYNC2
+        beq     t0, t1, st_sync2
+        li      t1, CH9350_ST_CMD
+        beq     t0, t1, st_cmd
+        j       st_payload
+
+    st_sync1:
+        li      t1, CH9350_SYNC1
+        bne     s2, t1, uart1_drain_loop
+        li      t1, CH9350_ST_SYNC2
+        sb      t1, HID_OFF_PARSER_ST(s1)
+        j       uart1_drain_loop
+
+    st_sync2:
+        li      t1, CH9350_SYNC2
+        beq     s2, t1, sync2_ok
+        li      t1, CH9350_SYNC1
+        beq     s2, t1, uart1_drain_loop
+        sb      zero, HID_OFF_PARSER_ST(s1)
+        j       uart1_drain_loop
+    sync2_ok:
+        li      t1, CH9350_ST_CMD
+        sb      t1, HID_OFF_PARSER_ST(s1)
+        j       uart1_drain_loop
+
+    st_cmd:
+        sb      s2, HID_OFF_PARSER_CMD(s1)
+        sb      zero, HID_OFF_PARSER_IDX(s1)
+
+        li      t2, 8
+        li      t1, CH9350_CMD_KBD
+        beq     s2, t1, st_set_len
+        li      t2, 4
+        li      t1, CH9350_CMD_MOUSE_REL
+        beq     s2, t1, st_set_len
+        li      t2, 7
+        li      t1, CH9350_CMD_MOUSE_ABS
+        beq     s2, t1, st_set_len
+        li      t2, 1
+        li      t1, 0x80
+        beq     s2, t1, st_set_len
+        li      t1, 0x82
+        beq     s2, t1, st_set_len
+        li      t1, 0x85
+        beq     s2, t1, st_set_len
+
+        sb      zero, HID_OFF_PARSER_ST(s1)
+        j       uart1_drain_loop
+
+    st_set_len:
+        sb      t2, HID_OFF_PARSER_LEN(s1)
+        li      t1, CH9350_ST_PAYLOAD
+        sb      t1, HID_OFF_PARSER_ST(s1)
+        j       uart1_drain_loop
+
+    st_payload:
+        lbu     t0, HID_OFF_PARSER_IDX(s1)
+        addi    t1, s1, HID_OFF_PAYLOAD
+        add     t1, t1, t0
+        sb      s2, 0(t1)
+        addi    t0, t0, 1
+        sb      t0, HID_OFF_PARSER_IDX(s1)
+
+        lbu     t2, HID_OFF_PARSER_LEN(s1)
+        bltu    t0, t2, uart1_drain_loop
+
+        sb      zero, HID_OFF_PARSER_ST(s1)
+        lbu     t0, HID_OFF_PARSER_CMD(s1)
+        li      t1, CH9350_CMD_KBD
+        beq     t0, t1, payload_kbd
+        li      t1, CH9350_CMD_MOUSE_REL
+        beq     t0, t1, payload_mouse
+        j       uart1_drain_loop
+    payload_kbd:
+        call    hid_process_kbd
+        j       uart1_drain_loop
+    payload_mouse:
+        call    hid_process_mouse
+        j       uart1_drain_loop
+
+    uart1_drain_done:
+        li      t0, (UART_ICR_RXIC_BIT | UART_ICR_RTIC_BIT)
+        sw      t0, UART_ICR_OFF(s0)
+        lw      zero, UART_FR_OFF(s0)
+
+        lw      s2, 16(sp)
+        lw      s1, 20(sp)
+        lw      s0, 24(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+
+    hid_push_kbd_event:
+        lbu     t0, HID_OFF_KBD_HEAD(s1)
+        lbu     t1, HID_OFF_KBD_TAIL(s1)
+        addi    t2, t0, 1
+        andi    t2, t2, HID_KBD_RING_MASK
+        beq     t2, t1, push_kbd_drop
+        slli    t0, t0, 2
+        addi    t3, s1, HID_OFF_KBD_RING
+        add     t3, t3, t0
+        sw      a0, 0(t3)
+        sb      t2, HID_OFF_KBD_HEAD(s1)
+    push_kbd_drop:
+        ret
+
+    hid_process_kbd:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        sw      s3, 24(sp)
+        sw      s4, 20(sp)
+        sw      s5, 16(sp)
+        sw      s6, 12(sp)
+
+        addi    t0, s1, HID_OFF_PAYLOAD + 2
+        li      t1, 0
+        li      s4, 0
+        li      t3, KEY_STATE_MAX_KEYS
+        li      t4, CH9350_KBD_ROLLOVER
+        li      t6, 0
+    kbd_pack_loop:
+        lbu     t2, 0(t0)
+        beq     t2, t4, kbd_proc_done
+        beqz    t2, kbd_pack_next
+        add     t5, sp, s4
+        sb      t2, 0(t5)
+        addi    s4, s4, 1
+        addi    t5, t2, -KEY_F1
+        sltiu   a0, t5, 3
+        beqz    a0, kbd_pack_next
+        li      a0, 1
+        sll     a0, a0, t5
+        or      t6, t6, a0
+    kbd_pack_next:
+        addi    t0, t0, 1
+        addi    t1, t1, 1
+        bltu    t1, t3, kbd_pack_loop
+
+        lbu     t5, HID_OFF_RESET_ARMED(s1)
+        beqz    t5, kbd_check_arm
+        beqz    t6, sys::sys_reboot
+        j       kbd_proc_done
+    kbd_check_arm:
+        li      t5, 0x7
+        bne     t6, t5, kbd_pad_start
+        li      t5, 1
+        sb      t5, HID_OFF_RESET_ARMED(s1)
+        j       kbd_proc_done
+    kbd_pad_start:
+        mv      t1, s4
+    kbd_pad_loop:
+        bgeu    t1, t3, kbd_pad_done
+        add     t5, sp, t1
+        sb      zero, 0(t5)
+        addi    t1, t1, 1
+        j       kbd_pad_loop
+    kbd_pad_done:
+        lbu     s3, HID_OFF_PAYLOAD(s1)
+        lbu     t0, HID_OFF_KBD_MODS(s1)
+        xor     s6, t0, s3
+        beqz    s6, kbd_diff_releases
+
+        li      s5, 0
+    kbd_mod_loop:
+        srl     t0, s6, s5
+        andi    t0, t0, 1
+        beqz    t0, kbd_mod_next
+
+        addi    a0, s5, KBD_MOD_KEYCODE_BASE
+        slli    t1, s3, KEY_EVENT_MOD_SHIFT
+        or      a0, a0, t1
+        srl     t2, s3, s5
+        andi    t2, t2, 1
+        beqz    t2, kbd_mod_push
+        li      t2, KEY_EVENT_DOWN_BIT
+        or      a0, a0, t2
+    kbd_mod_push:
+        call    hid_push_kbd_event
+
+    kbd_mod_next:
+        addi    s5, s5, 1
+        li      t0, 8
+        bltu    s5, t0, kbd_mod_loop
+
+    kbd_diff_releases:
+        lbu     s6, HID_OFF_KBD_COUNT(s1)
+        li      s5, 0
+    kbd_rel_outer:
+        bgeu    s5, s6, kbd_diff_presses
+        addi    t0, s1, HID_OFF_KBD_KEYS
+        add     t0, t0, s5
+        lbu     t1, 0(t0)
+
+        li      t2, 0
+    kbd_rel_inner:
+        bgeu    t2, s4, kbd_rel_emit
+        add     t3, sp, t2
+        lbu     t4, 0(t3)
+        beq     t4, t1, kbd_rel_next
+        addi    t2, t2, 1
+        j       kbd_rel_inner
+
+    kbd_rel_emit:
+        lbu     t0, HID_OFF_RPT_KEY(s1)
+        bne     t1, t0, kbd_rel_push
+        sb      zero, HID_OFF_RPT_KEY(s1)
+        li      t0, TIMER0_BASE
+        li      t2, TIMER_ALARM0_BIT
+        sw      t2, TIMER_ARMED_OFF(t0)
+        sw      t2, TIMER_INTR_OFF(t0)
+    kbd_rel_push:
+        slli    t2, s3, KEY_EVENT_MOD_SHIFT
+        or      a0, t1, t2
+        call    hid_push_kbd_event
+
+    kbd_rel_next:
+        addi    s5, s5, 1
+        j       kbd_rel_outer
+
+    kbd_diff_presses:
+        li      s5, 0
+    kbd_prs_outer:
+        bgeu    s5, s4, kbd_commit_state
+        add     t0, sp, s5
+        lbu     t1, 0(t0)
+
+        li      t2, 0
+    kbd_prs_inner:
+        bgeu    t2, s6, kbd_prs_emit
+        addi    t3, s1, HID_OFF_KBD_KEYS
+        add     t3, t3, t2
+        lbu     t4, 0(t3)
+        beq     t4, t1, kbd_prs_next
+        addi    t2, t2, 1
+        j       kbd_prs_inner
+
+    kbd_prs_emit:
+        sb      t1, HID_OFF_RPT_KEY(s1)
+        lhu     t0, HID_OFF_RPT_DELAY_MS(s1)
+        beqz    t0, kbd_prs_push
+        lhu     t2, HID_OFF_RPT_RATE_MS(s1)
+        beqz    t2, kbd_prs_push
+        li      t2, 1000
+        mul     t0, t0, t2
+        li      t2, TIMER0_BASE
+        li      t3, TIMER_ALARM0_BIT
+        sw      t3, TIMER_INTR_OFF(t2)
+        lw      t3, TIMER_RAWL_OFF(t2)
+        add     t3, t3, t0
+        sw      t3, TIMER_ALARM0_OFF(t2)
+    kbd_prs_push:
+        slli    t2, s3, KEY_EVENT_MOD_SHIFT
+        or      a0, t1, t2
+        li      t2, KEY_EVENT_DOWN_BIT
+        or      a0, a0, t2
+        call    hid_push_kbd_event
+
+    kbd_prs_next:
+        addi    s5, s5, 1
+        j       kbd_prs_outer
+
+    kbd_commit_state:
+        sb      s3, HID_OFF_KBD_MODS(s1)
+        sb      s4, HID_OFF_KBD_COUNT(s1)
+        li      t0, 0
+        li      t1, KEY_STATE_MAX_KEYS
+    kbd_commit_loop:
+        add     t2, sp, t0
+        lbu     t3, 0(t2)
+        addi    t4, s1, HID_OFF_KBD_KEYS
+        add     t4, t4, t0
+        sb      t3, 0(t4)
+        addi    t0, t0, 1
+        bltu    t0, t1, kbd_commit_loop
+
+    kbd_proc_done:
+        lw      s6, 12(sp)
+        lw      s5, 16(sp)
+        lw      s4, 20(sp)
+        lw      s3, 24(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+
+    hid_process_mouse:
+        lbu     t0, (HID_OFF_PAYLOAD + 0)(s1)
+        lb      t1, (HID_OFF_PAYLOAD + 1)(s1)
+        lb      t2, (HID_OFF_PAYLOAD + 2)(s1)
+        lb      t3, (HID_OFF_PAYLOAD + 3)(s1)
+
+        lhu     t4, HID_OFF_MOUSE_X(s1)
+        add     t4, t4, t1
+        bgez    t4, mouse_x_max
+        li      t4, 0
+        j       mouse_x_store
+    mouse_x_max:
+        li      t5, (VIDEO_WIDTH - 1)
+        ble     t4, t5, mouse_x_store
+        mv      t4, t5
+    mouse_x_store:
+        sh      t4, HID_OFF_MOUSE_X(s1)
+
+        lhu     t5, HID_OFF_MOUSE_Y(s1)
+        add     t5, t5, t2
+        bgez    t5, mouse_y_max
+        li      t5, 0
+        j       mouse_y_store
+    mouse_y_max:
+        li      t6, (VIDEO_HEIGHT - 1)
+        ble     t5, t6, mouse_y_store
+        mv      t5, t6
+    mouse_y_store:
+        sh      t5, HID_OFF_MOUSE_Y(s1)
+
+        or      t6, t1, t2
+        or      t6, t6, t3
+        beqz    t6, mouse_check_buttons
+
+        lbu     a0, HID_OFF_MPOS_HEAD(s1)
+        lbu     a1, HID_OFF_MPOS_TAIL(s1)
+        addi    a2, a0, 1
+        andi    a2, a2, HID_MPOS_RING_MASK
+        beq     a2, a1, mouse_check_buttons
+        slli    a0, a0, 3
+        addi    a3, s1, HID_OFF_MPOS_RING
+        add     a3, a3, a0
+        sh      t4, 0(a3)
+        sh      t5, 2(a3)
+        sb      t1, 4(a3)
+        sb      t2, 5(a3)
+        sb      t3, 6(a3)
+        sb      zero, 7(a3)
+        sb      a2, HID_OFF_MPOS_HEAD(s1)
+
+    mouse_check_buttons:
+        lbu     t1, HID_OFF_MOUSE_BTNS(s1)
+        xor     t2, t1, t0
+        beqz    t2, mouse_proc_done
+
+        sb      t0, HID_OFF_MOUSE_BTNS(s1)
+        li      t3, 0
+    mouse_btn_loop:
+        srl     t6, t2, t3
+        andi    t6, t6, 1
+        beqz    t6, mouse_btn_next
+
+        li      a4, 1
+        sll     a4, a4, t3
+        slli    a5, t0, MOUSE_EVENT_STATE_SHIFT
+        or      a4, a4, a5
+        srl     a5, t0, t3
+        andi    a5, a5, 1
+        beqz    a5, mouse_btn_enq
+        li      a5, MOUSE_EVENT_DOWN_BIT
+        or      a4, a4, a5
+    mouse_btn_enq:
+        lbu     a0, HID_OFF_MBTN_HEAD(s1)
+        lbu     a1, HID_OFF_MBTN_TAIL(s1)
+        addi    a2, a0, 1
+        andi    a2, a2, HID_MBTN_RING_MASK
+        beq     a2, a1, mouse_btn_next
+        slli    a0, a0, 3
+        addi    a3, s1, HID_OFF_MBTN_RING
+        add     a3, a3, a0
+        sw      a4, 0(a3)
+        sh      t4, 4(a3)
+        sh      t5, 6(a3)
+        sb      a2, HID_OFF_MBTN_HEAD(s1)
+
+    mouse_btn_next:
+        addi    t3, t3, 1
+        li      t6, 8
+        bltu    t3, t6, mouse_btn_loop
+
+    mouse_proc_done:
+        ret
+
+    input_kbd_try_read:
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     t1, HID_OFF_KBD_HEAD(t0)
+        lbu     t2, HID_OFF_KBD_TAIL(t0)
+        beq     t1, t2, kbd_try_empty
+
+        slli    t3, t2, 2
+        addi    t4, t0, HID_OFF_KBD_RING
+        add     t4, t4, t3
+        lw      a0, 0(t4)
+        addi    t2, t2, 1
+        andi    t2, t2, HID_KBD_RING_MASK
+        sb      t2, HID_OFF_KBD_TAIL(t0)
+        j       kbd_try_done
+    kbd_try_empty:
+        li      a0, ERR_EMPTY
+    kbd_try_done:
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        ret
+
+    input_kbd_read:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+    kbd_read_loop:
+        csrrci  s0, mstatus, MSTATUS_MIE_BIT
+        call    input_kbd_try_read
+        bgez    a0, kbd_read_got
+        wfi
+        andi    t0, s0, MSTATUS_MIE_BIT
+        csrs    mstatus, t0
+        j       kbd_read_loop
+    kbd_read_got:
+        andi    t0, s0, MSTATUS_MIE_BIT
+        csrs    mstatus, t0
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    input_kbd_flush:
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     t1, HID_OFF_KBD_HEAD(t0)
+        sb      t1, HID_OFF_KBD_TAIL(t0)
+        sb      zero, HID_OFF_RPT_KEY(t0)
+        li      t0, TIMER0_BASE
+        li      t1, TIMER_ALARM0_BIT
+        sw      t1, TIMER_ARMED_OFF(t0)
+        sw      t1, TIMER_INTR_OFF(t0)
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        li      a0, ERR_OK
+        ret
+
+    input_kbd_state:
+        li      t0, USER_RAM_BASE
+        bltu    a0, t0, kbd_state_inval
+        li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - KEY_STATE_BUF_SIZE)
+        bgtu    a0, t0, kbd_state_inval
+        mv      t5, a0
+
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     a0, HID_OFF_KBD_COUNT(t0)
+        lbu     a1, HID_OFF_KBD_MODS(t0)
+
+        li      t1, 0
+        li      t2, KEY_STATE_MAX_KEYS
+    kbd_state_copy:
+        addi    t3, t0, HID_OFF_KBD_KEYS
+        add     t3, t3, t1
+        lbu     t4, 0(t3)
+        add     t3, t5, t1
+        sb      t4, 0(t3)
+        addi    t1, t1, 1
+        bltu    t1, t2, kbd_state_copy
+
+        sb      zero, 6(t5)
+        sb      zero, 7(t5)
+
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        ret
+    kbd_state_inval:
+        li      a0, ERR_INVALID_ARG
+        ret
+
+    input_mouse_pos_try_read:
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     t1, HID_OFF_MPOS_HEAD(t0)
+        lbu     t2, HID_OFF_MPOS_TAIL(t0)
+        beq     t1, t2, mpos_try_empty
+
+        slli    t3, t2, 3
+        addi    t4, t0, HID_OFF_MPOS_RING
+        add     t4, t4, t3
+        lhu     a1, 0(t4)
+        lhu     a2, 2(t4)
+        lb      a3, 4(t4)
+        lb      a4, 5(t4)
+        lb      a5, 6(t4)
+        addi    t2, t2, 1
+        andi    t2, t2, HID_MPOS_RING_MASK
+        sb      t2, HID_OFF_MPOS_TAIL(t0)
+        li      a0, ERR_OK
+        j       mpos_try_done
+    mpos_try_empty:
+        li      a0, ERR_EMPTY
+    mpos_try_done:
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        ret
+
+    input_mouse_pos_read:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+    mpos_read_loop:
+        csrrci  s0, mstatus, MSTATUS_MIE_BIT
+        call    input_mouse_pos_try_read
+        bgez    a0, mpos_read_got
+        wfi
+        andi    t0, s0, MSTATUS_MIE_BIT
+        csrs    mstatus, t0
+        j       mpos_read_loop
+    mpos_read_got:
+        andi    t0, s0, MSTATUS_MIE_BIT
+        csrs    mstatus, t0
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    input_mouse_pos_flush:
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     t1, HID_OFF_MPOS_HEAD(t0)
+        sb      t1, HID_OFF_MPOS_TAIL(t0)
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        li      a0, ERR_OK
+        ret
+
+    input_mouse_btn_try_read:
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     t1, HID_OFF_MBTN_HEAD(t0)
+        lbu     t2, HID_OFF_MBTN_TAIL(t0)
+        beq     t1, t2, mbtn_try_empty
+
+        slli    t3, t2, 3
+        addi    t4, t0, HID_OFF_MBTN_RING
+        add     t4, t4, t3
+        lw      a0, 0(t4)
+        lhu     a1, 4(t4)
+        lhu     a2, 6(t4)
+        addi    t2, t2, 1
+        andi    t2, t2, HID_MBTN_RING_MASK
+        sb      t2, HID_OFF_MBTN_TAIL(t0)
+        j       mbtn_try_done
+    mbtn_try_empty:
+        li      a0, ERR_EMPTY
+    mbtn_try_done:
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        ret
+
+    input_mouse_btn_read:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+    mbtn_read_loop:
+        csrrci  s0, mstatus, MSTATUS_MIE_BIT
+        call    input_mouse_btn_try_read
+        bgez    a0, mbtn_read_got
+        wfi
+        andi    t0, s0, MSTATUS_MIE_BIT
+        csrs    mstatus, t0
+        j       mbtn_read_loop
+    mbtn_read_got:
+        andi    t0, s0, MSTATUS_MIE_BIT
+        csrs    mstatus, t0
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    input_mouse_btn_flush:
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     t1, HID_OFF_MBTN_HEAD(t0)
+        sb      t1, HID_OFF_MBTN_TAIL(t0)
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        li      a0, ERR_OK
+        ret
+
+    input_mouse_state:
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        lbu     a0, HID_OFF_MOUSE_BTNS(t0)
+        lhu     a1, HID_OFF_MOUSE_X(t0)
+        lhu     a2, HID_OFF_MOUSE_Y(t0)
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        ret
+
+    input_mouse_set_pos:
+        li      t0, VIDEO_WIDTH
+        bgeu    a0, t0, mpos_set_inval
+        li      t0, VIDEO_HEIGHT
+        bgeu    a1, t0, mpos_set_inval
+
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        sh      a0, HID_OFF_MOUSE_X(t0)
+        sh      a1, HID_OFF_MOUSE_Y(t0)
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        li      a0, ERR_OK
+        ret
+    mpos_set_inval:
+        li      a0, ERR_INVALID_ARG
+        ret
+
+    input_kbd_keycode_to_ascii:
+        li      t0, KEY_A
+        bltu    a0, t0, kbd_to_ascii_none
+        li      t0, KEY_SLASH
+        bgtu    a0, t0, kbd_to_ascii_keypad
+
+        addi    t1, a0, -KEY_A
+        andi    t2, a1, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
+        la      t0, rodata::kbd_ascii_normal
+        beqz    t2, kbd_to_ascii_lookup
+        la      t0, rodata::kbd_ascii_shift
+    kbd_to_ascii_lookup:
+        add     t0, t0, t1
+        lbu     a0, 0(t0)
+        ret
+
+    kbd_to_ascii_keypad:
+        li      t0, KEY_KP_DIVIDE
+        bltu    a0, t0, kbd_to_ascii_none
+        li      t0, KEY_KP_DOT
+        bgtu    a0, t0, kbd_to_ascii_none
+        addi    t1, a0, -KEY_KP_DIVIDE
+        la      t0, rodata::kbd_keypad_ascii
+        add     t0, t0, t1
+        lbu     a0, 0(t0)
+        ret
+
+    kbd_to_ascii_none:
+        li      a0, 0
+        ret
+
+    input_timer0_irq_handler:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        sw      s1, 4(sp)
+
+        li      s0, TIMER0_BASE
+        li      t0, TIMER_ALARM0_BIT
+        sw      t0, TIMER_INTR_OFF(s0)
+        lw      zero, TIMER_INTR_OFF(s0)
+
+        li      s1, BIOS_HID_STATE_BASE
+        lbu     t0, HID_OFF_RPT_KEY(s1)
+        beqz    t0, timer0_irq_done
+        lhu     t1, HID_OFF_RPT_DELAY_MS(s1)
+        beqz    t1, timer0_irq_done
+        lhu     t1, HID_OFF_RPT_RATE_MS(s1)
+        beqz    t1, timer0_irq_done
+
+        lbu     t2, HID_OFF_KBD_MODS(s1)
+        slli    t2, t2, KEY_EVENT_MOD_SHIFT
+        or      a0, t0, t2
+        li      t2, (KEY_EVENT_DOWN_BIT | KEY_EVENT_REPEAT_BIT)
+        or      a0, a0, t2
+        call    hid_push_kbd_event
+
+        lhu     t1, HID_OFF_RPT_RATE_MS(s1)
+        li      t2, 1000
+        mul     t1, t1, t2
+        lw      t2, TIMER_RAWL_OFF(s0)
+        add     t2, t2, t1
+        sw      t2, TIMER_ALARM0_OFF(s0)
+
+    timer0_irq_done:
+        lw      s1, 4(sp)
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    input_kbd_set_repeat:
+        li      t0, KBD_REPEAT_MAX_MS
+        bgtu    a0, t0, rpt_inval
+        bgtu    a1, t0, rpt_inval
+
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        li      t0, BIOS_HID_STATE_BASE
+        sh      a0, HID_OFF_RPT_DELAY_MS(t0)
+        sh      a1, HID_OFF_RPT_RATE_MS(t0)
+
+        beqz    a0, rpt_cancel
+        bnez    a1, rpt_done
+    rpt_cancel:
+        sb      zero, HID_OFF_RPT_KEY(t0)
+        li      t0, TIMER0_BASE
+        li      t1, TIMER_ALARM0_BIT
+        sw      t1, TIMER_ARMED_OFF(t0)
+        sw      t1, TIMER_INTR_OFF(t0)
+    rpt_done:
+        andi    t6, t6, MSTATUS_MIE_BIT
+        csrs    mstatus, t6
+        li      a0, ERR_OK
+        ret
+    rpt_inval:
+        li      a0, ERR_INVALID_ARG
+        ret
+
+    input_kbd_get_repeat:
+        li      t0, BIOS_HID_STATE_BASE
+        lhu     a0, HID_OFF_RPT_DELAY_MS(t0)
+        lhu     a1, HID_OFF_RPT_RATE_MS(t0)
+        ret
+}
+
+rodata @at ? {
+    kbd_ascii_normal:
+        @u8 'a','b','c','d','e','f','g','h','i','j','k','l','m'
+        @u8 'n','o','p','q','r','s','t','u','v','w','x','y','z'
+        @u8 '1','2','3','4','5','6','7','8','9','0'
+        @u8 0, 0, 0, 0, ' '
+        @u8 '-','=','[',']','\\','#',';','\'','`',',','.','/'
+
+    kbd_ascii_shift:
+        @u8 'A','B','C','D','E','F','G','H','I','J','K','L','M'
+        @u8 'N','O','P','Q','R','S','T','U','V','W','X','Y','Z'
+        @u8 '!','@','#','$','%','^','&','*','(',')'
+        @u8 0, 0, 0, 0, ' '
+        @u8 '_','+','{','}','|','~',':','"','~','<','>','?'
+
+    kbd_keypad_ascii:
+        @u8 '/','*','-','+',0
+        @u8 '1','2','3','4','5','6','7','8','9','0','.'
+}
+
+@use code::*

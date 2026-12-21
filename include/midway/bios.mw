@@ -68,6 +68,14 @@ vram @at 0x2007_2000..0x2008_0000 {
 @const SERIAL_GET_STATS             = 0x14
 @const SERIAL_RESET_STATS           = 0x15
 
+@const SERIAL_STATS_SIZE            = 24
+@const SERIAL_STATS_OFF_RX_BYTES    = 0
+@const SERIAL_STATS_OFF_TX_BYTES    = 4
+@const SERIAL_STATS_OFF_RX_OVERRUN  = 8
+@const SERIAL_STATS_OFF_RX_FRAMING  = 12
+@const SERIAL_STATS_OFF_RX_BREAK    = 16
+@const SERIAL_STATS_OFF_BOOT_RETRIES = 20
+
 // --- 0x20-0x2F: Video / VSYNC ---
 @const VIDEO_FRAME_COUNT            = 0x20
 @const VIDEO_WAIT_VSYNC             = 0x21

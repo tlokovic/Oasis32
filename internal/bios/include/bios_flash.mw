@@ -1,0 +1,18 @@
+// ============================================================================
+// Oasis32 BIOS Private — XIP Flash Layout & PICOBIN IMAGE_DEF Constants
+// ============================================================================
+// Mirrors `internal/bios/include/bios_flash.h`.
+
+@const BIOS_FLASH_BASE          = 0x1000_0000
+@const BIOS_FLASH_SIZE          = 0x0040_0000   // 4 MB
+@const BIOS_BOOT_WINDOW_SIZE    = 0x0000_1000   // First 4 KB scan window
+
+// Minimum viable RP2350 RISC-V IMAGE_DEF (rp2350-datasheet.pdf Table 504)
+@const PICOBIN_MARKER_START     = 0xFFFF_DED3
+@const PICOBIN_IMAGE_TYPE_RISCV = 0x1101_0142   // EXE | RISCV | RP2350
+@const PICOBIN_ITEM_LAST_1WORD  = 0x0000_01FF
+@const PICOBIN_NEXT_BLOCK_SELF  = 0x0000_0000
+@const PICOBIN_MARKER_END       = 0xAB12_3579
+
+@const BIOS_MTVEC_ALIGN         = 256
+@const BIOS_MTVEC_MODE_VECTORED = 1

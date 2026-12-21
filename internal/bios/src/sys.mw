@@ -1,0 +1,55 @@
+// ============================================================================
+// Oasis32 BIOS — System Control Services (BIOS_BLK_SYS, 0x00-0x0F) (`sys.mw`)
+// ============================================================================
+
+bios @import "bios.mw"
+regs @import "hw/rp2350_regs.mw"
+cfg  @import "bios_config.mw"
+ram  @import "bios_ram.mw"
+
+@use bios::*
+@use regs::*
+@use cfg::*
+@use ram::*
+
+code @at ? {
+    sys_version:
+        li      a0, BIOS_VERSION_PACKED
+        ret
+
+    sys_reboot:
+        csrci   mstatus, MSTATUS_MIE_BIT
+
+        li      t0, PSM_BASE
+        li      t1, PSM_WDSEL_FULL_RESET
+        sw      t1, PSM_WDSEL_OFF(t0)
+
+        li      t0, WATCHDOG_BASE
+        sw      zero, WATCHDOG_SCRATCH4_OFF(t0)
+
+        li      t1, WATCHDOG_CTRL_TRIGGER_BIT
+        sw      t1, WATCHDOG_CTRL_OFF(t0)
+    reboot_halt:
+        wfi
+        j       reboot_halt
+
+    sys_set_os_ecall_handler:
+        beqz    a0, set_handler_ok
+
+        andi    t0, a0, 1
+        bnez    t0, set_handler_inval
+        li      t0, USER_RAM_BASE
+        bltu    a0, t0, set_handler_inval
+        li      t0, (USER_RAM_BASE + USER_RAM_SIZE - 2)
+        bgtu    a0, t0, set_handler_inval
+    set_handler_ok:
+        li      t0, BIOS_OS_ECALL_HANDLER_ADDR
+        sw      a0, 0(t0)
+        li      a0, ERR_OK
+        ret
+    set_handler_inval:
+        li      a0, ERR_INVALID_ARG
+        ret
+}
+
+@use code::*

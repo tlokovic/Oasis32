@@ -1,0 +1,90 @@
+// ============================================================================
+// Oasis32 Flash-Resident BIOS -- Top-Level Midway Core Image (`bios_mw.mw`)
+// ============================================================================
+// Composes all 19 BIOS modules into XIP Flash (0x1000_0000..0x1040_0000) in
+// the exact section order of `internal/bios/ld/bios.ld.S` for bit-for-bit
+// static verification against `oasis32_bios_norelax`.
+
+flash_cfg  @import "bios_flash.mw"
+ram        @import "bios_ram.mw"
+
+boot       @import "boot.mw"
+clocks     @import "clocks.mw"
+sys        @import "sys.mw"
+timer      @import "timer.mw"
+leds       @import "leds.mw"
+piezo      @import "piezo.mw"
+uart0      @import "uart0.mw"
+input      @import "input.mw"
+sd         @import "sd.mw"
+sd_csd     @import "sd_csd.mw"
+font       @import "font.mw"
+video      @import "video.mw"
+text_drv   @import "text.mw"
+abi        @import "abi_dispatch.mw"
+tune       @import "startup_tune.mw"
+bg         @import "boot_menu_background.mw"
+oaxf       @import "oaxf_rx.mw"
+bootloader @import "bootloader.mw"
+main       @import "main.mw"
+
+@use flash_cfg::*
+
+// XIP Flash Image (bounds-checked against 4 MB Flash window)
+flash @at BIOS_FLASH_BASE {
+    // 1-3. Reset entry, PICOBIN IMAGE_DEF, and 256-byte aligned vectored mtvec
+    //      (must fit inside the Boot ROM's first 4 KB scan window)
+    boot_window {
+        @place boot::boot_entry
+        @align 4
+        @place boot::picobin_block
+        @align BIOS_MTVEC_ALIGN
+        @place abi::mtvec_sec
+    }
+    // Compile-time guard: fails with [E408] if boot_window exceeds 4 KB
+    @fill (BIOS_BOOT_WINDOW_SIZE - boot_window::size) * 0, 0
+
+    // 4. BIOS executable code (exact link order matching CMakeLists.txt)
+    @align 4
+    text {
+        @place boot::code
+        @place clocks::code
+        @place sys::code
+        @place timer::code
+        @place leds::code
+        @place piezo::code
+        @place uart0::code
+        @place input::code
+        @place sd::code
+        @place sd_csd::code
+        @place font::code
+        @place video::code
+        @place text_drv::code
+        @place abi::code
+        @place tune::code
+        @place oaxf::code
+        @place bootloader::code
+        @place main::code
+    }
+
+    // 5. Read-only data (exact link order matching CMakeLists.txt)
+    @align 4
+    rodata {
+        @place input::rodata
+        @align 4
+        @place font::rodata
+        @align 4
+        @place video::rodata
+        @place abi::rodata
+        @align 4
+        @place tune::rodata
+        @align 4
+        @place bg::rodata
+        @place bootloader::rodata
+        @align 4
+        @place main::rodata
+        @align 4
+    }
+}
+
+@output "bios_mw.bin" flash

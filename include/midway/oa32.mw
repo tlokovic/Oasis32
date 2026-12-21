@@ -10,7 +10,17 @@
 //   +0x14  12 reserved zero bytes
 //   +0x20  raw payload bytes
 
-@const HEADER_SIZE = 32
+@const HEADER_SIZE                  = 32
+@const BOOT_HEADER_MAGIC            = 0x3233_414F   // "OA32" (little-endian)
+@const BOOT_HEADER_SIZE             = 32
+@const BOOT_HEADER_OFF_MAGIC        = 0x00
+@const BOOT_HEADER_OFF_LOAD_ADDR    = 0x04
+@const BOOT_HEADER_OFF_ENTRY_ADDR   = 0x08
+@const BOOT_HEADER_OFF_PAYLOAD_SZ   = 0x0C
+@const BOOT_HEADER_OFF_CRC32        = 0x10
+@const BOOT_HEADER_OFF_RESERVED     = 0x14
+@const BOOT_HEADER_OFF_PAYLOAD      = 0x20
+@const BOOT_HEADER_LBA0_PAYLOAD_MAX = 480
 
 @tmpl boot_file(app, entry) {
     @text "OA32"

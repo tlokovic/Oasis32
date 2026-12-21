@@ -1,0 +1,68 @@
+// ============================================================================
+// Oasis32 BIOS — Piezo Buzzer Driver (PWM Slice 3, Channel A on GP22)
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+regs @import "hw/rp2350_regs.mw"
+pins @import "hw/oasis32_pins.mw"
+cfg  @import "bios_config.mw"
+
+@use bios::*
+@use dev::*
+@use regs::*
+@use pins::*
+@use cfg::*
+
+code @at ? {
+    piezo_init:
+        li      t0, IO_BANK0_BASE
+        li      t1, IO_FUNCSEL_PWM
+        sw      t1, IO_PIEZO_CTRL_OFF(t0)
+
+        li      t0, PADS_BANK0_BASE + ATOMIC_CLR
+        li      t1, (PADS_ISO_BIT | PADS_OD_BIT)
+        sw      t1, PADS_PIEZO_OFF(t0)
+
+        li      t0, PWM_BASE
+        sw      zero, PWM_CH3_CSR_OFF(t0)
+        li      t1, CFG_PWM_PIEZO_DIV_126
+        sw      t1, PWM_CH3_DIV_OFF(t0)
+        li      t1, 999
+        sw      t1, PWM_CH3_TOP_OFF(t0)
+        sw      zero, PWM_CH3_CC_OFF(t0)
+        sw      zero, PWM_CH3_CTR_OFF(t0)
+        li      t1, 1
+        sw      t1, PWM_CH3_CSR_OFF(t0)
+        ret
+
+    piezo_tone:
+        beqz    a0, piezo_off
+
+        li      t0, AUDIO_FREQ_MIN
+        bltu    a0, t0, piezo_inval
+        li      t0, AUDIO_FREQ_MAX
+        bgtu    a0, t0, piezo_inval
+
+        li      t0, 1000000
+        divu    t1, t0, a0
+        addi    t2, t1, -1
+        srli    t3, t1, 1
+
+        li      t0, PWM_BASE
+        sw      t2, PWM_CH3_TOP_OFF(t0)
+        sw      t3, PWM_CH3_CC_OFF(t0)
+        sw      zero, PWM_CH3_CTR_OFF(t0)
+        li      a0, ERR_OK
+        ret
+    piezo_off:
+        li      t0, PWM_BASE
+        sw      zero, PWM_CH3_CC_OFF(t0)
+        li      a0, ERR_OK
+        ret
+    piezo_inval:
+        li      a0, ERR_INVALID_ARG
+        ret
+}
+
+@use code::*

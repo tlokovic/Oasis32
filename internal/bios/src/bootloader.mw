@@ -1,0 +1,1249 @@
+// ============================================================================
+// Oasis32 BIOS -- Bootloader (SD Auto-Boot, SD Boot & Serial Loaders)
+// ============================================================================
+
+bios @import "bios.mw"
+oa32 @import "oa32.mw"
+dev  @import "devices.mw"
+keys @import "keycodes.mw"
+oaxf @import "oaxf_rx.mw"
+main @import "main.mw"
+
+@use bios::*
+@use oa32::*
+@use dev::*
+@use keys::*
+
+@const DISK_STATE_NONE          = 0
+@const DISK_STATE_INVALID       = 1
+@const DISK_STATE_VALID         = 2
+
+@const HDR_OK                   = 0
+@const HDR_ERR_MAGIC            = 1
+@const HDR_ERR_SIZE             = 2
+@const HDR_ERR_LOAD_RANGE       = 3
+@const HDR_ERR_ENTRY_ADDR       = 4
+
+@const SERIAL_BYTE_TIMEOUT_US   = 5000000
+@const ASCII_ESC                = 0x1B
+@const CRC32_POLY_REFLECTED     = 0xEDB8_8320
+
+code @at ? {
+    boot_auto_sd:
+        addi    sp, sp, -48
+        sw      ra, 44(sp)
+        sw      s0, 40(sp)
+        sw      s1, 36(sp)
+        sw      s2, 32(sp)
+        sw      s3, 28(sp)
+        sw      s4, 24(sp)
+        sw      s5, 20(sp)
+        sw      s6, 16(sp)
+        sw      s7, 12(sp)
+        sw      s8, 8(sp)
+
+        li      s7, 1
+        mv      s8, a0
+
+        li      a7, DISK_STATUS
+        ecall
+        andi    t0, a0, DISK_STATUS_PRESENT
+        beqz    t0, auto_no_disk
+
+        li      a7, DISK_INIT
+        ecall
+        li      t0, ERR_NO_DEVICE
+        beq     a0, t0, auto_no_disk
+        bltz    a0, auto_sd_init_err
+
+        li      a0, 0
+        li      a1, USER_RAM_BASE
+        li      a7, DISK_READ
+        ecall
+        bltz    a0, auto_sd_read_err
+
+        li      t0, USER_RAM_BASE
+        lw      t1, BOOT_HEADER_OFF_MAGIC(t0)
+        li      t2, BOOT_HEADER_MAGIC
+        bne     t1, t2, auto_non_bootable
+
+        la      a0, rodata::str_splash_booting
+        call    main::boot_splash_print_msg
+
+        li      a0, USER_RAM_BASE
+        call    boot_validate_header
+        bnez    a0, auto_bad_hdr
+
+        li      a0, USER_RAM_BASE
+        call    boot_check_sd_capacity
+        bnez    a0, auto_cap_err
+
+        j       boot_sd_load_from_lba0
+
+    auto_no_disk:
+        la      a0, rodata::str_splash_no_disk
+        call    main::boot_splash_print_msg
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+        j       auto_return_to_menu
+
+    auto_non_bootable:
+        la      a0, rodata::str_splash_non_bootable
+        call    main::boot_splash_print_msg
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+
+    auto_return_to_menu:
+        lw      s8, 8(sp)
+        lw      s7, 12(sp)
+        lw      s6, 16(sp)
+        lw      s5, 20(sp)
+        lw      s4, 24(sp)
+        lw      s3, 28(sp)
+        lw      s2, 32(sp)
+        lw      s1, 36(sp)
+        lw      s0, 40(sp)
+        lw      ra, 44(sp)
+        addi    sp, sp, 48
+        ret
+
+    auto_sd_init_err:
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+        call    main::boot_clear_screen
+        la      a0, rodata::str_err_sd_init
+        j       boot_fatal_error
+
+    auto_sd_read_err:
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+        call    main::boot_clear_screen
+        la      a0, rodata::str_err_sd_read
+        j       boot_fatal_error
+
+    auto_bad_hdr:
+        mv      s0, a0
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+        call    main::boot_clear_screen
+        mv      a0, s0
+        j       boot_fatal_header_err
+
+    auto_cap_err:
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+        call    main::boot_clear_screen
+        la      a0, rodata::str_err_sd_capacity
+        j       boot_fatal_error
+
+    boot_from_sd:
+        li      a0, 0
+        li      a1, 0
+        li      a7, TEXT_SET_CURSOR_STATE
+        ecall
+
+        la      a0, rodata::str_msg_sd_boot
+        call    boot_dual_puts
+
+        li      a7, DISK_STATUS
+        ecall
+        andi    t0, a0, DISK_STATUS_READY
+        bnez    t0, sd_boot_read_lba0
+        li      a7, DISK_INIT
+        ecall
+        bltz    a0, sd_boot_init_err
+    sd_boot_read_lba0:
+        li      a0, 0
+        li      a1, USER_RAM_BASE
+        li      a7, DISK_READ
+        ecall
+        bltz    a0, sd_boot_read_err
+
+        li      a0, USER_RAM_BASE
+        call    boot_validate_header
+        bnez    a0, sd_boot_hdr_err
+
+        li      a0, USER_RAM_BASE
+        call    boot_check_sd_capacity
+        bnez    a0, sd_boot_cap_err
+
+        li      s7, 0
+        j       boot_sd_load_from_lba0
+
+    sd_boot_init_err:
+        la      a0, rodata::str_err_sd_init
+        j       boot_fatal_error
+    sd_boot_read_err:
+        la      a0, rodata::str_err_sd_read
+        j       boot_fatal_error
+    sd_boot_hdr_err:
+        j       boot_fatal_header_err
+    sd_boot_cap_err:
+        la      a0, rodata::str_err_sd_capacity
+        j       boot_fatal_error
+
+    boot_sd_load_from_lba0:
+        li      t0, USER_RAM_BASE
+        lw      s0, BOOT_HEADER_OFF_LOAD_ADDR(t0)
+        lw      s1, BOOT_HEADER_OFF_ENTRY_ADDR(t0)
+        lw      s2, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+        lw      s3, BOOT_HEADER_OFF_CRC32(t0)
+
+        li      t1, BOOT_HEADER_LBA0_PAYLOAD_MAX
+        mv      t2, s2
+        bltu    t2, t1, lba0_copy_go
+        mv      t2, t1
+    lba0_copy_go:
+        li      a0, USER_RAM_BASE + BOOT_HEADER_SIZE
+        mv      a1, s0
+        mv      a2, t2
+        call    boot_memmove
+
+        sub     s4, s2, t2
+        add     s5, s0, t2
+        li      s6, 1
+
+    sd_load_loop:
+        beqz    s4, sd_load_verify
+
+        li      t0, USER_STACK_TOP - DISK_SECTOR_SIZE
+        bgtu    s5, t0, sd_load_partial_tail
+
+        mv      a0, s6
+        mv      a1, s5
+        li      a7, DISK_READ
+        ecall
+        bltz    a0, sd_load_read_err
+
+        li      t0, DISK_SECTOR_SIZE
+        bltu    s4, t0, sd_load_done_last
+        sub     s4, s4, t0
+        add     s5, s5, t0
+        addi    s6, s6, 1
+        j       sd_load_loop
+
+    sd_load_done_last:
+        li      s4, 0
+        j       sd_load_verify
+
+    sd_load_partial_tail:
+        li      t0, USER_RAM_BASE + DISK_SECTOR_SIZE
+        bgeu    s0, t0, sd_load_tail_no_save
+
+        addi    sp, sp, -DISK_SECTOR_SIZE
+        li      a0, USER_RAM_BASE
+        mv      a1, sp
+        li      a2, DISK_SECTOR_SIZE
+        call    boot_memmove
+
+        mv      a0, s6
+        li      a1, USER_RAM_BASE
+        li      a7, DISK_READ
+        ecall
+        bltz    a0, sd_load_read_err
+
+        li      a0, USER_RAM_BASE
+        mv      a1, s5
+        mv      a2, s4
+        call    boot_memmove
+
+        mv      a0, sp
+        li      a1, USER_RAM_BASE
+        li      a2, DISK_SECTOR_SIZE
+        call    boot_memmove
+        addi    sp, sp, DISK_SECTOR_SIZE
+        j       sd_load_verify
+
+    sd_load_tail_no_save:
+        mv      a0, s6
+        li      a1, USER_RAM_BASE
+        li      a7, DISK_READ
+        ecall
+        bltz    a0, sd_load_read_err
+
+        li      a0, USER_RAM_BASE
+        mv      a1, s5
+        mv      a2, s4
+        call    boot_memmove
+
+    sd_load_verify:
+        mv      a0, s0
+        mv      a1, s2
+        call    boot_crc32
+        bne     a0, s3, sd_load_crc_err
+
+        beqz    s7, sd_load_jump
+        mv      a0, s8
+        la      a1, rodata::str_splash_f1_pressed
+        call    main::boot_splash_wait_min_or_f1
+        beqz    a0, sd_load_jump
+        j       auto_return_to_menu
+    sd_load_jump:
+        mv      a0, s1
+        j       boot_handoff_and_jump
+
+    sd_load_read_err:
+        beqz    s7, sd_load_read_fatal
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+        call    main::boot_clear_screen
+    sd_load_read_fatal:
+        la      a0, rodata::str_err_sd_read
+        j       boot_fatal_error
+
+    sd_load_crc_err:
+        mv      s4, a0
+        beqz    s7, sd_load_crc_fatal
+        mv      a0, s8
+        call    main::boot_splash_wait_min
+        call    main::boot_clear_screen
+    sd_load_crc_fatal:
+        mv      a0, s3
+        mv      a1, s4
+        j       boot_fatal_crc
+
+    boot_from_serial:
+        addi    sp, sp, -576
+        sw      ra, 572(sp)
+        sw      s0, 568(sp)
+        sw      s1, 564(sp)
+        sw      s2, 560(sp)
+        sw      s3, 556(sp)
+        sw      s4, 552(sp)
+        sw      s5, 548(sp)
+        sw      s6, 544(sp)
+        sw      s7, 540(sp)
+
+        li      a0, 0
+        li      a1, 0
+        li      a7, TEXT_SET_CURSOR_STATE
+        ecall
+
+        la      a0, rodata::str_uart_boot_serial
+        call    boot_serial_puts
+
+        la      a0, rodata::str_dvi_boot_serial
+        call    boot_dvi_puts
+
+        call    boot_serial_drain_rx
+
+        call    boot_serial_wait_first_byte
+        bltz    a0, serial_boot_cancel
+
+        mv      a2, a0
+        mv      a0, sp
+        li      a1, -1
+        call    oaxf::boot_oaxf_begin
+        bltz    a0, boot_fatal_oaxf_err
+        mv      s4, a0
+        la      a0, rodata::str_dvi_receiving
+        call    boot_dvi_puts
+        li      s5, 0
+        li      s6, 0
+
+    sb_chunk_loop:
+        mv      a0, sp
+        addi    a1, sp, 16
+        call    oaxf::boot_oaxf_next_chunk
+        bltz    a0, boot_fatal_oaxf_err
+        beqz    a0, sb_eof
+        mv      s7, a0
+
+        beqz    s6, sb_need_hdr
+        bgeu    s5, s6, sb_chunk_loop
+
+        sub     t0, s6, s5
+        bleu    s7, t0, sb_copy_body
+        mv      s7, t0
+    sb_copy_body:
+        li      t1, USER_RAM_BASE
+        add     t1, t1, s5
+        addi    t2, sp, 16
+        mv      t3, s7
+    sb_copy_body_loop:
+        beqz    t3, sb_copy_body_done
+        lbu     t4, 0(t2)
+        sb      t4, 0(t1)
+        addi    t2, t2, 1
+        addi    t1, t1, 1
+        addi    t3, t3, -1
+        j       sb_copy_body_loop
+    sb_copy_body_done:
+        add     s5, s5, s7
+        j       sb_chunk_loop
+
+    sb_need_hdr:
+        li      t0, BOOT_HEADER_SIZE
+        sub     t0, t0, s5
+        mv      t1, s7
+        bleu    t1, t0, sb_copy_hdr
+        mv      t1, t0
+    sb_copy_hdr:
+        li      t2, USER_RAM_BASE
+        add     t2, t2, s5
+        addi    t3, sp, 16
+        mv      t4, t1
+    sb_copy_hdr_loop:
+        beqz    t4, sb_copy_hdr_done
+        lbu     t5, 0(t3)
+        sb      t5, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        addi    t4, t4, -1
+        j       sb_copy_hdr_loop
+    sb_copy_hdr_done:
+        add     s5, s5, t1
+        li      t0, BOOT_HEADER_SIZE
+        bltu    s5, t0, sb_chunk_loop
+
+        mv      s0, t1
+        li      a0, USER_RAM_BASE
+        call    boot_validate_header
+        beqz    a0, sb_hdr_ok
+        mv      s1, a0
+        call    oaxf::boot_oaxf_cancel
+        mv      a0, s1
+        j       boot_fatal_header_err
+
+    sb_hdr_ok:
+        li      t0, USER_RAM_BASE
+        lw      t1, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+        addi    s6, t1, BOOT_HEADER_SIZE
+        bgeu    s4, s6, sb_copy_hdr_tail
+        call    oaxf::boot_oaxf_cancel
+        j       serial_boot_size_mismatch
+
+    sb_copy_hdr_tail:
+        sub     t0, s7, s0
+        beqz    t0, sb_chunk_loop
+        sub     t1, s6, s5
+        bleu    t0, t1, sb_tail_go
+        mv      t0, t1
+    sb_tail_go:
+        li      t2, USER_RAM_BASE
+        add     t2, t2, s5
+        addi    t3, sp, 16
+        add     t3, t3, s0
+        mv      t4, t0
+    sb_tail_loop:
+        beqz    t4, sb_tail_done
+        lbu     t5, 0(t3)
+        sb      t5, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        addi    t4, t4, -1
+        j       sb_tail_loop
+    sb_tail_done:
+        add     s5, s5, t0
+        j       sb_chunk_loop
+
+    sb_eof:
+        beqz    s6, serial_boot_size_mismatch
+        bltu    s5, s6, serial_boot_size_mismatch
+
+        li      t0, USER_RAM_BASE
+        lw      s0, BOOT_HEADER_OFF_LOAD_ADDR(t0)
+        lw      s1, BOOT_HEADER_OFF_ENTRY_ADDR(t0)
+        lw      s2, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+        lw      s3, BOOT_HEADER_OFF_CRC32(t0)
+
+        li      a0, USER_RAM_BASE + BOOT_HEADER_SIZE
+        mv      a1, s0
+        mv      a2, s2
+        call    boot_memmove
+
+        mv      a0, s0
+        mv      a1, s2
+        call    boot_crc32
+        bne     a0, s3, serial_boot_crc_err
+
+        mv      a0, s1
+        j       boot_handoff_and_jump
+
+    serial_boot_cancel:
+        la      a0, rodata::str_msg_cancelled
+        call    boot_serial_puts
+        lw      s7, 540(sp)
+        lw      s6, 544(sp)
+        lw      s5, 548(sp)
+        lw      s4, 552(sp)
+        lw      s3, 556(sp)
+        lw      s2, 560(sp)
+        lw      s1, 564(sp)
+        lw      s0, 568(sp)
+        lw      ra, 572(sp)
+        addi    sp, sp, 576
+        ret
+
+    serial_boot_size_mismatch:
+        la      a0, rodata::str_err_oaxf_size_mismatch
+        j       boot_fatal_error
+
+    serial_boot_crc_err:
+        mv      a1, a0
+        mv      a0, s3
+        j       boot_fatal_crc
+
+    boot_write_sd:
+        addi    sp, sp, -576
+        sw      ra, 572(sp)
+        sw      s0, 568(sp)
+        sw      s1, 564(sp)
+        sw      s2, 560(sp)
+        sw      s3, 556(sp)
+        sw      s4, 552(sp)
+        sw      s5, 548(sp)
+        sw      s6, 544(sp)
+        sw      s7, 540(sp)
+        sw      s8, 536(sp)
+
+        li      a0, 0
+        li      a1, 0
+        li      a7, TEXT_SET_CURSOR_STATE
+        ecall
+
+        la      a0, rodata::str_uart_write_sd
+        call    boot_serial_puts
+
+        la      a0, rodata::str_dvi_write_sd
+        call    boot_dvi_puts
+
+        call    boot_serial_drain_rx
+
+        call    boot_serial_wait_first_byte
+        bltz    a0, write_sd_cancel
+
+        mv      a2, a0
+        mv      a0, sp
+        li      a1, -1
+        call    oaxf::boot_oaxf_begin
+        bltz    a0, boot_fatal_oaxf_err
+        mv      s3, a0
+        la      a0, rodata::str_dvi_receiving
+        call    boot_dvi_puts
+
+        li      s4, 0
+        li      s5, 0
+        li      s6, 0
+        li      s7, 0
+
+    ws_phase_a:
+        mv      a0, sp
+        addi    a1, sp, 16
+        call    oaxf::boot_oaxf_next_chunk
+        bltz    a0, boot_fatal_oaxf_err
+        beqz    a0, write_sd_size_mismatch
+        mv      s8, a0
+        li      s0, 0
+
+        bnez    s5, ws_copy_res
+
+        li      t0, BOOT_HEADER_SIZE
+        sub     t0, t0, s4
+        mv      t1, s8
+        bleu    t1, t0, ws_hdr_copy
+        mv      t1, t0
+    ws_hdr_copy:
+        li      t2, USER_RAM_BASE
+        add     t2, t2, s4
+        addi    t3, sp, 16
+        mv      t4, t1
+    ws_hdr_loop:
+        beqz    t4, ws_hdr_done
+        lbu     t5, 0(t3)
+        sb      t5, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        addi    t4, t4, -1
+        j       ws_hdr_loop
+    ws_hdr_done:
+        add     s4, s4, t1
+        mv      s0, t1
+        li      t0, BOOT_HEADER_SIZE
+        bltu    s4, t0, ws_phase_a
+
+        li      a0, USER_RAM_BASE
+        call    boot_validate_header
+        beqz    a0, ws_hdr_ok
+        mv      s1, a0
+        call    oaxf::boot_oaxf_cancel
+        mv      a0, s1
+        j       boot_fatal_header_err
+
+    ws_hdr_ok:
+        li      t0, USER_RAM_BASE
+        lw      t1, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+        addi    s5, t1, BOOT_HEADER_SIZE
+        bgeu    s3, s5, ws_copy_res
+        call    oaxf::boot_oaxf_cancel
+        j       write_sd_size_mismatch
+
+    ws_copy_res:
+        sub     t0, s8, s0
+        sub     t1, s5, s4
+        bleu    t0, t1, ws_res_go
+        mv      t0, t1
+    ws_res_go:
+        li      t2, USER_RAM_BASE
+        add     t2, t2, s4
+        addi    t3, sp, 16
+        add     t3, t3, s0
+        mv      t4, t0
+    ws_res_loop:
+        beqz    t4, ws_res_done
+        lbu     t5, 0(t3)
+        sb      t5, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        addi    t4, t4, -1
+        j       ws_res_loop
+    ws_res_done:
+        add     s4, s4, t0
+        add     s0, s0, t0
+        bltu    s4, s5, ws_phase_a
+
+        mv      s6, s0
+        sub     s7, s8, s0
+
+        li      t0, USER_RAM_BASE
+        lw      s1, BOOT_HEADER_OFF_PAYLOAD_SZ(t0)
+        lw      s2, BOOT_HEADER_OFF_CRC32(t0)
+        addi    a0, t0, BOOT_HEADER_SIZE
+        mv      a1, s1
+        call    boot_crc32
+        beq     a0, s2, ws_crc_ok
+        mv      s4, a0
+        call    oaxf::boot_oaxf_cancel
+        mv      a0, s4
+        j       write_sd_crc_err
+
+    ws_crc_ok:
+        la      a0, rodata::str_msg_sd_writing
+        call    boot_dvi_puts
+
+        li      a7, DISK_INIT
+        ecall
+        bgez    a0, ws_check_cap
+        call    oaxf::boot_oaxf_cancel
+        j       write_sd_init_err
+
+    ws_check_cap:
+        li      a7, DISK_CAPACITY
+        ecall
+        bltz    a0, ws_cap_ok
+        beqz    a1, ws_cap_ok
+        addi    t0, s3, -1
+        srli    t0, t0, 9
+        addi    t0, t0, 1
+        bleu    t0, a1, ws_cap_ok
+        call    oaxf::boot_oaxf_cancel
+        j       write_sd_cap_err
+
+    ws_cap_ok:
+        li      s1, 0
+        srli    s4, s5, 9
+    ws_wr_res_loop:
+        bgeu    s1, s4, ws_init_accum
+        mv      a0, s1
+        slli    t0, s1, 9
+        li      a1, USER_RAM_BASE
+        add     a1, a1, t0
+        li      a7, DISK_WRITE
+        ecall
+        bltz    a0, ws_sd_err_cancel
+        addi    s1, s1, 1
+        j       ws_wr_res_loop
+
+    ws_init_accum:
+        andi    s2, s5, DISK_SECTOR_SIZE - 1
+        beqz    s2, ws_feed_straddle
+        li      t0, USER_RAM_BASE
+        slli    t1, s4, 9
+        add     t1, t0, t1
+        mv      t2, s2
+    ws_accum_move:
+        lbu     t3, 0(t1)
+        sb      t3, 0(t0)
+        addi    t1, t1, 1
+        addi    t0, t0, 1
+        addi    t2, t2, -1
+        bnez    t2, ws_accum_move
+
+    ws_feed_straddle:
+        beqz    s7, ws_phase_c
+        addi    s4, sp, 16
+        add     s4, s4, s6
+        mv      s5, s7
+        j       ws_feed_bytes
+
+    ws_phase_c:
+        mv      a0, sp
+        addi    a1, sp, 16
+        call    oaxf::boot_oaxf_next_chunk
+        bltz    a0, boot_fatal_oaxf_err
+        beqz    a0, ws_flush_final
+        addi    s4, sp, 16
+        mv      s5, a0
+
+    ws_feed_bytes:
+        beqz    s5, ws_phase_c
+        li      t0, DISK_SECTOR_SIZE
+        sub     t0, t0, s2
+        mv      t1, s5
+        bleu    t1, t0, ws_feed_copy
+        mv      t1, t0
+    ws_feed_copy:
+        li      t2, USER_RAM_BASE
+        add     t2, t2, s2
+        mv      t3, s4
+        mv      t4, t1
+    ws_feed_loop:
+        lbu     t5, 0(t3)
+        sb      t5, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        addi    t4, t4, -1
+        bnez    t4, ws_feed_loop
+
+        add     s2, s2, t1
+        add     s4, s4, t1
+        sub     s5, s5, t1
+
+        li      t0, DISK_SECTOR_SIZE
+        bltu    s2, t0, ws_feed_bytes
+
+        mv      a0, s1
+        li      a1, USER_RAM_BASE
+        li      a7, DISK_WRITE
+        ecall
+        bltz    a0, ws_sd_err_cancel
+        addi    s1, s1, 1
+        li      s2, 0
+        j       ws_feed_bytes
+
+    ws_flush_final:
+        beqz    s2, ws_done_ok
+        li      t0, USER_RAM_BASE
+        add     t1, t0, s2
+        addi    t2, t0, DISK_SECTOR_SIZE
+    ws_zero_tail:
+        sb      zero, 0(t1)
+        addi    t1, t1, 1
+        bltu    t1, t2, ws_zero_tail
+
+        mv      a0, s1
+        li      a1, USER_RAM_BASE
+        li      a7, DISK_WRITE
+        ecall
+        bltz    a0, write_sd_io_err
+
+    ws_done_ok:
+        la      a0, rodata::str_msg_sd_write_ok
+        call    boot_dual_puts
+
+        li      a7, TIME_US
+        ecall
+        mv      s0, a0
+        li      s1, 1000000
+    ws_done_wait:
+        li      a7, TIME_US
+        ecall
+        sub     t0, a0, s0
+        bltu    t0, s1, ws_done_wait
+        j       write_sd_ret
+
+    ws_sd_err_cancel:
+        call    oaxf::boot_oaxf_cancel
+        j       write_sd_io_err
+
+    write_sd_cancel:
+        la      a0, rodata::str_msg_cancelled
+        call    boot_serial_puts
+
+    write_sd_ret:
+        lw      s8, 536(sp)
+        lw      s7, 540(sp)
+        lw      s6, 544(sp)
+        lw      s5, 548(sp)
+        lw      s4, 552(sp)
+        lw      s3, 556(sp)
+        lw      s2, 560(sp)
+        lw      s1, 564(sp)
+        lw      s0, 568(sp)
+        lw      ra, 572(sp)
+        addi    sp, sp, 576
+        ret
+
+    write_sd_size_mismatch:
+        la      a0, rodata::str_err_oaxf_size_mismatch
+        j       boot_fatal_error
+
+    write_sd_crc_err:
+        mv      a1, a0
+        mv      a0, s2
+        j       boot_fatal_crc
+
+    write_sd_init_err:
+        la      a0, rodata::str_err_sd_init
+        j       boot_fatal_error
+
+    write_sd_cap_err:
+        la      a0, rodata::str_err_sd_capacity
+        j       boot_fatal_error
+
+    write_sd_io_err:
+        la      a0, rodata::str_err_sd_write
+        j       boot_fatal_error
+
+    boot_validate_header:
+        lw      t0, BOOT_HEADER_OFF_MAGIC(a0)
+        li      t1, BOOT_HEADER_MAGIC
+        bne     t0, t1, vh_err_magic
+
+        lw      t2, BOOT_HEADER_OFF_PAYLOAD_SZ(a0)
+        beqz    t2, vh_err_size
+
+        lw      t0, BOOT_HEADER_OFF_LOAD_ADDR(a0)
+        li      t1, USER_RAM_BASE
+        bltu    t0, t1, vh_err_load
+        li      t3, USER_STACK_TOP
+        bgeu    t0, t3, vh_err_load
+        sub     t4, t3, t0
+        bgtu    t2, t4, vh_err_load
+
+        lw      t0, BOOT_HEADER_OFF_ENTRY_ADDR(a0)
+        bltu    t0, t1, vh_err_entry
+        bgeu    t0, t3, vh_err_entry
+        andi    t4, t0, 1
+        bnez    t4, vh_err_entry
+
+        li      a0, HDR_OK
+        ret
+    vh_err_magic:
+        li      a0, HDR_ERR_MAGIC
+        ret
+    vh_err_size:
+        li      a0, HDR_ERR_SIZE
+        ret
+    vh_err_load:
+        li      a0, HDR_ERR_LOAD_RANGE
+        ret
+    vh_err_entry:
+        li      a0, HDR_ERR_ENTRY_ADDR
+        ret
+
+    boot_check_sd_capacity:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+
+        lw      t0, BOOT_HEADER_OFF_PAYLOAD_SZ(a0)
+        addi    t0, t0, BOOT_HEADER_SIZE
+        addi    t0, t0, DISK_SECTOR_SIZE - 1
+        srli    s0, t0, 9
+
+        li      a7, DISK_CAPACITY
+        ecall
+        bltz    a0, ccap_err
+        beqz    a1, ccap_ok
+        bgtu    s0, a1, ccap_err
+    ccap_ok:
+        li      a0, 0
+        j       ccap_ret
+    ccap_err:
+        li      a0, 1
+    ccap_ret:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    boot_crc32:
+        li      t0, -1
+        li      t2, CRC32_POLY_REFLECTED
+        beqz    a1, crc32_done
+    crc32_byte:
+        lbu     t1, 0(a0)
+        xor     t0, t0, t1
+        li      t3, 8
+    crc32_bit:
+        andi    t4, t0, 1
+        srli    t0, t0, 1
+        neg     t4, t4
+        and     t4, t4, t2
+        xor     t0, t0, t4
+        addi    t3, t3, -1
+        bnez    t3, crc32_bit
+
+        addi    a0, a0, 1
+        addi    a1, a1, -1
+        bnez    a1, crc32_byte
+    crc32_done:
+        not     a0, t0
+        ret
+
+    boot_memmove:
+        beqz    a2, mm_done
+        beq     a0, a1, mm_done
+        bgtu    a1, a0, mm_bwd
+    mm_fwd:
+        lbu     t0, 0(a0)
+        sb      t0, 0(a1)
+        addi    a0, a0, 1
+        addi    a1, a1, 1
+        addi    a2, a2, -1
+        bnez    a2, mm_fwd
+        ret
+    mm_bwd:
+        add     a0, a0, a2
+        add     a1, a1, a2
+    mm_bwd_loop:
+        addi    a0, a0, -1
+        addi    a1, a1, -1
+        lbu     t0, 0(a0)
+        sb      t0, 0(a1)
+        addi    a2, a2, -1
+        bnez    a2, mm_bwd_loop
+    mm_done:
+        ret
+
+    boot_serial_drain_rx:
+    drain_rx_loop:
+        li      a7, SERIAL_TRY_READ
+        ecall
+        bgez    a0, drain_rx_loop
+        ret
+
+    boot_serial_wait_first_byte:
+    wfb_loop:
+        li      a7, SERIAL_TRY_READ
+        ecall
+        bltz    a0, wfb_chk_kbd
+
+        li      t0, ASCII_ESC
+        beq     a0, t0, wfb_cancel
+        ret
+
+    wfb_chk_kbd:
+        li      a7, KEYBOARD_TRY_READ
+        ecall
+        bltz    a0, wfb_loop
+
+        li      t0, KEY_EVENT_DOWN_BIT
+        and     t0, a0, t0
+        beqz    t0, wfb_loop
+
+        andi    t1, a0, KEY_EVENT_CODE_MASK
+        li      t0, KEY_ESC
+        bne     t1, t0, wfb_loop
+    wfb_cancel:
+        li      a0, -1
+        ret
+
+    boot_handoff_and_jump:
+        mv      s0, a0
+
+        li      a0, AUDIO_FREQ_OFF
+        li      a7, AUDIO_TONE
+        ecall
+
+        li      a0, LED_RED
+        li      a1, 0
+        li      a7, LED_WRITE
+        ecall
+        li      a0, LED_GREEN
+        li      a1, 0
+        li      a7, LED_WRITE
+        ecall
+        li      a0, LED_BLUE
+        li      a1, 0
+        li      a7, LED_WRITE
+        ecall
+
+        li      a0, 0
+        li      a7, SYS_SET_OS_ECALL_HANDLER
+        ecall
+
+        li      a7, KEYBOARD_FLUSH
+        ecall
+        li      a7, MOUSE_POS_FLUSH
+        ecall
+        li      a7, MOUSE_BUTTON_FLUSH
+        ecall
+        li      a0, 320
+        li      a1, 240
+        li      a7, MOUSE_SET_POS
+        ecall
+        li      a0, 500
+        li      a1, 50
+        li      a7, KEYBOARD_SET_REPEAT
+        ecall
+
+        li      a0, 0
+        li      a1, 0
+        li      a7, TEXT_SET_CURSOR_STATE
+        ecall
+
+        li      a0, TEXT_ATTR_NORMAL
+        li      a7, TEXT_SET_ATTR
+        ecall
+
+        li      a7, TEXT_CLEAR
+        ecall
+
+        li      t0, VIDEO_FRAMEBUF_BASE
+        li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+    ho_zero_fb:
+        sw      zero, 0(t0)
+        addi    t0, t0, 4
+        bltu    t0, t1, ho_zero_fb
+
+        li      t0, VIDEO_CTRL_BASE
+        li      t1, VIDEO_RAM_BASE + VIDEO_RAM_SIZE
+    ho_zero_ctrl:
+        sw      zero, 0(t0)
+        addi    t0, t0, 4
+        bltu    t0, t1, ho_zero_ctrl
+
+        li      t0, VIDEO_CTRL_BASE
+        li      t1, VIDEO_CTRL_LATCH_OAM_BIT
+        sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
+
+        li      a7, VIDEO_RESET_FONT
+        ecall
+
+        fence.i
+        li      sp, USER_STACK_TOP
+        jr      s0
+
+    boot_dvi_puts:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+    dvi_puts_loop:
+        lbu     a0, 0(s0)
+        beqz    a0, dvi_puts_done
+        li      a7, TEXT_PUTC
+        ecall
+        addi    s0, s0, 1
+        j       dvi_puts_loop
+    dvi_puts_done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    boot_serial_puts:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+    ser_puts_loop:
+        lbu     a0, 0(s0)
+        beqz    a0, ser_puts_done
+        li      t0, '\n'
+        bne     a0, t0, ser_puts_ch
+        li      a0, '\r'
+        li      a7, SERIAL_WRITE
+        ecall
+        li      a0, '\n'
+    ser_puts_ch:
+        li      a7, SERIAL_WRITE
+        ecall
+        addi    s0, s0, 1
+        j       ser_puts_loop
+    ser_puts_done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    boot_dual_puts:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+        call    boot_serial_puts
+        mv      a0, s0
+        call    boot_dvi_puts
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    boot_dual_put_hex32:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        sw      s1, 4(sp)
+        mv      s0, a0
+        li      s1, 28
+    dhex_loop:
+        srl     t0, s0, s1
+        andi    t0, t0, 0x0F
+        li      t1, 10
+        bltu    t0, t1, dhex_digit
+        addi    t0, t0, ('A' - 10)
+        j       dhex_emit
+    dhex_digit:
+        addi    t0, t0, '0'
+    dhex_emit:
+        mv      a0, t0
+        li      a7, SERIAL_WRITE
+        ecall
+        mv      a0, t0
+        li      a7, TEXT_PUTC
+        ecall
+        addi    s1, s1, -4
+        bgez    s1, dhex_loop
+
+        lw      s1, 4(sp)
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    boot_fatal_oaxf_err:
+        li      t0, -1
+        beq     a0, t0, fo_timeout
+        li      t0, -2
+        beq     a0, t0, fo_retries
+        la      a0, rodata::str_err_hdr_load_range
+        j       boot_fatal_error
+    fo_timeout:
+        la      a0, rodata::str_err_serial_timeout
+        j       boot_fatal_error
+    fo_retries:
+        la      a0, rodata::str_err_oaxf_retries
+        j       boot_fatal_error
+
+    boot_fatal_header_err:
+        li      t0, HDR_ERR_MAGIC
+        beq     a0, t0, fh_magic
+        li      t0, HDR_ERR_SIZE
+        beq     a0, t0, fh_size
+        li      t0, HDR_ERR_LOAD_RANGE
+        beq     a0, t0, fh_load
+        la      a0, rodata::str_err_hdr_entry
+        j       boot_fatal_error
+    fh_magic:
+        la      a0, rodata::str_err_hdr_magic
+        j       boot_fatal_error
+    fh_size:
+        la      a0, rodata::str_err_hdr_size
+        j       boot_fatal_error
+    fh_load:
+        la      a0, rodata::str_err_hdr_load_range
+        j       boot_fatal_error
+
+    boot_fatal_crc:
+        mv      s0, a0
+        mv      s1, a1
+
+        li      a0, 0
+        li      a1, 0
+        li      a7, TEXT_SET_CURSOR_STATE
+        ecall
+
+        la      a0, rodata::str_err_prefix
+        call    boot_dual_puts
+        la      a0, rodata::str_err_crc_exp
+        call    boot_dual_puts
+        mv      a0, s0
+        call    boot_dual_put_hex32
+        la      a0, rodata::str_err_crc_got
+        call    boot_dual_puts
+        mv      a0, s1
+        call    boot_dual_put_hex32
+        la      a0, rodata::str_err_crc_end
+        call    boot_dual_puts
+        j       boot_halt_now
+
+    boot_fatal_error:
+        mv      s0, a0
+
+        li      a0, 0
+        li      a1, 0
+        li      a7, TEXT_SET_CURSOR_STATE
+        ecall
+
+        la      a0, rodata::str_err_prefix
+        call    boot_dual_puts
+        mv      a0, s0
+        call    boot_dual_puts
+
+    boot_halt_now:
+        la      a0, rodata::str_err_halted
+        call    boot_dual_puts
+
+        li      a0, LED_RED
+        li      a1, 1
+        li      a7, LED_WRITE
+        ecall
+    halt_spin:
+        j       halt_spin
+}
+
+rodata @at ? {
+    str_splash_no_disk:
+        @text "No disk detected, going to boot menu...\0"
+    str_splash_non_bootable:
+        @text "Non-bootable disk detected, going to boot menu...\0"
+    str_splash_booting:
+        @text "Booting from disk (or press F1 for boot menu)...\0"
+    str_splash_f1_pressed:
+        @text "F1 pressed, going to boot menu...\0"
+    str_uart_boot_serial:
+        @text "\nBoot from serial (OAXF): Transmit boot image now\n\0"
+    str_dvi_boot_serial:
+        @text "\n\n  Boot from serial (OAXF): Transmit boot image now (or ESC to cancel)...\n\0"
+    str_uart_write_sd:
+        @text "\nWrite disk from serial (OAXF): Transmit boot image now\n\0"
+    str_dvi_write_sd:
+        @text "\n\n  Write disk from serial (OAXF): Transmit boot image (or ESC to cancel)...\n\0"
+    str_dvi_receiving:
+        @text "  Receiving...\n\0"
+    str_msg_sd_boot:
+        @text "\n\n  Booting from disk...\n\0"
+    str_msg_sd_writing:
+        @text "  CRC-32 verified. Writing image to disk...\n\0"
+    str_msg_sd_write_ok:
+        @text "  Boot image written successfully to disk.  Returning to boot menu...\n\0"
+    str_msg_cancelled:
+        @text "Cancelled.\n\0"
+    str_err_prefix:
+        @text "\n\n  [BOOT ERROR] \0"
+    str_err_halted:
+        @text "\n  System halted. Press Reset to restart.\n\0"
+    str_err_sd_init:
+        @text "Disk initialization failed.\0"
+    str_err_sd_read:
+        @text "Disk read error.\0"
+    str_err_sd_write:
+        @text "Disk write error.\0"
+    str_err_sd_capacity:
+        @text "Disk image exceeds disk capacity.\0"
+    str_err_serial_timeout:
+        @text "Serial transfer timed out.\0"
+    str_err_oaxf_retries:
+        @text "Serial OAXF transfer failed (too many retries).\0"
+    str_err_oaxf_size_mismatch:
+        @text "OAXF transfer size does not match boot header payload_size.\0"
+    str_err_hdr_magic:
+        @text "Invalid boot header magic.\0"
+    str_err_hdr_size:
+        @text "Invalid boot header: payload_size is zero.\0"
+    str_err_hdr_load_range:
+        @text "Invalid boot header: payload exceeds User SRAM.\0"
+    str_err_hdr_entry:
+        @text "Invalid boot header: entry_addr out of range or misaligned.\0"
+    str_err_crc_exp:
+        @text "CRC-32 mismatch (expected 0x\0"
+    str_err_crc_got:
+        @text ", got 0x\0"
+    str_err_crc_end:
+        @text ").\0"
+}
+
+@use code::*

@@ -1,0 +1,124 @@
+// ============================================================================
+// Oasis32 Public ABI — Keyboard Keycode Constants (`keycodes.mw`)
+// ============================================================================
+// Mirrors `include/abi/keycodes.h`.
+
+@const KEY_NONE         = 0x00
+
+// Letters (0x04-0x1D)
+@const KEY_A            = 0x04
+@const KEY_B            = 0x05
+@const KEY_C            = 0x06
+@const KEY_D            = 0x07
+@const KEY_E            = 0x08
+@const KEY_F            = 0x09
+@const KEY_G            = 0x0A
+@const KEY_H            = 0x0B
+@const KEY_I            = 0x0C
+@const KEY_J            = 0x0D
+@const KEY_K            = 0x0E
+@const KEY_L            = 0x0F
+@const KEY_M            = 0x10
+@const KEY_N            = 0x11
+@const KEY_O            = 0x12
+@const KEY_P            = 0x13
+@const KEY_Q            = 0x14
+@const KEY_R            = 0x15
+@const KEY_S            = 0x16
+@const KEY_T            = 0x17
+@const KEY_U            = 0x18
+@const KEY_V            = 0x19
+@const KEY_W            = 0x1A
+@const KEY_X            = 0x1B
+@const KEY_Y            = 0x1C
+@const KEY_Z            = 0x1D
+
+// Top-Row Digits (0x1E-0x27)
+@const KEY_1            = 0x1E
+@const KEY_2            = 0x1F
+@const KEY_3            = 0x20
+@const KEY_4            = 0x21
+@const KEY_5            = 0x22
+@const KEY_6            = 0x23
+@const KEY_7            = 0x24
+@const KEY_8            = 0x25
+@const KEY_9            = 0x26
+@const KEY_0            = 0x27
+
+// Control, Whitespace & Punctuation (0x28-0x39)
+@const KEY_ENTER        = 0x28
+@const KEY_ESC          = 0x29
+@const KEY_BACKSPACE    = 0x2A
+@const KEY_TAB          = 0x2B
+@const KEY_SPACE        = 0x2C
+@const KEY_MINUS        = 0x2D
+@const KEY_EQUAL        = 0x2E
+@const KEY_LBRACKET     = 0x2F
+@const KEY_RBRACKET     = 0x30
+@const KEY_BACKSLASH    = 0x31
+@const KEY_NONUS_HASH   = 0x32
+@const KEY_SEMICOLON    = 0x33
+@const KEY_APOSTROPHE   = 0x34
+@const KEY_GRAVE        = 0x35
+@const KEY_COMMA        = 0x36
+@const KEY_DOT          = 0x37
+@const KEY_SLASH        = 0x38
+@const KEY_CAPSLOCK     = 0x39
+
+// Function Keys (0x3A-0x45)
+@const KEY_F1           = 0x3A
+@const KEY_F2           = 0x3B
+@const KEY_F3           = 0x3C
+@const KEY_F4           = 0x3D
+@const KEY_F5           = 0x3E
+@const KEY_F6           = 0x3F
+@const KEY_F7           = 0x40
+@const KEY_F8           = 0x41
+@const KEY_F9           = 0x42
+@const KEY_F10          = 0x43
+@const KEY_F11          = 0x44
+@const KEY_F12          = 0x45
+
+// System, Editing & Navigation Keys (0x46-0x53)
+@const KEY_PRINTSCREEN  = 0x46
+@const KEY_SCROLLLOCK   = 0x47
+@const KEY_PAUSE        = 0x48
+@const KEY_INSERT       = 0x49
+@const KEY_HOME         = 0x4A
+@const KEY_PAGEUP       = 0x4B
+@const KEY_DELETE       = 0x4C
+@const KEY_END          = 0x4D
+@const KEY_PAGEDOWN     = 0x4E
+@const KEY_RIGHT        = 0x4F
+@const KEY_LEFT         = 0x50
+@const KEY_DOWN         = 0x51
+@const KEY_UP           = 0x52
+@const KEY_NUMLOCK      = 0x53
+
+// Numeric Keypad (0x54-0x63)
+@const KEY_KP_DIVIDE    = 0x54
+@const KEY_KP_MULTIPLY  = 0x55
+@const KEY_KP_MINUS     = 0x56
+@const KEY_KP_PLUS      = 0x57
+@const KEY_KP_ENTER     = 0x58
+@const KEY_KP_1         = 0x59
+@const KEY_KP_2         = 0x5A
+@const KEY_KP_3         = 0x5B
+@const KEY_KP_4         = 0x5C
+@const KEY_KP_5         = 0x5D
+@const KEY_KP_6         = 0x5E
+@const KEY_KP_7         = 0x5F
+@const KEY_KP_8         = 0x60
+@const KEY_KP_9         = 0x61
+@const KEY_KP_0         = 0x62
+@const KEY_KP_DOT       = 0x63
+
+// Modifier Keycodes (0xE0-0xE7)
+@const KEY_LCTRL        = 0xE0
+@const KEY_LSHIFT       = 0xE1
+@const KEY_LALT         = 0xE2
+@const KEY_LGUI         = 0xE3
+@const KEY_RCTRL        = 0xE4
+@const KEY_RSHIFT       = 0xE5
+@const KEY_RALT         = 0xE6
+@const KEY_RGUI         = 0xE7

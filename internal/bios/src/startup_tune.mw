@@ -1,0 +1,75 @@
+// ============================================================================
+// Oasis32 BIOS — Startup Chime & Blocking Note Player (`startup_tune.mw`)
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+
+@use bios::*
+@use dev::*
+
+code @at ? {
+    play_note:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        sw      s1, 4(sp)
+
+        li      t0, 1000
+        mul     s1, a1, t0
+
+        li      a7, AUDIO_TONE
+        ecall
+
+        li      a7, TIME_US
+        ecall
+        mv      s0, a0
+
+    note_wait:
+        li      a7, TIME_US
+        ecall
+        sub     t0, a0, s0
+        bltu    t0, s1, note_wait
+
+        li      a0, AUDIO_FREQ_OFF
+        li      a7, AUDIO_TONE
+        ecall
+
+        lw      s1, 4(sp)
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    play_startup_tune:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+
+        la      s0, rodata::startup_tune_notes
+    tune_loop:
+        lhu     a0, 0(s0)
+        lhu     a1, 2(s0)
+        beqz    a1, tune_done
+        call    play_note
+        addi    s0, s0, 4
+        j       tune_loop
+    tune_done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+}
+
+rodata @at ? {
+    @align 4
+    startup_tune_notes:
+        @u16  523,  90
+        @u16  659,  90
+        @u16  784,  90
+        @u16 1047, 220
+        @u16  784,  90
+        @u16    0,   0
+}
+
+@use code::*

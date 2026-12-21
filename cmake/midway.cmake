@@ -7,7 +7,9 @@
 #       -> targets `<base_name>-oasis32-exe` and `send_<base_name>-oasis32-exe`
 #   - oasis32_add_midway_boot(<base_name> <entry.mw> [DEPENDS ...])
 #       -> targets `<base_name>-oasis32-boot` and `send_<base_name>-oasis32-boot`
-# When `midway` is absent, both helpers are graceful no-ops so gas/ld builds
+#   - oasis32_add_midway_bios(<target_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
+#       -> target `<target_name>` emitting `<target_name>.bin` and `<target_name>.uf2`
+# When `midway` is absent, all helpers are graceful no-ops so gas/ld builds
 # continue working unchanged.
 # =============================================================================
 
@@ -45,6 +47,7 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     set(_img_name "${BASE_NAME}.${EXT}")
     set(_out_img "${CMAKE_CURRENT_BINARY_DIR}/${_img_name}")
+    set(_out_dep "${_out_img}.d")
     set(_target_name "${BASE_NAME}-${EXT}")
     set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
 
@@ -61,7 +64,10 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
             -I "${OASIS32_ROOT}/include/midway"
             -I "${OASIS32_ROOT}/lib"
             --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
+            --depfile "${_out_dep}"
+            --depfile-target "${_out_img}"
             "${_entry_abs}"
+        DEPFILE "${_out_dep}"
         DEPENDS
             "${_entry_abs}"
             "${_OASIS32_MW_CORE}"
@@ -90,4 +96,68 @@ endfunction()
 
 function(oasis32_add_midway_boot BASE_NAME ENTRY_MW)
     _oasis32_add_midway_image("${BASE_NAME}" "oasis32-boot" "${ENTRY_MW}" ${ARGN})
+endfunction()
+
+function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
+    if (NOT OASIS32_HAS_MIDWAY)
+        return()
+    endif()
+
+    cmake_parse_arguments(MW "" "" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+
+    get_filename_component(_entry_abs "${ENTRY_MW}" ABSOLUTE
+        BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    set(_out_bin "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}.bin")
+    set(_out_uf2 "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}.uf2")
+    set(_out_dep "${_out_bin}.d")
+
+    set(_inc_flags
+        -I "${OASIS32_ROOT}/include/midway"
+        -I "${OASIS32_ROOT}/internal/bios/include"
+    )
+    foreach(_dir IN LISTS MW_INCLUDE_DIRS)
+        get_filename_component(_dir_abs "${_dir}" ABSOLUTE
+            BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        list(APPEND _inc_flags -I "${_dir_abs}")
+    endforeach()
+
+    set(_extra_deps "")
+    foreach(_d IN LISTS MW_DEPENDS)
+        get_filename_component(_d_abs "${_d}" ABSOLUTE
+            BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        list(APPEND _extra_deps "${_d_abs}")
+    endforeach()
+
+    add_custom_command(
+        OUTPUT "${_out_bin}"
+        COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_CORE}"
+            ${_inc_flags}
+            --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
+            --depfile "${_out_dep}"
+            --depfile-target "${_out_bin}"
+            "${_entry_abs}"
+        DEPFILE "${_out_dep}"
+        DEPENDS
+            "${_entry_abs}"
+            "${_OASIS32_MW_CORE}"
+            ${_extra_deps}
+        COMMENT "Assembling ${TARGET_NAME}.bin with Midway Core"
+        VERBATIM
+    )
+
+    _oasis32_resolve_picotool(_picotool)
+
+    add_custom_command(
+        OUTPUT "${_out_uf2}"
+        COMMAND ${_picotool} uf2 convert --quiet
+            "${_out_bin}" -t bin "${_out_uf2}" -o 0x10000000
+            --family rp2350-riscv --platform rp2350 --abs-block
+        DEPENDS "${_out_bin}"
+        COMMENT "Converting ${TARGET_NAME}.bin to ${TARGET_NAME}.uf2"
+        VERBATIM
+    )
+
+    add_custom_target(${TARGET_NAME} ALL
+        DEPENDS "${_out_bin}" "${_out_uf2}"
+    )
 endfunction()

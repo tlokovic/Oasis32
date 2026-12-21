@@ -1,0 +1,191 @@
+// ============================================================================
+// Oasis32 BIOS — Host Serial Driver (PL011 UART0, 8N1) (`uart0.mw`)
+// ============================================================================
+
+bios @import "bios.mw"
+regs @import "hw/rp2350_regs.mw"
+pins @import "hw/oasis32_pins.mw"
+cfg  @import "bios_config.mw"
+ram  @import "bios_ram.mw"
+
+@use bios::*
+@use regs::*
+@use pins::*
+@use cfg::*
+@use ram::*
+
+code @at ? {
+    uart0_init:
+        li      t0, UART0_BASE
+        sw      zero, UART_CR_OFF(t0)
+
+        li      t1, CFG_HOST_SERIAL_IBRD
+        sw      t1, UART_IBRD_OFF(t0)
+        li      t1, CFG_HOST_SERIAL_FBRD
+        sw      t1, UART_FBRD_OFF(t0)
+        li      t1, UART_LCR_8N1_FIFO
+        sw      t1, UART_LCR_H_OFF(t0)
+        li      t1, UART_CR_EN_TX_RX
+        sw      t1, UART_CR_OFF(t0)
+
+        li      t0, IO_BANK0_BASE
+        li      t1, IO_FUNCSEL_UART
+        sw      t1, IO_UART0_TX_CTRL_OFF(t0)
+        sw      t1, IO_UART0_RX_CTRL_OFF(t0)
+
+        li      t0, PADS_BANK0_BASE + ATOMIC_CLR
+        li      t1, (PADS_ISO_BIT | PADS_OD_BIT | PADS_PDE_BIT)
+        sw      t1, PADS_UART0_TX_OFF(t0)
+        li      t1, (PADS_ISO_BIT | PADS_PDE_BIT)
+        sw      t1, PADS_UART0_RX_OFF(t0)
+
+        li      t0, PADS_BANK0_BASE + ATOMIC_SET
+        li      t1, (PADS_IE_BIT | PADS_PUE_BIT)
+        sw      t1, PADS_UART0_RX_OFF(t0)
+        ret
+
+    uart0_read:
+        li      t0, UART0_BASE
+    read_spin:
+        lw      t1, UART_FR_OFF(t0)
+        andi    t1, t1, UART_FR_RXFE_BIT
+        bnez    t1, read_spin
+        lw      a0, UART_DR_OFF(t0)
+        li      t0, BIOS_UART0_STATE_BASE
+        lw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        addi    t2, t2, 1
+        sw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        srli    t1, a0, 8
+        bnez    t1, uart0_count_rx_err
+        andi    a0, a0, 0xFF
+        ret
+
+    uart0_try_read:
+        li      t0, UART0_BASE
+        lw      t1, UART_FR_OFF(t0)
+        andi    t1, t1, UART_FR_RXFE_BIT
+        bnez    t1, try_read_empty
+        lw      a0, UART_DR_OFF(t0)
+        li      t0, BIOS_UART0_STATE_BASE
+        lw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        addi    t2, t2, 1
+        sw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        srli    t1, a0, 8
+        bnez    t1, uart0_count_rx_err
+        andi    a0, a0, 0xFF
+        ret
+    try_read_empty:
+        li      a0, ERR_EMPTY
+        ret
+
+    uart0_count_rx_err:
+        andi    t2, t1, (UART_DR_OE_BIT >> 8)
+        beqz    t2, err_check_fe
+        lw      t2, SERIAL_STATS_OFF_RX_OVERRUN(t0)
+        addi    t2, t2, 1
+        sw      t2, SERIAL_STATS_OFF_RX_OVERRUN(t0)
+    err_check_fe:
+        andi    t2, t1, (UART_DR_FE_BIT >> 8)
+        beqz    t2, err_check_be
+        lw      t2, SERIAL_STATS_OFF_RX_FRAMING(t0)
+        addi    t2, t2, 1
+        sw      t2, SERIAL_STATS_OFF_RX_FRAMING(t0)
+    err_check_be:
+        andi    t2, t1, (UART_DR_BE_BIT >> 8)
+        beqz    t2, err_done
+        lw      t2, SERIAL_STATS_OFF_RX_BREAK(t0)
+        addi    t2, t2, 1
+        sw      t2, SERIAL_STATS_OFF_RX_BREAK(t0)
+    err_done:
+        andi    a0, a0, 0xFF
+        ret
+
+    uart0_get_stats:
+        andi    t0, a0, 3
+        bnez    t0, ugs_invalid
+        li      t0, USER_RAM_BASE
+        bltu    a0, t0, ugs_invalid
+        li      t0, (VIDEO_RAM_END + 1 - SERIAL_STATS_SIZE)
+        bgtu    a0, t0, ugs_invalid
+
+        li      t0, BIOS_UART0_STATE_BASE
+        lw      t1, 0(t0)
+        sw      t1, 0(a0)
+        lw      t1, 4(t0)
+        sw      t1, 4(a0)
+        lw      t1, 8(t0)
+        sw      t1, 8(a0)
+        lw      t1, 12(t0)
+        sw      t1, 12(a0)
+        lw      t1, 16(t0)
+        sw      t1, 16(a0)
+        lw      t1, 20(t0)
+        sw      t1, 20(a0)
+        li      a0, ERR_OK
+        ret
+    ugs_invalid:
+        li      a0, ERR_INVALID_ARG
+        ret
+
+    uart0_reset_stats:
+        li      t0, BIOS_UART0_STATE_BASE
+        sw      zero, 0(t0)
+        sw      zero, 4(t0)
+        sw      zero, 8(t0)
+        sw      zero, 12(t0)
+        sw      zero, 16(t0)
+        sw      zero, 20(t0)
+        li      a0, ERR_OK
+        ret
+
+    uart0_write:
+        li      t0, UART0_BASE
+    write_spin:
+        lw      t1, UART_FR_OFF(t0)
+        andi    t1, t1, UART_FR_TXFF_BIT
+        bnez    t1, write_spin
+        andi    a0, a0, 0xFF
+        sw      a0, UART_DR_OFF(t0)
+        li      t0, BIOS_UART0_STATE_BASE
+        lw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        addi    t1, t1, 1
+        sw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        li      a0, ERR_OK
+        ret
+
+    uart0_try_write:
+        li      t0, UART0_BASE
+        lw      t1, UART_FR_OFF(t0)
+        andi    t1, t1, UART_FR_TXFF_BIT
+        bnez    t1, try_write_busy
+        andi    a0, a0, 0xFF
+        sw      a0, UART_DR_OFF(t0)
+        li      t0, BIOS_UART0_STATE_BASE
+        lw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        addi    t1, t1, 1
+        sw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        li      a0, ERR_OK
+        ret
+    try_write_busy:
+        li      a0, ERR_BUSY
+        ret
+
+    uart0_puts:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+    puts_loop:
+        lbu     a0, 0(s0)
+        beqz    a0, puts_done
+        call    uart0_write
+        addi    s0, s0, 1
+        j       puts_loop
+    puts_done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+}
+
+@use code::*

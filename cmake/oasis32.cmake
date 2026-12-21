@@ -102,9 +102,10 @@ endfunction()
 # 3. BIOS Executable Helper (Flash-resident, private HW access)
 # -----------------------------------------------------------------------------
 # Usage:
-#   oasis32_add_bios_executable(<target> <src1.S> [<src2.S> ...])
+#   oasis32_add_bios_executable(<target> [NO_RELAX] <src1.S> [<src2.S> ...])
 function(oasis32_add_bios_executable TARGET_NAME)
-    set(_sources ${ARGN})
+    cmake_parse_arguments(BIOS "NO_RELAX" "" "" ${ARGN})
+    set(_sources ${BIOS_UNPARSED_ARGUMENTS})
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _bios_ld
@@ -127,10 +128,18 @@ function(oasis32_add_bios_executable TARGET_NAME)
         LINK_DEPENDS "${_bios_ld}"
     )
 
-    target_compile_options(${TARGET_NAME} PRIVATE
-        -mcpu=hazard3-rp2350
-        -g
-    )
+    if (BIOS_NO_RELAX)
+        target_compile_options(${TARGET_NAME} PRIVATE
+            -march=rv32ima_zifencei_zicsr
+            -mabi=ilp32
+            -g
+        )
+    else()
+        target_compile_options(${TARGET_NAME} PRIVATE
+            -mcpu=hazard3-rp2350
+            -g
+        )
+    endif()
 
     target_link_options(${TARGET_NAME} PRIVATE
         -nostdlib
@@ -141,6 +150,9 @@ function(oasis32_add_bios_executable TARGET_NAME)
         -Wl,-T,${_bios_ld}
         -Wl,-Map=$<TARGET_FILE:${TARGET_NAME}>.map
     )
+    if (BIOS_NO_RELAX)
+        target_link_options(${TARGET_NAME} PRIVATE -Wl,--no-relax)
+    endif()
 
     _oasis32_resolve_picotool(_picotool)
 

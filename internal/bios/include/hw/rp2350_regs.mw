@@ -1,0 +1,235 @@
+// ============================================================================
+// Oasis32 BIOS Private — RP2350 Silicon Register Map & Hazard3 CSRs
+// ============================================================================
+// Mirrors `internal/bios/include/hw/rp2350_regs.h`.
+
+// --- Atomic Register Alias Offsets (rp2350-datasheet.pdf §2.1.3, p. 24) ---
+@const ATOMIC_XOR                   = 0x1000
+@const ATOMIC_SET                   = 0x2000
+@const ATOMIC_CLR                   = 0x3000
+
+// --- RP2350 Peripheral Base Addresses ---
+@const CLOCKS_BASE                  = 0x4001_0000
+@const PSM_BASE                     = 0x4001_8000
+@const RESETS_BASE                  = 0x4002_0000
+@const IO_BANK0_BASE                = 0x4002_8000
+@const PADS_BANK0_BASE              = 0x4003_8000
+@const XOSC_BASE                    = 0x4004_8000
+@const PLL_SYS_BASE                 = 0x4005_0000
+@const BUSCTRL_BASE                 = 0x4006_8000
+@const UART0_BASE                   = 0x4007_0000
+@const UART1_BASE                   = 0x4007_8000
+@const SPI0_BASE                    = 0x4008_0000
+@const PWM_BASE                     = 0x400A_8000
+@const TIMER0_BASE                  = 0x400B_0000
+@const HSTX_CTRL_BASE               = 0x400C_0000
+@const WATCHDOG_BASE                = 0x400D_8000
+@const TICKS_BASE                   = 0x4010_8000
+
+@const DMA_BASE                     = 0x5000_0000
+@const USBCTRL_DPRAM_BASE           = 0x5010_0000
+@const HSTX_FIFO_BASE               = 0x5060_0000
+@const HSTX_FIFO_DATA               = 0x5060_0004
+
+@const SIO_BASE                     = 0xD000_0000
+
+// --- XOSC Registers ---
+@const XOSC_CTRL_OFF                = 0x000
+@const XOSC_STATUS_OFF              = 0x004
+@const XOSC_STARTUP_OFF             = 0x00C
+@const XOSC_STATUS_STABLE_BIT       = (1 << 31)
+
+// --- PLL Registers ---
+@const PLL_CS_OFF                   = 0x000
+@const PLL_PWR_OFF                  = 0x004
+@const PLL_FBDIV_INT_OFF            = 0x008
+@const PLL_PRIM_OFF                 = 0x00C
+@const PLL_CS_LOCK_BIT              = (1 << 31)
+@const PLL_PWR_PD_VCO_MASK          = ((1 << 5) | (1 << 0))
+@const PLL_PWR_POSTDIVPD_BIT        = (1 << 3)
+
+// --- CLOCKS Registers ---
+@const CLK_REF_CTRL_OFF             = 0x030
+@const CLK_REF_SELECTED_OFF         = 0x038
+@const CLK_SYS_CTRL_OFF             = 0x03C
+@const CLK_SYS_DIV_OFF              = 0x040
+@const CLK_SYS_SELECTED_OFF         = 0x044
+@const CLK_PERI_CTRL_OFF            = 0x048
+@const CLK_HSTX_CTRL_OFF            = 0x054
+@const CLK_HSTX_DIV_OFF             = 0x058
+@const CLK_USB_CTRL_OFF             = 0x060
+
+@const CLK_REF_SRC_XOSC             = 2
+@const CLK_REF_SEL_XOSC_BIT         = (1 << 2)
+@const CLK_SYS_SRC_REF              = 0
+@const CLK_SYS_SRC_AUX_PLL          = ((0 << 5) | 1)
+@const CLK_SYS_SEL_REF_BIT          = (1 << 0)
+@const CLK_SYS_SEL_AUX_BIT          = (1 << 1)
+@const CLK_SYS_DIV_1                = (1 << 16)
+@const CLK_PERI_EN_SYS              = ((1 << 11) | (0 << 5))
+@const CLK_HSTX_EN_SYS              = ((1 << 11) | (0 << 5))
+@const CLK_HSTX_DIV_1               = (1 << 16)
+@const CLK_USB_EN_XOSC              = ((1 << 11) | (3 << 5))
+
+// --- TICKS Registers ---
+@const TICKS_TIMER0_CTRL_OFF        = 0x018
+@const TICKS_TIMER0_CYCLES_OFF      = 0x01C
+@const TICKS_CTRL_ENABLE            = 1
+
+// --- RESETS Registers ---
+@const RESETS_RESET_OFF             = 0x000
+@const RESETS_DONE_OFF              = 0x008
+@const RESET_BIT_BUSCTRL            = (1 << 1)
+@const RESET_BIT_DMA                = (1 << 2)
+@const RESET_BIT_HSTX               = (1 << 3)
+@const RESET_BIT_IO_BANK0           = (1 << 6)
+@const RESET_BIT_PADS_BANK0         = (1 << 9)
+@const RESET_BIT_PLL_SYS            = (1 << 14)
+@const RESET_BIT_PWM                = (1 << 16)
+@const RESET_BIT_SPI0               = (1 << 18)
+@const RESET_BIT_TIMER0             = (1 << 23)
+@const RESET_BIT_UART0              = (1 << 26)
+@const RESET_BIT_UART1              = (1 << 27)
+@const RESET_BIT_USBCTRL            = (1 << 28)
+
+// --- IO_BANK0 & PADS_BANK0 ---
+@const IO_FUNCSEL_HSTX              = 0
+@const IO_FUNCSEL_SPI               = 1
+@const IO_FUNCSEL_UART              = 2
+@const IO_FUNCSEL_PWM               = 4
+@const IO_FUNCSEL_SIO               = 5
+@const IO_BANK0_INTR0_OFF           = 0x230
+@const IO_INTR0_GPIO6_EDGE_HIGH     = (1 << 27)
+
+@const PADS_ISO_BIT                 = (1 << 8)
+@const PADS_OD_BIT                  = (1 << 7)
+@const PADS_IE_BIT                  = (1 << 6)
+@const PADS_DRIVE_12MA_BITS         = (3 << 4)
+@const PADS_PUE_BIT                 = (1 << 3)
+@const PADS_PDE_BIT                 = (1 << 2)
+@const PADS_SLEWFAST_BIT            = (1 << 0)
+
+// --- SIO Registers ---
+@const SIO_CPUID_OFF                = 0x000
+@const SIO_GPIO_IN_OFF              = 0x004
+@const SIO_GPIO_OUT_OFF             = 0x010
+@const SIO_GPIO_OUT_SET_OFF         = 0x018
+@const SIO_GPIO_OUT_CLR_OFF         = 0x020
+@const SIO_GPIO_OE_SET_OFF          = 0x038
+@const SIO_FIFO_ST_OFF              = 0x050
+@const SIO_FIFO_WR_OFF              = 0x054
+@const SIO_FIFO_RD_OFF              = 0x058
+@const SIO_FIFO_ST_VLD_BIT          = (1 << 0)
+@const SIO_FIFO_ST_RDY_BIT          = (1 << 1)
+
+// --- PL011 UART Registers ---
+@const UART_DR_OFF                  = 0x000
+@const UART_FR_OFF                  = 0x018
+@const UART_IBRD_OFF                = 0x024
+@const UART_FBRD_OFF                = 0x028
+@const UART_LCR_H_OFF               = 0x02C
+@const UART_CR_OFF                  = 0x030
+@const UART_IFLS_OFF                = 0x034
+@const UART_IMSC_OFF                = 0x038
+@const UART_MIS_OFF                 = 0x040
+@const UART_ICR_OFF                 = 0x044
+
+@const UART_FR_BUSY_BIT             = (1 << 3)
+@const UART_FR_RXFE_BIT             = (1 << 4)
+@const UART_FR_TXFF_BIT             = (1 << 5)
+@const UART_FR_TXFE_BIT             = (1 << 7)
+@const UART_LCR_8N1_FIFO            = 0x70
+@const UART_CR_EN_TX_RX             = 0x301
+@const UART_IFLS_RX_1_8             = (0 << 3)
+@const UART_IMSC_RXIM_BIT           = (1 << 4)
+@const UART_IMSC_RTIM_BIT           = (1 << 6)
+@const UART_ICR_RXIC_BIT            = (1 << 4)
+@const UART_ICR_RTIC_BIT            = (1 << 6)
+@const UART_DR_FE_BIT               = (1 << 8)
+@const UART_DR_PE_BIT               = (1 << 9)
+@const UART_DR_BE_BIT               = (1 << 10)
+@const UART_DR_OE_BIT               = (1 << 11)
+
+// --- PL022 SPI0 Registers ---
+@const SPI_SSPCR0_OFF               = 0x000
+@const SPI_SSPCR1_OFF               = 0x004
+@const SPI_SSPDR_OFF                = 0x008
+@const SPI_SSPSR_OFF                = 0x00C
+@const SPI_SSPCPSR_OFF              = 0x010
+@const SPI_SR_TNF_BIT               = (1 << 1)
+@const SPI_SR_RNE_BIT               = (1 << 2)
+@const SPI_CR1_ENABLE               = (1 << 1)
+
+// --- PWM Registers ---
+@const PWM_CH3_CSR_OFF              = 0x03C
+@const PWM_CH3_DIV_OFF              = 0x040
+@const PWM_CH3_CTR_OFF              = 0x044
+@const PWM_CH3_CC_OFF               = 0x048
+@const PWM_CH3_TOP_OFF              = 0x04C
+
+// --- TIMER0 Registers ---
+@const TIMER_TIMEHR_OFF             = 0x008
+@const TIMER_TIMELR_OFF             = 0x00C
+@const TIMER_ALARM0_OFF             = 0x010
+@const TIMER_ARMED_OFF              = 0x020
+@const TIMER_RAWH_OFF               = 0x024
+@const TIMER_RAWL_OFF               = 0x028
+@const TIMER_INTR_OFF               = 0x03C
+@const TIMER_INTE_OFF               = 0x040
+@const TIMER_ALARM0_BIT             = (1 << 0)
+
+// --- HSTX & DMA & BUSCTRL ---
+@const HSTX_CSR_OFF                 = 0x000
+@const HSTX_BIT0_OFF                = 0x004
+@const HSTX_BIT1_OFF                = 0x008
+@const HSTX_BIT2_OFF                = 0x00C
+@const HSTX_BIT3_OFF                = 0x010
+@const HSTX_BIT4_OFF                = 0x014
+@const HSTX_BIT5_OFF                = 0x018
+@const HSTX_BIT6_OFF                = 0x01C
+@const HSTX_BIT7_OFF                = 0x020
+@const HSTX_EXPAND_SHIFT_OFF        = 0x024
+@const HSTX_EXPAND_TMDS_OFF         = 0x028
+
+@const BUSCTRL_PRIORITY_OFF         = 0x000
+@const BUSCTRL_PRIO_DMA_RW          = ((1 << 12) | (1 << 8))
+@const BUSCTRL_PRIO_VIDEO           = ((1 << 12) | (1 << 8) | (1 << 4))
+
+@const DMA_CH0_READ_OFF             = 0x000
+@const DMA_CH0_WRITE_OFF            = 0x004
+@const DMA_CH0_COUNT_OFF            = 0x008
+@const DMA_CH0_AL1_CTRL_OFF         = 0x010
+@const DMA_CH1_READ_OFF             = 0x040
+@const DMA_CH1_WRITE_OFF            = 0x044
+@const DMA_CH1_COUNT_OFF            = 0x048
+@const DMA_CH1_AL1_CTRL_OFF         = 0x050
+@const DMA_INTR_OFF                 = 0x400
+@const DMA_INTE0_OFF                = 0x404
+@const DMA_INTS0_OFF                = 0x40C
+@const DMA_MULTI_TRIG_OFF           = 0x450
+
+// --- PSM & WATCHDOG Registers ---
+@const PSM_WDSEL_OFF                = 0x008
+@const PSM_WDSEL_FULL_RESET         = 0x01FF_FFF3
+
+@const WATCHDOG_CTRL_OFF            = 0x000
+@const WATCHDOG_SCRATCH4_OFF        = 0x01C
+@const WATCHDOG_CTRL_TRIGGER_BIT    = (1 << 31)
+
+// --- Hazard3 Standard & Xh3irq CSRs ---
+@const CSR_MEIEA                    = 0xBE0
+@const CSR_MEIPA                    = 0xBE1
+@const CSR_MEIFA                    = 0xBE2
+@const CSR_MEIPRA                   = 0xBE3
+@const CSR_MEINEXT                  = 0xBE4
+@const CSR_MEICONTEXT               = 0xBE5
+
+@const MIE_MEIE_BIT                 = (1 << 11)
+@const MSTATUS_MIE_BIT              = (1 << 3)
+@const MCAUSE_ECALL_M               = 11
+
+// --- RP2350 System IRQ Numbers ---
+@const IRQ_TIMER0_0                 = 0
+@const IRQ_UART1                    = 34
+@const H3_IRQ_TIMER0_0_MEIEA        = ((1 << (16 + (IRQ_TIMER0_0 & 15))) | (IRQ_TIMER0_0 >> 4))
+@const H3_IRQ_UART1_MEIEA           = ((1 << (16 + (IRQ_UART1 & 15))) | (IRQ_UART1 >> 4))

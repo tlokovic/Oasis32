@@ -1,0 +1,94 @@
+// ============================================================================
+// Oasis32 BIOS — Clock Tree & PLL_SYS Bring-Up (126.000 MHz) (`clocks.mw`)
+// ============================================================================
+
+regs @import "hw/rp2350_regs.mw"
+cfg  @import "bios_config.mw"
+
+@use regs::*
+@use cfg::*
+
+code @at ? {
+    clocks_init_126mhz:
+        // 1. Enable 12 MHz XOSC and wait for STABLE (bit 31)
+        li      t0, XOSC_BASE
+        li      t1, CFG_XOSC_STARTUP_1MS
+        sw      t1, XOSC_STARTUP_OFF(t0)
+        li      t1, CFG_XOSC_CTRL_ENABLE_12M
+        sw      t1, XOSC_CTRL_OFF(t0)
+    wait_xosc:
+        lw      t1, XOSC_STATUS_OFF(t0)
+        bgez    t1, wait_xosc
+
+        // 2. Switch clk_ref -> XOSC (12 MHz) and clk_sys -> clk_ref safely
+        li      t0, CLOCKS_BASE
+        li      t1, CLK_REF_SRC_XOSC
+        sw      t1, CLK_REF_CTRL_OFF(t0)
+    wait_clk_ref:
+        lw      t1, CLK_REF_SELECTED_OFF(t0)
+        andi    t1, t1, CLK_REF_SEL_XOSC_BIT
+        beqz    t1, wait_clk_ref
+
+        li      t1, CLK_SYS_SRC_REF
+        sw      t1, CLK_SYS_CTRL_OFF(t0)
+    wait_clk_sys_ref:
+        lw      t1, CLK_SYS_SELECTED_OFF(t0)
+        andi    t1, t1, CLK_SYS_SEL_REF_BIT
+        beqz    t1, wait_clk_sys_ref
+
+        // 3. Reset and release PLL_SYS
+        li      t0, RESETS_BASE + ATOMIC_SET
+        li      t1, RESET_BIT_PLL_SYS
+        sw      t1, RESETS_RESET_OFF(t0)
+        li      t0, RESETS_BASE + ATOMIC_CLR
+        sw      t1, RESETS_RESET_OFF(t0)
+        li      t0, RESETS_BASE
+    wait_pll_reset:
+        lw      t2, RESETS_DONE_OFF(t0)
+        and     t2, t2, t1
+        beqz    t2, wait_pll_reset
+
+        // 4. Program PLL_SYS: REFDIV=1, FBDIV=126 (VCO = 1512 MHz), power up VCO
+        li      t0, PLL_SYS_BASE
+        li      t1, CFG_PLL_SYS_REFDIV
+        sw      t1, PLL_CS_OFF(t0)
+        li      t1, CFG_PLL_SYS_FBDIV
+        sw      t1, PLL_FBDIV_INT_OFF(t0)
+
+        li      t2, PLL_SYS_BASE + ATOMIC_CLR
+        li      t1, PLL_PWR_PD_VCO_MASK
+        sw      t1, PLL_PWR_OFF(t2)
+    wait_pll_lock:
+        lw      t1, PLL_CS_OFF(t0)
+        bgez    t1, wait_pll_lock
+
+        // 5. Program post-dividers (6 * 2 = 12 -> 126.000 MHz) and power up
+        li      t1, CFG_PLL_SYS_PRIM_6_2
+        sw      t1, PLL_PRIM_OFF(t0)
+        li      t1, PLL_PWR_POSTDIVPD_BIT
+        sw      t1, PLL_PWR_OFF(t2)
+
+        // 6. Switch clk_sys -> pll_sys (div = 1)
+        li      t0, CLOCKS_BASE
+        li      t1, CLK_SYS_DIV_1
+        sw      t1, CLK_SYS_DIV_OFF(t0)
+        li      t1, CLK_SYS_SRC_AUX_PLL
+        sw      t1, CLK_SYS_CTRL_OFF(t0)
+    wait_clk_sys_pll:
+        lw      t1, CLK_SYS_SELECTED_OFF(t0)
+        andi    t1, t1, CLK_SYS_SEL_AUX_BIT
+        beqz    t1, wait_clk_sys_pll
+
+        // 7. Enable clk_peri, clk_hstx, and clk_usb
+        li      t1, CLK_PERI_EN_SYS
+        sw      t1, CLK_PERI_CTRL_OFF(t0)
+        li      t1, CLK_HSTX_DIV_1
+        sw      t1, CLK_HSTX_DIV_OFF(t0)
+        li      t1, CLK_HSTX_EN_SYS
+        sw      t1, CLK_HSTX_CTRL_OFF(t0)
+        li      t1, CLK_USB_EN_XOSC
+        sw      t1, CLK_USB_CTRL_OFF(t0)
+        ret
+}
+
+@use code::*
