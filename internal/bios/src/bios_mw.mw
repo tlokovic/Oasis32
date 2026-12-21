@@ -41,8 +41,7 @@ flash @at BIOS_FLASH_BASE {
         @align BIOS_MTVEC_ALIGN
         @place abi::mtvec_sec
     }
-    // Compile-time guard: fails with [E408] if boot_window exceeds 4 KB
-    @fill (BIOS_BOOT_WINDOW_SIZE - boot_window::size) * 0, 0
+    @assert boot_window::size <= BIOS_BOOT_WINDOW_SIZE, "boot_window exceeds 4 KB Boot ROM scan window"
 
     // 4. BIOS executable code (exact link order matching CMakeLists.txt)
     @align 4
