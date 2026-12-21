@@ -56,3 +56,28 @@ Changes to the Itty language should proceed as follows:
 After aligning on the intended changes with the user, the changes
 can be done in a single step, or in multiple steps tracked in
 `itty/TASKS.md`.
+
+## Working on the Midway Assembler & Language
+
+Midway is a whole-program `RV32IMAC_Zifencei` assembler (**Midway Core**)
+and purely additive embedded function language (**Midway Plus**) targeting
+both Python and Oasis32. It lives in a sibling GitHub repo (`../midway`);
+when the user asks you to work on it, it should be added to this workspace.
+See `midway/README.md` and `midway/TASKS.md` for details.
+
+Changes to Midway should proceed as follows:
+*  Align on intended changes and capture them in the 80-column ASCII spec
+   in `midway/helpfiles/` (and `midway/errors.txt` if error codes change).
+*  Update the shared data-driven conformance tests in `midway/tests/*.mwtest`
+   (asserting commented `EXPECT_HEX` bytes and normative `(error_code, line)`
+   errors used by all implementations).
+*  Update the Python reference implementation in `midway/python/` and confirm
+   it passes the compliance tests (preserving the Normative Lowerability
+   Invariant: Midway Plus lowers to Midway Core without layout passes).
+*  Once the native Oasis32 implementation in `midway/oasis32/` exists, update
+   it and ask the user to confirm that it passes the compliance tests on
+   hardware.
+
+After aligning on the intended changes with the user, the changes
+can be done in a single step, or in multiple steps tracked in
+`midway/TASKS.md`.
