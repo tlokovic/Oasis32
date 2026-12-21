@@ -2,7 +2,9 @@
 
 **Role:** A whole-program `RV32IMAC_Zifencei` assembler with an embedded, statically typed, Rust-flavored function language. Midway combines the explicit memory-layout control and raw instruction expression of an assembler with structured functions, static types/structs, and automated stack/ABI management—running natively under Oasis32 DOS as well as on the host.
 
-**Authoritative Language Specification:** [`MidwaySpec.md`](MidwaySpec.md) (v0.4). This document captures motivation, design rationale, Oasis32 stack fit, TPA/OAFS resource sizing, and development/bootstrapping plans without duplicating the formal rules.
+**Implementation Repository:** `../midway` (sibling repo; see `../midway/README.md` and `../midway/TASKS.md`).
+
+**Authoritative Language Specification:** [`MidwaySpec.md`](MidwaySpec.md) (v0.4) — being ported into 80-column ASCII under `../midway/helpfiles/` as the first task of Stage 1. This document captures motivation, design rationale, Oasis32 stack fit, TPA/OAFS resource sizing, and development/bootstrapping plans without duplicating the formal rules.
 
 Midway is planned as **one unified language and tool**, delivered in two conformance stages:
 * **Stage 1 — Midway Core:** Complete `RV32IMAC_Zifencei` assembler, scoped-block memory layout (`@at`/`@place`/`@displace`), `@tmpl`/`@inst`, `@if`/`@elif`/`@else`, `@use`, `@const`, `@crc32`, `@output`, and hermetic `@import`.
