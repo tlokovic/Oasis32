@@ -77,6 +77,11 @@ Changes to Midway should proceed as follows:
 *  Once the native Oasis32 implementation in `midway/oasis32/` exists, update
    it and ask the user to confirm that it passes the compliance tests on
    hardware.
+*  **Spec hardening during bring-up:** Treat `midway/helpfiles/` as living
+   until Stage 3 self-hosting is complete—actively call out spec gaps,
+   ambiguities, contradictions, or ergonomic friction discovered during
+   implementation or porting, and fold agreed fixes back into `helpfiles/`
+   and `tests/*.mwtest` rather than silently working around them.
 
 After aligning on the intended changes with the user, the changes
 can be done in a single step, or in multiple steps tracked in
