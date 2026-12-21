@@ -17,8 +17,6 @@ The user- and programmer-facing reference documentation lives in [`docs/helpfile
 
 ## Speculative & Future Design Notes (`docs/future/`)
 
-- [`docs/future/Oasm.md`](future/Oasm.md) — Oasm (`.oasm`) native whole-program RISC-V assembler requirements and open questions
-- [`docs/future/Midway.md`](future/Midway.md) — Midway (`.mw`) medium-level language vision and open questions
 - [`docs/future/DigitalAudio.md`](future/DigitalAudio.md) — Digital PCM audio BIOS ABI and `.wav`/`.pcm` format proposal
 - [`docs/future/ImageFormats.md`](future/ImageFormats.md) — 1bpp image format options (`.bmp`, `.pbm`, bespoke)
 - [`docs/future/img-format.txt`](future/img-format.txt) — Speculative `.img` 1bpp binary format draft
