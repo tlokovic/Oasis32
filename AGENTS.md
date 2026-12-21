@@ -63,7 +63,8 @@ Midway is a whole-program `RV32IMAC_Zifencei` assembler (**Midway Core**)
 and purely additive embedded function language (**Midway Plus**) targeting
 both Python and Oasis32. It lives in a sibling GitHub repo (`../midway`);
 when the user asks you to work on it, it should be added to this workspace.
-See `midway/README.md` and `midway/TASKS.md` for details.
+See `midway/README.md`, `midway/TASKS.md`, and `midway/docs/GasToMidway.md`
+(quick Rosetta Stone for porting `gas`/`ld` RISC-V to Midway Core) for details.
 
 Changes to Midway should proceed as follows:
 *  Align on intended changes and capture them in the 80-column ASCII spec
