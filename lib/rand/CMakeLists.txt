@@ -10,3 +10,8 @@ target_include_directories(oasis32_rand PUBLIC
 )
 
 target_compile_options(oasis32_rand PRIVATE ${OASIS32_ASM_FLAGS})
+
+oasis32_add_midway_executable(rand_test_mw
+    rand_test.mw
+    DEPENDS rand.mw
+)

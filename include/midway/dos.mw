@@ -1,0 +1,27 @@
+// ============================================================================
+// Oasis32 DOS — Public OS ABI & TPA Constants (`dos.mw`)
+// ============================================================================
+// Mirrors `lib/dos/include/dos_abi.h`.
+// Pure Midway Core module.
+
+@const EXE_RAM_BASE             = 0x2001_0000
+@const EXE_RAM_END              = 0x2007_2000
+@const EXE_RAM_SIZE             = EXE_RAM_END - EXE_RAM_BASE   // 392 KB
+@const USER_FS_SUPER_LBA        = 65536
+
+// --- Resident DOS Syscalls (a7 >= 0x0100) ---
+@const SYS_YIELD                = 0x0100
+@const SYS_VERSION              = 0x0101
+
+@const CONSOLE_PUTS             = 0x0110
+@const SET_GUI_ENABLED          = 0x0111
+@const CONSOLE_CLEAR            = 0x0112
+@const UI_SET_BUSY_PROMPT       = 0x0113
+@const GET_GUI_ENABLED          = 0x0114
+
+@const RESPONSE_SET_ENABLED     = 0x0120
+@const RESPONSE_READ            = 0x0121
+@const RESPONSE_TRY_READ        = 0x0122
+
+@const GET_CWD                  = 0x0130
+@const SET_CWD                  = 0x0131

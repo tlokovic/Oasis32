@@ -1,0 +1,51 @@
+// ============================================================================
+// Oasis32 Disk Example — Hello World (Midway Core Vertical-Slice Port)
+// ============================================================================
+// Coexists with `hello_world.S`. Strictly uses public BIOS ABI (`bios.mw`, `oa32.mw`).
+
+bios @import "bios.mw"
+oa32 @import "oa32.mw"
+
+@const HELLO_COL = 2
+@const HELLO_ROW = 2
+
+main @at ? {
+    entry:
+        // Clear 640x480 1 bpp bitmap framebuffer
+        li t0, bios::VIDEO_FRAMEBUF_BASE
+        li t1, bios::VIDEO_FRAMEBUF_BASE + bios::VIDEO_FRAMEBUF_SIZE
+    clear_fb:
+        sw zero, 0(t0)
+        addi t0, t0, 4
+        bltu t0, t1, clear_fb
+
+        // Clear 80x60 text overlay and position cursor at (HELLO_COL, HELLO_ROW)
+        li a7, bios::TEXT_CLEAR
+        ecall
+
+        li a0, HELLO_COL
+        li a1, HELLO_ROW
+        li a7, bios::TEXT_SET_CURSOR_POS
+        ecall
+
+        // Print "Hello world!\n" to the display
+        la a0, hello_msg
+        li a7, bios::TEXT_PUTS
+        ecall
+
+    done:
+        j done
+
+    hello_msg:
+        @text "Hello world!\n\0"
+}
+
+app @at bios::USER_RAM_BASE {
+    @place main
+}
+
+boot @at 0 {
+    @inst oa32::boot_file(app, main::entry)
+}
+
+@output "hello_world_mw.oasis32-boot" boot

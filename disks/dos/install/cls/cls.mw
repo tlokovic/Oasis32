@@ -1,0 +1,45 @@
+// ============================================================================
+// Oasis32 DOS Utility — `cls` (Midway Core Vertical-Slice Port)
+// ============================================================================
+// Coexists with `cls.S`. Strictly uses public DOS ABI (`dos.mw`, `oaex.mw`).
+
+dos  @import "dos.mw"
+oaex @import "oaex.mw"
+
+main @at ? {
+    entry:
+        addi sp, sp, -16
+        sw ra, 12(sp)
+
+        li t0, 1
+        bne a0, t0, usage
+
+        li a7, dos::CONSOLE_CLEAR
+        ecall
+        li a0, 0
+        j done
+
+    usage:
+        la a0, str_usage
+        li a7, dos::CONSOLE_PUTS
+        ecall
+        li a0, 1
+
+    done:
+        lw ra, 12(sp)
+        addi sp, sp, 16
+        ret
+
+    str_usage:
+        @text "Usage: cls\n\0"
+}
+
+app @at dos::EXE_RAM_BASE {
+    @place main
+}
+
+exe @at 0 {
+    @inst oaex::exe_file(app, main::entry)
+}
+
+@output "cls_mw.oasis32-exe" exe

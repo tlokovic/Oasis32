@@ -1,0 +1,128 @@
+// ============================================================================
+// Oasis32 PRNG Library — Standalone DOS Unit Test (`lib/rand/rand_test.mw`)
+// ============================================================================
+// Verifies `lib/rand/rand.mw` against the exact SplitMix32 & xoshiro128++
+// reference vectors from `lib/rand/src/rand_test.S`, plus `rand::range`
+// bounds and degenerate [lo, hi) edge cases. Prints PASS/FAIL via DOS ABI.
+
+dos  @import "dos.mw"
+oaex @import "oaex.mw"
+rand @import "rand/rand.mw"
+
+@tmpl assert_eq_imm(reg, expected, fail_lbl) {
+    li t6, expected
+    bne reg, t6, fail_lbl
+}
+
+main @at ? {
+    entry:
+        addi sp, sp, -32
+        sw ra, 28(sp)
+        sw s0, 24(sp)
+        sw s1, 20(sp)
+
+        la s0, st1
+        la s1, st2
+
+        // 1. Seed = 0x0000_0000: verify SplitMix32 state + first 4 outputs
+        mv a0, s0
+        li a1, 0
+        call rand::seed
+
+        lw t0, rand::STATE_OFF_S0(s0)
+        @inst assert_eq_imm(t0, 0x92CA_2F0E, fail)
+        lw t0, rand::STATE_OFF_S1(s0)
+        @inst assert_eq_imm(t0, 0x3CD6_E3F3, fail)
+        lw t0, rand::STATE_OFF_S2(s0)
+        @inst assert_eq_imm(t0, 0x1B14_7DCC, fail)
+        lw t0, rand::STATE_OFF_S3(s0)
+        @inst assert_eq_imm(t0, 0x4C08_1DBF, fail)
+
+        mv a0, s0
+        call rand::next_u32
+        @inst assert_eq_imm(a0, 0xFBF0_95FD, fail)
+        mv a0, s0
+        call rand::next_u32
+        @inst assert_eq_imm(a0, 0xE5AF_35AF, fail)
+        mv a0, s0
+        call rand::next_u32
+        @inst assert_eq_imm(a0, 0x62CD_0A30, fail)
+        mv a0, s0
+        call rand::next_u32
+        @inst assert_eq_imm(a0, 0x7F4F_AD17, fail)
+
+        // 2. Seed = 0x1234_5678: verify independent stream determinism
+        mv a0, s0
+        li a1, 0x1234_5678
+        call rand::seed
+        mv a0, s1
+        li a1, 0x1234_5678
+        call rand::seed
+
+        mv a0, s0
+        call rand::next_u32
+        @inst assert_eq_imm(a0, 0x209A_E70A, fail)
+        mv a0, s1
+        call rand::next_u32
+        @inst assert_eq_imm(a0, 0x209A_E70A, fail)
+
+        // 3. rand::range edge cases (hi <= lo returns lo) + 64 bounded draws [-5, 5)
+        mv a0, s0
+        li a1, 7
+        li a2, 7
+        call rand::range
+        @inst assert_eq_imm(a0, 7, fail)
+
+        li s1, 64
+    range_loop:
+        mv a0, s0
+        li a1, -5
+        li a2, 5
+        call rand::range
+        li t0, -5
+        blt a0, t0, fail
+        li t0, 5
+        bge a0, t0, fail
+        addi s1, s1, -1
+        bnez s1, range_loop
+
+        // PASS
+        la a0, msg_pass
+        li a7, dos::CONSOLE_PUTS
+        ecall
+        li a0, 0
+        j epilogue
+
+    fail:
+        la a0, msg_fail
+        li a7, dos::CONSOLE_PUTS
+        ecall
+        li a0, 1
+
+    epilogue:
+        lw s1, 20(sp)
+        lw s0, 24(sp)
+        lw ra, 28(sp)
+        addi sp, sp, 32
+        ret
+
+    msg_pass:
+        @text "rand_test_mw: PASS\n\0"
+    msg_fail:
+        @text "rand_test_mw: FAIL\n\0"
+
+    @align 4
+    st1: @fill rand::STATE_SIZE, 0
+    st2: @fill rand::STATE_SIZE, 0
+}
+
+app @at dos::EXE_RAM_BASE {
+    @place main
+    @place rand::code
+}
+
+exe @at 0 {
+    @inst oaex::exe_file(app, main::entry)
+}
+
+@output "rand_test_mw.oasis32-exe" exe

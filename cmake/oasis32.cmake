@@ -502,3 +502,6 @@ function(oasis32_add_dos_executable BASE_NAME)
         VERBATIM
     )
 endfunction()
+
+# Optional Midway Core (.mw) target helpers (no-op when sibling ../midway is absent)
+include("${CMAKE_CURRENT_LIST_DIR}/midway.cmake")

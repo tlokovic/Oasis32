@@ -1,0 +1,121 @@
+// ============================================================================
+// Oasis32 Public ABI — Memory Map & Resident BIOS ecall Constants (`bios.mw`)
+// ============================================================================
+// Mirrors `include/abi/memory_map.h` and `include/abi/bios_abi.h`.
+// Pure Midway Core module (no layout emitted unless explicitly placed).
+
+// --- Contiguous User SRAM (456 KB) ---
+@const USER_RAM_BASE        = 0x2000_0000
+@const USER_RAM_SIZE        = 0x0007_2000
+@const USER_RAM_END         = 0x2007_1FFF
+@const USER_STACK_TOP       = 0x2007_2000
+
+// --- Public Video Memory Block (56 KB: 0x2007_2000 - 0x2007_FFFF) ---
+@const VIDEO_RAM_BASE       = 0x2007_2000
+@const VIDEO_RAM_SIZE       = 0x0000_E000
+@const VIDEO_RAM_END        = 0x2007_FFFF
+
+@const VIDEO_FRAMEBUF_BASE  = 0x2007_2000
+@const VIDEO_FRAMEBUF_SIZE  = 0x0000_9600   // 38,400 bytes (640x480 @ 1bpp)
+@const VIDEO_FONT_RAM_BASE  = 0x2007_B600
+@const VIDEO_FONT_RAM_SIZE  = 0x0000_0800   // 2,048 bytes (256 x 8B)
+@const VIDEO_TEXT_BUF_BASE  = 0x2007_BE00
+@const VIDEO_TEXT_BUF_SIZE  = 0x0000_12C0   // 4,800 bytes (80x60)
+@const VIDEO_TEXT_ATTR_BASE = 0x2007_D0C0
+@const VIDEO_TEXT_ATTR_SIZE = 0x0000_12C0   // 4,800 bytes (80x60)
+@const VIDEO_CTRL_BASE      = 0x2007_E380
+@const VIDEO_CTRL_SIZE      = 0x0000_0040   // 64 bytes
+@const VIDEO_SPRITE_OAM_BASE = 0x2007_E3C0
+@const VIDEO_SPRITE_OAM_SIZE = 0x0000_0080  // 128 bytes
+@const VIDEO_SPRITE_PAT_BASE = 0x2007_E440
+@const VIDEO_SPRITE_PAT_SIZE = 0x0000_1BC0  // 7,104 bytes
+
+// Virtual VRAM region (unemitted; zero binary cost)
+vram @at 0x2007_2000..0x2008_0000 {
+    framebuf:   @fill 0x9600, 0
+    font_ram:   @fill 0x0800, 0
+    text_buf:   @fill 0x12C0, 0
+    text_attr:  @fill 0x12C0, 0
+    ctrl:       @fill 0x0040, 0
+    sprite_oam: @fill 0x0080, 0
+    sprite_pat: @fill 0x1BC0, 0
+}
+
+// --- Service ID Partitions & Error Codes ---
+@const BIOS_SVC_MIN         = 0x0000
+@const BIOS_SVC_MAX         = 0x00FF
+@const OS_SVC_BASE          = 0x0100
+
+@const ERR_OK               = 0
+@const ERR_UNSUPPORTED      = -1
+@const ERR_INVALID_ARG      = -2
+@const ERR_EMPTY            = -3
+@const ERR_BUSY             = -4
+@const ERR_IO               = -5
+@const ERR_NO_DEVICE        = -6
+
+// --- 0x00-0x0F: System Control ---
+@const SYS_VERSION                  = 0x00
+@const SYS_REBOOT                   = 0x01
+@const SYS_SET_OS_ECALL_HANDLER     = 0x02
+
+// --- 0x10-0x1F: Serial Console ---
+@const SERIAL_BAUD                  = 921600
+@const SERIAL_READ                  = 0x10
+@const SERIAL_TRY_READ              = 0x11
+@const SERIAL_WRITE                 = 0x12
+@const SERIAL_TRY_WRITE             = 0x13
+@const SERIAL_GET_STATS             = 0x14
+@const SERIAL_RESET_STATS           = 0x15
+
+// --- 0x20-0x2F: Video / VSYNC ---
+@const VIDEO_FRAME_COUNT            = 0x20
+@const VIDEO_WAIT_VSYNC             = 0x21
+@const VIDEO_RESET_FONT             = 0x22
+
+// --- 0x30-0x3F: Input (Keyboard & Mouse) ---
+@const KEYBOARD_READ                = 0x30
+@const KEYBOARD_TRY_READ            = 0x31
+@const KEYBOARD_FLUSH               = 0x32
+@const KEYBOARD_STATE               = 0x33
+@const KEYBOARD_KEYCODE_TO_ASCII    = 0x34
+@const KEYBOARD_SET_REPEAT          = 0x35
+@const KEYBOARD_GET_REPEAT          = 0x36
+
+@const MOUSE_POS_READ               = 0x38
+@const MOUSE_POS_TRY_READ           = 0x39
+@const MOUSE_POS_FLUSH              = 0x3A
+@const MOUSE_BUTTON_READ            = 0x3B
+@const MOUSE_BUTTON_TRY_READ        = 0x3C
+@const MOUSE_BUTTON_FLUSH           = 0x3D
+@const MOUSE_STATE                  = 0x3E
+@const MOUSE_SET_POS                = 0x3F
+
+// --- 0x40-0x4F: Storage (SD Disk Block I/O) ---
+@const DISK_STATUS                  = 0x40
+@const DISK_INIT                    = 0x41
+@const DISK_READ                    = 0x42
+@const DISK_WRITE                   = 0x43
+@const DISK_CAPACITY                = 0x44
+
+// --- 0x50-0x5F: Timer (1 MHz) ---
+@const TIME_US                      = 0x50
+
+// --- 0x60-0x6F: Audio ---
+@const AUDIO_TONE                   = 0x60
+
+// --- 0x70-0x7F: Status LEDs ---
+@const LED_WRITE                    = 0x70
+@const LED_READ                     = 0x71
+
+// --- 0x80-0x8F: Text Console (80x60) ---
+@const TEXT_CLEAR                   = 0x80
+@const TEXT_PUTC                    = 0x81
+@const TEXT_PUTS                    = 0x82
+@const TEXT_SET_CURSOR_POS          = 0x83
+@const TEXT_GET_CURSOR_POS          = 0x84
+@const TEXT_SET_CURSOR_STATE        = 0x85
+@const TEXT_SCROLL_UP               = 0x86
+@const TEXT_SCROLL_DOWN             = 0x87
+@const TEXT_SET_ATTR                = 0x88
+@const TEXT_GET_ATTR                = 0x89

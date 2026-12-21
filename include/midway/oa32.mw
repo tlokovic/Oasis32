@@ -1,0 +1,23 @@
+// ============================================================================
+// Oasis32 Boot Image Format Packager (`oa32.mw`)
+// ============================================================================
+// Mirrors `include/abi/boot_header.h` (32-byte header + raw payload):
+//   +0x00  "OA32" (magic)
+//   +0x04  load_addr
+//   +0x08  entry_addr
+//   +0x0C  payload_size
+//   +0x10  IEEE 802.3 CRC-32 of payload
+//   +0x14  12 reserved zero bytes
+//   +0x20  raw payload bytes
+
+@const HEADER_SIZE = 32
+
+@tmpl boot_file(app, entry) {
+    @text "OA32"
+    @u32 app::start
+    @u32 entry
+    @u32 app::size
+    @crc32 body
+    @fill 12, 0
+    body @displace app
+}
