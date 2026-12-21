@@ -30,7 +30,7 @@ Midway (`.mw`) is a whole-program `RV32IMAC_Zifencei` assembler and embedded sys
 ### 2.3 Identifiers, `@` Sigil & Reserved Words
 * **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`. Case-sensitive.
 * **`@` sigil:** All Midway Core directives and builtins begin with `@`:
-  `@at`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@place`, `@displace`, `@tmpl`, `@inst`, `@use`, `@crc32`, `@output`, `@import`, `@line`, `@pc`.
+  `@at`, `@align`, `@norvc`, `@u8`, `@i8`, `@u16`, `@i16`, `@u32`, `@i32`, `@text`, `@fill`, `@const`, `@place`, `@displace`, `@tmpl`, `@inst`, `@if`, `@elif`, `@else`, `@use`, `@crc32`, `@output`, `@import`, `@line`, `@pc`.
 * **Reserved words:** Lowercase RISC-V mnemonics, register names (`zero`..`t6`, `x0`..`x31`, `fp`), and CSR names are reserved.
 
 ### 2.4 Literals
@@ -99,8 +99,9 @@ Distinct from static layout type (`namespace` / `anchored` / `pending`), every l
   * `@use <scope_path>::*` excludes reserved scope properties (`start`, `end`, `size`) and private `@import` bindings of `<scope_path>`. Duplicate or conflicting names introduced by `@use` in the same scope are compile-time errors.
   * `@use` is a compile-time alias, not a reference—it does not force an unused `@at ?` target to be placed.
 * **Placement rules (by layout type):**
-  * **File top-level only:** `@import`, `@output`.
-  * **Any scope (`namespace`, `anchored`, or `pending`):** `[name] { ... }`, `@tmpl`, `@inst` (when expanded items are legal at that site), `@const`, `@use`, `@line`.
+  * **File top-level only:** `@import` (static; forbidden inside `@if`/`@tmpl`), `@output` (permitted inside top-level `@if`).
+  * **Static declarations (any static outer scope; forbidden anywhere inside `@if` or `@tmpl`, including scopes nested within them):** `@const`, `@tmpl`, `@use`.
+  * **Any scope (`namespace`, `anchored`, or `pending`):** `[name] { ... }`, `@inst` (when expanded items are legal at that site), `@if`/`@elif`/`@else`, `@line`.
   * **`namespace` only:** `name @at ? { ... }`.
   * **`namespace` or `anchored` only:** `[name] @at <range> { ... }`.
   * **Layout scopes only (`anchored` or `pending`):** instructions, labels, `@align`, `@norvc`, `@u8`..`@i32`, `@text`, `@fill`, `@crc32`, `@place`, `@displace`.
@@ -124,7 +125,7 @@ name @import "<path>"
 
 ---
 
-## 5. Layout Composition: `@place`, `@displace`, `@tmpl`/`@inst`, `@norvc` & `@output`
+## 5. Layout Composition: `@place`, `@displace`, `@tmpl`/`@inst`, `@if`, `@norvc` & `@output`
 
 ### 5.1 `@place` (Positioning `@at ?` Pending Roots)
 ```text
@@ -164,13 +165,31 @@ Instantiated in any scope via `@inst`:
 hdr { @inst name(arg1, arg2, ...) }     // wrap in a scope explicitly when a scope is wanted
 ```
 * **No implicit scope creation:** `@inst` splices the template's body directly into the instantiating scope as structured statements (templates cannot manipulate unbalanced syntax). All declarations emitted by the template land directly in the instantiating scope and are subject to normal duplicate-name checks (wrap internal helper names in an anonymous `{ ... }` block inside the template if it must be `@inst`ed multiple times in the same scope).
-* **Parameters & repeatability:** Parameters are untyped and checked at instantiation (0-arg `@tmpl name() { ... }` is permitted); arguments may be compile-time integer expressions, string literals, or scope references. Templates may be instantiated any number of times; recursive/cyclic `@inst` is a fatal error.
+* **Parameters, repeatability & recursion:** Parameters are untyped and checked at instantiation (0-arg `@tmpl name() { ... }` is permitted); arguments may be compile-time integer expressions, string literals, or scope references. Pure-constant arguments are evaluated eagerly in the caller's frame. Templates may be instantiated any number of times and support both **direct and mutual recursion** (including across cyclically `@import`ed modules), terminating via `@if`:
+  * **Tail-call reuse:** A `@inst` in tail position (the last statement of a `@tmpl` body, or the last statement of a taken `@if`/`@elif`/`@else` branch at the end of a `@tmpl`) reuses the active expansion frame and does not consume nesting depth.
+  * **Implementation-defined limits:** Implementations enforce a maximum non-tail `@inst` nesting depth (at least **256**) and a maximum total expansion step count to catch non-terminating recursion as a fatal compile-time error.
 * **Lexical scoping (hermetic free variables):**
   * Call-site arguments always resolve in the **caller's** context (`@pc` in an argument captures the caller's `pc` at the `@inst` site; forward symbols resolve in the caller's lexical scope).
   * Unqualified identifiers inside the `@tmpl` body resolve in order: (1) template parameters, (2) declarations introduced by this `@tmpl` expansion itself, and (3) the template's **definition-site** lexical scope chain (with `::` meaning the template's own module root). Caller-side declarations outside the template can never accidentally shadow free variables inside the template.
-* **Nested `@tmpl`s:** A `@tmpl` may `@inst` external `@tmpl`s (forwarding its parameters) and may declare and `@inst` private local `@tmpl`s inside its own body.
+* **Nested `@inst` & static-declaration ban:** A `@tmpl` may `@inst` any `@tmpl` in scope (forwarding its parameters), but may **not** declare `@import`, `@use`, `@const`, or `@tmpl` anywhere in its body (including inside nested scopes).
 
-### 5.4 Width Control (`@norvc`)
+### 5.4 Compile-Time Conditionals (`@if`, `@elif`, `@else`) & Stratification
+```text
+@if <pure_const_expr> {
+    ...
+} @elif <pure_const_expr> {
+    ...
+} @else {
+    ...
+}
+```
+* **Strict stratification (order-independent elaboration):** Static declarations (`@import`, `@use`, `@const`, `@tmpl`) are forbidden anywhere inside `@if` or `@tmpl` (including inside scopes nested within them). Pure `@const`s and `@if`/`@elif` conditions resolve strictly against the **static (pre-elaboration) scope tree** (plus enclosing `@tmpl` parameters). Because neither `@if` nor `@inst` can write back into the static declaration layer, elaboration is **completely order-independent**—within a file and across cyclically `@import`ed modules. *(For conditional constant values, use the compile-time ternary operator `cond ? a : b` in `@const`; see §6.3.)*
+* **Condition:** Must be a **pure constant** (§6.2) where `0` is false and any non-zero value is true.
+* **Formatting:** `@elif` and `@else` may follow `}` on the same line or on a subsequent line.
+* **No implicit scope creation:** Declarations inside the taken branch belong directly to the enclosing scope. Untaken branches are skipped without evaluating expressions, registering symbols, or expanding nested `@inst` calls.
+* **Placement:** Valid in any outer scope (`namespace`, `anchored`, `pending`) and inside `@tmpl` (never inside `@fn`). At file top-level, `@if` may wrap `@output` (and any other non-static top-level item), while `@import` is forbidden inside `@if`.
+
+### 5.5 Width Control (`@norvc`)
 ```text
 @norvc {
     ...
@@ -178,7 +197,7 @@ hdr { @inst name(arg1, arg2, ...) }     // wrap in a scope explicitly when a sco
 ```
 Forces uncompressed 32-bit encodings for all RISC-V instructions inside the block (required e.g. for `mtvec` vectored trap tables); explicit `c.*` compressed mnemonics inside `@norvc { ... }` are a **compile-time error**. Automatically restores the enclosing `RVC` setting at `}`. `@norvc { ... }` does **not** create an anonymous lexical scope (labels declared inside remain visible in the enclosing scope).
 
-### 5.5 Output Packaging (`@output`)
+### 5.6 Output Packaging (`@output`)
 ```text
 @output "<outfile>" <resolved_scope_path>
 ```
@@ -202,19 +221,23 @@ Forces uncompressed 32-bit encodings for all RISC-V instructions inside the bloc
 
 ### 6.2 Expression Resolution Tiers
 Compile-time expressions fall into three causal tiers based on what information they depend on:
-1. **Pure constants:** Depend only on literals, operators, and other pure `@const`s (never on addresses, `@pc`, or scope layout). Valid everywhere.
+1. **Pure constants:** Depend only on literals, operators, and other pure `@const`s (never on addresses, `@pc`, or scope layout). Order-independent (forward references allowed; dependency cycles are compile-time errors). Valid everywhere, and **required** in `@if`/`@elif` conditions.
 2. **Layout-time expressions:** Pure constants plus previously laid-out addresses, `@pc`, and scope properties (`::start`, `::end`, `::size`), with **no forward references** to not-yet-laid-out symbols. **Required** in directives that determine memory layout itself (`@at`, `@align`, `@fill` count).
 3. **Final expressions:** Any compile-time expression, including forward references to labels, `@const`, and resolved scope properties anywhere in the program. Valid in all non-layout contexts (instruction operands and data directives `@u8`..`@i32`).
 
 ### 6.3 Compile-Time Operators & Precedence (Highest to Lowest)
 1. Primary: literals, `@pc`, identifiers / `::` paths, `(expr)`
-2. Unary: `-`, `+`, `~`
+2. Unary: `-`, `+`, `~`, `!` (logical NOT: `0` → `1`, non-zero → `0`)
 3. Multiplicative: `*`, `/`, `%`
 4. Additive: `+`, `-`
 5. Shift: `<<`, `>>`
 6. Bitwise AND: `&`
 7. Bitwise XOR: `^`
 8. Bitwise OR: `|`
+9. Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=` (signed 64-bit, yielding `1` or `0`)
+10. Logical AND: `&&` (short-circuiting, yielding `1` or `0`)
+11. Logical OR: `||` (short-circuiting, yielding `1` or `0`)
+12. Ternary conditional: `cond ? a : b` (right-associative, short-circuiting; `0` = false, non-zero = true)
 
 ---
 
@@ -325,20 +348,20 @@ Midway Plus is a **purely additive** extension to Midway Core. Every Midway Core
 
 ### 8.2 Additional Scope, `@use`, `@displace` & `@const` Rules
 * **Placement rules:**
-  * `@struct` and `@type` are valid in **any outer scope** (`namespace`, `anchored`, or `pending`). Direct value cycles in `@struct` are fatal errors.
+  * `@struct` and `@type` are valid in **any outer scope** (`namespace`, `anchored`, or `pending`), including inside `@if` and `@tmpl` (enabling conditional types and templated structs). Direct value cycles in `@struct` are fatal errors.
   * `@static`, `@fn`, and `@asm_fn` are valid in **layout scopes only** (`anchored` or `pending`).
   * `start`, `end`, and `size` remain reserved scope member names (cannot name `@static`, `@fn`, `@asm_fn`, `@struct`, or `@type`), but are freely usable as local variables inside `@fn` or as `@struct` field names.
 * **`@use` & `@displace`:**
   * `@use` preserves `@fn`, `@asm_fn`, `@static`, `@struct`, and `@type` symbol kinds.
   * `@static`, `@fn`, and `@asm_fn` are overtly location-bearing symbols and shift across `@displace` edges identically to raw labels.
-* **`@inst`:** Valid in any outer scope (never inside `@fn`).
+* **`@if` / `@inst`:** Valid in any outer scope (never inside `@fn`).
 * **Extended `@const` & pure constants:**
   ```text
   @const NAME: Type = <const_expr>      // explicitly typed constant
   ```
   * Supports any primitive type (`u8`..`i32`, `bool`, `*T`, or function pointer); in outer assembly (`li`, `@u32`, etc.), typed `@const`s evaluate to their underlying integer value (`false` = `0`, `true` = `1`). `&NAME` and assignment to `NAME` are errors.
-  * `@sizeof(...)` and `@alignof(...)` are added to primary compile-time expressions and count as **pure constants** (§6.2). Pure constants are required for fixed-size array bounds (`[T; N]`), `@struct` field arrays, and `match` patterns; final expressions (including `@fn` and `@static` forward references) are valid in `@static` initializers and inside `@fn`.
-  * **Untyped constants inside `@fn`:** Untyped **pure** constants adopt their contextual integer type with compile-time range checking. Untyped **layout-dependent** constants (involving `@pc`, `::start`, `::end`, or `::size`) have concrete type **`u32`** inside `@fn` (use `trunc(...)` or `bitcast(...)` if another type is needed), preserving layout-independent type-checking.
+  * **Type-level constants (`@sizeof` / `@alignof`):** `@sizeof(...)` and `@alignof(...)` are added to primary compile-time expressions and form a **type-level constant** tier between Core pure constants and layout-time expressions (§6.2). Type-level constants (pure constants plus `@sizeof`/`@alignof`) are evaluated after `@if`/`@inst` elaboration and before layout: they are valid in `[T; N]` array bounds, `@struct` field arrays, `match` patterns, `@const`, layout-time expressions (`@at`, `@align`, `@fill`), data directives, `@static` initializers, and inside `@fn`—and are **not** pure constants (so any expression depending on `@sizeof`/`@alignof`, directly, via `@const`, or via a `@tmpl` parameter, is invalid in `@if`/`@elif` conditions).
+  * **Untyped constants inside `@fn`:** Untyped **pure** and **type-level** constants adopt their contextual integer type with compile-time range checking. Untyped **layout-dependent** constants (involving `@pc`, `::start`, `::end`, or `::size`) have concrete type **`u32`** inside `@fn` (use `trunc(...)` or `bitcast(...)` if another type is needed), preserving layout-independent type-checking.
 
 ---
 
@@ -350,7 +373,7 @@ Every runtime expression value fits in a single 32-bit register:
 * **Boolean:** `bool` (1 B, align 1; values `false` = `0`, `true` = `1`).
 * **Void:** `void` (valid only in `*void`; void functions omit `-> Type`).
 * **Pointers:** `*T` (4 B, align 4), where `T` is any primitive, `void`, struct, or pointer type. *(Taking `&arr` on a fixed-size array is disallowed; use `arr` directly or `&arr[0]` to obtain `*T`.)*
-* **Fixed-size arrays:** `[T; N]` (size `N * @sizeof(T)`, align `@alignof(T)`), where `N` is a pure constant `> 0`.
+* **Fixed-size arrays:** `[T; N]` (size `N * @sizeof(T)`, align `@alignof(T)`), where `N` is a type-level constant `> 0` (§8.2).
   * In expressions, an array (`@static`, struct field, or stack `let`) evaluates to a non-assignable `*T` rvalue pointing to element `0`.
   * `@sizeof` / `@alignof` (outer layer) and `sizeof` / `alignof` (inside `@fn`) accept either a **Type** (`sizeof(DirEntry)`) or a **named variable/field** (`sizeof(vram::text_buf)`), rejecting arbitrary runtime expressions (`sizeof(a + b)`, `sizeof("abc")`). `sizeof(arr)` returns the full byte size `N * sizeof(T)`, not `4`.
 * **Type aliases (`@type`):** Transparent/structural aliases for **any** type (including function-signature types; inline `fn(...)` types are also valid anywhere a type is expected):
@@ -369,7 +392,7 @@ Every runtime expression value fits in a single 32-bit register:
     flags: u8 = 0,
 }
 ```
-* Fields may be primitives, pointers (including self-referential `*Node`), function pointers, nested `@struct`s, or fixed-size arrays (`[T; N]` for primitives, pointers, or structs, with pure-constant lengths). Empty `@struct {}` and direct value cycles (`A` containing `B` containing `A`) are fatal errors.
+* Fields may be primitives, pointers (including self-referential `*Node`), function pointers, nested `@struct`s, or fixed-size arrays (`[T; N]` for primitives, pointers, or structs, with type-level constant lengths). Empty `@struct {}` and direct value cycles (`A` containing `B` containing `A`) are fatal errors.
 * **Layout:** Natural C alignment (1/2/4 B per field; total struct size rounded up to maximum field alignment). Emitted padding bytes in `@static` structs are guaranteed `0x00`.
 * **Pointer-only ABI:** Structs may **not** be passed or returned by value, nor assigned wholesale (`s1 = s2`); pass and return `*Struct`.
 * **Initializers:** Fields may declare default compile-time initializers in `@struct`.
@@ -453,13 +476,13 @@ All statements inside `@fn` are `;`-terminated except block-ending control flow:
       _ => { return -1; }
   }
   ```
-  * Scrutinee may be any integer type (`u8`..`i32`) or `bool`; patterns are compile-time literals or pure `@const`s (including negative literals for signed types), with `a | b` multi-patterns and duplicate-pattern errors.
+  * Scrutinee may be any integer type (`u8`..`i32`) or `bool`; patterns are compile-time literals or type-level `@const`s (including negative literals for signed types), with `a | b` multi-patterns and duplicate-pattern errors.
   * `_` default arm is optional (if omitted and no arm matches, execution continues after `match`; required if `match` is relied on for definite return). `break;` inside `match` targets the enclosing loop.
 * `return;` (void `@fn`) or `return expr;` (value-returning `@fn`). No implicit tail-expression return. Falling off the end of a non-`void` `@fn` without a definite `return` (structural check over `if`/`else`, exhaustive `match`, and `loop` without `break`) is a compile-time error.
 
 ### 10.4 Expressions, Conversions & Runtime Semantics
 * **Evaluation order:** **Left-to-right** for binary operators, function call arguments, and assignments.
-* **No implicit integer conversions:** Binary operators require identical operand types (untyped integer literals and untyped pure `@const`s adopt the sibling operand's type with compile-time range checking; untyped layout-dependent constants have type `u32`). Unary `-` on unsigned integer types is a compile-time error.
+* **No implicit integer conversions:** Binary operators require identical operand types (untyped integer literals and untyped pure/type-level `@const`s adopt the sibling operand's type with compile-time range checking; untyped layout-dependent constants have type `u32`). Unary `-` on unsigned integer types is a compile-time error.
 * **Pointer operations:**
   * Dereference `*p`, address-of `&lvalue`, auto-deref `p.field` (single-level `*Struct`).
   * `p[i]`, `p + off`, `p - off`, `p += off`, `p -= off` accept `u32`, `i32`, or untyped integer literals and scale by `sizeof(T)`. (`*void` cannot be indexed or offset.)

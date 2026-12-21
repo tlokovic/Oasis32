@@ -5,7 +5,7 @@
 **Authoritative Language Specification:** [`MidwaySpec.md`](MidwaySpec.md) (v0.4). This document captures motivation, design rationale, Oasis32 stack fit, TPA/OAFS resource sizing, and development/bootstrapping plans without duplicating the formal rules.
 
 Midway is planned as **one unified language and tool**, delivered in two conformance stages:
-* **Stage 1 — Midway Core:** Complete `RV32IMAC_Zifencei` assembler, scoped-block memory layout (`@at`/`@place`/`@displace`), `@tmpl`/`@inst`, `@use`, `@const`, `@crc32`, `@output`, and hermetic `@import`.
+* **Stage 1 — Midway Core:** Complete `RV32IMAC_Zifencei` assembler, scoped-block memory layout (`@at`/`@place`/`@displace`), `@tmpl`/`@inst`, `@if`/`@elif`/`@else`, `@use`, `@const`, `@crc32`, `@output`, and hermetic `@import`.
 * **Stage 2 — Midway Plus:** Purely additive superset adding `@fn`, `@asm_fn`, `@struct`, `@type`, `@static`, and typed `@const` integrated directly into the same outer syntax, scope stack, and symbol table.
 
 ---
