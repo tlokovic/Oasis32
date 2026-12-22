@@ -36,33 +36,12 @@ sys  @import "sys.mw"
 @const CH9350_KBD_ROLLOVER          = 0x01
 @const KBD_MOD_KEYCODE_BASE         = 0xE0
 
-// dpram::hid_state::start (0x5010_0200, 512 B) field offsets (for Core IRQ/ABI handlers)
-@const HID_OFF_KBD_MODS             = 0x0C
-@const HID_OFF_KBD_COUNT            = 0x0D
-@const HID_OFF_KBD_KEYS             = 0x0E
-@const HID_OFF_MOUSE_BTNS           = 0x14
-@const HID_OFF_MOUSE_X              = 0x16
-@const HID_OFF_MOUSE_Y              = 0x18
-@const HID_OFF_KBD_HEAD             = 0x1C
-@const HID_OFF_KBD_TAIL             = 0x1D
-@const HID_OFF_MPOS_HEAD            = 0x1E
-@const HID_OFF_MPOS_TAIL            = 0x1F
-@const HID_OFF_MBTN_HEAD            = 0x20
-@const HID_OFF_MBTN_TAIL            = 0x21
-@const HID_OFF_RPT_KEY              = 0x22
-@const HID_OFF_RESET_ARMED          = 0x23
-@const HID_OFF_RPT_DELAY_MS         = 0x24
-@const HID_OFF_RPT_RATE_MS          = 0x26
-
 @const KBD_REPEAT_DEFAULT_DELAY_MS  = 500
 @const KBD_REPEAT_DEFAULT_RATE_MS   = 50
 @const KBD_REPEAT_MAX_MS            = 65535
 
-@const HID_OFF_KBD_RING             = 0x040
 @const HID_KBD_RING_MASK            = 31
-@const HID_OFF_MPOS_RING            = 0x0C0
 @const HID_MPOS_RING_MASK           = 15
-@const HID_OFF_MBTN_RING            = 0x140
 @const HID_MBTN_RING_MASK           = 15
 
 @const MOUSE_INIT_X                 = VIDEO_WIDTH / 2
@@ -119,13 +98,13 @@ code @at ? {
     @asm_fn input_init() {
         li      t0, dpram::hid_state::start
         li      t1, MOUSE_INIT_X
-        sh      t1, HID_OFF_MOUSE_X(t0)
+        sh      t1, @offsetof(HidState, mouse_x)(t0)
         li      t1, MOUSE_INIT_Y
-        sh      t1, HID_OFF_MOUSE_Y(t0)
+        sh      t1, @offsetof(HidState, mouse_y)(t0)
         li      t1, KBD_REPEAT_DEFAULT_DELAY_MS
-        sh      t1, HID_OFF_RPT_DELAY_MS(t0)
+        sh      t1, @offsetof(HidState, rpt_delay_ms)(t0)
         li      t1, KBD_REPEAT_DEFAULT_RATE_MS
-        sh      t1, HID_OFF_RPT_RATE_MS(t0)
+        sh      t1, @offsetof(HidState, rpt_rate_ms)(t0)
 
         li      t0, UART1_BASE
         sw      zero, UART_CR_OFF(t0)
@@ -476,17 +455,17 @@ code @at ? {
     @asm_fn input_kbd_try_read() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     t1, HID_OFF_KBD_HEAD(t0)
-        lbu     t2, HID_OFF_KBD_TAIL(t0)
+        lbu     t1, @offsetof(HidState, kbd_head)(t0)
+        lbu     t2, @offsetof(HidState, kbd_tail)(t0)
         beq     t1, t2, empty
 
         slli    t3, t2, 2
-        addi    t4, t0, HID_OFF_KBD_RING
+        addi    t4, t0, @offsetof(HidState, kbd_ring)
         add     t4, t4, t3
         lw      a0, 0(t4)
         addi    t2, t2, 1
         andi    t2, t2, HID_KBD_RING_MASK
-        sb      t2, HID_OFF_KBD_TAIL(t0)
+        sb      t2, @offsetof(HidState, kbd_tail)(t0)
         j       done
     empty:
         li      a0, ERR_EMPTY
@@ -520,9 +499,9 @@ code @at ? {
     @asm_fn input_kbd_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     t1, HID_OFF_KBD_HEAD(t0)
-        sb      t1, HID_OFF_KBD_TAIL(t0)
-        sb      zero, HID_OFF_RPT_KEY(t0)
+        lbu     t1, @offsetof(HidState, kbd_head)(t0)
+        sb      t1, @offsetof(HidState, kbd_tail)(t0)
+        sb      zero, @offsetof(HidState, rpt_key)(t0)
         li      t0, TIMER0_BASE
         li      t1, TIMER_ALARM0_BIT
         sw      t1, TIMER_ARMED_OFF(t0)
@@ -542,13 +521,13 @@ code @at ? {
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     a0, HID_OFF_KBD_COUNT(t0)
-        lbu     a1, HID_OFF_KBD_MODS(t0)
+        lbu     a0, @offsetof(HidState, kbd_count)(t0)
+        lbu     a1, @offsetof(HidState, kbd_mods)(t0)
 
         li      t1, 0
         li      t2, KEY_STATE_MAX_KEYS
     copy:
-        addi    t3, t0, HID_OFF_KBD_KEYS
+        addi    t3, t0, @offsetof(HidState, kbd_keys)
         add     t3, t3, t1
         lbu     t4, 0(t3)
         add     t3, t5, t1
@@ -570,21 +549,21 @@ code @at ? {
     input_mouse_pos_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     t1, HID_OFF_MPOS_HEAD(t0)
-        lbu     t2, HID_OFF_MPOS_TAIL(t0)
+        lbu     t1, @offsetof(HidState, mpos_head)(t0)
+        lbu     t2, @offsetof(HidState, mpos_tail)(t0)
         beq     t1, t2, empty
 
         slli    t3, t2, 3
-        addi    t4, t0, HID_OFF_MPOS_RING
+        addi    t4, t0, @offsetof(HidState, mpos_ring)
         add     t4, t4, t3
-        lhu     a1, 0(t4)
-        lhu     a2, 2(t4)
-        lb      a3, 4(t4)
-        lb      a4, 5(t4)
-        lb      a5, 6(t4)
+        lhu     a1, @offsetof(MousePosEntry, x)(t4)
+        lhu     a2, @offsetof(MousePosEntry, y)(t4)
+        lb      a3, @offsetof(MousePosEntry, dx)(t4)
+        lb      a4, @offsetof(MousePosEntry, dy)(t4)
+        lb      a5, @offsetof(MousePosEntry, dz)(t4)
         addi    t2, t2, 1
         andi    t2, t2, HID_MPOS_RING_MASK
-        sb      t2, HID_OFF_MPOS_TAIL(t0)
+        sb      t2, @offsetof(HidState, mpos_tail)(t0)
         li      a0, ERR_OK
         j       done
     empty:
@@ -619,8 +598,8 @@ code @at ? {
     @asm_fn input_mouse_pos_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     t1, HID_OFF_MPOS_HEAD(t0)
-        sb      t1, HID_OFF_MPOS_TAIL(t0)
+        lbu     t1, @offsetof(HidState, mpos_head)(t0)
+        sb      t1, @offsetof(HidState, mpos_tail)(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         li      a0, ERR_OK
@@ -630,19 +609,19 @@ code @at ? {
     input_mouse_btn_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     t1, HID_OFF_MBTN_HEAD(t0)
-        lbu     t2, HID_OFF_MBTN_TAIL(t0)
+        lbu     t1, @offsetof(HidState, mbtn_head)(t0)
+        lbu     t2, @offsetof(HidState, mbtn_tail)(t0)
         beq     t1, t2, empty
 
         slli    t3, t2, 3
-        addi    t4, t0, HID_OFF_MBTN_RING
+        addi    t4, t0, @offsetof(HidState, mbtn_ring)
         add     t4, t4, t3
-        lw      a0, 0(t4)
-        lhu     a1, 4(t4)
-        lhu     a2, 6(t4)
+        lw      a0, @offsetof(MouseBtnEntry, ev)(t4)
+        lhu     a1, @offsetof(MouseBtnEntry, x)(t4)
+        lhu     a2, @offsetof(MouseBtnEntry, y)(t4)
         addi    t2, t2, 1
         andi    t2, t2, HID_MBTN_RING_MASK
-        sb      t2, HID_OFF_MBTN_TAIL(t0)
+        sb      t2, @offsetof(HidState, mbtn_tail)(t0)
         j       done
     empty:
         li      a0, ERR_EMPTY
@@ -676,8 +655,8 @@ code @at ? {
     @asm_fn input_mouse_btn_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     t1, HID_OFF_MBTN_HEAD(t0)
-        sb      t1, HID_OFF_MBTN_TAIL(t0)
+        lbu     t1, @offsetof(HidState, mbtn_head)(t0)
+        sb      t1, @offsetof(HidState, mbtn_tail)(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         li      a0, ERR_OK
@@ -687,9 +666,9 @@ code @at ? {
     input_mouse_state: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     a0, HID_OFF_MOUSE_BTNS(t0)
-        lhu     a1, HID_OFF_MOUSE_X(t0)
-        lhu     a2, HID_OFF_MOUSE_Y(t0)
+        lbu     a0, @offsetof(HidState, mouse_btns)(t0)
+        lhu     a1, @offsetof(HidState, mouse_x)(t0)
+        lhu     a2, @offsetof(HidState, mouse_y)(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         ret
@@ -703,8 +682,8 @@ code @at ? {
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        sh      a0, HID_OFF_MOUSE_X(t0)
-        sh      a1, HID_OFF_MOUSE_Y(t0)
+        sh      a0, @offsetof(HidState, mouse_x)(t0)
+        sh      a1, @offsetof(HidState, mouse_y)(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         li      a0, ERR_OK
@@ -721,13 +700,13 @@ code @at ? {
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        sh      a0, HID_OFF_RPT_DELAY_MS(t0)
-        sh      a1, HID_OFF_RPT_RATE_MS(t0)
+        sh      a0, @offsetof(HidState, rpt_delay_ms)(t0)
+        sh      a1, @offsetof(HidState, rpt_rate_ms)(t0)
 
         beqz    a0, cancel
         bnez    a1, done
     cancel:
-        sb      zero, HID_OFF_RPT_KEY(t0)
+        sb      zero, @offsetof(HidState, rpt_key)(t0)
         li      t0, TIMER0_BASE
         li      t1, TIMER_ALARM0_BIT
         sw      t1, TIMER_ARMED_OFF(t0)
@@ -744,8 +723,8 @@ code @at ? {
 
     input_kbd_get_repeat: {
         li      t0, dpram::hid_state::start
-        lhu     a0, HID_OFF_RPT_DELAY_MS(t0)
-        lhu     a1, HID_OFF_RPT_RATE_MS(t0)
+        lhu     a0, @offsetof(HidState, rpt_delay_ms)(t0)
+        lhu     a1, @offsetof(HidState, rpt_rate_ms)(t0)
         ret
     }
 

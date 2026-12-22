@@ -53,9 +53,9 @@ code @at ? {
         bnez    t1, spin
         lw      a0, UART_DR_OFF(t0)
         li      t0, dpram::uart0_state::start
-        lw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        lw      t2, @offsetof(SerialStats, rx_bytes)(t0)
         addi    t2, t2, 1
-        sw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        sw      t2, @offsetof(SerialStats, rx_bytes)(t0)
         srli    t1, a0, 8
         bnez    t1, uart0_count_rx_err
         andi    a0, a0, 0xFF
@@ -69,9 +69,9 @@ code @at ? {
         bnez    t1, empty
         lw      a0, UART_DR_OFF(t0)
         li      t0, dpram::uart0_state::start
-        lw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        lw      t2, @offsetof(SerialStats, rx_bytes)(t0)
         addi    t2, t2, 1
-        sw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
+        sw      t2, @offsetof(SerialStats, rx_bytes)(t0)
         srli    t1, a0, 8
         bnez    t1, uart0_count_rx_err
         andi    a0, a0, 0xFF
@@ -84,21 +84,21 @@ code @at ? {
     uart0_count_rx_err: {
         andi    t2, t1, (UART_DR_OE_BIT >> 8)
         beqz    t2, check_fe
-        lw      t2, SERIAL_STATS_OFF_RX_OVERRUN(t0)
+        lw      t2, @offsetof(SerialStats, rx_overrun)(t0)
         addi    t2, t2, 1
-        sw      t2, SERIAL_STATS_OFF_RX_OVERRUN(t0)
+        sw      t2, @offsetof(SerialStats, rx_overrun)(t0)
     check_fe:
         andi    t2, t1, (UART_DR_FE_BIT >> 8)
         beqz    t2, check_be
-        lw      t2, SERIAL_STATS_OFF_RX_FRAMING(t0)
+        lw      t2, @offsetof(SerialStats, rx_framing)(t0)
         addi    t2, t2, 1
-        sw      t2, SERIAL_STATS_OFF_RX_FRAMING(t0)
+        sw      t2, @offsetof(SerialStats, rx_framing)(t0)
     check_be:
         andi    t2, t1, (UART_DR_BE_BIT >> 8)
         beqz    t2, done
-        lw      t2, SERIAL_STATS_OFF_RX_BREAK(t0)
+        lw      t2, @offsetof(SerialStats, rx_break)(t0)
         addi    t2, t2, 1
-        sw      t2, SERIAL_STATS_OFF_RX_BREAK(t0)
+        sw      t2, @offsetof(SerialStats, rx_break)(t0)
     done:
         andi    a0, a0, 0xFF
         ret
@@ -153,9 +153,9 @@ code @at ? {
         andi    a0, a0, 0xFF
         sw      a0, UART_DR_OFF(t0)
         li      t0, dpram::uart0_state::start
-        lw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        lw      t1, @offsetof(SerialStats, tx_bytes)(t0)
         addi    t1, t1, 1
-        sw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        sw      t1, @offsetof(SerialStats, tx_bytes)(t0)
         li      a0, ERR_OK
         ret
     }
@@ -168,9 +168,9 @@ code @at ? {
         andi    a0, a0, 0xFF
         sw      a0, UART_DR_OFF(t0)
         li      t0, dpram::uart0_state::start
-        lw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        lw      t1, @offsetof(SerialStats, tx_bytes)(t0)
         addi    t1, t1, 1
-        sw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
+        sw      t1, @offsetof(SerialStats, tx_bytes)(t0)
         li      a0, ERR_OK
         ret
     busy:

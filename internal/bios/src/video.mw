@@ -17,18 +17,25 @@ font @import "font.mw"
 @use cfg::*
 @use ram::*
 
-// Scratchpad Bank 9 HSTX DMA command list & sprite-list offsets
-@const CMD_VBLANK_OFF_OFF       = 0x00
-@const CMD_VBLANK_ON_OFF        = 0x18
-@const CMD_VACTIVE_PRE_OFF      = 0x30
-@const CMD_BEHIND_LIST_OFF      = 0x50
-@const CMD_FRONT_LIST_OFF       = 0x74
-@const CMD_CURSOR_ROW_OFF       = 0x88
-@const CMD_CURSOR_COL_OFF       = 0x8C
-@const CMD_CURSOR_PHASE_OFF     = 0x90
-@const CMD_CURSOR_CNT_OFF       = 0x94
-@const CMD_CURSOR_BG_OFF        = 0x98
-@const CMD_VIDEO_CTRL_OFF       = 0x9C
+// Scratchpad Bank 9 Core 1 HSTX DMA command lists & scanline state
+@struct Core1State {
+    vblank_off:   [u32; 6],   // +0x00 (6 words)
+    vblank_on:    [u32; 6],   // +0x18 (6 words)
+    vactive_pre:  [u32; 7],   // +0x30 (7 words)
+    behind_list:  [u8; 20],   // +0x4C (16 sprite slots + SPR_LIST_END)
+    front_list:   [u8; 20],   // +0x60 (16 sprite slots + SPR_LIST_END)
+    cursor_row:   i32,        // +0x74
+    cursor_col:   u32,        // +0x78
+    cursor_phase: u32,        // +0x7C
+    cursor_cnt:   u32,        // +0x80
+    cursor_bg:    u8,         // +0x84 (+3B pad)
+    video_ctrl:   u32,        // +0x88
+}
+
+@assert @offsetof(Core1State, vblank_on) == 24,   "Core1State vblank_on layout mismatch"
+@assert @offsetof(Core1State, vactive_pre) == 48, "Core1State vactive_pre layout mismatch"
+@assert @sizeof(Core1State) <= 352,               "Core1State exceeds scratch9::cmd_list"
+
 @const CMD_LIST_TOTAL_WORDS     = 19
 @const SPR_LIST_END             = 0xFF
 
@@ -67,7 +74,7 @@ code @at ? {
 
         li      t0, vram::ctrl
         li      t1, VIDEO_CTRL_LATCH_OAM_BIT
-        sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
+        sw      t1, @offsetof(VideoCtrl, flags)(t0)
 
         li      s0, SIO_BASE
         la      s1, core1_launch_seq
@@ -202,7 +209,7 @@ code @at ? {
 
         li      s0, DMA_BASE
         li      s5, scratch9::cmd_list
-        addi    t1, s5, CMD_VBLANK_OFF_OFF
+        addi    t1, s5, @offsetof(Core1State, vblank_off)
         li      t2, HSTX_FIFO_DATA
         li      t3, 6
 
@@ -229,16 +236,16 @@ code @at ? {
         bltu    t0, t1, zero_oam_latch
 
         li      t0, SPR_LIST_END
-        sb      t0, CMD_BEHIND_LIST_OFF(s5)
-        sb      t0, CMD_FRONT_LIST_OFF(s5)
+        sb      t0, @offsetof(Core1State, behind_list)(s5)
+        sb      t0, @offsetof(Core1State, front_list)(s5)
 
         li      t0, -1
-        sw      t0, CMD_CURSOR_ROW_OFF(s5)
-        sw      zero, CMD_CURSOR_COL_OFF(s5)
-        sw      zero, CMD_CURSOR_PHASE_OFF(s5)
-        sw      zero, CMD_CURSOR_CNT_OFF(s5)
+        sw      t0, @offsetof(Core1State, cursor_row)(s5)
+        sw      zero, @offsetof(Core1State, cursor_col)(s5)
+        sw      zero, @offsetof(Core1State, cursor_phase)(s5)
+        sw      zero, @offsetof(Core1State, cursor_cnt)(s5)
         li      t0, VIDEO_CTRL_LATCH_OAM_BIT
-        sw      t0, CMD_VIDEO_CTRL_OFF(s5)
+        sw      t0, @offsetof(Core1State, video_ctrl)(s5)
 
         li      s1, 0
         li      s2, 2
@@ -290,7 +297,7 @@ code @at ? {
 
         bnez    s3, line_vactive_pixels
 
-        addi    t2, s5, CMD_VACTIVE_PRE_OFF
+        addi    t2, s5, @offsetof(Core1State, vactive_pre)
         li      t3, 7
         sw      t2, DMA_CH0_READ_OFF(t0)
         sw      t3, DMA_CH0_COUNT_OFF(t0)
@@ -301,7 +308,7 @@ code @at ? {
 
         mv      a3, s4
         addi    a4, s4, VIDEO_STRIDE_BYTES
-        lw      t4, CMD_VIDEO_CTRL_OFF(s5)
+        lw      t4, @offsetof(Core1State, video_ctrl)(s5)
         andi    t4, t4, VIDEO_CTRL_DISABLE_BITMAP_BIT
         bnez    t4, compose_fb_zero_loop
 
@@ -324,19 +331,19 @@ code @at ? {
         mv      a0, a5
         mv      a1, s4
         mv      a2, s10
-        addi    a3, s5, CMD_BEHIND_LIST_OFF
+        addi    a3, s5, @offsetof(Core1State, behind_list)
         call    core1_draw_sprite_list
 
-        lw      t4, CMD_VIDEO_CTRL_OFF(s5)
+        lw      t4, @offsetof(Core1State, video_ctrl)(s5)
         andi    t4, t4, VIDEO_CTRL_DISABLE_TEXT_BIT
         bnez    t4, compose_cursor_done
         srli    t4, a5, 3
-        lw      t1, CMD_CURSOR_ROW_OFF(s5)
+        lw      t1, @offsetof(Core1State, cursor_row)(s5)
         bne     t4, t1, text_bg_saved
-        lw      t2, CMD_CURSOR_COL_OFF(s5)
+        lw      t2, @offsetof(Core1State, cursor_col)(s5)
         add     t2, s4, t2
         lbu     t2, 0(t2)
-        sb      t2, CMD_CURSOR_BG_OFF(s5)
+        sb      t2, @offsetof(Core1State, cursor_bg)(s5)
     text_bg_saved:
         li      t3, VIDEO_STRIDE_BYTES
         mul     t1, t4, t3
@@ -405,9 +412,9 @@ code @at ? {
 
     compose_text_done:
         srli    t0, a5, 3
-        lw      t1, CMD_CURSOR_ROW_OFF(s5)
+        lw      t1, @offsetof(Core1State, cursor_row)(s5)
         bne     t0, t1, compose_cursor_done
-        lw      t2, CMD_CURSOR_COL_OFF(s5)
+        lw      t2, @offsetof(Core1State, cursor_col)(s5)
         li      t3, VIDEO_STRIDE_BYTES
         mul     t0, t0, t3
         add     t0, t0, t2
@@ -423,7 +430,7 @@ code @at ? {
         bnez    t3, cursor_no_inv
         xori    t1, t1, 0xFF
     cursor_no_inv:
-        lbu     t3, CMD_CURSOR_BG_OFF(s5)
+        lbu     t3, @offsetof(Core1State, cursor_bg)(s5)
         or      t1, t3, t1
         add     t2, s4, t2
         sb      t1, 0(t2)
@@ -432,7 +439,7 @@ code @at ? {
         mv      a0, a5
         mv      a1, s4
         mv      a2, s10
-        addi    a3, s5, CMD_FRONT_LIST_OFF
+        addi    a3, s5, @offsetof(Core1State, front_list)
         call    core1_draw_sprite_list
         j       core1_scanline_loop
 
@@ -455,7 +462,7 @@ code @at ? {
         j       core1_scanline_loop
 
     line_vblank_on:
-        addi    t2, s5, CMD_VBLANK_ON_OFF
+        addi    t2, s5, @offsetof(Core1State, vblank_on)
         li      t3, 6
         sw      t2, DMA_CH0_READ_OFF(t0)
         sw      t3, DMA_CH0_COUNT_OFF(t0)
@@ -463,7 +470,7 @@ code @at ? {
         j       core1_scanline_loop
 
     line_vblank_off:
-        addi    t2, s5, CMD_VBLANK_OFF_OFF
+        addi    t2, s5, @offsetof(Core1State, vblank_off)
         li      t3, 6
         sw      t2, DMA_CH0_READ_OFF(t0)
         sw      t3, DMA_CH0_COUNT_OFF(t0)
@@ -487,42 +494,42 @@ code @at ? {
         srli    t5, t1, 24
         beqz    t5, cursor_latch_solid
 
-        lw      t0, CMD_CURSOR_PHASE_OFF(s5)
+        lw      t0, @offsetof(Core1State, cursor_phase)(s5)
         bnez    t0, cursor_latch_blink_off
-        sw      t4, CMD_CURSOR_ROW_OFF(s5)
-        sw      t3, CMD_CURSOR_COL_OFF(s5)
+        sw      t4, @offsetof(Core1State, cursor_row)(s5)
+        sw      t3, @offsetof(Core1State, cursor_col)(s5)
         j       cursor_latch_step_cnt
     cursor_latch_blink_off:
         li      t2, -1
-        sw      t2, CMD_CURSOR_ROW_OFF(s5)
+        sw      t2, @offsetof(Core1State, cursor_row)(s5)
     cursor_latch_step_cnt:
-        lw      t2, CMD_CURSOR_CNT_OFF(s5)
+        lw      t2, @offsetof(Core1State, cursor_cnt)(s5)
         addi    t2, t2, 1
         bltu    t2, t5, cursor_cnt_store
         li      t2, 0
         xori    t0, t0, 1
-        sw      t0, CMD_CURSOR_PHASE_OFF(s5)
+        sw      t0, @offsetof(Core1State, cursor_phase)(s5)
     cursor_cnt_store:
-        sw      t2, CMD_CURSOR_CNT_OFF(s5)
+        sw      t2, @offsetof(Core1State, cursor_cnt)(s5)
         j       cursor_latch_done
 
     cursor_latch_solid:
-        sw      t4, CMD_CURSOR_ROW_OFF(s5)
-        sw      t3, CMD_CURSOR_COL_OFF(s5)
-        sw      zero, CMD_CURSOR_PHASE_OFF(s5)
-        sw      zero, CMD_CURSOR_CNT_OFF(s5)
+        sw      t4, @offsetof(Core1State, cursor_row)(s5)
+        sw      t3, @offsetof(Core1State, cursor_col)(s5)
+        sw      zero, @offsetof(Core1State, cursor_phase)(s5)
+        sw      zero, @offsetof(Core1State, cursor_cnt)(s5)
         j       cursor_latch_done
 
     cursor_latch_hidden:
         li      t2, -1
-        sw      t2, CMD_CURSOR_ROW_OFF(s5)
-        sw      zero, CMD_CURSOR_PHASE_OFF(s5)
-        sw      zero, CMD_CURSOR_CNT_OFF(s5)
+        sw      t2, @offsetof(Core1State, cursor_row)(s5)
+        sw      zero, @offsetof(Core1State, cursor_phase)(s5)
+        sw      zero, @offsetof(Core1State, cursor_cnt)(s5)
 
     cursor_latch_done:
         li      t0, vram::ctrl
-        lw      t6, VIDEO_CTRL_FLAGS_OFF(t0)
-        sw      t6, CMD_VIDEO_CTRL_OFF(s5)
+        lw      t6, @offsetof(VideoCtrl, flags)(t0)
+        sw      t6, @offsetof(Core1State, video_ctrl)(s5)
         andi    t1, t6, VIDEO_CTRL_LATCH_OAM_BIT
         beqz    t1, latch_live_mode
 
@@ -537,12 +544,12 @@ code @at ? {
         bltu    t1, t2, latch_copy_oam
         li      s10, scratch9::oam_latch
 
-        addi    t0, s5, CMD_BEHIND_LIST_OFF
-        addi    t1, s5, CMD_FRONT_LIST_OFF
+        addi    t0, s5, @offsetof(Core1State, behind_list)
+        addi    t1, s5, @offsetof(Core1State, front_list)
         li      t2, (SPRITE_OAM_COUNT - 1) * SPRITE_OAM_STRIDE
     latch_part_loop:
         add     t3, s10, t2
-        lbu     t4, SPRITE_OAM_OFF_FLAGS(t3)
+        lbu     t4, @offsetof(SpriteOam, flags)(t3)
         andi    t5, t4, SPRITE_FLAG_ENABLE
         beqz    t5, latch_part_next
         andi    t5, t4, SPRITE_FLAG_BEHIND_TEXT
@@ -564,8 +571,8 @@ code @at ? {
 
     latch_live_mode:
         li      s10, vram::sprite_oam
-        addi    t0, s5, CMD_BEHIND_LIST_OFF
-        addi    t1, s5, CMD_FRONT_LIST_OFF
+        addi    t0, s5, @offsetof(Core1State, behind_list)
+        addi    t1, s5, @offsetof(Core1State, front_list)
         li      t2, (SPRITE_OAM_COUNT - 1) * SPRITE_OAM_STRIDE
     latch_live_loop:
         sb      t2, 0(t0)
@@ -581,11 +588,11 @@ code @at ? {
     latch_apply_sprite_disables:
         andi    t0, t6, VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT
         beqz    t0, latch_chk_front
-        sb      t3, CMD_BEHIND_LIST_OFF(s5)
+        sb      t3, @offsetof(Core1State, behind_list)(s5)
     latch_chk_front:
         andi    t0, t6, VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT
         beqz    t0, latch_ret
-        sb      t3, CMD_FRONT_LIST_OFF(s5)
+        sb      t3, @offsetof(Core1State, front_list)(s5)
     latch_ret:
         ret
 
@@ -600,7 +607,7 @@ code @at ? {
 
         li      a6, SPRITE_HEIGHT
         li      a7, SPRITE_PAT_COUNT
-        addi    t2, s5, CMD_BEHIND_LIST_OFF
+        addi    t2, s5, @offsetof(Core1State, behind_list)
         li      t1, 0
         bne     a3, t2, spr_list_loop
         li      t1, SPRITE_FLAG_BEHIND_TEXT
@@ -614,22 +621,22 @@ code @at ? {
         beq     t2, t3, spr_list_done
         add     a4, a2, t2
 
-        lbu     t0, SPRITE_OAM_OFF_FLAGS(a4)
+        lbu     t0, @offsetof(SpriteOam, flags)(a4)
         andi    t1, t0, (SPRITE_FLAG_ENABLE | SPRITE_FLAG_BEHIND_TEXT)
         lw      t2, 4(sp)
         bne     t1, t2, spr_next_slot
 
-        lh      t1, SPRITE_OAM_OFF_Y(a4)
+        lh      t1, @offsetof(SpriteOam, y)(a4)
         sub     t1, a0, t1
         bgeu    t1, a6, spr_next_slot
 
-        lh      t2, SPRITE_OAM_OFF_X(a4)
+        lh      t2, @offsetof(SpriteOam, x)(a4)
         li      t3, -15
         blt     t2, t3, spr_next_slot
         li      t3, VIDEO_WIDTH
         bge     t2, t3, spr_next_slot
 
-        lbu     t3, SPRITE_OAM_OFF_PAT(a4)
+        lbu     t3, @offsetof(SpriteOam, pat)(a4)
         bgeu    t3, a7, spr_next_slot
 
         andi    t4, t0, SPRITE_FLAG_VFLIP
@@ -640,8 +647,8 @@ code @at ? {
         slli    t1, t1, 1
         add     t3, t3, t1
         add     t3, s11, t3
-        lhu     t4, SPRITE_PAT_PIXEL_OFF(t3)
-        lhu     t5, SPRITE_PAT_MASK_OFF(t3)
+        lhu     t4, @offsetof(SpritePat, pixels)(t3)
+        lhu     t5, @offsetof(SpritePat, mask)(t3)
 
         andi    t1, t0, SPRITE_FLAG_HFLIP
         beqz    t1, spr_clip_x
