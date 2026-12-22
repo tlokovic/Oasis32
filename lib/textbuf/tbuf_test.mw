@@ -1,0 +1,506 @@
+// ============================================================================
+// Oasis32 Text Buffer Library — Layer 2b (`textbuf.mw`) Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `lib/textbuf/src/tbuf_test.S`:
+//   1. tbuf_init (NULL / hist_cap=0 / normal), tbuf_clear, tbuf_load_append,
+//      tbuf_free, tbuf_peek_chunk, empty undo/redo & lone/implicit checkpoint
+//   2. Three batches (single-char, compound replace, char swap) + full
+//      Undo -> Redo round-trip with exact out_curspos verification
+//   3. Idempotent in-place checkpoint update, trailing checkpoint skip, and
+//      Redo clearing on new edit
+//   4. Atomic TBUF_ERR_NO_SPACE on text slab (leaves Redo & document untouched)
+//   5. Multi-chunk (> 64 B) OP_INS_RANGE streaming replay on Undo/Redo (80 B)
+//   6. Oversized-batch escape hatch (32 B ring: Undo succeeds, Redo cleared;
+//      Doing-mode 30 B delete succeeds, Undo cleared)
+//   7. Tiny-ring (48 B) far-end whole-batch eviction + Undo/Redo round-trip
+//   8. 16-byte buffer canaries around text_slab, hist_slab, and read_buf
+// ============================================================================
+
+bios @import "bios.mw"
+th   @import "test_harness/src/test_harness.mw"
+tb   @import "textbuf/textbuf.mw"
+
+@const TB_TEXT_CAP = 128
+@const TB_HIST_CAP = 256
+
+bss @at ? {
+    @align 4
+    tb_ctx: @fill tb::TBUF_SIZE, 0
+
+    tb_text_slab {
+        @inst th::guarded_buf(TB_TEXT_CAP)
+    }
+    tb_hist_slab {
+        @inst th::guarded_buf(TB_HIST_CAP)
+    }
+    tb_read_buf {
+        @inst th::guarded_buf(TB_TEXT_CAP + 1)
+    }
+}
+
+code @at ? {
+    @fn assert_ptr_null(p: *u8, label: *u8) {
+        if p != null {
+            th::test_fail(label, ptr_to_u32(p), 0);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Local helper: tb_assert_doc(buf, expected, label)
+    //   Checks tbuf_len == strlen(expected) and tbuf_read matches byte-for-byte.
+    // ------------------------------------------------------------------------
+    @fn tb_assert_doc(buf: *tb::TextBuf, expected: *u8, label: *u8) {
+        let exp_len: u32 = 0;
+        while expected[exp_len] != 0 {
+            exp_len += 1;
+        }
+
+        th::assert_eq_u32(tb::tbuf_len(buf), exp_len, "tbuf: doc len mismatch");
+
+        let rbuf: *u8 = bitcast(*u8, bss::tb_read_buf::data);
+        let rd: i32 = tb::tbuf_read(buf, 0, rbuf, TB_TEXT_CAP);
+        th::assert_eq_i32(rd, bitcast(i32, exp_len), "tbuf: doc read len mismatch");
+
+        rbuf[exp_len] = 0;
+        th::test_assert_streq(rbuf, expected, label);
+    }
+
+    // ------------------------------------------------------------------------
+    // Public Tier 1 Entry Point: run()
+    // ------------------------------------------------------------------------
+    @fn run() {
+        let buf: *tb::TextBuf = bitcast(*tb::TextBuf, bss::tb_ctx);
+        let text_slab: *u8 = bitcast(*u8, bss::tb_text_slab::data);
+        let hist_slab: *u8 = bitcast(*u8, bss::tb_hist_slab::data);
+        let rbuf: *u8 = bitcast(*u8, bss::tb_read_buf::data);
+
+        let cur_out: u32 = 0;
+        let pk_ptr: *u8 = null;
+
+        // Init buffer canaries
+        th::test_canary_init(text_slab, TB_TEXT_CAP);
+        th::test_canary_init(hist_slab, TB_HIST_CAP);
+        th::test_canary_init(rbuf, TB_TEXT_CAP + 1);
+
+        // --------------------------------------------------------------------
+        // 1. Init error/zero-cap, streaming load_append, free/peek_chunk/clear,
+        //    empty undo/redo & lone/implicit checkpoint
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            tb::tbuf_init(null, text_slab, TB_TEXT_CAP, hist_slab, TB_HIST_CAP),
+            bios::ERR_INVALID_ARG,
+            "tbuf: init(NULL)",
+        );
+        th::assert_eq_i32(
+            tb::tbuf_init(buf, null, 16, hist_slab, TB_HIST_CAP),
+            bios::ERR_INVALID_ARG,
+            "tbuf: init(NULL txt)",
+        );
+
+        // hist_cap == 0 is valid (undo/redo disabled cleanly)
+        th::assert_eq_i32(
+            tb::tbuf_init(buf, text_slab, TB_TEXT_CAP, null, 0),
+            bios::ERR_OK,
+            "tbuf: init(hist_cap=0)",
+        );
+        th::assert_eq_i32(
+            tb::tbuf_insert_byte(buf, 0, 'Z'),
+            bios::ERR_OK,
+            "tbuf: h0 insert",
+        );
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 0, "tbuf: h0 can_undo==0");
+
+        // Normal init
+        th::assert_eq_i32(
+            tb::tbuf_init(buf, text_slab, TB_TEXT_CAP, hist_slab, TB_HIST_CAP),
+            bios::ERR_OK,
+            "tbuf: init ok",
+        );
+        th::assert_eq_u32(tb::tbuf_free(buf), TB_TEXT_CAP, "tbuf: free after init");
+
+        th::assert_eq_i32(
+            tb::tbuf_load_append(buf, "Hello", 5),
+            bios::ERR_OK,
+            "tbuf: load_append 1",
+        );
+        th::assert_eq_i32(
+            tb::tbuf_load_append(buf, " World", 6),
+            bios::ERR_OK,
+            "tbuf: load_append 2",
+        );
+        th::assert_eq_u32(
+            tb::tbuf_free(buf),
+            TB_TEXT_CAP - 11,
+            "tbuf: free after load",
+        );
+
+        // tbuf_peek_chunk at 0 and EOF
+        th::assert_eq_i32(
+            tb::tbuf_peek_chunk(buf, 0, &pk_ptr),
+            11,
+            "tbuf: peek_chunk len",
+        );
+        th::assert_eq_u32(zext(u32, pk_ptr[0]), 'H', "tbuf: peek_chunk[0]");
+        th::assert_eq_u32(zext(u32, pk_ptr[10]), 'd', "tbuf: peek_chunk[10]");
+
+        th::assert_eq_i32(
+            tb::tbuf_peek_chunk(buf, 11, &pk_ptr),
+            0,
+            "tbuf: peek_chunk EOF",
+        );
+        assert_ptr_null(pk_ptr, "tbuf: peek_chunk EOF ptr");
+
+        tb_assert_doc(buf, "Hello World", "tbuf: loaded doc");
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 0, "tbuf: can_undo==0 after load");
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 0, "tbuf: can_redo==0 after load");
+
+        // Empty undo & empty redo preserve cur_pos in out_curspos
+        th::assert_eq_i32(
+            tb::tbuf_undo(buf, 7, &cur_out),
+            tb::TBUF_UNDO_EMPTY,
+            "tbuf: undo empty status",
+        );
+        th::assert_eq_u32(cur_out, 7, "tbuf: undo empty cur_pos");
+
+        th::assert_eq_i32(
+            tb::tbuf_redo(buf, 9, &cur_out),
+            tb::TBUF_UNDO_EMPTY,
+            "tbuf: redo empty status",
+        );
+        th::assert_eq_u32(cur_out, 9, "tbuf: redo empty cur_pos");
+
+        // Lone checkpoint on empty Undo: still not undoable
+        tb::tbuf_checkpoint(buf, 4);
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 0, "tbuf: lone cp can_undo==0");
+        th::assert_eq_i32(
+            tb::tbuf_undo(buf, 6, &cur_out),
+            tb::TBUF_UNDO_EMPTY,
+            "tbuf: lone cp undo empty",
+        );
+        th::assert_eq_u32(cur_out, 6, "tbuf: lone cp cur_pos");
+
+        // Implicit checkpoint + tbuf_clear resets len, free, and history
+        th::assert_eq_i32(
+            tb::tbuf_insert_byte(buf, 0, '!'),
+            bios::ERR_OK,
+            "tbuf: implicit cp ins",
+        );
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 1, "tbuf: implicit cp can_undo");
+        th::assert_eq_i32(
+            tb::tbuf_undo(buf, 1, null),
+            bios::ERR_OK,
+            "tbuf: implicit cp undo",
+        );
+        tb::tbuf_clear(buf);
+        th::assert_eq_u32(tb::tbuf_len(buf), 0, "tbuf: clear len==0");
+        th::assert_eq_u32(tb::tbuf_free(buf), TB_TEXT_CAP, "tbuf: clear free==cap");
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 0, "tbuf: clear can_undo==0");
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 0, "tbuf: clear can_redo==0");
+
+        // Reload "Hello World" for Section 2
+        th::assert_eq_i32(
+            tb::tbuf_load_append(buf, "Hello World", 11),
+            bios::ERR_OK,
+            "tbuf: reload Hello World",
+        );
+
+        // --------------------------------------------------------------------
+        // 2. Three batches (single-char, compound replace, char swap) + full
+        //    Undo -> Redo round-trip with exact out_curspos verification
+        // --------------------------------------------------------------------
+        // Batch 1 (cur=5): insert ',' -> "Hello, World"
+        tb::tbuf_checkpoint(buf, 5);
+        th::assert_eq_i32(
+            tb::tbuf_insert_byte(buf, 5, ','),
+            bios::ERR_OK,
+            "tbuf: b1 insert_byte",
+        );
+
+        // Batch 2 (cur=12): replace "World" with "Oasis32" -> "Hello, Oasis32"
+        tb::tbuf_checkpoint(buf, 12);
+        th::assert_eq_i32(tb::tbuf_delete(buf, 7, 5), bios::ERR_OK, "tbuf: b2 delete");
+        th::assert_eq_i32(
+            tb::tbuf_insert(buf, 7, "Oasis32", 7),
+            bios::ERR_OK,
+            "tbuf: b2 insert",
+        );
+
+        // Batch 3 (cur=0): delete 'H', insert 'h' -> "hello, Oasis32"
+        tb::tbuf_checkpoint(buf, 0);
+        th::assert_eq_i32(tb::tbuf_delete(buf, 0, 1), bios::ERR_OK, "tbuf: b3 delete");
+        th::assert_eq_i32(
+            tb::tbuf_insert_byte(buf, 0, 'h'),
+            bios::ERR_OK,
+            "tbuf: b3 insert_byte",
+        );
+
+        tb_assert_doc(buf, "hello, Oasis32", "tbuf: doc s3");
+
+        // Undo Batch 3 (pass cur=1) -> out_curspos=0, doc="Hello, Oasis32"
+        th::assert_eq_i32(tb::tbuf_undo(buf, 1, &cur_out), bios::ERR_OK, "tbuf: undo b3 ok");
+        th::assert_eq_u32(cur_out, 0, "tbuf: undo b3 curspos");
+        tb_assert_doc(buf, "Hello, Oasis32", "tbuf: doc after undo b3");
+
+        // Undo Batch 2 (pass cur=0) -> out_curspos=12, doc="Hello, World"
+        th::assert_eq_i32(tb::tbuf_undo(buf, 0, &cur_out), bios::ERR_OK, "tbuf: undo b2 ok");
+        th::assert_eq_u32(cur_out, 12, "tbuf: undo b2 curspos");
+        tb_assert_doc(buf, "Hello, World", "tbuf: doc after undo b2");
+
+        // Undo Batch 1 (pass cur=12) -> out_curspos=5, doc="Hello World"
+        th::assert_eq_i32(tb::tbuf_undo(buf, 12, &cur_out), bios::ERR_OK, "tbuf: undo b1 ok");
+        th::assert_eq_u32(cur_out, 5, "tbuf: undo b1 curspos");
+        tb_assert_doc(buf, "Hello World", "tbuf: doc after undo b1");
+
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 0, "tbuf: can_undo==0");
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 1, "tbuf: can_redo==1");
+
+        // Redo Batch 1 (pass cur=5) -> out_curspos=12, doc="Hello, World"
+        th::assert_eq_i32(tb::tbuf_redo(buf, 5, &cur_out), bios::ERR_OK, "tbuf: redo b1 ok");
+        th::assert_eq_u32(cur_out, 12, "tbuf: redo b1 curspos");
+        tb_assert_doc(buf, "Hello, World", "tbuf: doc after redo b1");
+
+        // Redo Batch 2 (pass cur=12) -> out_curspos=0, doc="Hello, Oasis32"
+        th::assert_eq_i32(tb::tbuf_redo(buf, 12, &cur_out), bios::ERR_OK, "tbuf: redo b2 ok");
+        th::assert_eq_u32(cur_out, 0, "tbuf: redo b2 curspos");
+        tb_assert_doc(buf, "Hello, Oasis32", "tbuf: doc after redo b2");
+
+        // Redo Batch 3 (pass cur=0) -> out_curspos=1, doc="hello, Oasis32"
+        th::assert_eq_i32(tb::tbuf_redo(buf, 0, &cur_out), bios::ERR_OK, "tbuf: redo b3 ok");
+        th::assert_eq_u32(cur_out, 1, "tbuf: redo b3 curspos");
+        tb_assert_doc(buf, "hello, Oasis32", "tbuf: doc after redo b3");
+
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 0, "tbuf: can_redo==0");
+
+        // --------------------------------------------------------------------
+        // 3. Idempotent in-place checkpoint update, trailing checkpoint skip,
+        //    and Redo clearing on new edit
+        // --------------------------------------------------------------------
+        // Update 99 -> 77 in place, perform an edit, and observe out_curspos == 77
+        tb::tbuf_checkpoint(buf, 99);
+        tb::tbuf_checkpoint(buf, 77);
+        th::assert_eq_i32(
+            tb::tbuf_insert_byte(buf, 0, '?'),
+            bios::ERR_OK,
+            "tbuf: cp77 ins",
+        );
+        th::assert_eq_i32(
+            tb::tbuf_undo(buf, 1, &cur_out),
+            bios::ERR_OK,
+            "tbuf: cp77 undo ok",
+        );
+        th::assert_eq_u32(cur_out, 77, "tbuf: cp77 undo pos==77");
+
+        // Empty trailing checkpoint skipping (CP(88) with no edit)
+        tb::tbuf_checkpoint(buf, 88);
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 1, "tbuf: trailing cp can_undo");
+
+        // Undo skips empty trailing CP(88) and undoes Batch 3 -> "Hello, Oasis32"
+        th::assert_eq_i32(
+            tb::tbuf_undo(buf, 1, &cur_out),
+            bios::ERR_OK,
+            "tbuf: trailing cp undo ok",
+        );
+        th::assert_eq_u32(cur_out, 0, "tbuf: trailing cp undo pos");
+        tb_assert_doc(buf, "Hello, Oasis32", "tbuf: trailing cp doc");
+
+        // New edit clears Redo
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 1, "tbuf: can_redo==1 pre-edit");
+        th::assert_eq_i32(
+            tb::tbuf_insert_byte(buf, 0, '!'),
+            bios::ERR_OK,
+            "tbuf: new edit ok",
+        );
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 0, "tbuf: can_redo==0 post-edit");
+
+        // --------------------------------------------------------------------
+        // 4. Atomic -ENOSPC on text slab (must NOT touch Redo or document)
+        // --------------------------------------------------------------------
+        tb::tbuf_init(buf, text_slab, 4, hist_slab, TB_HIST_CAP);
+
+        tb::tbuf_checkpoint(buf, 0);
+        th::assert_eq_i32(
+            tb::tbuf_insert(buf, 0, "ABCD", 4),
+            bios::ERR_OK,
+            "tbuf: nospc fill",
+        );
+
+        // Delete 1 byte then undo so slab is full (len=4) AND Redo is non-empty
+        tb::tbuf_checkpoint(buf, 4);
+        tb::tbuf_delete(buf, 3, 1);
+        th::assert_eq_i32(tb::tbuf_undo(buf, 3, &cur_out), bios::ERR_OK, "tbuf: nospc undo");
+
+        // Now slab is full (len=4) AND Redo is non-empty: insert_byte & insert fail atomically
+        th::assert_eq_i32(
+            tb::tbuf_insert_byte(buf, 0, 'X'),
+            tb::TBUF_ERR_NO_SPACE,
+            "tbuf: nospc atomic err",
+        );
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 1, "tbuf: nospc keeps redo");
+
+        th::assert_eq_i32(
+            tb::tbuf_insert(buf, 0, "Hello", 2),
+            tb::TBUF_ERR_NO_SPACE,
+            "tbuf: nospc insert err",
+        );
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 1, "tbuf: nospc insert keeps redo");
+        tb_assert_doc(buf, "ABCD", "tbuf: nospc doc unchanged");
+
+        // --------------------------------------------------------------------
+        // 5. Multi-chunk (> 64 B) OP_INS_RANGE replay on Undo/Redo (80-byte delete)
+        // --------------------------------------------------------------------
+        tb::tbuf_init(buf, text_slab, TB_TEXT_CAP, hist_slab, TB_HIST_CAP);
+
+        // Fill rbuf[0..90) with deterministic pattern, load into tbuf
+        for let i: u32 = 0; i < 90; i += 1 {
+            rbuf[i] = trunc(u8, (i & 0x3F) + 0x21);
+        }
+
+        th::assert_eq_i32(
+            tb::tbuf_load_append(buf, rbuf, 90),
+            bios::ERR_OK,
+            "tbuf: big load 90B",
+        );
+
+        tb::tbuf_checkpoint(buf, 5);
+        th::assert_eq_i32(
+            tb::tbuf_delete(buf, 5, 80),
+            bios::ERR_OK,
+            "tbuf: big del 80B",
+        );
+        th::assert_eq_u32(tb::tbuf_len(buf), 10, "tbuf: big len==10");
+
+        // Undo replays 80-byte OP_INS_RANGE in 64 B + 16 B chunks
+        th::assert_eq_i32(
+            tb::tbuf_undo(buf, 5, &cur_out),
+            bios::ERR_OK,
+            "tbuf: big undo 80B",
+        );
+        th::assert_eq_u32(cur_out, 5, "tbuf: big undo pos");
+        th::assert_eq_u32(tb::tbuf_len(buf), 90, "tbuf: big len==90");
+
+        // Verify all 90 bytes restored identically (including chunk boundary byte 69)
+        th::assert_eq_i32(
+            tb::tbuf_read(buf, 0, rbuf, 90),
+            90,
+            "tbuf: big read 90B",
+        );
+        for let i: u32 = 0; i < 90; i += 1 {
+            let exp: u32 = (i & 0x3F) + 0x21;
+            th::assert_eq_u32(zext(u32, rbuf[i]), exp, "tbuf: big full-doc byte");
+        }
+
+        // Redo deletes the 80 bytes again
+        th::assert_eq_i32(
+            tb::tbuf_redo(buf, 5, &cur_out),
+            bios::ERR_OK,
+            "tbuf: big redo 80B",
+        );
+        th::assert_eq_u32(tb::tbuf_len(buf), 10, "tbuf: big redo len==10");
+
+        // --------------------------------------------------------------------
+        // 6. Oversized-batch escape hatch (tiny 32-byte history ring)
+        //    Paste 30 bytes -> OP_DEL_RANGE (8 B) fits in 32 B ring!
+        //    Undo succeeds (restores empty doc!), but 40 B OP_INS_RANGE can't fit
+        //    in Redo -> can_redo == 0 cleanly!
+        // --------------------------------------------------------------------
+        tb::tbuf_init(buf, text_slab, TB_TEXT_CAP, hist_slab, 32);
+
+        tb::tbuf_checkpoint(buf, 0);
+        th::assert_eq_i32(
+            tb::tbuf_insert(buf, 0, rbuf, 30),
+            bios::ERR_OK,
+            "tbuf: oversized ins30",
+        );
+
+        th::assert_eq_i32(
+            tb::tbuf_undo(buf, 30, &cur_out),
+            bios::ERR_OK,
+            "tbuf: oversized undo ok",
+        );
+        th::assert_eq_u32(cur_out, 0, "tbuf: oversized undo pos");
+        th::assert_eq_u32(tb::tbuf_len(buf), 0, "tbuf: oversized len==0");
+        th::assert_eq_u32(tb::tbuf_can_redo(buf), 0, "tbuf: oversized can_redo==0");
+
+        // 6b. Oversized Doing-mode tbuf_delete (delete 30 B in 32 B hist ring):
+        //     delete succeeds on document, history gracefully yields can_undo==0
+        th::assert_eq_i32(
+            tb::tbuf_load_append(buf, rbuf, 30),
+            bios::ERR_OK,
+            "tbuf: ovdel load 30B",
+        );
+        tb::tbuf_checkpoint(buf, 0);
+        th::assert_eq_i32(
+            tb::tbuf_delete(buf, 0, 30),
+            bios::ERR_OK,
+            "tbuf: ovdel delete 30B",
+        );
+        th::assert_eq_u32(tb::tbuf_len(buf), 0, "tbuf: ovdel len==0");
+        th::assert_eq_u32(tb::tbuf_can_undo(buf), 0, "tbuf: ovdel can_undo==0");
+
+        // --------------------------------------------------------------------
+        // 7. Tiny-ring (48 B) far-end eviction + Undo/Redo round-trip over
+        //    surviving batches (asserts monotonic eviction 1 <= cnt < 6)
+        // --------------------------------------------------------------------
+        tb::tbuf_init(buf, text_slab, TB_TEXT_CAP, hist_slab, 48);
+
+        // Push 6 batches: append 'A'..'F' with cur_pos = 0..5
+        for let i: u32 = 0; i < 6; i += 1 {
+            tb::tbuf_checkpoint(buf, i);
+            th::assert_eq_i32(
+                tb::tbuf_insert_byte(buf, i, trunc(u8, i + 'A')),
+                bios::ERR_OK,
+                "tbuf: evict push ok",
+            );
+        }
+
+        // Undo until TBUF_UNDO_EMPTY: assert monotonic cur_pos (5,4,...) and 1 <= cnt < 6
+        let exp_pos: u32 = 6;
+        let undo_cnt: u32 = 0;
+        loop {
+            let rc: i32 = tb::tbuf_undo(buf, exp_pos, &cur_out);
+            if rc == tb::TBUF_UNDO_EMPTY {
+                break;
+            }
+            th::assert_eq_i32(rc, bios::ERR_OK, "tbuf: evict undo ok");
+            exp_pos -= 1;
+            th::assert_eq_u32(cur_out, exp_pos, "tbuf: evict undo pos");
+            undo_cnt += 1;
+        }
+
+        if undo_cnt == 0 {
+            th::test_fail("tbuf: evict undo_cnt>0", undo_cnt, 1);
+        }
+        if undo_cnt >= 6 {
+            th::test_fail("tbuf: evict undo_cnt<6", undo_cnt, 5);
+        }
+        th::assert_eq_u32(tb::tbuf_len(buf), exp_pos, "tbuf: evict len matches");
+
+        // Redo until TBUF_UNDO_EMPTY (must NOT mask negative errors)
+        let redo_cnt: u32 = 0;
+        loop {
+            let rc: i32 = tb::tbuf_redo(buf, exp_pos, &cur_out);
+            if rc == tb::TBUF_UNDO_EMPTY {
+                break;
+            }
+            th::assert_eq_i32(rc, bios::ERR_OK, "tbuf: evict redo ok");
+            redo_cnt += 1;
+        }
+        th::assert_eq_u32(redo_cnt, undo_cnt, "tbuf: evict redo count");
+        tb_assert_doc(buf, "ABCDEF", "tbuf: evict doc ABCDEF");
+
+        // --------------------------------------------------------------------
+        // 8. Verify all buffer canaries intact
+        // --------------------------------------------------------------------
+        th::test_canary_check(text_slab, TB_TEXT_CAP, "tbuf: text_slab canary");
+        th::test_canary_check(hist_slab, TB_HIST_CAP, "tbuf: hist_slab canary");
+        th::test_canary_check(rbuf, TB_TEXT_CAP + 1, "tbuf: read_buf canary");
+
+        th::test_pass("Tier 1 (textbuf/tbuf): undo/redo, curspos, >64B stream, evict");
+    }
+}
+
+@use code::run

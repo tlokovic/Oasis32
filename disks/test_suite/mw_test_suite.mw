@@ -30,6 +30,12 @@ pack         @import "pack/pack.mw"
 pack_test    @import "pack/pack_test.mw"
 draw         @import "draw/draw.mw"
 draw_test    @import "draw/draw_test.mw"
+gapbuf       @import "textbuf/gapbuf.mw"
+gapbuf_test  @import "textbuf/gapbuf_test.mw"
+opring       @import "textbuf/opring.mw"
+opring_test  @import "textbuf/opring_test.mw"
+textbuf      @import "textbuf/textbuf.mw"
+tbuf_test    @import "textbuf/tbuf_test.mw"
 
 @const TEST_SUITE_SIG_LEN = 16
 
@@ -84,6 +90,9 @@ main @at ? {
         call    font_test::run
         call    pack_test::run
         call    draw_test::run
+        call    gapbuf_test::run
+        call    opring_test::run
+        call    tbuf_test::run
 
         // --------------------------------------------------------------------
         // Tier 2 / 3: Hardware & DOS integration tests (LBA-0 safety-gated)
@@ -244,6 +253,18 @@ app @at bios::user_ram::start {
     @align 4
     @place draw_test::code
     @align 4
+    @place gapbuf::code
+    @align 4
+    @place gapbuf_test::code
+    @align 4
+    @place opring::code
+    @align 4
+    @place opring_test::code
+    @align 4
+    @place textbuf::code
+    @align 4
+    @place tbuf_test::code
+    @align 4
 }
 
 // Virtual BSS region immediately following emitted payload (zeroed at startup)
@@ -266,6 +287,12 @@ ram_bss @at app::end..bios::user_ram::end {
     @place pack_test::bss
     @align 4
     @place draw_test::bss
+    @align 4
+    @place gapbuf_test::bss
+    @align 4
+    @place opring_test::bss
+    @align 4
+    @place tbuf_test::bss
     @align 4
 }
 

@@ -75,6 +75,24 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("lib/draw/draw.mw",),
         max_steps=5_000_000,
     ),
+    SuiteSpec(
+        name="gapbuf",
+        test_file="lib/textbuf/gapbuf_test.mw",
+        deps=("lib/textbuf/gapbuf.mw",),
+        max_steps=3_000_000,
+    ),
+    SuiteSpec(
+        name="opring",
+        test_file="lib/textbuf/opring_test.mw",
+        deps=("lib/textbuf/opring.mw",),
+        max_steps=3_000_000,
+    ),
+    SuiteSpec(
+        name="tbuf",
+        test_file="lib/textbuf/tbuf_test.mw",
+        deps=("lib/textbuf/gapbuf.mw", "lib/textbuf/opring.mw", "lib/textbuf/textbuf.mw"),
+        max_steps=3_000_000,
+    ),
 )
 
 

@@ -1,0 +1,530 @@
+// ============================================================================
+// Oasis32 Text Buffer Library — Layer 1 (`gapbuf.mw`) Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `lib/textbuf/src/gapbuf_test.S`:
+//   1. gapbuf_init (NULL / cap=0 / normal) & gapbuf_clear
+//   2. gapbuf_len, gapbuf_free, gapbuf_byte_at, gapbuf_read, gapbuf_peek_chunk,
+//      gapbuf_move_gap
+//   3. gapbuf_insert_byte, gapbuf_insert, gapbuf_delete (fast & general paths)
+//   4. Overlapping left/right gap moves with 1-byte and 0-byte gaps
+//   5. Overflow-safe bounds checks & atomic TBUF_ERR_NO_SPACE failure
+//   6. 250-step deterministic xorshift32 PRNG fuzz against a flat-array oracle
+//   7. 16-byte buffer canaries around slab, read_buf, and oracle
+// ============================================================================
+
+bios @import "bios.mw"
+th   @import "test_harness/src/test_harness.mw"
+gb   @import "textbuf/gapbuf.mw"
+
+@const GB_TEST_CAP   = 64
+@const GB_FUZZ_ITERS = 250
+
+bss @at ? {
+    @align 4
+    gb_ctx:     @fill gb::GAPBUF_SIZE, 0
+    gb_tmp_src: @fill 16, 0
+
+    gb_slab {
+        @inst th::guarded_buf(GB_TEST_CAP)
+    }
+    gb_read_buf {
+        @inst th::guarded_buf(GB_TEST_CAP)
+    }
+    gb_oracle {
+        @inst th::guarded_buf(GB_TEST_CAP)
+    }
+}
+
+code @at ? {
+    @fn assert_ptr_null(p: *u8, label: *u8) {
+        if p != null {
+            th::test_fail(label, ptr_to_u32(p), 0);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Local helper: verify_matches_oracle(ctx, oracle, exp_len, cap)
+    //
+    // Asserts:
+    //   1. gapbuf_len(ctx) == exp_len
+    //   2. gapbuf_free(ctx) == cap - exp_len
+    //   3. gapbuf_read(ctx, 0, gb_read_buf, GB_TEST_CAP) == exp_len and
+    //      matches oracle byte-for-byte
+    //   4. gapbuf_peek_chunk traversal reconstructs oracle byte-for-byte in
+    //      <= 2 chunks and writes null to out_ptr at EOF
+    // ------------------------------------------------------------------------
+    @fn verify_matches_oracle(
+        ctx: *gb::GapBuf,
+        oracle: *u8,
+        exp_len: u32,
+        cap: u32,
+    ) {
+        // 1. Check len
+        th::assert_eq_u32(gb::gapbuf_len(ctx), exp_len, "gapbuf: oracle len mismatch");
+
+        // 2. Check free == cap - exp_len
+        th::assert_eq_u32(gb::gapbuf_free(ctx), cap - exp_len, "gapbuf: oracle free mismatch");
+
+        // 3. Check gapbuf_read(0, gb_read_buf, GB_TEST_CAP)
+        let rbuf: *u8 = bitcast(*u8, bss::gb_read_buf::data);
+        let rd: i32 = gb::gapbuf_read(ctx, 0, rbuf, GB_TEST_CAP);
+        th::assert_eq_i32(rd, bitcast(i32, exp_len), "gapbuf: oracle read len mismatch");
+
+        for let i: u32 = 0; i < exp_len; i += 1 {
+            th::assert_eq_u32(
+                zext(u32, rbuf[i]),
+                zext(u32, oracle[i]),
+                "gapbuf: oracle read byte mismatch",
+            );
+        }
+
+        // 4. Check gapbuf_peek_chunk loop from pos=0 to EOF (at most 2 chunks)
+        let pos: u32 = 0;
+        let chunk_count: u32 = 0;
+        let cptr: *u8 = null;
+        loop {
+            let clen_i: i32 = gb::gapbuf_peek_chunk(ctx, pos, &cptr);
+            if clen_i == 0 {
+                break;
+            }
+            if clen_i < 0 {
+                th::test_fail("gapbuf: oracle peek_chunk err", bitcast(u32, clen_i), 0);
+            }
+            let clen: u32 = bitcast(u32, clen_i);
+            chunk_count += 1;
+            for let i: u32 = 0; i < clen; i += 1 {
+                th::assert_eq_u32(
+                    zext(u32, cptr[i]),
+                    zext(u32, oracle[pos + i]),
+                    "gapbuf: oracle peek_chunk byte mismatch",
+                );
+            }
+            pos += clen;
+        }
+
+        assert_ptr_null(cptr, "gapbuf: oracle peek_chunk EOF ptr");
+        th::assert_eq_u32(pos, exp_len, "gapbuf: oracle peek_chunk total len");
+        if chunk_count > 2 {
+            th::test_fail("gapbuf: oracle peek_chunk <=2 chunks", chunk_count, 2);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Public Tier 1 Entry Point: run()
+    // ------------------------------------------------------------------------
+    @fn run() {
+        let slab: *u8 = bitcast(*u8, bss::gb_slab::data);
+        let rbuf: *u8 = bitcast(*u8, bss::gb_read_buf::data);
+        let oracle: *u8 = bitcast(*u8, bss::gb_oracle::data);
+        let tmp_src: *u8 = bitcast(*u8, bss::gb_tmp_src);
+        let ctx: *gb::GapBuf = bitcast(*gb::GapBuf, bss::gb_ctx);
+
+        // Initialize buffer canaries
+        th::test_canary_init(slab, GB_TEST_CAP);
+        th::test_canary_init(rbuf, GB_TEST_CAP);
+        th::test_canary_init(oracle, GB_TEST_CAP);
+
+        // --------------------------------------------------------------------
+        // 1. gapbuf_init error cases & cap == 0
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            gb::gapbuf_init(null, slab, GB_TEST_CAP),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: init(NULL gb)",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_init(ctx, null, 16),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: init(NULL mem, cap>0)",
+        );
+
+        // cap == 0 with slab == null is valid
+        th::assert_eq_i32(
+            gb::gapbuf_init(ctx, null, 0),
+            bios::ERR_OK,
+            "gapbuf: init(cap=0)",
+        );
+        th::assert_eq_u32(gb::gapbuf_len(ctx), 0, "gapbuf: cap=0 len");
+        th::assert_eq_u32(gb::gapbuf_free(ctx), 0, "gapbuf: cap=0 free");
+        th::assert_eq_i32(
+            gb::gapbuf_insert_byte(ctx, 0, 'x'),
+            gb::TBUF_ERR_NO_SPACE,
+            "gapbuf: cap=0 insert_byte",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_byte_at(ctx, 0),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: cap=0 byte_at",
+        );
+
+        let pk_ptr: *u8 = slab;
+        th::assert_eq_i32(
+            gb::gapbuf_peek_chunk(ctx, 0, &pk_ptr),
+            0,
+            "gapbuf: cap=0 peek_chunk(0)",
+        );
+        assert_ptr_null(pk_ptr, "gapbuf: cap=0 peek_chunk(0) ptr");
+
+        pk_ptr = slab;
+        th::assert_eq_i32(
+            gb::gapbuf_peek_chunk(ctx, 1, &pk_ptr),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: cap=0 peek_chunk(1)",
+        );
+        assert_ptr_null(pk_ptr, "gapbuf: cap=0 peek_chunk(1) ptr");
+
+        // out_ptr == null is permitted
+        th::assert_eq_i32(
+            gb::gapbuf_peek_chunk(ctx, 0, null),
+            0,
+            "gapbuf: cap=0 peek_chunk NULL out",
+        );
+
+        // --------------------------------------------------------------------
+        // 2. Basic insert, insert_byte, byte_at, read (split & clamped),
+        //    peek_chunk, move_gap
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            gb::gapbuf_init(ctx, slab, GB_TEST_CAP),
+            bios::ERR_OK,
+            "gapbuf: init ok",
+        );
+
+        // Insert "Hello" at 0
+        th::assert_eq_i32(
+            gb::gapbuf_insert(ctx, 0, "Hello", 5),
+            bios::ERR_OK,
+            "gapbuf: insert Hello",
+        );
+
+        // Append " World" at 5 -> "Hello World"
+        th::assert_eq_i32(
+            gb::gapbuf_insert(ctx, 5, " World", 6),
+            bios::ERR_OK,
+            "gapbuf: insert World",
+        );
+
+        // Insert ',' at 5 (moves gap left!) -> "Hello, World"
+        th::assert_eq_i32(
+            gb::gapbuf_insert_byte(ctx, 5, ','),
+            bios::ERR_OK,
+            "gapbuf: insert_byte comma",
+        );
+
+        verify_matches_oracle(ctx, "Hello, World", 12, GB_TEST_CAP);
+
+        // byte_at before gap ('H'), at comma (','), after gap ('W', 'd'), OOB
+        th::assert_eq_i32(gb::gapbuf_byte_at(ctx, 0), 'H', "gapbuf: byte_at(0)");
+        th::assert_eq_i32(gb::gapbuf_byte_at(ctx, 5), ',', "gapbuf: byte_at(5)");
+        th::assert_eq_i32(gb::gapbuf_byte_at(ctx, 7), 'W', "gapbuf: byte_at(7)");
+        th::assert_eq_i32(gb::gapbuf_byte_at(ctx, 11), 'd', "gapbuf: byte_at(11)");
+        th::assert_eq_i32(
+            gb::gapbuf_byte_at(ctx, 12),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: byte_at(oob)",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_byte_at(ctx, 0xFFFF_FFFF),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: byte_at(0xFFFFFFFF)",
+        );
+
+        // Split read across gap: pos=3, len=6 -> "lo, Wo"
+        th::assert_eq_i32(
+            gb::gapbuf_read(ctx, 3, rbuf, 6),
+            6,
+            "gapbuf: split read len",
+        );
+        rbuf[6] = 0;
+        th::test_assert_streq(rbuf, "lo, Wo", "gapbuf: split read data");
+
+        // Clamped read past EOF (including 0xFFFFFFFF overflow test)
+        th::assert_eq_i32(
+            gb::gapbuf_read(ctx, 8, rbuf, 0xFFFF_FFFF),
+            4,
+            "gapbuf: clamped read len",
+        );
+        rbuf[4] = 0;
+        th::test_assert_streq(rbuf, "orld", "gapbuf: clamped read data");
+
+        // Read at EOF -> 0; read past EOF -> ERR_INVALID_ARG
+        th::assert_eq_i32(
+            gb::gapbuf_read(ctx, 12, rbuf, 10),
+            0,
+            "gapbuf: read at EOF",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_read(ctx, 13, rbuf, 1),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: read past EOF",
+        );
+
+        // len == 0 / NULL / invalid-arg edge cases
+        th::assert_eq_i32(
+            gb::gapbuf_read(ctx, 0, null, 0),
+            0,
+            "gapbuf: read len=0 NULL",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_read(ctx, 0, null, 1),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: read NULL dst",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_insert(ctx, 0, null, 0),
+            bios::ERR_OK,
+            "gapbuf: insert len=0 NULL",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_insert(ctx, 0, null, 1),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: insert NULL src",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_insert(ctx, 13, "Hello", 1),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: insert pos oob",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_insert_byte(ctx, 13, 'x'),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: insert_byte pos oob",
+        );
+
+        // Public gapbuf_move_gap bounds & content preservation
+        th::assert_eq_i32(
+            gb::gapbuf_move_gap(ctx, 13),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: move_gap oob",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_move_gap(ctx, 0),
+            bios::ERR_OK,
+            "gapbuf: move_gap 0",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_move_gap(ctx, 12),
+            bios::ERR_OK,
+            "gapbuf: move_gap end",
+        );
+        verify_matches_oracle(ctx, "Hello, World", 12, GB_TEST_CAP);
+
+        // 0x00 and 0x80..0xFF binary bytes (catches sign-extension in byte_at)
+        th::assert_eq_i32(gb::gapbuf_insert_byte(ctx, 0, 0x00), bios::ERR_OK, "gapbuf: ins 0x00");
+        th::assert_eq_i32(gb::gapbuf_insert_byte(ctx, 1, 0x80), bios::ERR_OK, "gapbuf: ins 0x80");
+        th::assert_eq_i32(gb::gapbuf_insert_byte(ctx, 14, 0xFF), bios::ERR_OK, "gapbuf: ins 0xFF");
+
+        th::assert_eq_i32(gb::gapbuf_byte_at(ctx, 0), 0x00, "gapbuf: byte_at 0x00");
+        th::assert_eq_i32(gb::gapbuf_byte_at(ctx, 1), 0x80, "gapbuf: byte_at 0x80");
+        th::assert_eq_i32(gb::gapbuf_byte_at(ctx, 14), 0xFF, "gapbuf: byte_at 0xFF");
+
+        // --------------------------------------------------------------------
+        // 3. Overlapping gap moves with 1-byte gap & 0-byte gap + atomic -ENOSPC
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            gb::gapbuf_init(ctx, slab, 8),
+            bios::ERR_OK,
+            "gapbuf: overlap init",
+        );
+
+        // Insert "ABCDEFG" (7 bytes) -> leaves 1-byte gap at [7, 8)
+        th::assert_eq_i32(
+            gb::gapbuf_insert(ctx, 0, "ABCDEFG", 7),
+            bios::ERR_OK,
+            "gapbuf: overlap ins7",
+        );
+
+        // Insert '!' at 0 -> 7-byte high-to-low overlapping shift with gap_len=1
+        th::assert_eq_i32(
+            gb::gapbuf_insert_byte(ctx, 0, '!'),
+            bios::ERR_OK,
+            "gapbuf: overlap left shift (gap=1)",
+        );
+
+        verify_matches_oracle(ctx, "!ABCDEFG", 8, 8);
+
+        // Buffer is now full (gap_len == 0): insert_byte and insert fail atomically
+        th::assert_eq_i32(
+            gb::gapbuf_insert_byte(ctx, 4, 'X'),
+            gb::TBUF_ERR_NO_SPACE,
+            "gapbuf: full insert_byte -ENOSPC",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_insert(ctx, 0, "Hello", 1),
+            gb::TBUF_ERR_NO_SPACE,
+            "gapbuf: full insert -ENOSPC",
+        );
+
+        // Delete 'G' at 7 (0-byte gap move right, then delete) -> "!ABCDEF"
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 7, 1),
+            bios::ERR_OK,
+            "gapbuf: overlap del7 (gap=0)",
+        );
+
+        // Delete '!' at 0 -> gap at 0, len=6 ("ABCDEF"), gap_len=2
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 0, 1),
+            bios::ERR_OK,
+            "gapbuf: overlap del0",
+        );
+
+        // Insert '!' at 0 -> gap at 1, gap_len=1 ("!ABCDEF")
+        th::assert_eq_i32(
+            gb::gapbuf_insert_byte(ctx, 0, '!'),
+            bios::ERR_OK,
+            "gapbuf: overlap ins0",
+        );
+
+        // Insert 'Z' at 7 -> 6-byte low-to-high overlapping shift with gap_len=1
+        th::assert_eq_i32(
+            gb::gapbuf_insert_byte(ctx, 7, 'Z'),
+            bios::ERR_OK,
+            "gapbuf: overlap right shift (gap=1)",
+        );
+
+        verify_matches_oracle(ctx, "!ABCDEFZ", 8, 8);
+
+        // --------------------------------------------------------------------
+        // 4. Delete fast paths (Delete & Backspace), strict bounds, clear
+        // --------------------------------------------------------------------
+        gb::gapbuf_init(ctx, slab, GB_TEST_CAP);
+        gb::gapbuf_insert(ctx, 0, "Hello, World", 12);
+
+        // Backspace fast path: delete 2 bytes ending at gap (10..12 -> "Hello, Wor")
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 10, 2),
+            bios::ERR_OK,
+            "gapbuf: delete backspace fast path",
+        );
+
+        // Move gap to 5 via general delete of ", " (5..7 -> "HelloWor")
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 5, 2),
+            bios::ERR_OK,
+            "gapbuf: delete mid general path",
+        );
+
+        // Forward delete fast path at gap (pos=5, len=3 -> "Hello")
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 5, 3),
+            bios::ERR_OK,
+            "gapbuf: delete forward fast path",
+        );
+
+        verify_matches_oracle(ctx, "Hello", 5, GB_TEST_CAP);
+
+        // Strict delete bounds & 32-bit wrap safety
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 5, 1),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: delete past EOF",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 2, 0xFFFF_FFFF),
+            bios::ERR_INVALID_ARG,
+            "gapbuf: delete len=0xFFFFFFFF wrap",
+        );
+        th::assert_eq_i32(
+            gb::gapbuf_delete(ctx, 5, 0),
+            bios::ERR_OK,
+            "gapbuf: delete len=0",
+        );
+
+        // Clear resets len to 0 and free to cap
+        gb::gapbuf_clear(ctx);
+        th::assert_eq_u32(gb::gapbuf_len(ctx), 0, "gapbuf: clear len");
+        th::assert_eq_u32(gb::gapbuf_free(ctx), GB_TEST_CAP, "gapbuf: clear free");
+
+        // --------------------------------------------------------------------
+        // 5. 250-step deterministic PRNG fuzz against flat-array oracle
+        // --------------------------------------------------------------------
+        let oracle_len: u32 = 0;
+        let prng: u32 = 0x1357_9BDF;        // xorshift32 seed
+
+        for let iter: u32 = 0; iter < GB_FUZZ_ITERS; iter += 1 {
+            // xorshift32: x ^= x << 13; x ^= x >> 17; x ^= x << 5
+            prng ^= prng << 13;
+            prng ^= prng >> 17;
+            prng ^= prng << 5;
+
+            let op: u32 = prng & 3;
+            if op == 0 {
+                // insert_byte
+                let pos: u32 = (prng >> 8) % (oracle_len + 1);
+                let ch: u8 = trunc(u8, ((prng >> 24) & 0x3F) + 0x21);
+                let rc: i32 = gb::gapbuf_insert_byte(ctx, pos, ch);
+                if oracle_len < GB_TEST_CAP {
+                    th::assert_eq_i32(rc, bios::ERR_OK, "gapbuf: fuzz ib ok");
+                    // Shift oracle [pos, oracle_len) right by 1 (high-to-low)
+                    let j: u32 = oracle_len;
+                    while j > pos {
+                        j -= 1;
+                        oracle[j + 1] = oracle[j];
+                    }
+                    oracle[pos] = ch;
+                    oracle_len += 1;
+                } else {
+                    th::assert_eq_i32(rc, gb::TBUF_ERR_NO_SPACE, "gapbuf: fuzz ib -ENOSPC");
+                }
+            } else if op == 1 {
+                // insert bulk (1..8 bytes)
+                let pos: u32 = (prng >> 8) % (oracle_len + 1);
+                let n: u32 = ((prng >> 16) & 7) + 1;
+                for let k: u32 = 0; k < n; k += 1 {
+                    tmp_src[k] = trunc(u8, ((prng + k) & 0x3F) + 0x21);
+                }
+                let rc: i32 = gb::gapbuf_insert(ctx, pos, tmp_src, n);
+                if oracle_len + n <= GB_TEST_CAP {
+                    th::assert_eq_i32(rc, bios::ERR_OK, "gapbuf: fuzz bulk ok");
+                    // Shift oracle [pos, oracle_len) right by n (high-to-low)
+                    let j: u32 = oracle_len;
+                    while j > pos {
+                        j -= 1;
+                        oracle[j + n] = oracle[j];
+                    }
+                    for let k: u32 = 0; k < n; k += 1 {
+                        oracle[pos + k] = tmp_src[k];
+                    }
+                    oracle_len += n;
+                } else {
+                    th::assert_eq_i32(rc, gb::TBUF_ERR_NO_SPACE, "gapbuf: fuzz bulk -ENOSPC");
+                }
+            } else {
+                // delete (1..min(8, oracle_len - pos))
+                if oracle_len > 0 {
+                    let pos: u32 = (prng >> 8) % oracle_len;
+                    let max_del: u32 = oracle_len - pos;
+                    let n: u32 = ((prng >> 16) & 7) + 1;
+                    if n > max_del {
+                        n = max_del;
+                    }
+                    let rc: i32 = gb::gapbuf_delete(ctx, pos, n);
+                    th::assert_eq_i32(rc, bios::ERR_OK, "gapbuf: fuzz del ok");
+                    let new_len: u32 = oracle_len - n;
+                    for let j: u32 = pos; j < new_len; j += 1 {
+                        oracle[j] = oracle[j + n];
+                    }
+                    oracle_len = new_len;
+                }
+            }
+
+            verify_matches_oracle(ctx, oracle, oracle_len, GB_TEST_CAP);
+        }
+
+        // --------------------------------------------------------------------
+        // 6. Verify all buffer canaries intact
+        // --------------------------------------------------------------------
+        th::test_canary_check(slab, GB_TEST_CAP, "gapbuf: slab canary");
+        th::test_canary_check(rbuf, GB_TEST_CAP, "gapbuf: read_buf canary");
+        th::test_canary_check(oracle, GB_TEST_CAP, "gapbuf: oracle canary");
+
+        th::test_pass("Tier 1 (textbuf/gapbuf): init, read, peek, insert, delete, 250-step fuzz");
+    }
+}
+
+@use code::run

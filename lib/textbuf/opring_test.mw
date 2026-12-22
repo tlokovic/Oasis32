@@ -1,0 +1,1106 @@
+// ============================================================================
+// Oasis32 Text Buffer Library — Layer 2a (`opring.mw`) Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `lib/textbuf/src/opring_test.S`:
+//   1. opring_init (NULL / cap=0 / normal) & cap=0 peek/push
+//   2. All 5 opcodes round-tripped on Side 0 (Undo) + update_near_cp
+//   3. All 5 opcodes round-tripped on Side 1 (Redo, wraps immediately)
+//   4. Whole-batch far-end eviction + wrap-around on tiny 32-byte ring
+//   5. Circular arc-sliding (gap_far -> gap_now) in BOTH directions:
+//        5A: Side 0 counter-clockwise slide (s0_len <= s1_len)
+//        5B: Side 1 clockwise slide         (s1_len <  s0_len)
+//   6. OP_INS_RANGE len=260 (len_hi != 0), len=0, & far-end eviction over
+//      OP_INS_RANGE on BOTH sides (300-byte slab)
+//   7. Wrap-straddling & overlapping circular arc slides in BOTH directions:
+//        7A: Side 0 CCW across 48->0 boundary
+//        7B: Side 1 CW across 48->0 boundary
+//        7C: Overlapping Side 0 CCW slide (20B arc slid by 6B -> 14B overlap)
+//        7D: Overlapping Side 1 CW slide across wrap (20B arc slid by 6B)
+//   8. Input validation, error paths, clear_side, has_multi_batches,
+//      4-op batch eviction, peek_near on all opcodes, write/read chaining
+//   9. Guarded buffer canary checks
+// ============================================================================
+
+bios @import "bios.mw"
+th   @import "test_harness/src/test_harness.mw"
+opr  @import "textbuf/opring.mw"
+
+@const OR_TEST_CAP = 48
+@const OR_BIG_CAP  = 300
+
+bss @at ? {
+    @align 4
+    or_ctx: @fill opr::OPRING_SIZE, 0
+    or_slab {
+        @inst th::guarded_buf(OR_TEST_CAP)
+    }
+    or_tmp {
+        @inst th::guarded_buf(32)
+    }
+    or_big_slab {
+        @inst th::guarded_buf(OR_BIG_CAP)
+    }
+}
+
+code @at ? {
+    @fn run() {
+        let r: *opr::OpRing = bitcast(*opr::OpRing, bss::or_ctx);
+        let slab: *u8 = bitcast(*u8, bss::or_slab::data);
+        let tmp: *u8 = bitcast(*u8, bss::or_tmp::data);
+        let big_slab: *u8 = bitcast(*u8, bss::or_big_slab::data);
+
+        let rec: opr::OpRec;
+        let payload_off: u32 = 0;
+
+        let str_hello: *u8 = "Hello";
+        let str_abcde: *u8 = "ABCDE";
+
+        // Init canaries
+        th::test_canary_init(slab, OR_TEST_CAP);
+        th::test_canary_init(tmp, 32);
+        th::test_canary_init(big_slab, OR_BIG_CAP);
+
+        // --------------------------------------------------------------------
+        // 1. opring_init error cases & cap == 0
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            opr::opring_init(null, slab, OR_TEST_CAP),
+            bios::ERR_INVALID_ARG,
+            "opring: init(NULL r)",
+        );
+        th::assert_eq_i32(
+            opr::opring_init(r, null, 16),
+            bios::ERR_INVALID_ARG,
+            "opring: init(NULL mem)",
+        );
+        th::assert_eq_i32(
+            opr::opring_init(r, null, 0),
+            bios::ERR_OK,
+            "opring: init(cap=0)",
+        );
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_NONE,
+            "opring: cap=0 peek",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 0, 0),
+            opr::TBUF_ERR_NO_SPACE,
+            "opring: cap=0 push",
+        );
+
+        // --------------------------------------------------------------------
+        // 2. All 5 opcodes round-trip on Side 0 (Undo)
+        //    Total = 6 + 6 + 7 + 8 + 15 = 42 B in 48 B ring
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            opr::opring_init(r, slab, OR_TEST_CAP),
+            bios::ERR_OK,
+            "opring: init(48)",
+        );
+
+        // Push CP(0x12345678)
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 0x1234_5678, 0),
+            bios::ERR_OK,
+            "opring: s0 push CP",
+        );
+
+        // Test update_near_cp in place: 0x12345678 -> 0x87654321
+        th::assert_eq_i32(
+            opr::opring_update_near_cp(r, opr::OPRING_SIDE_UNDO, 0x8765_4321),
+            bios::ERR_OK,
+            "opring: s0 update_near_cp ok",
+        );
+
+        // Push DEL_BYTE(0xABCDEF01)
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 0xABCD_EF01, 0),
+            bios::ERR_OK,
+            "opring: s0 push DEL_BYTE",
+        );
+
+        // update_near_cp must fail when near end is DEL_BYTE
+        th::assert_eq_i32(
+            opr::opring_update_near_cp(r, opr::OPRING_SIDE_UNDO, 99),
+            bios::ERR_INVALID_ARG,
+            "opring: s0 update_near_cp fail",
+        );
+
+        // Push INS_BYTE(0x42, 'Z')
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_BYTE, 0x42, 'Z'),
+            bios::ERR_OK,
+            "opring: s0 push INS_BYTE",
+        );
+
+        // Push DEL_RANGE(0x00102030, 0x1234)
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 0x0010_2030, 0x1234),
+            bios::ERR_OK,
+            "opring: s0 push DEL_RANGE",
+        );
+
+        // Push INS_RANGE(0xDEADBEEF, 5, "Hello")
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 0xDEAD_BEEF, 5, &payload_off),
+            bios::ERR_OK,
+            "opring: s0 reserve INS_RANGE",
+        );
+        opr::opring_write_bytes(r, payload_off, str_hello, 5);
+
+        // Verify len == 42, free == 6
+        th::assert_eq_u32(
+            opr::opring_side_len(r, opr::OPRING_SIDE_UNDO),
+            42,
+            "opring: s0 len==42",
+        );
+        th::assert_eq_u32(opr::opring_free(r), 6, "opring: s0 free==6");
+
+        // Peek & read INS_RANGE payload, then pop all 5 in LIFO order
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: s0 peek INS_RANGE",
+        );
+        th::assert_eq_u32(rec.pos, 0xDEAD_BEEF, "opring: s0 peek INS_RANGE pos");
+        th::assert_eq_u32(rec.val_or_len, 5, "opring: s0 peek INS_RANGE len");
+
+        opr::opring_read_bytes(r, rec.payload_off, tmp, 5);
+        tmp[5] = 0;
+        th::test_assert_streq(tmp, str_hello, "opring: s0 INS_RANGE payload");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: s0 pop INS_RANGE",
+        );
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: s0 pop DEL_RANGE",
+        );
+        th::assert_eq_u32(rec.pos, 0x0010_2030, "opring: s0 pop DEL_RANGE pos");
+        th::assert_eq_u32(rec.val_or_len, 0x1234, "opring: s0 pop DEL_RANGE len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: s0 pop INS_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 0x42, "opring: s0 pop INS_BYTE pos");
+        th::assert_eq_u32(rec.val_or_len, 'Z', "opring: s0 pop INS_BYTE val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: s0 pop DEL_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 0xABCD_EF01, "opring: s0 pop DEL_BYTE pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: s0 pop CP",
+        );
+        th::assert_eq_u32(rec.pos, 0x8765_4321, "opring: s0 pop CP pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_NONE,
+            "opring: s0 pop empty",
+        );
+
+        // --------------------------------------------------------------------
+        // 3. Mirror test: all 5 opcodes on Side 1 (Redo, wraps immediately!)
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 0x1122_3344, 0),
+            bios::ERR_OK,
+            "opring: s1 push CP",
+        );
+        th::assert_eq_i32(
+            opr::opring_update_near_cp(r, opr::OPRING_SIDE_REDO, 0x5566_7788),
+            bios::ERR_OK,
+            "opring: s1 update_near_cp ok",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_BYTE, 0xCAFE_BABE, 0),
+            bios::ERR_OK,
+            "opring: s1 push DEL_BYTE",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_INS_BYTE, 0x77, '!'),
+            bios::ERR_OK,
+            "opring: s1 push INS_BYTE",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_RANGE, 0x00AA_BBCC, 0xBEEF),
+            bios::ERR_OK,
+            "opring: s1 push DEL_RANGE",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_REDO, 0x0102_0304, 5, &payload_off),
+            bios::ERR_OK,
+            "opring: s1 reserve INS_RANGE",
+        );
+        opr::opring_write_bytes(r, payload_off, str_hello, 5);
+
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: s1 peek INS_RANGE",
+        );
+        th::assert_eq_u32(rec.pos, 0x0102_0304, "opring: s1 peek INS_RANGE pos");
+        th::assert_eq_u32(rec.val_or_len, 5, "opring: s1 peek INS_RANGE len");
+
+        opr::opring_read_bytes(r, rec.payload_off, tmp, 5);
+        tmp[5] = 0;
+        th::test_assert_streq(tmp, str_hello, "opring: s1 INS_RANGE payload");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: s1 pop INS_RANGE",
+        );
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: s1 pop DEL_RANGE",
+        );
+        th::assert_eq_u32(rec.pos, 0x00AA_BBCC, "opring: s1 pop DEL_RANGE pos");
+        th::assert_eq_u32(rec.val_or_len, 0xBEEF, "opring: s1 pop DEL_RANGE len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: s1 pop INS_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 0x77, "opring: s1 pop INS_BYTE pos");
+        th::assert_eq_u32(rec.val_or_len, '!', "opring: s1 pop INS_BYTE val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: s1 pop DEL_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 0xCAFE_BABE, "opring: s1 pop DEL_BYTE pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: s1 pop CP",
+        );
+        th::assert_eq_u32(rec.pos, 0x5566_7788, "opring: s1 pop CP pos");
+
+        // --------------------------------------------------------------------
+        // 4. Whole-batch far-end eviction + wrap-around on tiny 32-byte ring
+        // --------------------------------------------------------------------
+        opr::opring_init(r, slab, 32);
+
+        // Batch 1 on Side 0: CP(10) + DEL_BYTE(11) = 12 B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 10, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 11, 0);
+
+        // Batch 2 on Side 0: CP(20) + INS_BYTE(21, 'Q') = 13 B (total = 25 B, free = 7 B)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 20, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_BYTE, 21, 'Q');
+
+        // DEL_RANGE (8 B) must fail with TBUF_ERR_NO_SPACE (only 7 B free)
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 30, 99),
+            opr::TBUF_ERR_NO_SPACE,
+            "opring: evict pre -ENOSPC",
+        );
+
+        // Evict furthest whole batch (Batch 1 = 12 B)
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            12,
+            "opring: evict s0 batch 12B",
+        );
+
+        // Now DEL_RANGE (8 B) succeeds and wraps around 32 B boundary!
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 30, 99),
+            bios::ERR_OK,
+            "opring: push wrap after evict",
+        );
+
+        // Pop DEL_RANGE, INS_BYTE, CP(20) -> Side 0 empty
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: evict pop1 op",
+        );
+        th::assert_eq_u32(rec.pos, 30, "opring: evict pop1 pos");
+        th::assert_eq_u32(rec.val_or_len, 99, "opring: evict pop1 len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: evict pop2 op",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'Q', "opring: evict pop2 val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: evict pop3 op",
+        );
+        th::assert_eq_u32(rec.pos, 20, "opring: evict pop3 pos");
+
+        // --------------------------------------------------------------------
+        // 5A. Arc-sliding: Side 0 counter-clockwise slide (s0_len <= s1_len)
+        //     cap = 48: S0 = 24 B (2x12 B batches), S1 = 21 B (6+8+7 B) -> gap_now=3
+        //     Evict S0 batch 1 (12 B) -> s0_len=12, s1_len=21, gap_now=3, gap_far=12
+        //     Push 15 B INS_RANGE onto S1 -> forces S0 counter-clockwise slide!
+        // --------------------------------------------------------------------
+        opr::opring_init(r, slab, OR_TEST_CAP);
+
+        // S0 Batch 1: CP(1) + DEL_BYTE(2) = 12 B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 1, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 2, 0);
+        // S0 Batch 2: CP(3) + DEL_BYTE(4) = 12 B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 3, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 4, 0);
+
+        // S1: CP(9) + DEL_RANGE(10, 5) + INS_BYTE(11, 'A') = 21 B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 9, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_RANGE, 10, 5);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_INS_BYTE, 11, 'A');
+
+        // Evict S0 batch 1 (12 B) -> gap_far = 12, gap_now = 3
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            12,
+            "opring: slide0 evict 12B",
+        );
+
+        // Push 15 B INS_RANGE("ABCDE") onto S1 -> coalesces gap_far by sliding S0!
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_REDO, 777, 5, &payload_off),
+            bios::ERR_OK,
+            "opring: slide0 reserve INS_RANGE",
+        );
+        opr::opring_write_bytes(r, payload_off, str_abcde, 5);
+
+        // Verify ring is 100% full (12 + 36 = 48 B, free == 0)
+        th::assert_eq_u32(opr::opring_free(r), 0, "opring: slide0 free==0");
+
+        // Verify S0 survived slide intact: DEL_BYTE(4), CP(3)
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: slide0 s0 DEL_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 4, "opring: slide0 s0 DEL_BYTE pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: slide0 s0 CP",
+        );
+        th::assert_eq_u32(rec.pos, 3, "opring: slide0 s0 CP pos");
+
+        // Verify S1 intact: INS_RANGE("ABCDE"), INS_BYTE(11,'A'), DEL_RANGE(10,5), CP(9)
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: slide0 s1 INS_RANGE",
+        );
+        th::assert_eq_u32(rec.pos, 777, "opring: slide0 s1 INS_RANGE pos");
+        opr::opring_read_bytes(r, rec.payload_off, tmp, 5);
+        tmp[5] = 0;
+        th::test_assert_streq(tmp, str_abcde, "opring: slide0 s1 INS_RANGE str");
+
+        opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, null);
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: slide0 s1 INS_BYTE",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'A', "opring: slide0 s1 INS_BYTE val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: slide0 s1 DEL_RANGE",
+        );
+        th::assert_eq_u32(rec.val_or_len, 5, "opring: slide0 s1 DEL_RANGE len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: slide0 s1 CP",
+        );
+        th::assert_eq_u32(rec.pos, 9, "opring: slide0 s1 CP pos");
+
+        // --------------------------------------------------------------------
+        // 5B. Arc-sliding: Side 1 clockwise slide (s1_len < s0_len)
+        //     cap = 48: S0 = 21 B, S1 = 24 B (2x12 B batches) -> gap_now=3
+        //     Evict S1 batch 1 (12 B) -> s0_len=21, s1_len=12, gap_now=3, gap_far=12
+        //     Push 15 B INS_RANGE onto S0 -> forces S1 clockwise slide!
+        // --------------------------------------------------------------------
+        opr::opring_clear(r);
+
+        // S0: CP(100) + DEL_RANGE(101, 7) + INS_BYTE(102, 'M') = 21 B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 100, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 101, 7);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_BYTE, 102, 'M');
+
+        // S1 Batch 1: CP(200) + DEL_BYTE(201) = 12 B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 200, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_BYTE, 201, 0);
+        // S1 Batch 2: CP(300) + DEL_BYTE(301) = 12 B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 300, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_BYTE, 301, 0);
+
+        // Evict S1 batch 1 (12 B) -> gap_far = 12, gap_now = 3
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_REDO),
+            12,
+            "opring: slide1 evict 12B",
+        );
+
+        // Push 15 B INS_RANGE("Hello") onto S0 -> coalesces gap_far by sliding S1!
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 888, 5, &payload_off),
+            bios::ERR_OK,
+            "opring: slide1 reserve INS_RANGE",
+        );
+        opr::opring_write_bytes(r, payload_off, str_hello, 5);
+
+        th::assert_eq_u32(opr::opring_free(r), 0, "opring: slide1 free==0");
+
+        // Verify S1 survived clockwise slide intact: DEL_BYTE(301), CP(300)
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: slide1 s1 DEL_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 301, "opring: slide1 s1 DEL_BYTE pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: slide1 s1 CP",
+        );
+        th::assert_eq_u32(rec.pos, 300, "opring: slide1 s1 CP pos");
+
+        // Verify S0 intact: INS_RANGE("Hello"), INS_BYTE(102,'M'), DEL_RANGE(101,7), CP(100)
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: slide1 s0 INS_RANGE",
+        );
+        th::assert_eq_u32(rec.pos, 888, "opring: slide1 s0 INS_RANGE pos");
+        opr::opring_read_bytes(r, rec.payload_off, tmp, 5);
+        tmp[5] = 0;
+        th::test_assert_streq(tmp, str_hello, "opring: slide1 s0 INS_RANGE str");
+
+        opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, null);
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: slide1 s0 INS_BYTE",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'M', "opring: slide1 s0 INS_BYTE val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: slide1 s0 DEL_RANGE",
+        );
+        th::assert_eq_u32(rec.val_or_len, 7, "opring: slide1 s0 DEL_RANGE len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: slide1 s0 CP",
+        );
+        th::assert_eq_u32(rec.pos, 100, "opring: slide1 s0 CP pos");
+
+        // --------------------------------------------------------------------
+        // 6. OP_INS_RANGE len=260 (len_hi != 0), len=0, & far-end eviction over
+        //    OP_INS_RANGE on BOTH sides (300-byte slab)
+        // --------------------------------------------------------------------
+        opr::opring_init(r, big_slab, OR_BIG_CAP);
+
+        // Side 0 Batch 1: CP(11) [6B] + INS_RANGE(22, 260) [270B] = 276 B
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 11, 0),
+            bios::ERR_OK,
+            "opring: big s0 cp1",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 22, 260, &payload_off),
+            bios::ERR_OK,
+            "opring: big s0 ir260",
+        );
+
+        // Side 0 Batch 2: CP(33) [6B] + INS_RANGE(44, 0) [10B] = 16 B (total 292 B)
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 33, 0),
+            bios::ERR_OK,
+            "opring: big s0 cp2",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 44, 0, &payload_off),
+            bios::ERR_OK,
+            "opring: big s0 ir0",
+        );
+
+        // Pop len=0 INS_RANGE and verify (op=5, pos=44, len=0)
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: big s0 pop0 op",
+        );
+        th::assert_eq_u32(rec.pos, 44, "opring: big s0 pop0 pos");
+        th::assert_eq_u32(rec.val_or_len, 0, "opring: big s0 pop0 len");
+
+        // Push DEL_BYTE(55) onto Batch 2 (Batch 2 is now CP(33)+DEL_BYTE(55) = 12 B)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 55, 0);
+
+        // Evict Batch 1 from Side 0 far end -> must step forward over 270B INS_RANGE
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            276,
+            "opring: big s0 evict 276B",
+        );
+
+        // Evict remaining Batch 2 -> must return 12 and empty Side 0
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            12,
+            "opring: big s0 evict 12B",
+        );
+        th::assert_eq_u32(
+            opr::opring_side_len(r, opr::OPRING_SIDE_UNDO),
+            0,
+            "opring: big s0 empty",
+        );
+
+        // Mirror on Side 1: Batch 1 = CP(66)+INS_RANGE(77, 260) [276 B], Batch 2 = CP(88)+DEL_BYTE(99) [12 B]
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 66, 0);
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_REDO, 77, 260, &payload_off),
+            bios::ERR_OK,
+            "opring: big s1 ir260",
+        );
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 88, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_BYTE, 99, 0);
+
+        // Evict Batch 1 from Side 1 far end -> steps backward over 270B INS_RANGE
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_REDO),
+            276,
+            "opring: big s1 evict 276B",
+        );
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: big s1 db",
+        );
+        th::assert_eq_u32(rec.pos, 99, "opring: big s1 db pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: big s1 cp",
+        );
+        th::assert_eq_u32(rec.pos, 88, "opring: big s1 cp pos");
+
+        // --------------------------------------------------------------------
+        // 7. Wrap-straddling circular arc slides in BOTH directions (cap = 48)
+        // --------------------------------------------------------------------
+        // 7A: Slide Side 0 counter-clockwise across 48->0 boundary
+        opr::opring_init(r, slab, OR_TEST_CAP);
+
+        // Advance s0_far to 42: push 42B batch (CP[6] + INS_RANGE(26)[36]), then CP(1)[6], evict 42B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 0, 0);
+        opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 0, 26, null);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 1, 0);
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            42,
+            "opring: ws0 adv42",
+        );
+
+        // Now s0_far=42, s0_len=6 (CP(1)). Finish Batch 1 (DEL_BYTE(2)) -> [42..6) straddles 48->0!
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 2, 0);
+        // Batch 2: CP(3) + DEL_BYTE(4) at [6..18)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 3, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 4, 0);
+
+        // S1: 21 B at [21..42) -> gap_now = 3
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 9, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_RANGE, 10, 5);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_INS_BYTE, 11, 'W');
+
+        // Evict S0 Batch 1 (12B straddling 42..6) -> s0=[6..18), gap_far=[42..6)
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            12,
+            "opring: ws0 ev12",
+        );
+
+        // Push 15B INS_RANGE onto S1 -> slides S0 from [6..18) to [42..6) across 48->0!
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_REDO, 555, 5, &payload_off),
+            bios::ERR_OK,
+            "opring: ws0 slide ir",
+        );
+        opr::opring_write_bytes(r, payload_off, str_abcde, 5);
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: ws0 pop db",
+        );
+        th::assert_eq_u32(rec.pos, 4, "opring: ws0 pop db pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: ws0 pop cp",
+        );
+        th::assert_eq_u32(rec.pos, 3, "opring: ws0 pop cp pos");
+
+        // Verify stationary S1 side & newly pushed INS_RANGE in 7A
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: ws0 s1 ir op",
+        );
+        th::assert_eq_u32(rec.pos, 555, "opring: ws0 s1 ir pos");
+        th::assert_eq_u32(rec.val_or_len, 5, "opring: ws0 s1 ir len");
+        opr::opring_read_bytes(r, rec.payload_off, tmp, 5);
+        tmp[5] = 0;
+        th::test_assert_streq(tmp, str_abcde, "opring: ws0 s1 ir str");
+
+        opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, null);
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: ws0 s1 ib",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'W', "opring: ws0 s1 ib val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: ws0 s1 dr",
+        );
+        th::assert_eq_u32(rec.val_or_len, 5, "opring: ws0 s1 dr len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: ws0 s1 cp",
+        );
+        th::assert_eq_u32(rec.pos, 9, "opring: ws0 s1 cp pos");
+
+        // 7B: Slide Side 1 clockwise across 48->0 boundary
+        opr::opring_clear(r);
+
+        // Advance s0_far to 6: push CP(0)[6B], push CP(100)[6B], evict 6B -> s0_far=6, s0_len=6
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 0, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 100, 0);
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            6,
+            "opring: ws1 adv6",
+        );
+
+        // Finish S0 = 21 B at [6..27)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 101, 7);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_BYTE, 102, 'R');
+
+        // S1 Batch 1 = 12 B at [42..6) (straddles 48->0!), Batch 2 = 12 B at [30..42)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 200, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_BYTE, 201, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 300, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_BYTE, 301, 0);
+
+        // Evict S1 Batch 1 (12B straddling 42..6) -> s1=[30..42), gap_far=[42..6)
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_REDO),
+            12,
+            "opring: ws1 ev12",
+        );
+
+        // Push 15B INS_RANGE onto S0 -> slides S1 from [30..42) to [42..6) across 48->0!
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 666, 5, &payload_off),
+            bios::ERR_OK,
+            "opring: ws1 slide ir",
+        );
+        opr::opring_write_bytes(r, payload_off, str_hello, 5);
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: ws1 pop db",
+        );
+        th::assert_eq_u32(rec.pos, 301, "opring: ws1 pop db pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: ws1 pop cp",
+        );
+        th::assert_eq_u32(rec.pos, 300, "opring: ws1 pop cp pos");
+
+        // Verify stationary S0 side & newly pushed INS_RANGE in 7B
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_RANGE,
+            "opring: ws1 s0 ir op",
+        );
+        th::assert_eq_u32(rec.pos, 666, "opring: ws1 s0 ir pos");
+        th::assert_eq_u32(rec.val_or_len, 5, "opring: ws1 s0 ir len");
+        opr::opring_read_bytes(r, rec.payload_off, tmp, 5);
+        tmp[5] = 0;
+        th::test_assert_streq(tmp, str_hello, "opring: ws1 s0 ir str");
+
+        opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, null);
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: ws1 s0 ib",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'R', "opring: ws1 s0 ib val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: ws1 s0 dr",
+        );
+        th::assert_eq_u32(rec.val_or_len, 7, "opring: ws1 s0 dr len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: ws1 s0 cp",
+        );
+        th::assert_eq_u32(rec.pos, 100, "opring: ws1 s0 cp pos");
+
+        // 7C: Overlapping S0 CCW arc slide (20B arc slid by 6B -> 14B overlap!)
+        opr::opring_clear(r);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 1, 0); // S0 Batch 1: 6B [0..6)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 2, 0); // S0 Batch 2: 20B [6..26)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 20, 3);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 21, 0);
+        // S1: 21B [27..48) -> gap_now = 1
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 9, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_RANGE, 90, 4);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_INS_BYTE, 91, 'Q');
+
+        // Evict S0 Batch 1 (6B) -> s0=[6..26) (20B), gap_far=6B < 20B!
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            6,
+            "opring: ov0 evict 6B",
+        );
+        // Push 7B INS_BYTE onto S1 -> slides S0 20B arc CCW by 6B (14B overlap)
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_INS_BYTE, 92, 'Z'),
+            bios::ERR_OK,
+            "opring: ov0 push 7B",
+        );
+
+        // Verify slid S0 intact
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: ov0 s0 db",
+        );
+        th::assert_eq_u32(rec.pos, 21, "opring: ov0 s0 db pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: ov0 s0 dr",
+        );
+        th::assert_eq_u32(rec.pos, 20, "opring: ov0 s0 dr pos");
+        th::assert_eq_u32(rec.val_or_len, 3, "opring: ov0 s0 dr len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: ov0 s0 cp",
+        );
+        th::assert_eq_u32(rec.pos, 2, "opring: ov0 s0 cp pos");
+
+        // Verify stationary S1 + new op intact
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: ov0 s1 new op",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'Z', "opring: ov0 s1 new val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: ov0 s1 ib",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'Q', "opring: ov0 s1 ib val");
+
+        // 7D: Overlapping S1 CW arc slide across 48->0 wrap (20B arc slid by 6B!)
+        opr::opring_clear(r);
+        // Advance s0_far to 6: push CP(0)+CP(10), evict 6B -> s0=[6..12)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 0, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 10, 0);
+        opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO);
+        // Finish S0 = 21B at [6..27)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 11, 5);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_BYTE, 12, 'A');
+        // S1 Batch 1 = 6B [0..6), Batch 2 = 20B [28..48) -> gap_now = 1 at [27..28)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 50, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 60, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_RANGE, 61, 8);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_DEL_BYTE, 62, 0);
+
+        // Evict S1 Batch 1 (6B at [0..6)) -> s1=[28..48) (20B), gap_far=[0..6) (6B)
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_REDO),
+            6,
+            "opring: ov1 evict 6B",
+        );
+        // Push 7B INS_BYTE onto S0 -> slides S1 20B arc CW by 6B to [34..6) across wrap!
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_BYTE, 13, 'B'),
+            bios::ERR_OK,
+            "opring: ov1 push 7B",
+        );
+
+        // Verify slid S1 intact
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: ov1 s1 db",
+        );
+        th::assert_eq_u32(rec.pos, 62, "opring: ov1 s1 db pos");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: ov1 s1 dr",
+        );
+        th::assert_eq_u32(rec.pos, 61, "opring: ov1 s1 dr pos");
+        th::assert_eq_u32(rec.val_or_len, 8, "opring: ov1 s1 dr len");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: ov1 s1 cp",
+        );
+        th::assert_eq_u32(rec.pos, 60, "opring: ov1 s1 cp pos");
+
+        // Verify stationary S0 + new op intact
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: ov1 s0 new op",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'B', "opring: ov1 s0 new val");
+
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: ov1 s0 ib",
+        );
+        th::assert_eq_u32(rec.val_or_len, 'A', "opring: ov1 s0 ib val");
+
+        // --------------------------------------------------------------------
+        // 8. Input validation, error paths, and remaining public APIs
+        // --------------------------------------------------------------------
+        opr::opring_clear(r);
+
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_NONE, 0, 0),
+            bios::ERR_INVALID_ARG,
+            "opring: err op=0",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_RANGE, 0, 0),
+            bios::ERR_INVALID_ARG,
+            "opring: err op=5 fixed",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 0, 0x1_0000),
+            bios::ERR_INVALID_ARG,
+            "opring: err DEL_RANGE u16 ovf",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 0, 0x1_0000, &payload_off),
+            bios::ERR_INVALID_ARG,
+            "opring: err INS_RANGE u16 ovf",
+        );
+        // len + 10 u32 wrap-around (0xFFFFFFFA + 10 == 4) -> ERR_INVALID_ARG
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 0, 0xFFFF_FFFA, &payload_off),
+            bios::ERR_INVALID_ARG,
+            "opring: err INS_RANGE len+10 wrap",
+        );
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 0, 40, &payload_off),
+            opr::TBUF_ERR_NO_SPACE,
+            "opring: err INS_RANGE > cap",
+        );
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            0,
+            "opring: err evict empty s0",
+        );
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_REDO),
+            0,
+            "opring: err evict empty s1",
+        );
+
+        // 8B: clear_side, has_multi_batches, multi-op evict, peek_near on all opcodes,
+        //     and write_bytes/read_bytes chaining
+        opr::opring_clear(r);
+
+        th::assert_eq_u32(
+            opr::opring_has_multi_batches(r, opr::OPRING_SIDE_UNDO),
+            0,
+            "opring: has_multi empty",
+        );
+
+        // Push 4-op Batch 1 on S0: CP(1)[6] + DEL_RANGE(2,3)[8] + INS_BYTE(4,'K')[7] + DEL_BYTE(5)[6] = 27B
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 1, 0);
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: peek CP",
+        );
+        th::assert_eq_u32(rec.pos, 1, "opring: peek CP pos");
+
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_RANGE, 2, 3);
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_RANGE,
+            "opring: peek DEL_RANGE",
+        );
+        th::assert_eq_u32(rec.pos, 2, "opring: peek DEL_RANGE pos");
+        th::assert_eq_u32(rec.val_or_len, 3, "opring: peek DEL_RANGE len");
+
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_INS_BYTE, 4, 'K');
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_INS_BYTE,
+            "opring: peek INS_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 4, "opring: peek INS_BYTE pos");
+        th::assert_eq_u32(rec.val_or_len, 'K', "opring: peek INS_BYTE val");
+
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_DEL_BYTE, 5, 0);
+        th::assert_eq_u32(
+            opr::opring_peek_near(r, opr::OPRING_SIDE_UNDO, &rec),
+            opr::OPRING_OP_DEL_BYTE,
+            "opring: peek DEL_BYTE",
+        );
+        th::assert_eq_u32(rec.pos, 5, "opring: peek DEL_BYTE pos");
+
+        // Still 1 batch -> has_multi_batches == 0
+        th::assert_eq_u32(
+            opr::opring_has_multi_batches(r, opr::OPRING_SIDE_UNDO),
+            0,
+            "opring: has_multi 1 batch",
+        );
+
+        // Push Batch 2 on S0: CP(9)[6] -> now 2 batches -> has_multi_batches == 1
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_UNDO, opr::OPRING_OP_CHECKPOINT, 9, 0);
+        th::assert_eq_u32(
+            opr::opring_has_multi_batches(r, opr::OPRING_SIDE_UNDO),
+            1,
+            "opring: has_multi 2 batches",
+        );
+
+        // Evict 4-op Batch 1 (27B) -> leaves only Batch 2 (CP(9))
+        th::assert_eq_u32(
+            opr::opring_evict_far_batch(r, opr::OPRING_SIDE_UNDO),
+            27,
+            "opring: evict 4-op batch 27B",
+        );
+        th::assert_eq_u32(
+            opr::opring_has_multi_batches(r, opr::OPRING_SIDE_UNDO),
+            0,
+            "opring: has_multi after evict",
+        );
+
+        // Push 2 batches onto S1, verify has_multi_batches(S1) == 1, then clear_side(S1)
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 11, 0);
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 22, 0);
+        th::assert_eq_u32(
+            opr::opring_has_multi_batches(r, opr::OPRING_SIDE_REDO),
+            1,
+            "opring: has_multi s1 2 batches",
+        );
+
+        opr::opring_clear_side(r, opr::OPRING_SIDE_REDO);
+        th::assert_eq_u32(
+            opr::opring_side_len(r, opr::OPRING_SIDE_REDO),
+            0,
+            "opring: clear_side s1==0",
+        );
+        th::assert_eq_u32(
+            opr::opring_side_len(r, opr::OPRING_SIDE_UNDO),
+            6,
+            "opring: clear_side s0 kept",
+        );
+
+        // clear_side(S0) clears S0 while leaving S1 intact
+        opr::opring_push_fixed(r, opr::OPRING_SIDE_REDO, opr::OPRING_OP_CHECKPOINT, 33, 0);
+        opr::opring_clear_side(r, opr::OPRING_SIDE_UNDO);
+        th::assert_eq_u32(
+            opr::opring_side_len(r, opr::OPRING_SIDE_UNDO),
+            0,
+            "opring: clear_side s0==0",
+        );
+        th::assert_eq_u32(
+            opr::opring_pop_near(r, opr::OPRING_SIDE_REDO, &rec),
+            opr::OPRING_OP_CHECKPOINT,
+            "opring: clear_side s1 kept",
+        );
+        th::assert_eq_u32(rec.pos, 33, "opring: clear_side s1 pos");
+
+        // opring_write_bytes / opring_read_bytes chaining (returns next_ring_off)
+        opr::opring_clear(r);
+        th::assert_eq_i32(
+            opr::opring_push_ins_range_reserve(r, opr::OPRING_SIDE_UNDO, 7, 5, &payload_off),
+            bios::ERR_OK,
+            "opring: chain reserve",
+        );
+        let next_off: u32 = opr::opring_write_bytes(r, payload_off, str_hello, 2);
+        opr::opring_write_bytes(r, next_off, str_hello + 2, 3);
+
+        next_off = opr::opring_read_bytes(r, payload_off, tmp, 3);
+        opr::opring_read_bytes(r, next_off, tmp + 3, 2);
+        tmp[5] = 0;
+        th::test_assert_streq(tmp, str_hello, "opring: chain wr/rd str");
+
+        // --------------------------------------------------------------------
+        // 9. Verify all buffer canaries intact
+        // --------------------------------------------------------------------
+        th::test_canary_check(slab, OR_TEST_CAP, "opring: slab canary");
+        th::test_canary_check(tmp, 32, "opring: tmp canary");
+        th::test_canary_check(big_slab, OR_BIG_CAP, "opring: big_slab canary");
+
+        th::test_pass("Tier 1 (textbuf/opring): 5-op bookends, wrap, evict, arc-slide");
+    }
+}
+
+@use code::run

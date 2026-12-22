@@ -1,0 +1,813 @@
+// ============================================================================
+// Oasis32 Text Buffer Library — Layer 2a: Opcode Split-Ring Deque (`opring.mw`)
+// ============================================================================
+// Pure, zero-malloc, opcode-bookend-aware split-ring deque with two symmetric
+// sides (`OPRING_SIDE_UNDO = 0`, `OPRING_SIDE_REDO = 1`).
+//
+// Agnostic to `gapbuf` and undo/redo business logic: owns circular wrap-around,
+// unaligned byte-wise u16/u32 access, symmetric bookend stepping from all four
+// ends, whole-batch far-end eviction, and circular arc-sliding (`gap_far` ->
+// `gap_now`).
+//
+// Ring Geometry (clockwise around [0..cap)):
+//   [ s0_far  .. s0_near )  Side 0 (Undo): len = s0_len
+//   [ s0_near .. s1_near )  gap_now
+//   [ s1_near .. s1_far  )  Side 1 (Redo): len = s1_len
+//   [ s1_far  .. s0_far  )  gap_far
+//
+// Empty-side normalization invariants:
+//   - If s0_len == 0 && s1_len == 0: s0_far = 0, s1_near = 0
+//   - If s0_len > 0  && s1_len == 0: s1_near = s0_far   (gap_far == 0)
+//   - If s0_len == 0 && s1_len > 0 : s0_far  = s1_far   (gap_far == 0)
+//
+// Symmetric-Bookend Record Wire Formats (0 reserved as empty/invalid sentinel):
+//   OP_CHECKPOINT (6 B)      : [1][cur_pos:u32][1]
+//   OP_DEL_BYTE   (6 B)      : [2][pos:u32][2]
+//   OP_INS_BYTE   (7 B)      : [3][pos:u32][byte:u8][3]
+//   OP_DEL_RANGE  (8 B)      : [4][pos:u32][len:u16][4]
+//   OP_INS_RANGE  (10+len B) : [5][len:u16][pos:u32][bytes:len][len:u16][5]
+//
+// Zero global `.data` or `.bss`, zero BIOS/OS/gapbuf dependencies.
+// Mirrors `lib/textbuf/include/opring.h` and `lib/textbuf/src/opring.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+
+// ----------------------------------------------------------------------------
+// Error Codes (BIOS ERR_* occupies -1..-6; textbuf errors start at -16)
+// ----------------------------------------------------------------------------
+@const TBUF_ERR_NO_SPACE           = -16
+
+// ----------------------------------------------------------------------------
+// Control Struct Layout (`OpRing`, 24 bytes, 4-byte aligned)
+// ----------------------------------------------------------------------------
+@const OPRING_SIZE                 = 24
+@const OPRING_OFF_BASE             = 0x00   // *u8: pointer to ring slab
+@const OPRING_OFF_CAP              = 0x04   // u32: ring capacity (bytes)
+@const OPRING_OFF_S0_FAR           = 0x08   // u32: Side 0 far offset
+@const OPRING_OFF_S0_LEN           = 0x0C   // u32: Side 0 byte length
+@const OPRING_OFF_S1_NEAR          = 0x10   // u32: Side 1 near offset
+@const OPRING_OFF_S1_LEN           = 0x14   // u32: Side 1 byte length
+
+// ----------------------------------------------------------------------------
+// Deque Sides
+// ----------------------------------------------------------------------------
+@const OPRING_SIDE_UNDO            = 0      // grows clockwise at s0_near
+@const OPRING_SIDE_REDO            = 1      // grows counter-clockwise at s1_near
+
+// ----------------------------------------------------------------------------
+// Symmetric-Bookend Opcodes & Record Sizes
+// ----------------------------------------------------------------------------
+@const OPRING_OP_NONE              = 0
+@const OPRING_OP_CHECKPOINT        = 1
+@const OPRING_OP_DEL_BYTE          = 2
+@const OPRING_OP_INS_BYTE          = 3
+@const OPRING_OP_DEL_RANGE         = 4
+@const OPRING_OP_INS_RANGE         = 5
+
+@const OPRING_SZ_CHECKPOINT        = 6
+@const OPRING_SZ_DEL_BYTE          = 6
+@const OPRING_SZ_INS_BYTE          = 7
+@const OPRING_SZ_DEL_RANGE         = 8
+@const OPRING_SZ_INS_RANGE_HDR     = 7      // [5][len:u16][pos:u32]
+@const OPRING_SZ_INS_RANGE_OVERHEAD = 10    // hdr(7) + [len:u16][5](3)
+
+// ----------------------------------------------------------------------------
+// Data Structures
+// ----------------------------------------------------------------------------
+@struct OpRing {
+    base:    *u8,               // +0x00: pointer to caller-owned ring slab
+    cap:     u32,               // +0x04: ring capacity in bytes
+    s0_far:  u32,               // +0x08: Side 0 (Undo) far offset
+    s0_len:  u32,               // +0x0C: Side 0 (Undo) byte length
+    s1_near: u32,               // +0x10: Side 1 (Redo) near offset
+    s1_len:  u32,               // +0x14: Side 1 (Redo) byte length
+}
+
+@struct OpRec {
+    op:          u32,           // OPRING_OP_* (0 = OPRING_OP_NONE)
+    pos:         u32,           // document offset / checkpoint cursor pos
+    val_or_len:  u32,           // inserted byte (INS_BYTE) or range len
+    payload_off: u32,           // ring offset of INS_RANGE payload (else 0)
+}
+
+@assert @sizeof(OpRing) == 24, "OpRing must be 24 bytes"
+
+code @at ? {
+    // ========================================================================
+    // Internal Modular Offset Helpers (precondition: off < cap, delta <= cap)
+    // ========================================================================
+    @fn _or_inc_mod(off: u32, cap: u32) -> u32 {
+        let n: u32 = off + 1;
+        if n >= cap {
+            n -= cap;
+        }
+        return n;
+    }
+
+    @fn _or_dec_mod(off: u32, cap: u32) -> u32 {
+        if off == 0 {
+            return cap - 1;
+        }
+        return off - 1;
+    }
+
+    @fn _or_add_mod(off: u32, delta: u32, cap: u32) -> u32 {
+        let n: u32 = off + delta;
+        if n >= cap {
+            n -= cap;
+        }
+        return n;
+    }
+
+    @fn _or_sub_mod(off: u32, delta: u32, cap: u32) -> u32 {
+        if off < delta {
+            return off + cap - delta;
+        }
+        return off - delta;
+    }
+
+    // ========================================================================
+    // Internal Byte-Wise Wrap-Safe Little-Endian Read/Write Helpers
+    // ========================================================================
+    @fn _or_rd_u16(base: *u8, cap: u32, off: u32) -> u32 {
+        let b0: u32 = zext(u32, base[off]);
+        let o1: u32 = _or_inc_mod(off, cap);
+        let b1: u32 = zext(u32, base[o1]);
+        return b0 | (b1 << 8);
+    }
+
+    @fn _or_rd_u32(base: *u8, cap: u32, off: u32) -> u32 {
+        let val: u32 = 0;
+        let cur: u32 = off;
+        let shift: u32 = 0;
+        while shift < 32 {
+            let b: u32 = zext(u32, base[cur]);
+            val |= (b << shift);
+            cur = _or_inc_mod(cur, cap);
+            shift += 8;
+        }
+        return val;
+    }
+
+    @fn _or_wr_u16(base: *u8, cap: u32, off: u32, val: u32) -> u32 {
+        let cur: u32 = off;
+        base[cur] = trunc(u8, val);
+        cur = _or_inc_mod(cur, cap);
+        base[cur] = trunc(u8, val >> 8);
+        return _or_inc_mod(cur, cap);
+    }
+
+    @fn _or_wr_u32(base: *u8, cap: u32, off: u32, val: u32) -> u32 {
+        let cur: u32 = off;
+        let v: u32 = val;
+        let i: u32 = 0;
+        while i < 4 {
+            base[cur] = trunc(u8, v);
+            v >>= 8;
+            cur = _or_inc_mod(cur, cap);
+            i += 1;
+        }
+        return cur;
+    }
+
+    // ========================================================================
+    // Internal: _or_rec_size_fwd(base, cap, start_off) -> rec_size
+    //
+    // Determines record byte size from its leading bookend opcode at start_off.
+    // ========================================================================
+    @fn _or_rec_size_fwd(base: *u8, cap: u32, start_off: u32) -> u32 {
+        let op: u32 = zext(u32, base[start_off]);
+        if op < OPRING_OP_INS_BYTE {
+            return OPRING_SZ_CHECKPOINT;    // 1=CP, 2=DEL_BYTE -> 6 B
+        }
+        if op == OPRING_OP_INS_BYTE {
+            return OPRING_SZ_INS_BYTE;      // 3=INS_BYTE -> 7 B
+        }
+        if op == OPRING_OP_DEL_RANGE {
+            return OPRING_SZ_DEL_RANGE;     // 4=DEL_RANGE -> 8 B
+        }
+        // 5=INS_RANGE: read u16 len at (start_off + 1) % cap
+        let len_off: u32 = _or_inc_mod(start_off, cap);
+        let len16: u32 = _or_rd_u16(base, cap, len_off);
+        return len16 + OPRING_SZ_INS_RANGE_OVERHEAD;
+    }
+
+    // ========================================================================
+    // Internal: _or_rec_size_bwd(base, cap, end_off) -> rec_size
+    //
+    // Determines record byte size from its trailing bookend opcode ending at
+    // exclusive offset `end_off`.
+    // ========================================================================
+    @fn _or_rec_size_bwd(base: *u8, cap: u32, end_off: u32) -> u32 {
+        let last_off: u32 = _or_dec_mod(end_off, cap);
+        let op: u32 = zext(u32, base[last_off]);
+        if op < OPRING_OP_INS_BYTE {
+            return OPRING_SZ_CHECKPOINT;
+        }
+        if op == OPRING_OP_INS_BYTE {
+            return OPRING_SZ_INS_BYTE;
+        }
+        if op == OPRING_OP_DEL_RANGE {
+            return OPRING_SZ_DEL_RANGE;
+        }
+        // 5=INS_RANGE: len_hi at (end_off - 2) % cap, len_lo at (end_off - 3) % cap
+        let hi_off: u32 = _or_dec_mod(last_off, cap);
+        let lo_off: u32 = _or_dec_mod(hi_off, cap);
+        let len_lo: u32 = zext(u32, base[lo_off]);
+        let len_hi: u32 = zext(u32, base[hi_off]);
+        return (len_lo | (len_hi << 8)) + OPRING_SZ_INS_RANGE_OVERHEAD;
+    }
+
+    // ========================================================================
+    // Internal: _or_decode_at(base, cap, start_off, out) -> op
+    //
+    // Decodes the record beginning at `start_off` into `*out` (if non-null)
+    // and returns its opcode.
+    // ========================================================================
+    @fn _or_decode_at(base: *u8, cap: u32, start_off: u32, out: *OpRec) -> u32 {
+        let op: u32 = zext(u32, base[start_off]);
+        if out == null {
+            return op;
+        }
+
+        let cur: u32 = _or_inc_mod(start_off, cap);
+        let pos: u32 = 0;
+        let val_or_len: u32 = 0;
+        let payload_off: u32 = 0;
+
+        if op == OPRING_OP_INS_RANGE {
+            // [5][len:u16][pos:u32][bytes:len][len:u16][5]
+            val_or_len = _or_rd_u16(base, cap, cur);
+            cur = _or_add_mod(cur, 2, cap);
+            pos = _or_rd_u32(base, cap, cur);
+            payload_off = _or_add_mod(cur, 4, cap);
+        } else {
+            // Fixed-size ops: [op][pos:u32][optional operand][op]
+            pos = _or_rd_u32(base, cap, cur);
+            cur = _or_add_mod(cur, 4, cap);
+            if op == OPRING_OP_INS_BYTE {
+                val_or_len = zext(u32, base[cur]);
+            } else if op == OPRING_OP_DEL_RANGE {
+                val_or_len = _or_rd_u16(base, cap, cur);
+            }
+        }
+
+        out.op = op;
+        out.pos = pos;
+        out.val_or_len = val_or_len;
+        out.payload_off = payload_off;
+        return op;
+    }
+
+    // ========================================================================
+    // Internal: _or_ensure_space(r, needed) -> ERR_OK / TBUF_ERR_NO_SPACE
+    //
+    // Checks `total_free >= needed`; if `gap_now < needed`, slides the shorter
+    // active arc around the ring to close `gap_far` so all free space sits in
+    // `gap_now`. Overlap-safe in both directions even when `gap_far < arc_len`.
+    // ========================================================================
+    @fn _or_ensure_space(r: *OpRing, needed: u32) -> i32 {
+        let cap: u32 = r.cap;
+        let s0_len: u32 = r.s0_len;
+        let s1_len: u32 = r.s1_len;
+        let total_free: u32 = cap - (s0_len + s1_len);
+        if needed > total_free {
+            return TBUF_ERR_NO_SPACE;
+        }
+
+        // If either side is empty, gap_far == 0 so gap_now == total_free >= needed.
+        if s0_len == 0 || s1_len == 0 {
+            return bios::ERR_OK;
+        }
+
+        // Both sides non-empty: compute gap_now = (s1_near - s0_near) mod cap.
+        let s0_far: u32 = r.s0_far;
+        let s0_near: u32 = _or_add_mod(s0_far, s0_len, cap);
+        let s1_near: u32 = r.s1_near;
+        let gap_now: u32 = _or_sub_mod(s1_near, s0_near, cap);
+        if gap_now >= needed {
+            return bios::ERR_OK;
+        }
+
+        // Coalesce gap_far = total_free - gap_now (> 0) into gap_now.
+        let gap_far: u32 = total_free - gap_now;
+        let base: *u8 = r.base;
+
+        if s0_len <= s1_len {
+            // Slide Side 0 counter-clockwise by gap_far (copy clockwise from s0_far).
+            let new_s0_far: u32 = _or_sub_mod(s0_far, gap_far, cap);
+            r.s0_far = new_s0_far;
+            let src: u32 = s0_far;
+            let dst: u32 = new_s0_far;
+            let rem: u32 = s0_len;
+            while rem > 0 {
+                base[dst] = base[src];
+                src = _or_inc_mod(src, cap);
+                dst = _or_inc_mod(dst, cap);
+                rem -= 1;
+            }
+        } else {
+            // Slide Side 1 clockwise by gap_far (copy counter-clockwise from far end).
+            let new_s1_near: u32 = _or_add_mod(s1_near, gap_far, cap);
+            r.s1_near = new_s1_near;
+            let src: u32 = _or_add_mod(s1_near, s1_len, cap);
+            let dst: u32 = _or_add_mod(new_s1_near, s1_len, cap);
+            let rem: u32 = s1_len;
+            while rem > 0 {
+                src = _or_dec_mod(src, cap);
+                dst = _or_dec_mod(dst, cap);
+                base[dst] = base[src];
+                rem -= 1;
+            }
+        }
+
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // opring_init(r, mem, cap) -> bios::ERR_OK / bios::ERR_INVALID_ARG
+    // ========================================================================
+    @fn opring_init(r: *OpRing, mem: *u8, cap: u32) -> i32 {
+        if r == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        if cap != 0 && mem == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        r.base = mem;
+        r.cap = cap;
+        r.s0_far = 0;
+        r.s0_len = 0;
+        r.s1_near = 0;
+        r.s1_len = 0;
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // opring_clear(r) -> void
+    // ========================================================================
+    @fn opring_clear(r: *OpRing) {
+        r.s0_far = 0;
+        r.s0_len = 0;
+        r.s1_near = 0;
+        r.s1_len = 0;
+    }
+
+    // ========================================================================
+    // opring_clear_side(r, side) -> void
+    //
+    // Clears one side while preserving the empty-side normalization invariants
+    // (closing gap_far to 0 whenever at least one side is empty).
+    // ========================================================================
+    @fn opring_clear_side(r: *OpRing, side: u32) {
+        if side == OPRING_SIDE_UNDO {
+            r.s0_len = 0;
+            let s1_len: u32 = r.s1_len;
+            if s1_len == 0 {
+                r.s0_far = 0;
+                r.s1_near = 0;
+            } else {
+                r.s0_far = _or_add_mod(r.s1_near, s1_len, r.cap);
+            }
+        } else {
+            r.s1_len = 0;
+            if r.s0_len == 0 {
+                r.s0_far = 0;
+                r.s1_near = 0;
+            } else {
+                r.s1_near = r.s0_far;
+            }
+        }
+    }
+
+    // ========================================================================
+    // opring_side_len(r, side) -> bytes
+    // ========================================================================
+    @fn opring_side_len(r: *OpRing, side: u32) -> u32 {
+        if side == OPRING_SIDE_UNDO {
+            return r.s0_len;
+        }
+        return r.s1_len;
+    }
+
+    // ========================================================================
+    // opring_free(r) -> total_free_bytes
+    // ========================================================================
+    @fn opring_free(r: *OpRing) -> u32 {
+        return r.cap - r.s0_len - r.s1_len;
+    }
+
+    // ========================================================================
+    // opring_write_bytes(r, ring_off, src, len) -> next_ring_off
+    // ========================================================================
+    @fn opring_write_bytes(r: *OpRing, ring_off: u32, src: *u8, len: u32) -> u32 {
+        let cur: u32 = ring_off;
+        if len == 0 {
+            return cur;
+        }
+        let base: *u8 = r.base;
+        let cap: u32 = r.cap;
+        let i: u32 = 0;
+        while i < len {
+            base[cur] = src[i];
+            cur = _or_inc_mod(cur, cap);
+            i += 1;
+        }
+        return cur;
+    }
+
+    // ========================================================================
+    // opring_read_bytes(r, ring_off, dst, len) -> next_ring_off
+    // ========================================================================
+    @fn opring_read_bytes(r: *OpRing, ring_off: u32, dst: *u8, len: u32) -> u32 {
+        let cur: u32 = ring_off;
+        if len == 0 {
+            return cur;
+        }
+        let base: *u8 = r.base;
+        let cap: u32 = r.cap;
+        let i: u32 = 0;
+        while i < len {
+            dst[i] = base[cur];
+            cur = _or_inc_mod(cur, cap);
+            i += 1;
+        }
+        return cur;
+    }
+
+    // ========================================================================
+    // opring_evict_far_batch(r, side) -> bytes_evicted (0 if empty)
+    //
+    // Evicts the furthest whole batch from `side`'s far end: steps over the
+    // first instruction, then continues stepping until the next instruction is
+    // OPRING_OP_CHECKPOINT or `side` becomes empty.
+    // ========================================================================
+    @fn opring_evict_far_batch(r: *OpRing, side: u32) -> u32 {
+        let cap: u32 = r.cap;
+        if cap == 0 {
+            return 0;
+        }
+        let base: *u8 = r.base;
+        let evicted: u32 = 0;
+
+        if side == OPRING_SIDE_UNDO {
+            let s0_len: u32 = r.s0_len;
+            if s0_len == 0 {
+                return 0;
+            }
+            let cur: u32 = r.s0_far;
+            loop {
+                let rec_sz: u32 = _or_rec_size_fwd(base, cap, cur);
+                evicted += rec_sz;
+                cur = _or_add_mod(cur, rec_sz, cap);
+                if evicted >= s0_len {
+                    opring_clear_side(r, OPRING_SIDE_UNDO);
+                    return evicted;
+                }
+                if zext(u32, base[cur]) == OPRING_OP_CHECKPOINT {
+                    break;
+                }
+            }
+            r.s0_far = cur;
+            r.s0_len = s0_len - evicted;
+            // If Side 1 is empty, keep s1_near synced to s0_far (gap_far == 0).
+            if r.s1_len == 0 {
+                r.s1_near = cur;
+            }
+            return evicted;
+        }
+
+        // Side 1 (evict counter-clockwise from exclusive s1_far).
+        let s1_len: u32 = r.s1_len;
+        if s1_len == 0 {
+            return 0;
+        }
+        let cur: u32 = _or_add_mod(r.s1_near, s1_len, cap);
+        loop {
+            let rec_sz: u32 = _or_rec_size_bwd(base, cap, cur);
+            evicted += rec_sz;
+            cur = _or_sub_mod(cur, rec_sz, cap);
+            if evicted >= s1_len {
+                opring_clear_side(r, OPRING_SIDE_REDO);
+                return evicted;
+            }
+            // Stop if next instruction (ending at cur) has footer OP_CHECKPOINT.
+            let prev_footer: u32 = _or_dec_mod(cur, cap);
+            if zext(u32, base[prev_footer]) == OPRING_OP_CHECKPOINT {
+                break;
+            }
+        }
+        r.s1_len = s1_len - evicted;
+        // If Side 0 is empty, keep s0_far synced to new s1_far (= cur).
+        if r.s0_len == 0 {
+            r.s0_far = cur;
+        }
+        return evicted;
+    }
+
+    // ========================================================================
+    // opring_has_multi_batches(r, side) -> 1 if >= 2 batches, else 0
+    //
+    // Walks past the single furthest batch on `side` without mutating the ring;
+    // returns 1 as soon as a second OPRING_OP_CHECKPOINT boundary is reached.
+    // ========================================================================
+    @fn opring_has_multi_batches(r: *OpRing, side: u32) -> u32 {
+        let cap: u32 = r.cap;
+        if cap == 0 {
+            return 0;
+        }
+        let base: *u8 = r.base;
+        let walked: u32 = 0;
+
+        if side == OPRING_SIDE_UNDO {
+            let s0_len: u32 = r.s0_len;
+            if s0_len == 0 {
+                return 0;
+            }
+            let cur: u32 = r.s0_far;
+            loop {
+                let rec_sz: u32 = _or_rec_size_fwd(base, cap, cur);
+                walked += rec_sz;
+                if walked >= s0_len {
+                    return 0;
+                }
+                cur = _or_add_mod(cur, rec_sz, cap);
+                if zext(u32, base[cur]) == OPRING_OP_CHECKPOINT {
+                    return 1;
+                }
+            }
+        } else {
+            // Side 1: walk counter-clockwise from s1_far.
+            let s1_len: u32 = r.s1_len;
+            if s1_len == 0 {
+                return 0;
+            }
+            let cur: u32 = _or_add_mod(r.s1_near, s1_len, cap);
+            loop {
+                let rec_sz: u32 = _or_rec_size_bwd(base, cap, cur);
+                walked += rec_sz;
+                if walked >= s1_len {
+                    return 0;
+                }
+                cur = _or_sub_mod(cur, rec_sz, cap);
+                let prev_footer: u32 = _or_dec_mod(cur, cap);
+                if zext(u32, base[prev_footer]) == OPRING_OP_CHECKPOINT {
+                    return 1;
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // opring_peek_near(r, side, out) -> op (OPRING_OP_NONE if empty)
+    //
+    // Decodes the near-end record on `side` into `*out` (if `out != null`)
+    // without removing it. Zeroes `*out` when empty.
+    // ========================================================================
+    @fn opring_peek_near(r: *OpRing, side: u32, out: *OpRec) -> u32 {
+        let cap: u32 = r.cap;
+        if cap != 0 {
+            let base: *u8 = r.base;
+            if side == OPRING_SIDE_UNDO {
+                let s0_len: u32 = r.s0_len;
+                if s0_len != 0 {
+                    let s0_near: u32 = _or_add_mod(r.s0_far, s0_len, cap);
+                    let rec_sz: u32 = _or_rec_size_bwd(base, cap, s0_near);
+                    let start_off: u32 = _or_sub_mod(s0_near, rec_sz, cap);
+                    return _or_decode_at(base, cap, start_off, out);
+                }
+            } else {
+                if r.s1_len != 0 {
+                    return _or_decode_at(base, cap, r.s1_near, out);
+                }
+            }
+        }
+
+        if out != null {
+            out.op = OPRING_OP_NONE;
+            out.pos = 0;
+            out.val_or_len = 0;
+            out.payload_off = 0;
+        }
+        return OPRING_OP_NONE;
+    }
+
+    // ========================================================================
+    // opring_update_near_cp(r, side, cur_pos) -> ERR_OK / ERR_INVALID_ARG
+    //
+    // Updates `cur_pos` in place if the near-end record on `side` is
+    // OPRING_OP_CHECKPOINT.
+    // ========================================================================
+    @fn opring_update_near_cp(r: *OpRing, side: u32, cur_pos: u32) -> i32 {
+        let cap: u32 = r.cap;
+        if cap == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        let base: *u8 = r.base;
+        let start_off: u32 = 0;
+
+        if side == OPRING_SIDE_UNDO {
+            let s0_len: u32 = r.s0_len;
+            if s0_len == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            let s0_near: u32 = _or_add_mod(r.s0_far, s0_len, cap);
+            let last_off: u32 = _or_dec_mod(s0_near, cap);
+            if zext(u32, base[last_off]) != OPRING_OP_CHECKPOINT {
+                return bios::ERR_INVALID_ARG;
+            }
+            start_off = _or_sub_mod(s0_near, OPRING_SZ_CHECKPOINT, cap);
+        } else {
+            if r.s1_len == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            start_off = r.s1_near;
+            if zext(u32, base[start_off]) != OPRING_OP_CHECKPOINT {
+                return bios::ERR_INVALID_ARG;
+            }
+        }
+
+        let pos_off: u32 = _or_inc_mod(start_off, cap);
+        _or_wr_u32(base, cap, pos_off, cur_pos);
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // opring_push_fixed(r, side, op, pos, val)
+    //   -> ERR_OK / ERR_INVALID_ARG / TBUF_ERR_NO_SPACE
+    //
+    // Pushes one of the 4 fixed-size opcodes (`OPRING_OP_CHECKPOINT` ..
+    // `OPRING_OP_DEL_RANGE`) onto the near end of `side`.
+    // ========================================================================
+    @fn opring_push_fixed(r: *OpRing, side: u32, op: u32, pos: u32, val: u32) -> i32 {
+        let rec_sz: u32 = 0;
+        if op == OPRING_OP_CHECKPOINT || op == OPRING_OP_DEL_BYTE {
+            rec_sz = OPRING_SZ_CHECKPOINT;
+        } else if op == OPRING_OP_INS_BYTE {
+            rec_sz = OPRING_SZ_INS_BYTE;
+        } else if op == OPRING_OP_DEL_RANGE {
+            if (val >> 16) != 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            rec_sz = OPRING_SZ_DEL_RANGE;
+        } else {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let rc: i32 = _or_ensure_space(r, rec_sz);
+        if rc < 0 {
+            return rc;
+        }
+
+        let base: *u8 = r.base;
+        let cap: u32 = r.cap;
+        let cur: u32 = 0;
+
+        if side == OPRING_SIDE_UNDO {
+            let s0_len: u32 = r.s0_len;
+            cur = _or_add_mod(r.s0_far, s0_len, cap);
+            r.s0_len = s0_len + rec_sz;
+        } else {
+            cur = _or_sub_mod(r.s1_near, rec_sz, cap);
+            r.s1_near = cur;
+            r.s1_len = r.s1_len + rec_sz;
+        }
+
+        // Leading opcode bookend
+        base[cur] = trunc(u8, op);
+        cur = _or_inc_mod(cur, cap);
+
+        // pos: u32
+        cur = _or_wr_u32(base, cap, cur, pos);
+
+        // Optional operand
+        if op == OPRING_OP_INS_BYTE {
+            base[cur] = trunc(u8, val);
+            cur = _or_inc_mod(cur, cap);
+        } else if op == OPRING_OP_DEL_RANGE {
+            cur = _or_wr_u16(base, cap, cur, val);
+        }
+
+        // Trailing opcode bookend
+        base[cur] = trunc(u8, op);
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // opring_push_ins_range_reserve(r, side, pos, len, out_payload_off)
+    //   -> ERR_OK / ERR_INVALID_ARG / TBUF_ERR_NO_SPACE
+    //
+    // Reserves space for an `OPRING_OP_INS_RANGE` record of payload length
+    // `len` (0..65535), writes its symmetric header `[5][len:u16][pos:u32]`
+    // and footer `[len:u16][5]`, and writes the starting payload ring offset
+    // into `*out_payload_off` (if non-null; 0 on error).
+    // ========================================================================
+    @fn opring_push_ins_range_reserve(
+        r: *OpRing,
+        side: u32,
+        pos: u32,
+        len: u32,
+        out_payload_off: *u32,
+    ) -> i32 {
+        if (len >> 16) != 0 {
+            if out_payload_off != null {
+                *out_payload_off = 0;
+            }
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let rec_sz: u32 = len + OPRING_SZ_INS_RANGE_OVERHEAD;
+        let rc: i32 = _or_ensure_space(r, rec_sz);
+        if rc < 0 {
+            if out_payload_off != null {
+                *out_payload_off = 0;
+            }
+            return rc;
+        }
+
+        let base: *u8 = r.base;
+        let cap: u32 = r.cap;
+        let cur: u32 = 0;
+
+        if side == OPRING_SIDE_UNDO {
+            let s0_len: u32 = r.s0_len;
+            cur = _or_add_mod(r.s0_far, s0_len, cap);
+            r.s0_len = s0_len + rec_sz;
+        } else {
+            cur = _or_sub_mod(r.s1_near, rec_sz, cap);
+            r.s1_near = cur;
+            r.s1_len = r.s1_len + rec_sz;
+        }
+
+        // Header: [5][len:u16][pos:u32]
+        base[cur] = OPRING_OP_INS_RANGE;
+        cur = _or_inc_mod(cur, cap);
+        cur = _or_wr_u16(base, cap, cur, len);
+        cur = _or_wr_u32(base, cap, cur, pos);
+        let payload_off: u32 = cur;
+
+        // Footer at (payload_off + len) % cap: [len:u16][5]
+        let ftr: u32 = _or_add_mod(payload_off, len, cap);
+        ftr = _or_wr_u16(base, cap, ftr, len);
+        base[ftr] = OPRING_OP_INS_RANGE;
+
+        if out_payload_off != null {
+            *out_payload_off = payload_off;
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // opring_pop_near(r, side, out) -> op (OPRING_OP_NONE if empty)
+    //
+    // Decodes and removes the near-end record from `side`, populating `*out`
+    // (if `out != null`). Normalizes empty-side offsets when `side` becomes
+    // empty.
+    // ========================================================================
+    @fn opring_pop_near(r: *OpRing, side: u32, out: *OpRec) -> u32 {
+        let cap: u32 = r.cap;
+        if cap != 0 {
+            let base: *u8 = r.base;
+            if side == OPRING_SIDE_UNDO {
+                let s0_len: u32 = r.s0_len;
+                if s0_len != 0 {
+                    let s0_near: u32 = _or_add_mod(r.s0_far, s0_len, cap);
+                    let rec_sz: u32 = _or_rec_size_bwd(base, cap, s0_near);
+                    let start_off: u32 = _or_sub_mod(s0_near, rec_sz, cap);
+                    let op: u32 = _or_decode_at(base, cap, start_off, out);
+                    let new_len: u32 = s0_len - rec_sz;
+                    r.s0_len = new_len;
+                    if new_len == 0 {
+                        opring_clear_side(r, OPRING_SIDE_UNDO);
+                    }
+                    return op;
+                }
+            } else {
+                let s1_len: u32 = r.s1_len;
+                if s1_len != 0 {
+                    let s1_near: u32 = r.s1_near;
+                    let rec_sz: u32 = _or_rec_size_fwd(base, cap, s1_near);
+                    let op: u32 = _or_decode_at(base, cap, s1_near, out);
+                    let new_len: u32 = s1_len - rec_sz;
+                    r.s1_near = _or_add_mod(s1_near, rec_sz, cap);
+                    r.s1_len = new_len;
+                    if new_len == 0 {
+                        opring_clear_side(r, OPRING_SIDE_REDO);
+                    }
+                    return op;
+                }
+            }
+        }
+
+        if out != null {
+            out.op = OPRING_OP_NONE;
+            out.pos = 0;
+            out.val_or_len = 0;
+            out.payload_off = 0;
+        }
+        return OPRING_OP_NONE;
+    }
+}
+
+@use code::*

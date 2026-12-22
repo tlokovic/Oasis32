@@ -1,0 +1,371 @@
+// ============================================================================
+// Oasis32 Text Buffer Library — Layer 1: Raw Gap Buffer (`gapbuf.mw`)
+// ============================================================================
+// Pure, zero-malloc, hardware-free `@at ?` Midway Plus implementation of the
+// `gapbuf_*` backing text store. Zero global `.data`/`.bss`, zero BIOS/OS
+// dependencies. Callers allocate a 4-byte-aligned `GapBuf` (16 bytes) control
+// struct and a caller-owned byte slab.
+//
+// Invariants:
+//   0 <= gap_start <= gap_end <= cap
+//   gap_len = gap_end - gap_start
+//   doc_len = cap - gap_len
+//
+// Errors reuse `bios::ERR_OK` (0), `bios::ERR_INVALID_ARG` (-2), and
+// `bios::ERR_IO` (-5), plus `TBUF_ERR_NO_SPACE` (-16) below.
+//
+// Reference: lib/textbuf/include/gapbuf.h, lib/textbuf/src/gapbuf.S
+// ============================================================================
+
+bios @import "bios.mw"
+
+// ----------------------------------------------------------------------------
+// Control Struct Size & Library-Specific Error Codes
+// (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
+// ----------------------------------------------------------------------------
+@const GAPBUF_SIZE       = 16
+@const TBUF_ERR_NO_SPACE = -16
+
+// ----------------------------------------------------------------------------
+// Control Struct Layout (`GapBuf`, 16 bytes, 4-byte aligned)
+// ----------------------------------------------------------------------------
+@struct GapBuf {
+    base:      *u8,             // +0x00: pointer to caller-owned byte slab
+    cap:       u32,             // +0x04: slab capacity (bytes)
+    gap_start: u32,             // +0x08: offset of gap start
+    gap_end:   u32,             // +0x0C: offset of gap end
+}
+
+@assert @sizeof(GapBuf) == GAPBUF_SIZE, "GapBuf must be 16 bytes"
+
+code @at ? {
+    // ========================================================================
+    // Internal Helper: _gapbuf_move_gap(gb, target_pos)
+    //
+    // Moves the gap so that `gap_start == target_pos` and
+    // `gap_end == target_pos + gap_len`, preserving logical document contents.
+    // Precondition: 0 <= target_pos <= doc_len.
+    // ========================================================================
+    @fn _gapbuf_move_gap(gb: *GapBuf, target_pos: u32) {
+        let gap_start: u32 = gb.gap_start;
+        if target_pos == gap_start {
+            return;
+        }
+
+        let gap_end: u32 = gb.gap_end;
+        let gap_len: u32 = gap_end - gap_start;
+
+        // 0-byte gap: O(1) reposition with no byte movement
+        if gap_len == 0 {
+            gb.gap_start = target_pos;
+            gb.gap_end = target_pos;
+            return;
+        }
+
+        let base: *u8 = gb.base;
+        if target_pos > gap_start {
+            // Move gap RIGHT (target_pos > gap_start):
+            // Copy [gap_end, gap_end + count) -> [gap_start, target_pos) low-to-high
+            let count: u32 = target_pos - gap_start;
+            let src: *u8 = base + gap_end;
+            let dst: *u8 = base + gap_start;
+            for let i: u32 = 0; i < count; i += 1 {
+                dst[i] = src[i];
+            }
+        } else {
+            // Move gap LEFT (target_pos < gap_start):
+            // Copy [target_pos, gap_start) -> [target_pos + gap_len, gap_end) high-to-low
+            let i: u32 = gap_start - target_pos;
+            let src: *u8 = base + target_pos;
+            let dst: *u8 = base + (target_pos + gap_len);
+            while i > 0 {
+                i -= 1;
+                dst[i] = src[i];
+            }
+        }
+
+        gb.gap_start = target_pos;
+        gb.gap_end = target_pos + gap_len;
+    }
+
+    // ========================================================================
+    // gapbuf_init(gb, slab, cap) -> bios::ERR_OK / bios::ERR_INVALID_ARG
+    //
+    // Initializes `gb` over caller-owned `[slab, slab + cap)`.
+    // `cap == 0` is permitted even when `slab == null`.
+    // ========================================================================
+    @fn gapbuf_init(gb: *GapBuf, slab: *u8, cap: u32) -> i32 {
+        if gb == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        if cap != 0 && slab == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        gb.base = slab;
+        gb.cap = cap;
+        gb.gap_start = 0;
+        gb.gap_end = cap;
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // gapbuf_clear(gb)
+    //
+    // Resets document length to 0 and free space to `cap` in O(1).
+    // ========================================================================
+    @fn gapbuf_clear(gb: *GapBuf) {
+        gb.gap_start = 0;
+        gb.gap_end = gb.cap;
+    }
+
+    // ========================================================================
+    // gapbuf_len(gb) -> doc_len (u32)
+    // ========================================================================
+    @fn gapbuf_len(gb: *GapBuf) -> u32 {
+        let gap_len: u32 = gb.gap_end - gb.gap_start;
+        return gb.cap - gap_len;
+    }
+
+    // ========================================================================
+    // gapbuf_free(gb) -> free_bytes (u32)
+    // ========================================================================
+    @fn gapbuf_free(gb: *GapBuf) -> u32 {
+        return gb.gap_end - gb.gap_start;
+    }
+
+    // ========================================================================
+    // gapbuf_move_gap(gb, pos) -> bios::ERR_OK / bios::ERR_INVALID_ARG
+    //
+    // Public bounds-checked wrapper around `_gapbuf_move_gap`.
+    // ========================================================================
+    @fn gapbuf_move_gap(gb: *GapBuf, pos: u32) -> i32 {
+        let doc_len: u32 = gb.cap - (gb.gap_end - gb.gap_start);
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+        _gapbuf_move_gap(gb, pos);
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // gapbuf_byte_at(gb, pos) -> byte (0..255) or bios::ERR_INVALID_ARG
+    // ========================================================================
+    @fn gapbuf_byte_at(gb: *GapBuf, pos: u32) -> i32 {
+        let gap_start: u32 = gb.gap_start;
+        let gap_len: u32 = gb.gap_end - gap_start;
+        let doc_len: u32 = gb.cap - gap_len;
+        if pos >= doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+        let phys: u32 = pos;
+        if phys >= gap_start {
+            phys += gap_len;
+        }
+        return bitcast(i32, zext(u32, gb.base[phys]));
+    }
+
+    // ========================================================================
+    // gapbuf_peek_chunk(gb, pos, out_ptr) -> chunk_len (0 EOF, <0 err)
+    //
+    // Returns the longest contiguous physical span starting at logical `pos`
+    // without moving the gap (at most 2 chunks cover the whole document).
+    // When `out_ptr != null`, writes the physical byte pointer (or `null` on
+    // EOF / error) to `*out_ptr`.
+    // ========================================================================
+    @fn gapbuf_peek_chunk(gb: *GapBuf, pos: u32, out_ptr: **u8) -> i32 {
+        let gap_start: u32 = gb.gap_start;
+        let gap_len: u32 = gb.gap_end - gap_start;
+        let doc_len: u32 = gb.cap - gap_len;
+
+        if pos > doc_len {
+            if out_ptr != null {
+                *out_ptr = null;
+            }
+            return bios::ERR_INVALID_ARG;
+        }
+        if pos == doc_len {
+            if out_ptr != null {
+                *out_ptr = null;
+            }
+            return 0;
+        }
+
+        if pos < gap_start {
+            // Prefix chunk: [pos, gap_start)
+            if out_ptr != null {
+                *out_ptr = gb.base + pos;
+            }
+            return bitcast(i32, gap_start - pos);
+        }
+
+        // Suffix chunk: [pos + gap_len, cap) -> len = doc_len - pos
+        if out_ptr != null {
+            *out_ptr = gb.base + (pos + gap_len);
+        }
+        return bitcast(i32, doc_len - pos);
+    }
+
+    // ========================================================================
+    // gapbuf_read(gb, pos, dst, len) -> bytes_read (clamped at EOF) or err
+    //
+    // Copies up to `len` logical bytes starting at `pos` into `dst`, spanning
+    // the gap transparently. Clamps `len` to `doc_len - pos` (overflow-safe).
+    // Returns 0 without touching `dst` when `len == 0` or `pos == doc_len`.
+    // Returns `bios::ERR_INVALID_ARG` if `pos > doc_len`, or if a non-zero
+    // read is requested with `dst == null`.
+    // ========================================================================
+    @fn gapbuf_read(gb: *GapBuf, pos: u32, dst: *u8, len: u32) -> i32 {
+        let gap_start: u32 = gb.gap_start;
+        let gap_len: u32 = gb.gap_end - gap_start;
+        let doc_len: u32 = gb.cap - gap_len;
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Clamp len to avail = doc_len - pos (overflow-safe)
+        let avail: u32 = doc_len - pos;
+        let rem: u32 = len;
+        if rem > avail {
+            rem = avail;
+        }
+        let total: u32 = rem;
+        if rem == 0 {
+            return 0;
+        }
+        if dst == null {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let base: *u8 = gb.base;
+        let cur_pos: u32 = pos;
+        let out: *u8 = dst;
+
+        // Part 1: copy prefix bytes if cur_pos < gap_start
+        if cur_pos < gap_start {
+            let n1: u32 = gap_start - cur_pos;
+            if n1 > rem {
+                n1 = rem;
+            }
+            let src1: *u8 = base + cur_pos;
+            for let i: u32 = 0; i < n1; i += 1 {
+                out[i] = src1[i];
+            }
+            cur_pos += n1;
+            out += n1;
+            rem -= n1;
+        }
+
+        // Part 2: copy remaining bytes from suffix at base + cur_pos + gap_len
+        if rem > 0 {
+            let src2: *u8 = base + (cur_pos + gap_len);
+            for let i: u32 = 0; i < rem; i += 1 {
+                out[i] = src2[i];
+            }
+        }
+
+        return bitcast(i32, total);
+    }
+
+    // ========================================================================
+    // gapbuf_insert_byte(gb, pos, byte) -> ERR_OK / ERR_INVALID_ARG / NO_SPACE
+    //
+    // Inserts a single byte at logical `pos`. Atomic on failure (does not
+    // move the gap when returning `TBUF_ERR_NO_SPACE`).
+    // ========================================================================
+    @fn gapbuf_insert_byte(gb: *GapBuf, pos: u32, byte: u8) -> i32 {
+        let gap_start: u32 = gb.gap_start;
+        let gap_len: u32 = gb.gap_end - gap_start;
+        let doc_len: u32 = gb.cap - gap_len;
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+        if gap_len == 0 {
+            return TBUF_ERR_NO_SPACE;
+        }
+
+        if pos != gap_start {
+            _gapbuf_move_gap(gb, pos);
+        }
+        gb.base[pos] = byte;
+        gb.gap_start = pos + 1;
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // gapbuf_insert(gb, pos, src, len) -> ERR_OK / ERR_INVALID_ARG / NO_SPACE
+    //
+    // Inserts `len` bytes from `src` at logical `pos`.
+    // Returns `bios::ERR_OK` immediately when `len == 0` (even if `src == null`
+    // or buffer is full, provided `pos <= doc_len`). Atomic on `TBUF_ERR_NO_SPACE`.
+    // ========================================================================
+    @fn gapbuf_insert(gb: *GapBuf, pos: u32, src: *u8, len: u32) -> i32 {
+        let gap_start: u32 = gb.gap_start;
+        let gap_len: u32 = gb.gap_end - gap_start;
+        let doc_len: u32 = gb.cap - gap_len;
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len == 0 {
+            return bios::ERR_OK;
+        }
+        if src == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len > gap_len {
+            return TBUF_ERR_NO_SPACE;
+        }
+
+        if pos != gap_start {
+            _gapbuf_move_gap(gb, pos);
+        }
+        let dst: *u8 = gb.base + pos;
+        for let i: u32 = 0; i < len; i += 1 {
+            dst[i] = src[i];
+        }
+        gb.gap_start = pos + len;
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // gapbuf_delete(gb, pos, len) -> bios::ERR_OK / bios::ERR_INVALID_ARG
+    //
+    // Deletes `len` logical bytes starting at `pos`. Strict bounds check
+    // (overflow-safe). Uses O(1) fast paths for forward Delete at the gap and
+    // Backspace ending at the gap.
+    // ========================================================================
+    @fn gapbuf_delete(gb: *GapBuf, pos: u32, len: u32) -> i32 {
+        let gap_start: u32 = gb.gap_start;
+        let gap_end: u32 = gb.gap_end;
+        let gap_len: u32 = gap_end - gap_start;
+        let doc_len: u32 = gb.cap - gap_len;
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+        let avail: u32 = doc_len - pos;
+        if len > avail {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len == 0 {
+            return bios::ERR_OK;
+        }
+
+        // Fast path 1: forward Delete at gap (pos == gap_start)
+        if pos == gap_start {
+            gb.gap_end = gap_end + len;
+            return bios::ERR_OK;
+        }
+
+        // Fast path 2: Backspace ending at gap (pos + len == gap_start)
+        if pos + len == gap_start {
+            gb.gap_start = pos;
+            return bios::ERR_OK;
+        }
+
+        // General path: move gap to pos, then expand gap_end
+        _gapbuf_move_gap(gb, pos);
+        gb.gap_end = gb.gap_end + len;
+        return bios::ERR_OK;
+    }
+}
+
+@use code::*

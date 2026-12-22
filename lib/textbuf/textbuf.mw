@@ -1,0 +1,667 @@
+// ============================================================================
+// Oasis32 Text Buffer Library — Layer 2b: Undo-Managed Text Buffer (`textbuf.mw`)
+// ============================================================================
+// Pure, zero-malloc, hardware-free `@at ?` Midway Plus implementation of the
+// undo-managed text buffer (`tbuf_*`), built strictly on top of Layer 1
+// (`textbuf/gapbuf.mw`) and Layer 2a (`textbuf/opring.mw`).
+//
+// Undo-managed arena: the logical byte sequence (`0..doc_len`) only.
+// Cursor/selection/viewport live outside the arena; checkpoints capture
+// cursor position as metadata and `tbuf_undo`/`tbuf_redo` return the restored
+// cursor position via a nullable `out_curspos: *u32` out-parameter.
+//
+// Zero global `.data`/`.bss`, zero BIOS/OS dependencies.
+// Reference: lib/textbuf/include/textbuf.h, lib/textbuf/src/textbuf.S
+// ============================================================================
+
+bios   @import "bios.mw"
+gapbuf @import "textbuf/gapbuf.mw"
+opring @import "textbuf/opring.mw"
+
+// ----------------------------------------------------------------------------
+// Status / Error Codes & Control Struct Size
+// ----------------------------------------------------------------------------
+// Return status for `tbuf_undo` / `tbuf_redo` when no complete batch exists.
+@const TBUF_UNDO_EMPTY   = 1
+@const TBUF_ERR_NO_SPACE = gapbuf::TBUF_ERR_NO_SPACE
+@const TBUF_SIZE         = 40
+
+// ----------------------------------------------------------------------------
+// Control Struct Layout (`TextBuf`, 40 bytes, 4-byte aligned)
+//   Embedding `GapBuf` at offset 0 followed by `OpRing` at offset 0x10 keeps
+//   the entire text buffer self-contained with zero heap allocation.
+// ----------------------------------------------------------------------------
+@struct TextBuf {
+    gb:   gapbuf::GapBuf,       // +0x00: Layer 1 gap buffer (16 bytes)
+    ring: opring::OpRing,       // +0x10: Layer 2a split-ring history (24 bytes)
+}
+
+@assert @sizeof(TextBuf) == 40, "TextBuf must be 40 bytes"
+
+code @at ? {
+    // ========================================================================
+    // Internal Helper: _tbuf_do_push_fixed(r, op, pos, val)
+    //
+    // Pushes a fixed-size record onto Side 0 (Undo) in Doing mode, evicting
+    // older whole batches from Undo's far end as needed. If the single record
+    // exceeds `cap` (or only 1 batch remains and still doesn't fit), clears
+    // Undo so the document edit itself always succeeds cleanly.
+    // ========================================================================
+    @fn _tbuf_do_push_fixed(r: *opring::OpRing, op: u32, pos: u32, val: u32) {
+        loop {
+            let rc: i32 = opring::opring_push_fixed(
+                r,
+                opring::OPRING_SIDE_UNDO,
+                op,
+                pos,
+                val,
+            );
+            if rc == bios::ERR_OK {
+                return;
+            }
+            // Out of space: evict furthest batch if more than 1 batch exists.
+            if opring::opring_has_multi_batches(r, opring::OPRING_SIDE_UNDO) == 0 {
+                break;
+            }
+            if opring::opring_evict_far_batch(r, opring::OPRING_SIDE_UNDO) == 0 {
+                break;
+            }
+        }
+        // Single batch too big for ring (or cap == 0): clear Undo side.
+        opring::opring_clear_side(r, opring::OPRING_SIDE_UNDO);
+    }
+
+    // ========================================================================
+    // Internal Helper: _tbuf_prepare_do(r, fallback_pos)
+    //
+    // Clears Redo and ensures Undo starts with a leading `OP_CHECKPOINT` if
+    // empty (silently ignoring `TBUF_ERR_NO_SPACE` when `hist_cap < 6`).
+    // ========================================================================
+    @fn _tbuf_prepare_do(r: *opring::OpRing, fallback_pos: u32) {
+        opring::opring_clear_side(r, opring::OPRING_SIDE_REDO);
+        if opring::opring_side_len(r, opring::OPRING_SIDE_UNDO) == 0 {
+            opring::opring_push_fixed(
+                r,
+                opring::OPRING_SIDE_UNDO,
+                opring::OPRING_OP_CHECKPOINT,
+                fallback_pos,
+                0,
+            );
+        }
+    }
+
+    // ========================================================================
+    // Internal Helper: _tbuf_stream_gb_to_ring(gb, r, pos, len, ring_off)
+    //
+    // Zero-copy streams `len` bytes from `gapbuf` starting at logical `pos`
+    // into `opring` starting at `ring_off` using `gapbuf_peek_chunk`.
+    // ========================================================================
+    @fn _tbuf_stream_gb_to_ring(
+        gb: *gapbuf::GapBuf,
+        r: *opring::OpRing,
+        pos: u32,
+        len: u32,
+        ring_off: u32,
+    ) {
+        let cur_pos: u32 = pos;
+        let rem: u32 = len;
+        let cur_off: u32 = ring_off;
+        let chunk_ptr: *u8 = null;
+
+        while rem > 0 {
+            let clen_i: i32 = gapbuf::gapbuf_peek_chunk(gb, cur_pos, &chunk_ptr);
+            if clen_i <= 0 {
+                break;
+            }
+            let n: u32 = bitcast(u32, clen_i);
+            if n > rem {
+                n = rem;
+            }
+            cur_off = opring::opring_write_bytes(r, cur_off, chunk_ptr, n);
+            cur_pos += n;
+            rem -= n;
+        }
+    }
+
+    // ========================================================================
+    // Internal Helper: _tbuf_flip_evict(r, src_side, dst_side) -> 1 or 0
+    //
+    // Frees space during an undo/redo batch flip by evicting an older
+    // non-active whole batch. Prefers evicting from `src_side` first, then
+    // `dst_side`. Returns 1 if a batch was evicted, 0 if neither side has
+    // more than one batch.
+    // ========================================================================
+    @fn _tbuf_flip_evict(r: *opring::OpRing, src_side: u32, dst_side: u32) -> u32 {
+        if opring::opring_has_multi_batches(r, src_side) != 0 {
+            opring::opring_evict_far_batch(r, src_side);
+            return 1;
+        }
+        if opring::opring_has_multi_batches(r, dst_side) != 0 {
+            opring::opring_evict_far_batch(r, dst_side);
+            return 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Internal Helper: _tbuf_flip_push_fixed(r, src_side, dst_side, op, pos, val)
+    //   -> 1 on success, 0 if dst_side had to be cleared (oversized batch)
+    // ========================================================================
+    @fn _tbuf_flip_push_fixed(
+        r: *opring::OpRing,
+        src_side: u32,
+        dst_side: u32,
+        op: u32,
+        pos: u32,
+        val: u32,
+    ) -> u32 {
+        loop {
+            if opring::opring_push_fixed(r, dst_side, op, pos, val) == bios::ERR_OK {
+                return 1;
+            }
+            if _tbuf_flip_evict(r, src_side, dst_side) == 0 {
+                opring::opring_clear_side(r, dst_side);
+                return 0;
+            }
+        }
+    }
+
+    // ========================================================================
+    // Internal Helper: _tbuf_can_side(buf, side) -> 1 if batch available, else 0
+    // ========================================================================
+    @fn _tbuf_can_side(buf: *TextBuf, side: u32) -> u32 {
+        let r: *opring::OpRing = &buf.ring;
+        let op: u32 = opring::opring_peek_near(r, side, null);
+        if op == opring::OPRING_OP_NONE {
+            return 0;
+        }
+        if op != opring::OPRING_OP_CHECKPOINT {
+            return 1;
+        }
+        // Lone trailing CP: undoable only if there is data beneath it (> 6 B).
+        if opring::opring_side_len(r, side) > opring::OPRING_SZ_CHECKPOINT {
+            return 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Internal Helper: _tbuf_flip_batch(buf, cur_pos, src_side, dst_side, out_curspos)
+    //   -> bios::ERR_OK (0) / TBUF_UNDO_EMPTY (1) / < 0 error
+    //
+    // Symmetric batch replay engine shared by `tbuf_undo` and `tbuf_redo`.
+    // Replays records from `src_side` into `buf.gb` until an `OP_CHECKPOINT`
+    // delimiter is popped, emitting inverse records onto `dst_side`. If the
+    // inverse batch cannot fit in `dst_side` even after evicting older batches,
+    // `dst_side` is cleared cleanly (`dst_ok = 0`) while the replay itself
+    // still completes.
+    // ========================================================================
+    @fn _tbuf_flip_batch(
+        buf: *TextBuf,
+        cur_pos: u32,
+        src_side: u32,
+        dst_side: u32,
+        out_curspos: *u32,
+    ) -> i32 {
+        let gb: *gapbuf::GapBuf = &buf.gb;
+        let r: *opring::OpRing = &buf.ring;
+        let ret_curspos: u32 = cur_pos;
+
+        // 1. Check if src_side has a complete batch to replay.
+        if _tbuf_can_side(buf, src_side) == 0 {
+            if out_curspos != null {
+                *out_curspos = ret_curspos;
+            }
+            return TBUF_UNDO_EMPTY;
+        }
+
+        // Discard any lone trailing CP at src_side's near end.
+        if opring::opring_peek_near(r, src_side, null) == opring::OPRING_OP_CHECKPOINT {
+            opring::opring_pop_near(r, src_side, null);
+        }
+
+        // Discard any lone trailing CP at dst_side's near end.
+        if opring::opring_peek_near(r, dst_side, null) == opring::OPRING_OP_CHECKPOINT {
+            opring::opring_pop_near(r, dst_side, null);
+        }
+
+        // 2. Push CP(cur_pos) onto dst_side's near end.
+        let dst_ok: u32 = _tbuf_flip_push_fixed(
+            r,
+            src_side,
+            dst_side,
+            opring::OPRING_OP_CHECKPOINT,
+            cur_pos,
+            0,
+        );
+
+        // 3. Replay ops from src_side until OP_CHECKPOINT.
+        let rec: opring::OpRec;
+        let chunk_buf: [u8; 64];
+
+        loop {
+            let op: u32 = opring::opring_peek_near(r, src_side, &rec);
+            if op == opring::OPRING_OP_NONE {
+                // Defensive: no delimiter found; finish cleanly.
+                break;
+            }
+
+            let pos: u32 = rec.pos;
+            let val_or_len: u32 = rec.val_or_len;
+            let payload_off: u32 = rec.payload_off;
+
+            if op == opring::OPRING_OP_CHECKPOINT {
+                // ---- OP_CHECKPOINT: pop it and return its cur_pos ----
+                opring::opring_pop_near(r, src_side, null);
+                ret_curspos = pos;
+                break;
+            } else if op == opring::OPRING_OP_DEL_BYTE {
+                // ---- OP_DEL_BYTE(pos) -> inverse OP_INS_BYTE(pos, ch) ----
+                let ch_i: i32 = gapbuf::gapbuf_byte_at(gb, pos);
+                if ch_i < 0 {
+                    if out_curspos != null {
+                        *out_curspos = ret_curspos;
+                    }
+                    return ch_i;
+                }
+                let del_rc: i32 = gapbuf::gapbuf_delete(gb, pos, 1);
+                if del_rc < 0 {
+                    if out_curspos != null {
+                        *out_curspos = ret_curspos;
+                    }
+                    return del_rc;
+                }
+                opring::opring_pop_near(r, src_side, null);
+
+                if dst_ok != 0 {
+                    dst_ok = _tbuf_flip_push_fixed(
+                        r,
+                        src_side,
+                        dst_side,
+                        opring::OPRING_OP_INS_BYTE,
+                        pos,
+                        bitcast(u32, ch_i),
+                    );
+                }
+            } else if op == opring::OPRING_OP_INS_BYTE {
+                // ---- OP_INS_BYTE(pos, byte) -> inverse OP_DEL_BYTE(pos) ----
+                let ins_rc: i32 = gapbuf::gapbuf_insert_byte(gb, pos, trunc(u8, val_or_len));
+                if ins_rc < 0 {
+                    if out_curspos != null {
+                        *out_curspos = ret_curspos;
+                    }
+                    return ins_rc;
+                }
+                opring::opring_pop_near(r, src_side, null);
+
+                if dst_ok != 0 {
+                    dst_ok = _tbuf_flip_push_fixed(
+                        r,
+                        src_side,
+                        dst_side,
+                        opring::OPRING_OP_DEL_BYTE,
+                        pos,
+                        0,
+                    );
+                }
+            } else if op == opring::OPRING_OP_DEL_RANGE {
+                // ---- OP_DEL_RANGE(pos, len) -> inverse OP_INS_RANGE(pos, len, bytes) ----
+                // Pop 8 B from src first to maximize gap_now before reserving INS_RANGE.
+                opring::opring_pop_near(r, src_side, null);
+
+                if dst_ok != 0 {
+                    let dst_payload_off: u32 = 0;
+                    let reserved: u32 = 0;
+                    loop {
+                        let res_rc: i32 = opring::opring_push_ins_range_reserve(
+                            r,
+                            dst_side,
+                            pos,
+                            val_or_len,
+                            &dst_payload_off,
+                        );
+                        if res_rc == bios::ERR_OK {
+                            reserved = 1;
+                            break;
+                        }
+                        if _tbuf_flip_evict(r, src_side, dst_side) == 0 {
+                            dst_ok = 0;
+                            opring::opring_clear_side(r, dst_side);
+                            break;
+                        }
+                    }
+                    if reserved != 0 {
+                        _tbuf_stream_gb_to_ring(gb, r, pos, val_or_len, dst_payload_off);
+                    }
+                }
+
+                let del_rc: i32 = gapbuf::gapbuf_delete(gb, pos, val_or_len);
+                if del_rc < 0 {
+                    if out_curspos != null {
+                        *out_curspos = ret_curspos;
+                    }
+                    return del_rc;
+                }
+            } else {
+                // ---- OP_INS_RANGE(pos, len, payload_off) -> inverse OP_DEL_RANGE(pos, len) ----
+                // Stream `val_or_len` bytes from ring -> 64 B stack buffer -> gapbuf_insert.
+                let cur_insert_pos: u32 = pos;
+                let cur_ring_off: u32 = payload_off;
+                let end_pos: u32 = pos + val_or_len;
+
+                while cur_insert_pos < end_pos {
+                    let rem: u32 = end_pos - cur_insert_pos;
+                    let chunk: u32 = rem;
+                    if chunk > 64 {
+                        chunk = 64;
+                    }
+                    cur_ring_off = opring::opring_read_bytes(
+                        r,
+                        cur_ring_off,
+                        &chunk_buf[0],
+                        chunk,
+                    );
+                    let ins_rc: i32 = gapbuf::gapbuf_insert(
+                        gb,
+                        cur_insert_pos,
+                        &chunk_buf[0],
+                        chunk,
+                    );
+                    if ins_rc < 0 {
+                        if out_curspos != null {
+                            *out_curspos = ret_curspos;
+                        }
+                        return ins_rc;
+                    }
+                    cur_insert_pos += chunk;
+                }
+
+                opring::opring_pop_near(r, src_side, null);
+
+                if dst_ok != 0 {
+                    dst_ok = _tbuf_flip_push_fixed(
+                        r,
+                        src_side,
+                        dst_side,
+                        opring::OPRING_OP_DEL_RANGE,
+                        pos,
+                        val_or_len,
+                    );
+                }
+            }
+        }
+
+        if out_curspos != null {
+            *out_curspos = ret_curspos;
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Lifecycle & Streaming Load (Non-Undoable)
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // tbuf_init(buf, text_mem, text_cap, hist_mem, hist_cap)
+    //   -> bios::ERR_OK / bios::ERR_INVALID_ARG
+    //
+    // Initializes `buf` over caller-owned text and history slabs. `hist_cap == 0`
+    // is permitted even when `hist_mem == null` (disables undo/redo cleanly).
+    // ------------------------------------------------------------------------
+    @fn tbuf_init(
+        buf: *TextBuf,
+        text_mem: *u8,
+        text_cap: u32,
+        hist_mem: *u8,
+        hist_cap: u32,
+    ) -> i32 {
+        if buf == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        let rc: i32 = gapbuf::gapbuf_init(&buf.gb, text_mem, text_cap);
+        if rc < 0 {
+            return rc;
+        }
+        return opring::opring_init(&buf.ring, hist_mem, hist_cap);
+    }
+
+    // ------------------------------------------------------------------------
+    // tbuf_clear(buf) -> bios::ERR_OK
+    //
+    // Resets document contents and all undo/redo history in O(1).
+    // ------------------------------------------------------------------------
+    @fn tbuf_clear(buf: *TextBuf) -> i32 {
+        gapbuf::gapbuf_clear(&buf.gb);
+        opring::opring_clear(&buf.ring);
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // tbuf_load_append(buf, src, len) -> bios::ERR_OK / err
+    //
+    // Non-undoable streaming append at EOF (for initial file load).
+    // ------------------------------------------------------------------------
+    @fn tbuf_load_append(buf: *TextBuf, src: *u8, len: u32) -> i32 {
+        let doc_len: u32 = gapbuf::gapbuf_len(&buf.gb);
+        return gapbuf::gapbuf_insert(&buf.gb, doc_len, src, len);
+    }
+
+    // ========================================================================
+    // Read-Only Queries & View Access (Delegated to Layer 1 `gapbuf`)
+    // ========================================================================
+
+    @fn tbuf_len(buf: *TextBuf) -> u32 {
+        return gapbuf::gapbuf_len(&buf.gb);
+    }
+
+    @fn tbuf_free(buf: *TextBuf) -> u32 {
+        return gapbuf::gapbuf_free(&buf.gb);
+    }
+
+    @fn tbuf_byte_at(buf: *TextBuf, pos: u32) -> i32 {
+        return gapbuf::gapbuf_byte_at(&buf.gb, pos);
+    }
+
+    @fn tbuf_read(buf: *TextBuf, pos: u32, dst: *u8, len: u32) -> i32 {
+        return gapbuf::gapbuf_read(&buf.gb, pos, dst, len);
+    }
+
+    // Returns chunk length (0 at EOF, <0 on error). When `out_ptr != null`,
+    // writes the physical byte pointer (or `null` on EOF / error) to `*out_ptr`.
+    @fn tbuf_peek_chunk(buf: *TextBuf, pos: u32, out_ptr: **u8) -> i32 {
+        return gapbuf::gapbuf_peek_chunk(&buf.gb, pos, out_ptr);
+    }
+
+    // ========================================================================
+    // Undo-Managed Mutations
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // tbuf_insert_byte(buf, pos, byte) -> bios::ERR_OK / err
+    //
+    // Atomic on text-slab failure: if `gapbuf_insert_byte` fails (e.g.
+    // `TBUF_ERR_NO_SPACE`), undo and redo history are left untouched.
+    // ------------------------------------------------------------------------
+    @fn tbuf_insert_byte(buf: *TextBuf, pos: u32, byte: u8) -> i32 {
+        let rc: i32 = gapbuf::gapbuf_insert_byte(&buf.gb, pos, byte);
+        if rc < 0 {
+            return rc;
+        }
+        let r: *opring::OpRing = &buf.ring;
+        _tbuf_prepare_do(r, pos);
+        _tbuf_do_push_fixed(r, opring::OPRING_OP_DEL_BYTE, pos, 0);
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // tbuf_insert(buf, pos, src, len) -> bios::ERR_OK / err
+    //
+    // Atomic on text-slab failure. Uses `OP_DEL_BYTE` for 1-byte inserts,
+    // `OP_DEL_RANGE` for 2..65535 bytes, and clears history if `len > 65535`.
+    // ------------------------------------------------------------------------
+    @fn tbuf_insert(buf: *TextBuf, pos: u32, src: *u8, len: u32) -> i32 {
+        let rc: i32 = gapbuf::gapbuf_insert(&buf.gb, pos, src, len);
+        if rc < 0 {
+            return rc;
+        }
+        if len == 0 {
+            return bios::ERR_OK;
+        }
+
+        let r: *opring::OpRing = &buf.ring;
+        _tbuf_prepare_do(r, pos);
+
+        if len == 1 {
+            _tbuf_do_push_fixed(r, opring::OPRING_OP_DEL_BYTE, pos, 0);
+        } else if (len >> 16) != 0 {
+            // len > 65535 cannot be represented in u16 OP_DEL_RANGE: clear history.
+            opring::opring_clear(r);
+        } else {
+            _tbuf_do_push_fixed(r, opring::OPRING_OP_DEL_RANGE, pos, len);
+        }
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // tbuf_delete(buf, pos, len) -> bios::ERR_OK / bios::ERR_INVALID_ARG
+    //
+    // Validates bounds strictly before touching history. Captures deleted
+    // bytes into `OP_INS_BYTE` (len == 1) or `OP_INS_RANGE` (len > 1) before
+    // removing them from `gapbuf`. If an oversized delete cannot fit in the
+    // history ring, clears history and still performs the delete cleanly.
+    // ------------------------------------------------------------------------
+    @fn tbuf_delete(buf: *TextBuf, pos: u32, len: u32) -> i32 {
+        let gb: *gapbuf::GapBuf = &buf.gb;
+        let r: *opring::OpRing = &buf.ring;
+
+        // Validate bounds before mutating history (overflow-safe).
+        let doc_len: u32 = gapbuf::gapbuf_len(gb);
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len > doc_len - pos {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len == 0 {
+            return bios::ERR_OK;
+        }
+
+        // Single-byte delete fast path: OP_INS_BYTE
+        if len == 1 {
+            let ch_i: i32 = gapbuf::gapbuf_byte_at(gb, pos);
+            let del_rc: i32 = gapbuf::gapbuf_delete(gb, pos, 1);
+            if del_rc < 0 {
+                return del_rc;
+            }
+            _tbuf_prepare_do(r, pos);
+            _tbuf_do_push_fixed(r, opring::OPRING_OP_INS_BYTE, pos, bitcast(u32, ch_i));
+            return bios::ERR_OK;
+        }
+
+        // Multi-byte delete: capture bytes into OP_INS_RANGE before deleting.
+        _tbuf_prepare_do(r, pos);
+
+        if (len >> 16) != 0 {
+            opring::opring_clear(r);
+        } else {
+            let payload_off: u32 = 0;
+            let reserved: u32 = 0;
+            loop {
+                let res_rc: i32 = opring::opring_push_ins_range_reserve(
+                    r,
+                    opring::OPRING_SIDE_UNDO,
+                    pos,
+                    len,
+                    &payload_off,
+                );
+                if res_rc == bios::ERR_OK {
+                    reserved = 1;
+                    break;
+                }
+                if opring::opring_has_multi_batches(r, opring::OPRING_SIDE_UNDO) == 0 {
+                    break;
+                }
+                if opring::opring_evict_far_batch(r, opring::OPRING_SIDE_UNDO) == 0 {
+                    break;
+                }
+            }
+
+            if reserved != 0 {
+                _tbuf_stream_gb_to_ring(gb, r, pos, len, payload_off);
+            } else {
+                opring::opring_clear(r);
+            }
+        }
+
+        return gapbuf::gapbuf_delete(gb, pos, len);
+    }
+
+    // ========================================================================
+    // Checkpoints & Undo / Redo Operations
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // tbuf_checkpoint(buf, cur_pos) -> bios::ERR_OK
+    //
+    // Marks the start of a new undo batch with cursor metadata `cur_pos`.
+    // Idempotent: if Undo's near end is already a checkpoint, updates its
+    // `cur_pos` in place without consuming additional ring space.
+    // ------------------------------------------------------------------------
+    @fn tbuf_checkpoint(buf: *TextBuf, cur_pos: u32) -> i32 {
+        let r: *opring::OpRing = &buf.ring;
+        if opring::opring_update_near_cp(r, opring::OPRING_SIDE_UNDO, cur_pos) == bios::ERR_OK {
+            return bios::ERR_OK;
+        }
+        _tbuf_do_push_fixed(r, opring::OPRING_OP_CHECKPOINT, cur_pos, 0);
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // tbuf_can_undo(buf) / tbuf_can_redo(buf) -> 1 if a batch is ready, else 0
+    // ------------------------------------------------------------------------
+    @fn tbuf_can_undo(buf: *TextBuf) -> u32 {
+        return _tbuf_can_side(buf, opring::OPRING_SIDE_UNDO);
+    }
+
+    @fn tbuf_can_redo(buf: *TextBuf) -> u32 {
+        return _tbuf_can_side(buf, opring::OPRING_SIDE_REDO);
+    }
+
+    // ------------------------------------------------------------------------
+    // tbuf_undo(buf, cur_pos, out_curspos)
+    //   -> bios::ERR_OK (0) / TBUF_UNDO_EMPTY (1) / < 0 error
+    //
+    // Undoes one batch, recording its inverse onto Redo with `cur_pos`.
+    // When `out_curspos != null`, writes the restored cursor position (or
+    // `cur_pos` unchanged when returning `TBUF_UNDO_EMPTY` or an error).
+    // ------------------------------------------------------------------------
+    @fn tbuf_undo(buf: *TextBuf, cur_pos: u32, out_curspos: *u32) -> i32 {
+        return _tbuf_flip_batch(
+            buf,
+            cur_pos,
+            opring::OPRING_SIDE_UNDO,
+            opring::OPRING_SIDE_REDO,
+            out_curspos,
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // tbuf_redo(buf, cur_pos, out_curspos)
+    //   -> bios::ERR_OK (0) / TBUF_UNDO_EMPTY (1) / < 0 error
+    //
+    // Redoes one batch, recording its inverse onto Undo with `cur_pos`.
+    // When `out_curspos != null`, writes the restored cursor position (or
+    // `cur_pos` unchanged when returning `TBUF_UNDO_EMPTY` or an error).
+    // ------------------------------------------------------------------------
+    @fn tbuf_redo(buf: *TextBuf, cur_pos: u32, out_curspos: *u32) -> i32 {
+        return _tbuf_flip_batch(
+            buf,
+            cur_pos,
+            opring::OPRING_SIDE_REDO,
+            opring::OPRING_SIDE_UNDO,
+            out_curspos,
+        );
+    }
+}
+
+@use code::*
