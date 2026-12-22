@@ -48,4 +48,4 @@ boot @at 0 {
     @inst oa32::boot_file(app, main::entry)
 }
 
-@output "hello_world_mw.oasis32-boot" boot
+@output "mw_hello_world.oasis32-boot" boot

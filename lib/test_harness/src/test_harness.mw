@@ -1,0 +1,622 @@
+// ============================================================================
+// Oasis32 Shared Test Harness Runtime (`test_harness.mw`)
+// ============================================================================
+// Sink-agnostic reporting, formatting, assertion, ABI-trampoline, and buffer
+// canary helpers in a pure hardware-free `@at ?` module.
+//
+// Delegates I/O, status LEDs, and fail termination to a runtime sink registered
+// via `test_init_sink(puts_fn, set_led_fn, fail_exit_fn)`:
+//   - Hardware boot images (`mw_test_suite`): `test_sink_bios.mw`
+//   - Host `rv32_sim` runner:                 `test_sink_host.mw`
+// ============================================================================
+
+@const TEST_CANARY_SIZE  = 16
+@const TEST_CANARY_BYTE  = 0xDD
+
+@const ABI_FRAME_SIZE    = 56        // 14 words: ra, sp, s0..s11
+@const ABI_MAX_DEPTH     = 4
+@const ABI_STACK_BYTES   = ABI_FRAME_SIZE * ABI_MAX_DEPTH
+
+@const ABI_SENTINEL_S0   = 0xA550_0000
+@const ABI_SENTINEL_S1   = 0xA551_0001
+@const ABI_SENTINEL_S2   = 0xA552_0002
+@const ABI_SENTINEL_S3   = 0xA553_0003
+@const ABI_SENTINEL_S4   = 0xA554_0004
+@const ABI_SENTINEL_S5   = 0xA555_0005
+@const ABI_SENTINEL_S6   = 0xA556_0006
+@const ABI_SENTINEL_S7   = 0xA557_0007
+@const ABI_SENTINEL_S8   = 0xA558_0008
+@const ABI_SENTINEL_S9   = 0xA559_0009
+@const ABI_SENTINEL_S10  = 0xA55A_000A
+@const ABI_SENTINEL_S11  = 0xA55B_000B
+@const ABI_SENTINEL_RA   = 0xA55E_000E
+
+// ----------------------------------------------------------------------------
+// Core Assembly Assertion & Buffer Templates
+// ----------------------------------------------------------------------------
+// All assertion templates preserve a0-a4 on pass (clobbering only t5-t6).
+// On failure they tail-jump to `test_fail(a0=label, a1=got, a2=expected)`.
+
+@tmpl assert_eq(got, exp, lbl) {
+    {
+        beq     got, exp, ok
+        mv      t5, got
+        mv      t6, exp
+        la      a0, lbl
+        mv      a1, t5
+        mv      a2, t6
+        j       code::test_fail
+    ok:
+    }
+}
+
+@tmpl assert_eq_imm(got, imm, lbl) {
+    {
+        mv      t5, got
+        li      t6, imm
+        beq     t5, t6, ok
+        la      a0, lbl
+        mv      a1, t5
+        mv      a2, t6
+        j       code::test_fail
+    ok:
+    }
+}
+
+@tmpl assert_nez(val, lbl) {
+    {
+        bnez    val, ok
+        la      a0, lbl
+        li      a1, 0
+        li      a2, 1
+        j       code::test_fail
+    ok:
+    }
+}
+
+@tmpl call_abi(target) {
+    la      t6, target
+    call    code::test_abi_call
+}
+
+@tmpl ecall_abi() {
+    call    code::test_abi_ecall
+}
+
+// Declare a guarded buffer flanked by 16-byte pre- and post-canary zones.
+// Wrap in a named scope: `buf { @inst th::guarded_buf(20) }` -> `buf::data`.
+@tmpl guarded_buf(sz) {
+    @align 16
+    pre_canary:
+        @fill TEST_CANARY_SIZE, 0
+    data:
+        @fill sz, 0
+    post_canary:
+        @fill TEST_CANARY_SIZE, 0
+}
+
+// ----------------------------------------------------------------------------
+// Harness BSS State (place in RAM / BSS)
+// ----------------------------------------------------------------------------
+bss @at ? {
+    @align 4
+    sink_puts_fn:      @fill 4, 0
+    sink_set_led_fn:   @fill 4, 0
+    sink_fail_exit_fn: @fill 4, 0
+    test_abi_depth:    @fill 4, 0
+    test_abi_frames:   @fill ABI_STACK_BYTES, 0
+}
+
+// ----------------------------------------------------------------------------
+// Harness Runtime Code & Read-Only Strings
+// ----------------------------------------------------------------------------
+code @at ? {
+    // test_init_sink(a0 = puts_fn, a1 = set_led_fn, a2 = fail_exit_fn)
+    @asm_fn test_init_sink(puts_fn: *void, set_led_fn: *void, fail_exit_fn: *void) {
+        la      t0, bss::sink_puts_fn
+        sw      a0, 0(t0)
+        sw      a1, 4(t0)
+        sw      a2, 8(t0)
+        sw      zero, 12(t0)         // test_abi_depth = 0
+        ret
+    }
+
+    // test_puts(a0 = cstr)
+    @asm_fn test_puts(s: *u8) {
+        la      t0, bss::sink_puts_fn
+        lw      t0, 0(t0)
+        jr      t0
+    }
+
+    // test_set_led(a0 = led_mask)
+    @asm_fn test_set_led(mask: u32) {
+        la      t0, bss::sink_set_led_fn
+        lw      t0, 0(t0)
+        jr      t0
+    }
+
+    // test_puthex32(a0 = value) -> prints "0xXXXXXXXX"
+    @asm_fn test_puthex32(val: u32) {
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        sw      s0, 24(sp)
+        sw      s1, 20(sp)
+        mv      s0, a0
+
+        li      t0, '0'
+        sb      t0, 0(sp)
+        li      t0, 'x'
+        sb      t0, 1(sp)
+
+        addi    t1, sp, 2
+        li      s1, 8
+    loop:
+        srli    t2, s0, 28
+        li      t3, 10
+        bltu    t2, t3, digit
+        addi    t2, t2, ('A' - 10)
+        j       store
+    digit:
+        addi    t2, t2, '0'
+    store:
+        sb      t2, 0(t1)
+        addi    t1, t1, 1
+        slli    s0, s0, 4
+        addi    s1, s1, -1
+        bnez    s1, loop
+
+        sb      zero, 0(t1)
+        mv      a0, sp
+        call    test_puts
+
+        lw      s1, 20(sp)
+        lw      s0, 24(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+    }
+
+    // test_pass(a0 = label) -> "[PASS] <label>\n"
+    @asm_fn test_pass(label: *u8) {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+
+        la      a0, str_pass_pfx
+        call    test_puts
+        mv      a0, s0
+        call    test_puts
+        la      a0, str_nl
+        call    test_puts
+
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // test_skip(a0 = label) -> "[SKIP] <label>\n"
+    @asm_fn test_skip(label: *u8) {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+
+        la      a0, str_skip_pfx
+        call    test_puts
+        mv      a0, s0
+        call    test_puts
+        la      a0, str_nl
+        call    test_puts
+
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // test_fail(a0 = label, a1 = actual, a2 = expected) [does not return]
+    @asm_fn test_fail(label: *u8, actual: u32, expected: u32) {
+        mv      s0, a0
+        mv      s1, a1
+        mv      s2, a2
+
+        la      a0, str_fail_pfx
+        call    test_puts
+        mv      a0, s0
+        call    test_puts
+        la      a0, str_got
+        call    test_puts
+        mv      a0, s1
+        call    test_puthex32
+        la      a0, str_exp
+        call    test_puts
+        mv      a0, s2
+        call    test_puthex32
+        la      a0, str_nl
+        call    test_puts
+
+        la      t0, bss::sink_fail_exit_fn
+        lw      t0, 0(t0)
+        jr      t0
+    }
+
+    // test_memzero(a0 = dst, a1 = len)
+    @asm_fn test_memzero(dst: *u8, len: u32) {
+        beqz    a1, done
+    loop:
+        sb      zero, 0(a0)
+        addi    a0, a0, 1
+        addi    a1, a1, -1
+        bnez    a1, loop
+    done:
+        ret
+    }
+
+    // test_assert_streq(a0 = actual, a1 = expected, a2 = label)
+    @asm_fn test_assert_streq(actual: *u8, expected: *u8, label: *u8) {
+    loop:
+        lbu     t0, 0(a0)
+        lbu     t1, 0(a1)
+        bne     t0, t1, fail
+        beqz    t0, ok
+        addi    a0, a0, 1
+        addi    a1, a1, 1
+        j       loop
+    ok:
+        ret
+    fail:
+        mv      a0, a2
+        mv      a1, t0
+        mv      a2, t1
+        j       test_fail
+    }
+
+    // Midway Plus convenience assertion helpers
+    @fn assert_eq_u32(got: u32, exp: u32, label: *u8) {
+        if got != exp {
+            test_fail(label, got, exp);
+        }
+    }
+
+    @fn assert_eq_i32(got: i32, exp: i32, label: *u8) {
+        if got != exp {
+            test_fail(label, bitcast(u32, got), bitcast(u32, exp));
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // ABI-Checking Call & Ecall Trampolines
+    // ------------------------------------------------------------------------
+    test_abi_call:
+        li      t5, 0
+        j       abi_enter
+
+    test_abi_ecall:
+        li      t5, 1
+
+    abi_enter:
+        la      t0, bss::test_abi_depth
+        lw      t1, 0(t0)
+        li      t2, ABI_STACK_BYTES
+        bgeu    t1, t2, abi_fail_overflow
+        addi    t2, t1, ABI_FRAME_SIZE
+        sw      t2, 0(t0)
+
+        la      t0, bss::test_abi_frames
+        add     t0, t0, t1
+
+        sw      ra,  0(t0)
+        sw      sp,  4(t0)
+        sw      s0,  8(t0)
+        sw      s1, 12(t0)
+        sw      s2, 16(t0)
+        sw      s3, 20(t0)
+        sw      s4, 24(t0)
+        sw      s5, 28(t0)
+        sw      s6, 32(t0)
+        sw      s7, 36(t0)
+        sw      s8, 40(t0)
+        sw      s9, 44(t0)
+        sw      s10, 48(t0)
+        sw      s11, 52(t0)
+
+        li      s0,  ABI_SENTINEL_S0
+        li      s1,  ABI_SENTINEL_S1
+        li      s2,  ABI_SENTINEL_S2
+        li      s3,  ABI_SENTINEL_S3
+        li      s4,  ABI_SENTINEL_S4
+        li      s5,  ABI_SENTINEL_S5
+        li      s6,  ABI_SENTINEL_S6
+        li      s7,  ABI_SENTINEL_S7
+        li      s8,  ABI_SENTINEL_S8
+        li      s9,  ABI_SENTINEL_S9
+        li      s10, ABI_SENTINEL_S10
+        li      s11, ABI_SENTINEL_S11
+
+        bnez    t5, abi_do_ecall
+
+        jalr    ra, t6, 0
+        j       abi_verify
+
+    abi_do_ecall:
+        li      ra, ABI_SENTINEL_RA
+        ecall
+        li      t1, ABI_SENTINEL_RA
+        bne     ra, t1, abi_fail_ra
+
+    abi_verify:
+        la      t0, bss::test_abi_depth
+        lw      t1, 0(t0)
+        addi    t1, t1, -ABI_FRAME_SIZE
+        sw      t1, 0(t0)
+        la      t0, bss::test_abi_frames
+        add     t0, t0, t1
+
+        lw      t1, 4(t0)
+        bne     sp, t1, abi_fail_sp
+
+        li      t1, ABI_SENTINEL_S0
+        bne     s0, t1, abi_fail_s0
+        li      t1, ABI_SENTINEL_S1
+        bne     s1, t1, abi_fail_s1
+        li      t1, ABI_SENTINEL_S2
+        bne     s2, t1, abi_fail_s2
+        li      t1, ABI_SENTINEL_S3
+        bne     s3, t1, abi_fail_s3
+        li      t1, ABI_SENTINEL_S4
+        bne     s4, t1, abi_fail_s4
+        li      t1, ABI_SENTINEL_S5
+        bne     s5, t1, abi_fail_s5
+        li      t1, ABI_SENTINEL_S6
+        bne     s6, t1, abi_fail_s6
+        li      t1, ABI_SENTINEL_S7
+        bne     s7, t1, abi_fail_s7
+        li      t1, ABI_SENTINEL_S8
+        bne     s8, t1, abi_fail_s8
+        li      t1, ABI_SENTINEL_S9
+        bne     s9, t1, abi_fail_s9
+        li      t1, ABI_SENTINEL_S10
+        bne     s10, t1, abi_fail_s10
+        li      t1, ABI_SENTINEL_S11
+        bne     s11, t1, abi_fail_s11
+
+        lw      ra,  0(t0)
+        lw      s0,  8(t0)
+        lw      s1, 12(t0)
+        lw      s2, 16(t0)
+        lw      s3, 20(t0)
+        lw      s4, 24(t0)
+        lw      s5, 28(t0)
+        lw      s6, 32(t0)
+        lw      s7, 36(t0)
+        lw      s8, 40(t0)
+        lw      s9, 44(t0)
+        lw      s10, 48(t0)
+        lw      s11, 52(t0)
+        ret
+
+    abi_fail_overflow:
+        la      a0, str_abi_overflow
+        mv      a1, t1
+        mv      a2, t2
+        j       test_fail
+
+    abi_fail_ra:
+        mv      a1, ra
+        mv      a2, t1
+        la      t0, bss::test_abi_depth
+        lw      t1, 0(t0)
+        addi    t1, t1, -ABI_FRAME_SIZE
+        sw      t1, 0(t0)
+        la      t0, bss::test_abi_frames
+        add     t0, t0, t1
+        lw      sp, 4(t0)
+        la      a0, str_abi_fail_ra
+        j       test_fail
+
+    abi_fail_sp:
+        mv      a1, sp
+        mv      a2, t1
+        mv      sp, t1
+        la      a0, str_abi_fail_sp
+        j       test_fail
+
+    abi_fail_s0:
+        la      a0, str_abi_fail_s0
+        mv      a1, s0
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s1:
+        la      a0, str_abi_fail_s1
+        mv      a1, s1
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s2:
+        la      a0, str_abi_fail_s2
+        mv      a1, s2
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s3:
+        la      a0, str_abi_fail_s3
+        mv      a1, s3
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s4:
+        la      a0, str_abi_fail_s4
+        mv      a1, s4
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s5:
+        la      a0, str_abi_fail_s5
+        mv      a1, s5
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s6:
+        la      a0, str_abi_fail_s6
+        mv      a1, s6
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s7:
+        la      a0, str_abi_fail_s7
+        mv      a1, s7
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s8:
+        la      a0, str_abi_fail_s8
+        mv      a1, s8
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s9:
+        la      a0, str_abi_fail_s9
+        mv      a1, s9
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s10:
+        la      a0, str_abi_fail_s10
+        mv      a1, s10
+        mv      a2, t1
+        j       test_fail
+    abi_fail_s11:
+        la      a0, str_abi_fail_s11
+        mv      a1, s11
+        mv      a2, t1
+        j       test_fail
+
+    // ------------------------------------------------------------------------
+    // Buffer Guard / Canary Helpers
+    // ------------------------------------------------------------------------
+    // test_canary_init(a0 = buf, a1 = size)
+    @asm_fn test_canary_init(buf: *u8, size: u32) {
+        li      t2, TEST_CANARY_BYTE
+
+        addi    t0, a0, -TEST_CANARY_SIZE
+        li      t1, TEST_CANARY_SIZE
+    pre:
+        sb      t2, 0(t0)
+        addi    t0, t0, 1
+        addi    t1, t1, -1
+        bnez    t1, pre
+
+        add     t0, a0, a1
+        li      t1, TEST_CANARY_SIZE
+    post:
+        sb      t2, 0(t0)
+        addi    t0, t0, 1
+        addi    t1, t1, -1
+        bnez    t1, post
+
+        ret
+    }
+
+    // test_canary_check(a0 = buf, a1 = size, a2 = label)
+    @asm_fn test_canary_check(buf: *u8, size: u32, label: *u8) {
+        li      t3, TEST_CANARY_BYTE
+
+        addi    t0, a0, -TEST_CANARY_SIZE
+        li      t1, 0
+        li      t4, TEST_CANARY_SIZE
+    pre:
+        lbu     t2, 0(t0)
+        bne     t2, t3, fail_pre
+        addi    t0, t0, 1
+        addi    t1, t1, 1
+        bltu    t1, t4, pre
+
+        add     t0, a0, a1
+        li      t1, 0
+    post:
+        lbu     t2, 0(t0)
+        bne     t2, t3, fail_post
+        addi    t0, t0, 1
+        addi    t1, t1, 1
+        bltu    t1, t4, post
+
+        ret
+
+    fail_pre:
+        slli    t5, t1, 16
+        mv      a0, a2
+        or      a1, t5, t2
+        or      a2, t5, t3
+        j       test_fail
+
+    fail_post:
+        li      t5, 0x8000
+        or      t5, t5, t1
+        slli    t5, t5, 16
+        mv      a0, a2
+        or      a1, t5, t2
+        or      a2, t5, t3
+        j       test_fail
+    }
+
+    // test_canary_init_table(a0 = tbl)
+    @asm_fn test_canary_init_table(tbl: *u32) {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+    loop:
+        lw      a0, 0(s0)
+        beqz    a0, done
+        lw      a1, 4(s0)
+        call    test_canary_init
+        addi    s0, s0, 12
+        j       loop
+    done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // test_canary_check_table(a0 = tbl)
+    @asm_fn test_canary_check_table(tbl: *u32) {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+    loop:
+        lw      a0, 0(s0)
+        beqz    a0, done
+        lw      a1, 4(s0)
+        lw      a2, 8(s0)
+        call    test_canary_check
+        addi    s0, s0, 12
+        j       loop
+    done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // Read-only harness strings
+    str_pass_pfx:     @text "[PASS] \0"
+    str_skip_pfx:     @text "[SKIP] \0"
+    str_fail_pfx:     @text "[FAIL] \0"
+    str_got:          @text " got=\0"
+    str_exp:          @text " exp=\0"
+    str_nl:           @text "\n\0"
+
+    str_abi_overflow: @text "ABI: trampoline overflow\0"
+    str_abi_fail_ra:  @text "ABI: ecall clobbered ra\0"
+    str_abi_fail_sp:  @text "ABI: sp clobbered\0"
+    str_abi_fail_s0:  @text "ABI: s0 clobbered\0"
+    str_abi_fail_s1:  @text "ABI: s1 clobbered\0"
+    str_abi_fail_s2:  @text "ABI: s2 clobbered\0"
+    str_abi_fail_s3:  @text "ABI: s3 clobbered\0"
+    str_abi_fail_s4:  @text "ABI: s4 clobbered\0"
+    str_abi_fail_s5:  @text "ABI: s5 clobbered\0"
+    str_abi_fail_s6:  @text "ABI: s6 clobbered\0"
+    str_abi_fail_s7:  @text "ABI: s7 clobbered\0"
+    str_abi_fail_s8:  @text "ABI: s8 clobbered\0"
+    str_abi_fail_s9:  @text "ABI: s9 clobbered\0"
+    str_abi_fail_s10: @text "ABI: s10 clobbered\0"
+    str_abi_fail_s11: @text "ABI: s11 clobbered\0"
+    @align 4
+}
+
+@use code::*

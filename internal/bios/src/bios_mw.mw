@@ -86,4 +86,4 @@ flash @at BIOS_FLASH_BASE {
     }
 }
 
-@output "bios_mw.bin" flash
+@output "mw_bios.bin" flash

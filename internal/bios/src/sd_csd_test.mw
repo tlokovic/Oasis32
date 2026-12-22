@@ -1,0 +1,284 @@
+// ============================================================================
+// Oasis32 BIOS SD CSD Parser (`sd_parse_csd_sectors`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Covers (sd-physical-layer-simplified-spec.pdf v6.00 §5.3):
+//   - NULL pointer -> 0
+//   - Reserved CSD_STRUCTURE 2 and 3 (Table 5-3) -> 0
+//   - CSD v1.0 malformed READ_BL_LEN (0, 8, 12, 15; Table 5-8) -> 0
+//   - CSD v1.0 valid vectors: 32 MB spec example, 2 GB max, READ_BL_LEN = 11,
+//     min shift = 4
+//   - CSD v2.0 valid vectors: min SDHC (4,211,712), min SDXC (0x04000000),
+//     C_SIZE = 0 with csd[7][7:6] masked, C_SIZE = 0x3FFFFE (max nowrap)
+//   - CSD v2.0 C_SIZE = 0x3FFFFF (2^32 wrap) -> clamped to 0xFFFFFFFF
+//   - Unaligned (+1) buffer pointers (both v2.0 and v1.0)
+//   - Pre- and post-buffer 16-byte canaries + ILP32 callee-saved ABI check
+// ============================================================================
+
+th     @import "test_harness/src/test_harness.mw"
+sd_csd @import "sd_csd.mw"
+
+bss @at ? {
+    ut_buf {
+        @inst th::guarded_buf(20)
+    }
+}
+
+code @at ? {
+    run:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+
+        la      s0, bss::ut_buf::data
+        mv      a0, s0
+        li      a1, 20
+        call    th::test_canary_init
+
+        // 1. NULL pointer -> 0
+        li      a0, 0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0, str_csd_null)
+
+        // 2. Reserved CSD_STRUCTURE == 2 (0x80) -> 0
+        mv      a0, s0
+        li      a1, 16
+        call    th::test_memzero
+        li      t0, 0x80
+        sb      t0, 0(s0)
+        li      t0, 0x09
+        sb      t0, 5(s0)
+        li      t0, 0x10
+        sb      t0, 9(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0, str_csd_ver2)
+
+        // 3. Reserved CSD_STRUCTURE == 3 (0xC0) -> 0
+        li      t0, 0xC0
+        sb      t0, 0(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0, str_csd_ver3)
+
+        // 4. CSD v1.0 all-zero (READ_BL_LEN = 0) -> 0
+        mv      a0, s0
+        li      a1, 16
+        call    th::test_memzero
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0, str_csd_v1_zero)
+
+        // 5. CSD v1.0 READ_BL_LEN = 8 (below valid 9..11) -> 0
+        li      t0, 0x08
+        sb      t0, 5(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0, str_csd_v1_bl8)
+
+        // 6. CSD v1.0 READ_BL_LEN = 12 and 15 (above valid 9..11) -> 0
+        li      t0, 0x0C
+        sb      t0, 5(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0, str_csd_v1_bl12)
+
+        li      t0, 0xFF
+        sb      t0, 5(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0, str_csd_v1_bl15)
+
+        // 7. CSD v1.0 spec example: READ_BL_LEN=9, C_SIZE_MULT=3, C_SIZE=2000 -> 64032
+        mv      a0, s0
+        li      a1, 16
+        call    th::test_memzero
+        li      t0, 0x3F
+        sb      t0, 0(s0)
+        li      t0, 0xB9
+        sb      t0, 5(s0)
+        li      t0, 0xFD
+        sb      t0, 6(s0)
+        li      t0, 0xF4
+        sb      t0, 7(s0)
+        li      t0, 0x3F
+        sb      t0, 8(s0)
+        li      t0, 0xFD
+        sb      t0, 9(s0)
+        li      t0, 0xFF
+        sb      t0, 10(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 64032, str_csd_v1_32mb)
+
+        // 8. CSD v1.0 2 GiB max: READ_BL_LEN=10, C_SIZE_MULT=7, C_SIZE=4095 -> 0x00400000
+        li      t0, 0x15
+        sb      t0, 0(s0)
+        li      t0, 0x5A
+        sb      t0, 5(s0)
+        li      t0, 0x83
+        sb      t0, 6(s0)
+        li      t0, 0xFF
+        sb      t0, 7(s0)
+        li      t0, 0xFF
+        sb      t0, 8(s0)
+        li      t0, 0xE3
+        sb      t0, 9(s0)
+        li      t0, 0xBF
+        sb      t0, 10(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0x0040_0000, str_csd_v1_2gb)
+
+        // 9. CSD v1.0 max valid READ_BL_LEN=11, C_SIZE_MULT=0, C_SIZE=0 -> 16
+        mv      a0, s0
+        li      a1, 16
+        call    th::test_memzero
+        li      t0, 0x3F
+        sb      t0, 0(s0)
+        li      t0, 0xFB
+        sb      t0, 5(s0)
+        li      t0, 0xFC
+        sb      t0, 6(s0)
+        li      t0, 0x3F
+        sb      t0, 8(s0)
+        li      t0, 0xFC
+        sb      t0, 9(s0)
+        li      t0, 0x7F
+        sb      t0, 10(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 16, str_csd_v1_bl11)
+
+        // 9b. CSD v1.0 min valid shift: READ_BL_LEN=9, C_SIZE_MULT=0, C_SIZE=0 -> 4
+        li      t0, 0xF9
+        sb      t0, 5(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 4, str_csd_v1_min_shift)
+
+        // 10. CSD v2.0 min SDHC: C_SIZE = 0x001010 -> 4,211,712
+        mv      a0, s0
+        li      a1, 16
+        call    th::test_memzero
+        li      t0, 0x40
+        sb      t0, 0(s0)
+        li      t0, 0x10
+        sb      t0, 8(s0)
+        sb      t0, 9(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 4_211_712, str_csd_v2_min_sdhc)
+
+        // 10b. CSD v2.0 min SDXC: C_SIZE = 0x00FFFF -> 0x04000000
+        li      t0, 0x7F
+        sb      t0, 0(s0)
+        li      t0, 0xC0
+        sb      t0, 7(s0)
+        li      t0, 0xFF
+        sb      t0, 8(s0)
+        sb      t0, 9(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0x0400_0000, str_csd_v2_min_sdxc)
+
+        // 11. CSD v2.0 C_SIZE=0 with csd[7][7:6]=0b11 masked -> 1024
+        li      t0, 0xC0
+        sb      t0, 7(s0)
+        sb      zero, 8(s0)
+        sb      zero, 9(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 1024, str_csd_v2_zero_mask)
+
+        // 12. CSD v2.0 C_SIZE=0x3FFFFE (max non-wrapping) -> 0xFFFFFC00
+        li      t0, 0x3F
+        sb      t0, 7(s0)
+        li      t0, 0xFF
+        sb      t0, 8(s0)
+        li      t0, 0xFE
+        sb      t0, 9(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0xFFFF_FC00, str_csd_v2_max_nowrap)
+
+        // 13. CSD v2.0 C_SIZE=0x3FFFFF (2^32 wrap) -> clamped to 0xFFFFFFFF
+        li      t0, 0xFF
+        sb      t0, 9(s0)
+        mv      a0, s0
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 0xFFFF_FFFF, str_csd_v2_clamp)
+
+        // 14. Unaligned (+1) buffer: CSD v2.0 C_SIZE = 1 -> 2048
+        mv      a0, s0
+        li      a1, 20
+        call    th::test_memzero
+        li      t0, 0x40
+        sb      t0, 1(s0)
+        li      t0, 0x01
+        sb      t0, 10(s0)
+        addi    a0, s0, 1
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 2048, str_csd_unaligned)
+
+        // 14b. Unaligned (+1) buffer: CSD v1.0 32 MB example -> 64032
+        mv      a0, s0
+        li      a1, 20
+        call    th::test_memzero
+        li      t0, 0xB9
+        sb      t0, 6(s0)
+        li      t0, 0xFD
+        sb      t0, 7(s0)
+        li      t0, 0xF4
+        sb      t0, 8(s0)
+        li      t0, 0x3F
+        sb      t0, 9(s0)
+        li      t0, 0xFD
+        sb      t0, 10(s0)
+        li      t0, 0xFF
+        sb      t0, 11(s0)
+        addi    a0, s0, 1
+        @inst th::call_abi(sd_csd::sd_parse_csd_sectors)
+        @inst th::assert_eq_imm(a0, 64032, str_csd_v1_unaligned)
+
+        // Verify buffer canaries remained intact
+        mv      a0, s0
+        li      a1, 20
+        la      a2, str_csd_canary
+        call    th::test_canary_check
+
+        la      a0, str_csd_pass
+        call    th::test_pass
+
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    str_csd_null:         @text "sd_csd: null\0"
+    str_csd_ver2:         @text "sd_csd: struct_ver2\0"
+    str_csd_ver3:         @text "sd_csd: struct_ver3\0"
+    str_csd_v1_zero:      @text "sd_csd: v1_all_zero\0"
+    str_csd_v1_bl8:       @text "sd_csd: v1_bl_len_8\0"
+    str_csd_v1_bl12:      @text "sd_csd: v1_bl_len_12\0"
+    str_csd_v1_bl15:      @text "sd_csd: v1_bl_len_15\0"
+    str_csd_v1_32mb:      @text "sd_csd: v1_32mb_example\0"
+    str_csd_v1_2gb:       @text "sd_csd: v1_2gb_max\0"
+    str_csd_v1_bl11:      @text "sd_csd: v1_bl_len_11\0"
+    str_csd_v1_min_shift: @text "sd_csd: v1_min_shift_4\0"
+    str_csd_v2_min_sdhc:  @text "sd_csd: v2_min_sdhc\0"
+    str_csd_v2_min_sdxc:  @text "sd_csd: v2_min_sdxc\0"
+    str_csd_v2_zero_mask: @text "sd_csd: v2_csize0_mask\0"
+    str_csd_v2_max_nowrap:@text "sd_csd: v2_max_nowrap\0"
+    str_csd_v2_clamp:     @text "sd_csd: v2_clamp_u32\0"
+    str_csd_unaligned:    @text "sd_csd: unaligned\0"
+    str_csd_v1_unaligned: @text "sd_csd: v1_unaligned\0"
+    str_csd_canary:       @text "sd_csd: canary\0"
+    str_csd_pass:         @text "Tier 1 (bios sd_csd): sd_parse_csd_sectors\0"
+    @align 4
+}
+
+@use code::*

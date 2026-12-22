@@ -58,8 +58,8 @@ oasis32_add_bios_executable(oasis32_bios ${_bios_gas_sources})
 # for Midway Core bit-identical BIOS verification (Validation Interregnum).
 oasis32_add_bios_executable(oasis32_bios_norelax NO_RELAX ${_bios_gas_sources})
 
-# Coexisting Midway Core BIOS build (`bios_mw.bin` + `bios_mw.uf2`)
-oasis32_add_midway_bios(bios_mw src/bios_mw.mw
+# Coexisting Midway BIOS build (`mw_bios.bin` + `mw_bios.uf2`)
+oasis32_add_midway_bios(mw_bios src/bios_mw.mw
     INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${_boot_menu_bg_bin}"
 )

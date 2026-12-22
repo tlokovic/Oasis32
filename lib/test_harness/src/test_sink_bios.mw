@@ -1,0 +1,82 @@
+// ============================================================================
+// Oasis32 Test Harness — BIOS Console/Serial/LED Sink (`test_sink_bios.mw`)
+// ============================================================================
+// Hardware sink for `mw_test_suite` boot images:
+//   - `puts`: dual 80x60 BIOS text overlay + UART serial (LF -> CRLF)
+//   - `set_led`: RGB status LEDs via `BIOS_LED_WRITE`
+//   - `fail_exit`: lights Red LED and halts forever
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+
+code @at ? {
+    puts:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+
+        // Text console
+        li      a7, bios::TEXT_PUTS
+        ecall
+
+        // Serial console (LF -> CRLF)
+    ser_loop:
+        lbu     a0, 0(s0)
+        beqz    a0, ser_done
+        li      t0, '\n'
+        bne     a0, t0, ser_emit
+        li      a0, '\r'
+        li      a7, bios::SERIAL_WRITE
+        ecall
+        li      a0, '\n'
+    ser_emit:
+        li      a7, bios::SERIAL_WRITE
+        ecall
+        addi    s0, s0, 1
+        j       ser_loop
+
+    ser_done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    set_led:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+
+        li      a0, dev::LED_RED
+        andi    a1, s0, dev::LED_BIT_RED
+        snez    a1, a1
+        li      a7, bios::LED_WRITE
+        ecall
+
+        li      a0, dev::LED_GREEN
+        andi    a1, s0, dev::LED_BIT_GREEN
+        snez    a1, a1
+        li      a7, bios::LED_WRITE
+        ecall
+
+        li      a0, dev::LED_BLUE
+        andi    a1, s0, dev::LED_BIT_BLUE
+        snez    a1, a1
+        li      a7, bios::LED_WRITE
+        ecall
+
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    fail_exit:
+        li      a0, dev::LED_BIT_RED
+        call    set_led
+    halt:
+        j       halt
+}
+
+@use code::*

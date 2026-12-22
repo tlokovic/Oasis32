@@ -73,3 +73,22 @@ target_link_libraries(test_suite-oasis32-boot PRIVATE
     oasis32_dos_tools
     oasis32_textbuf
 )
+
+# -----------------------------------------------------------------------------
+# Parallel Midway Test Suite (`mw_test_suite-oasis32-boot`) & Host Runner
+# -----------------------------------------------------------------------------
+oasis32_add_midway_boot(mw_test_suite
+    mw_test_suite.mw
+    INCLUDE_DIRS
+        "${CMAKE_SOURCE_DIR}/internal/bios/src"
+)
+
+if (OASIS32_HAS_MIDWAY)
+    add_custom_target(mw_host_tests
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/run_mw_tests.py"
+            --midway-dir "${MIDWAY_DIR}"
+        COMMENT "Running Oasis32 Midway Tier-1 unit tests on host (rv32_sim: size + basic)"
+        USES_TERMINAL
+        VERBATIM
+    )
+endif()

@@ -1,11 +1,11 @@
 # =============================================================================
-# Oasis32 Midway Core (.mw) CMake Build & Serial Deploy Helpers
+# Oasis32 Midway Plus/Core (.mw) CMake Build & Serial Deploy Helpers
 # =============================================================================
 # Auto-discovers the sibling `../midway` repository (override via -DMIDWAY_DIR).
-# When `midway/python/mw_core.py` is present, provides:
-#   - oasis32_add_midway_executable(<base_name> <entry.mw> [DEPENDS ...])
+# When `midway/python/mw_plus.py` is present, provides:
+#   - oasis32_add_midway_executable(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> targets `<base_name>-oasis32-exe` and `send_<base_name>-oasis32-exe`
-#   - oasis32_add_midway_boot(<base_name> <entry.mw> [DEPENDS ...])
+#   - oasis32_add_midway_boot(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> targets `<base_name>-oasis32-boot` and `send_<base_name>-oasis32-boot`
 #   - oasis32_add_midway_bios(<target_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> target `<target_name>` emitting `<target_name>.bin` and `<target_name>.uf2`
@@ -19,8 +19,11 @@ set(MIDWAY_DIR "${OASIS32_ROOT}/../midway" CACHE PATH
     "Path to the sibling midway repository")
 get_filename_component(MIDWAY_DIR "${MIDWAY_DIR}" ABSOLUTE)
 
-set(_OASIS32_MW_CORE "${MIDWAY_DIR}/python/mw_core.py")
-if (EXISTS "${_OASIS32_MW_CORE}")
+set(OASIS32_MIDWAY_OPT "size" CACHE STRING
+    "Midway Plus optimization level (size or basic)")
+
+set(_OASIS32_MW_PLUS "${MIDWAY_DIR}/python/mw_plus.py")
+if (EXISTS "${_OASIS32_MW_PLUS}")
     set(OASIS32_HAS_MIDWAY TRUE)
     if (NOT Python3_EXECUTABLE)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -31,6 +34,7 @@ endif()
 
 set(_OASIS32_MW_ABI_FILES
     "${OASIS32_ROOT}/include/midway/bios.mw"
+    "${OASIS32_ROOT}/include/midway/devices.mw"
     "${OASIS32_ROOT}/include/midway/dos.mw"
     "${OASIS32_ROOT}/include/midway/oa32.mw"
     "${OASIS32_ROOT}/include/midway/oaex.mw"
@@ -41,7 +45,7 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         return()
     endif()
 
-    cmake_parse_arguments(MW "" "" "DEPENDS" ${ARGN})
+    cmake_parse_arguments(MW "" "" "INCLUDE_DIRS;DEPENDS" ${ARGN})
 
     get_filename_component(_entry_abs "${ENTRY_MW}" ABSOLUTE
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -50,6 +54,16 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
     set(_out_dep "${_out_img}.d")
     set(_target_name "${BASE_NAME}-${EXT}")
     set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
+
+    set(_inc_flags
+        -I "${OASIS32_ROOT}/include/midway"
+        -I "${OASIS32_ROOT}/lib"
+    )
+    foreach(_dir IN LISTS MW_INCLUDE_DIRS)
+        get_filename_component(_dir_abs "${_dir}" ABSOLUTE
+            BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        list(APPEND _inc_flags -I "${_dir_abs}")
+    endforeach()
 
     set(_extra_deps "")
     foreach(_d IN LISTS MW_DEPENDS)
@@ -60,9 +74,9 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
 
     add_custom_command(
         OUTPUT "${_out_img}"
-        COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_CORE}"
-            -I "${OASIS32_ROOT}/include/midway"
-            -I "${OASIS32_ROOT}/lib"
+        COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
+            ${_inc_flags}
+            --opt "${OASIS32_MIDWAY_OPT}"
             --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
             --depfile "${_out_dep}"
             --depfile-target "${_out_img}"
@@ -70,10 +84,10 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         DEPFILE "${_out_dep}"
         DEPENDS
             "${_entry_abs}"
-            "${_OASIS32_MW_CORE}"
+            "${_OASIS32_MW_PLUS}"
             ${_OASIS32_MW_ABI_FILES}
             ${_extra_deps}
-        COMMENT "Assembling ${_img_name} with Midway Core"
+        COMMENT "Assembling ${_img_name} with Midway Plus (--opt ${OASIS32_MIDWAY_OPT})"
         VERBATIM
     )
 
@@ -130,8 +144,9 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
 
     add_custom_command(
         OUTPUT "${_out_bin}"
-        COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_CORE}"
+        COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
             ${_inc_flags}
+            --opt "${OASIS32_MIDWAY_OPT}"
             --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
             --depfile "${_out_dep}"
             --depfile-target "${_out_bin}"
@@ -139,9 +154,9 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
         DEPFILE "${_out_dep}"
         DEPENDS
             "${_entry_abs}"
-            "${_OASIS32_MW_CORE}"
+            "${_OASIS32_MW_PLUS}"
             ${_extra_deps}
-        COMMENT "Assembling ${TARGET_NAME}.bin with Midway Core"
+        COMMENT "Assembling ${TARGET_NAME}.bin with Midway Plus (--opt ${OASIS32_MIDWAY_OPT})"
         VERBATIM
     )
 

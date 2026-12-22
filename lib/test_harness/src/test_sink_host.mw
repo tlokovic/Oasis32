@@ -1,0 +1,108 @@
+// ============================================================================
+// Oasis32 Test Harness — Host `rv32_sim` Diagnostic Sink (`test_sink_host.mw`)
+// ============================================================================
+// Pure memory-only sink (zero ecalls, zero hardware) for running Tier-1 unit
+// tests under `midway/python/rv32_sim.py`:
+//   - `host_run(a0 = suite_fn, a1 = init_sink_fn)`:
+//       Tail-jumped from host entry (`ra = RET_SENTINEL`, `sp = out_buf_addr`).
+//       Saves entry `ra/sp/s0-s11`, records `out_buf_ptr = sp`, registers this
+//       sink via `init_sink_fn`, invokes `suite_fn()`, and returns `a0 = 0`.
+//   - `puts(a0 = cstr)`: appends diagnostic bytes to the top-of-RAM capture
+//       buffer `{ len: u32, data: [u8; 4092] }` (clamped at 4092 bytes).
+//   - `set_led(a0 = mask)`: no-op.
+//   - `fail_exit()`: restores entry `ra/sp/s0-s11` and returns `a0 = 1` cleanly
+//       to `RET_SENTINEL` so the host runner prints the captured `[FAIL]` log.
+// ============================================================================
+
+@const HOST_OUT_BUF_MAX = 4092
+
+bss @at ? {
+    @align 4
+    out_buf_ptr: @fill 4, 0
+    host_frame:  @fill 56, 0         // 14 words: ra, sp, s0..s11
+}
+
+code @at ? {
+    // host_run(a0 = suite_fn, a1 = init_sink_fn) — entered via tail jump `j`
+    host_run:
+        la      t0, bss::out_buf_ptr
+        sw      sp, 0(t0)            // rv32_sim sets initial_sp == out_buf_addr
+
+        la      t0, bss::host_frame
+        sw      ra,  0(t0)
+        sw      sp,  4(t0)
+        sw      s0,  8(t0)
+        sw      s1, 12(t0)
+        sw      s2, 16(t0)
+        sw      s3, 20(t0)
+        sw      s4, 24(t0)
+        sw      s5, 28(t0)
+        sw      s6, 32(t0)
+        sw      s7, 36(t0)
+        sw      s8, 40(t0)
+        sw      s9, 44(t0)
+        sw      s10, 48(t0)
+        sw      s11, 52(t0)
+
+        mv      s0, a0               // suite_fn
+        mv      t1, a1               // init_sink_fn
+
+        la      a0, puts
+        la      a1, set_led
+        la      a2, fail_exit
+        jalr    ra, t1, 0            // test_init_sink(puts, set_led, fail_exit)
+
+        jalr    ra, s0, 0            // suite_fn()
+
+        // Passed: restore entry frame and return 0
+        li      a0, 0
+        j       host_return
+
+    fail_exit:
+        // Failed: restore entry frame and return 1
+        li      a0, 1
+
+    host_return:
+        la      t0, bss::host_frame
+        lw      ra,  0(t0)
+        lw      sp,  4(t0)
+        lw      s0,  8(t0)
+        lw      s1, 12(t0)
+        lw      s2, 16(t0)
+        lw      s3, 20(t0)
+        lw      s4, 24(t0)
+        lw      s5, 28(t0)
+        lw      s6, 32(t0)
+        lw      s7, 36(t0)
+        lw      s8, 40(t0)
+        lw      s9, 44(t0)
+        lw      s10, 48(t0)
+        lw      s11, 52(t0)
+        ret
+
+    // puts(a0 = cstr) — leaf function
+    puts:
+        la      t0, bss::out_buf_ptr
+        lw      t0, 0(t0)            // t0 = out_buf_addr
+        lw      t1, 0(t0)            // t1 = current len
+        li      t2, HOST_OUT_BUF_MAX
+        addi    t3, t0, 4
+        add     t3, t3, t1           // t3 = &data[len]
+    loop:
+        lbu     t4, 0(a0)
+        beqz    t4, done
+        bgeu    t1, t2, done         // clamp at 4092 bytes
+        sb      t4, 0(t3)
+        addi    t3, t3, 1
+        addi    t1, t1, 1
+        addi    a0, a0, 1
+        j       loop
+    done:
+        sw      t1, 0(t0)
+        ret
+
+    set_led:
+        ret
+}
+
+@use code::*

@@ -1,0 +1,222 @@
+// ============================================================================
+// Oasis32 Unified Test Suite — Midway Build (`mw_test_suite.mw`)
+// ============================================================================
+// Coexists with `disks/test_suite/main.S`. Links migrated Midway Tier-1 pure
+// logic suites (shared verbatim with `tools/run_mw_tests.py` + `rv32_sim.py`)
+// and hardware Tier-2/3 integration suites against `test_harness.mw` +
+// `test_sink_bios.mw`.
+//
+// LEDs: Blue = running, Green = passed (including Tier 2/3 skipped), Red = fail.
+// ============================================================================
+
+bios        @import "bios.mw"
+dev         @import "devices.mw"
+oa32        @import "oa32.mw"
+th          @import "test_harness/src/test_harness.mw"
+sink        @import "test_harness/src/test_sink_bios.mw"
+
+// Tier-1 pure logic modules & suites
+sd_csd      @import "sd_csd.mw"
+sd_csd_test @import "sd_csd_test.mw"
+
+@const TEST_SUITE_SIG_LEN = 16
+
+main @at ? {
+    entry:
+        j       test_suite_main
+        @align 4
+    test_suite_sig:
+        @text   "OASIS_TEST_V1SIG"      // 16 bytes at LBA 0 + 36
+
+    test_suite_main:
+        // 1. Zero BSS ([ram_bss::start, ram_bss::end))
+        la      t0, ram_bss::start
+        la      t1, ram_bss::end
+    bss_zero:
+        bgeu    t0, t1, bss_done
+        sw      zero, 0(t0)
+        addi    t0, t0, 4
+        j       bss_zero
+    bss_done:
+
+        // 2. Clear 640x480 bitmap framebuffer and 80x60 text overlay
+        li      t0, bios::VIDEO_FRAMEBUF_BASE
+        li      t1, bios::VIDEO_FRAMEBUF_BASE + bios::VIDEO_FRAMEBUF_SIZE
+    fb_clear:
+        sw      zero, 0(t0)
+        addi    t0, t0, 4
+        bltu    t0, t1, fb_clear
+
+        li      a7, bios::TEXT_CLEAR
+        ecall
+
+        // 3. Register BIOS sink, set Blue LED (running), and print banner
+        la      a0, sink::puts
+        la      a1, sink::set_led
+        la      a2, sink::fail_exit
+        call    th::test_init_sink
+
+        li      a0, dev::LED_BIT_BLUE
+        call    th::test_set_led
+
+        la      a0, str_banner
+        call    th::test_puts
+
+        // --------------------------------------------------------------------
+        // Tier 1: Pure RAM-only unit tests (zero SD I/O, always runs first)
+        // --------------------------------------------------------------------
+        call    sd_csd_test::run
+
+        // --------------------------------------------------------------------
+        // Tier 2 / 3: Hardware & DOS integration tests (LBA-0 safety-gated)
+        // --------------------------------------------------------------------
+        li      a7, bios::DISK_INIT
+        ecall
+        bgez    a0, sd_ready
+
+        li      t0, bios::ERR_NO_DEVICE
+        bne     a0, t0, sd_init_fail
+        la      a0, str_skip_no_disk
+        call    th::test_skip
+        j       tier1_only_done
+
+    sd_init_fail:
+        mv      a1, a0
+        la      a0, str_fail_disk_init
+        li      a2, bios::ERR_OK
+        j       th::test_fail
+
+    sd_ready:
+        call    verify_self_boot_image
+        bnez    a0, run_tier2
+        j       tier1_only_done
+
+    run_tier2:
+        // (Migrated Tier-2 / Tier-3 suites will be called here)
+        la      a0, str_all_passed
+        call    th::test_puts
+        j       done_green
+
+    tier1_only_done:
+        la      a0, str_tier1_passed
+        call    th::test_puts
+
+    done_green:
+        li      a0, dev::LED_BIT_GREEN
+        call    th::test_set_led
+
+    halt_ok:
+        j       halt_ok
+
+    // ------------------------------------------------------------------------
+    // Self-Boot Safety Verification (LBA 0)
+    // ------------------------------------------------------------------------
+    verify_self_boot_image:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+
+        li      a0, 0
+        la      a1, ram_bss::lba0_sector
+        li      a7, bios::DISK_READ
+        ecall
+        bgez    a0, vsb_check_magic
+
+        mv      a1, a0
+        la      a0, str_fail_lba0_read
+        li      a2, bios::ERR_OK
+        j       th::test_fail
+
+    vsb_check_magic:
+        la      t0, ram_bss::lba0_sector
+        lw      t1, 0(t0)
+        li      t2, oa32::BOOT_HEADER_MAGIC
+        beq     t1, t2, vsb_check_sig
+
+        la      a0, str_skip_not_self_boot
+        call    th::test_skip
+        li      a0, 0
+        j       vsb_ret
+
+    vsb_check_sig:
+        la      t1, test_suite_sig
+        la      t2, entry
+        sub     t3, t1, t2
+        addi    t3, t3, oa32::BOOT_HEADER_SIZE
+
+        la      t0, ram_bss::lba0_sector
+        add     t0, t0, t3
+        li      t4, TEST_SUITE_SIG_LEN
+
+    vsb_cmp_loop:
+        lbu     t5, 0(t0)
+        lbu     t6, 0(t1)
+        bne     t5, t6, vsb_sig_mismatch
+        addi    t0, t0, 1
+        addi    t1, t1, 1
+        addi    t4, t4, -1
+        bnez    t4, vsb_cmp_loop
+
+        la      a0, str_self_boot_ok
+        call    th::test_pass
+        li      a0, 1
+        j       vsb_ret
+
+    vsb_sig_mismatch:
+        la      a0, str_skip_not_self_boot
+        call    th::test_skip
+        li      a0, 0
+
+    vsb_ret:
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    str_banner:
+        @text "=== Oasis32 Midway Test Suite ===\n\0"
+    str_self_boot_ok:
+        @text "Tier 2 gate: Self-boot LBA 0 signature verified\0"
+    str_skip_no_disk:
+        @text "Tier 2 (disk/OAFS): no disk detected\0"
+    str_fail_disk_init:
+        @text "Tier 2 (disk/OAFS): BIOS_DISK_INIT\0"
+    str_fail_lba0_read:
+        @text "Tier 2 (disk/OAFS): LBA 0 read\0"
+    str_skip_not_self_boot:
+        @text "Tier 2 (disk/OAFS): LBA 0 is not test_suite boot image\0"
+    str_all_passed:
+        @text "\n=== ALL TESTS PASSED (TIER 1 + TIER 2 + TIER 3) ===\n\0"
+    str_tier1_passed:
+        @text "\n=== TIER 1 PASSED (TIER 2 + TIER 3 SKIPPED) ===\n\0"
+    @align 4
+}
+
+// Emitted boot payload (code + rodata)
+app @at bios::USER_RAM_BASE {
+    @place main
+    @align 4
+    @place th::code
+    @align 4
+    @place sink::code
+    @align 4
+    @place sd_csd::code
+    @align 4
+    @place sd_csd_test::code
+    @align 4
+}
+
+// Virtual BSS region immediately following emitted payload (zeroed at startup)
+ram_bss @at app::end..bios::USER_STACK_TOP {
+    @align 4
+    lba0_sector: @fill dev::DISK_SECTOR_SIZE, 0
+    @align 4
+    @place th::bss
+    @align 4
+    @place sd_csd_test::bss
+    @align 4
+}
+
+boot @at 0 {
+    @inst oa32::boot_file(app, main::entry)
+}
+
+@output "mw_test_suite.oasis32-boot" boot
