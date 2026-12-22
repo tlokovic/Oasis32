@@ -1,0 +1,166 @@
+// ============================================================================
+// Oasis32 Font Format Library (`lib/font/font.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `lib/font/src/font_test.S`:
+//   - Positive and negative cases for `font_write_header` & `font_validate_buf`
+//   - Unaligned (+1) buffers, length boundaries, bad magic bytes, unsupported
+//     versions, non-zero reserved bytes, and 16-byte buffer canaries.
+// ============================================================================
+
+bios @import "bios.mw"
+th   @import "test_harness/src/test_harness.mw"
+font @import "font/font.mw"
+
+@const FONT_TEST_BUF_SIZE = font::FONT_FILE_SIZE + 4
+
+bss @at ? {
+    font_test_buf {
+        @inst th::guarded_buf(FONT_TEST_BUF_SIZE)
+    }
+}
+
+code @at ? {
+    @fn run() {
+        let buf: *u8 = bitcast(*u8, bss::font_test_buf::data);
+        th::test_canary_init(buf, FONT_TEST_BUF_SIZE);
+
+        // --------------------------------------------------------------------
+        // 10.1 — font_write_header: NULL rejected
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(font::font_write_header(null), bios::ERR_INVALID_ARG,
+                          "10.1 font_write_header(NULL)");
+
+        // --------------------------------------------------------------------
+        // 10.2 — font_write_header: poison buffer first, verify exact header
+        //        bytes and that payload byte [8] is untouched
+        // --------------------------------------------------------------------
+        for let i: u32 = 0; i < 16; i += 1 {
+            buf[i] = 0xAA;
+        }
+
+        th::assert_eq_i32(font::font_write_header(buf), bios::ERR_OK,
+                          "10.2 font_write_header(buf)");
+
+        th::assert_eq_u32(zext(u32, buf[0]), 'F', "10.2 header[0] == 'F'");
+        th::assert_eq_u32(zext(u32, buf[1]), 'O', "10.2 header[1] == 'O'");
+        th::assert_eq_u32(zext(u32, buf[2]), 'N', "10.2 header[2] == 'N'");
+        th::assert_eq_u32(zext(u32, buf[3]), 'T', "10.2 header[3] == 'T'");
+        th::assert_eq_u32(zext(u32, buf[4]), font::FONT_FORMAT_VERSION,
+                          "10.2 header[4] == version");
+        th::assert_eq_u32(zext(u32, buf[5]), 0, "10.2 header[5] == 0");
+        th::assert_eq_u32(zext(u32, buf[6]), 0, "10.2 header[6] == 0");
+        th::assert_eq_u32(zext(u32, buf[7]), 0, "10.2 header[7] == 0");
+        th::assert_eq_u32(zext(u32, buf[8]), 0xAA, "10.2 payload[0] untouched");
+
+        // --------------------------------------------------------------------
+        // 10.3 — font_validate_buf: valid buffer (zeros and arbitrary payload)
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_OK, "10.3 font_validate_buf valid");
+
+        // Fill payload boundaries with non-zero bytes and revalidate
+        buf[font::FONT_HEADER_OFF_DATA] = 0xA5;
+        buf[font::FONT_FILE_SIZE - 1] = 0xFF;
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_OK, "10.3 font_validate_buf payload");
+
+        // --------------------------------------------------------------------
+        // 10.4 — Unaligned buffer (+1 offset) succeeds for both functions
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(font::font_write_header(buf + 1), bios::ERR_OK,
+                          "10.4 unaligned font_write_header");
+        th::assert_eq_i32(font::font_validate_buf(buf + 1, font::FONT_FILE_SIZE),
+                          bios::ERR_OK, "10.4 unaligned font_validate_buf");
+
+        // Restore valid header at aligned `buf` for negative tests below
+        th::assert_eq_i32(font::font_write_header(buf), bios::ERR_OK,
+                          "10.4 restore header");
+
+        // --------------------------------------------------------------------
+        // 10.5 — Negative: NULL buffer & wrong lengths
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(font::font_validate_buf(null, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.5 validate NULL");
+        th::assert_eq_i32(font::font_validate_buf(buf, 0),
+                          bios::ERR_INVALID_ARG, "10.5 len == 0");
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_HEADER_SIZE),
+                          bios::ERR_INVALID_ARG, "10.5 len == 8");
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE - 1),
+                          bios::ERR_INVALID_ARG, "10.5 len == 2055");
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE + 1),
+                          bios::ERR_INVALID_ARG, "10.5 len == 2057");
+        th::assert_eq_i32(font::font_validate_buf(buf, 0xFFFF_FFFF),
+                          bios::ERR_INVALID_ARG, "10.5 len == 0xFFFFFFFF");
+
+        // --------------------------------------------------------------------
+        // 10.6 — Negative: each magic byte corrupted
+        // --------------------------------------------------------------------
+        buf[0] = 'f';
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.6 bad magic[0]");
+        buf[0] = 'F';
+
+        buf[1] = '0';
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.6 bad magic[1]");
+        buf[1] = 'O';
+
+        buf[2] = 'M';
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.6 bad magic[2]");
+        buf[2] = 'N';
+
+        buf[3] = 'X';
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.6 bad magic[3]");
+        buf[3] = 'T';
+
+        // --------------------------------------------------------------------
+        // 10.7 — Negative: bad version (0, 2, 0xFF)
+        // --------------------------------------------------------------------
+        buf[4] = 0;
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.7 version == 0");
+
+        buf[4] = 2;
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.7 version == 2");
+
+        buf[4] = 0xFF;
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.7 version == 0xFF");
+
+        buf[4] = font::FONT_FORMAT_VERSION;
+
+        // --------------------------------------------------------------------
+        // 10.8 — Negative: non-zero reserved bytes (5, 6, 7)
+        // --------------------------------------------------------------------
+        buf[5] = 1;
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.8 reserved[0] != 0");
+        buf[5] = 0;
+
+        buf[6] = 1;
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.8 reserved[1] != 0");
+        buf[6] = 0;
+
+        buf[7] = 0x80;
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_INVALID_ARG, "10.8 reserved[2] != 0");
+        buf[7] = 0;
+
+        // Final sanity check: restored buffer validates again
+        th::assert_eq_i32(font::font_validate_buf(buf, font::FONT_FILE_SIZE),
+                          bios::ERR_OK, "10.8 restored valid");
+
+        th::test_canary_check(buf, FONT_TEST_BUF_SIZE, "canary: font_test_buf");
+        th::test_pass("Tier 1: oasis32_font unit tests");
+    }
+}
+
+@use code::run

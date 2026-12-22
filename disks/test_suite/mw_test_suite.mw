@@ -16,8 +16,20 @@ th          @import "test_harness/src/test_harness.mw"
 sink        @import "test_harness/src/test_sink_bios.mw"
 
 // Tier-1 pure logic modules & suites
-sd_csd      @import "sd_csd.mw"
-sd_csd_test @import "sd_csd_test.mw"
+sd_csd       @import "sd_csd.mw"
+sd_csd_test  @import "sd_csd_test.mw"
+rand         @import "rand/rand.mw"
+rand_test    @import "rand/rand_test.mw"
+strings      @import "strings/strings.mw"
+strings_test @import "strings/strings_test.mw"
+path         @import "path/path.mw"
+path_test    @import "path/path_test.mw"
+font         @import "font/font.mw"
+font_test    @import "font/font_test.mw"
+pack         @import "pack/pack.mw"
+pack_test    @import "pack/pack_test.mw"
+draw         @import "draw/draw.mw"
+draw_test    @import "draw/draw_test.mw"
 
 @const TEST_SUITE_SIG_LEN = 16
 
@@ -66,6 +78,12 @@ main @at ? {
         // Tier 1: Pure RAM-only unit tests (zero SD I/O, always runs first)
         // --------------------------------------------------------------------
         call    sd_csd_test::run
+        call    rand_test::run
+        call    strings_test::run
+        call    path_test::run
+        call    font_test::run
+        call    pack_test::run
+        call    draw_test::run
 
         // --------------------------------------------------------------------
         // Tier 2 / 3: Hardware & DOS integration tests (LBA-0 safety-gated)
@@ -202,6 +220,30 @@ app @at bios::user_ram::start {
     @align 4
     @place sd_csd_test::code
     @align 4
+    @place rand::code
+    @align 4
+    @place rand_test::code
+    @align 4
+    @place strings::code
+    @align 4
+    @place strings_test::code
+    @align 4
+    @place path::code
+    @align 4
+    @place path_test::code
+    @align 4
+    @place font::code
+    @align 4
+    @place font_test::code
+    @align 4
+    @place pack::code
+    @align 4
+    @place pack_test::code
+    @align 4
+    @place draw::code
+    @align 4
+    @place draw_test::code
+    @align 4
 }
 
 // Virtual BSS region immediately following emitted payload (zeroed at startup)
@@ -212,6 +254,18 @@ ram_bss @at app::end..bios::user_ram::end {
     @place th::bss
     @align 4
     @place sd_csd_test::bss
+    @align 4
+    @place rand_test::bss
+    @align 4
+    @place strings_test::bss
+    @align 4
+    @place path_test::bss
+    @align 4
+    @place font_test::bss
+    @align 4
+    @place pack_test::bss
+    @align 4
+    @place draw_test::bss
     @align 4
 }
 

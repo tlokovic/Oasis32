@@ -1,0 +1,459 @@
+// ============================================================================
+// Oasis32 Path Library (`path.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite.oasis32-boot`).
+//
+// Mirrors all test cases A.1 through A.5 from `lib/path/src/path_test.S`:
+//   A.1  path_is_absolute
+//   A.2  path_validate
+//   A.3  path_normalize (absolute, relative, dot-prefixed, in-place, bounds)
+//   A.4  path_resolve   (relative, absolute, unnormalized base, aliasing, bounds)
+//   A.5  path_next_component (multi, single, root/empty, slashes, bounds)
+// ============================================================================
+
+bios @import "bios.mw"
+th   @import "test_harness/src/test_harness.mw"
+str  @import "strings/strings.mw"
+path @import "path/path.mw"
+
+bss @at ? {
+    ptest_comp_buf {
+        @inst th::guarded_buf(64)
+    }
+    ptest_buf_a {
+        @inst th::guarded_buf(320)
+    }
+    ptest_buf_b {
+        @inst th::guarded_buf(320)
+    }
+    ptest_long_buf {
+        @inst th::guarded_buf(320)
+    }
+}
+
+code @at ? {
+    // Non-printable / high-byte invalid path test vectors
+    @static str_p_ctrl01: [u8; 2] = [0x01, 0x00]
+    @static str_p_ctrl1f: [u8; 2] = [0x1F, 0x00]
+    @static str_p_tab:    [u8; 4] = ['a', 0x09, 'b', 0x00]
+    @static str_p_nl:     [u8; 4] = ['a', 0x0A, 'b', 0x00]
+    @static str_p_del:    [u8; 3] = ['a', 0x7F, 0x00]
+    @static str_p_hi80:   [u8; 3] = ['a', 0x80, 0x00]
+    @static str_p_hiff:   [u8; 2] = [0xFF, 0x00]
+
+    @fn assert_ptr_nez(p: *u8, label: *u8) {
+        if p == null {
+            th::test_fail(label, 0, 1);
+        }
+    }
+
+    @fn assert_ptr_null(p: *u8, label: *u8) {
+        if p != null {
+            th::test_fail(label, ptr_to_u32(p), 0);
+        }
+    }
+
+    @fn check_val_abs(p: *u8) {
+        let is_abs: u32 = 0;
+        th::assert_eq_i32(path::path_validate(p, &is_abs), bios::ERR_OK, "A.2 validate abs rc");
+        th::assert_eq_u32(is_abs, 1, "A.2 validate abs flag");
+    }
+
+    @fn check_val_rel(p: *u8) {
+        let is_abs: u32 = 1;
+        th::assert_eq_i32(path::path_validate(p, &is_abs), bios::ERR_OK, "A.2 validate rel rc");
+        th::assert_eq_u32(is_abs, 0, "A.2 validate rel flag");
+    }
+
+    @fn check_norm(src: *u8, expected: *u8, buf_a: *u8) {
+        let got: i32 = path::path_normalize(src, buf_a, path::PATH_BUF_SIZE);
+        let exp_len: i32 = bitcast(i32, str::str_len(expected));
+        th::assert_eq_i32(got, exp_len, "A.3 normalize len");
+        th::test_assert_streq(buf_a, expected, "A.3 normalize str");
+    }
+
+    @fn check_norm_inplace(src: *u8, expected: *u8, buf_a: *u8) {
+        str::str_copy(buf_a, src, path::PATH_BUF_SIZE);
+        let got: i32 = path::path_normalize(buf_a, buf_a, path::PATH_BUF_SIZE);
+        let exp_len: i32 = bitcast(i32, str::str_len(expected));
+        th::assert_eq_i32(got, exp_len, "A.3 in-place len");
+        th::test_assert_streq(buf_a, expected, "A.3 in-place str");
+    }
+
+    @fn check_resolve(base: *u8, p: *u8, expected: *u8, buf_a: *u8) {
+        let got: i32 = path::path_resolve(base, p, buf_a, path::PATH_BUF_SIZE);
+        let exp_len: i32 = bitcast(i32, str::str_len(expected));
+        th::assert_eq_i32(got, exp_len, "A.4 resolve len");
+        th::test_assert_streq(buf_a, expected, "A.4 resolve str");
+    }
+
+    @fn run() {
+        let comp_buf: *u8 = bitcast(*u8, bss::ptest_comp_buf::data);
+        let buf_a: *u8    = bitcast(*u8, bss::ptest_buf_a::data);
+        let buf_b: *u8    = bitcast(*u8, bss::ptest_buf_b::data);
+        let long_buf: *u8 = bitcast(*u8, bss::ptest_long_buf::data);
+
+        th::test_canary_init(comp_buf, 64);
+        th::test_canary_init(buf_a, 320);
+        th::test_canary_init(buf_b, 320);
+        th::test_canary_init(long_buf, 320);
+
+        // --------------------------------------------------------------------
+        // A.1 — path_is_absolute
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(path::path_is_absolute("/"), 1, "A.1 is_abs('/')");
+        th::assert_eq_u32(path::path_is_absolute("/a/b"), 1, "A.1 is_abs('/a/b')");
+        th::assert_eq_u32(path::path_is_absolute("a"), 0, "A.1 is_abs('a')");
+        th::assert_eq_u32(path::path_is_absolute("."), 0, "A.1 is_abs('.')");
+        th::assert_eq_u32(path::path_is_absolute(".."), 0, "A.1 is_abs('..')");
+        th::assert_eq_u32(path::path_is_absolute(""), 0, "A.1 is_abs('')");
+        th::assert_eq_u32(path::path_is_absolute(null), 0, "A.1 is_abs(NULL)");
+
+        // --------------------------------------------------------------------
+        // A.2 — path_validate
+        // --------------------------------------------------------------------
+        // Valid absolute paths -> ERR_OK, is_abs == 1
+        check_val_abs("/");
+        check_val_abs("/a/b");
+        check_val_abs("///a//b/");
+        check_val_abs("/.");
+        check_val_abs("/..");
+        check_val_abs("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+        // Valid relative paths -> ERR_OK, is_abs == 0
+        check_val_rel("a");
+        check_val_rel(".");
+        check_val_rel("..");
+        check_val_rel("a/b/c");
+        check_val_rel("../a/.");
+        check_val_rel(" ~\\");
+
+        // Nullable out_is_abs
+        th::assert_eq_i32(path::path_validate("/a/b", null), bios::ERR_OK, "A.2 validate null out");
+
+        // NULL & invalid paths -> ERR_INVALID_ARG
+        let is_abs: u32 = 1;
+        th::assert_eq_i32(path::path_validate(null, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate(NULL)");
+        th::assert_eq_u32(is_abs, 0, "A.2 validate(NULL) flag");
+
+        th::assert_eq_i32(path::path_validate("", &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+        th::assert_eq_i32(path::path_validate(str_p_ctrl01, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+        th::assert_eq_i32(path::path_validate(str_p_ctrl1f, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+        th::assert_eq_i32(path::path_validate(str_p_tab, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+        th::assert_eq_i32(path::path_validate(str_p_nl, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+        th::assert_eq_i32(path::path_validate(str_p_del, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+        th::assert_eq_i32(path::path_validate(str_p_hi80, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+        th::assert_eq_i32(path::path_validate(str_p_hiff, &is_abs), bios::ERR_INVALID_ARG, "A.2 validate invalid");
+
+        // Overlong component paths (48 chars) -> PATH_ERR_TOO_LONG
+        th::assert_eq_i32(
+            path::path_validate("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &is_abs),
+            path::PATH_ERR_TOO_LONG,
+            "A.2 validate 48-char"
+        );
+        th::assert_eq_i32(
+            path::path_validate("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &is_abs),
+            path::PATH_ERR_TOO_LONG,
+            "A.2 validate 48-char"
+        );
+        th::assert_eq_i32(
+            path::path_validate("/a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/b", &is_abs),
+            path::PATH_ERR_TOO_LONG,
+            "A.2 validate 48-char"
+        );
+
+        // Total length > PATH_MAX (260 B) with valid <= 47 B components -> ERR_OK
+        // (unnormalized input may exceed 255 B before collapsing '..'/'//').
+        let i: u32 = 0;
+        while i < 260 {
+            long_buf[i] = '/';
+            long_buf[i + 1] = 'a';
+            i += 2;
+        }
+        long_buf[260] = 0;
+        th::assert_eq_i32(path::path_validate(long_buf, &is_abs), bios::ERR_OK, "A.2 validate >255 rc");
+        th::assert_eq_u32(is_abs, 1, "A.2 validate >255 abs");
+
+        // --------------------------------------------------------------------
+        // A.3 — path_normalize
+        // --------------------------------------------------------------------
+        check_norm("/",               "/",        buf_a);
+        check_norm("///",             "/",        buf_a);
+        check_norm("/.",              "/",        buf_a);
+        check_norm("/..",             "/",        buf_a);
+        check_norm("/a/b/../c/./",    "/a/c",     buf_a);
+        check_norm("/a/../../b",      "/b",       buf_a);
+        check_norm("/a/b/../../..",   "/",        buf_a);
+        check_norm(".",               ".",        buf_a);
+        check_norm("./.",             ".",        buf_a);
+        check_norm("a/..",            ".",        buf_a);
+        check_norm("./a/..",          ".",        buf_a);
+        check_norm("a//b/",           "a/b",      buf_a);
+        check_norm("../a/b/..",       "../a",     buf_a);
+        check_norm("a/../../b",       "../b",     buf_a);
+        check_norm("../../a/../b",    "../../b",  buf_a);
+        check_norm("..",              "..",       buf_a);
+        check_norm("../..",           "../..",    buf_a);
+        check_norm("/...",            "/...",     buf_a);
+        check_norm("/.hidden",        "/.hidden", buf_a);
+        check_norm("/..foo",          "/..foo",   buf_a);
+        check_norm("/a./b..",         "/a./b..",  buf_a);
+
+        // In-place aliasing (src == dst)
+        check_norm_inplace("/a/b/../c/", "/a/c", buf_a);
+        check_norm_inplace("a/../../b",  "../b", buf_a);
+        check_norm_inplace("./.",        ".",    buf_a);
+
+        // Bounds & invalid args
+        th::assert_eq_i32(path::path_normalize("/a/b", null, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.3 normalize dst=NULL");
+        th::assert_eq_i32(path::path_normalize("/a/b", buf_a, 0), bios::ERR_INVALID_ARG, "A.3 normalize size=0");
+        th::assert_eq_i32(path::path_normalize(null, buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.3 normalize src=NULL");
+
+        // dst_size == 1 -> PATH_ERR_TOO_LONG (even "/" needs 2 bytes)
+        th::test_canary_init(buf_a, 1);
+        th::assert_eq_i32(path::path_normalize("/", buf_a, 1), path::PATH_ERR_TOO_LONG, "A.3 normalize size=1");
+        th::test_canary_check(buf_a, 1, "canary: path_normalize(1)");
+        th::test_canary_init(buf_a, 320);
+
+        // Exact-fit dst_size == out_len + 1 ("/a/c" len 4, dst_size = 5) -> 4
+        th::test_canary_init(buf_a, 5);
+        th::assert_eq_i32(path::path_normalize("/a/b/../c/./", buf_a, 5), 4, "A.3 normalize exact fit");
+        th::test_canary_check(buf_a, 5, "canary: path_normalize(5)");
+        th::test_assert_streq(buf_a, "/a/c", "A.3 normalize exact str");
+
+        // Off-by-one dst_size == out_len ("/a/c" len 4, dst_size = 4) -> TOO_LONG
+        th::test_canary_init(buf_a, 4);
+        th::assert_eq_i32(path::path_normalize("/a/b/../c/./", buf_a, 4), path::PATH_ERR_TOO_LONG, "A.3 normalize off-by-one");
+        th::test_canary_check(buf_a, 4, "canary: path_normalize(4)");
+        th::test_canary_init(buf_a, 320);
+
+        // Output > PATH_MAX (255) even with dst_size = 300 -> PATH_ERR_TOO_LONG
+        // Build 7 segments of "/<39 'x'>" = 7 * 40 = 280 chars in long_buf
+        let pos: u32 = 0;
+        let seg: u32 = 0;
+        while seg < 7 {
+            long_buf[pos] = '/';
+            pos += 1;
+            let k: u32 = 0;
+            while k < 39 {
+                long_buf[pos] = 'x';
+                pos += 1;
+                k += 1;
+            }
+            seg += 1;
+        }
+        long_buf[pos] = 0;
+
+        th::assert_eq_i32(path::path_normalize(long_buf, buf_b, 300), path::PATH_ERR_TOO_LONG, "A.3 normalize >PATH_MAX");
+
+        // Exact PATH_MAX (255-char) valid path: truncate long_buf at 255
+        long_buf[255] = 0;
+        th::assert_eq_i32(path::path_validate(long_buf, &is_abs), bios::ERR_OK, "A.3 validate 255-char");
+        th::assert_eq_u32(is_abs, 1, "A.3 validate 255 abs");
+
+        th::test_canary_init(buf_b, path::PATH_BUF_SIZE);
+        th::assert_eq_i32(path::path_normalize(long_buf, buf_b, path::PATH_BUF_SIZE), path::PATH_MAX, "A.3 normalize 255 len");
+        th::test_canary_check(buf_b, path::PATH_BUF_SIZE, "canary: path_normalize(256)");
+        th::test_assert_streq(buf_b, long_buf, "A.3 normalize 255 str");
+        th::test_canary_init(buf_b, 320);
+
+        // Invalid src propagation
+        th::assert_eq_i32(path::path_normalize("", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.3 normalize prop inv");
+        th::assert_eq_i32(
+            path::path_normalize("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_TOO_LONG,
+            "A.3 normalize prop 48"
+        );
+
+        // --------------------------------------------------------------------
+        // A.4 — path_resolve
+        // --------------------------------------------------------------------
+        check_resolve("/usr/bin",  "ls",          "/usr/bin/ls",   buf_a);
+        check_resolve("/usr/bin",  "../lib/oafs", "/usr/lib/oafs", buf_a);
+        check_resolve("/usr/bin",  "../../../..", "/",             buf_a);
+        check_resolve("/usr/bin",  ".",           "/usr/bin",      buf_a);
+        check_resolve("/",         ".",           "/",             buf_a);
+        check_resolve("/",         "..",          "/",             buf_a);
+        check_resolve("/",         "docs/DOS.md", "/docs/DOS.md",  buf_a);
+        check_resolve("/a//b/./",  "../c",        "/a/c",          buf_a);
+        check_resolve("/usr/bin",  "/etc/config", "/etc/config",   buf_a);
+        check_resolve("/usr/bin",  "/a/../b/",    "/b",            buf_a);
+
+        // Exact-fit when base_abs ("/a/b/c", len 6) > resolved ("/x", len 2)
+        th::test_canary_init(buf_a, 3);
+        th::assert_eq_i32(path::path_resolve("/a/b/c", "../../../x", buf_a, 3), 2, "A.4 resolve shrink len");
+        th::test_canary_check(buf_a, 3, "canary: path_resolve(3)");
+        th::test_assert_streq(buf_a, "/x", "A.4 resolve shrink str");
+        th::test_canary_init(buf_a, 320);
+
+        // Relative base_abs -> ERR_INVALID_ARG
+        th::assert_eq_i32(path::path_resolve("usr/bin", "ls", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 resolve rel base");
+
+        // NULL / empty / zero dst_size -> ERR_INVALID_ARG
+        th::assert_eq_i32(path::path_resolve(null, "ls", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 resolve base=NULL");
+        th::assert_eq_i32(path::path_resolve("/", null, buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 resolve path=NULL");
+        th::assert_eq_i32(path::path_resolve("/", "ls", null, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 resolve dst=NULL");
+        th::assert_eq_i32(path::path_resolve("/", "ls", buf_a, 0), bios::ERR_INVALID_ARG, "A.4 resolve size=0");
+        th::assert_eq_i32(path::path_resolve("", "ls", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 resolve base=''");
+        th::assert_eq_i32(path::path_resolve("/", "", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 resolve path=''");
+
+        // dst_size == 1 -> PATH_ERR_TOO_LONG
+        th::test_canary_init(buf_a, 1);
+        th::assert_eq_i32(path::path_resolve("/", ".", buf_a, 1), path::PATH_ERR_TOO_LONG, "A.4 resolve size=1");
+        th::test_canary_check(buf_a, 1, "canary: path_resolve(1)");
+        th::test_canary_init(buf_a, 320);
+
+        // In-place aliasing: dst == base_abs and dst == path (relative)
+        str::str_copy(buf_a, "/usr/bin", path::PATH_BUF_SIZE);
+        th::assert_eq_i32(path::path_resolve(buf_a, "../lib/oafs", buf_a, path::PATH_BUF_SIZE), 13, "A.4 alias base len");
+        th::test_assert_streq(buf_a, "/usr/lib/oafs", "A.4 alias base str");
+
+        str::str_copy(buf_a, "../lib/oafs", path::PATH_BUF_SIZE);
+        th::assert_eq_i32(path::path_resolve("/usr/bin", buf_a, buf_a, path::PATH_BUF_SIZE), 13, "A.4 alias path len");
+        th::test_assert_streq(buf_a, "/usr/lib/oafs", "A.4 alias path str");
+
+        // In-place aliasing on absolute-path branch: dst == path and dst == base == path
+        str::str_copy(buf_a, "/a/b/../c/", path::PATH_BUF_SIZE);
+        th::assert_eq_i32(path::path_resolve("/usr/bin", buf_a, buf_a, path::PATH_BUF_SIZE), 4, "A.4 alias abs path len");
+        th::test_assert_streq(buf_a, "/a/c", "A.4 alias abs path str");
+
+        str::str_copy(buf_a, "/a/b/../c/", path::PATH_BUF_SIZE);
+        th::assert_eq_i32(path::path_resolve(buf_a, buf_a, buf_a, path::PATH_BUF_SIZE), 4, "A.4 alias both len");
+        th::test_assert_streq(buf_a, "/a/c", "A.4 alias both str");
+
+        // dst_size too small: "/usr/bin/ls" (len 11) into dst_size = 11 -> TOO_LONG
+        th::test_canary_init(buf_a, 11);
+        th::assert_eq_i32(path::path_resolve("/usr/bin", "ls", buf_a, 11), path::PATH_ERR_TOO_LONG, "A.4 resolve small dst");
+        th::test_canary_check(buf_a, 11, "canary: path_resolve(11)");
+        th::test_canary_init(buf_a, 320);
+
+        // Combined length > PATH_MAX (255): 240-byte base + 20-byte rel -> TOO_LONG
+        long_buf[240] = 0;
+        th::assert_eq_i32(path::path_resolve(long_buf, "12345678901234567890", buf_b, 300), path::PATH_ERR_TOO_LONG, "A.4 resolve >PATH_MAX");
+
+        // Overlong component in base_abs or path -> PATH_ERR_TOO_LONG
+        th::assert_eq_i32(
+            path::path_resolve("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ls", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_TOO_LONG,
+            "A.4 resolve base 48"
+        );
+        th::assert_eq_i32(
+            path::path_resolve("/", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_TOO_LONG,
+            "A.4 resolve path 48"
+        );
+
+        // Invalid base_abs (relative) + valid absolute path -> ERR_INVALID_ARG
+        th::assert_eq_i32(path::path_resolve("a/b/c", "/a/b", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 inv base + abs path");
+
+        // --------------------------------------------------------------------
+        // A.5 — path_next_component
+        // --------------------------------------------------------------------
+        let next: *u8 = null;
+        let clen: u32 = 0;
+
+        // Multi-component "/a/b/c"
+        th::assert_eq_i32(path::path_next_component("/a/b/c", comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 '/a/b/c' 1 rc");
+        assert_ptr_nez(next, "A.5 '/a/b/c' step 1 cur");
+        th::assert_eq_u32(clen, 1, "A.5 '/a/b/c' step 1 len");
+        th::test_assert_streq(comp_buf, "a", "A.5 '/a/b/c' step 1 str");
+
+        th::assert_eq_i32(path::path_next_component(next, comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 '/a/b/c' 2 rc");
+        assert_ptr_nez(next, "A.5 '/a/b/c' step 2 cur");
+        th::assert_eq_u32(clen, 1, "A.5 '/a/b/c' step 2 len");
+        th::test_assert_streq(comp_buf, "b", "A.5 '/a/b/c' step 2 str");
+
+        th::assert_eq_i32(path::path_next_component(next, comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 '/a/b/c' 3 rc");
+        assert_ptr_null(next, "A.5 '/a/b/c' step 3 cur");
+        th::assert_eq_u32(clen, 1, "A.5 '/a/b/c' step 3 len");
+        th::test_assert_streq(comp_buf, "c", "A.5 '/a/b/c' step 3 str");
+
+        // Single-component "/foo"
+        th::assert_eq_i32(path::path_next_component("/foo", comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 '/foo' rc");
+        assert_ptr_null(next, "A.5 '/foo' cur");
+        th::assert_eq_u32(clen, 3, "A.5 '/foo' len");
+        th::test_assert_streq(comp_buf, "foo", "A.5 '/foo' str");
+
+        // Root "/" -> ERR_EMPTY, next == null, len == 0, comp_buf[0] == 0
+        th::assert_eq_i32(path::path_next_component("/", comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_EMPTY, "A.5 '/' rc");
+        assert_ptr_null(next, "A.5 '/' cur");
+        th::assert_eq_u32(clen, 0, "A.5 '/' len");
+        th::assert_eq_u32(zext(u32, comp_buf[0]), 0, "A.5 '/' nul");
+
+        // Empty "" — poison comp_buf[0] first to ensure NUL is written
+        comp_buf[0] = 0xAA;
+        th::assert_eq_i32(path::path_next_component("", comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_EMPTY, "A.5 '' rc");
+        assert_ptr_null(next, "A.5 '' cur");
+        th::assert_eq_u32(clen, 0, "A.5 '' len");
+        th::assert_eq_u32(zext(u32, comp_buf[0]), 0, "A.5 '' nul");
+
+        // Redundant & trailing slashes "//a///b//"
+        th::assert_eq_i32(path::path_next_component("//a///b//", comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 '//a///b//' 1 rc");
+        assert_ptr_nez(next, "A.5 '//a///b//' 1 cur");
+        th::assert_eq_u32(clen, 1, "A.5 '//a///b//' 1 len");
+        th::test_assert_streq(comp_buf, "a", "A.5 '//a///b//' 1 str");
+
+        th::assert_eq_i32(path::path_next_component(next, comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 '//a///b//' 2 rc");
+        assert_ptr_null(next, "A.5 '//a///b//' 2 cur");
+        th::assert_eq_u32(clen, 1, "A.5 '//a///b//' 2 len");
+        th::test_assert_streq(comp_buf, "b", "A.5 '//a///b//' 2 str");
+
+        // 47-char component: size 48 succeeds, size 47 -> TOO_LONG
+        let p47: *u8 = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        th::test_canary_init(comp_buf, 48);
+        th::assert_eq_i32(path::path_next_component(p47, comp_buf, 48, &next, &clen), bios::ERR_OK, "A.5 47-char ok rc");
+        assert_ptr_null(next, "A.5 47-char ok cur");
+        th::assert_eq_u32(clen, 47, "A.5 47-char ok len");
+        th::test_assert_streq(comp_buf, p47 + 1, "A.5 47-char ok str");
+        th::test_canary_check(comp_buf, 48, "canary: path_next_comp(48)");
+
+        th::test_canary_init(comp_buf, 47);
+        th::assert_eq_i32(path::path_next_component(p47, comp_buf, 47, &next, &clen), path::PATH_ERR_TOO_LONG, "A.5 47-char size=47");
+        th::test_canary_check(comp_buf, 47, "canary: path_next_comp(47)");
+        th::test_canary_init(comp_buf, 64);
+
+        // 48-char component -> PATH_ERR_TOO_LONG
+        th::assert_eq_i32(
+            path::path_next_component("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", comp_buf, 64, &next, &clen),
+            path::PATH_ERR_TOO_LONG,
+            "A.5 48-char too long"
+        );
+
+        // NULL / zero size -> ERR_INVALID_ARG
+        th::assert_eq_i32(path::path_next_component(null, comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_INVALID_ARG, "A.5 cursor=NULL");
+        th::assert_eq_i32(path::path_next_component("/a/b", null, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_INVALID_ARG, "A.5 dst=NULL");
+        th::assert_eq_i32(path::path_next_component("/a/b", comp_buf, 0, &next, &clen), bios::ERR_INVALID_ARG, "A.5 size=0");
+
+        // Nullable out_next / out_len
+        th::assert_eq_i32(path::path_next_component("/foo/bar", comp_buf, path::PATH_COMPONENT_BUF_SIZE, null, null), bios::ERR_OK, "A.5 null outs rc");
+        th::test_assert_streq(comp_buf, "foo", "A.5 null outs str");
+
+        // Relative path without leading '/': "a/b/c"
+        th::assert_eq_i32(path::path_next_component("a/b/c", comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 'a/b/c' 1 rc");
+        assert_ptr_nez(next, "A.5 'a/b/c' 1 cur");
+        th::assert_eq_u32(clen, 1, "A.5 'a/b/c' 1 len");
+        th::test_assert_streq(comp_buf, "a", "A.5 'a/b/c' 1 str");
+
+        th::assert_eq_i32(path::path_next_component(next, comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 'a/b/c' 2 rc");
+        assert_ptr_nez(next, "A.5 'a/b/c' 2 cur");
+        th::assert_eq_u32(clen, 1, "A.5 'a/b/c' 2 len");
+        th::test_assert_streq(comp_buf, "b", "A.5 'a/b/c' 2 str");
+
+        th::assert_eq_i32(path::path_next_component(next, comp_buf, path::PATH_COMPONENT_BUF_SIZE, &next, &clen), bios::ERR_OK, "A.5 'a/b/c' 3 rc");
+        assert_ptr_null(next, "A.5 'a/b/c' 3 cur");
+        th::assert_eq_u32(clen, 1, "A.5 'a/b/c' 3 len");
+        th::test_assert_streq(comp_buf, "c", "A.5 'a/b/c' 3 str");
+
+        // Final canary checks on all four guarded buffers
+        th::test_canary_check(comp_buf, 64, "canary: ptest_comp_buf");
+        th::test_canary_check(buf_a, 320, "canary: ptest_buf_a");
+        th::test_canary_check(buf_b, 320, "canary: ptest_buf_b");
+        th::test_canary_check(long_buf, 320, "canary: ptest_long_buf");
+
+        th::test_pass("Tier 1: oasis32_path unit tests");
+    }
+}
+
+@use code::*

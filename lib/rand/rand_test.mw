@@ -1,128 +1,157 @@
 // ============================================================================
-// Oasis32 PRNG Library — Standalone DOS Unit Test (`lib/rand/rand_test.mw`)
+// Oasis32 PRNG Library (`lib/rand/rand.mw`) — Tier 1 Unit Tests
 // ============================================================================
-// Verifies `lib/rand/rand.mw` against the exact SplitMix32 & xoshiro128++
-// reference vectors from `lib/rand/src/rand_test.S`, plus `rand::range`
-// bounds and degenerate [lo, hi) edge cases. Prints PASS/FAIL via DOS ABI.
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `lib/rand/src/rand_test.S`:
+//   1. Exact SplitMix32 + xoshiro128++ reference vectors for seed = 0
+//   2. Exact reference vectors for seed = 1 (adjacent seed independence)
+//   3. Exact reference vectors for seed = 0x12345678 + independent determinism
+//   4. rand::range degenerate bounds (hi <= lo returns lo, state untouched)
+//      and unit span [42, 43)
+//   5. rand::range [0, 640) over 256 samples (bounds + spread)
+//   6. rand::range [-100, 100) over 256 samples (signed bounds + spread)
+//   7. rand::range extreme full signed span [INT32_MIN, INT32_MAX)
+//   8. Pre- and post-buffer 16-byte canaries
+// ============================================================================
 
-dos  @import "dos.mw"
-oaex @import "oaex.mw"
+th   @import "test_harness/src/test_harness.mw"
 rand @import "rand/rand.mw"
 
-@tmpl assert_eq_imm(reg, expected, fail_lbl) {
-    li t6, expected
-    bne reg, t6, fail_lbl
+bss @at ? {
+    rng_test_st1 {
+        @inst th::guarded_buf(rand::STATE_SIZE)
+    }
+    rng_test_st2 {
+        @inst th::guarded_buf(rand::STATE_SIZE)
+    }
 }
 
-main @at ? {
-    entry:
-        addi sp, sp, -32
-        sw ra, 28(sp)
-        sw s0, 24(sp)
-        sw s1, 20(sp)
+code @at ? {
+    @fn run() {
+        let st1_raw: *u8 = bitcast(*u8, bss::rng_test_st1::data);
+        let st2_raw: *u8 = bitcast(*u8, bss::rng_test_st2::data);
+        let st1: *rand::RandState = bitcast(*rand::RandState, st1_raw);
+        let st2: *rand::RandState = bitcast(*rand::RandState, st2_raw);
 
-        la s0, st1
-        la s1, st2
+        // Initialize buffer canaries
+        th::test_canary_init(st1_raw, rand::STATE_SIZE);
+        th::test_canary_init(st2_raw, rand::STATE_SIZE);
 
-        // 1. Seed = 0x0000_0000: verify SplitMix32 state + first 4 outputs
-        mv a0, s0
-        li a1, 0
-        call rand::seed
+        // --------------------------------------------------------------------
+        // 1. Exact SplitMix32 + xoshiro128++ vectors for seed = 0x00000000
+        // --------------------------------------------------------------------
+        rand::seed(st1, 0);
 
-        lw t0, rand::STATE_OFF_S0(s0)
-        @inst assert_eq_imm(t0, 0x92CA_2F0E, fail)
-        lw t0, rand::STATE_OFF_S1(s0)
-        @inst assert_eq_imm(t0, 0x3CD6_E3F3, fail)
-        lw t0, rand::STATE_OFF_S2(s0)
-        @inst assert_eq_imm(t0, 0x1B14_7DCC, fail)
-        lw t0, rand::STATE_OFF_S3(s0)
-        @inst assert_eq_imm(t0, 0x4C08_1DBF, fail)
+        th::assert_eq_u32(st1.s[0], 0x92CA_2F0E, "rand_seed(0).s0");
+        th::assert_eq_u32(st1.s[1], 0x3CD6_E3F3, "rand_seed(0).s1");
+        th::assert_eq_u32(st1.s[2], 0x1B14_7DCC, "rand_seed(0).s2");
+        th::assert_eq_u32(st1.s[3], 0x4C08_1DBF, "rand_seed(0).s3");
 
-        mv a0, s0
-        call rand::next_u32
-        @inst assert_eq_imm(a0, 0xFBF0_95FD, fail)
-        mv a0, s0
-        call rand::next_u32
-        @inst assert_eq_imm(a0, 0xE5AF_35AF, fail)
-        mv a0, s0
-        call rand::next_u32
-        @inst assert_eq_imm(a0, 0x62CD_0A30, fail)
-        mv a0, s0
-        call rand::next_u32
-        @inst assert_eq_imm(a0, 0x7F4F_AD17, fail)
+        th::assert_eq_u32(rand::next_u32(st1), 0xFBF0_95FD, "rng_next(0)[0]");
+        th::assert_eq_u32(rand::next_u32(st1), 0xE5AF_35AF, "rng_next(0)[1]");
+        th::assert_eq_u32(rand::next_u32(st1), 0x62CD_0A30, "rng_next(0)[2]");
+        th::assert_eq_u32(rand::next_u32(st1), 0x7F4F_AD17, "rng_next(0)[3]");
 
-        // 2. Seed = 0x1234_5678: verify independent stream determinism
-        mv a0, s0
-        li a1, 0x1234_5678
-        call rand::seed
-        mv a0, s1
-        li a1, 0x1234_5678
-        call rand::seed
+        // --------------------------------------------------------------------
+        // 2. Exact vectors for seed = 0x00000001 (adjacent seed independence)
+        // --------------------------------------------------------------------
+        rand::seed(st1, 1);
 
-        mv a0, s0
-        call rand::next_u32
-        @inst assert_eq_imm(a0, 0x209A_E70A, fail)
-        mv a0, s1
-        call rand::next_u32
-        @inst assert_eq_imm(a0, 0x209A_E70A, fail)
+        th::assert_eq_u32(st1.s[0], 0x96A0_F96B, "rand_seed(1).s0");
+        th::assert_eq_u32(st1.s[3], 0x79AD_C7E7, "rand_seed(1).s3");
 
-        // 3. rand::range edge cases (hi <= lo returns lo) + 64 bounded draws [-5, 5)
-        mv a0, s0
-        li a1, 7
-        li a2, 7
-        call rand::range
-        @inst assert_eq_imm(a0, 7, fail)
+        th::assert_eq_u32(rand::next_u32(st1), 0xBE01_A273, "rng_next(1)[0]");
+        th::assert_eq_u32(rand::next_u32(st1), 0xE86D_F75F, "rng_next(1)[1]");
+        th::assert_eq_u32(rand::next_u32(st1), 0x1022_3812, "rng_next(1)[2]");
+        th::assert_eq_u32(rand::next_u32(st1), 0xAFD7_09CA, "rng_next(1)[3]");
 
-        li s1, 64
-    range_loop:
-        mv a0, s0
-        li a1, -5
-        li a2, 5
-        call rand::range
-        li t0, -5
-        blt a0, t0, fail
-        li t0, 5
-        bge a0, t0, fail
-        addi s1, s1, -1
-        bnez s1, range_loop
+        // --------------------------------------------------------------------
+        // 3. Exact vectors for seed = 0x12345678 + independent determinism
+        // --------------------------------------------------------------------
+        rand::seed(st1, 0x1234_5678);
+        rand::seed(st2, 0x1234_5678);
 
-        // PASS
-        la a0, msg_pass
-        li a7, dos::CONSOLE_PUTS
-        ecall
-        li a0, 0
-        j epilogue
+        th::assert_eq_u32(rand::next_u32(st1), 0x209A_E70A, "rng_next(x)[0]");
+        th::assert_eq_u32(rand::next_u32(st1), 0xB25C_3411, "rng_next(x)[1]");
 
-    fail:
-        la a0, msg_fail
-        li a7, dos::CONSOLE_PUTS
-        ecall
-        li a0, 1
+        // Second independent state produces identical sequence
+        th::assert_eq_u32(rand::next_u32(st2), 0x209A_E70A, "rng_det[0]");
+        th::assert_eq_u32(rand::next_u32(st2), 0xB25C_3411, "rng_det[1]");
+        th::assert_eq_u32(rand::next_u32(st2), 0x0737_DB6A, "rng_det[2]");
+        th::assert_eq_u32(rand::next_u32(st2), 0x57A5_1AD5, "rng_det[3]");
 
-    epilogue:
-        lw s1, 20(sp)
-        lw s0, 24(sp)
-        lw ra, 28(sp)
-        addi sp, sp, 32
-        ret
+        // --------------------------------------------------------------------
+        // 4. rand::range degenerate bounds (hi <= lo returns lo, state untouched)
+        // --------------------------------------------------------------------
+        let snap_s0: u32 = st1.s[0];
 
-    msg_pass:
-        @text "rand_test_mw: PASS\n\0"
-    msg_fail:
-        @text "rand_test_mw: FAIL\n\0"
+        th::assert_eq_i32(rand::range(st1, 5, 5), 5, "rand_range(5,5)");
+        th::assert_eq_u32(st1.s[0], snap_s0, "rand_range(5,5)_st");
 
-    @align 4
-    st1: @fill rand::STATE_SIZE, 0
-    st2: @fill rand::STATE_SIZE, 0
+        th::assert_eq_i32(rand::range(st1, 10, 3), 10, "rand_range(10,3)");
+        th::assert_eq_u32(st1.s[0], snap_s0, "rand_range(10,3)_st");
+
+        // Unit span [42, 43) always returns 42
+        th::assert_eq_i32(rand::range(st1, 42, 43), 42, "rand_range(42,43)");
+
+        // --------------------------------------------------------------------
+        // 5. rand::range [0, 640) over 256 samples (bounds + spread)
+        // --------------------------------------------------------------------
+        let spread: u32 = 0;                     // bit0=seen<320, bit1=seen>=320
+        for let i: u32 = 0; i < 256; i += 1 {
+            let v: i32 = rand::range(st1, 0, 640);
+            if v < 0 || v >= 640 {
+                th::test_fail("rand_range_pos_oob", bitcast(u32, v), 640);
+            }
+            if v < 320 {
+                spread |= 1;
+            } else {
+                spread |= 2;
+            }
+        }
+        th::assert_eq_u32(spread, 3, "rand_range_pos_spread");
+
+        // --------------------------------------------------------------------
+        // 6. rand::range [-100, 100) over 256 samples (signed bounds + spread)
+        // --------------------------------------------------------------------
+        spread = 0;                              // bit0=seen<0, bit1=seen>=0
+        for let i: u32 = 0; i < 256; i += 1 {
+            let v: i32 = rand::range(st1, -100, 100);
+            if v < -100 || v >= 100 {
+                th::test_fail("rand_range_neg_oob", bitcast(u32, v), 100);
+            }
+            if v < 0 {
+                spread |= 1;
+            } else {
+                spread |= 2;
+            }
+        }
+        th::assert_eq_u32(spread, 3, "rand_range_neg_spread");
+
+        // --------------------------------------------------------------------
+        // 7. rand::range extreme full signed span [INT32_MIN, INT32_MAX)
+        // --------------------------------------------------------------------
+        let int32_min_u: u32 = 0x8000_0000;
+        let int32_min: i32 = bitcast(i32, int32_min_u);
+        let int32_max: i32 = 0x7FFF_FFFF;
+        for let i: u32 = 0; i < 16; i += 1 {
+            let v: i32 = rand::range(st1, int32_min, int32_max);
+            if v == int32_max {
+                th::test_fail("rand_range_max_oob", bitcast(u32, v), bitcast(u32, int32_max));
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // 8. Verify buffer canaries
+        // --------------------------------------------------------------------
+        th::test_canary_check(st1_raw, rand::STATE_SIZE, "rng_canary_st1");
+        th::test_canary_check(st2_raw, rand::STATE_SIZE, "rng_canary_st2");
+
+        th::test_pass("Tier 1: oasis32_rand unit tests");
+    }
 }
 
-app @at dos::EXE_RAM_BASE {
-    @place main
-    @place rand::code
-}
-
-exe @at 0 {
-    @inst oaex::exe_file(app, main::entry)
-}
-
-@output "rand_test_mw.oasis32-exe" exe
+@use code::run

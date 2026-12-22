@@ -1,0 +1,414 @@
+// ============================================================================
+// Oasis32 `.pack` v1 Library (`lib/pack/pack.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `lib/pack/src/pack_test.S`:
+//   1. pack_crc32_update (empty, standard vector "123456789", incremental)
+//   2. pack_header_encode / pack_header_validate (round-trips, flags, CRC,
+//      extent checks, bad magic/version/method/flags/reserved, canaries)
+//   3. pack_entry_encode / pack_entry_decode (file/dir round-trips, invalid
+//      types/lengths/dir invariants/flags, canaries)
+//   4. pack_validate_rel_path (valid paths, 47/48B component, 255/256B path,
+//      NULL, empty, leading/trailing '/', "//", ".", "..", embedded NUL)
+// ============================================================================
+
+th   @import "test_harness/src/test_harness.mw"
+pack @import "pack/pack.mw"
+
+bss @at ? {
+    pack_ut_hdr {
+        @inst th::guarded_buf(pack::PACK_HEADER_SIZE)
+    }
+    pack_ut_ent {
+        @inst th::guarded_buf(pack::PACK_ENTRY_HDR_SIZE)
+    }
+    pack_ut_path {
+        @inst th::guarded_buf(256)
+    }
+}
+
+code @at ? {
+    @fn run() {
+        // --------------------------------------------------------------------
+        // 1. pack_crc32_update (empty, standard vector "123456789", incremental)
+        // --------------------------------------------------------------------
+        let crc_vec: *u8 = "123456789";
+
+        let c: u32 = pack::pack_crc32_update(0xFFFF_FFFF, crc_vec, 0);
+        th::assert_eq_u32(~c, 0, "pack: crc32 empty");
+
+        c = pack::pack_crc32_update(0xFFFF_FFFF, crc_vec, 9);
+        th::assert_eq_u32(~c, 0xCBF4_3926, "pack: crc32 123456789");
+
+        // Incremental: "1234" then "56789"
+        c = pack::pack_crc32_update(0xFFFF_FFFF, crc_vec, 4);
+        c = pack::pack_crc32_update(c, crc_vec + 4, 5);
+        th::assert_eq_u32(~c, 0xCBF4_3926, "pack: crc32 chained");
+
+        // --------------------------------------------------------------------
+        // 2. pack_header_encode & pack_header_validate
+        // --------------------------------------------------------------------
+        let hdr_raw: *u8 = bitcast(*u8, bss::pack_ut_hdr::data);
+        let hdr: *pack::PackHeader = bitcast(*pack::PackHeader, hdr_raw);
+        th::test_canary_init(hdr_raw, pack::PACK_HEADER_SIZE);
+
+        // 2.1 Empty archive round-trip
+        th::assert_eq_u32(
+            pack::pack_header_encode(hdr, 0, 0, 0, 0, 0),
+            pack::PACK_OK,
+            "pack: hdr enc empty",
+        );
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE),
+            pack::PACK_OK,
+            "pack: hdr val empty rc",
+        );
+        th::assert_eq_u32(zext(u32, hdr.flags), 0, "pack: hdr val empty flg");
+        th::assert_eq_u32(hdr.stored_size, 0, "pack: hdr val empty st");
+        th::assert_eq_u32(hdr.uncomp_size, 0, "pack: hdr val empty uc");
+        th::assert_eq_u32(hdr.payload_crc32, 0, "pack: hdr val empty crc");
+        th::assert_eq_u32(hdr.entry_count, 0, "pack: hdr val empty cnt");
+
+        // 2.2 Non-empty archive with PACK_FLAG_UNPACK_AT_ROOT
+        th::assert_eq_u32(
+            pack::pack_header_encode(
+                hdr,
+                pack::PACK_FLAG_UNPACK_AT_ROOT,
+                1024,
+                1024,
+                0x1234_5678,
+                5,
+            ),
+            pack::PACK_OK,
+            "pack: hdr enc root",
+        );
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1024),
+            pack::PACK_OK,
+            "pack: hdr val root rc",
+        );
+        th::assert_eq_u32(
+            zext(u32, hdr.flags),
+            pack::PACK_FLAG_UNPACK_AT_ROOT,
+            "pack: hdr val root flg",
+        );
+        th::assert_eq_u32(hdr.stored_size, 1024, "pack: hdr val root st");
+        th::assert_eq_u32(hdr.uncomp_size, 1024, "pack: hdr val root uc");
+        th::assert_eq_u32(hdr.payload_crc32, 0x1234_5678, "pack: hdr val root crc");
+        th::assert_eq_u32(hdr.entry_count, 5, "pack: hdr val root cnt");
+
+        // 2.3 Encode rejects unknown flags
+        th::assert_eq_u32(
+            pack::pack_header_encode(hdr, 0x0002, 0, 0, 0, 0),
+            pack::PACK_ERR_BAD_FLAGS,
+            "pack: hdr enc bad flags",
+        );
+
+        // 2.4 Validate: bit-flip in unpack_at_root flag caught by header_crc32
+        hdr.flags ^= pack::PACK_FLAG_UNPACK_AT_ROOT;
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1024),
+            pack::PACK_ERR_BAD_HDR_CRC,
+            "pack: hdr val flip flag crc",
+        );
+        hdr.flags ^= pack::PACK_FLAG_UNPACK_AT_ROOT;
+
+        // 2.5 Validate: corrupted header_crc32
+        hdr.header_crc32 ^= 1;
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1024),
+            pack::PACK_ERR_BAD_HDR_CRC,
+            "pack: hdr val bad hcrc",
+        );
+        hdr.header_crc32 ^= 1;
+
+        // 2.6 Validate: size mismatches (avail < 32, truncated, trailing)
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE - 1),
+            pack::PACK_ERR_BAD_SIZE,
+            "pack: hdr val avail < 32",
+        );
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1023),
+            pack::PACK_ERR_BAD_SIZE,
+            "pack: hdr val truncated",
+        );
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1025),
+            pack::PACK_ERR_BAD_SIZE,
+            "pack: hdr val trailing",
+        );
+
+        // 2.7 Validate: uncomp_size != stored_size for method == 0
+        pack::pack_header_encode(hdr, 0, 100, 200, 0, 1);
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::PACK_ERR_BAD_SIZE,
+            "pack: hdr val uncomp != stored",
+        );
+
+        // 2.8 Validate: bad magic, version, method, flags, reserved
+        hdr.magic = 0;
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::PACK_ERR_BAD_MAGIC,
+            "pack: hdr val bad magic",
+        );
+
+        hdr.magic = pack::PACK_HEADER_MAGIC;
+        hdr.version = 2;
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::PACK_ERR_BAD_VERSION,
+            "pack: hdr val bad version",
+        );
+
+        hdr.version = pack::PACK_FORMAT_VERSION;
+        hdr.method = 1;
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::PACK_ERR_BAD_METHOD,
+            "pack: hdr val bad method",
+        );
+
+        hdr.method = 0;
+        hdr.flags = 0x0002;
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::PACK_ERR_BAD_FLAGS,
+            "pack: hdr val bad flags",
+        );
+
+        hdr.flags = 0;
+        hdr.reserved = 1;
+        th::assert_eq_u32(
+            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::PACK_ERR_BAD_FLAGS,
+            "pack: hdr val nonzero rsv",
+        );
+
+        th::test_canary_check(hdr_raw, pack::PACK_HEADER_SIZE, "pack: hdr canary");
+
+        // --------------------------------------------------------------------
+        // 3. pack_entry_encode & pack_entry_decode
+        // --------------------------------------------------------------------
+        let ent_raw: *u8 = bitcast(*u8, bss::pack_ut_ent::data);
+        let ent: *pack::PackEntry = bitcast(*pack::PackEntry, ent_raw);
+        th::test_canary_init(ent_raw, pack::PACK_ENTRY_HDR_SIZE);
+
+        // 3.1 File entry round-trip
+        th::assert_eq_u32(
+            pack::pack_entry_encode(
+                ent,
+                pack::PACK_ENTRY_TYPE_FILE,
+                12,
+                0x5458_4554,          // "TEXT"
+                4096,
+            ),
+            pack::PACK_OK,
+            "pack: ent enc file",
+        );
+        th::assert_eq_u32(
+            pack::pack_entry_decode(ent),
+            pack::PACK_OK,
+            "pack: ent dec file rc",
+        );
+        th::assert_eq_u32(
+            zext(u32, ent.entry_type),
+            pack::PACK_ENTRY_TYPE_FILE,
+            "pack: ent dec file type",
+        );
+        th::assert_eq_u32(zext(u32, ent.path_len), 12, "pack: ent dec file plen");
+        th::assert_eq_u32(ent.file_type, 0x5458_4554, "pack: ent dec file fourcc");
+        th::assert_eq_u32(ent.data_size, 4096, "pack: ent dec file size");
+
+        // 3.2 Directory entry round-trip (max path_len = 255)
+        th::assert_eq_u32(
+            pack::pack_entry_encode(ent, pack::PACK_ENTRY_TYPE_DIR, 255, 0, 0),
+            pack::PACK_OK,
+            "pack: ent enc dir",
+        );
+        th::assert_eq_u32(
+            pack::pack_entry_decode(ent),
+            pack::PACK_OK,
+            "pack: ent dec dir rc",
+        );
+        th::assert_eq_u32(
+            zext(u32, ent.entry_type),
+            pack::PACK_ENTRY_TYPE_DIR,
+            "pack: ent dec dir type",
+        );
+        th::assert_eq_u32(zext(u32, ent.path_len), 255, "pack: ent dec dir plen");
+        th::assert_eq_u32(ent.file_type, 0, "pack: ent dec dir fourcc");
+        th::assert_eq_u32(ent.data_size, 0, "pack: ent dec dir size");
+
+        // 3.3 Encode rejections
+        th::assert_eq_u32(
+            pack::pack_entry_encode(ent, 2, 4, 0, 0),
+            pack::PACK_ERR_BAD_ENTRY,
+            "pack: ent enc bad type",
+        );
+        th::assert_eq_u32(
+            pack::pack_entry_encode(ent, pack::PACK_ENTRY_TYPE_FILE, 0, 0, 0),
+            pack::PACK_ERR_BAD_ENTRY,
+            "pack: ent enc plen 0",
+        );
+        th::assert_eq_u32(
+            pack::pack_entry_encode(ent, pack::PACK_ENTRY_TYPE_FILE, 256, 0, 0),
+            pack::PACK_ERR_BAD_ENTRY,
+            "pack: ent enc plen 256",
+        );
+        th::assert_eq_u32(
+            pack::pack_entry_encode(ent, pack::PACK_ENTRY_TYPE_DIR, 3, 1, 0),
+            pack::PACK_ERR_BAD_ENTRY,
+            "pack: ent enc dir fourcc",
+        );
+        th::assert_eq_u32(
+            pack::pack_entry_encode(ent, pack::PACK_ENTRY_TYPE_DIR, 3, 0, 1),
+            pack::PACK_ERR_BAD_SIZE,
+            "pack: ent enc dir size",
+        );
+
+        // 3.4 Decode rejections (non-zero entry_flags, dir data_size != 0)
+        ent.flags = 1;
+        th::assert_eq_u32(
+            pack::pack_entry_decode(ent),
+            pack::PACK_ERR_BAD_ENTRY,
+            "pack: ent dec bad flags",
+        );
+        ent.flags = 0;
+
+        ent.data_size = 10;
+        th::assert_eq_u32(
+            pack::pack_entry_decode(ent),
+            pack::PACK_ERR_BAD_SIZE,
+            "pack: ent dec dir nonzero sz",
+        );
+
+        th::test_canary_check(ent_raw, pack::PACK_ENTRY_HDR_SIZE, "pack: ent canary");
+
+        // --------------------------------------------------------------------
+        // 4. pack_validate_rel_path
+        // --------------------------------------------------------------------
+        // Valid paths
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("a", 1),
+            pack::PACK_OK,
+            "pack: path 'a'",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("dir/file.txt", 12),
+            pack::PACK_OK,
+            "pack: path 'dir/file.txt'",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(".hid/.../..foo/a./b", 19),
+            pack::PACK_OK,
+            "pack: path valid dots",
+        );
+
+        // 47-byte component -> OK; 48-byte component -> BAD_PATH
+        let pbuf: *u8 = bitcast(*u8, bss::pack_ut_path::data);
+        th::test_canary_init(pbuf, 256);
+
+        for let i: u32 = 0; i < 48; i += 1 {
+            pbuf[i] = 'a';
+        }
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(pbuf, 47),
+            pack::PACK_OK,
+            "pack: path comp 47B",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(pbuf, 48),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path comp 48B",
+        );
+
+        // 255-byte multi-component path (47/47/47/47/47/15 = 255) -> OK; 256 -> BAD
+        for let i: u32 = 0; i < 256; i += 1 {
+            pbuf[i] = 'x';
+        }
+        pbuf[47] = '/';
+        pbuf[95] = '/';
+        pbuf[143] = '/';
+        pbuf[191] = '/';
+        pbuf[239] = '/';
+
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(pbuf, 255),
+            pack::PACK_OK,
+            "pack: path 255B",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(pbuf, 256),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path 256B",
+        );
+
+        // Invalid paths
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(null, 1),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path NULL",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("a", 0),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path empty",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("/a", 2),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path leading /",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("a/", 2),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path trailing /",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("a//b", 4),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path //",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(".", 1),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path '.'",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("..", 2),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path '..'",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("a/./b", 5),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path a/./b",
+        );
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path("a/../b", 6),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path a/../b",
+        );
+
+        let vp_nul: [u8; 3];
+        vp_nul[0] = 'a';
+        vp_nul[1] = 0;
+        vp_nul[2] = 'b';
+        th::assert_eq_u32(
+            pack::pack_validate_rel_path(vp_nul, 3),
+            pack::PACK_ERR_BAD_PATH,
+            "pack: path embedded NUL",
+        );
+
+        th::test_canary_check(pbuf, 256, "pack: path canary");
+        th::test_pass("Tier 1 (pack): crc32, hdr codec, entry codec, rel_path");
+    }
+}
+
+@use code::run

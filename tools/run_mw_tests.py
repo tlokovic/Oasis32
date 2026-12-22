@@ -44,6 +44,37 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("internal/bios/src/sd_csd.mw",),
         include_dirs=("internal/bios/src",),
     ),
+    SuiteSpec(
+        name="rand",
+        test_file="lib/rand/rand_test.mw",
+        deps=("lib/rand/rand.mw",),
+    ),
+    SuiteSpec(
+        name="strings",
+        test_file="lib/strings/strings_test.mw",
+        deps=("lib/strings/strings.mw",),
+    ),
+    SuiteSpec(
+        name="path",
+        test_file="lib/path/path_test.mw",
+        deps=("lib/path/path.mw", "lib/strings/strings.mw"),
+    ),
+    SuiteSpec(
+        name="font",
+        test_file="lib/font/font_test.mw",
+        deps=("lib/font/font.mw",),
+    ),
+    SuiteSpec(
+        name="pack",
+        test_file="lib/pack/pack_test.mw",
+        deps=("lib/pack/pack.mw",),
+    ),
+    SuiteSpec(
+        name="draw",
+        test_file="lib/draw/draw_test.mw",
+        deps=("lib/draw/draw.mw",),
+        max_steps=5_000_000,
+    ),
 )
 
 

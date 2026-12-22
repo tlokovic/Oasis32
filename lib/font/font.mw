@@ -1,0 +1,82 @@
+// ============================================================================
+// Oasis32 Custom Font Format (`.font`) Library (`lib/font/font.mw`)
+// ============================================================================
+// Shared definitions and pure leaf helpers for the `.font` v1 binary format
+// (8-byte header + 2,048-byte raw FONT_RAM table = 2,056 bytes total).
+//
+// Byte-wise accesses are used throughout so unaligned caller buffers never
+// trap on strict-alignment RV32 targets. Zero static state, zero BIOS ecalls.
+//
+// Mirrors `lib/font/include/font_format.h` and `lib/font/src/font_format.S`.
+// Reference: docs/helpfiles/font-format.txt
+// ============================================================================
+
+bios    @import "bios.mw"
+devices @import "devices.mw"
+
+// --- 8-byte ".font" v1 header ---
+@const FONT_HEADER_MAGIC        = 0x544E_4F46   // ASCII "FONT" little-endian
+@const FONT_FORMAT_VERSION      = 1
+@const FONT_HEADER_SIZE         = 8
+
+@const FONT_HEADER_OFF_MAGIC    = 0x00          // uint32_t: "FONT"
+@const FONT_HEADER_OFF_VERSION  = 0x04          // uint8_t:  1
+@const FONT_HEADER_OFF_RESERVED = 0x05          // uint8_t[3]: must be 0
+@const FONT_HEADER_OFF_DATA     = 0x08          // uint8_t[2048]: raw FONT_RAM
+
+// --- Payload & total file sizes ---
+@const FONT_DATA_SIZE           = devices::VIDEO_FONT_GLYPHS * devices::VIDEO_FONT_GLYPH_HEIGHT  // 2048
+@const FONT_FILE_SIZE           = FONT_HEADER_SIZE + FONT_DATA_SIZE                               // 2056
+
+code @at ? {
+    // ------------------------------------------------------------------------
+    // font_validate_buf(buf: *u8, len: u32) -> i32
+    //
+    // Validates that `[buf, buf + len)` is a well-formed `.font` v1 image:
+    //   - buf != null
+    //   - len == FONT_FILE_SIZE (2056)
+    //   - bytes [0..3] == 'F', 'O', 'N', 'T'
+    //   - byte  [4]    == FONT_FORMAT_VERSION (1)
+    //   - bytes [5..7] == 0, 0, 0
+    // Returns `ERR_OK` (0) on success, `ERR_INVALID_ARG` (-2) otherwise.
+    // ------------------------------------------------------------------------
+    @fn font_validate_buf(buf: *u8, len: u32) -> i32 {
+        if buf == null || len != FONT_FILE_SIZE {
+            return bios::ERR_INVALID_ARG;
+        }
+        if buf[0] != 'F' || buf[1] != 'O' || buf[2] != 'N' || buf[3] != 'T' {
+            return bios::ERR_INVALID_ARG;
+        }
+        if buf[FONT_HEADER_OFF_VERSION] != FONT_FORMAT_VERSION {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (buf[5] | buf[6] | buf[7]) != 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // font_write_header(dst: *u8) -> i32
+    //
+    // Writes the 8-byte `.font` v1 header ("FONT", version=1, reserved=0,0,0)
+    // to `dst` using strictly byte-wise stores (safe for unaligned buffers).
+    // Returns `ERR_OK` (0) on success, `ERR_INVALID_ARG` (-2) if dst == null.
+    // ------------------------------------------------------------------------
+    @fn font_write_header(dst: *u8) -> i32 {
+        if dst == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        dst[0] = 'F';
+        dst[1] = 'O';
+        dst[2] = 'N';
+        dst[3] = 'T';
+        dst[FONT_HEADER_OFF_VERSION] = FONT_FORMAT_VERSION;
+        dst[5] = 0;
+        dst[6] = 0;
+        dst[7] = 0;
+        return bios::ERR_OK;
+    }
+}
+
+@use code::*

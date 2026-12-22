@@ -1,0 +1,349 @@
+// ============================================================================
+// Oasis32 `.pack` v1 Archive Format (`lib/pack/pack.mw`)
+// ============================================================================
+// Pure, zero-dependency Midway Plus module implementing the `.pack` v1 binary
+// archive format:
+//   - pack_crc32_update       (IEEE 802.3 CRC-32, poly 0xEDB88320)
+//   - pack_header_encode      (32-byte "OAPK" v1 header + header_crc32)
+//   - pack_header_validate    (32-byte "OAPK" v1 header + exact size check)
+//   - pack_entry_encode       (12-byte entry header encoder)
+//   - pack_entry_decode       (12-byte entry header validator)
+//   - pack_validate_rel_path  (strict relative path safety validator)
+//
+// Zero global `.data` or `.bss`, zero BIOS/DOS/disk dependencies.
+// Mirrors `lib/pack/include/pack_format.h` and `lib/pack/src/pack_format.S`.
+// Reference: docs/helpfiles/pack-format.txt
+// ============================================================================
+
+// --- Archive Header Constants (32 bytes, little-endian) ---
+@const PACK_HEADER_MAGIC        = 0x4B50_414F   // ASCII "OAPK" little-endian
+@const PACK_FORMAT_VERSION      = 1
+@const PACK_HEADER_SIZE         = 32
+@const PACK_HEADER_CRC_LEN      = 28            // Bytes [+0x00..+0x1B]
+
+@const PACK_METHOD_STORED       = 0             // Uncompressed record stream
+
+@const PACK_FLAG_UNPACK_AT_ROOT = 0x0001        // Hint: extract at "/" vs PWD
+@const PACK_FLAGS_KNOWN_MASK    = 0x0001
+
+@const PACK_HEADER_OFF_MAGIC       = 0x00       // uint32_t: "OAPK"
+@const PACK_HEADER_OFF_VERSION     = 0x04       // uint8_t:  1
+@const PACK_HEADER_OFF_METHOD      = 0x05       // uint8_t:  0 = stored
+@const PACK_HEADER_OFF_FLAGS       = 0x06       // uint16_t: PACK_FLAG_*
+@const PACK_HEADER_OFF_STORED_SZ   = 0x08       // uint32_t: stored payload B
+@const PACK_HEADER_OFF_UNCOMP_SZ   = 0x0C       // uint32_t: uncomp stream B
+@const PACK_HEADER_OFF_PAYLOAD_CRC = 0x10       // uint32_t: IEEE 802.3 CRC-32
+@const PACK_HEADER_OFF_ENTRY_CNT   = 0x14       // uint32_t: total entries
+@const PACK_HEADER_OFF_RESERVED    = 0x18       // uint8[4]: must be 0
+@const PACK_HEADER_OFF_HDR_CRC     = 0x1C       // uint32_t: CRC-32 [+00..+1B]
+@const PACK_HEADER_OFF_PAYLOAD     = 0x20       // start of payload stream
+
+// --- Uncompressed Entry Record Header Constants (12 bytes, little-endian) ---
+@const PACK_ENTRY_HDR_SIZE      = 12
+@const PACK_ENTRY_TYPE_FILE     = 0
+@const PACK_ENTRY_TYPE_DIR      = 1
+
+@const PACK_ENTRY_OFF_TYPE      = 0x00          // uint8_t:  0=file, 1=dir
+@const PACK_ENTRY_OFF_FLAGS     = 0x01          // uint8_t:  reserved (0)
+@const PACK_ENTRY_OFF_PATH_LEN  = 0x02          // uint16_t: 1..255
+@const PACK_ENTRY_OFF_FILE_TYPE = 0x04          // uint32_t: OAFS FourCC
+@const PACK_ENTRY_OFF_DATA_SIZE = 0x08          // uint32_t: file bytes (0 dir)
+@const PACK_ENTRY_OFF_PATH      = 0x0C          // uint8[path_len]: rel path
+
+// --- Path Limits ---
+@const PACK_PATH_MAX_LEN        = 255           // Matches PATH_MAX_LEN
+@const PACK_COMPONENT_MAX_LEN   = 47            // Matches OAFS_NAME_MAX
+
+// --- Status Codes ---
+@const PACK_OK                  = 0
+@const PACK_ERR_BAD_MAGIC       = 1
+@const PACK_ERR_BAD_VERSION     = 2
+@const PACK_ERR_BAD_METHOD      = 3
+@const PACK_ERR_BAD_FLAGS       = 4
+@const PACK_ERR_BAD_HDR_CRC     = 5
+@const PACK_ERR_BAD_SIZE        = 6
+@const PACK_ERR_BAD_ENTRY       = 7
+@const PACK_ERR_BAD_PATH        = 8
+
+// --- IEEE 802.3 CRC-32 Reflected Polynomial ---
+@const PACK_CRC32_POLY          = 0xEDB8_8320
+
+// --- On-Disk Struct Layouts (little-endian, natural alignment) ---
+@struct PackHeader {
+    magic:         u32,         // +0x00: "OAPK" (0x4B50414F)
+    version:       u8,          // +0x04: 1
+    method:        u8,          // +0x05: 0 = stored
+    flags:         u16,         // +0x06: PACK_FLAG_*
+    stored_size:   u32,         // +0x08: stored payload bytes
+    uncomp_size:   u32,         // +0x0C: uncompressed stream bytes
+    payload_crc32: u32,         // +0x10: IEEE 802.3 CRC-32 of payload
+    entry_count:   u32,         // +0x14: total entries
+    reserved:      u32,         // +0x18: must be 0
+    header_crc32:  u32,         // +0x1C: IEEE 802.3 CRC-32 of [+0x00..+0x1B]
+}
+
+@struct PackEntry {
+    entry_type:    u8,          // +0x00: 0 = file, 1 = dir
+    flags:         u8,          // +0x01: reserved (must be 0)
+    path_len:      u16,         // +0x02: 1..255
+    file_type:     u32,         // +0x04: OAFS FourCC (0 for dir)
+    data_size:     u32,         // +0x08: file bytes (0 for dir)
+}
+
+@assert @sizeof(PackHeader) == 32, "PackHeader must be 32 bytes"
+@assert @sizeof(PackEntry)  == 12, "PackEntry must be 12 bytes"
+
+code @at ? {
+    // ------------------------------------------------------------------------
+    // pack_crc32_update(crc: u32, buf: *u8, len: u32) -> u32
+    //
+    // IEEE 802.3 CRC-32 step (caller initializes `crc = 0xFFFFFFFF` and
+    // inverts the final result with `~crc`). Pure leaf.
+    // ------------------------------------------------------------------------
+    @fn pack_crc32_update(crc: u32, buf: *u8, len: u32) -> u32 {
+        let c: u32 = crc;
+        for let i: u32 = 0; i < len; i += 1 {
+            c ^= zext(u32, buf[i]);
+            for let b: u32 = 0; b < 8; b += 1 {
+                if (c & 1) != 0 {
+                    c = (c >> 1) ^ PACK_CRC32_POLY;
+                } else {
+                    c >>= 1;
+                }
+            }
+        }
+        return c;
+    }
+
+    // ------------------------------------------------------------------------
+    // pack_header_encode(dst, flags, stored_size, uncomp_size,
+    //                    payload_crc32, entry_count) -> u32
+    //
+    // Encodes a 32-byte "OAPK" v1 header (method = 0, stored) into 4-byte-
+    // aligned `dst` and stamps IEEE 802.3 `header_crc32` at +0x1C.
+    // Returns `PACK_OK` (0) or `PACK_ERR_BAD_FLAGS` (4).
+    // ------------------------------------------------------------------------
+    @fn pack_header_encode(
+        dst: *PackHeader,
+        flags: u32,
+        stored_size: u32,
+        uncomp_size: u32,
+        payload_crc32: u32,
+        entry_count: u32,
+    ) -> u32 {
+        // Reject unknown flag bits
+        if (flags & (0xFFFF_FFFF ^ PACK_FLAGS_KNOWN_MASK)) != 0 {
+            return PACK_ERR_BAD_FLAGS;
+        }
+
+        dst.magic = PACK_HEADER_MAGIC;
+        dst.version = PACK_FORMAT_VERSION;
+        dst.method = PACK_METHOD_STORED;
+        dst.flags = trunc(u16, flags);
+        dst.stored_size = stored_size;
+        dst.uncomp_size = uncomp_size;
+        dst.payload_crc32 = payload_crc32;
+        dst.entry_count = entry_count;
+        dst.reserved = 0;
+
+        // Compute IEEE 802.3 header_crc32 over bytes [+0x00..+0x1B]
+        let raw_crc: u32 = pack_crc32_update(
+            0xFFFF_FFFF,
+            bitcast(*u8, dst),
+            PACK_HEADER_CRC_LEN,
+        );
+        dst.header_crc32 = ~raw_crc;
+        return PACK_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // pack_header_validate(hdr: *PackHeader, avail_bytes: u32) -> u32
+    //
+    // Validates a 4-byte-aligned 32-byte "OAPK" v1 header in place against
+    // `avail_bytes` (= file_size - archive_offset, exact match required).
+    // Returns `PACK_OK` (0) or `PACK_ERR_BAD_*` (1..6).
+    // On `PACK_OK`, callers read `hdr.flags`, `hdr.stored_size`,
+    // `hdr.uncomp_size`, `hdr.payload_crc32`, and `hdr.entry_count` directly.
+    // ------------------------------------------------------------------------
+    @fn pack_header_validate(hdr: *PackHeader, avail_bytes: u32) -> u32 {
+        // 1. Magic == "OAPK"
+        if hdr.magic != PACK_HEADER_MAGIC {
+            return PACK_ERR_BAD_MAGIC;
+        }
+
+        // 2. Version == 1
+        if hdr.version != PACK_FORMAT_VERSION {
+            return PACK_ERR_BAD_VERSION;
+        }
+
+        // 3. Method == 0 (stored)
+        if hdr.method != PACK_METHOD_STORED {
+            return PACK_ERR_BAD_METHOD;
+        }
+
+        // 4. Known flags only & reserved[0..3] == 0
+        let flags_u32: u32 = zext(u32, hdr.flags);
+        if (flags_u32 & (0xFFFF_FFFF ^ PACK_FLAGS_KNOWN_MASK)) != 0 {
+            return PACK_ERR_BAD_FLAGS;
+        }
+        if hdr.reserved != 0 {
+            return PACK_ERR_BAD_FLAGS;
+        }
+
+        // 5. Header CRC-32 over [+0x00..+0x1B]
+        let raw_crc: u32 = pack_crc32_update(
+            0xFFFF_FFFF,
+            bitcast(*u8, hdr),
+            PACK_HEADER_CRC_LEN,
+        );
+        if ~raw_crc != hdr.header_crc32 {
+            return PACK_ERR_BAD_HDR_CRC;
+        }
+
+        // 6. Exact extent: avail_bytes >= 32, stored_size == avail_bytes - 32,
+        //    and for method == 0: uncomp_size == stored_size
+        if avail_bytes < PACK_HEADER_SIZE {
+            return PACK_ERR_BAD_SIZE;
+        }
+        if hdr.stored_size != avail_bytes - PACK_HEADER_SIZE {
+            return PACK_ERR_BAD_SIZE;
+        }
+        if hdr.uncomp_size != hdr.stored_size {
+            return PACK_ERR_BAD_SIZE;
+        }
+
+        return PACK_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // pack_entry_encode(dst, entry_type, path_len, file_type, data_size) -> u32
+    //
+    // Pure leaf: validates and encodes a 12-byte entry header into 4-byte-
+    // aligned `dst`.
+    // Returns `PACK_OK` (0), `PACK_ERR_BAD_ENTRY` (7), or `PACK_ERR_BAD_SIZE` (6).
+    // ------------------------------------------------------------------------
+    @fn pack_entry_encode(
+        dst: *PackEntry,
+        entry_type: u32,
+        path_len: u32,
+        file_type: u32,
+        data_size: u32,
+    ) -> u32 {
+        if entry_type > PACK_ENTRY_TYPE_DIR {
+            return PACK_ERR_BAD_ENTRY;
+        }
+        if path_len == 0 || path_len > PACK_PATH_MAX_LEN {
+            return PACK_ERR_BAD_ENTRY;
+        }
+
+        // Directory entries must have file_type == 0 and data_size == 0
+        if entry_type == PACK_ENTRY_TYPE_DIR {
+            if file_type != 0 {
+                return PACK_ERR_BAD_ENTRY;
+            }
+            if data_size != 0 {
+                return PACK_ERR_BAD_SIZE;
+            }
+        }
+
+        dst.entry_type = trunc(u8, entry_type);
+        dst.flags = 0;
+        dst.path_len = trunc(u16, path_len);
+        dst.file_type = file_type;
+        dst.data_size = data_size;
+        return PACK_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // pack_entry_decode(hdr: *PackEntry) -> u32
+    //
+    // Pure leaf: validates a 4-byte-aligned 12-byte entry header in place.
+    // Returns `PACK_OK` (0), `PACK_ERR_BAD_ENTRY` (7), or `PACK_ERR_BAD_SIZE` (6).
+    // On `PACK_OK`, callers read `hdr.entry_type`, `hdr.path_len`,
+    // `hdr.file_type`, and `hdr.data_size` directly.
+    // ------------------------------------------------------------------------
+    @fn pack_entry_decode(hdr: *PackEntry) -> u32 {
+        let etype: u32 = zext(u32, hdr.entry_type);
+        if etype > PACK_ENTRY_TYPE_DIR {
+            return PACK_ERR_BAD_ENTRY;
+        }
+        if hdr.flags != 0 {
+            return PACK_ERR_BAD_ENTRY;
+        }
+        let plen: u32 = zext(u32, hdr.path_len);
+        if plen == 0 || plen > PACK_PATH_MAX_LEN {
+            return PACK_ERR_BAD_ENTRY;
+        }
+
+        // Directory entries must have file_type == 0 and data_size == 0
+        if etype == PACK_ENTRY_TYPE_DIR {
+            if hdr.file_type != 0 {
+                return PACK_ERR_BAD_ENTRY;
+            }
+            if hdr.data_size != 0 {
+                return PACK_ERR_BAD_SIZE;
+            }
+        }
+
+        return PACK_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // pack_validate_rel_path(path: *u8, path_len: u32) -> u32
+    //
+    // Pure leaf: validates a raw relative path slice against all `.pack`
+    // path-safety rules:
+    //   - path != null, 1 <= path_len <= 255
+    //   - no embedded NUL byte
+    //   - no leading or trailing '/'
+    //   - no empty components ("//")
+    //   - no "." or ".." components
+    //   - each component 1..47 bytes
+    // Returns `PACK_OK` (0) or `PACK_ERR_BAD_PATH` (8).
+    // ------------------------------------------------------------------------
+    @fn pack_validate_rel_path(path: *u8, path_len: u32) -> u32 {
+        if path == null || path_len == 0 || path_len > PACK_PATH_MAX_LEN {
+            return PACK_ERR_BAD_PATH;
+        }
+
+        let pos: u32 = 0;
+        while pos < path_len {
+            let comp_start: u32 = pos;
+            while pos < path_len {
+                let ch: u8 = path[pos];
+                if ch == 0 {
+                    return PACK_ERR_BAD_PATH;     // reject NUL byte
+                }
+                if ch == '/' {
+                    break;
+                }
+                pos += 1;
+            }
+
+            let comp_len: u32 = pos - comp_start;
+            if comp_len == 0 || comp_len > PACK_COMPONENT_MAX_LEN {
+                return PACK_ERR_BAD_PATH;         // leading '/', "//", or > 47 B
+            }
+
+            // Reject exact "." or ".." components
+            if comp_len == 1 && path[comp_start] == '.' {
+                return PACK_ERR_BAD_PATH;
+            }
+            if comp_len == 2 && path[comp_start] == '.' && path[comp_start + 1] == '.' {
+                return PACK_ERR_BAD_PATH;
+            }
+
+            if pos == path_len {
+                return PACK_OK;
+            }
+            pos += 1;                             // skip '/'
+            if pos == path_len {
+                return PACK_ERR_BAD_PATH;         // reject trailing '/'
+            }
+        }
+
+        return PACK_OK;
+    }
+}
+
+@use code::*

@@ -1,0 +1,322 @@
+// ============================================================================
+// Oasis32 String Library (`strings.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite.oasis32-boot`).
+//
+// Mirrors all test cases from `lib/strings/src/strings_test.S`:
+//   8.1  str_len
+//   8.2  str_eq
+//   8.3  str_copy
+//   8.4  str_toupper / str_tolower
+//   8.5  str_u32_to_dec
+//   8.6  str_tokenize_next (double quotes, backslash escapes, empty quotes,
+//        adjacent concatenation, nullable out params, bounds & errors)
+// ============================================================================
+
+bios @import "bios.mw"
+th   @import "test_harness/src/test_harness.mw"
+str  @import "strings/strings.mw"
+
+bss @at ? {
+    stest_buf {
+        @inst th::guarded_buf(64)
+    }
+}
+
+code @at ? {
+    // Non-ASCII / special-byte test vectors
+    @static str_s_bounds:  [u8; 7]  = [0x40, 0x5B, 0x60, 0x7B, 0x80, 0xFF, 0x00]
+    @static str_s_exp_cde: [u8; 11] = [
+        'c', 0x22, 'd', 0x5C, 'e', 0x0A, 0x0D, 0x09, 0x1A, 0xFF, 0x00
+    ]
+    // Distinct buffers for str_eq identity vs. content equality
+    @static str_s_abc1:    [u8; 4]  = "abc\0"
+    @static str_s_abc2:    [u8; 4]  = "abc\0"
+    @static str_s_empty1:  [u8; 1]  = "\0"
+    @static str_s_empty2:  [u8; 1]  = "\0"
+
+    @fn assert_ptr_nez(p: *u8, label: *u8) {
+        if p == null {
+            th::test_fail(label, 0, 1);
+        }
+    }
+
+    @fn assert_ptr_null(p: *u8, label: *u8) {
+        if p != null {
+            th::test_fail(label, ptr_to_u32(p), 0);
+        }
+    }
+
+    @fn run() {
+        let buf: *u8 = bitcast(*u8, bss::stest_buf::data);
+        th::test_canary_init(buf, 64);
+
+        // --------------------------------------------------------------------
+        // 8.1 — str_len
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(str::str_len(null), 0, "str_len(NULL)");
+        th::assert_eq_u32(str::str_len(""), 0, "str_len('')");
+        th::assert_eq_u32(str::str_len("hello"), 5, "str_len('hello')");
+
+        // --------------------------------------------------------------------
+        // 8.2 — str_eq
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(str::str_eq(str_s_abc1, str_s_abc2), 1, "str_eq same");
+        th::assert_eq_u32(str::str_eq(str_s_abc1, "abd"), 0, "str_eq diff");
+        th::assert_eq_u32(str::str_eq(str_s_abc1, "ab"), 0, "str_eq prefix");
+        th::assert_eq_u32(str::str_eq(str_s_empty1, str_s_empty2), 1, "str_eq empty");
+        th::assert_eq_u32(str::str_eq(null, null), 1, "str_eq(NULL,NULL)");
+        th::assert_eq_u32(str::str_eq(null, ""), 0, "str_eq(NULL,'')");
+        th::assert_eq_u32(str::str_eq("", null), 0, "str_eq('',NULL)");
+
+        // --------------------------------------------------------------------
+        // 8.3 — str_copy
+        // --------------------------------------------------------------------
+        th::test_canary_init(buf, 6);
+        th::assert_eq_i32(str::str_copy(buf, "hello", 6), 5, "str_copy exact");
+        th::test_canary_check(buf, 6, "canary: str_copy(6)");
+        th::test_assert_streq(buf, "hello", "str_copy exact str");
+
+        th::test_canary_init(buf, 5);
+        th::assert_eq_i32(str::str_copy(buf, "hello", 5), str::STR_ERR_TOO_LONG, "str_copy too long");
+        th::test_canary_check(buf, 5, "canary: str_copy(5)");
+        th::test_assert_streq(buf, "hell", "str_copy trunc prefix");
+
+        // Empty string "" and dst_size == 1
+        th::test_canary_init(buf, 1);
+        th::assert_eq_i32(str::str_copy(buf, "", 1), 0, "str_copy '' size=1");
+        th::test_canary_check(buf, 1, "canary: str_copy('',1)");
+        th::assert_eq_u32(zext(u32, buf[0]), 0, "str_copy '' nul");
+
+        // dst_size == 1 on non-empty -> TOO_LONG + ""
+        th::assert_eq_i32(str::str_copy(buf, "hello", 1), str::STR_ERR_TOO_LONG, "str_copy 'hello' size=1");
+        th::test_canary_check(buf, 1, "canary: str_copy(1)");
+        th::assert_eq_u32(zext(u32, buf[0]), 0, "str_copy size=1 nul");
+
+        th::test_canary_init(buf, 64);
+
+        th::assert_eq_i32(str::str_copy(null, "hello", 16), bios::ERR_INVALID_ARG, "str_copy dst=NULL");
+        th::assert_eq_i32(str::str_copy(buf, null, 16), bios::ERR_INVALID_ARG, "str_copy src=NULL");
+        th::assert_eq_i32(str::str_copy(buf, "hello", 0), bios::ERR_INVALID_ARG, "str_copy size=0");
+
+        // --------------------------------------------------------------------
+        // 8.4 — str_toupper / str_tolower
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(str::str_toupper(null), bios::ERR_INVALID_ARG, "str_toupper(NULL)");
+        th::assert_eq_i32(str::str_tolower(null), bios::ERR_INVALID_ARG, "str_tolower(NULL)");
+
+        th::assert_eq_i32(str::str_copy(buf, "aYes_123!@zA", 64), 12, "case copy");
+        th::assert_eq_i32(str::str_toupper(buf), bios::ERR_OK, "str_toupper rc");
+        th::test_assert_streq(buf, "AYES_123!@ZA", "str_toupper str");
+
+        th::assert_eq_i32(str::str_tolower(buf), bios::ERR_OK, "str_tolower rc");
+        th::test_assert_streq(buf, "ayes_123!@za", "str_tolower str");
+
+        // ASCII boundary chars ('@', '[', '`', '{', 0x80, 0xFF) must be untouched
+        th::assert_eq_i32(str::str_copy(buf, str_s_bounds, 64), 6, "bounds copy");
+        th::assert_eq_i32(str::str_toupper(buf), bios::ERR_OK, "bounds toupper rc");
+        th::test_assert_streq(buf, str_s_bounds, "bounds toupper str");
+        th::assert_eq_i32(str::str_tolower(buf), bios::ERR_OK, "bounds tolower rc");
+        th::test_assert_streq(buf, str_s_bounds, "bounds tolower str");
+
+        // --------------------------------------------------------------------
+        // 8.5 — str_u32_to_dec
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(str::str_u32_to_dec(0, buf, 16), 1, "dec(0) len");
+        th::test_assert_streq(buf, "0", "dec(0) str");
+
+        th::assert_eq_i32(str::str_u32_to_dec(42, buf, 16), 2, "dec(42) len");
+        th::test_assert_streq(buf, "42", "dec(42) str");
+
+        th::test_canary_init(buf, 11);
+        th::assert_eq_i32(str::str_u32_to_dec(0xFFFF_FFFF, buf, 11), 10, "dec(UINT32_MAX) len");
+        th::test_canary_check(buf, 11, "canary: dec(11)");
+        th::test_assert_streq(buf, "4294967295", "dec(UINT32_MAX) str");
+
+        th::test_canary_init(buf, 10);
+        th::assert_eq_i32(str::str_u32_to_dec(0xFFFF_FFFF, buf, 10), str::STR_ERR_TOO_LONG, "dec too long");
+        th::test_canary_check(buf, 10, "canary: dec(10)");
+
+        // dst_size == 1 (always TOO_LONG) & dst_size == 2 (exact fit for single digit)
+        th::test_canary_init(buf, 1);
+        th::assert_eq_i32(str::str_u32_to_dec(0, buf, 1), str::STR_ERR_TOO_LONG, "dec size=1");
+        th::test_canary_check(buf, 1, "canary: dec(1)");
+
+        th::test_canary_init(buf, 2);
+        th::assert_eq_i32(str::str_u32_to_dec(9, buf, 2), 1, "dec(9) size=2");
+        th::test_canary_check(buf, 2, "canary: dec(2)");
+        th::test_assert_streq(buf, "9", "dec(9) str");
+
+        th::assert_eq_i32(str::str_u32_to_dec(10, buf, 2), str::STR_ERR_TOO_LONG, "dec(10) size=2");
+        th::test_canary_check(buf, 2, "canary: dec(10,2)");
+
+        th::test_canary_init(buf, 64);
+
+        // Powers of 10 & signed 32-bit boundary (0x7FFFFFFF / 0x80000000)
+        th::assert_eq_i32(str::str_u32_to_dec(10, buf, 16), 2, "dec(10) len");
+        th::test_assert_streq(buf, "10", "dec(10) str");
+
+        th::assert_eq_i32(str::str_u32_to_dec(1_000_000_000, buf, 16), 10, "dec(1e9) len");
+        th::test_assert_streq(buf, "1000000000", "dec(1e9) str");
+
+        th::assert_eq_i32(str::str_u32_to_dec(0x7FFF_FFFF, buf, 16), 10, "dec(INT32_MAX) len");
+        th::test_assert_streq(buf, "2147483647", "dec(INT32_MAX) str");
+
+        th::assert_eq_i32(str::str_u32_to_dec(0x8000_0000, buf, 16), 10, "dec(0x80000000) len");
+        th::test_assert_streq(buf, "2147483648", "dec(0x80000000) str");
+
+        th::assert_eq_i32(str::str_u32_to_dec(7, null, 16), bios::ERR_INVALID_ARG, "dec dst=NULL");
+        th::assert_eq_i32(str::str_u32_to_dec(7, buf, 0), bios::ERR_INVALID_ARG, "dec size=0");
+
+        // --------------------------------------------------------------------
+        // 8.6 — str_tokenize_next
+        // --------------------------------------------------------------------
+        let next: *u8 = null;
+        let tlen: u32 = 0;
+
+        // Empty & whitespace-only -> ERR_EMPTY
+        th::assert_eq_i32(str::str_tokenize_next("", buf, 64, &next, &tlen), bios::ERR_EMPTY, "tok empty");
+        assert_ptr_null(next, "tok empty next");
+        th::assert_eq_u32(tlen, 0, "tok empty len");
+
+        th::assert_eq_i32(str::str_tokenize_next("   \t  ", buf, 64, &next, &tlen), bios::ERR_EMPTY, "tok ws only");
+        assert_ptr_null(next, "tok ws next");
+        th::assert_eq_u32(tlen, 0, "tok ws len");
+
+        // Multi-token with spaces & tabs: "  ls   -l\t/docs  "
+        th::assert_eq_i32(str::str_tokenize_next("  ls   -l\t/docs  ", buf, 64, &next, &tlen), bios::ERR_OK, "tok basic 1 rc");
+        assert_ptr_nez(next, "tok basic 1 cur");
+        th::assert_eq_u32(tlen, 2, "tok basic 1 len");
+        th::test_assert_streq(buf, "ls", "tok basic 1 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok basic 2 rc");
+        assert_ptr_nez(next, "tok basic 2 cur");
+        th::assert_eq_u32(tlen, 2, "tok basic 2 len");
+        th::test_assert_streq(buf, "-l", "tok basic 2 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok basic 3 rc");
+        assert_ptr_null(next, "tok basic 3 cur");
+        th::assert_eq_u32(tlen, 5, "tok basic 3 len");
+        th::test_assert_streq(buf, "/docs", "tok basic 3 str");
+
+        // Double-quoted argument: format -label "My Oasis Disk"
+        th::assert_eq_i32(str::str_tokenize_next("format -label \"My Oasis Disk\"", buf, 64, &next, &tlen), bios::ERR_OK, "tok quoted 1 rc");
+        assert_ptr_nez(next, "tok quoted 1 cur");
+        th::test_assert_streq(buf, "format", "tok quoted 1 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok quoted 2 rc");
+        assert_ptr_nez(next, "tok quoted 2 cur");
+        th::test_assert_streq(buf, "-label", "tok quoted 2 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok quoted 3 rc");
+        assert_ptr_null(next, "tok quoted 3 cur");
+        th::assert_eq_u32(tlen, 13, "tok quoted 3 len");
+        th::test_assert_streq(buf, "My Oasis Disk", "tok quoted 3 str");
+
+        // Empty quoted token: '"" foo ""' -> "", "foo", ""
+        th::assert_eq_i32(str::str_tokenize_next("\"\" foo \"\"", buf, 64, &next, &tlen), bios::ERR_OK, "tok emptyq 1 rc");
+        assert_ptr_nez(next, "tok emptyq 1 cur");
+        th::assert_eq_u32(tlen, 0, "tok emptyq 1 len");
+        th::test_assert_streq(buf, "", "tok emptyq 1 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok emptyq 2 rc");
+        assert_ptr_nez(next, "tok emptyq 2 cur");
+        th::assert_eq_u32(tlen, 3, "tok emptyq 2 len");
+        th::test_assert_streq(buf, "foo", "tok emptyq 2 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok emptyq 3 rc");
+        assert_ptr_null(next, "tok emptyq 3 cur");
+        th::assert_eq_u32(tlen, 0, "tok emptyq 3 len");
+        th::test_assert_streq(buf, "", "tok emptyq 3 str");
+
+        // Unquoted literal backslash, quoted escapes & adjacent quotes:
+        //   a\b "c\"d\\e\n\r\t\x1a\xFF" foo"bar baz"
+        th::assert_eq_i32(
+            str::str_tokenize_next("a\\b \"c\\\"d\\\\e\\n\\r\\t\\x1a\\xFF\" foo\"bar baz\"", buf, 64, &next, &tlen),
+            bios::ERR_OK,
+            "tok esc 1 rc"
+        );
+        assert_ptr_nez(next, "tok esc 1 cur");
+        th::test_assert_streq(buf, "a\\b", "tok esc 1 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok esc 2 rc");
+        assert_ptr_nez(next, "tok esc 2 cur");
+        th::assert_eq_u32(tlen, 10, "tok esc2 len");
+        th::test_assert_streq(buf, str_s_exp_cde, "tok esc 2 str");
+
+        th::assert_eq_i32(str::str_tokenize_next(next, buf, 64, &next, &tlen), bios::ERR_OK, "tok esc 3 rc");
+        assert_ptr_null(next, "tok esc 3 cur");
+        th::test_assert_streq(buf, "foobar baz", "tok esc 3 str");
+
+        // Unquoted trailing backslash is literal "abc\" (no escaping outside quotes)
+        th::assert_eq_i32(str::str_tokenize_next("abc\\", buf, 64, &next, &tlen), bios::ERR_OK, "tok trailing esc 1");
+        assert_ptr_null(next, "tok trailing esc 1 cur");
+        th::test_assert_streq(buf, "abc\\", "tok unquoted bs str");
+
+        // Error cases: unclosed quote, trailing escape in quotes, bad escapes
+        th::assert_eq_i32(str::str_tokenize_next("\"unclosed", buf, 64, &next, &tlen), str::STR_ERR_UNCLOSED_QUOTE, "tok unclosed quote");
+        th::assert_eq_i32(str::str_tokenize_next("\"abc\\", buf, 64, &next, &tlen), str::STR_ERR_TRAILING_ESC, "tok trailing esc 2");
+        th::assert_eq_i32(str::str_tokenize_next("\"\\q\"", buf, 64, &next, &tlen), str::STR_ERR_BAD_ESCAPE, "tok bad esc \\q");
+        th::assert_eq_i32(str::str_tokenize_next("\"\\ \"", buf, 64, &next, &tlen), str::STR_ERR_BAD_ESCAPE, "tok bad esc \\ ");
+        th::assert_eq_i32(str::str_tokenize_next("\"\\x00\"", buf, 64, &next, &tlen), str::STR_ERR_BAD_ESCAPE, "tok bad esc \\x00");
+        th::assert_eq_i32(str::str_tokenize_next("\"\\x1\"", buf, 64, &next, &tlen), str::STR_ERR_BAD_ESCAPE, "tok bad esc \\x1");
+        th::assert_eq_i32(str::str_tokenize_next("\"\\xGG\"", buf, 64, &next, &tlen), str::STR_ERR_BAD_ESCAPE, "tok bad esc \\xGG");
+        th::assert_eq_i32(str::str_tokenize_next("\"\\x1G\"", buf, 64, &next, &tlen), str::STR_ERR_BAD_ESCAPE, "tok bad esc \\x1G");
+        th::assert_eq_i32(str::str_tokenize_next("\"\\xG1\"", buf, 64, &next, &tlen), str::STR_ERR_BAD_ESCAPE, "tok bad esc \\xG1");
+
+        // Buffer length boundaries
+        th::test_canary_init(buf, 5);
+        th::assert_eq_i32(str::str_tokenize_next("hello", buf, 5, &next, &tlen), str::STR_ERR_TOO_LONG, "tok too long");
+        th::test_canary_check(buf, 5, "canary: tok(5)");
+
+        // Exact-fit out_size == len + 1 ("hello" in 6 bytes)
+        th::test_canary_init(buf, 6);
+        th::assert_eq_i32(str::str_tokenize_next("hello", buf, 6, &next, &tlen), bios::ERR_OK, "tok exact fit rc");
+        assert_ptr_null(next, "tok exact fit cur");
+        th::assert_eq_u32(tlen, 5, "tok exact fit len");
+        th::test_canary_check(buf, 6, "canary: tok(6)");
+        th::test_assert_streq(buf, "hello", "tok exact fit str");
+
+        // out_size == 1: empty quotes "" fits (must write NUL), non-empty "hello" -> TOO_LONG
+        th::test_canary_init(buf, 1);
+        buf[0] = 0xAA;
+        th::assert_eq_i32(str::str_tokenize_next("\"\"", buf, 1, &next, &tlen), bios::ERR_OK, "tok '' size=1 rc");
+        assert_ptr_null(next, "tok '' size=1 cur");
+        th::assert_eq_u32(tlen, 0, "tok '' size=1 len");
+        th::assert_eq_u32(zext(u32, buf[0]), 0, "tok sz1 empty nul");
+        th::test_canary_check(buf, 1, "canary: tok('',1)");
+
+        th::assert_eq_i32(str::str_tokenize_next("hello", buf, 1, &next, &tlen), str::STR_ERR_TOO_LONG, "tok 'hello' size=1");
+        th::test_canary_check(buf, 1, "canary: tok(1)");
+
+        th::test_canary_init(buf, 64);
+
+        // Adjacent empty quotes '""""' -> single empty token ""
+        th::assert_eq_i32(str::str_tokenize_next("\"\"\"\"", buf, 64, &next, &tlen), bios::ERR_OK, "tok quad quotes rc");
+        assert_ptr_null(next, "tok quad quotes cur");
+        th::assert_eq_u32(tlen, 0, "tok quad quotes len");
+        th::test_assert_streq(buf, "", "tok quad quotes str");
+
+        // Trailing whitespace after single token -> next == null
+        th::assert_eq_i32(str::str_tokenize_next("hello   \t  ", buf, 64, &next, &tlen), bios::ERR_OK, "tok trail ws rc");
+        assert_ptr_null(next, "tok trail ws cur");
+        th::assert_eq_u32(tlen, 5, "tok trail ws len");
+        th::test_assert_streq(buf, "hello", "tok trail ws str");
+
+        // Nullable out_next / out_len
+        th::assert_eq_i32(str::str_tokenize_next("hello world", buf, 64, null, null), bios::ERR_OK, "tok null outs rc");
+        th::test_assert_streq(buf, "hello", "tok null outs str");
+
+        // Invalid arguments
+        th::assert_eq_i32(str::str_tokenize_next(null, buf, 64, &next, &tlen), bios::ERR_INVALID_ARG, "tok cursor=NULL");
+        th::assert_eq_i32(str::str_tokenize_next("hello", null, 64, &next, &tlen), bios::ERR_INVALID_ARG, "tok buf=NULL");
+        th::assert_eq_i32(str::str_tokenize_next("hello", buf, 0, &next, &tlen), bios::ERR_INVALID_ARG, "tok size=0");
+
+        th::test_canary_check(buf, 64, "canary: stest_buf");
+        th::test_pass("Tier 1: oasis32_strings unit tests");
+    }
+}
+
+@use code::*

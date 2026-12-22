@@ -1,14 +1,36 @@
 // ============================================================================
 // Oasis32 PRNG Library — SplitMix32 + xoshiro128++ (`lib/rand/rand.mw`)
 // ============================================================================
-// Pure RV32IMAC Midway Core module (zero BIOS/DOS deps, zero static state).
-// Mirrors `lib/rand/include/rand.h` and `lib/rand/src/rand_*.S`.
+// Pure RV32IMAC Midway Plus module (zero BIOS/DOS dependencies, zero static
+// state). Mirrors `lib/rand/include/rand.h` and `lib/rand/src/rand_*.S`.
+//
+// Implements canonical Blackman & Vigna `xoshiro128++` (period 2^128 - 1)
+// seeded via four bijective `SplitMix32` (Weyl + MurmurHash3 fmix32) steps,
+// plus unbiased signed `[lo, hi)` range sampling via unsigned rejection
+// sampling (zero modulo bias).
+//
+// Callers allocate a 4-byte-aligned 16-byte `RandState` (`s: [u32; 4]`,
+// little-endian):
+//   +0x00  s[0]
+//   +0x04  s[1]
+//   +0x08  s[2]
+//   +0x0C  s[3]
 //
 // Usage:
 //   rand @import "rand/rand.mw"
 //   ... inside an anchored scope: `@place rand::code`
 //   ... call `rand::seed`, `rand::next_u32`, `rand::range`
+//
+// Reference: docs/helpfiles/rand-api.txt
+// ============================================================================
 
+@struct RandState {
+    s: [u32; 4],
+}
+
+@assert @sizeof(RandState) == 16, "RandState must be 16 bytes"
+
+// Layout constants retained for raw Midway Core assembly callers.
 @const STATE_OFF_S0 = 0
 @const STATE_OFF_S1 = 4
 @const STATE_OFF_S2 = 8
@@ -16,100 +38,81 @@
 @const STATE_SIZE   = 16
 
 code @at ? {
-    // seed(a0 = state, a1 = seed32)
-    @align 4
-    seed:
-        li t0, 0x9E37_79B9
-        li t1, 0x85EB_CA6B
-        li t2, 0xC2B2_AE35
-        addi t3, a0, STATE_SIZE
-    seed_loop:
-        add a1, a1, t0
-        srli t4, a1, 16
-        xor t4, a1, t4
-        mul t4, t4, t1
-        srli t5, t4, 13
-        xor t4, t4, t5
-        mul t4, t4, t2
-        srli t5, t4, 16
-        xor t4, t4, t5
-        sw t4, 0(a0)
-        addi a0, a0, 4
-        bltu a0, t3, seed_loop
-        ret
+    // ------------------------------------------------------------------------
+    // seed(st: *RandState, seed32: u32)
+    //
+    // Initializes 16-byte `RandState` via four bijective SplitMix32 (Weyl +
+    // MurmurHash3 fmix32) steps so even adjacent or zero seeds produce a
+    // well-mixed, non-zero xoshiro128++ state.
+    // ------------------------------------------------------------------------
+    @fn seed(st: *RandState, seed32: u32) {
+        let x: u32 = seed32;
+        for let i: u32 = 0; i < 4; i += 1 {
+            x += 0x9E37_79B9;                     // golden-ratio Weyl increment
+            let z: u32 = (x ^ (x >> 16)) * 0x85EB_CA6B;   // MurmurHash3 fmix32 mul 1
+            z = (z ^ (z >> 13)) * 0xC2B2_AE35;            // MurmurHash3 fmix32 mul 2
+            st.s[i] = z ^ (z >> 16);
+        }
+    }
 
-    // next_u32(a0 = state) -> a0 = next uint32_t
-    @align 4
-    next_u32:
-        lw t0, STATE_OFF_S0(a0)
-        lw t1, STATE_OFF_S1(a0)
-        lw t2, STATE_OFF_S2(a0)
-        lw t3, STATE_OFF_S3(a0)
+    // ------------------------------------------------------------------------
+    // next_u32(st: *RandState) -> u32
+    //
+    // Canonical Blackman & Vigna xoshiro128++ step (period 2^128 - 1).
+    // ------------------------------------------------------------------------
+    @fn next_u32(st: *RandState) -> u32 {
+        let s0: u32 = st.s[0];
+        let s1: u32 = st.s[1];
+        let s2: u32 = st.s[2];
+        let s3: u32 = st.s[3];
 
         // result = rotl(s[0] + s[3], 7) + s[0]
-        add t4, t0, t3
-        slli t5, t4, 7
-        srli t6, t4, 25
-        or t4, t5, t6
-        add t4, t4, t0
+        let sum: u32 = s0 + s3;
+        let result: u32 = ((sum << 7) | (sum >> 25)) + s0;
 
         // Advance xoshiro128++ state
-        slli t5, t1, 9
-        xor t2, t2, t0
-        xor t3, t3, t1
-        xor t1, t1, t2
-        xor t0, t0, t3
-        xor t2, t2, t5
+        let t: u32 = s1 << 9;
+        s2 ^= s0;
+        s3 ^= s1;
+        s1 ^= s2;
+        s0 ^= s3;
+        s2 ^= t;
 
         // s[3] = rotl(s[3], 11)
-        slli t5, t3, 11
-        srli t6, t3, 21
-        or t3, t5, t6
+        s3 = (s3 << 11) | (s3 >> 21);
 
-        sw t0, STATE_OFF_S0(a0)
-        sw t1, STATE_OFF_S1(a0)
-        sw t2, STATE_OFF_S2(a0)
-        sw t3, STATE_OFF_S3(a0)
+        st.s[0] = s0;
+        st.s[1] = s1;
+        st.s[2] = s2;
+        st.s[3] = s3;
 
-        mv a0, t4
-        ret
+        return result;
+    }
 
-    // range(a0 = state, a1 = lo, a2 = hi) -> a0 = signed int32 in [lo, hi)
-    @align 4
-    range:
-        bgt a2, a1, range_valid
-        mv a0, a1
-        ret
-    range_valid:
-        addi sp, sp, -32
-        sw ra, 28(sp)
-        sw s0, 24(sp)
-        sw s1, 20(sp)
-        sw s2, 16(sp)
-        sw s3, 12(sp)
+    // ------------------------------------------------------------------------
+    // range(st: *RandState, lo: i32, hi: i32) -> i32
+    //
+    // Returns a uniformly distributed signed int32 in half-open [lo, hi)
+    // using unsigned rejection sampling (zero modulo bias).
+    // If hi <= lo (signed), returns lo immediately without advancing state.
+    // ------------------------------------------------------------------------
+    @fn range(st: *RandState, lo: i32, hi: i32) -> i32 {
+        if hi <= lo {
+            return lo;
+        }
 
-        mv s0, a0
-        mv s1, a1
-        sub s2, a2, a1
-        neg t0, s2
-        remu s3, t0, s2
-    range_retry:
-        mv a0, s0
-        call next_u32
-        bltu a0, s3, range_retry
+        let lo_u: u32 = bitcast(u32, lo);
+        let hi_u: u32 = bitcast(u32, hi);
+        let span: u32 = hi_u - lo_u;             // (uint32_t)hi - (uint32_t)lo (>= 1)
+        let threshold: u32 = (0 - span) % span;  // (2^32 - span) % span
 
-        remu a0, a0, s2
-        add a0, s1, a0
-
-        lw s3, 12(sp)
-        lw s2, 16(sp)
-        lw s1, 20(sp)
-        lw s0, 24(sp)
-        lw ra, 28(sp)
-        addi sp, sp, 32
-        ret
+        loop {
+            let r: u32 = next_u32(st);
+            if r >= threshold {
+                return bitcast(i32, lo_u + (r % span));
+            }
+        }
+    }
 }
 
-@use code::seed
-@use code::next_u32
-@use code::range
+@use code::*
