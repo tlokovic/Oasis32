@@ -3,50 +3,8 @@
 // ============================================================================
 // Mirrors `internal/bios/include/bios_ram.h`.
 // Resolved virtual scopes emit zero bytes and verify non-overlap / containment.
-
-@const BIOS_SCRATCH8_BASE           = 0x2008_0000
-@const BIOS_SCRATCH8_SIZE           = 0x0000_1000
-@const BIOS_CORE0_STACK_TOP         = 0x2008_0C00
-@const BIOS_CORE0_IRQ_STACK_TOP     = 0x2008_1000
-
-@const BIOS_SCRATCH9_BASE           = 0x2008_1000
-@const BIOS_SCRATCH9_SIZE           = 0x0000_1000
-@const BIOS_CORE1_LINE_A            = 0x2008_1000
-@const BIOS_CORE1_LINE_B            = 0x2008_1050
-@const BIOS_CORE1_CMD_LIST          = 0x2008_10A0
-@const BIOS_CORE1_OAM_LATCH         = 0x2008_1200
-@const BIOS_CORE1_STACK_BASE        = 0x2008_1280
-@const BIOS_CORE1_STACK_TOP         = 0x2008_2000
-
-@const BIOS_DPRAM_BASE              = 0x5010_0000
-@const BIOS_DPRAM_SIZE              = 0x0000_1000
-
-@const BIOS_SD_SECTOR_BUF           = 0x5010_0000
-@const BIOS_HID_STATE_BASE          = 0x5010_0200
-@const BIOS_UART0_STATE_BASE        = 0x5010_0400
-@const BIOS_VIDEO_SYNC_BASE         = 0x5010_0500
-@const BIOS_MISC_STATE_BASE         = 0x5010_0540
-@const BIOS_DPRAM_FREE_BASE         = 0x5010_0600
-
-@const BIOS_UART0_RX_BYTES_ADDR     = 0x5010_0400
-@const BIOS_UART0_TX_BYTES_ADDR     = 0x5010_0404
-@const BIOS_UART0_ERR_OVERRUN_ADDR  = 0x5010_0408
-@const BIOS_UART0_ERR_FRAMING_ADDR  = 0x5010_040C
-@const BIOS_UART0_ERR_BREAK_ADDR    = 0x5010_0410
-@const BIOS_UART0_OAXF_RETRY_ADDR   = 0x5010_0414
-
-@const BIOS_VSYNC_COUNT_ADDR        = 0x5010_0500
-@const BIOS_CURSOR_STATE_ADDR       = 0x5010_0504
-@const BIOS_TEXT_ATTR_CUR_ADDR      = 0x5010_0508
-
-@const BIOS_OS_ECALL_HANDLER_ADDR   = 0x5010_0540
-@const BIOS_SD_FLAGS_ADDR           = 0x5010_0544
-@const BIOS_SD_SECTORS_ADDR         = 0x5010_0548
-@const BIOS_SD_CD_STABLE_ADDR       = 0x5010_054C
-@const BIOS_SD_CD_LAST_RAW_ADDR     = 0x5010_0550
-@const BIOS_SD_CD_CHANGE_US_ADDR    = 0x5010_0554
-
-// --- Virtual BIOS-Private RAM Scopes (bounds-checked, zero emitted bytes) ---
+// Reference labels directly (e.g. `dpram::misc_state::sd_flags`,
+// `scratch9::line_a`, `scratch8::core0_stack::end`).
 
 scratch8 @at 0x2008_0000..0x2008_1000 {
     core0_stack @at 0x2008_0000..0x2008_0C00 {}

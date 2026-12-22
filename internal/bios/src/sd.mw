@@ -81,9 +81,9 @@ code @at ? {
         and     t1, t1, t2
         beqz    t1, cd_sample
         sw      t2, IO_BANK0_INTR0_OFF(t0)
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         sw      zero, 0(t0)
-        li      t0, BIOS_SD_SECTORS_ADDR
+        li      t0, dpram::misc_state::sd_sectors
         sw      zero, 0(t0)
     cd_sample:
         li      t0, SIO_BASE
@@ -94,21 +94,21 @@ code @at ? {
         li      t0, TIMER0_BASE
         lw      t2, TIMER_RAWL_OFF(t0)
 
-        li      t0, BIOS_SD_CD_LAST_RAW_ADDR
+        li      t0, dpram::misc_state::sd_cd_last_raw
         lw      t3, 0(t0)
         beq     t1, t3, cd_check_stable
         sw      t1, 0(t0)
-        li      t0, BIOS_SD_CD_CHANGE_US_ADDR
+        li      t0, dpram::misc_state::sd_cd_change_us
         sw      t2, 0(t0)
-        li      t0, BIOS_SD_CD_STABLE_ADDR
+        li      t0, dpram::misc_state::sd_cd_stable
         lw      a0, 0(t0)
         ret
     cd_check_stable:
-        li      t0, BIOS_SD_CD_STABLE_ADDR
+        li      t0, dpram::misc_state::sd_cd_stable
         lw      a0, 0(t0)
         beq     t1, a0, cd_ret
 
-        li      t3, BIOS_SD_CD_CHANGE_US_ADDR
+        li      t3, dpram::misc_state::sd_cd_change_us
         lw      t3, 0(t3)
         sub     t3, t2, t3
         li      t4, SD_CD_DEBOUNCE_US
@@ -117,9 +117,9 @@ code @at ? {
         sw      t1, 0(t0)
         mv      a0, t1
         bnez    a0, cd_ret
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         sw      zero, 0(t0)
-        li      t0, BIOS_SD_SECTORS_ADDR
+        li      t0, dpram::misc_state::sd_sectors
         sw      zero, 0(t0)
     cd_ret:
         ret
@@ -274,11 +274,11 @@ code @at ? {
         lw      t1, SIO_GPIO_IN_OFF(t0)
         andi    t1, t1, SIO_SD_CD_MASK
         seqz    t1, t1
-        li      t0, BIOS_SD_CD_STABLE_ADDR
+        li      t0, dpram::misc_state::sd_cd_stable
         sw      t1, 0(t0)
-        li      t0, BIOS_SD_CD_LAST_RAW_ADDR
+        li      t0, dpram::misc_state::sd_cd_last_raw
         sw      t1, 0(t0)
-        li      t0, BIOS_SD_CD_CHANGE_US_ADDR
+        li      t0, dpram::misc_state::sd_cd_change_us
         sw      t2, 0(t0)
 
         li      t0, IO_BANK0_BASE
@@ -294,7 +294,7 @@ code @at ? {
         sw      ra, 12(sp)
         call    sd_is_card_present
         beqz    a0, status_ret
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         lw      t0, 0(t0)
         andi    t0, t0, DISK_STATUS_READY
         ori     a0, t0, DISK_STATUS_PRESENT
@@ -315,9 +315,9 @@ code @at ? {
         andi    t1, t1, SIO_SD_CD_MASK
         bnez    t1, sd_init_nodev
 
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         sw      zero, 0(t0)
-        li      t0, BIOS_SD_SECTORS_ADDR
+        li      t0, dpram::misc_state::sd_sectors
         sw      zero, 0(t0)
         li      t0, IO_BANK0_BASE
         li      t1, IO_INTR0_GPIO6_EDGE_HIGH
@@ -484,18 +484,18 @@ code @at ? {
         call    sd_deselect_and_clock
 
     init_commit:
-        li      t0, BIOS_SD_SECTORS_ADDR
+        li      t0, dpram::misc_state::sd_sectors
         sw      s0, 0(t0)
         li      t1, DISK_STATUS_READY
         beqz    s2, init_store_flags
         ori     t1, t1, SD_FLAG_SDHC
     init_store_flags:
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         sw      t1, 0(t0)
         li      t1, 1
-        li      t0, BIOS_SD_CD_STABLE_ADDR
+        li      t0, dpram::misc_state::sd_cd_stable
         sw      t1, 0(t0)
-        li      t0, BIOS_SD_CD_LAST_RAW_ADDR
+        li      t0, dpram::misc_state::sd_cd_last_raw
         sw      t1, 0(t0)
         li      t0, IO_BANK0_BASE
         li      t1, IO_INTR0_GPIO6_EDGE_HIGH
@@ -529,7 +529,7 @@ code @at ? {
         call    sd_is_card_present
         beqz    a0, sd_read_nodev
 
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         lw      t1, 0(t0)
         andi    t2, t1, DISK_STATUS_READY
         beqz    t2, sd_read_nodev
@@ -539,7 +539,7 @@ code @at ? {
         li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - DISK_SECTOR_SIZE)
         bgtu    s1, t0, sd_read_inval
 
-        li      t0, BIOS_SD_SECTORS_ADDR
+        li      t0, dpram::misc_state::sd_sectors
         lw      t2, 0(t0)
         beqz    t2, read_addr_conv
         bgeu    s0, t2, sd_read_inval
@@ -593,7 +593,7 @@ code @at ? {
         call    sd_is_card_present
         beqz    a0, sd_write_nodev
 
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         lw      t1, 0(t0)
         andi    t2, t1, DISK_STATUS_READY
         beqz    t2, sd_write_nodev
@@ -603,7 +603,7 @@ code @at ? {
         li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - DISK_SECTOR_SIZE)
         bgtu    s1, t0, sd_write_inval
 
-        li      t0, BIOS_SD_SECTORS_ADDR
+        li      t0, dpram::misc_state::sd_sectors
         lw      t2, 0(t0)
         beqz    t2, write_addr_conv
         bgeu    s0, t2, sd_write_inval
@@ -682,11 +682,11 @@ code @at ? {
         sw      ra, 12(sp)
         call    sd_is_card_present
         beqz    a0, cap_nodev
-        li      t0, BIOS_SD_FLAGS_ADDR
+        li      t0, dpram::misc_state::sd_flags
         lw      t0, 0(t0)
         andi    t0, t0, DISK_STATUS_READY
         beqz    t0, cap_nodev
-        li      t0, BIOS_SD_SECTORS_ADDR
+        li      t0, dpram::misc_state::sd_sectors
         lw      a1, 0(t0)
         li      a0, ERR_OK
         j       cap_ret

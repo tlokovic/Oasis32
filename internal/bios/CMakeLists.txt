@@ -54,10 +54,6 @@ set(_bios_gas_sources
 
 oasis32_add_bios_executable(oasis32_bios ${_bios_gas_sources})
 
-# Temporary non-relaxed reference build (-march=rv32ima_zifencei_zicsr -Wl,--no-relax)
-# for Midway Core bit-identical BIOS verification (Validation Interregnum).
-oasis32_add_bios_executable(oasis32_bios_norelax NO_RELAX ${_bios_gas_sources})
-
 # Coexisting Midway BIOS build (`mw_bios.bin` + `mw_bios.uf2`)
 oasis32_add_midway_bios(mw_bios src/bios_mw.mw
     INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"

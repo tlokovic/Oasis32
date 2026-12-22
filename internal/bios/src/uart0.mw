@@ -15,7 +15,7 @@ ram  @import "bios_ram.mw"
 @use ram::*
 
 code @at ? {
-    uart0_init:
+    uart0_init: {
         li      t0, UART0_BASE
         sw      zero, UART_CR_OFF(t0)
 
@@ -43,15 +43,16 @@ code @at ? {
         li      t1, (PADS_IE_BIT | PADS_PUE_BIT)
         sw      t1, PADS_UART0_RX_OFF(t0)
         ret
+    }
 
-    uart0_read:
+    uart0_read: {
         li      t0, UART0_BASE
-    read_spin:
+    spin:
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_RXFE_BIT
-        bnez    t1, read_spin
+        bnez    t1, spin
         lw      a0, UART_DR_OFF(t0)
-        li      t0, BIOS_UART0_STATE_BASE
+        li      t0, dpram::uart0_state::start
         lw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
         addi    t2, t2, 1
         sw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
@@ -59,14 +60,15 @@ code @at ? {
         bnez    t1, uart0_count_rx_err
         andi    a0, a0, 0xFF
         ret
+    }
 
-    uart0_try_read:
+    uart0_try_read: {
         li      t0, UART0_BASE
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_RXFE_BIT
-        bnez    t1, try_read_empty
+        bnez    t1, empty
         lw      a0, UART_DR_OFF(t0)
-        li      t0, BIOS_UART0_STATE_BASE
+        li      t0, dpram::uart0_state::start
         lw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
         addi    t2, t2, 1
         sw      t2, SERIAL_STATS_OFF_RX_BYTES(t0)
@@ -74,41 +76,43 @@ code @at ? {
         bnez    t1, uart0_count_rx_err
         andi    a0, a0, 0xFF
         ret
-    try_read_empty:
+    empty:
         li      a0, ERR_EMPTY
         ret
+    }
 
-    uart0_count_rx_err:
+    uart0_count_rx_err: {
         andi    t2, t1, (UART_DR_OE_BIT >> 8)
-        beqz    t2, err_check_fe
+        beqz    t2, check_fe
         lw      t2, SERIAL_STATS_OFF_RX_OVERRUN(t0)
         addi    t2, t2, 1
         sw      t2, SERIAL_STATS_OFF_RX_OVERRUN(t0)
-    err_check_fe:
+    check_fe:
         andi    t2, t1, (UART_DR_FE_BIT >> 8)
-        beqz    t2, err_check_be
+        beqz    t2, check_be
         lw      t2, SERIAL_STATS_OFF_RX_FRAMING(t0)
         addi    t2, t2, 1
         sw      t2, SERIAL_STATS_OFF_RX_FRAMING(t0)
-    err_check_be:
+    check_be:
         andi    t2, t1, (UART_DR_BE_BIT >> 8)
-        beqz    t2, err_done
+        beqz    t2, done
         lw      t2, SERIAL_STATS_OFF_RX_BREAK(t0)
         addi    t2, t2, 1
         sw      t2, SERIAL_STATS_OFF_RX_BREAK(t0)
-    err_done:
+    done:
         andi    a0, a0, 0xFF
         ret
+    }
 
-    uart0_get_stats:
+    uart0_get_stats: {
         andi    t0, a0, 3
-        bnez    t0, ugs_invalid
+        bnez    t0, invalid
         li      t0, USER_RAM_BASE
-        bltu    a0, t0, ugs_invalid
+        bltu    a0, t0, invalid
         li      t0, (VIDEO_RAM_END + 1 - SERIAL_STATS_SIZE)
-        bgtu    a0, t0, ugs_invalid
+        bgtu    a0, t0, invalid
 
-        li      t0, BIOS_UART0_STATE_BASE
+        li      t0, dpram::uart0_state::start
         lw      t1, 0(t0)
         sw      t1, 0(a0)
         lw      t1, 4(t0)
@@ -123,12 +127,13 @@ code @at ? {
         sw      t1, 20(a0)
         li      a0, ERR_OK
         ret
-    ugs_invalid:
+    invalid:
         li      a0, ERR_INVALID_ARG
         ret
+    }
 
-    uart0_reset_stats:
-        li      t0, BIOS_UART0_STATE_BASE
+    uart0_reset_stats: {
+        li      t0, dpram::uart0_state::start
         sw      zero, 0(t0)
         sw      zero, 4(t0)
         sw      zero, 8(t0)
@@ -137,55 +142,59 @@ code @at ? {
         sw      zero, 20(t0)
         li      a0, ERR_OK
         ret
+    }
 
-    uart0_write:
+    uart0_write: {
         li      t0, UART0_BASE
-    write_spin:
+    spin:
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_TXFF_BIT
-        bnez    t1, write_spin
+        bnez    t1, spin
         andi    a0, a0, 0xFF
         sw      a0, UART_DR_OFF(t0)
-        li      t0, BIOS_UART0_STATE_BASE
+        li      t0, dpram::uart0_state::start
         lw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
         addi    t1, t1, 1
         sw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
         li      a0, ERR_OK
         ret
+    }
 
-    uart0_try_write:
+    uart0_try_write: {
         li      t0, UART0_BASE
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_TXFF_BIT
-        bnez    t1, try_write_busy
+        bnez    t1, busy
         andi    a0, a0, 0xFF
         sw      a0, UART_DR_OFF(t0)
-        li      t0, BIOS_UART0_STATE_BASE
+        li      t0, dpram::uart0_state::start
         lw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
         addi    t1, t1, 1
         sw      t1, SERIAL_STATS_OFF_TX_BYTES(t0)
         li      a0, ERR_OK
         ret
-    try_write_busy:
+    busy:
         li      a0, ERR_BUSY
         ret
+    }
 
-    uart0_puts:
+    uart0_puts: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
         mv      s0, a0
-    puts_loop:
+    loop:
         lbu     a0, 0(s0)
-        beqz    a0, puts_done
+        beqz    a0, done
         call    uart0_write
         addi    s0, s0, 1
-        j       puts_loop
-    puts_done:
+        j       loop
+    done:
         lw      s0, 8(sp)
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
+    }
 }
 
 @use code::*

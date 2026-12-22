@@ -164,7 +164,7 @@ code @at ? {
         li      t0, OAXF_MAX_RETRIES
         bgtu    s3, t0, ob_cancel_retries
 
-        li      t0, BIOS_UART0_OAXF_RETRY_ADDR
+        li      t0, dpram::uart0_state::oaxf_retry
         lw      t1, 0(t0)
         addi    t1, t1, 1
         sw      t1, 0(t0)
@@ -316,7 +316,7 @@ code @at ? {
         li      t0, OAXF_MAX_RETRIES
         bgtu    s3, t0, on_cancel_retries
 
-        li      t0, BIOS_UART0_OAXF_RETRY_ADDR
+        li      t0, dpram::uart0_state::oaxf_retry
         lw      t1, 0(t0)
         addi    t1, t1, 1
         sw      t1, 0(t0)

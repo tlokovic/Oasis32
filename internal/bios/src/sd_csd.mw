@@ -1,67 +1,46 @@
 // ============================================================================
 // Oasis32 BIOS — Pure SD CSD v1.0 / v2.0 Capacity Parser (`sd_csd.mw`)
 // ============================================================================
+// Hardware-free `@at ?` Midway Plus module. Tested on host (`run_mw_tests.py`
+// + `rv32_sim.py` under `--opt size` and `--opt basic`) and on hardware
+// (`mw_test_suite-oasis32-boot`).
 
 code @at ? {
-    sd_parse_csd_sectors:
-        beqz    a0, csd_unknown
+    @fn sd_parse_csd_sectors(csd: *u8) -> u32 {
+        if csd == null {
+            return 0;
+        }
 
-        lbu     t0, 0(a0)
-        srli    t0, t0, 6
-        beqz    t0, csd_v1
-        li      t1, 1
-        bne     t0, t1, csd_unknown
+        let ver: u32 = zext(u32, csd[0]) >> 6;
+        if ver == 0 {
+            // CSD v1.0: READ_BL_LEN must be 9..11
+            let read_bl_len: u32 = zext(u32, csd[5]) & 0x0F;
+            if read_bl_len < 9 || read_bl_len > 11 {
+                return 0;
+            }
+            let c_size: u32 = ((zext(u32, csd[6]) & 0x03) << 10)
+                            | (zext(u32, csd[7]) << 2)
+                            | (zext(u32, csd[8]) >> 6);
+            let c_mult: u32 = ((zext(u32, csd[9]) & 0x03) << 1)
+                            | (zext(u32, csd[10]) >> 7);
+            let shift: u32 = read_bl_len + c_mult - 7;
+            return (c_size + 1) << shift;
+        }
 
-        // CSD v2.0: sectors = (C_SIZE + 1) * 1024; clamp 2^32 wrap to 0xFFFFFFFF
-        lbu     t0, 7(a0)
-        andi    t0, t0, 0x3F
-        slli    t0, t0, 16
-        lbu     t1, 8(a0)
-        slli    t1, t1, 8
-        or      t0, t0, t1
-        lbu     t1, 9(a0)
-        or      t0, t0, t1
-        addi    t0, t0, 1
-        slli    a0, t0, 10
-        bnez    a0, csd_ret
-        li      a0, -1
-    csd_ret:
-        ret
+        if ver == 1 {
+            // CSD v2.0: sectors = (C_SIZE + 1) * 1024; clamp 2^32 wrap to 0xFFFFFFFF
+            let c_size: u32 = ((zext(u32, csd[7]) & 0x3F) << 16)
+                            | (zext(u32, csd[8]) << 8)
+                            | zext(u32, csd[9]);
+            let sectors: u32 = (c_size + 1) << 10;
+            if sectors == 0 {
+                return 0xFFFF_FFFF;
+            }
+            return sectors;
+        }
 
-    csd_v1:
-        // CSD v1.0: READ_BL_LEN must be 9..11
-        lbu     t0, 5(a0)
-        andi    t0, t0, 0x0F
-        addi    t1, t0, -9
-        li      t2, 3
-        bgeu    t1, t2, csd_unknown
-
-        lbu     t1, 6(a0)
-        andi    t1, t1, 0x03
-        slli    t1, t1, 10
-        lbu     t2, 7(a0)
-        slli    t2, t2, 2
-        or      t1, t1, t2
-        lbu     t2, 8(a0)
-        srli    t2, t2, 6
-        or      t1, t1, t2
-        addi    t1, t1, 1
-
-        lbu     t2, 9(a0)
-        andi    t2, t2, 0x03
-        slli    t2, t2, 1
-        lbu     t3, 10(a0)
-        srli    t3, t3, 7
-        or      t2, t2, t3
-
-        add     t0, t0, t2
-        addi    t0, t0, -7
-        sll     a0, t1, t0
-        ret
-
-    csd_unknown:
-        li      a0, 0
-        ret
+        return 0;
+    }
 }
 
 @use code::*

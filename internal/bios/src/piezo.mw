@@ -15,7 +15,7 @@ cfg  @import "bios_config.mw"
 @use cfg::*
 
 code @at ? {
-    piezo_init:
+    piezo_init: {
         li      t0, IO_BANK0_BASE
         li      t1, IO_FUNCSEL_PWM
         sw      t1, IO_PIEZO_CTRL_OFF(t0)
@@ -35,14 +35,15 @@ code @at ? {
         li      t1, 1
         sw      t1, PWM_CH3_CSR_OFF(t0)
         ret
+    }
 
-    piezo_tone:
-        beqz    a0, piezo_off
+    piezo_tone: {
+        beqz    a0, off
 
         li      t0, AUDIO_FREQ_MIN
-        bltu    a0, t0, piezo_inval
+        bltu    a0, t0, inval
         li      t0, AUDIO_FREQ_MAX
-        bgtu    a0, t0, piezo_inval
+        bgtu    a0, t0, inval
 
         li      t0, 1000000
         divu    t1, t0, a0
@@ -55,14 +56,15 @@ code @at ? {
         sw      zero, PWM_CH3_CTR_OFF(t0)
         li      a0, ERR_OK
         ret
-    piezo_off:
+    off:
         li      t0, PWM_BASE
         sw      zero, PWM_CH3_CC_OFF(t0)
         li      a0, ERR_OK
         ret
-    piezo_inval:
+    inval:
         li      a0, ERR_INVALID_ARG
         ret
+    }
 }
 
 @use code::*

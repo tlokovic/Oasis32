@@ -13,11 +13,12 @@ ram  @import "bios_ram.mw"
 @use ram::*
 
 code @at ? {
-    sys_version:
+    sys_version: {
         li      a0, BIOS_VERSION_PACKED
         ret
+    }
 
-    sys_reboot:
+    sys_reboot: {
         csrci   mstatus, MSTATUS_MIE_BIT
 
         li      t0, PSM_BASE
@@ -29,27 +30,29 @@ code @at ? {
 
         li      t1, WATCHDOG_CTRL_TRIGGER_BIT
         sw      t1, WATCHDOG_CTRL_OFF(t0)
-    reboot_halt:
+    halt:
         wfi
-        j       reboot_halt
+        j       halt
+    }
 
-    sys_set_os_ecall_handler:
-        beqz    a0, set_handler_ok
+    sys_set_os_ecall_handler: {
+        beqz    a0, ok
 
         andi    t0, a0, 1
-        bnez    t0, set_handler_inval
+        bnez    t0, inval
         li      t0, USER_RAM_BASE
-        bltu    a0, t0, set_handler_inval
+        bltu    a0, t0, inval
         li      t0, (USER_RAM_BASE + USER_RAM_SIZE - 2)
-        bgtu    a0, t0, set_handler_inval
-    set_handler_ok:
-        li      t0, BIOS_OS_ECALL_HANDLER_ADDR
+        bgtu    a0, t0, inval
+    ok:
+        li      t0, dpram::misc_state::os_ecall_handler
         sw      a0, 0(t0)
         li      a0, ERR_OK
         ret
-    set_handler_inval:
+    inval:
         li      a0, ERR_INVALID_ARG
         ret
+    }
 }
 
 @use code::*

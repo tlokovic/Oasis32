@@ -67,7 +67,7 @@ code @at ? {
         li      t2, BOOT_HEADER_MAGIC
         bne     t1, t2, auto_non_bootable
 
-        la      a0, rodata::str_splash_booting
+        la      a0, str_splash_booting
         call    main::boot_splash_print_msg
 
         li      a0, USER_RAM_BASE
@@ -81,14 +81,14 @@ code @at ? {
         j       boot_sd_load_from_lba0
 
     auto_no_disk:
-        la      a0, rodata::str_splash_no_disk
+        la      a0, str_splash_no_disk
         call    main::boot_splash_print_msg
         mv      a0, s8
         call    main::boot_splash_wait_min
         j       auto_return_to_menu
 
     auto_non_bootable:
-        la      a0, rodata::str_splash_non_bootable
+        la      a0, str_splash_non_bootable
         call    main::boot_splash_print_msg
         mv      a0, s8
         call    main::boot_splash_wait_min
@@ -111,14 +111,14 @@ code @at ? {
         mv      a0, s8
         call    main::boot_splash_wait_min
         call    main::boot_clear_screen
-        la      a0, rodata::str_err_sd_init
+        la      a0, str_err_sd_init
         j       boot_fatal_error
 
     auto_sd_read_err:
         mv      a0, s8
         call    main::boot_splash_wait_min
         call    main::boot_clear_screen
-        la      a0, rodata::str_err_sd_read
+        la      a0, str_err_sd_read
         j       boot_fatal_error
 
     auto_bad_hdr:
@@ -133,7 +133,7 @@ code @at ? {
         mv      a0, s8
         call    main::boot_splash_wait_min
         call    main::boot_clear_screen
-        la      a0, rodata::str_err_sd_capacity
+        la      a0, str_err_sd_capacity
         j       boot_fatal_error
 
     boot_from_sd:
@@ -142,7 +142,7 @@ code @at ? {
         li      a7, TEXT_SET_CURSOR_STATE
         ecall
 
-        la      a0, rodata::str_msg_sd_boot
+        la      a0, str_msg_sd_boot
         call    boot_dual_puts
 
         li      a7, DISK_STATUS
@@ -171,15 +171,15 @@ code @at ? {
         j       boot_sd_load_from_lba0
 
     sd_boot_init_err:
-        la      a0, rodata::str_err_sd_init
+        la      a0, str_err_sd_init
         j       boot_fatal_error
     sd_boot_read_err:
-        la      a0, rodata::str_err_sd_read
+        la      a0, str_err_sd_read
         j       boot_fatal_error
     sd_boot_hdr_err:
         j       boot_fatal_header_err
     sd_boot_cap_err:
-        la      a0, rodata::str_err_sd_capacity
+        la      a0, str_err_sd_capacity
         j       boot_fatal_error
 
     boot_sd_load_from_lba0:
@@ -274,7 +274,7 @@ code @at ? {
 
         beqz    s7, sd_load_jump
         mv      a0, s8
-        la      a1, rodata::str_splash_f1_pressed
+        la      a1, str_splash_f1_pressed
         call    main::boot_splash_wait_min_or_f1
         beqz    a0, sd_load_jump
         j       auto_return_to_menu
@@ -288,7 +288,7 @@ code @at ? {
         call    main::boot_splash_wait_min
         call    main::boot_clear_screen
     sd_load_read_fatal:
-        la      a0, rodata::str_err_sd_read
+        la      a0, str_err_sd_read
         j       boot_fatal_error
 
     sd_load_crc_err:
@@ -319,10 +319,10 @@ code @at ? {
         li      a7, TEXT_SET_CURSOR_STATE
         ecall
 
-        la      a0, rodata::str_uart_boot_serial
+        la      a0, str_uart_boot_serial
         call    boot_serial_puts
 
-        la      a0, rodata::str_dvi_boot_serial
+        la      a0, str_dvi_boot_serial
         call    boot_dvi_puts
 
         call    boot_serial_drain_rx
@@ -336,7 +336,7 @@ code @at ? {
         call    oaxf::boot_oaxf_begin
         bltz    a0, boot_fatal_oaxf_err
         mv      s4, a0
-        la      a0, rodata::str_dvi_receiving
+        la      a0, str_dvi_receiving
         call    boot_dvi_puts
         li      s5, 0
         li      s6, 0
@@ -461,7 +461,7 @@ code @at ? {
         j       boot_handoff_and_jump
 
     serial_boot_cancel:
-        la      a0, rodata::str_msg_cancelled
+        la      a0, str_msg_cancelled
         call    boot_serial_puts
         lw      s7, 540(sp)
         lw      s6, 544(sp)
@@ -476,7 +476,7 @@ code @at ? {
         ret
 
     serial_boot_size_mismatch:
-        la      a0, rodata::str_err_oaxf_size_mismatch
+        la      a0, str_err_oaxf_size_mismatch
         j       boot_fatal_error
 
     serial_boot_crc_err:
@@ -502,10 +502,10 @@ code @at ? {
         li      a7, TEXT_SET_CURSOR_STATE
         ecall
 
-        la      a0, rodata::str_uart_write_sd
+        la      a0, str_uart_write_sd
         call    boot_serial_puts
 
-        la      a0, rodata::str_dvi_write_sd
+        la      a0, str_dvi_write_sd
         call    boot_dvi_puts
 
         call    boot_serial_drain_rx
@@ -519,7 +519,7 @@ code @at ? {
         call    oaxf::boot_oaxf_begin
         bltz    a0, boot_fatal_oaxf_err
         mv      s3, a0
-        la      a0, rodata::str_dvi_receiving
+        la      a0, str_dvi_receiving
         call    boot_dvi_puts
 
         li      s4, 0
@@ -618,7 +618,7 @@ code @at ? {
         j       write_sd_crc_err
 
     ws_crc_ok:
-        la      a0, rodata::str_msg_sd_writing
+        la      a0, str_msg_sd_writing
         call    boot_dvi_puts
 
         li      a7, DISK_INIT
@@ -738,7 +738,7 @@ code @at ? {
         bltz    a0, write_sd_io_err
 
     ws_done_ok:
-        la      a0, rodata::str_msg_sd_write_ok
+        la      a0, str_msg_sd_write_ok
         call    boot_dual_puts
 
         li      a7, TIME_US
@@ -757,7 +757,7 @@ code @at ? {
         j       write_sd_io_err
 
     write_sd_cancel:
-        la      a0, rodata::str_msg_cancelled
+        la      a0, str_msg_cancelled
         call    boot_serial_puts
 
     write_sd_ret:
@@ -775,7 +775,7 @@ code @at ? {
         ret
 
     write_sd_size_mismatch:
-        la      a0, rodata::str_err_oaxf_size_mismatch
+        la      a0, str_err_oaxf_size_mismatch
         j       boot_fatal_error
 
     write_sd_crc_err:
@@ -784,15 +784,15 @@ code @at ? {
         j       boot_fatal_crc
 
     write_sd_init_err:
-        la      a0, rodata::str_err_sd_init
+        la      a0, str_err_sd_init
         j       boot_fatal_error
 
     write_sd_cap_err:
-        la      a0, rodata::str_err_sd_capacity
+        la      a0, str_err_sd_capacity
         j       boot_fatal_error
 
     write_sd_io_err:
-        la      a0, rodata::str_err_sd_write
+        la      a0, str_err_sd_write
         j       boot_fatal_error
 
     boot_validate_header:
@@ -1109,13 +1109,13 @@ code @at ? {
         beq     a0, t0, fo_timeout
         li      t0, -2
         beq     a0, t0, fo_retries
-        la      a0, rodata::str_err_hdr_load_range
+        la      a0, str_err_hdr_load_range
         j       boot_fatal_error
     fo_timeout:
-        la      a0, rodata::str_err_serial_timeout
+        la      a0, str_err_serial_timeout
         j       boot_fatal_error
     fo_retries:
-        la      a0, rodata::str_err_oaxf_retries
+        la      a0, str_err_oaxf_retries
         j       boot_fatal_error
 
     boot_fatal_header_err:
@@ -1125,16 +1125,16 @@ code @at ? {
         beq     a0, t0, fh_size
         li      t0, HDR_ERR_LOAD_RANGE
         beq     a0, t0, fh_load
-        la      a0, rodata::str_err_hdr_entry
+        la      a0, str_err_hdr_entry
         j       boot_fatal_error
     fh_magic:
-        la      a0, rodata::str_err_hdr_magic
+        la      a0, str_err_hdr_magic
         j       boot_fatal_error
     fh_size:
-        la      a0, rodata::str_err_hdr_size
+        la      a0, str_err_hdr_size
         j       boot_fatal_error
     fh_load:
-        la      a0, rodata::str_err_hdr_load_range
+        la      a0, str_err_hdr_load_range
         j       boot_fatal_error
 
     boot_fatal_crc:
@@ -1146,17 +1146,17 @@ code @at ? {
         li      a7, TEXT_SET_CURSOR_STATE
         ecall
 
-        la      a0, rodata::str_err_prefix
+        la      a0, str_err_prefix
         call    boot_dual_puts
-        la      a0, rodata::str_err_crc_exp
+        la      a0, str_err_crc_exp
         call    boot_dual_puts
         mv      a0, s0
         call    boot_dual_put_hex32
-        la      a0, rodata::str_err_crc_got
+        la      a0, str_err_crc_got
         call    boot_dual_puts
         mv      a0, s1
         call    boot_dual_put_hex32
-        la      a0, rodata::str_err_crc_end
+        la      a0, str_err_crc_end
         call    boot_dual_puts
         j       boot_halt_now
 
@@ -1168,13 +1168,13 @@ code @at ? {
         li      a7, TEXT_SET_CURSOR_STATE
         ecall
 
-        la      a0, rodata::str_err_prefix
+        la      a0, str_err_prefix
         call    boot_dual_puts
         mv      a0, s0
         call    boot_dual_puts
 
     boot_halt_now:
-        la      a0, rodata::str_err_halted
+        la      a0, str_err_halted
         call    boot_dual_puts
 
         li      a0, LED_RED
@@ -1183,9 +1183,7 @@ code @at ? {
         ecall
     halt_spin:
         j       halt_spin
-}
 
-rodata @at ? {
     str_splash_no_disk:
         @text "No disk detected, going to boot menu...\0"
     str_splash_non_bootable:

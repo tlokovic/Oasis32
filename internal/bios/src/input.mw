@@ -33,7 +33,7 @@ sys  @import "sys.mw"
 @const CH9350_KBD_ROLLOVER          = 0x01
 @const KBD_MOD_KEYCODE_BASE         = 0xE0
 
-// BIOS_HID_STATE_BASE (0x5010_0200, 512 B) field offsets
+// dpram::hid_state::start (0x5010_0200, 512 B) field offsets
 @const HID_OFF_PARSER_ST            = 0x00
 @const HID_OFF_PARSER_CMD           = 0x01
 @const HID_OFF_PARSER_LEN           = 0x02
@@ -72,7 +72,7 @@ sys  @import "sys.mw"
 
 code @at ? {
     input_init:
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         li      t1, MOUSE_INIT_X
         sh      t1, HID_OFF_MOUSE_X(t0)
         li      t1, MOUSE_INIT_Y
@@ -140,7 +140,7 @@ code @at ? {
         sw      s2, 16(sp)
 
         li      s0, UART1_BASE
-        li      s1, BIOS_HID_STATE_BASE
+        li      s1, dpram::hid_state::start
 
     uart1_drain_loop:
         lw      t0, UART_FR_OFF(s0)
@@ -531,7 +531,7 @@ code @at ? {
 
     input_kbd_try_read:
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_KBD_HEAD(t0)
         lbu     t2, HID_OFF_KBD_TAIL(t0)
         beq     t1, t2, kbd_try_empty
@@ -573,7 +573,7 @@ code @at ? {
 
     input_kbd_flush:
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_KBD_HEAD(t0)
         sb      t1, HID_OFF_KBD_TAIL(t0)
         sb      zero, HID_OFF_RPT_KEY(t0)
@@ -594,7 +594,7 @@ code @at ? {
         mv      t5, a0
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     a0, HID_OFF_KBD_COUNT(t0)
         lbu     a1, HID_OFF_KBD_MODS(t0)
 
@@ -621,7 +621,7 @@ code @at ? {
 
     input_mouse_pos_try_read:
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MPOS_HEAD(t0)
         lbu     t2, HID_OFF_MPOS_TAIL(t0)
         beq     t1, t2, mpos_try_empty
@@ -668,7 +668,7 @@ code @at ? {
 
     input_mouse_pos_flush:
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MPOS_HEAD(t0)
         sb      t1, HID_OFF_MPOS_TAIL(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
@@ -678,7 +678,7 @@ code @at ? {
 
     input_mouse_btn_try_read:
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MBTN_HEAD(t0)
         lbu     t2, HID_OFF_MBTN_TAIL(t0)
         beq     t1, t2, mbtn_try_empty
@@ -722,7 +722,7 @@ code @at ? {
 
     input_mouse_btn_flush:
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MBTN_HEAD(t0)
         sb      t1, HID_OFF_MBTN_TAIL(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
@@ -732,7 +732,7 @@ code @at ? {
 
     input_mouse_state:
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lbu     a0, HID_OFF_MOUSE_BTNS(t0)
         lhu     a1, HID_OFF_MOUSE_X(t0)
         lhu     a2, HID_OFF_MOUSE_Y(t0)
@@ -747,7 +747,7 @@ code @at ? {
         bgeu    a1, t0, mpos_set_inval
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         sh      a0, HID_OFF_MOUSE_X(t0)
         sh      a1, HID_OFF_MOUSE_Y(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
@@ -766,9 +766,9 @@ code @at ? {
 
         addi    t1, a0, -KEY_A
         andi    t2, a1, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
-        la      t0, rodata::kbd_ascii_normal
+        la      t0, kbd_ascii_normal
         beqz    t2, kbd_to_ascii_lookup
-        la      t0, rodata::kbd_ascii_shift
+        la      t0, kbd_ascii_shift
     kbd_to_ascii_lookup:
         add     t0, t0, t1
         lbu     a0, 0(t0)
@@ -780,7 +780,7 @@ code @at ? {
         li      t0, KEY_KP_DOT
         bgtu    a0, t0, kbd_to_ascii_none
         addi    t1, a0, -KEY_KP_DIVIDE
-        la      t0, rodata::kbd_keypad_ascii
+        la      t0, kbd_keypad_ascii
         add     t0, t0, t1
         lbu     a0, 0(t0)
         ret
@@ -800,7 +800,7 @@ code @at ? {
         sw      t0, TIMER_INTR_OFF(s0)
         lw      zero, TIMER_INTR_OFF(s0)
 
-        li      s1, BIOS_HID_STATE_BASE
+        li      s1, dpram::hid_state::start
         lbu     t0, HID_OFF_RPT_KEY(s1)
         beqz    t0, timer0_irq_done
         lhu     t1, HID_OFF_RPT_DELAY_MS(s1)
@@ -835,7 +835,7 @@ code @at ? {
         bgtu    a1, t0, rpt_inval
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         sh      a0, HID_OFF_RPT_DELAY_MS(t0)
         sh      a1, HID_OFF_RPT_RATE_MS(t0)
 
@@ -857,13 +857,11 @@ code @at ? {
         ret
 
     input_kbd_get_repeat:
-        li      t0, BIOS_HID_STATE_BASE
+        li      t0, dpram::hid_state::start
         lhu     a0, HID_OFF_RPT_DELAY_MS(t0)
         lhu     a1, HID_OFF_RPT_RATE_MS(t0)
         ret
-}
 
-rodata @at ? {
     kbd_ascii_normal:
         @u8 'a','b','c','d','e','f','g','h','i','j','k','l','m'
         @u8 'n','o','p','q','r','s','t','u','v','w','x','y','z'

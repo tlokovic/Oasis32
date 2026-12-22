@@ -1,9 +1,8 @@
 // ============================================================================
-// Oasis32 Flash-Resident BIOS -- Top-Level Midway Core Image (`bios_mw.mw`)
+// Oasis32 Flash-Resident BIOS -- Top-Level Midway Image (`bios_mw.mw`)
 // ============================================================================
-// Composes all 19 BIOS modules into XIP Flash (0x1000_0000..0x1040_0000) in
-// the exact section order of `internal/bios/ld/bios.ld.S` for bit-for-bit
-// static verification against `oasis32_bios_norelax`.
+// Composes all 19 BIOS modules into XIP Flash (0x1000_0000..0x1040_0000).
+// Each module colocates its own read-only data with its code.
 
 flash_cfg  @import "bios_flash.mw"
 ram        @import "bios_ram.mw"
@@ -43,45 +42,46 @@ flash @at BIOS_FLASH_BASE {
     }
     @assert boot_window::size <= BIOS_BOOT_WINDOW_SIZE, "boot_window exceeds 4 KB Boot ROM scan window"
 
-    // 4. BIOS executable code (exact link order matching CMakeLists.txt)
+    // 4. BIOS modules (code + colocated module rodata)
     @align 4
-    text {
+    modules {
         @place boot::code
+        @align 4
         @place clocks::code
+        @align 4
         @place sys::code
+        @align 4
         @place timer::code
+        @align 4
         @place leds::code
+        @align 4
         @place piezo::code
+        @align 4
         @place uart0::code
+        @align 4
         @place input::code
+        @align 4
         @place sd::code
+        @align 4
         @place sd_csd::code
+        @align 4
         @place font::code
+        @align 4
         @place video::code
+        @align 4
         @place text_drv::code
+        @align 4
         @place abi::code
+        @align 4
         @place tune::code
+        @align 4
         @place oaxf::code
+        @align 4
         @place bootloader::code
+        @align 4
         @place main::code
-    }
-
-    // 5. Read-only data (exact link order matching CMakeLists.txt)
-    @align 4
-    rodata {
-        @place input::rodata
-        @align 4
-        @place font::rodata
-        @align 4
-        @place video::rodata
-        @place abi::rodata
-        @align 4
-        @place tune::rodata
         @align 4
         @place bg::rodata
-        @place bootloader::rodata
-        @align 4
-        @place main::rodata
         @align 4
     }
 }

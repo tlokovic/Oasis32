@@ -23,7 +23,7 @@ main    @import "main.mw"
 boot_entry @at ? {
     _start:
         la      sp, scratch8::core0_stack::end
-        li      t0, BIOS_CORE0_IRQ_STACK_TOP
+        li      t0, scratch8::core0_irq_stack::end
         csrw    mscratch, t0
         j       code::bios_boot_init
 }
@@ -38,7 +38,7 @@ picobin_block @at ? {
 }
 
 code @at ? {
-    bios_boot_init:
+    bios_boot_init: {
         // 1. Bring up 12 MHz XOSC -> 126.000 MHz PLL_SYS
         call    clocks::clocks_init_126mhz
 
@@ -54,8 +54,8 @@ code @at ? {
         bne     t2, t1, wait_resets
 
         // 3. Zero-initialize the 4 KB BIOS-private USB DPRAM
-        li      t0, BIOS_DPRAM_BASE
-        li      t1, BIOS_DPRAM_BASE + BIOS_DPRAM_SIZE
+        li      t0, dpram::start
+        li      t1, dpram::end
     zero_dpram:
         sw      zero, 0(t0)
         addi    t0, t0, 4
@@ -78,4 +78,5 @@ code @at ? {
 
         // 6. Enter BIOS main
         j       main::bios_main
+    }
 }

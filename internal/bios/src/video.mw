@@ -70,7 +70,7 @@ code @at ? {
         sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
 
         li      s0, SIO_BASE
-        la      s1, rodata::core1_launch_seq
+        la      s1, core1_launch_seq
         li      s2, 0
         li      s3, 6
 
@@ -128,12 +128,12 @@ code @at ? {
         ret
 
     video_frame_count:
-        li      t0, BIOS_VSYNC_COUNT_ADDR
+        li      t0, dpram::video_sync::vsync_count
         lw      a0, 0(t0)
         ret
 
     video_wait_vsync:
-        li      t0, BIOS_VSYNC_COUNT_ADDR
+        li      t0, dpram::video_sync::vsync_count
         lw      t1, 0(t0)
     vsync_spin:
         lw      a0, 0(t0)
@@ -141,8 +141,8 @@ code @at ? {
         ret
 
     core1_video_entry:
-        la      t0, rodata::hstx_cmd_lists_flash
-        li      t1, BIOS_CORE1_CMD_LIST
+        la      t0, hstx_cmd_lists_flash
+        li      t1, scratch9::cmd_list
         li      t2, CMD_LIST_TOTAL_WORDS
     copy_cmds:
         lw      t3, 0(t0)
@@ -198,7 +198,7 @@ code @at ? {
         sw      t1, BUSCTRL_PRIORITY_OFF(t0)
 
         li      s0, DMA_BASE
-        li      s5, BIOS_CORE1_CMD_LIST
+        li      s5, scratch9::cmd_list
         addi    t1, s5, CMD_VBLANK_OFF_OFF
         li      t2, HSTX_FIFO_DATA
         li      t3, 6
@@ -218,8 +218,8 @@ code @at ? {
         li      t1, 0x3
         sw      t1, DMA_INTR_OFF(s0)
 
-        li      t0, BIOS_CORE1_OAM_LATCH
-        li      t1, BIOS_CORE1_OAM_LATCH + VIDEO_SPRITE_OAM_SIZE
+        li      t0, scratch9::oam_latch
+        li      t1, scratch9::oam_latch + VIDEO_SPRITE_OAM_SIZE
     zero_oam_latch:
         sw      zero, 0(t0)
         addi    t0, t0, 4
@@ -240,12 +240,12 @@ code @at ? {
         li      s1, 0
         li      s2, 2
         li      s3, 0
-        li      s4, BIOS_CORE1_LINE_A
+        li      s4, scratch9::line_a
         li      s6, VIDEO_FRAMEBUF_BASE
-        li      s7, BIOS_VSYNC_COUNT_ADDR
+        li      s7, dpram::video_sync::vsync_count
         li      s8, VIDEO_FONT_RAM_BASE
         li      s9, VIDEO_TEXT_BUF_BASE
-        li      s10, BIOS_CORE1_OAM_LATCH
+        li      s10, scratch9::oam_latch
         li      s11, VIDEO_SPRITE_PAT_BASE
 
         li      t1, 0x1
@@ -439,7 +439,7 @@ code @at ? {
         sw      t3, DMA_CH0_COUNT_OFF(t0)
         li      s3, 0
 
-        li      t2, (BIOS_CORE1_LINE_A ^ BIOS_CORE1_LINE_B)
+        li      t2, (scratch9::line_a ^ scratch9::line_b)
         xor     s4, s4, t2
 
         addi    s2, s2, 1
@@ -472,7 +472,7 @@ code @at ? {
         j       core1_scanline_loop
 
     core1_vblank_latch_oam:
-        li      t0, BIOS_CURSOR_STATE_ADDR
+        li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         srli    t2, t1, 16
         andi    t2, t2, 0xFF
@@ -524,15 +524,15 @@ code @at ? {
         beqz    t1, latch_live_mode
 
         li      t0, VIDEO_SPRITE_OAM_BASE
-        li      t1, BIOS_CORE1_OAM_LATCH
-        li      t2, BIOS_CORE1_OAM_LATCH + VIDEO_SPRITE_OAM_SIZE
+        li      t1, scratch9::oam_latch
+        li      t2, scratch9::oam_latch + VIDEO_SPRITE_OAM_SIZE
     latch_copy_oam:
         lw      t3, 0(t0)
         sw      t3, 0(t1)
         addi    t0, t0, 4
         addi    t1, t1, 4
         bltu    t1, t2, latch_copy_oam
-        li      s10, BIOS_CORE1_OAM_LATCH
+        li      s10, scratch9::oam_latch
 
         addi    t0, s5, CMD_BEHIND_LIST_OFF
         addi    t1, s5, CMD_FRONT_LIST_OFF
@@ -753,17 +753,15 @@ code @at ? {
     core1_trap_halt:
         wfi
         j       core1_trap_halt
-}
 
-rodata @at ? {
     @align 4
     core1_launch_seq:
         @u32 0
         @u32 0
         @u32 1
-        @u32 code::core1_trap_halt
-        @u32 BIOS_CORE1_STACK_TOP
-        @u32 code::core1_video_entry
+        @u32 core1_trap_halt
+        @u32 scratch9::core1_stack::end
+        @u32 core1_video_entry
 
     hstx_cmd_lists_flash:
         // +0x00: vblank_line_vsync_off (6 words)

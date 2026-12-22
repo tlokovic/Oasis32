@@ -87,7 +87,7 @@ code @at ? {
         li      a1, BOOT_MENU_HINT_ROW
         li      a7, TEXT_SET_CURSOR_POS
         ecall
-        la      a0, rodata::str_menu_nav_hint
+        la      a0, str_menu_nav_hint
         call    boot_text_puts
 
     boot_menu_poll:
@@ -187,7 +187,7 @@ code @at ? {
         li      a7, TEXT_PUTC
         ecall
 
-        la      t0, rodata::boot_menu_item_table
+        la      t0, boot_menu_item_table
         slli    t1, s1, 2
         add     t0, t0, t1
         lw      s2, 0(t0)
@@ -372,7 +372,7 @@ code @at ? {
         li      a7, TEXT_SET_CURSOR_POS
         ecall
 
-        la      a0, rodata::str_bios_ver_prefix
+        la      a0, str_bios_ver_prefix
         call    boot_text_puts
 
         li      a7, SYS_VERSION
@@ -520,9 +520,7 @@ code @at ? {
         lw      ra, 28(sp)
         addi    sp, sp, 32
         ret
-}
 
-rodata @at ? {
     str_bios_ver_prefix:
         @text "BIOS v\0"
     str_menu_item_0:

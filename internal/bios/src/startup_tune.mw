@@ -9,7 +9,7 @@ dev  @import "devices.mw"
 @use dev::*
 
 code @at ? {
-    play_note:
+    play_note: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
@@ -25,11 +25,11 @@ code @at ? {
         ecall
         mv      s0, a0
 
-    note_wait:
+    wait:
         li      a7, TIME_US
         ecall
         sub     t0, a0, s0
-        bltu    t0, s1, note_wait
+        bltu    t0, s1, wait
 
         li      a0, AUDIO_FREQ_OFF
         li      a7, AUDIO_TONE
@@ -40,29 +40,28 @@ code @at ? {
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
+    }
 
-    play_startup_tune:
+    play_startup_tune: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
 
-        la      s0, rodata::startup_tune_notes
-    tune_loop:
+        la      s0, startup_tune_notes
+    loop:
         lhu     a0, 0(s0)
         lhu     a1, 2(s0)
-        beqz    a1, tune_done
+        beqz    a1, done
         call    play_note
         addi    s0, s0, 4
-        j       tune_loop
-    tune_done:
+        j       loop
+    done:
         lw      s0, 8(sp)
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
-}
 
-rodata @at ? {
-    @align 4
+        @align 4
     startup_tune_notes:
         @u16  523,  90
         @u16  659,  90
@@ -70,6 +69,7 @@ rodata @at ? {
         @u16 1047, 220
         @u16  784,  90
         @u16    0,   0
+    }
 }
 
 @use code::*

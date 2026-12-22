@@ -9,22 +9,24 @@ cfg  @import "bios_config.mw"
 @use cfg::*
 
 code @at ? {
-    timer_init:
+    timer_init: {
         li      t0, TICKS_BASE
         li      t1, CFG_TICKS_CYCLES_1US
         sw      t1, TICKS_TIMER0_CYCLES_OFF(t0)
         li      t1, TICKS_CTRL_ENABLE
         sw      t1, TICKS_TIMER0_CTRL_OFF(t0)
         ret
+    }
 
-    timer_read_us:
+    timer_read_us: {
         li      t0, TIMER0_BASE
-    read_loop:
+    loop:
         lw      a1, TIMER_RAWH_OFF(t0)
         lw      a0, TIMER_RAWL_OFF(t0)
         lw      t1, TIMER_RAWH_OFF(t0)
-        bne     a1, t1, read_loop
+        bne     a1, t1, loop
         ret
+    }
 }
 
 @use code::*

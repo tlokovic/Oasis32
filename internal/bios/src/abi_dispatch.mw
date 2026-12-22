@@ -294,7 +294,7 @@ code @at ? {
         j       ecall_return
 
     ecall_os_extension:
-        li      t0, BIOS_OS_ECALL_HANDLER_ADDR
+        li      t0, dpram::misc_state::os_ecall_handler
         lw      t0, 0(t0)
         beqz    t0, os_ext_unreg
         jalr    ra, t0, 0
@@ -312,61 +312,63 @@ code @at ? {
         addi    sp, sp, 16
         mret
 
-    trap_fault:
-        li      sp, BIOS_CORE0_IRQ_STACK_TOP
+    trap_fault: {
+        li      sp, scratch8::core0_irq_stack::end
         csrr    s0, mcause
         csrr    s1, mepc
         csrr    s2, mtval
 
-        la      a0, rodata::str_bios_fault
+        la      a0, str_bios_fault
         call    uart0::uart0_puts
         mv      a0, s0
         call    trap_print_hex32
 
-        la      a0, rodata::str_fault_mepc
+        la      a0, str_fault_mepc
         call    uart0::uart0_puts
         mv      a0, s1
         call    trap_print_hex32
 
-        la      a0, rodata::str_fault_mtval
+        la      a0, str_fault_mtval
         call    uart0::uart0_puts
         mv      a0, s2
         call    trap_print_hex32
 
-        la      a0, rodata::str_fault_crlf
+        la      a0, str_fault_crlf
         call    uart0::uart0_puts
-    fault_halt:
+    halt:
         wfi
-        j       fault_halt
+        j       halt
+    }
 
-    trap_print_hex32:
+    trap_print_hex32: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
         sw      s1, 4(sp)
         mv      s0, a0
         li      s1, 28
-    hex_loop:
+    loop:
         srl     a0, s0, s1
         andi    a0, a0, 0x0F
         li      t0, 10
-        bltu    a0, t0, hex_digit
+        bltu    a0, t0, digit
         addi    a0, a0, ('A' - 10)
-        j       hex_emit
-    hex_digit:
+        j       emit
+    digit:
         addi    a0, a0, '0'
-    hex_emit:
+    emit:
         call    uart0::uart0_write
         addi    s1, s1, -4
-        bgez    s1, hex_loop
+        bgez    s1, loop
 
         lw      s1, 4(sp)
         lw      s0, 8(sp)
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
+    }
 
-    trap_meip_entry:
+    trap_meip_entry: {
         csrrw   sp, mscratch, sp
         addi    sp, sp, -64
         sw      ra,  0(sp)
@@ -386,24 +388,24 @@ code @at ? {
         sw      a6, 56(sp)
         sw      a7, 60(sp)
 
-    meip_dispatch_loop:
+    dispatch_loop:
         csrr    t0, CSR_MEINEXT
-        bltz    t0, meip_done
+        bltz    t0, done
         li      t1, (IRQ_UART1 << 2)
-        beq     t0, t1, meip_uart1
+        beq     t0, t1, uart1
         li      t1, (IRQ_TIMER0_0 << 2)
-        beq     t0, t1, meip_timer0
-        j       meip_done
+        beq     t0, t1, timer0
+        j       done
 
-    meip_uart1:
+    uart1:
         call    input::input_uart1_irq_handler
-        j       meip_dispatch_loop
+        j       dispatch_loop
 
-    meip_timer0:
+    timer0:
         call    input::input_timer0_irq_handler
-        j       meip_dispatch_loop
+        j       dispatch_loop
 
-    meip_done:
+    done:
         lw      ra,  0(sp)
         lw      t0,  4(sp)
         lw      t1,  8(sp)
@@ -423,12 +425,11 @@ code @at ? {
         addi    sp, sp, 64
         csrrw   sp, mscratch, sp
         mret
+    }
 
     trap_unhandled_irq:
         mret
-}
 
-rodata @at ? {
     str_bios_fault:
         @text "\r\n[BIOS FATAL] Unhandled sync trap: mcause=0x\0"
     str_fault_mepc:

@@ -19,7 +19,7 @@ code @at ? {
         addi    t0, t0, 4
         bltu    t0, t1, clear_loop
 
-        li      t0, BIOS_CURSOR_STATE_ADDR
+        li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         srli    t1, t1, 16
         slli    t1, t1, 16
@@ -34,7 +34,7 @@ code @at ? {
         li      t0, VIDEO_TEXT_ROWS
         bgeu    a1, t0, set_pos_inval
 
-        li      t0, BIOS_CURSOR_STATE_ADDR
+        li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         srli    t1, t1, 16
         slli    t1, t1, 16
@@ -50,7 +50,7 @@ code @at ? {
         ret
 
     text_get_cursor_pos:
-        li      t0, BIOS_CURSOR_STATE_ADDR
+        li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         andi    a0, t1, 0xFF
         srli    a1, t1, 8
@@ -66,7 +66,7 @@ code @at ? {
         slli    t3, a1, 24
         or      t2, t2, t3
 
-        li      t0, BIOS_CURSOR_STATE_ADDR
+        li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         slli    t1, t1, 16
         srli    t1, t1, 16
@@ -177,7 +177,7 @@ code @at ? {
         sw      s2, 0(sp)
 
         andi    s0, a0, 0xFF
-        li      t0, BIOS_CURSOR_STATE_ADDR
+        li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         andi    s1, t1, 0xFF
         srli    s2, t1, 8
@@ -196,7 +196,7 @@ code @at ? {
         li      t1, VIDEO_TEXT_BUF_BASE
         add     t1, t1, t0
         sb      s0, 0(t1)
-        li      t1, BIOS_TEXT_ATTR_CUR_ADDR
+        li      t1, dpram::video_sync::text_attr_cur
         lbu     t2, 0(t1)
         li      t1, VIDEO_TEXT_ATTR_BASE
         add     t1, t1, t0
@@ -233,7 +233,7 @@ code @at ? {
         addi    s2, s2, -1
 
     putc_commit:
-        li      t0, BIOS_CURSOR_STATE_ADDR
+        li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         srli    t1, t1, 16
         slli    t1, t1, 16
@@ -290,7 +290,7 @@ code @at ? {
     text_set_attr:
         andi    t0, a0, ~TEXT_ATTR_REVERSE
         bnez    t0, set_attr_inval
-        li      t0, BIOS_TEXT_ATTR_CUR_ADDR
+        li      t0, dpram::video_sync::text_attr_cur
         sw      a0, 0(t0)
         li      a0, ERR_OK
         ret
@@ -299,7 +299,7 @@ code @at ? {
         ret
 
     text_get_attr:
-        li      t0, BIOS_TEXT_ATTR_CUR_ADDR
+        li      t0, dpram::video_sync::text_attr_cur
         lw      a0, 0(t0)
         ret
 }
