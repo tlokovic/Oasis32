@@ -13,7 +13,7 @@ ram  @import "bios_ram.mw"
 @use ram::*
 
 code @at ? {
-    sys_version: {
+    @asm_fn sys_version() -> u32 {
         li      a0, BIOS_VERSION_PACKED
         ret
     }
@@ -35,7 +35,7 @@ code @at ? {
         j       halt
     }
 
-    sys_set_os_ecall_handler: {
+    @asm_fn sys_set_os_ecall_handler(handler: *void) -> i32 {
         beqz    a0, ok
 
         andi    t0, a0, 1

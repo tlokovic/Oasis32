@@ -340,7 +340,7 @@ code @at ? {
         j       halt
     }
 
-    trap_print_hex32: {
+    @asm_fn trap_print_hex32(val: u32) {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)

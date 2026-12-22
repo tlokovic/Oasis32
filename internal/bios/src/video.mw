@@ -41,7 +41,7 @@ font @import "font.mw"
 }
 
 code @at ? {
-    video_init:
+    @asm_fn video_init() {
         addi    sp, sp, -32
         sw      ra, 28(sp)
         sw      s0, 24(sp)
@@ -126,19 +126,22 @@ code @at ? {
         lw      ra, 28(sp)
         addi    sp, sp, 32
         ret
+    }
 
-    video_frame_count:
+    @asm_fn video_frame_count() -> u32 {
         li      t0, dpram::video_sync::vsync_count
         lw      a0, 0(t0)
         ret
+    }
 
-    video_wait_vsync:
+    @asm_fn video_wait_vsync() -> u32 {
         li      t0, dpram::video_sync::vsync_count
         lw      t1, 0(t0)
     vsync_spin:
         lw      a0, 0(t0)
         beq     a0, t1, vsync_spin
         ret
+    }
 
     core1_video_entry:
         la      t0, hstx_cmd_lists_flash

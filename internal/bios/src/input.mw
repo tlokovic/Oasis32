@@ -116,7 +116,7 @@ sys  @import "sys.mw"
 @assert @sizeof(HidState) == 0x1C0, "HidState layout size mismatch"
 
 code @at ? {
-    input_init: {
+    @asm_fn input_init() {
         li      t0, dpram::hid_state::start
         li      t1, MOUSE_INIT_X
         sh      t1, HID_OFF_MOUSE_X(t0)
@@ -473,7 +473,7 @@ code @at ? {
     // ------------------------------------------------------------------------
     // CSR-Guarded Ring Readers & Multi-Register ABI Handlers (Core Assembly)
     // ------------------------------------------------------------------------
-    input_kbd_try_read: {
+    @asm_fn input_kbd_try_read() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_KBD_HEAD(t0)
@@ -496,7 +496,7 @@ code @at ? {
         ret
     }
 
-    input_kbd_read: {
+    @asm_fn input_kbd_read() -> u32 {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
@@ -517,7 +517,7 @@ code @at ? {
         ret
     }
 
-    input_kbd_flush: {
+    @asm_fn input_kbd_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_KBD_HEAD(t0)
@@ -616,7 +616,7 @@ code @at ? {
         ret
     }
 
-    input_mouse_pos_flush: {
+    @asm_fn input_mouse_pos_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MPOS_HEAD(t0)
@@ -673,7 +673,7 @@ code @at ? {
         ret
     }
 
-    input_mouse_btn_flush: {
+    @asm_fn input_mouse_btn_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MBTN_HEAD(t0)
@@ -695,7 +695,7 @@ code @at ? {
         ret
     }
 
-    input_mouse_set_pos: {
+    @asm_fn input_mouse_set_pos(x: u32, y: u32) -> i32 {
         li      t0, VIDEO_WIDTH
         bgeu    a0, t0, inval
         li      t0, VIDEO_HEIGHT
@@ -714,7 +714,7 @@ code @at ? {
         ret
     }
 
-    input_kbd_set_repeat: {
+    @asm_fn input_kbd_set_repeat(delay_ms: u32, rate_ms: u32) -> i32 {
         li      t0, KBD_REPEAT_MAX_MS
         bgtu    a0, t0, inval
         bgtu    a1, t0, inval

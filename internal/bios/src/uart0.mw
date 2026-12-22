@@ -15,7 +15,7 @@ ram  @import "bios_ram.mw"
 @use ram::*
 
 code @at ? {
-    uart0_init: {
+    @asm_fn uart0_init() {
         li      t0, UART0_BASE
         sw      zero, UART_CR_OFF(t0)
 
@@ -45,7 +45,7 @@ code @at ? {
         ret
     }
 
-    uart0_read: {
+    @asm_fn uart0_read() -> u32 {
         li      t0, UART0_BASE
     spin:
         lw      t1, UART_FR_OFF(t0)
@@ -62,7 +62,7 @@ code @at ? {
         ret
     }
 
-    uart0_try_read: {
+    @asm_fn uart0_try_read() -> i32 {
         li      t0, UART0_BASE
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_RXFE_BIT
@@ -104,7 +104,7 @@ code @at ? {
         ret
     }
 
-    uart0_get_stats: {
+    @asm_fn uart0_get_stats(buf: *SerialStats) -> i32 {
         andi    t0, a0, 3
         bnez    t0, invalid
         li      t0, user_ram::start
@@ -132,7 +132,7 @@ code @at ? {
         ret
     }
 
-    uart0_reset_stats: {
+    @asm_fn uart0_reset_stats() -> i32 {
         li      t0, dpram::uart0_state::start
         sw      zero, 0(t0)
         sw      zero, 4(t0)
@@ -144,7 +144,7 @@ code @at ? {
         ret
     }
 
-    uart0_write: {
+    @asm_fn uart0_write(ch: u32) -> i32 {
         li      t0, UART0_BASE
     spin:
         lw      t1, UART_FR_OFF(t0)
@@ -160,7 +160,7 @@ code @at ? {
         ret
     }
 
-    uart0_try_write: {
+    @asm_fn uart0_try_write(ch: u32) -> i32 {
         li      t0, UART0_BASE
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_TXFF_BIT
@@ -178,7 +178,7 @@ code @at ? {
         ret
     }
 
-    uart0_puts: {
+    @asm_fn uart0_puts(s: *u8) {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)

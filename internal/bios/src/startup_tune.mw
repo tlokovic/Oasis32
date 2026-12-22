@@ -9,7 +9,7 @@ dev  @import "devices.mw"
 @use dev::*
 
 code @at ? {
-    play_note: {
+    @asm_fn play_note(freq_hz: u32, dur_ms: u32) {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)

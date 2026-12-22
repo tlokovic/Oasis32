@@ -9,7 +9,7 @@ cfg  @import "bios_config.mw"
 @use cfg::*
 
 code @at ? {
-    timer_init: {
+    @asm_fn timer_init() {
         li      t0, TICKS_BASE
         li      t1, CFG_TICKS_CYCLES_1US
         sw      t1, TICKS_TIMER0_CYCLES_OFF(t0)

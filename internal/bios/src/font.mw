@@ -6,12 +6,12 @@ bios @import "bios.mw"
 @use bios::*
 
 code @at ? {
-    font_load_default: {
+    @asm_fn font_load_default() {
         la      a0, font_cp437_8x8
         j       font_load
     }
 
-    font_load: {
+    @asm_fn font_load(src: *u32) {
         li      t0, vram::font_ram
         li      t1, vram::font_ram + @sizeof(vram::font_ram)
     loop:

@@ -15,7 +15,7 @@ cfg  @import "bios_config.mw"
 @use cfg::*
 
 code @at ? {
-    piezo_init: {
+    @asm_fn piezo_init() {
         li      t0, IO_BANK0_BASE
         li      t1, IO_FUNCSEL_PWM
         sw      t1, IO_PIEZO_CTRL_OFF(t0)
@@ -37,7 +37,7 @@ code @at ? {
         ret
     }
 
-    piezo_tone: {
+    @asm_fn piezo_tone(freq_hz: u32) -> i32 {
         beqz    a0, off
 
         li      t0, AUDIO_FREQ_MIN

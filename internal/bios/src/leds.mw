@@ -13,7 +13,7 @@ pins @import "hw/oasis32_pins.mw"
 @use pins::*
 
 code @at ? {
-    leds_init: {
+    @asm_fn leds_init() {
         li      t0, SIO_BASE
         li      t1, SIO_LED_ALL_MASK
         sw      t1, SIO_GPIO_OUT_CLR_OFF(t0)
@@ -33,7 +33,7 @@ code @at ? {
         ret
     }
 
-    led_write: {
+    @asm_fn led_write(led_id: u32, state: u32) -> i32 {
         li      t0, LED_COUNT
         bgeu    a0, t0, inval
 
@@ -54,7 +54,7 @@ code @at ? {
         ret
     }
 
-    led_read: {
+    @asm_fn led_read(led_id: u32) -> i32 {
         li      t0, LED_COUNT
         bgeu    a0, t0, inval
 
