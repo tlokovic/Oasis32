@@ -105,6 +105,18 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("lib/oafs/oafs.mw",),
         dep_bss=("lib/oafs/oafs.mw",),
     ),
+    SuiteSpec(
+        name="dos_util",
+        test_file="lib/dos/dos_util_test.mw",
+        deps=(
+            "lib/strings/strings.mw",
+            "lib/path/path.mw",
+            "lib/glob/glob_match.mw",
+            "lib/oafs/oafs.mw",
+            "lib/dos/dos_util.mw",
+        ),
+        dep_bss=("lib/oafs/oafs.mw",),
+    ),
 )
 
 

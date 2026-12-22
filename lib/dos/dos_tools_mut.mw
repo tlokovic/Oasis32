@@ -1,0 +1,1025 @@
+// ============================================================================
+// Oasis32 DOS File Tool Library — Mutating & Recursive Tools (`dos_tools_mut.mw`)
+// ============================================================================
+// Midway Plus port of:
+//   - `dos_tool_rm` (`lib/dos/src/tool_rm.S`) — Remove files / directory trees
+//   - `dos_tool_cp` (`lib/dos/src/tool_cp.S`) — Copy files & directory trees
+//   - `dos_tool_mv` (`lib/dos/src/tool_mv.S`) — Move / rename entries
+//
+// All three tools are completely stateless (zero `.data` / `.bss`), allocate
+// all scratch buffers on the stack, support multi-segment `*` wildcards via
+// `glob_walk` (mutation-safe), and use `dos_util::DosToolOps` callbacks for
+// console output, cooperative UI yielding, and busy spinner prompt overrides.
+//
+// Reference: lib/dos/include/dos_tools.h,
+//            docs/helpfiles/rm.txt, docs/helpfiles/cp.txt, docs/helpfiles/mv.txt
+// ============================================================================
+
+bios       @import "bios.mw"
+oafs       @import "oafs/oafs.mw"
+path       @import "path/path.mw"
+str        @import "strings/strings.mw"
+glob_match @import "glob/glob_match.mw"
+glob_walk  @import "glob/glob_walk.mw"
+dos_util   @import "dos/dos_util.mw"
+
+// ----------------------------------------------------------------------------
+// Recursion Limits & Internal Status Sentinels
+// ----------------------------------------------------------------------------
+@const RM_MAX_DEPTH   = 16
+@const CP_MAX_DEPTH   = 16
+@const CP_ERR_IS_DIR  = -100
+@const CP_ERR_NOT_DIR = -101
+
+code @at ? {
+    // ========================================================================
+    // Internal Helper: _rm_delete_tree(disk, dir_handle, depth, yield_fn)
+    //                  -> bios::ERR_OK or < 0
+    //
+    // Recursively deletes all entries inside `dir_handle` (leaving `dir_handle`
+    // itself empty so the caller can unlink it from its parent). Rewinds on
+    // each iteration because deleting an entry mutates the directory stream.
+    // Bounded to `RM_MAX_DEPTH` (16) nesting levels.
+    // ========================================================================
+    @fn _rm_delete_tree(
+        disk:       *oafs::OafsDisk,
+        dir_handle: *oafs::OafsFile,
+        depth:      u32,
+        yield_fn:   dos_util::YieldFn
+    ) -> i32 {
+        if depth >= RM_MAX_DEPTH {
+            return path::PATH_ERR_TOO_LONG;
+        }
+
+        let child_dir: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        loop {
+            if yield_fn != null {
+                yield_fn();
+            }
+
+            let rc: i32 = oafs::oafs_dir_rewind(dir_handle);
+            if rc < 0 {
+                return rc;
+            }
+
+            rc = oafs::oafs_dir_read(dir_handle, &name_buf[0], &info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                return bios::ERR_OK;
+            }
+            if rc < 0 {
+                return rc;
+            }
+
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                rc = oafs::oafs_file_open_lba(disk, &child_dir, info.head_lba);
+                if rc < 0 {
+                    return rc;
+                }
+                rc = _rm_delete_tree(disk, &child_dir, depth + 1, yield_fn);
+                if rc < 0 {
+                    return rc;
+                }
+            }
+
+            rc = oafs::oafs_dir_delete(dir_handle, &name_buf[0]);
+            if rc < 0 {
+                return rc;
+            }
+        }
+    }
+
+    // ========================================================================
+    // Internal Helper: _rm_delete_resolved(disk, cwd, abs_path, recursive,
+    //                                      puts_fn, yield_fn) -> 0 or 1
+    //
+    // Deletes a single normalized absolute path, enforcing "/" rejection,
+    // `-r` requirement for directories, and CWD / ancestor-of-CWD protection.
+    // Prints any error message via `puts_fn` and returns 1 on failure.
+    // ========================================================================
+    @fn _rm_delete_resolved(
+        disk:      *oafs::OafsDisk,
+        cwd:       *u8,
+        abs_path:  *u8,
+        recursive: bool,
+        puts_fn:   dos_util::PutsFn,
+        yield_fn:  dos_util::YieldFn
+    ) -> i32 {
+        // Reject "/" explicitly before ancestor check
+        if abs_path[0] != path::PATH_SEP || abs_path[1] == 0 {
+            dos_util::dos_util_print_err(bios::ERR_INVALID_ARG, puts_fn);
+            return 1;
+        }
+
+        let dir_ctx: oafs::OafsFile;
+        let file_ctx: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        // Walk to parent directory
+        let rc: i32 = dos_util::dos_util_walk_to_parent(
+            disk,
+            abs_path,
+            &dir_ctx,
+            &name_buf[0]
+        );
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Open target entry to inspect type
+        rc = oafs::oafs_dir_open(&dir_ctx, &file_ctx, &name_buf[0], &info);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            // Target is a directory
+            if !recursive {
+                puts_fn("Is a directory (use 'rm -r' or 'rmdir').\n");
+                return 1;
+            }
+
+            // Guard against removing CWD or any ancestor of CWD
+            if dos_util::dos_util_path_is_same_or_ancestor(abs_path, cwd) != 0 {
+                puts_fn("Cannot remove current directory.\n");
+                return 1;
+            }
+
+            // Empty subtree recursively before deleting directory entry
+            rc = _rm_delete_tree(disk, &file_ctx, 0, yield_fn);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        }
+
+        rc = oafs::oafs_dir_delete(&dir_ctx, &name_buf[0]);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        if yield_fn != null {
+            yield_fn();
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Public: dos_tool_rm(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   rm [-r] <path ...>
+    //
+    // Supports multi-segment `*` wildcards via `glob_walk` (mutation-safe).
+    // Fail-fast: stops immediately on the first error or unmatched wildcard.
+    // ========================================================================
+    @fn dos_tool_rm(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn: dos_util::PutsFn       = ops.puts;
+        let yield_fn: dos_util::YieldFn     = ops.yield;
+        let set_busy_fn: dos_util::SetBusyFn = ops.set_busy;
+
+        if argc < 2 {
+            puts_fn("Usage: rm [-r] <path ...>\n");
+            return 1;
+        }
+
+        let recursive: bool = false;
+        let arg_i: u32 = 1;
+
+        // Check optional -r flag in argv[1]
+        if str::str_eq(argv[1], "-r") != 0 {
+            recursive = true;
+            arg_i = 2;
+            if argc < 3 {
+                puts_fn("Usage: rm [-r] <path ...>\n");
+                return 1;
+            }
+            if set_busy_fn != null {
+                set_busy_fn("removing");
+            }
+        } else if argv[1][0] == '-' {
+            puts_fn("Usage: rm [-r] <path ...>\n");
+            return 1;
+        }
+
+        let path_buf: [u8; path::PATH_BUF_SIZE];
+        let glob_ctx: glob_walk::GlobCtx;
+
+        while arg_i < argc {
+            let raw_arg: *u8 = argv[arg_i];
+            if glob_match::glob_has_wildcard(raw_arg) == 0 {
+                // Literal argument
+                let rc: i32 = path::path_resolve(cwd, raw_arg, &path_buf[0], path::PATH_BUF_SIZE);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+                if _rm_delete_resolved(disk, cwd, &path_buf[0], recursive, puts_fn, yield_fn) != 0 {
+                    return 1;
+                }
+            } else {
+                // Wildcard argument
+                let rc: i32 = glob_walk::glob_open(&glob_ctx, disk, cwd, raw_arg);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+
+                let matched: u32 = 0;
+                loop {
+                    rc = glob_walk::glob_next(&glob_ctx, &path_buf[0], path::PATH_BUF_SIZE, null);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                    if rc == 0 {
+                        break;
+                    }
+                    matched += 1;
+                    if _rm_delete_resolved(disk, cwd, &path_buf[0], recursive, puts_fn, yield_fn) != 0 {
+                        return 1;
+                    }
+                }
+
+                // Fail if wildcard matched zero entries
+                if matched == 0 {
+                    dos_util::dos_util_print_no_matches(raw_arg, puts_fn);
+                    return 1;
+                }
+            }
+            arg_i += 1;
+        }
+
+        return 0;
+    }
+
+    // ========================================================================
+    // Internal Helper: _cp_copy_tree(disk, src_dir, dst_dir, depth, yield_fn)
+    //                  -> bios::ERR_OK, CP_ERR_*, or < 0
+    //
+    // Recursively copies all files and subdirectories from `src_dir` into
+    // `dst_dir` (merging into existing subdirectories, truncating and
+    // overwriting existing regular files, preserving FourCC file types).
+    // Bounded to `CP_MAX_DEPTH` (16) nesting levels.
+    // ========================================================================
+    @fn _cp_copy_tree(
+        disk:     *oafs::OafsDisk,
+        src_dir:  *oafs::OafsFile,
+        dst_dir:  *oafs::OafsFile,
+        depth:    u32,
+        yield_fn: dos_util::YieldFn
+    ) -> i32 {
+        if depth >= CP_MAX_DEPTH {
+            return path::PATH_ERR_TOO_LONG;
+        }
+
+        let rc: i32 = oafs::oafs_dir_rewind(src_dir);
+        if rc < 0 {
+            return rc;
+        }
+
+        let src_child: oafs::OafsFile;
+        let dst_child: oafs::OafsFile;
+        let src_info: oafs::OafsInfo;
+        let dst_info: oafs::OafsInfo;
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        loop {
+            if yield_fn != null {
+                yield_fn();
+            }
+
+            rc = oafs::oafs_dir_read(src_dir, &name_buf[0], &src_info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                return bios::ERR_OK;
+            }
+            if rc < 0 {
+                return rc;
+            }
+
+            let src_flags: u32 = src_info.flags;
+            let src_type: u32  = src_info.file_type;
+
+            rc = oafs::oafs_file_open_lba(disk, &src_child, src_info.head_lba);
+            if rc < 0 {
+                return rc;
+            }
+
+            let dst_rc: i32 = oafs::oafs_dir_open(dst_dir, &dst_child, &name_buf[0], &dst_info);
+
+            if (src_flags & oafs::OAFS_FLAG_DIR) == 0 {
+                // Regular file child
+                if dst_rc == oafs::OAFS_ERR_NOT_FOUND {
+                    rc = oafs::oafs_dir_create(dst_dir, &dst_child, &name_buf[0], 0, src_type);
+                    if rc < 0 {
+                        return rc;
+                    }
+                } else if dst_rc < 0 {
+                    return dst_rc;
+                } else {
+                    if (dst_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                        return CP_ERR_IS_DIR;
+                    }
+                    rc = oafs::oafs_file_truncate(&dst_child);
+                    if rc < 0 {
+                        return rc;
+                    }
+                    rc = oafs::oafs_dir_set_type(dst_dir, &name_buf[0], src_type);
+                    if rc < 0 {
+                        return rc;
+                    }
+                }
+
+                rc = dos_util::dos_util_copy_file(&src_child, &dst_child, yield_fn);
+                if rc < 0 {
+                    return rc;
+                }
+            } else {
+                // Subdirectory child
+                if dst_rc == oafs::OAFS_ERR_NOT_FOUND {
+                    rc = oafs::oafs_dir_create(
+                        dst_dir,
+                        &dst_child,
+                        &name_buf[0],
+                        oafs::OAFS_FLAG_DIR,
+                        oafs::OAFS_TYPE_NONE
+                    );
+                    if rc < 0 {
+                        return rc;
+                    }
+                } else if dst_rc < 0 {
+                    return dst_rc;
+                } else {
+                    if (dst_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                        return CP_ERR_NOT_DIR;
+                    }
+                }
+
+                rc = _cp_copy_tree(disk, &src_child, &dst_child, depth + 1, yield_fn);
+                if rc < 0 {
+                    return rc;
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Internal Helper: _cp_copy_resolved(disk, src_abs, dst_base_abs,
+    //                                    dst_base_is_dir, puts_fn, yield_fn)
+    //                  -> 0 or 1
+    //
+    // Copies a single resolved source path (file or directory tree) to either
+    // `dst_base_abs/<basename(src_abs)>` (when `dst_base_is_dir` is true) or
+    // directly to `dst_base_abs` (when false). Enforces self-copy and
+    // copy-directory-into-itself safety checks.
+    // ========================================================================
+    @fn _cp_copy_resolved(
+        disk:            *oafs::OafsDisk,
+        src_abs:         *u8,
+        dst_base_abs:    *u8,
+        dst_base_is_dir: bool,
+        puts_fn:         dos_util::PutsFn,
+        yield_fn:        dos_util::YieldFn
+    ) -> i32 {
+        let src_file: oafs::OafsFile;
+        let dst_dir: oafs::OafsFile;
+        let dst_file: oafs::OafsFile;
+        let src_info: oafs::OafsInfo;
+        let dst_info: oafs::OafsInfo;
+        let dst_abs: [u8; path::PATH_BUF_SIZE];
+        let leaf_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        // Open source
+        let rc: i32 = dos_util::dos_util_open_path(disk, src_abs, &src_file, &src_info);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+        let src_flags: u32 = src_info.flags;
+        let src_type: u32  = src_info.file_type;
+
+        // Compute final dst_abs
+        if dst_base_is_dir {
+            // Into-directory: reject src_abs == "/"
+            if src_abs[0] != path::PATH_SEP || src_abs[1] == 0 {
+                dos_util::dos_util_print_err(bios::ERR_INVALID_ARG, puts_fn);
+                return 1;
+            }
+            let base: *u8 = dos_util::dos_util_path_basename(src_abs);
+            rc = path::path_resolve(dst_base_abs, base, &dst_abs[0], path::PATH_BUF_SIZE);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        } else {
+            rc = str::str_copy(&dst_abs[0], dst_base_abs, path::PATH_BUF_SIZE);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        }
+
+        if (src_flags & oafs::OAFS_FLAG_DIR) == 0 {
+            // Regular file copy
+            if str::str_eq(src_abs, &dst_abs[0]) != 0 {
+                puts_fn("Source and destination are the same file.\n");
+                return 1;
+            }
+
+            rc = dos_util::dos_util_walk_to_parent(disk, &dst_abs[0], &dst_dir, &leaf_buf[0]);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+
+            rc = oafs::oafs_dir_open(&dst_dir, &dst_file, &leaf_buf[0], &dst_info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                rc = oafs::oafs_dir_create(&dst_dir, &dst_file, &leaf_buf[0], 0, src_type);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+            } else if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            } else {
+                if (dst_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                    puts_fn("Is a directory.\n");
+                    return 1;
+                }
+                rc = oafs::oafs_file_truncate(&dst_file);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+                rc = oafs::oafs_dir_set_type(&dst_dir, &leaf_buf[0], src_type);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+            }
+
+            rc = dos_util::dos_util_copy_file(&src_file, &dst_file, yield_fn);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+            return 0;
+        }
+
+        // Recursive directory copy
+        if dos_util::dos_util_path_is_same_or_ancestor(src_abs, &dst_abs[0]) != 0 {
+            puts_fn("Cannot copy a directory into itself.\n");
+            return 1;
+        }
+
+        rc = dos_util::dos_util_walk_to_parent(disk, &dst_abs[0], &dst_dir, &leaf_buf[0]);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        rc = oafs::oafs_dir_open(&dst_dir, &dst_file, &leaf_buf[0], &dst_info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            rc = oafs::oafs_dir_create(
+                &dst_dir,
+                &dst_file,
+                &leaf_buf[0],
+                oafs::OAFS_FLAG_DIR,
+                oafs::OAFS_TYPE_NONE
+            );
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        } else if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        } else {
+            if (dst_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                puts_fn("Not a directory.\n");
+                return 1;
+            }
+        }
+
+        rc = _cp_copy_tree(disk, &src_file, &dst_file, 0, yield_fn);
+        if rc == CP_ERR_IS_DIR {
+            puts_fn("Is a directory.\n");
+            return 1;
+        }
+        if rc == CP_ERR_NOT_DIR {
+            puts_fn("Not a directory.\n");
+            return 1;
+        }
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Public: dos_tool_cp(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   cp <src ...> <dst>
+    //
+    // Supports multi-segment `*` wildcards on source arguments via `glob_walk`
+    // (fail-fast on first error or unmatched wildcard; multi-match glob
+    // requires `<dst>` to be an existing directory before any copy begins).
+    // ========================================================================
+    @fn dos_tool_cp(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn: dos_util::PutsFn        = ops.puts;
+        let yield_fn: dos_util::YieldFn      = ops.yield;
+        let set_busy_fn: dos_util::SetBusyFn = ops.set_busy;
+
+        if argc < 3 {
+            puts_fn("Usage: cp <src ...> <dst>\n");
+            return 1;
+        }
+
+        // Reject leading unknown '-' flags
+        if argv[1][0] == '-' {
+            puts_fn("Usage: cp <src ...> <dst>\n");
+            return 1;
+        }
+
+        let dst_idx: u32 = argc - 1;
+        let dst_base_abs: [u8; path::PATH_BUF_SIZE];
+        let src_abs: [u8; path::PATH_BUF_SIZE];
+        let peek_buf: [u8; path::PATH_BUF_SIZE];
+        let probe_file: oafs::OafsFile;
+        let probe_info: oafs::OafsInfo;
+        let glob_ctx: glob_walk::GlobCtx;
+
+        // Resolve destination (argv[argc - 1]) into dst_base_abs
+        let rc: i32 = path::path_resolve(
+            cwd,
+            argv[dst_idx],
+            &dst_base_abs[0],
+            path::PATH_BUF_SIZE
+        );
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Probe dst_base_abs to determine if it is an existing directory
+        let dst_base_is_dir: bool = false;
+        rc = dos_util::dos_util_open_path(disk, &dst_base_abs[0], &probe_file, &probe_info);
+        if rc != oafs::OAFS_ERR_NOT_FOUND {
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+            if (probe_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                dst_base_is_dir = true;
+            }
+        }
+
+        // Multiple raw source args require an existing destination directory
+        if argc > 3 && !dst_base_is_dir {
+            puts_fn("Destination must be a directory.\n");
+            return 1;
+        }
+
+        if set_busy_fn != null {
+            set_busy_fn("copying");
+        }
+
+        let arg_i: u32 = 1;
+        while arg_i < dst_idx {
+            let raw_src: *u8 = argv[arg_i];
+            if glob_match::glob_has_wildcard(raw_src) == 0 {
+                // Literal source argument
+                rc = path::path_resolve(cwd, raw_src, &src_abs[0], path::PATH_BUF_SIZE);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+                if _cp_copy_resolved(
+                    disk,
+                    &src_abs[0],
+                    &dst_base_abs[0],
+                    dst_base_is_dir,
+                    puts_fn,
+                    yield_fn
+                ) != 0 {
+                    return 1;
+                }
+            } else {
+                // Wildcard source argument
+                rc = glob_walk::glob_open(&glob_ctx, disk, cwd, raw_src);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+
+                if !dst_base_is_dir {
+                    // If dst is NOT a directory, peek to ensure exactly 1 match before copying
+                    rc = glob_walk::glob_next(&glob_ctx, &src_abs[0], path::PATH_BUF_SIZE, null);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                    if rc == 0 {
+                        dos_util::dos_util_print_no_matches(raw_src, puts_fn);
+                        return 1;
+                    }
+
+                    rc = glob_walk::glob_next(&glob_ctx, &peek_buf[0], path::PATH_BUF_SIZE, null);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                    if rc != 0 {
+                        // 2+ matches require an existing directory destination
+                        puts_fn("Destination must be a directory.\n");
+                        return 1;
+                    }
+
+                    if _cp_copy_resolved(
+                        disk,
+                        &src_abs[0],
+                        &dst_base_abs[0],
+                        dst_base_is_dir,
+                        puts_fn,
+                        yield_fn
+                    ) != 0 {
+                        return 1;
+                    }
+                } else {
+                    // Streaming glob matches into an existing destination directory
+                    let matched: u32 = 0;
+                    loop {
+                        rc = glob_walk::glob_next(&glob_ctx, &src_abs[0], path::PATH_BUF_SIZE, null);
+                        if rc < 0 {
+                            dos_util::dos_util_print_err(rc, puts_fn);
+                            return 1;
+                        }
+                        if rc == 0 {
+                            break;
+                        }
+                        matched += 1;
+                        if _cp_copy_resolved(
+                            disk,
+                            &src_abs[0],
+                            &dst_base_abs[0],
+                            dst_base_is_dir,
+                            puts_fn,
+                            yield_fn
+                        ) != 0 {
+                            return 1;
+                        }
+                    }
+
+                    if matched == 0 {
+                        dos_util::dos_util_print_no_matches(raw_src, puts_fn);
+                        return 1;
+                    }
+                }
+            }
+            arg_i += 1;
+        }
+
+        return 0;
+    }
+
+    // ========================================================================
+    // Internal Helper: _mv_move_resolved(disk, cwd, src_abs, dst_base_abs,
+    //                                    dst_base_is_dir, puts_fn, yield_fn)
+    //                  -> 0 or 1
+    //
+    // Moves or renames a single resolved source path. Handles silent self-move
+    // no-ops, CWD / ancestor-of-CWD and move-directory-into-itself safety
+    // guards, regular-file overwrite (delete + O(1) move), and rejects
+    // overwriting an existing directory or moving a directory onto an existing
+    // entry.
+    // ========================================================================
+    @fn _mv_move_resolved(
+        disk:            *oafs::OafsDisk,
+        cwd:             *u8,
+        src_abs:         *u8,
+        dst_base_abs:    *u8,
+        dst_base_is_dir: bool,
+        puts_fn:         dos_util::PutsFn,
+        yield_fn:        dos_util::YieldFn
+    ) -> i32 {
+        let tmp_file: oafs::OafsFile;
+        let src_dir: oafs::OafsFile;
+        let dst_dir: oafs::OafsFile;
+        let src_info: oafs::OafsInfo;
+        let dst_info: oafs::OafsInfo;
+        let dst_abs: [u8; path::PATH_BUF_SIZE];
+        let src_leaf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        let dst_leaf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        // Walk to src parent (also rejects src_abs == "/")
+        let rc: i32 = dos_util::dos_util_walk_to_parent(
+            disk,
+            src_abs,
+            &src_dir,
+            &src_leaf[0]
+        );
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Verify src exists and record src_flags
+        rc = oafs::oafs_dir_open(&src_dir, &tmp_file, &src_leaf[0], &src_info);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+        let src_flags: u32 = src_info.flags;
+
+        // Self-move check #1: src_abs == dst_base_abs -> silent no-op
+        if str::str_eq(src_abs, dst_base_abs) != 0 {
+            if yield_fn != null {
+                yield_fn();
+            }
+            return 0;
+        }
+
+        // Compute final dst_abs
+        if dst_base_is_dir {
+            rc = path::path_resolve(
+                dst_base_abs,
+                &src_leaf[0],
+                &dst_abs[0],
+                path::PATH_BUF_SIZE
+            );
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+
+            // Self-move check #2 (e.g. `mv /d/f /d` -> dst_abs == /d/f)
+            if str::str_eq(src_abs, &dst_abs[0]) != 0 {
+                if yield_fn != null {
+                    yield_fn();
+                }
+                return 0;
+            }
+        } else {
+            rc = str::str_copy(&dst_abs[0], dst_base_abs, path::PATH_BUF_SIZE);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        }
+
+        // Directory safety guards: cannot move CWD/ancestor or move into self
+        if (src_flags & oafs::OAFS_FLAG_DIR) != 0 {
+            if dos_util::dos_util_path_is_same_or_ancestor(src_abs, cwd) != 0 {
+                puts_fn("Cannot move current directory.\n");
+                return 1;
+            }
+            if dos_util::dos_util_path_is_same_or_ancestor(src_abs, &dst_abs[0]) != 0 {
+                puts_fn("Cannot move a directory into itself.\n");
+                return 1;
+            }
+        }
+
+        // Walk to destination parent directory
+        rc = dos_util::dos_util_walk_to_parent(
+            disk,
+            &dst_abs[0],
+            &dst_dir,
+            &dst_leaf[0]
+        );
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Probe existing destination entry
+        rc = oafs::oafs_dir_open(&dst_dir, &tmp_file, &dst_leaf[0], &dst_info);
+        if rc != oafs::OAFS_ERR_NOT_FOUND {
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+            // Existing destination entry found
+            if (src_flags & oafs::OAFS_FLAG_DIR) != 0 {
+                dos_util::dos_util_print_err(oafs::OAFS_ERR_EXISTS, puts_fn);
+                return 1;
+            }
+            if (dst_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                puts_fn("Is a directory.\n");
+                return 1;
+            }
+            // Regular file overwriting regular file: delete destination first
+            rc = oafs::oafs_dir_delete(&dst_dir, &dst_leaf[0]);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        }
+
+        // Perform O(1) directory-entry move / rename
+        rc = oafs::oafs_dir_move(&src_dir, &src_leaf[0], &dst_dir, &dst_leaf[0]);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        if yield_fn != null {
+            yield_fn();
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Public: dos_tool_mv(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   mv <src ...> <dst>
+    //
+    // Supports multi-segment `*` wildcards on source arguments via `glob_walk`
+    // (mutation-safe O(1) moves; fail-fast on first error or unmatched
+    // wildcard; multi-match glob requires `<dst>` to be an existing directory
+    // before moving).
+    // ========================================================================
+    @fn dos_tool_mv(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn: dos_util::PutsFn   = ops.puts;
+        let yield_fn: dos_util::YieldFn = ops.yield;
+
+        if argc < 3 {
+            puts_fn("Usage: mv <src ...> <dst>\n");
+            return 1;
+        }
+
+        // Reject leading unknown '-' flags
+        if argv[1][0] == '-' {
+            puts_fn("Usage: mv <src ...> <dst>\n");
+            return 1;
+        }
+
+        let dst_idx: u32 = argc - 1;
+        let dst_base_abs: [u8; path::PATH_BUF_SIZE];
+        let src_abs: [u8; path::PATH_BUF_SIZE];
+        let peek_buf: [u8; path::PATH_BUF_SIZE];
+        let probe_file: oafs::OafsFile;
+        let probe_info: oafs::OafsInfo;
+        let glob_ctx: glob_walk::GlobCtx;
+
+        // Resolve destination (argv[argc - 1]) into dst_base_abs
+        let rc: i32 = path::path_resolve(
+            cwd,
+            argv[dst_idx],
+            &dst_base_abs[0],
+            path::PATH_BUF_SIZE
+        );
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Probe dst_base_abs to determine if it is an existing directory
+        let dst_base_is_dir: bool = false;
+        rc = dos_util::dos_util_open_path(disk, &dst_base_abs[0], &probe_file, &probe_info);
+        if rc != oafs::OAFS_ERR_NOT_FOUND {
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+            if (probe_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                dst_base_is_dir = true;
+            }
+        }
+
+        // Multiple raw source args require an existing destination directory
+        if argc > 3 && !dst_base_is_dir {
+            puts_fn("Destination must be a directory.\n");
+            return 1;
+        }
+
+        let arg_i: u32 = 1;
+        while arg_i < dst_idx {
+            let raw_src: *u8 = argv[arg_i];
+            if glob_match::glob_has_wildcard(raw_src) == 0 {
+                // Literal source argument
+                rc = path::path_resolve(cwd, raw_src, &src_abs[0], path::PATH_BUF_SIZE);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+                if _mv_move_resolved(
+                    disk,
+                    cwd,
+                    &src_abs[0],
+                    &dst_base_abs[0],
+                    dst_base_is_dir,
+                    puts_fn,
+                    yield_fn
+                ) != 0 {
+                    return 1;
+                }
+            } else {
+                // Wildcard source argument
+                rc = glob_walk::glob_open(&glob_ctx, disk, cwd, raw_src);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+
+                if !dst_base_is_dir {
+                    // If dst is NOT a directory, peek to ensure exactly 1 match before moving
+                    rc = glob_walk::glob_next(&glob_ctx, &src_abs[0], path::PATH_BUF_SIZE, null);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                    if rc == 0 {
+                        dos_util::dos_util_print_no_matches(raw_src, puts_fn);
+                        return 1;
+                    }
+
+                    rc = glob_walk::glob_next(&glob_ctx, &peek_buf[0], path::PATH_BUF_SIZE, null);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                    if rc != 0 {
+                        // 2+ matches require an existing directory destination
+                        puts_fn("Destination must be a directory.\n");
+                        return 1;
+                    }
+
+                    if _mv_move_resolved(
+                        disk,
+                        cwd,
+                        &src_abs[0],
+                        &dst_base_abs[0],
+                        dst_base_is_dir,
+                        puts_fn,
+                        yield_fn
+                    ) != 0 {
+                        return 1;
+                    }
+                } else {
+                    // Streaming glob matches into an existing destination directory
+                    let matched: u32 = 0;
+                    loop {
+                        rc = glob_walk::glob_next(&glob_ctx, &src_abs[0], path::PATH_BUF_SIZE, null);
+                        if rc < 0 {
+                            dos_util::dos_util_print_err(rc, puts_fn);
+                            return 1;
+                        }
+                        if rc == 0 {
+                            break;
+                        }
+                        matched += 1;
+                        if _mv_move_resolved(
+                            disk,
+                            cwd,
+                            &src_abs[0],
+                            &dst_base_abs[0],
+                            dst_base_is_dir,
+                            puts_fn,
+                            yield_fn
+                        ) != 0 {
+                            return 1;
+                        }
+                    }
+
+                    if matched == 0 {
+                        dos_util::dos_util_print_no_matches(raw_src, puts_fn);
+                        return 1;
+                    }
+                }
+            }
+            arg_i += 1;
+        }
+
+        return 0;
+    }
+}
+
+@use code::*

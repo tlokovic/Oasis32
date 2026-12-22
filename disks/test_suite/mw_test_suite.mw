@@ -40,11 +40,16 @@ glob_match   @import "glob/glob_match.mw"
 glob_test    @import "glob/glob_test.mw"
 oafs         @import "oafs/oafs.mw"
 oafs_ut      @import "oafs/oafs_unit_test.mw"
+dos_util     @import "dos/dos_util.mw"
+dos_util_ut  @import "dos/dos_util_test.mw"
 
-// Tier-2 destructive SD integration modules & suites (LBA-0 safety-gated)
-glob_walk    @import "glob/glob_walk.mw"
-oafs_sd_test @import "oafs/oafs_sd_test.mw"
-glob_sd_test @import "glob/glob_sd_test.mw"
+// Tier-2 / Tier-3 destructive SD & DOS integration modules & suites (LBA-0 safety-gated)
+glob_walk      @import "glob/glob_walk.mw"
+oafs_sd_test   @import "oafs/oafs_sd_test.mw"
+glob_sd_test   @import "glob/glob_sd_test.mw"
+dos_tools_b    @import "dos/dos_tools_basic.mw"
+dos_tools_m    @import "dos/dos_tools_mut.mw"
+dos_tools_test @import "dos/dos_tools_test.mw"
 
 @const TEST_SUITE_SIG_LEN = 16
 
@@ -104,6 +109,7 @@ main @at ? {
         call    tbuf_test::run
         call    glob_test::run
         call    oafs_ut::run
+        call    dos_util_ut::run
 
         // --------------------------------------------------------------------
         // Tier 2 / 3: Hardware & DOS integration tests (LBA-0 safety-gated)
@@ -132,6 +138,7 @@ main @at ? {
     run_tier2:
         call    oafs_sd_test::run
         call    glob_sd_test::run
+        call    dos_tools_test::run
         la      a0, str_all_passed
         call    th::test_puts
         j       done_green
@@ -285,11 +292,21 @@ app @at bios::user_ram::start {
     @align 4
     @place oafs_ut::code
     @align 4
+    @place dos_util::code
+    @align 4
+    @place dos_util_ut::code
+    @align 4
     @place glob_walk::code
     @align 4
     @place oafs_sd_test::code
     @align 4
     @place glob_sd_test::code
+    @align 4
+    @place dos_tools_b::code
+    @align 4
+    @place dos_tools_m::code
+    @align 4
+    @place dos_tools_test::code
     @align 4
 }
 
@@ -324,9 +341,13 @@ ram_bss @at app::end..bios::user_ram::end {
     @align 4
     @place oafs_ut::bss
     @align 4
+    @place dos_util_ut::bss
+    @align 4
     @place oafs_sd_test::bss
     @align 4
     @place glob_sd_test::bss
+    @align 4
+    @place dos_tools_test::bss
     @align 4
 }
 

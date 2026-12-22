@@ -1,0 +1,660 @@
+// ============================================================================
+// Oasis32 DOS File Tools (`dos_tools_basic.mw` + `dos_tools_mut.mw`)
+// Tier 3 Script Integration Tests (`lib/dos/dos_tools_test.mw`)
+// ============================================================================
+// Hardware-only `@at ?` suite runnable inside `mw_test_suite.mw` under the
+// LBA-0 self-boot safety gate (never linked into production targets).
+//
+// Uses unified doctest-style `.script` files under `lib/dos/tests/`:
+//   - Lines starting with `>` run the command on the rest of the line.
+//   - Lines immediately following a command are its verbatim expected output
+//     (blank lines and `#` lines inside output are hard-matched 1:1).
+//   - Only after a command's captured output is fully matched (or before the
+//     first command) are zero or more blank lines and `#` comments skipped
+//     until the next `>` command or EOF.
+//   - Non-zero exit codes append DOS's `Exited with non-zero error status <N>`
+//     line to the command's captured output and continue running the script.
+//   - Output is buffered one command at a time (`T3_CAP_BUF_SIZE = 4096 B`)
+//     and every command is invoked via `th::test_abi_call` for ILP32 ABI
+//     verification.
+//
+// Also runs Tier 3.7 (`t3_run_binary_streaming`) covering binary & streaming
+// edge cases that cannot be authored via ASCII `touch`:
+//   - `ls -l` 'x' executable indicator on a 32-byte "OAEX" file
+//   - `cat` embedded NUL-to-space sanitization ("A\0B\0C" -> "A B C\n")
+//   - `cat` >512 B multi-chunk streaming (600 B -> 601 B with trailing '\n')
+//   - `cat -o` raw multi-source output (NULs preserved, 605 B read back)
+//
+// Reference: lib/dos/src/dos_tools_test.S
+// ============================================================================
+
+bios     @import "bios.mw"
+oafs     @import "oafs/oafs.mw"
+path     @import "path/path.mw"
+str      @import "strings/strings.mw"
+th       @import "test_harness/src/test_harness.mw"
+du       @import "dos/dos_util.mw"
+dt_basic @import "dos/dos_tools_basic.mw"
+dt_mut   @import "dos/dos_tools_mut.mw"
+
+@const T3_TEST_SUPER_LBA = 2048
+@const T3_TEST_SECTORS   = 256
+@const T3_CAP_BUF_SIZE   = 4096
+@const T3_LINE_BUF_SIZE  = 256
+@const T3_MAX_ARGS       = 16
+
+// ----------------------------------------------------------------------------
+// BSS State (4 guarded buffers + disk, capture len, argv, line scratch)
+// ----------------------------------------------------------------------------
+bss @at ? {
+    t3_cap_buf  { @inst th::guarded_buf(T3_CAP_BUF_SIZE) }
+    t3_cwd      { @inst th::guarded_buf(path::PATH_BUF_SIZE) }
+    t3_line_buf { @inst th::guarded_buf(T3_LINE_BUF_SIZE) }
+    t3_tok_buf  { @inst th::guarded_buf(T3_LINE_BUF_SIZE) }
+
+    @align 4
+    t3_disk:     @fill oafs::OAFS_DISK_SIZE, 0
+    t3_cap_len:  @fill 4, 0
+    t3_argv:     @fill T3_MAX_ARGS * 4, 0
+    t3_act_line: @fill T3_LINE_BUF_SIZE, 0
+    t3_exp_line: @fill T3_LINE_BUF_SIZE, 0
+}
+
+// ----------------------------------------------------------------------------
+// Test Suite Code & Embedded Unified `.script` Files
+// ----------------------------------------------------------------------------
+code @at ? {
+    @static t3_tool_ops: du::DosToolOps = du::DosToolOps {
+        puts:     t3_capture_puts,
+        yield:    t3_noop_yield,
+        set_busy: t3_noop_set_busy,
+    }
+
+    @static bin_t3_nul_data: [u8; 5] = ['A', 0x00, 'B', 0x00, 'C']
+
+    // ABI-checked invocation of any `du::ToolImplFn` via `th::test_abi_call`.
+    @asm_fn _t3_abi_call_tool(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *du::DosToolOps,
+        func: du::ToolImplFn
+    ) -> i32 {
+        mv      t6, a5
+        j       th::test_abi_call
+    }
+
+    // Adapter matching `du::PutsFn` around `th::test_puts` for diagnostics.
+    @fn _t3_test_puts_sink(s: *u8) -> i32 {
+        th::test_puts(s);
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // Canary Init & Check Helpers (all 4 guarded BSS buffers)
+    // ------------------------------------------------------------------------
+    @fn t3_init_canaries() {
+        th::test_canary_init(bitcast(*u8, bss::t3_cap_buf::data),  T3_CAP_BUF_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::t3_cwd::data),      path::PATH_BUF_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::t3_line_buf::data), T3_LINE_BUF_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::t3_tok_buf::data),  T3_LINE_BUF_SIZE);
+    }
+
+    @fn t3_check_canaries() {
+        th::test_canary_check(bitcast(*u8, bss::t3_cap_buf::data),  T3_CAP_BUF_SIZE,   "t3_cap_buf canary");
+        th::test_canary_check(bitcast(*u8, bss::t3_cwd::data),      path::PATH_BUF_SIZE, "t3_cwd canary");
+        th::test_canary_check(bitcast(*u8, bss::t3_line_buf::data), T3_LINE_BUF_SIZE,  "t3_line_buf canary");
+        th::test_canary_check(bitcast(*u8, bss::t3_tok_buf::data),  T3_LINE_BUF_SIZE,  "t3_tok_buf canary");
+    }
+
+    // ------------------------------------------------------------------------
+    // Tool Ops Callbacks: `t3_capture_puts`, `t3_noop_yield`, `t3_noop_set_busy`
+    // ------------------------------------------------------------------------
+    @fn t3_capture_puts(cstr: *u8) -> i32 {
+        let len_p: *u32 = bitcast(*u32, bss::t3_cap_len);
+        let cur_len: u32 = *len_p;
+        let buf: *u8 = bitcast(*u8, bss::t3_cap_buf::data);
+        let max_len: u32 = T3_CAP_BUF_SIZE - 1;
+        let p: *u8 = cstr;
+
+        while *p != 0 {
+            if cur_len >= max_len {
+                th::test_fail("Tier 3: capture buffer overflow", cur_len, max_len);
+            }
+            buf[cur_len] = *p;
+            cur_len += 1;
+            p += 1;
+        }
+        buf[cur_len] = 0;
+        *len_p = cur_len;
+        return bios::ERR_OK;
+    }
+
+    @fn t3_noop_yield() -> i32 {
+        return bios::ERR_OK;
+    }
+
+    @fn t3_noop_set_busy(label: *u8) -> i32 {
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // Mismatch Failure Diagnostics (does not return)
+    // ------------------------------------------------------------------------
+    @fn t3_fail_mismatch(name: *u8, line_num: u32, exp: *u8, got: *u8) {
+        th::test_puts("\n[FAIL] Tier 3 transcript mismatch in ");
+        th::test_puts(name);
+        th::test_puts(" at line ");
+        du::dos_util_print_u32(line_num, _t3_test_puts_sink);
+        th::test_puts("\n  exp: ");
+        th::test_puts(exp);
+        th::test_puts("\n  got: ");
+        th::test_puts(got);
+        th::test_puts("\n");
+        th::test_fail(name, line_num, 0);
+    }
+
+    // ------------------------------------------------------------------------
+    // Script & Captured-Output Line Readers
+    // ------------------------------------------------------------------------
+    // Reads one line from an embedded `.script` file (stripping '\r' for CRLF
+    // compatibility). Fails fatally if line length >= dst_size.
+    // Returns 1 if a line was read (writing `*out_next`), or 0 at EOF.
+    @fn t3_next_script_line(
+        cursor:   *u8,
+        dst:      *u8,
+        dst_size: u32,
+        out_next: **u8
+    ) -> u32 {
+        if *cursor == 0 {
+            dst[0] = 0;
+            return 0;
+        }
+
+        let max_chars: u32 = dst_size - 1;
+        let count: u32 = 0;
+        let p: *u8 = cursor;
+
+        loop {
+            let c: u8 = *p;
+            if c == 0 {
+                break;
+            }
+            if c == 0x0A {
+                p += 1;                     // consume '\n'
+                break;
+            }
+            if c == 0x0D {
+                p += 1;                     // strip '\r'
+                continue;
+            }
+            if count >= max_chars {
+                th::test_fail("Tier 3: line exceeds T3_LINE_BUF_SIZE", count, max_chars);
+            }
+            dst[count] = c;
+            count += 1;
+            p += 1;
+        }
+
+        dst[count] = 0;
+        *out_next = p;
+        return 1;
+    }
+
+    // Reads one line from captured tool output (`t3_cap_buf`). Preserves '\r'
+    // verbatim (catches stray CR), reports whether '\n' was seen via
+    // `*out_had_nl`, and fails fatally if line length >= dst_size.
+    // Returns 1 if a line was read (writing `*out_next`), or 0 at EOF.
+    @fn t3_next_actual_line(
+        cursor:     *u8,
+        dst:        *u8,
+        dst_size:   u32,
+        out_next:   **u8,
+        out_had_nl: *u32
+    ) -> u32 {
+        if *cursor == 0 {
+            dst[0] = 0;
+            *out_had_nl = 0;
+            return 0;
+        }
+
+        let max_chars: u32 = dst_size - 1;
+        let count: u32 = 0;
+        let p: *u8 = cursor;
+
+        loop {
+            let c: u8 = *p;
+            if c == 0 {
+                dst[count] = 0;
+                *out_next = p;
+                *out_had_nl = 0;
+                return 1;
+            }
+            if c == 0x0A {
+                p += 1;                     // consume '\n'
+                dst[count] = 0;
+                *out_next = p;
+                *out_had_nl = 1;
+                return 1;
+            }
+            if count >= max_chars {
+                th::test_fail("Tier 3: line exceeds T3_LINE_BUF_SIZE", count, max_chars);
+            }
+            dst[count] = c;
+            count += 1;
+            p += 1;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Simple Whitespace Splitter (space and tab only, no quote handling)
+    // ------------------------------------------------------------------------
+    @fn t3_split_ws(line: *u8, tok_buf: *u8, argv_out: **u8) -> u32 {
+        let argc: u32 = 0;
+        let max_args: u32 = T3_MAX_ARGS - 1;
+        let p: *u8 = line;
+        let dst: *u8 = tok_buf;
+
+        loop {
+            while *p == 0x20 || *p == 0x09 {
+                p += 1;
+            }
+            if *p == 0 || argc >= max_args {
+                break;
+            }
+
+            argv_out[argc] = dst;
+            argc += 1;
+
+            while *p != 0 && *p != 0x20 && *p != 0x09 {
+                *dst = *p;
+                dst += 1;
+                p += 1;
+            }
+            *dst = 0;
+            dst += 1;
+        }
+
+        argv_out[argc] = null;
+        return argc;
+    }
+
+    // ------------------------------------------------------------------------
+    // Runner-Local Built-Ins: `pwd` & `cd`
+    // ------------------------------------------------------------------------
+    @fn t3_cmd_pwd(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *du::DosToolOps
+    ) -> i32 {
+        let puts_fn: du::PutsFn = ops.puts;
+        if argc != 1 {
+            puts_fn("Usage: pwd\n");
+            return 1;
+        }
+        puts_fn(cwd);
+        du::dos_util_putc(0x0A, puts_fn);
+        return 0;
+    }
+
+    @fn t3_cmd_cd(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *du::DosToolOps
+    ) -> i32 {
+        let puts_fn: du::PutsFn = ops.puts;
+        if argc > 2 {
+            puts_fn("Usage: cd [path]\n");
+            return 1;
+        }
+        if argc == 1 {
+            cwd[0] = '/';
+            cwd[1] = 0;
+            return 0;
+        }
+
+        let tmp_path: [u8; path::PATH_BUF_SIZE];
+        let tmp_file: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+
+        let rc: i32 = path::path_resolve(cwd, argv[1], &tmp_path[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            du::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        rc = du::dos_util_open_path(disk, &tmp_path[0], &tmp_file, &info);
+        if rc < 0 {
+            du::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            puts_fn("Not a directory.\n");
+            return 1;
+        }
+
+        str::str_copy(cwd, &tmp_path[0], path::PATH_BUF_SIZE);
+        return 0;
+    }
+
+    // ------------------------------------------------------------------------
+    // Command Dispatch Lookup
+    // ------------------------------------------------------------------------
+    @fn t3_lookup_cmd(cmd_name: *u8) -> du::ToolImplFn {
+        if str::str_eq(cmd_name, "ls") != 0    { return dt_basic::dos_tool_ls; }
+        if str::str_eq(cmd_name, "rm") != 0    { return dt_mut::dos_tool_rm; }
+        if str::str_eq(cmd_name, "mkdir") != 0 { return dt_basic::dos_tool_mkdir; }
+        if str::str_eq(cmd_name, "rmdir") != 0 { return dt_basic::dos_tool_rmdir; }
+        if str::str_eq(cmd_name, "cat") != 0   { return dt_basic::dos_tool_cat; }
+        if str::str_eq(cmd_name, "touch") != 0 { return dt_basic::dos_tool_touch; }
+        if str::str_eq(cmd_name, "cp") != 0    { return dt_mut::dos_tool_cp; }
+        if str::str_eq(cmd_name, "mv") != 0    { return dt_mut::dos_tool_mv; }
+        if str::str_eq(cmd_name, "cd") != 0    { return t3_cmd_cd; }
+        if str::str_eq(cmd_name, "pwd") != 0   { return t3_cmd_pwd; }
+        return null;
+    }
+
+    // ------------------------------------------------------------------------
+    // Script Runner: `t3_run_case(name, script)`
+    // ------------------------------------------------------------------------
+    @fn t3_run_case(name: *u8, script: *u8) {
+        t3_init_canaries();
+
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, bss::t3_disk);
+        let cwd: *u8              = bitcast(*u8, bss::t3_cwd::data);
+        let cap_buf: *u8          = bitcast(*u8, bss::t3_cap_buf::data);
+        let cap_len_p: *u32       = bitcast(*u32, bss::t3_cap_len);
+        let line_buf: *u8         = bitcast(*u8, bss::t3_line_buf::data);
+        let tok_buf: *u8          = bitcast(*u8, bss::t3_tok_buf::data);
+        let argv: **u8            = bitcast(**u8, bss::t3_argv);
+        let act_line: *u8         = bitcast(*u8, bss::t3_act_line);
+        let exp_line: *u8         = bitcast(*u8, bss::t3_exp_line);
+
+        // Format a fresh 256-sector OAFS volume at LBA 2048
+        let rc: i32 = oafs::oafs_disk_format(disk, T3_TEST_SUPER_LBA, T3_TEST_SECTORS, "T3TEST");
+        th::assert_eq_i32(rc, bios::ERR_OK, "Tier 3: oafs_disk_format failed");
+
+        // Reset cwd = "/"
+        cwd[0] = '/';
+        cwd[1] = 0;
+
+        let cur: *u8 = script;
+        let line_num: u32 = 0;
+
+        // Inter-command loop: skip blank / '#' lines until next '>' command or EOF
+        loop {
+            let next_cur: *u8 = null;
+            if t3_next_script_line(cur, line_buf, T3_LINE_BUF_SIZE, &next_cur) == 0 {
+                break;
+            }
+            cur = next_cur;
+            line_num += 1;
+
+            if line_buf[0] != '>' {
+                // Allow blank lines or '#' comment lines between commands
+                let p: *u8 = line_buf;
+                while *p == 0x20 || *p == 0x09 {
+                    p += 1;
+                }
+                if *p == 0 || *p == '#' {
+                    continue;
+                }
+                t3_fail_mismatch(name, line_num, line_buf, "<no more output>");
+            }
+
+            // Execute command (`line_buf + 1`), capturing output into `t3_cap_buf`
+            *cap_len_p = 0;
+            cap_buf[0] = 0;
+
+            let argc: u32 = t3_split_ws(line_buf + 1, tok_buf, argv);
+            if argc == 0 {
+                continue;
+            }
+
+            let handler: du::ToolImplFn = t3_lookup_cmd(argv[0]);
+            if handler == null {
+                th::test_fail("Tier 3: unknown command in script", line_num, 0);
+            }
+
+            let exit_rc: i32 = _t3_abi_call_tool(disk, cwd, argc, argv, &t3_tool_ops, handler);
+            if exit_rc != 0 {
+                // Non-zero exit status: emit DOS's message into capture buffer
+                t3_capture_puts("Exited with non-zero error status ");
+                let abs_rc: u32 = 0;
+                if exit_rc < 0 {
+                    du::dos_util_putc('-', t3_capture_puts);
+                    abs_rc = bitcast(u32, 0 - exit_rc);
+                } else {
+                    abs_rc = bitcast(u32, exit_rc);
+                }
+                du::dos_util_print_u32(abs_rc, t3_capture_puts);
+                t3_capture_puts("\n");
+            }
+
+            // Strict line-by-line verification of this command's captured output
+            let act_cur: *u8 = cap_buf;
+            loop {
+                let next_act: *u8 = null;
+                let had_nl: u32 = 0;
+                if t3_next_actual_line(act_cur, act_line, T3_LINE_BUF_SIZE, &next_act, &had_nl) == 0 {
+                    break;
+                }
+                act_cur = next_act;
+
+                // Every non-empty tool output line must end with '\n'
+                if had_nl == 0 {
+                    t3_fail_mismatch(name, line_num, "<trailing newline>", act_line);
+                }
+
+                // Read next script line verbatim (hard-matches blank & '#' lines)
+                if t3_next_script_line(cur, exp_line, T3_LINE_BUF_SIZE, &next_cur) == 0 {
+                    line_num += 1;
+                    t3_fail_mismatch(name, line_num, "<EOF>", act_line);
+                }
+                cur = next_cur;
+                line_num += 1;
+
+                if str::str_eq(act_line, exp_line) == 0 {
+                    t3_fail_mismatch(name, line_num, exp_line, act_line);
+                }
+            }
+        }
+
+        t3_check_canaries();
+        th::test_pass(name);
+    }
+
+    // ------------------------------------------------------------------------
+    // Tier 3.7: Binary & Streaming Edge Cases
+    // ------------------------------------------------------------------------
+    @fn t3_run_binary_streaming() {
+        let root_file: oafs::OafsFile;
+        let tmp_file:  oafs::OafsFile;
+
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, bss::t3_disk);
+        let cwd: *u8              = bitcast(*u8, bss::t3_cwd::data);
+        let cap_buf: *u8          = bitcast(*u8, bss::t3_cap_buf::data);
+        let cap_len_p: *u32       = bitcast(*u32, bss::t3_cap_len);
+        let argv: **u8            = bitcast(**u8, bss::t3_argv);
+
+        t3_init_canaries();
+
+        let rc: i32 = oafs::oafs_disk_format(disk, T3_TEST_SUPER_LBA, T3_TEST_SECTORS, "T3TEST");
+        th::assert_eq_i32(rc, bios::ERR_OK, "Tier 3: oafs_disk_format failed");
+
+        cwd[0] = '/';
+        cwd[1] = 0;
+
+        rc = oafs::oafs_file_open_root(disk, &root_file);
+        th::assert_eq_i32(rc, bios::ERR_OK, "T3.7 open root");
+
+        // 1. Create /prog with 32-byte "OAEX" magic header
+        rc = oafs::oafs_dir_create(&root_file, &tmp_file, "prog", 0, oafs::OAFS_TYPE_BIN);
+        th::assert_eq_i32(rc, bios::ERR_OK, "T3.7 create prog");
+
+        th::test_memzero(cap_buf, 32);
+        let hdr_w: *u32 = bitcast(*u32, cap_buf);
+        hdr_w[0] = du::DOS_EXE_HEADER_MAGIC;
+        rc = oafs::oafs_file_write(&tmp_file, cap_buf, 32);
+        th::assert_eq_i32(rc, 32, "T3.7 write prog");
+
+        // Run `ls -l /prog` and assert 'x' executable indicator
+        *cap_len_p = 0;
+        cap_buf[0] = 0;
+        argv[0] = "ls";
+        argv[1] = "-l";
+        argv[2] = "/prog";
+        argv[3] = null;
+        rc = _t3_abi_call_tool(disk, cwd, 3, argv, &t3_tool_ops, dt_basic::dos_tool_ls);
+        th::assert_eq_i32(rc, 0, "T3.7 ls -l /prog rc");
+        th::test_assert_streq(cap_buf, "x         32  prog\n", "T3.7 ls -l /prog 'x'");
+
+        // 2. Create /nul.bin with "A\0B\0C" (5 B) -> `cat` turns NULs to spaces
+        rc = oafs::oafs_dir_create(&root_file, &tmp_file, "nul.bin", 0, oafs::OAFS_TYPE_BIN);
+        th::assert_eq_i32(rc, bios::ERR_OK, "T3.7 create nul.bin");
+        rc = oafs::oafs_file_write(&tmp_file, &bin_t3_nul_data[0], 5);
+        th::assert_eq_i32(rc, 5, "T3.7 write nul.bin");
+
+        *cap_len_p = 0;
+        cap_buf[0] = 0;
+        argv[0] = "cat";
+        argv[1] = "/nul.bin";
+        argv[2] = null;
+        rc = _t3_abi_call_tool(disk, cwd, 2, argv, &t3_tool_ops, dt_basic::dos_tool_cat);
+        th::assert_eq_i32(rc, 0, "T3.7 cat /nul.bin rc");
+        th::test_assert_streq(cap_buf, "A B C\n", "T3.7 cat /nul.bin out");
+
+        // 3. Create /big.txt with 600 B (512*'A' + 87*'B' + 'Z') -> multi-chunk cat
+        rc = oafs::oafs_dir_create(&root_file, &tmp_file, "big.txt", 0, oafs::OAFS_TYPE_TEXT);
+        th::assert_eq_i32(rc, bios::ERR_OK, "T3.7 create big.txt");
+
+        for let i: u32 = 0; i < 512; i += 1 {
+            cap_buf[i] = 'A';
+        }
+        for let i: u32 = 512; i < 599; i += 1 {
+            cap_buf[i] = 'B';
+        }
+        cap_buf[599] = 'Z';
+
+        rc = oafs::oafs_file_write(&tmp_file, cap_buf, 600);
+        th::assert_eq_i32(rc, 600, "T3.7 write big.txt");
+
+        *cap_len_p = 0;
+        cap_buf[0] = 0;
+        argv[0] = "cat";
+        argv[1] = "/big.txt";
+        argv[2] = null;
+        rc = _t3_abi_call_tool(disk, cwd, 2, argv, &t3_tool_ops, dt_basic::dos_tool_cat);
+        th::assert_eq_i32(rc, 0, "T3.7 cat /big.txt rc");
+        th::assert_eq_u32(*cap_len_p, 601, "T3.7 cat /big.txt len==601");
+        th::assert_eq_u32(zext(u32, cap_buf[0]),   'A',  "T3.7 cat /big.txt [0]");
+        th::assert_eq_u32(zext(u32, cap_buf[511]), 'A',  "T3.7 cat /big.txt [511]");
+        th::assert_eq_u32(zext(u32, cap_buf[512]), 'B',  "T3.7 cat /big.txt [512]");
+        th::assert_eq_u32(zext(u32, cap_buf[599]), 'Z',  "T3.7 cat /big.txt [599]");
+        th::assert_eq_u32(zext(u32, cap_buf[600]), 0x0A, "T3.7 cat /big.txt [600]==nl");
+
+        // 4. `cat -o /cat2.bin /big.txt /nul.bin` -> raw 605 B (NULs preserved,
+        //    multi-chunk source followed by a second source)
+        *cap_len_p = 0;
+        cap_buf[0] = 0;
+        argv[0] = "cat";
+        argv[1] = "-o";
+        argv[2] = "/cat2.bin";
+        argv[3] = "/big.txt";
+        argv[4] = "/nul.bin";
+        argv[5] = null;
+        rc = _t3_abi_call_tool(disk, cwd, 5, argv, &t3_tool_ops, dt_basic::dos_tool_cat);
+        th::assert_eq_i32(rc, 0, "T3.7 cat -o /cat2.bin rc");
+        th::assert_eq_u32(*cap_len_p, 0, "T3.7 cat -o prints nothing");
+
+        // Read /cat2.bin back raw into t3_cap_buf
+        rc = du::dos_util_open_path(disk, "/cat2.bin", &tmp_file, null);
+        th::assert_eq_i32(rc, bios::ERR_OK, "T3.7 open /cat2.bin");
+
+        let total: u32 = 0;
+        while total < (T3_CAP_BUF_SIZE - 512) {
+            let n: i32 = oafs::oafs_file_read(&tmp_file, cap_buf + total, 512);
+            if n <= 0 {
+                break;
+            }
+            total += bitcast(u32, n);
+        }
+        th::assert_eq_u32(total, 605, "T3.7 /cat2.bin len==605");
+        th::assert_eq_u32(zext(u32, cap_buf[599]), 'Z',  "T3.7 /cat2.bin [599]=='Z'");
+        th::assert_eq_u32(zext(u32, cap_buf[600]), 'A',  "T3.7 /cat2.bin [600]=='A'");
+        th::assert_eq_u32(zext(u32, cap_buf[601]), 0x00, "T3.7 /cat2.bin [601]==NUL");
+        th::assert_eq_u32(zext(u32, cap_buf[603]), 0x00, "T3.7 /cat2.bin [603]==NUL");
+        th::assert_eq_u32(zext(u32, cap_buf[604]), 'C',  "T3.7 /cat2.bin [604]=='C'");
+
+        t3_check_canaries();
+        th::test_pass("Tier 3.7: ls -l 'x' OAEX, cat NUL-to-space, >512B, raw cat -o");
+    }
+
+    // ------------------------------------------------------------------------
+    // Public Entry Point: `run()`
+    // ------------------------------------------------------------------------
+    @fn run() {
+        t3_run_case(
+            "Tier 3.1: basic files, dirs, touch, cat, ls, cd/pwd, rm/rmdir",
+            bitcast(*u8, script_01_basic)
+        );
+        t3_run_case(
+            "Tier 3.2: cp & mv (same-dir, into-dir, cross-dir, overwrite)",
+            bitcast(*u8, script_02_cp_mv)
+        );
+        t3_run_case(
+            "Tier 3.3: error paths, guards, and non-zero exit statuses",
+            bitcast(*u8, script_03_errors)
+        );
+        t3_run_case(
+            "Tier 3.4: recursive rm -r, cp, O(1) mv, multi-arg fail-fast",
+            bitcast(*u8, script_04_rec_multi)
+        );
+        t3_run_case(
+            "Tier 3.5: multi-segment '*' wildcard globbing (ls, rm, cp, mv)",
+            bitcast(*u8, script_05_glob)
+        );
+        t3_run_case(
+            "Tier 3.6: multi-arg cat, -o / -a file output, wildcards, guards",
+            bitcast(*u8, script_06_cat)
+        );
+        t3_run_binary_streaming();
+    }
+
+    // ------------------------------------------------------------------------
+    // Embedded Unified `.script` Files (NUL-terminated)
+    // ------------------------------------------------------------------------
+    script_01_basic:
+        @incbin "tests/01_basic.script"
+        @u8 0
+
+    script_02_cp_mv:
+        @incbin "tests/02_cp_mv.script"
+        @u8 0
+
+    script_03_errors:
+        @incbin "tests/03_errors.script"
+        @u8 0
+
+    script_04_rec_multi:
+        @incbin "tests/04_recursive_multi.script"
+        @u8 0
+
+    script_05_glob:
+        @incbin "tests/05_glob.script"
+        @u8 0
+
+    script_06_cat:
+        @incbin "tests/06_cat.script"
+        @u8 0
+
+    @align 4
+}
+
+@use code::run

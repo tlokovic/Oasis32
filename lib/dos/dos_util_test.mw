@@ -1,0 +1,469 @@
+// ============================================================================
+// Oasis32 DOS Utility Library (`dos_util.mw`) — Tier 1 Pure Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite.oasis32-boot`).
+//
+// Mirrors all test cases from `lib/dos/src/dos_util_test.S` plus sink-based
+// `dos_util_print_u32` / `dos_util_putc` / `dos_util_print_err` /
+// `dos_util_print_no_matches` coverage:
+//   1. dos_util_err_str
+//   2. dos_util_print_u32 (+ dos_util_putc, dos_util_print_err, dos_util_print_no_matches)
+//   3. dos_util_path_basename
+//   4. dos_util_path_is_same_or_ancestor
+//   5. dos_util_path_same_parent
+//   6. dos_validate_img_header (boot image "OA32" & DOS exe "OAEX")
+//   7. dos_cmdq_pop_line
+//   8. dos_argv_pack
+//   9. dos_cmdq_split_semi
+// ============================================================================
+
+bios @import "bios.mw"
+dos  @import "dos.mw"
+oa32 @import "oa32.mw"
+oaex @import "oaex.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+glob @import "glob/glob_match.mw"
+th   @import "test_harness/src/test_harness.mw"
+du   @import "dos/dos_util.mw"
+
+bss @at ? {
+    dos_ut_hdr {
+        @inst th::guarded_buf(oa32::BOOT_HEADER_SIZE)
+    }
+    dos_ut_cmdq {
+        @inst th::guarded_buf(16)
+    }
+    dos_ut_split {
+        @inst th::guarded_buf(128)
+    }
+    dos_ut_argv_arena {
+        @inst th::guarded_buf(512)
+    }
+    dos_ut_sink {
+        @inst th::guarded_buf(64)
+    }
+    @align 4
+    dos_ut_sink_len:  @fill 4, 0
+    dos_ut_src_ptrs:  @fill 32, 0
+    dos_ut_long_arg:  @fill 256, 0
+}
+
+code @at ? {
+    // Non-NUL-terminated byte vectors for `dos_cmdq_pop_line`
+    @static raw_cq_ws_only: [u8; 9]  = [' ', ' ', 0x0A, 0x09, 0x0D, 0x0A, ' ', ' ', ' ']
+    @static raw_cq_multi:   [u8; 18] = [
+        ' ', 0x0A, 0x0A, 'l', 's', ' ', '-', 'l', 0x0D, 0x0A,
+        ' ', ' ', 0x0A, 'c', 'a', 't', ' ', 'x'
+    ]
+    @static raw_cq_15:      [u8; 15] = [
+        '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '1', '2', '3', '4', '5'
+    ]
+    @static raw_cq_16:      [u8; 16] = [
+        '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '1', '2', '3', '4', '5', '6'
+    ]
+
+    // In-memory `PutsFn` sink for testing `dos_util_print_u32` and friends
+    @fn sink_reset() {
+        let len_p: *u32 = bitcast(*u32, bss::dos_ut_sink_len);
+        let buf: *u8 = bitcast(*u8, bss::dos_ut_sink::data);
+        *len_p = 0;
+        buf[0] = 0;
+    }
+
+    @fn sink_puts(s: *u8) -> i32 {
+        let len_p: *u32 = bitcast(*u32, bss::dos_ut_sink_len);
+        let buf: *u8 = bitcast(*u8, bss::dos_ut_sink::data);
+        let n: u32 = *len_p;
+        let p: *u8 = s;
+        while *p != 0 && n < 63 {
+            buf[n] = *p;
+            n += 1;
+            p += 1;
+        }
+        buf[n] = 0;
+        *len_p = n;
+        return bios::ERR_OK;
+    }
+
+    @fn run() {
+        // ====================================================================
+        // 1. dos_util_err_str
+        // ====================================================================
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NOT_FOUND),  "Not found.\n",                 "dos_util_err_str(NOT_FOUND)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_EXISTS),     "Already exists.\n",            "dos_util_err_str(EXISTS)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NO_SPACE),   "Disk full.\n",                 "dos_util_err_str(NO_SPACE)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NOT_EMPTY),  "Directory not empty.\n",       "dos_util_err_str(NOT_EMPTY)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_CORRUPT),    "Filesystem corrupt.\n",        "dos_util_err_str(CORRUPT)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_READ_ONLY),  "Volume is read-only.\n",       "dos_util_err_str(READ_ONLY)");
+        th::test_assert_streq(du::dos_util_err_str(bios::ERR_NO_DEVICE),       "No disk inserted.\n",          "dos_util_err_str(NO_DEVICE)");
+        th::test_assert_streq(du::dos_util_err_str(bios::ERR_IO),              "Disk I/O error.\n",            "dos_util_err_str(ERR_IO)");
+        th::test_assert_streq(du::dos_util_err_str(path::PATH_ERR_TOO_LONG),   "Path or name too long.\n",     "dos_util_err_str(TOO_LONG)");
+        // Note: OAFS_ERR_NOT_OAFS (-16) shares numeric code with PATH_ERR_TOO_LONG
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NOT_OAFS),   "Path or name too long.\n",     "dos_util_err_str(NOT_OAFS=-16)");
+        th::test_assert_streq(du::dos_util_err_str(glob::GLOB_ERR_TOO_MANY_WILDCARDS), "Too many wildcards (max 4).\n", "dos_util_err_str(TOO_MANY_WC)");
+        th::test_assert_streq(du::dos_util_err_str(bios::ERR_INVALID_ARG),     "Invalid path or argument.\n",  "dos_util_err_str(INVALID_ARG)");
+        th::test_assert_streq(du::dos_util_err_str(-999),                      "Invalid path or argument.\n",  "dos_util_err_str(unknown)");
+
+        // ====================================================================
+        // 2. dos_util_print_u32 (+ dos_util_putc, print_err, print_no_matches)
+        // ====================================================================
+        let sink_buf: *u8 = bitcast(*u8, bss::dos_ut_sink::data);
+        th::test_canary_init(sink_buf, 64);
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_u32(0, sink_puts), bios::ERR_OK, "print_u32(0) rc");
+        th::test_assert_streq(sink_buf, "0", "print_u32(0) str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_u32(42, sink_puts), bios::ERR_OK, "print_u32(42) rc");
+        th::test_assert_streq(sink_buf, "42", "print_u32(42) str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_u32(4294967295, sink_puts), bios::ERR_OK, "print_u32(MAX) rc");
+        th::test_assert_streq(sink_buf, "4294967295", "print_u32(MAX) str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_putc('Z', sink_puts), bios::ERR_OK, "putc('Z') rc");
+        th::test_assert_streq(sink_buf, "Z", "putc('Z') str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_err(oafs::OAFS_ERR_NO_SPACE, sink_puts), bios::ERR_OK, "print_err rc");
+        th::test_assert_streq(sink_buf, "Disk full.\n", "print_err str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_no_matches("*.txt", sink_puts), bios::ERR_OK, "print_no_matches rc");
+        th::test_assert_streq(sink_buf, "No matches found for '*.txt'\n", "print_no_matches str");
+
+        th::test_canary_check(sink_buf, 64, "sink: canary");
+
+        // ====================================================================
+        // 3. dos_util_path_basename
+        // ====================================================================
+        th::test_assert_streq(du::dos_util_path_basename("/"),           "",      "dos_util_path_basename(/)");
+        th::test_assert_streq(du::dos_util_path_basename("/foo"),        "foo",   "dos_util_path_basename(/foo)");
+        th::test_assert_streq(du::dos_util_path_basename("/a/b/c.txt"),  "c.txt", "dos_util_path_basename(/a/b/c.txt)");
+
+        // ====================================================================
+        // 4. dos_util_path_is_same_or_ancestor
+        // ====================================================================
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/",    "/"),           1, "dos_util_path_is_same_or_ancestor(/,/)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/",    "/a/b"),        1, "dos_util_path_is_same_or_ancestor(/,/a/b)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/a"),          1, "dos_util_path_is_same_or_ancestor(/a,/a)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/a/b"),        1, "dos_util_path_is_same_or_ancestor(/a,/a/b)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/a/b/c.txt"),  1, "dos_util_path_is_same_or_ancestor(/a,/a/b/c.txt)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/ab"),         0, "dos_util_path_is_same_or_ancestor(/a,/ab)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a/b", "/a"),          0, "dos_util_path_is_same_or_ancestor(/a/b,/a)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/"),           0, "dos_util_path_is_same_or_ancestor(/a,/)");
+
+        // ====================================================================
+        // 5. dos_util_path_same_parent
+        // ====================================================================
+        th::assert_eq_u32(du::dos_util_path_same_parent("/a",      "/foo"),    1, "dos_util_path_same_parent(/a,/foo)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/dir/a",  "/dir/b"),  1, "dos_util_path_same_parent(/dir/a,/dir/b)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/dir/a",  "/a"),      0, "dos_util_path_same_parent(/dir/a,/a)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/dir1/a", "/dir2/a"), 0, "dos_util_path_same_parent(/dir1/a,/dir2/a)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/d/a",    "/dd/a"),   0, "dos_util_path_same_parent(/d/a,/dd/a)");
+
+        // ====================================================================
+        // 6. dos_validate_img_header (boot image "OA32" & DOS exe "OAEX")
+        // ====================================================================
+        let hdr_raw: *u8 = bitcast(*u8, bss::dos_ut_hdr::data);
+        let hdr: *u32 = bitcast(*u32, hdr_raw);
+        let info: du::DosImgHdrInfo;
+        th::test_canary_init(hdr_raw, oa32::BOOT_HEADER_SIZE);
+
+        // 6.1 Valid boot image (exact size) + verify out_info outputs
+        th::test_memzero(hdr_raw, oa32::BOOT_HEADER_SIZE);
+        hdr[0] = oa32::BOOT_HEADER_MAGIC;
+        hdr[1] = bios::user_ram::start;
+        hdr[2] = bios::user_ram::start + 4;
+        hdr[3] = 128;
+        hdr[4] = 0x1234_5678;
+
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_OK, "img_hdr: boot ok");
+        th::assert_eq_u32(info.load_addr,    bios::user_ram::start,     "img_hdr: boot load_addr");
+        th::assert_eq_u32(info.entry_addr,   bios::user_ram::start + 4, "img_hdr: boot entry_addr");
+        th::assert_eq_u32(info.payload_size, 128,                       "img_hdr: boot payload_sz");
+        th::assert_eq_u32(info.crc32,        0x1234_5678,               "img_hdr: boot crc32");
+
+        // 6.2 Valid bundled boot image (file_size > 32 + payload_size), nullable out_info
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128 + 4096, 0, null), du::DOS_IMG_HDR_OK, "img_hdr: boot bundle");
+
+        // 6.2b Boot image non-zero reserved bytes (offsets 20..31) accepted
+        hdr[5] = 0xDEAD_BEEF;
+        hdr[6] = 0xDEAD_BEEF;
+        hdr[7] = 0xDEAD_BEEF;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_OK, "img_hdr: boot reserved");
+        hdr[5] = 0;
+        hdr[6] = 0;
+        hdr[7] = 0;
+
+        // 6.3 Boot image wrong magic ("OAEX") -> DOS_IMG_HDR_BAD_MAGIC
+        hdr[0] = du::DOS_EXE_HEADER_MAGIC;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_MAGIC, "img_hdr: boot bad magic");
+        hdr[0] = oa32::BOOT_HEADER_MAGIC;
+
+        // 6.4 Boot image payload_size == 0 / file_size == 32 -> BAD_SIZE
+        hdr[3] = 0;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: boot sz 0");
+
+        hdr[3] = 128;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE, 0, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: boot fs 32");
+
+        // 6.5 Boot image 32-bit wrap-around -> BAD_SIZE
+        hdr[3] = 0xFFFF_FFE0;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, 64, 0, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: boot wrap 0xFFFFFFE0");
+
+        hdr[3] = 0xFFFF_FFFF;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, 0xFFFF_FFFF, 0, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: boot wrap 0xFFFFFFFF");
+
+        // 6.6 Boot image load_addr out of range -> BAD_RANGE
+        hdr[3] = 128;
+        hdr[1] = bios::user_ram::start - 4;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: boot range lo");
+
+        hdr[1] = bios::user_ram::end - 64;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: boot range hi");
+
+        // 6.7 Boot image entry_addr odd / == USER_STACK_TOP -> BAD_ENTRY
+        hdr[1] = bios::user_ram::start;
+        hdr[2] = bios::user_ram::start + 1;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: boot entry odd");
+
+        hdr[2] = bios::user_ram::end;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: boot entry hi");
+
+        // 6.8 Valid DOS executable ("OAEX", exact size) + verify all out_info fields
+        th::test_memzero(hdr_raw, oa32::BOOT_HEADER_SIZE);
+        hdr[0] = du::DOS_EXE_HEADER_MAGIC;
+        hdr[1] = dos::EXE_RAM_BASE;
+        hdr[2] = dos::EXE_RAM_BASE + 8;
+        hdr[3] = 256;
+        hdr[4] = 0x89AB_CDEF;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_OK, "img_hdr: exe ok");
+        th::assert_eq_u32(info.load_addr,    dos::EXE_RAM_BASE,     "img_hdr: exe load_addr");
+        th::assert_eq_u32(info.entry_addr,   dos::EXE_RAM_BASE + 8, "img_hdr: exe entry_addr");
+        th::assert_eq_u32(info.payload_size, 256,                   "img_hdr: exe payload_sz");
+        th::assert_eq_u32(info.crc32,        0x89AB_CDEF,           "img_hdr: exe crc32");
+
+        // 6.8b DOS exe non-zero reserved bytes (offsets 20..31) accepted
+        hdr[5] = 0xCAFE_BABE;
+        hdr[6] = 0xCAFE_BABE;
+        hdr[7] = 0xCAFE_BABE;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_OK, "img_hdr: exe reserved");
+        hdr[5] = 0;
+        hdr[6] = 0;
+        hdr[7] = 0;
+
+        // 6.9 DOS exe wrong magic ("OA32") -> BAD_MAGIC
+        hdr[0] = oa32::BOOT_HEADER_MAGIC;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_MAGIC, "img_hdr: exe bad magic");
+        hdr[0] = du::DOS_EXE_HEADER_MAGIC;
+
+        // 6.10 DOS exe trailing bytes allowed (file_size > 32 + payload_size) -> OK
+        hdr[3] = 256;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 257, 1, &info), du::DOS_IMG_HDR_OK, "img_hdr: exe trailing +1B");
+        th::assert_eq_u32(info.payload_size, 256, "img_hdr: exe trailing payload_sz");
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256 + 4096, 1, &info), du::DOS_IMG_HDR_OK, "img_hdr: exe trailing +4KB");
+
+        // 6.10b DOS exe bad sizes: payload_size==0, truncated, wrap -> BAD_SIZE
+        hdr[3] = 0;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE, 1, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: exe sz 0");
+
+        hdr[3] = 256;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 255, 1, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: exe truncated");
+
+        hdr[3] = 0xFFFF_FFE0;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, 0, 1, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: exe wrap 0xFFFFFFE0");
+
+        hdr[3] = 0xFFFF_FFFC;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, 28, 1, &info), du::DOS_IMG_HDR_BAD_SIZE, "img_hdr: exe wrap 0xFFFFFFFC");
+
+        // 6.11 DOS exe load_addr out of range (isolated from entry_addr) -> BAD_RANGE
+        th::test_memzero(hdr_raw, oa32::BOOT_HEADER_SIZE);
+        hdr[0] = du::DOS_EXE_HEADER_MAGIC;
+        hdr[3] = 256;
+        hdr[1] = bios::user_ram::start;
+        hdr[2] = bios::user_ram::start + 8;     // valid relative to load_addr
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: exe range dos_ram");
+
+        // Upper-RAM overflow: load_addr + payload_size > USER_STACK_TOP -> BAD_RANGE
+        hdr[1] = bios::user_ram::end - 64;
+        hdr[2] = bios::user_ram::end - 60;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: exe range hi");
+
+        // 6.12 DOS exe entry_addr invalid (odd, == load_end, < load_addr) -> BAD_ENTRY
+        hdr[1] = dos::EXE_RAM_BASE;
+        hdr[2] = dos::EXE_RAM_BASE + 1;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: exe entry odd");
+
+        hdr[2] = dos::EXE_RAM_BASE + 256;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: exe entry end");
+
+        hdr[2] = dos::EXE_RAM_BASE - 2;
+        th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: exe entry lo");
+
+        th::test_canary_check(hdr_raw, oa32::BOOT_HEADER_SIZE, "img_hdr: canary");
+
+        // ====================================================================
+        // 7. dos_cmdq_pop_line (/tmp/cmdqueue line popper)
+        // ====================================================================
+        let cmdq_buf: *u8 = bitcast(*u8, bss::dos_ut_cmdq::data);
+        let next_off: u32 = 0;
+        th::test_canary_init(cmdq_buf, 16);
+
+        // 7.1 Empty buffer -> (0, 0)
+        th::assert_eq_i32(du::dos_cmdq_pop_line(&raw_cq_ws_only[0], 0, cmdq_buf, 16, &next_off), du::DOS_CMDQ_POP_EMPTY, "cmdq: empty rc");
+        th::assert_eq_u32(next_off, 0, "cmdq: empty off");
+
+        // 7.2 Whitespace-only lines -> (DOS_CMDQ_POP_EMPTY, len)
+        th::assert_eq_i32(du::dos_cmdq_pop_line(&raw_cq_ws_only[0], 9, cmdq_buf, 16, &next_off), du::DOS_CMDQ_POP_EMPTY, "cmdq: ws rc");
+        th::assert_eq_u32(next_off, 9, "cmdq: ws off");
+
+        // 7.3 Leading blanks + CRLF + 2nd line without trailing '\n' (len 18)
+        th::assert_eq_i32(du::dos_cmdq_pop_line(&raw_cq_multi[0], 18, cmdq_buf, 16, &next_off), du::DOS_CMDQ_POP_OK, "cmdq: multi1 rc");
+        th::assert_eq_u32(next_off, 10, "cmdq: multi1 off");
+        th::test_assert_streq(cmdq_buf, "ls -l", "cmdq: multi1 str");
+
+        // Pop 2nd line from remaining slice (buf + 10, len = 8)
+        th::assert_eq_i32(du::dos_cmdq_pop_line(&raw_cq_multi[10], 8, cmdq_buf, 16, &next_off), du::DOS_CMDQ_POP_OK, "cmdq: multi2 rc");
+        th::assert_eq_u32(next_off, 8, "cmdq: multi2 off");
+        th::test_assert_streq(cmdq_buf, "cat x", "cmdq: multi2 str");
+
+        // 7.4 Exact capacity fit (len 15 with cap 16) -> OK; overflow (len 16) -> TOO_LONG
+        th::assert_eq_i32(du::dos_cmdq_pop_line(&raw_cq_15[0], 15, cmdq_buf, 16, &next_off), du::DOS_CMDQ_POP_OK, "cmdq: exact fit");
+        th::assert_eq_u32(next_off, 15, "cmdq: exact fit off");
+        th::test_assert_streq(cmdq_buf, "123456789012345", "cmdq: exact fit str");
+
+        th::assert_eq_i32(du::dos_cmdq_pop_line(&raw_cq_16[0], 16, cmdq_buf, 16, null), du::DOS_CMDQ_POP_TOO_LONG, "cmdq: overflow");
+
+        th::test_canary_check(cmdq_buf, 16, "cmdq: canary");
+
+        // ====================================================================
+        // 8. dos_argv_pack (packed argv arena + 16-byte-aligned user_sp)
+        // ====================================================================
+        let arena_raw: *u8 = bitcast(*u8, bss::dos_ut_argv_arena::data);
+        let arena_base: u32 = ptr_to_u32(arena_raw);
+        let stack_top: u32 = arena_base + 512;  // 16-byte aligned
+        let ap_out: du::DosArgvOut;
+        th::test_canary_init(arena_raw, 512);
+
+        // 8.1 argc == 0 (src_ptrs == null not dereferenced)
+        th::assert_eq_i32(du::dos_argv_pack(null, 0, stack_top, arena_base, &ap_out), bios::ERR_OK, "argv_pack: argc=0 rc");
+        th::assert_eq_u32(ptr_to_u32(ap_out.argv_table), stack_top - 4,  "argv_pack: argc=0 tbl");
+        th::assert_eq_u32(ap_out.user_sp,                stack_top - 16, "argv_pack: argc=0 sp");
+        th::assert_eq_u32(ptr_to_u32(ap_out.argv_table[0]), 0,           "argv_pack: argc=0 null");
+
+        // 8.2 argc == 3 ("/dos/bin/cat", "-o", "") -> total 17 B, arena -20, tbl -36, sp -48
+        let src_ptrs: **u8 = bitcast(**u8, bss::dos_ut_src_ptrs);
+        src_ptrs[0] = "/dos/bin/cat";
+        src_ptrs[1] = "-o";
+        src_ptrs[2] = "";
+
+        th::assert_eq_i32(du::dos_argv_pack(src_ptrs, 3, stack_top, arena_base, &ap_out), bios::ERR_OK, "argv_pack: argc=3 rc");
+        th::assert_eq_u32(ptr_to_u32(ap_out.argv_table), stack_top - 36, "argv_pack: argc=3 tbl");
+        th::assert_eq_u32(ap_out.user_sp,                stack_top - 48, "argv_pack: argc=3 sp");
+        th::assert_eq_u32(ap_out.user_sp & 15,           0,              "argv_pack: argc=3 align");
+        th::test_assert_streq(ap_out.argv_table[0], "/dos/bin/cat", "argv_pack: argc=3 a0");
+        th::test_assert_streq(ap_out.argv_table[1], "-o",           "argv_pack: argc=3 a1");
+        th::test_assert_streq(ap_out.argv_table[2], "",             "argv_pack: argc=3 a2");
+        th::assert_eq_u32(ptr_to_u32(ap_out.argv_table[3]), 0,      "argv_pack: argc=3 null");
+
+        // 8.3 Exact fit (min_addr == stack_top - 48) -> OK; 1 B tighter -> FAIL + no write
+        th::assert_eq_i32(du::dos_argv_pack(src_ptrs, 3, stack_top, stack_top - 48, &ap_out), bios::ERR_OK, "argv_pack: exact fit rc");
+        th::assert_eq_u32(ap_out.user_sp, stack_top - 48, "argv_pack: exact fit sp");
+
+        // Sentinel at stack_top - 4 must remain untouched when overlap fails
+        let sent_ptr: *u8 = u32_to_ptr(*u8, stack_top - 4);
+        *sent_ptr = 0xA5;
+        th::assert_eq_i32(du::dos_argv_pack(src_ptrs, 3, stack_top, stack_top - 47, &ap_out), bios::ERR_INVALID_ARG, "argv_pack: 1B overlap rc");
+        th::assert_eq_u32(zext(u32, *sent_ptr), 0xA5, "argv_pack: 1B overlap no-write");
+
+        // 8.4 argc == 8 with 255-byte argv[0] + 7 short args (270 B -> arena -272, tbl -308, sp -320)
+        let long_arg: *u8 = bitcast(*u8, bss::dos_ut_long_arg);
+        for let i: u32 = 0; i < 255; i += 1 {
+            long_arg[i] = 'x';
+        }
+        long_arg[255] = 0;
+
+        src_ptrs[0] = long_arg;
+        src_ptrs[1] = "a";
+        src_ptrs[2] = "b";
+        src_ptrs[3] = "c";
+        src_ptrs[4] = "d";
+        src_ptrs[5] = "e";
+        src_ptrs[6] = "f";
+        src_ptrs[7] = "g";
+
+        th::assert_eq_i32(du::dos_argv_pack(src_ptrs, 8, stack_top, arena_base, &ap_out), bios::ERR_OK, "argv_pack: argc=8 255B rc");
+        th::assert_eq_u32(ptr_to_u32(ap_out.argv_table), stack_top - 308, "argv_pack: argc=8 255B tbl");
+        th::assert_eq_u32(ap_out.user_sp,                stack_top - 320, "argv_pack: argc=8 255B sp");
+        th::test_assert_streq(ap_out.argv_table[0], long_arg, "argv_pack: argc=8 255B a0");
+        th::test_assert_streq(ap_out.argv_table[7], "g",      "argv_pack: argc=8 255B a7");
+        th::assert_eq_u32(ptr_to_u32(ap_out.argv_table[8]), 0, "argv_pack: argc=8 255B null");
+
+        // 8.5 Adversarial / overflow bounds
+        th::assert_eq_i32(du::dos_argv_pack(src_ptrs, 1, stack_top, stack_top + 4, &ap_out), bios::ERR_INVALID_ARG, "argv_pack: min > top");
+        th::assert_eq_i32(du::dos_argv_pack(src_ptrs, 0xFFFF_FFFF, stack_top, arena_base, &ap_out), bios::ERR_INVALID_ARG, "argv_pack: argc=0xFFFFFFFF");
+        th::assert_eq_i32(du::dos_argv_pack(src_ptrs, 0x4000_0000, stack_top, arena_base, &ap_out), bios::ERR_INVALID_ARG, "argv_pack: argc=0x40000000");
+
+        // 8.6 Canary check on 512 B argv arena
+        th::test_canary_check(arena_raw, 512, "argv_pack: canary");
+
+        // ====================================================================
+        // 9. dos_cmdq_split_semi (quote-aware semicolon command splitter)
+        // ====================================================================
+        let split_buf: *u8 = bitcast(*u8, bss::dos_ut_split::data);
+        let split_len: u32 = 0;
+        th::test_canary_init(split_buf, 128);
+
+        // 9.1 Single commands (no unquoted ';') -> SINGLE (0), len 0
+        th::assert_eq_i32(du::dos_cmdq_split_semi("", split_buf, 128, &split_len), du::DOS_CMDQ_SPLIT_SINGLE, "split_semi: empty");
+        th::assert_eq_u32(split_len, 0, "split_semi: empty len");
+
+        th::assert_eq_i32(du::dos_cmdq_split_semi("ls -l", split_buf, 128, &split_len), du::DOS_CMDQ_SPLIT_SINGLE, "split_semi: plain");
+        th::assert_eq_i32(du::dos_cmdq_split_semi("echo \"a ; b\"", split_buf, 128, &split_len), du::DOS_CMDQ_SPLIT_SINGLE, "split_semi: quoted ;");
+        th::assert_eq_i32(du::dos_cmdq_split_semi("echo \"a \\\" ; b\"", split_buf, 128, &split_len), du::DOS_CMDQ_SPLIT_SINGLE, "split_semi: escaped quote");
+        th::assert_eq_i32(du::dos_cmdq_split_semi("echo \"unclosed ; b", split_buf, 128, &split_len), du::DOS_CMDQ_SPLIT_SINGLE, "split_semi: unclosed quote");
+
+        // 9.2 Only empty/whitespace around ';' -> EMPTY (1), len 0
+        th::assert_eq_i32(du::dos_cmdq_split_semi(" ; \t ; ", split_buf, 128, &split_len), du::DOS_CMDQ_SPLIT_EMPTY, "split_semi: only ;");
+        th::assert_eq_u32(split_len, 0, "split_semi: only ; len");
+
+        // 9.3 Multi-command with trimming
+        th::assert_eq_i32(du::dos_cmdq_split_semi("  dl ittyinst ; ittyinst -f ; lib/ittytest/ittytest  ", split_buf, 127, &split_len), du::DOS_CMDQ_SPLIT_MULTI, "split_semi: multi rc");
+        th::assert_eq_u32(split_len, 46, "split_semi: multi len");
+        split_buf[split_len] = 0;
+        th::test_assert_streq(split_buf, "dl ittyinst\nittyinst -f\nlib/ittytest/ittytest\n", "split_semi: multi str");
+
+        // 9.4 Escaped backslash before closing quote splits after quote
+        th::assert_eq_i32(du::dos_cmdq_split_semi("echo \"a \\\\\" ; ls", split_buf, 127, &split_len), du::DOS_CMDQ_SPLIT_MULTI, "split_semi: esc bs rc");
+        split_buf[split_len] = 0;
+        th::test_assert_streq(split_buf, "echo \"a \\\\\"\nls\n", "split_semi: esc bs str");
+
+        // 9.5 Leading, trailing, and repeated ';'
+        th::assert_eq_i32(du::dos_cmdq_split_semi("; ls ; ; pwd ;", split_buf, 127, &split_len), du::DOS_CMDQ_SPLIT_MULTI, "split_semi: sparse rc");
+        th::assert_eq_u32(split_len, 7, "split_semi: sparse len");
+        split_buf[split_len] = 0;
+        th::test_assert_streq(split_buf, "ls\npwd\n", "split_semi: sparse str");
+
+        // 9.6 Exact-fit (cap=4 for "a;b" -> "a\nb\n") vs 1B short (cap=3) vs cap=0
+        th::assert_eq_i32(du::dos_cmdq_split_semi("a;b", split_buf, 4, &split_len), du::DOS_CMDQ_SPLIT_MULTI, "split_semi: exact fit rc");
+        th::assert_eq_u32(split_len, 4, "split_semi: exact fit len");
+
+        th::assert_eq_i32(du::dos_cmdq_split_semi("a;b", split_buf, 3, &split_len), du::DOS_CMDQ_SPLIT_TOO_LONG, "split_semi: 1B overflow rc");
+        th::assert_eq_u32(split_len, 0, "split_semi: 1B overflow len");
+
+        th::assert_eq_i32(du::dos_cmdq_split_semi("a;b", split_buf, 0, null), du::DOS_CMDQ_SPLIT_TOO_LONG, "split_semi: cap 0 rc");
+
+        // 9.7 Canary check on 128 B split buffer
+        th::test_canary_check(split_buf, 128, "split_semi: canary");
+
+        th::test_pass("Tier 1 (dos_util): err_str, print_u32, path utils, img_hdr, cmdq, argv_pack");
+    }
+}
+
+@use code::run

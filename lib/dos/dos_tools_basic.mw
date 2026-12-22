@@ -1,0 +1,848 @@
+// ============================================================================
+// Oasis32 DOS Basic File Tools Library (`lib/dos/dos_tools_basic.mw`)
+// ============================================================================
+// Midway Plus port of the 5 basic DOS file utilities:
+//   - `dos_tool_ls`    (`tool_ls.S`)    : List directory entries (`ls [-l] [path]`)
+//   - `dos_tool_cat`   (`tool_cat.S`)   : Concatenate / print files
+//                                         (`cat [-o|-a <outfile>] <path ...>`)
+//   - `dos_tool_mkdir` (`tool_mkdir.S`) : Create directory (`mkdir <path>`)
+//   - `dos_tool_rmdir` (`tool_rmdir.S`) : Remove empty directory (`rmdir <path>`)
+//   - `dos_tool_touch` (`tool_touch.S`) : Create / write file
+//                                         (`touch <path> [content]`)
+//
+// Strictly uses public BIOS + OAFS + Path + Strings + Glob + DOS Util ABIs.
+// Zero global `.data` or `.bss` (stateless, stack-allocated scratch buffers).
+//
+// Reference: lib/dos/include/dos_tools.h, docs/helpfiles/{ls,cat,mkdir,rmdir,touch}.txt
+// ============================================================================
+
+bios       @import "bios.mw"
+dev        @import "devices.mw"
+oafs       @import "oafs/oafs.mw"
+path       @import "path/path.mw"
+str        @import "strings/strings.mw"
+glob_match @import "glob/glob_match.mw"
+glob_walk  @import "glob/glob_walk.mw"
+dos_util   @import "dos/dos_util.mw"
+
+// ----------------------------------------------------------------------------
+// Internal Constants for `dos_tool_cat`
+// ----------------------------------------------------------------------------
+@const CAT_MODE_CONSOLE   = 0
+@const CAT_MODE_OVERWRITE = 1
+@const CAT_MODE_APPEND    = 2
+
+@const CAT_PASS_VALIDATE  = 0
+@const CAT_PASS_EMIT      = 1
+
+code @at ? {
+    // ========================================================================
+    // Internal Helper: _ls_print_long_entry(name, flags, file, puts_fn) -> i32
+    //
+    // Prints one long-format `ls -l` row:
+    //   `<type> <10-char right-aligned size>  <name>[/]\n`
+    //
+    // For directories (`OAFS_FLAG_DIR` set), prints `"d          -  <name>/\n"`
+    // without touching `file` or issuing extra SD reads.
+    // For regular files, probes the first 4 bytes for `DOS_EXE_HEADER_MAGIC`
+    // ("OAEX") only when the basename contains no '.', marking executables
+    // with `'x'` and all other regular files with `'-'`.
+    // ========================================================================
+    @fn _ls_print_long_entry(
+        name:    *u8,
+        flags:   u32,
+        file:    *oafs::OafsFile,
+        puts_fn: dos_util::PutsFn
+    ) -> i32 {
+        if (flags & oafs::OAFS_FLAG_DIR) != 0 {
+            // Directory row: "d          -  <name>/\n" (no extra SD read)
+            puts_fn("d          -  ");
+            puts_fn(name);
+            puts_fn("/\n");
+            return bios::ERR_OK;
+        }
+
+        let type_ch: u8 = '-';
+
+        // Locate basename (substring after last '/', if any) and scan for '.'
+        let base: *u8 = name;
+        let p: *u8 = name;
+        while *p != 0 {
+            if *p == path::PATH_SEP {
+                base = p + 1;
+            }
+            p += 1;
+        }
+
+        let has_dot: bool = false;
+        p = base;
+        while *p != 0 {
+            if *p == '.' {
+                has_dot = true;
+                break;
+            }
+            p += 1;
+        }
+
+        // Extensionless regular files: check first 4 bytes for "OAEX" magic
+        if !has_dot {
+            let magic: u32 = 0;
+            let n: i32 = oafs::oafs_file_read(file, bitcast(*u8, &magic), 4);
+            if n < 0 {
+                return n;
+            }
+            if n == 4 && magic == dos_util::DOS_EXE_HEADER_MAGIC {
+                type_ch = 'x';
+            }
+        }
+
+        // Query O(1) file size via `oafs_file_stat`
+        let file_size: u32 = 0;
+        let rc: i32 = oafs::oafs_file_stat(file, &file_size, null);
+        if rc < 0 {
+            return rc;
+        }
+
+        // Format byte size into dec_buf -> dec_len (1..10); pad = 11 - dec_len
+        let dec_buf: [u8; 16];
+        let dec_len: i32 = str::str_u32_to_dec(file_size, &dec_buf[0], 16);
+        let pad: i32 = 11 - dec_len;
+
+        dos_util::dos_util_putc(type_ch, puts_fn);
+        while pad > 0 {
+            dos_util::dos_util_putc(' ', puts_fn);
+            pad -= 1;
+        }
+        puts_fn(&dec_buf[0]);
+        puts_fn("  ");
+        puts_fn(name);
+        dos_util::dos_util_putc(0x0A, puts_fn);
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_tool_ls(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   ls [-l] [path]
+    //
+    // Supports multi-segment `*` wildcards via `glob_walk`: prints each matched
+    // entry directly (without descending into matched directories) and fails
+    // with `No matches found for '<pattern>'` if a wildcard matches 0 entries.
+    // ========================================================================
+    @fn dos_tool_ls(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn:  dos_util::PutsFn  = ops.puts;
+        let yield_fn: dos_util::YieldFn = ops.yield;
+
+        let long_mode: bool = false;
+        let path_arg:  *u8  = ".";
+
+        if argc == 1 {
+            // Default: `ls` lists current working directory
+        } else if argc == 0 || argc > 3 {
+            puts_fn("Usage: ls [-l] [path]\n");
+            return 1;
+        } else {
+            let arg1: *u8 = argv[1];
+            if str::str_eq(arg1, "-l") != 0 {
+                long_mode = true;
+                if argc == 3 {
+                    path_arg = argv[2];
+                }
+            } else {
+                // argv[1] is not "-l": reject argc == 3 or unknown "-*" flag
+                if argc != 2 || arg1[0] == '-' {
+                    puts_fn("Usage: ls [-l] [path]\n");
+                    return 1;
+                }
+                path_arg = arg1;
+            }
+        }
+
+        let file_ctx:  oafs::OafsFile;
+        let child_ctx: oafs::OafsFile;
+        let path_buf:  [u8; path::PATH_BUF_SIZE];
+
+        // --------------------------------------------------------------------
+        // Wildcard glob mode: print each matched entry directly (no descent)
+        // --------------------------------------------------------------------
+        if glob_match::glob_has_wildcard(path_arg) != 0 {
+            let glob_ctx:   glob_walk::GlobCtx;
+            let match_info: glob_walk::GlobMatchInfo;
+            let matched_count: u32 = 0;
+
+            // Show full path if raw pattern contains '/', else basename
+            let show_full_path: bool = false;
+            let p: *u8 = path_arg;
+            while *p != 0 {
+                if *p == path::PATH_SEP {
+                    show_full_path = true;
+                    break;
+                }
+                p += 1;
+            }
+
+            let rc: i32 = glob_walk::glob_open(&glob_ctx, disk, cwd, path_arg);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+
+            loop {
+                if yield_fn != null {
+                    yield_fn();
+                }
+                rc = glob_walk::glob_next(
+                    &glob_ctx,
+                    &path_buf[0],
+                    path::PATH_BUF_SIZE,
+                    &match_info
+                );
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+                if rc == 0 {
+                    break;
+                }
+
+                matched_count += 1;
+
+                // Choose display string: full path_buf or basename
+                let disp_name: *u8 = &path_buf[0];
+                if !show_full_path {
+                    disp_name = dos_util::dos_util_path_basename(&path_buf[0]);
+                }
+
+                if !long_mode {
+                    puts_fn(disp_name);
+                    if (match_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                        dos_util::dos_util_putc(path::PATH_SEP, puts_fn);
+                    }
+                    dos_util::dos_util_putc(0x0A, puts_fn);
+                } else {
+                    if (match_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                        rc = oafs::oafs_file_open_lba(disk, &child_ctx, match_info.head_lba);
+                        if rc < 0 {
+                            dos_util::dos_util_print_err(rc, puts_fn);
+                            return 1;
+                        }
+                    }
+                    rc = _ls_print_long_entry(disp_name, match_info.flags, &child_ctx, puts_fn);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                }
+            }
+
+            if matched_count == 0 {
+                dos_util::dos_util_print_no_matches(path_arg, puts_fn);
+                return 1;
+            }
+            return 0;
+        }
+
+        // --------------------------------------------------------------------
+        // Literal path mode (0 wildcards)
+        // --------------------------------------------------------------------
+        let rc: i32 = path::path_resolve(cwd, path_arg, &path_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        let info: oafs::OafsInfo;
+        rc = dos_util::dos_util_open_path(disk, &path_buf[0], &file_ctx, &info);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            // Regular file: display basename
+            let base: *u8 = dos_util::dos_util_path_basename(&path_buf[0]);
+            if !long_mode {
+                puts_fn(base);
+                dos_util::dos_util_putc(0x0A, puts_fn);
+                return 0;
+            }
+            rc = _ls_print_long_entry(base, 0, &file_ctx, puts_fn);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+            return 0;
+        }
+
+        // Directory: rewind and list all entries
+        rc = oafs::oafs_dir_rewind(&file_ctx);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        loop {
+            if yield_fn != null {
+                yield_fn();
+            }
+            rc = oafs::oafs_dir_read(&file_ctx, &name_buf[0], &info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                return 0;
+            }
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+
+            if !long_mode {
+                puts_fn(&name_buf[0]);
+                if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                    // Trailing '/' for directories
+                    dos_util::dos_util_putc(path::PATH_SEP, puts_fn);
+                }
+                dos_util::dos_util_putc(0x0A, puts_fn);
+            } else {
+                if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    // Open head_lba into child_ctx for magic probe + O(1) stat
+                    rc = oafs::oafs_file_open_lba(disk, &child_ctx, info.head_lba);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                }
+                rc = _ls_print_long_entry(&name_buf[0], info.flags, &child_ctx, puts_fn);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_tool_cat(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   cat [-o|-a <outfile>] <path ...>
+    //
+    // Sources accept multi-segment `*` wildcards via `glob_walk` (fail-fast on
+    // the first error or unmatched pattern).
+    //
+    // Console mode (no -o/-a): one streaming pass; embedded NULs are printed
+    // as spaces; a trailing '\n' is appended if the last byte printed was not
+    // '\n' (and not 0).
+    //
+    // File mode (-o / -a): two passes over the source list.
+    //   Pass 0 (validate): every source must exist, be a regular file, and
+    //     differ from the output path. Captures the first source's FourCC.
+    //   Open output: create if missing (FourCC = first source's type); `-o`
+    //     truncates an existing file and sets its FourCC to the first source's;
+    //     `-a` seeks to EOF and preserves the existing FourCC.
+    //   Pass 1 (emit): stream raw bytes of each source into the output,
+    //     skipping any glob match that hits the newly created output file.
+    // ========================================================================
+    @fn dos_tool_cat(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn:  dos_util::PutsFn  = ops.puts;
+        let yield_fn: dos_util::YieldFn = ops.yield;
+
+        let mode:       u32  = CAT_MODE_CONSOLE;
+        let first_src:  u32  = 1;
+        let pass:       u32  = CAT_PASS_EMIT;
+        let last_byte:  u8   = 0;
+        let have_type:  bool = false;
+        let first_type: u32  = 0;
+
+        if argc < 2 {
+            puts_fn("Usage: cat [-o|-a <outfile>] <path ...>\n");
+            return 1;
+        }
+
+        let src_file: oafs::OafsFile;
+        let dst_dir:  oafs::OafsFile;
+        let dst_file: oafs::OafsFile;
+        let info:     oafs::OafsInfo;
+        let src_abs:  [u8; path::PATH_BUF_SIZE];
+        let dst_abs:  [u8; path::PATH_BUF_SIZE];
+        let leaf_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        let glob_ctx: glob_walk::GlobCtx;
+        let io_buf:   [u8; dev::DISK_SECTOR_SIZE + 4];
+
+        // Parse optional leading `-o <outfile>` or `-a <outfile>`
+        let arg1: *u8 = argv[1];
+        if arg1[0] == '-' {
+            let c1: u8 = arg1[1];
+            if c1 == 0 || arg1[2] != 0 {
+                puts_fn("Usage: cat [-o|-a <outfile>] <path ...>\n");
+                return 1;
+            }
+            if c1 == 'o' {
+                mode = CAT_MODE_OVERWRITE;
+            } else if c1 == 'a' {
+                mode = CAT_MODE_APPEND;
+            } else {
+                puts_fn("Usage: cat [-o|-a <outfile>] <path ...>\n");
+                return 1;
+            }
+            if argc < 4 {
+                puts_fn("Usage: cat [-o|-a <outfile>] <path ...>\n");
+                return 1;
+            }
+            first_src = 3;
+            pass = CAT_PASS_VALIDATE;
+
+            // Resolve output path into dst_abs
+            let rc: i32 = path::path_resolve(cwd, argv[2], &dst_abs[0], path::PATH_BUF_SIZE);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+
+            // Reject an output path that is an existing directory (incl. "/")
+            rc = dos_util::dos_util_open_path(disk, &dst_abs[0], &dst_file, &info);
+            if rc != oafs::OAFS_ERR_NOT_FOUND {
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+                if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                    puts_fn("Is a directory.\n");
+                    return 1;
+                }
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Pass loop: [VALIDATE -> open/create output -> EMIT] or [EMIT]
+        // --------------------------------------------------------------------
+        loop {
+            let i: u32 = first_src;
+            while i < argc {
+                let arg: *u8 = argv[i];
+                let in_glob: bool = glob_match::glob_has_wildcard(arg) != 0;
+                let matched: u32 = 0;
+
+                if in_glob {
+                    let rc: i32 = glob_walk::glob_open(&glob_ctx, disk, cwd, arg);
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                }
+
+                loop {
+                    if in_glob {
+                        let rc: i32 = glob_walk::glob_next(
+                            &glob_ctx,
+                            &src_abs[0],
+                            path::PATH_BUF_SIZE,
+                            null
+                        );
+                        if rc < 0 {
+                            dos_util::dos_util_print_err(rc, puts_fn);
+                            return 1;
+                        }
+                        if rc == 0 {
+                            if matched == 0 {
+                                dos_util::dos_util_print_no_matches(arg, puts_fn);
+                                return 1;
+                            }
+                            break;
+                        }
+                        matched += 1;
+                    } else {
+                        let rc: i32 = path::path_resolve(
+                            cwd,
+                            arg,
+                            &src_abs[0],
+                            path::PATH_BUF_SIZE
+                        );
+                        if rc < 0 {
+                            dos_util::dos_util_print_err(rc, puts_fn);
+                            return 1;
+                        }
+                    }
+
+                    // Self-aliasing check (file mode only; dst_abs unused in console mode)
+                    if mode != CAT_MODE_CONSOLE && str::str_eq(&src_abs[0], &dst_abs[0]) != 0 {
+                        if pass == CAT_PASS_VALIDATE {
+                            // Pass 0: pre-existing alias -> error
+                            puts_fn("Output file is also an input.\n");
+                            return 1;
+                        }
+                        // Pass 1: newly created dst matched by glob -> skip
+                        if !in_glob {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    let rc: i32 = dos_util::dos_util_open_path(
+                        disk,
+                        &src_abs[0],
+                        &src_file,
+                        &info
+                    );
+                    if rc < 0 {
+                        dos_util::dos_util_print_err(rc, puts_fn);
+                        return 1;
+                    }
+                    if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                        puts_fn("Is a directory.\n");
+                        return 1;
+                    }
+
+                    if pass == CAT_PASS_VALIDATE {
+                        // Pass 0: capture first source's FourCC
+                        if !have_type {
+                            first_type = info.file_type;
+                            have_type = true;
+                        }
+                    } else if mode != CAT_MODE_CONSOLE {
+                        // File mode: raw byte copy into dst_file
+                        rc = dos_util::dos_util_copy_file(&src_file, &dst_file, yield_fn);
+                        if rc < 0 {
+                            dos_util::dos_util_print_err(rc, puts_fn);
+                            return 1;
+                        }
+                    } else {
+                        // Console mode: stream 512-byte chunks, replacing embedded NULs
+                        loop {
+                            let n: i32 = oafs::oafs_file_read(
+                                &src_file,
+                                &io_buf[0],
+                                dev::DISK_SECTOR_SIZE
+                            );
+                            if n < 0 {
+                                dos_util::dos_util_print_err(n, puts_fn);
+                                return 1;
+                            }
+                            if n == 0 {
+                                break;
+                            }
+
+                            let count: u32 = bitcast(u32, n);
+                            io_buf[count] = 0;
+                            last_byte = io_buf[count - 1];
+
+                            let k: u32 = 0;
+                            while k < count {
+                                if io_buf[k] == 0 {
+                                    io_buf[k] = 0x20;   // ' '
+                                }
+                                k += 1;
+                            }
+
+                            puts_fn(&io_buf[0]);
+                            if yield_fn != null {
+                                yield_fn();
+                            }
+                        }
+                    }
+
+                    if !in_glob {
+                        break;
+                    }
+                }
+
+                i += 1;
+            }
+
+            if pass == CAT_PASS_EMIT {
+                break;
+            }
+
+            // ----------------------------------------------------------------
+            // Validation passed: open/create the output, then run emit pass
+            // ----------------------------------------------------------------
+            let rc: i32 = dos_util::dos_util_walk_to_parent(
+                disk,
+                &dst_abs[0],
+                &dst_dir,
+                &leaf_buf[0]
+            );
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+
+            rc = oafs::oafs_dir_open(&dst_dir, &dst_file, &leaf_buf[0], null);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                rc = oafs::oafs_dir_create(&dst_dir, &dst_file, &leaf_buf[0], 0, first_type);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+            } else if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            } else if mode == CAT_MODE_APPEND {
+                // -a on existing file: seek to EOF, keep existing FourCC
+                rc = oafs::oafs_file_seek(&dst_file, 0, oafs::OAFS_SEEK_END, null);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+            } else {
+                // -o on existing file: truncate and adopt first source's FourCC
+                rc = oafs::oafs_file_truncate(&dst_file);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+                rc = oafs::oafs_dir_set_type(&dst_dir, &leaf_buf[0], first_type);
+                if rc < 0 {
+                    dos_util::dos_util_print_err(rc, puts_fn);
+                    return 1;
+                }
+            }
+
+            pass = CAT_PASS_EMIT;
+        }
+
+        // Console mode: ensure output ends with '\n'
+        if mode == CAT_MODE_CONSOLE && last_byte != 0 && last_byte != 0x0A {
+            dos_util::dos_util_putc(0x0A, puts_fn);
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Public: dos_tool_mkdir(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   mkdir <path>
+    // ========================================================================
+    @fn dos_tool_mkdir(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn: dos_util::PutsFn = ops.puts;
+
+        if argc != 2 {
+            puts_fn("Usage: mkdir <path>\n");
+            return 1;
+        }
+        let arg1: *u8 = argv[1];
+        if arg1[0] == '-' {
+            puts_fn("Usage: mkdir <path>\n");
+            return 1;
+        }
+
+        let dir_ctx:  oafs::OafsFile;
+        let path_buf: [u8; path::PATH_BUF_SIZE];
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        let rc: i32 = path::path_resolve(cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        rc = dos_util::dos_util_walk_to_parent(disk, &path_buf[0], &dir_ctx, &name_buf[0]);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        rc = oafs::oafs_dir_create(
+            &dir_ctx,
+            null,
+            &name_buf[0],
+            oafs::OAFS_FLAG_DIR,
+            oafs::OAFS_TYPE_NONE
+        );
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Public: dos_tool_rmdir(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   rmdir <path>
+    // ========================================================================
+    @fn dos_tool_rmdir(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn: dos_util::PutsFn = ops.puts;
+
+        if argc != 2 {
+            puts_fn("Usage: rmdir <path>\n");
+            return 1;
+        }
+        let arg1: *u8 = argv[1];
+        if arg1[0] == '-' {
+            puts_fn("Usage: rmdir <path>\n");
+            return 1;
+        }
+
+        let dir_ctx:  oafs::OafsFile;
+        let file_ctx: oafs::OafsFile;
+        let info:     oafs::OafsInfo;
+        let path_buf: [u8; path::PATH_BUF_SIZE];
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        let rc: i32 = path::path_resolve(cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Prevent removing the current working directory
+        if str::str_eq(&path_buf[0], cwd) != 0 {
+            puts_fn("Cannot remove current directory.\n");
+            return 1;
+        }
+
+        rc = dos_util::dos_util_walk_to_parent(disk, &path_buf[0], &dir_ctx, &name_buf[0]);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Verify target is a directory before deleting
+        rc = oafs::oafs_dir_open(&dir_ctx, &file_ctx, &name_buf[0], &info);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            puts_fn("Not a directory (use 'rm' for files).\n");
+            return 1;
+        }
+
+        rc = oafs::oafs_dir_delete(&dir_ctx, &name_buf[0]);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Public: dos_tool_touch(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
+    //
+    // Usage:
+    //   touch <path> [content]
+    //
+    // Behavior:
+    //   - 1 arg (`touch <path>`): creates an empty regular file if absent;
+    //     leaves an existing regular file untouched.
+    //   - 2 args (`touch <path> <content>`): creates or truncates/overwrites
+    //     the regular file with the exact bytes of `<content>` (no newline).
+    //   - Rejects existing directories.
+    // ========================================================================
+    @fn dos_tool_touch(
+        disk: *oafs::OafsDisk,
+        cwd:  *u8,
+        argc: u32,
+        argv: **u8,
+        ops:  *dos_util::DosToolOps
+    ) -> i32 {
+        let puts_fn: dos_util::PutsFn = ops.puts;
+
+        if argc < 2 || argc > 3 {
+            puts_fn("Usage: touch <path> [content]\n");
+            return 1;
+        }
+        let arg1: *u8 = argv[1];
+        if arg1[0] == '-' {
+            puts_fn("Usage: touch <path> [content]\n");
+            return 1;
+        }
+
+        let dir_ctx:  oafs::OafsFile;
+        let file_ctx: oafs::OafsFile;
+        let info:     oafs::OafsInfo;
+        let path_buf: [u8; path::PATH_BUF_SIZE];
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        let rc: i32 = path::path_resolve(cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        rc = dos_util::dos_util_walk_to_parent(disk, &path_buf[0], &dir_ctx, &name_buf[0]);
+        if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        }
+
+        // Probe whether target already exists
+        rc = oafs::oafs_dir_open(&dir_ctx, &file_ctx, &name_buf[0], &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            rc = oafs::oafs_dir_create(
+                &dir_ctx,
+                &file_ctx,
+                &name_buf[0],
+                0,
+                oafs::OAFS_TYPE_NONE
+            );
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+            if argc == 2 {
+                return 0;
+            }
+        } else if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+        } else {
+            // Existing entry: reject directories
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                puts_fn("Is a directory.\n");
+                return 1;
+            }
+            // Leave existing regular file untouched when [content] is omitted
+            if argc == 2 {
+                return 0;
+            }
+            // Truncate existing regular file to 0 before writing [content]
+            rc = oafs::oafs_file_truncate(&file_ctx);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        }
+
+        // Write exact bytes of argv[2] when non-empty
+        let content: *u8 = argv[2];
+        let len: u32 = str::str_len(content);
+        if len != 0 {
+            rc = oafs::oafs_file_write(&file_ctx, content, len);
+            if rc < 0 {
+                dos_util::dos_util_print_err(rc, puts_fn);
+                return 1;
+            }
+        }
+        return 0;
+    }
+}
+
+@use code::*
