@@ -12,8 +12,8 @@ oa32 @import "oa32.mw"
 main @at ? {
     entry:
         // Clear 640x480 1 bpp bitmap framebuffer
-        li t0, bios::VIDEO_FRAMEBUF_BASE
-        li t1, bios::VIDEO_FRAMEBUF_BASE + bios::VIDEO_FRAMEBUF_SIZE
+        li t0, bios::vram::framebuf
+        li t1, bios::vram::framebuf + @sizeof(bios::vram::framebuf)
     clear_fb:
         sw zero, 0(t0)
         addi t0, t0, 4
@@ -40,7 +40,7 @@ main @at ? {
         @text "Hello world!\n\0"
 }
 
-app @at bios::USER_RAM_BASE {
+app @at bios::user_ram::start {
     @place main
 }
 

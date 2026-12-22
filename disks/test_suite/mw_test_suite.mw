@@ -40,8 +40,8 @@ main @at ? {
     bss_done:
 
         // 2. Clear 640x480 bitmap framebuffer and 80x60 text overlay
-        li      t0, bios::VIDEO_FRAMEBUF_BASE
-        li      t1, bios::VIDEO_FRAMEBUF_BASE + bios::VIDEO_FRAMEBUF_SIZE
+        li      t0, bios::vram::framebuf
+        li      t1, bios::vram::framebuf + @sizeof(bios::vram::framebuf)
     fb_clear:
         sw      zero, 0(t0)
         addi    t0, t0, 4
@@ -191,7 +191,7 @@ main @at ? {
 }
 
 // Emitted boot payload (code + rodata)
-app @at bios::USER_RAM_BASE {
+app @at bios::user_ram::start {
     @place main
     @align 4
     @place th::code
@@ -205,7 +205,7 @@ app @at bios::USER_RAM_BASE {
 }
 
 // Virtual BSS region immediately following emitted payload (zeroed at startup)
-ram_bss @at app::end..bios::USER_STACK_TOP {
+ram_bss @at app::end..bios::user_ram::end {
     @align 4
     lba0_sector: @fill dev::DISK_SECTOR_SIZE, 0
     @align 4

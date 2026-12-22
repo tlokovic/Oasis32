@@ -1,6 +1,9 @@
 // ============================================================================
 // Oasis32 BIOS — Keyboard & Mouse Driver (CH9350 over UART1, State 2)
 // ============================================================================
+// High-level CH9350 parser, keyboard rollover/repeat logic, mouse clamping,
+// and HID-to-ASCII translation in Midway Plus `@fn`; CSR-guarded ring readers
+// and multi-register ABI handlers kept in Core assembly scopes.
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
@@ -33,12 +36,7 @@ sys  @import "sys.mw"
 @const CH9350_KBD_ROLLOVER          = 0x01
 @const KBD_MOD_KEYCODE_BASE         = 0xE0
 
-// dpram::hid_state::start (0x5010_0200, 512 B) field offsets
-@const HID_OFF_PARSER_ST            = 0x00
-@const HID_OFF_PARSER_CMD           = 0x01
-@const HID_OFF_PARSER_LEN           = 0x02
-@const HID_OFF_PARSER_IDX           = 0x03
-@const HID_OFF_PAYLOAD              = 0x04
+// dpram::hid_state::start (0x5010_0200, 512 B) field offsets (for Core IRQ/ABI handlers)
 @const HID_OFF_KBD_MODS             = 0x0C
 @const HID_OFF_KBD_COUNT            = 0x0D
 @const HID_OFF_KBD_KEYS             = 0x0E
@@ -67,11 +65,58 @@ sys  @import "sys.mw"
 @const HID_OFF_MBTN_RING            = 0x140
 @const HID_MBTN_RING_MASK           = 15
 
-@const MOUSE_INIT_X                 = (VIDEO_WIDTH / 2)
-@const MOUSE_INIT_Y                 = (VIDEO_HEIGHT / 2)
+@const MOUSE_INIT_X                 = VIDEO_WIDTH / 2
+@const MOUSE_INIT_Y                 = VIDEO_HEIGHT / 2
+
+@struct MousePosEntry {
+    x:  u16,
+    y:  u16,
+    dx: i8,
+    dy: i8,
+    dz: i8,
+    pad: u8,
+}
+
+@struct MouseBtnEntry {
+    ev: u32,
+    x:  u16,
+    y:  u16,
+}
+
+@struct HidState {
+    parser_st:    u8,           // +0x00
+    parser_cmd:   u8,           // +0x01
+    parser_len:   u8,           // +0x02
+    parser_idx:   u8,           // +0x03
+    payload:      [u8; 8],      // +0x04
+    kbd_mods:     u8,           // +0x0C
+    kbd_count:    u8,           // +0x0D
+    kbd_keys:     [u8; 6],      // +0x0E
+    mouse_btns:   u8,           // +0x14
+    pad_15:       u8,           // +0x15
+    mouse_x:      u16,          // +0x16
+    mouse_y:      u16,          // +0x18
+    pad_1a:       u16,          // +0x1A
+    kbd_head:     u8,           // +0x1C
+    kbd_tail:     u8,           // +0x1D
+    mpos_head:    u8,           // +0x1E
+    mpos_tail:    u8,           // +0x1F
+    mbtn_head:    u8,           // +0x20
+    mbtn_tail:    u8,           // +0x21
+    rpt_key:      u8,           // +0x22
+    reset_armed:  u8,           // +0x23
+    rpt_delay_ms: u16,          // +0x24
+    rpt_rate_ms:  u16,          // +0x26
+    pad_28:       [u8; 24],     // +0x28..0x3F
+    kbd_ring:     [u32; 32],    // +0x040..0x0BF
+    mpos_ring:    [MousePosEntry; 16], // +0x0C0..0x13F
+    mbtn_ring:    [MouseBtnEntry; 16], // +0x140..0x1BF
+}
+
+@assert @sizeof(HidState) == 0x1C0, "HidState layout size mismatch"
 
 code @at ? {
-    input_init:
+    input_init: {
         li      t0, dpram::hid_state::start
         li      t1, MOUSE_INIT_X
         sh      t1, HID_OFF_MOUSE_X(t0)
@@ -131,410 +176,309 @@ code @at ? {
         li      t0, MIE_MEIE_BIT
         csrs    mie, t0
         ret
+    }
 
-    input_uart1_irq_handler:
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        sw      s2, 16(sp)
+    @fn hid_push_kbd_event(hs: *HidState, ev: u32) {
+        let head: u32 = zext(u32, hs.kbd_head);
+        let tail: u32 = zext(u32, hs.kbd_tail);
+        let next: u32 = (head + 1) & HID_KBD_RING_MASK;
+        if next == tail {
+            return;
+        }
+        hs.kbd_ring[head] = ev;
+        hs.kbd_head = trunc(u8, next);
+    }
 
-        li      s0, UART1_BASE
-        li      s1, dpram::hid_state::start
+    @fn hid_process_kbd(hs: *HidState) {
+        let new_keys: [u8; 6];
+        let new_cnt: u32 = 0;
+        let f_mask: u32 = 0;
 
-    uart1_drain_loop:
-        lw      t0, UART_FR_OFF(s0)
-        andi    t0, t0, UART_FR_RXFE_BIT
-        bnez    t0, uart1_drain_done
+        let i: u32 = 0;
+        while i < KEY_STATE_MAX_KEYS {
+            let k: u8 = hs.payload[2 + i];
+            if k == CH9350_KBD_ROLLOVER {
+                return;
+            }
+            if k != 0 {
+                new_keys[new_cnt] = k;
+                new_cnt = new_cnt + 1;
+                let ku: u32 = zext(u32, k);
+                if ku >= KEY_F1 && ku < (KEY_F1 + 3) {
+                    f_mask = f_mask | (1 << (ku - KEY_F1));
+                }
+            }
+            i = i + 1;
+        }
 
-        lw      s2, UART_DR_OFF(s0)
-        andi    s2, s2, 0xFF
+        if hs.reset_armed != 0 {
+            if f_mask == 0 {
+                sys::sys_reboot();
+            }
+            return;
+        }
+        if f_mask == 0x7 {
+            hs.reset_armed = 1;
+            return;
+        }
 
-        lbu     t0, HID_OFF_PARSER_ST(s1)
-        beqz    t0, st_sync1
-        li      t1, CH9350_ST_SYNC2
-        beq     t0, t1, st_sync2
-        li      t1, CH9350_ST_CMD
-        beq     t0, t1, st_cmd
-        j       st_payload
+        let p: u32 = new_cnt;
+        while p < KEY_STATE_MAX_KEYS {
+            new_keys[p] = 0;
+            p = p + 1;
+        }
 
-    st_sync1:
-        li      t1, CH9350_SYNC1
-        bne     s2, t1, uart1_drain_loop
-        li      t1, CH9350_ST_SYNC2
-        sb      t1, HID_OFF_PARSER_ST(s1)
-        j       uart1_drain_loop
+        // Diff modifier bits
+        let new_mods: u32 = zext(u32, hs.payload[0]);
+        let mod_diff: u32 = zext(u32, hs.kbd_mods) ^ new_mods;
+        if mod_diff != 0 {
+            let b: u32 = 0;
+            while b < 8 {
+                if ((mod_diff >> b) & 1) != 0 {
+                    let ev: u32 = (KBD_MOD_KEYCODE_BASE + b) | (new_mods << KEY_EVENT_MOD_SHIFT);
+                    if ((new_mods >> b) & 1) != 0 {
+                        ev = ev | KEY_EVENT_DOWN_BIT;
+                    }
+                    hid_push_kbd_event(hs, ev);
+                }
+                b = b + 1;
+            }
+        }
 
-    st_sync2:
-        li      t1, CH9350_SYNC2
-        beq     s2, t1, sync2_ok
-        li      t1, CH9350_SYNC1
-        beq     s2, t1, uart1_drain_loop
-        sb      zero, HID_OFF_PARSER_ST(s1)
-        j       uart1_drain_loop
-    sync2_ok:
-        li      t1, CH9350_ST_CMD
-        sb      t1, HID_OFF_PARSER_ST(s1)
-        j       uart1_drain_loop
+        // Diff released keys
+        let old_cnt: u32 = zext(u32, hs.kbd_count);
+        let oi: u32 = 0;
+        while oi < old_cnt {
+            let ok: u8 = hs.kbd_keys[oi];
+            let found: bool = false;
+            let ni: u32 = 0;
+            while ni < new_cnt {
+                if new_keys[ni] == ok {
+                    found = true;
+                    break;
+                }
+                ni = ni + 1;
+            }
+            if !found {
+                if ok == hs.rpt_key {
+                    hs.rpt_key = 0;
+                    *u32_to_ptr(*u32, TIMER0_BASE + TIMER_ARMED_OFF) = TIMER_ALARM0_BIT;
+                    *u32_to_ptr(*u32, TIMER0_BASE + TIMER_INTR_OFF) = TIMER_ALARM0_BIT;
+                }
+                hid_push_kbd_event(hs, zext(u32, ok) | (new_mods << KEY_EVENT_MOD_SHIFT));
+            }
+            oi = oi + 1;
+        }
 
-    st_cmd:
-        sb      s2, HID_OFF_PARSER_CMD(s1)
-        sb      zero, HID_OFF_PARSER_IDX(s1)
+        // Diff newly pressed keys
+        let ni: u32 = 0;
+        while ni < new_cnt {
+            let nk: u8 = new_keys[ni];
+            let found: bool = false;
+            let oi2: u32 = 0;
+            while oi2 < old_cnt {
+                if hs.kbd_keys[oi2] == nk {
+                    found = true;
+                    break;
+                }
+                oi2 = oi2 + 1;
+            }
+            if !found {
+                hs.rpt_key = nk;
+                let delay_ms: u32 = zext(u32, hs.rpt_delay_ms);
+                let rate_ms: u32 = zext(u32, hs.rpt_rate_ms);
+                if delay_ms != 0 && rate_ms != 0 {
+                    *u32_to_ptr(*u32, TIMER0_BASE + TIMER_INTR_OFF) = TIMER_ALARM0_BIT;
+                    let now: u32 = *u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
+                    *u32_to_ptr(*u32, TIMER0_BASE + TIMER_ALARM0_OFF) = now + (delay_ms * 1000);
+                }
+                hid_push_kbd_event(hs, zext(u32, nk) | (new_mods << KEY_EVENT_MOD_SHIFT) | KEY_EVENT_DOWN_BIT);
+            }
+            ni = ni + 1;
+        }
 
-        li      t2, 8
-        li      t1, CH9350_CMD_KBD
-        beq     s2, t1, st_set_len
-        li      t2, 4
-        li      t1, CH9350_CMD_MOUSE_REL
-        beq     s2, t1, st_set_len
-        li      t2, 7
-        li      t1, CH9350_CMD_MOUSE_ABS
-        beq     s2, t1, st_set_len
-        li      t2, 1
-        li      t1, 0x80
-        beq     s2, t1, st_set_len
-        li      t1, 0x82
-        beq     s2, t1, st_set_len
-        li      t1, 0x85
-        beq     s2, t1, st_set_len
+        // Commit state
+        hs.kbd_mods = trunc(u8, new_mods);
+        hs.kbd_count = trunc(u8, new_cnt);
+        let ci: u32 = 0;
+        while ci < KEY_STATE_MAX_KEYS {
+            hs.kbd_keys[ci] = new_keys[ci];
+            ci = ci + 1;
+        }
+    }
 
-        sb      zero, HID_OFF_PARSER_ST(s1)
-        j       uart1_drain_loop
+    @fn hid_process_mouse(hs: *HidState) {
+        let btns: u32 = zext(u32, hs.payload[0]);
+        let dx_b: i8 = bitcast(i8, hs.payload[1]);
+        let dy_b: i8 = bitcast(i8, hs.payload[2]);
+        let dz_b: i8 = bitcast(i8, hs.payload[3]);
+        let dx: i32 = sext(i32, dx_b);
+        let dy: i32 = sext(i32, dy_b);
 
-    st_set_len:
-        sb      t2, HID_OFF_PARSER_LEN(s1)
-        li      t1, CH9350_ST_PAYLOAD
-        sb      t1, HID_OFF_PARSER_ST(s1)
-        j       uart1_drain_loop
+        let x: i32 = bitcast(i32, zext(u32, hs.mouse_x)) + dx;
+        if x < 0 {
+            x = 0;
+        } else if x > (VIDEO_WIDTH - 1) {
+            x = VIDEO_WIDTH - 1;
+        }
+        hs.mouse_x = trunc(u16, bitcast(u32, x));
 
-    st_payload:
-        lbu     t0, HID_OFF_PARSER_IDX(s1)
-        addi    t1, s1, HID_OFF_PAYLOAD
-        add     t1, t1, t0
-        sb      s2, 0(t1)
-        addi    t0, t0, 1
-        sb      t0, HID_OFF_PARSER_IDX(s1)
+        let y: i32 = bitcast(i32, zext(u32, hs.mouse_y)) + dy;
+        if y < 0 {
+            y = 0;
+        } else if y > (VIDEO_HEIGHT - 1) {
+            y = VIDEO_HEIGHT - 1;
+        }
+        hs.mouse_y = trunc(u16, bitcast(u32, y));
 
-        lbu     t2, HID_OFF_PARSER_LEN(s1)
-        bltu    t0, t2, uart1_drain_loop
+        if dx != 0 || dy != 0 || dz_b != 0 {
+            let head: u32 = zext(u32, hs.mpos_head);
+            let tail: u32 = zext(u32, hs.mpos_tail);
+            let next: u32 = (head + 1) & HID_MPOS_RING_MASK;
+            if next != tail {
+                hs.mpos_ring[head].x = hs.mouse_x;
+                hs.mpos_ring[head].y = hs.mouse_y;
+                hs.mpos_ring[head].dx = dx_b;
+                hs.mpos_ring[head].dy = dy_b;
+                hs.mpos_ring[head].dz = dz_b;
+                hs.mpos_ring[head].pad = 0;
+                hs.mpos_head = trunc(u8, next);
+            }
+        }
 
-        sb      zero, HID_OFF_PARSER_ST(s1)
-        lbu     t0, HID_OFF_PARSER_CMD(s1)
-        li      t1, CH9350_CMD_KBD
-        beq     t0, t1, payload_kbd
-        li      t1, CH9350_CMD_MOUSE_REL
-        beq     t0, t1, payload_mouse
-        j       uart1_drain_loop
-    payload_kbd:
-        call    hid_process_kbd
-        j       uart1_drain_loop
-    payload_mouse:
-        call    hid_process_mouse
-        j       uart1_drain_loop
+        let old_btns: u32 = zext(u32, hs.mouse_btns);
+        let diff: u32 = old_btns ^ btns;
+        if diff == 0 {
+            return;
+        }
+        hs.mouse_btns = trunc(u8, btns);
 
-    uart1_drain_done:
-        li      t0, (UART_ICR_RXIC_BIT | UART_ICR_RTIC_BIT)
-        sw      t0, UART_ICR_OFF(s0)
-        lw      zero, UART_FR_OFF(s0)
+        let b: u32 = 0;
+        while b < 8 {
+            if ((diff >> b) & 1) != 0 {
+                let ev: u32 = (1 << b) | (btns << MOUSE_EVENT_STATE_SHIFT);
+                if ((btns >> b) & 1) != 0 {
+                    ev = ev | MOUSE_EVENT_DOWN_BIT;
+                }
+                let head: u32 = zext(u32, hs.mbtn_head);
+                let tail: u32 = zext(u32, hs.mbtn_tail);
+                let next: u32 = (head + 1) & HID_MBTN_RING_MASK;
+                if next != tail {
+                    hs.mbtn_ring[head].ev = ev;
+                    hs.mbtn_ring[head].x = hs.mouse_x;
+                    hs.mbtn_ring[head].y = hs.mouse_y;
+                    hs.mbtn_head = trunc(u8, next);
+                }
+            }
+            b = b + 1;
+        }
+    }
 
-        lw      s2, 16(sp)
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
+    @fn input_uart1_irq_handler() {
+        let fr: *u32 = u32_to_ptr(*u32, UART1_BASE + UART_FR_OFF);
+        let dr: *u32 = u32_to_ptr(*u32, UART1_BASE + UART_DR_OFF);
+        let hs: *HidState = u32_to_ptr(*HidState, dpram::hid_state::start);
 
-    hid_push_kbd_event:
-        lbu     t0, HID_OFF_KBD_HEAD(s1)
-        lbu     t1, HID_OFF_KBD_TAIL(s1)
-        addi    t2, t0, 1
-        andi    t2, t2, HID_KBD_RING_MASK
-        beq     t2, t1, push_kbd_drop
-        slli    t0, t0, 2
-        addi    t3, s1, HID_OFF_KBD_RING
-        add     t3, t3, t0
-        sw      a0, 0(t3)
-        sb      t2, HID_OFF_KBD_HEAD(s1)
-    push_kbd_drop:
-        ret
+        while (*fr & UART_FR_RXFE_BIT) == 0 {
+            let ch: u8 = trunc(u8, *dr & 0xFF);
+            let st: u8 = hs.parser_st;
 
-    hid_process_kbd:
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s3, 24(sp)
-        sw      s4, 20(sp)
-        sw      s5, 16(sp)
-        sw      s6, 12(sp)
+            if st == CH9350_ST_SYNC1 {
+                if ch == CH9350_SYNC1 {
+                    hs.parser_st = CH9350_ST_SYNC2;
+                }
+            } else if st == CH9350_ST_SYNC2 {
+                if ch == CH9350_SYNC2 {
+                    hs.parser_st = CH9350_ST_CMD;
+                } else if ch != CH9350_SYNC1 {
+                    hs.parser_st = CH9350_ST_SYNC1;
+                }
+            } else if st == CH9350_ST_CMD {
+                hs.parser_cmd = ch;
+                hs.parser_idx = 0;
+                let plen: u8 = 0;
+                if ch == CH9350_CMD_KBD {
+                    plen = 8;
+                } else if ch == CH9350_CMD_MOUSE_REL {
+                    plen = 4;
+                } else if ch == CH9350_CMD_MOUSE_ABS {
+                    plen = 7;
+                } else if ch == 0x80 || ch == 0x82 || ch == 0x85 {
+                    plen = 1;
+                }
+                if plen != 0 {
+                    hs.parser_len = plen;
+                    hs.parser_st = CH9350_ST_PAYLOAD;
+                } else {
+                    hs.parser_st = CH9350_ST_SYNC1;
+                }
+            } else {
+                let idx: u32 = zext(u32, hs.parser_idx);
+                hs.payload[idx] = ch;
+                idx = idx + 1;
+                hs.parser_idx = trunc(u8, idx);
+                if idx >= zext(u32, hs.parser_len) {
+                    hs.parser_st = CH9350_ST_SYNC1;
+                    let cmd: u8 = hs.parser_cmd;
+                    if cmd == CH9350_CMD_KBD {
+                        hid_process_kbd(hs);
+                    } else if cmd == CH9350_CMD_MOUSE_REL {
+                        hid_process_mouse(hs);
+                    }
+                }
+            }
+        }
 
-        addi    t0, s1, HID_OFF_PAYLOAD + 2
-        li      t1, 0
-        li      s4, 0
-        li      t3, KEY_STATE_MAX_KEYS
-        li      t4, CH9350_KBD_ROLLOVER
-        li      t6, 0
-    kbd_pack_loop:
-        lbu     t2, 0(t0)
-        beq     t2, t4, kbd_proc_done
-        beqz    t2, kbd_pack_next
-        add     t5, sp, s4
-        sb      t2, 0(t5)
-        addi    s4, s4, 1
-        addi    t5, t2, -KEY_F1
-        sltiu   a0, t5, 3
-        beqz    a0, kbd_pack_next
-        li      a0, 1
-        sll     a0, a0, t5
-        or      t6, t6, a0
-    kbd_pack_next:
-        addi    t0, t0, 1
-        addi    t1, t1, 1
-        bltu    t1, t3, kbd_pack_loop
+        *u32_to_ptr(*u32, UART1_BASE + UART_ICR_OFF) = UART_ICR_RXIC_BIT | UART_ICR_RTIC_BIT;
+        let flush: u32 = *fr;
+    }
 
-        lbu     t5, HID_OFF_RESET_ARMED(s1)
-        beqz    t5, kbd_check_arm
-        beqz    t6, sys::sys_reboot
-        j       kbd_proc_done
-    kbd_check_arm:
-        li      t5, 0x7
-        bne     t6, t5, kbd_pad_start
-        li      t5, 1
-        sb      t5, HID_OFF_RESET_ARMED(s1)
-        j       kbd_proc_done
-    kbd_pad_start:
-        mv      t1, s4
-    kbd_pad_loop:
-        bgeu    t1, t3, kbd_pad_done
-        add     t5, sp, t1
-        sb      zero, 0(t5)
-        addi    t1, t1, 1
-        j       kbd_pad_loop
-    kbd_pad_done:
-        lbu     s3, HID_OFF_PAYLOAD(s1)
-        lbu     t0, HID_OFF_KBD_MODS(s1)
-        xor     s6, t0, s3
-        beqz    s6, kbd_diff_releases
+    @fn input_timer0_irq_handler() {
+        let intr: *u32 = u32_to_ptr(*u32, TIMER0_BASE + TIMER_INTR_OFF);
+        *intr = TIMER_ALARM0_BIT;
+        let flush: u32 = *intr;
 
-        li      s5, 0
-    kbd_mod_loop:
-        srl     t0, s6, s5
-        andi    t0, t0, 1
-        beqz    t0, kbd_mod_next
+        let hs: *HidState = u32_to_ptr(*HidState, dpram::hid_state::start);
+        let rkey: u32 = zext(u32, hs.rpt_key);
+        if rkey == 0 {
+            return;
+        }
+        let delay_ms: u32 = zext(u32, hs.rpt_delay_ms);
+        let rate_ms: u32 = zext(u32, hs.rpt_rate_ms);
+        if delay_ms == 0 || rate_ms == 0 {
+            return;
+        }
 
-        addi    a0, s5, KBD_MOD_KEYCODE_BASE
-        slli    t1, s3, KEY_EVENT_MOD_SHIFT
-        or      a0, a0, t1
-        srl     t2, s3, s5
-        andi    t2, t2, 1
-        beqz    t2, kbd_mod_push
-        li      t2, KEY_EVENT_DOWN_BIT
-        or      a0, a0, t2
-    kbd_mod_push:
-        call    hid_push_kbd_event
+        let ev: u32 = rkey | (zext(u32, hs.kbd_mods) << KEY_EVENT_MOD_SHIFT) | KEY_EVENT_DOWN_BIT | KEY_EVENT_REPEAT_BIT;
+        hid_push_kbd_event(hs, ev);
 
-    kbd_mod_next:
-        addi    s5, s5, 1
-        li      t0, 8
-        bltu    s5, t0, kbd_mod_loop
+        let now: u32 = *u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
+        *u32_to_ptr(*u32, TIMER0_BASE + TIMER_ALARM0_OFF) = now + (rate_ms * 1000);
+    }
 
-    kbd_diff_releases:
-        lbu     s6, HID_OFF_KBD_COUNT(s1)
-        li      s5, 0
-    kbd_rel_outer:
-        bgeu    s5, s6, kbd_diff_presses
-        addi    t0, s1, HID_OFF_KBD_KEYS
-        add     t0, t0, s5
-        lbu     t1, 0(t0)
+    @fn input_kbd_keycode_to_ascii(keycode: u32, mods: u32) -> u32 {
+        if keycode >= KEY_A && keycode <= KEY_SLASH {
+            let idx: u32 = keycode - KEY_A;
+            if (mods & (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)) != 0 {
+                return zext(u32, kbd_ascii_shift[idx]);
+            }
+            return zext(u32, kbd_ascii_normal[idx]);
+        }
+        if keycode >= KEY_KP_DIVIDE && keycode <= KEY_KP_DOT {
+            return zext(u32, kbd_keypad_ascii[keycode - KEY_KP_DIVIDE]);
+        }
+        return 0;
+    }
 
-        li      t2, 0
-    kbd_rel_inner:
-        bgeu    t2, s4, kbd_rel_emit
-        add     t3, sp, t2
-        lbu     t4, 0(t3)
-        beq     t4, t1, kbd_rel_next
-        addi    t2, t2, 1
-        j       kbd_rel_inner
-
-    kbd_rel_emit:
-        lbu     t0, HID_OFF_RPT_KEY(s1)
-        bne     t1, t0, kbd_rel_push
-        sb      zero, HID_OFF_RPT_KEY(s1)
-        li      t0, TIMER0_BASE
-        li      t2, TIMER_ALARM0_BIT
-        sw      t2, TIMER_ARMED_OFF(t0)
-        sw      t2, TIMER_INTR_OFF(t0)
-    kbd_rel_push:
-        slli    t2, s3, KEY_EVENT_MOD_SHIFT
-        or      a0, t1, t2
-        call    hid_push_kbd_event
-
-    kbd_rel_next:
-        addi    s5, s5, 1
-        j       kbd_rel_outer
-
-    kbd_diff_presses:
-        li      s5, 0
-    kbd_prs_outer:
-        bgeu    s5, s4, kbd_commit_state
-        add     t0, sp, s5
-        lbu     t1, 0(t0)
-
-        li      t2, 0
-    kbd_prs_inner:
-        bgeu    t2, s6, kbd_prs_emit
-        addi    t3, s1, HID_OFF_KBD_KEYS
-        add     t3, t3, t2
-        lbu     t4, 0(t3)
-        beq     t4, t1, kbd_prs_next
-        addi    t2, t2, 1
-        j       kbd_prs_inner
-
-    kbd_prs_emit:
-        sb      t1, HID_OFF_RPT_KEY(s1)
-        lhu     t0, HID_OFF_RPT_DELAY_MS(s1)
-        beqz    t0, kbd_prs_push
-        lhu     t2, HID_OFF_RPT_RATE_MS(s1)
-        beqz    t2, kbd_prs_push
-        li      t2, 1000
-        mul     t0, t0, t2
-        li      t2, TIMER0_BASE
-        li      t3, TIMER_ALARM0_BIT
-        sw      t3, TIMER_INTR_OFF(t2)
-        lw      t3, TIMER_RAWL_OFF(t2)
-        add     t3, t3, t0
-        sw      t3, TIMER_ALARM0_OFF(t2)
-    kbd_prs_push:
-        slli    t2, s3, KEY_EVENT_MOD_SHIFT
-        or      a0, t1, t2
-        li      t2, KEY_EVENT_DOWN_BIT
-        or      a0, a0, t2
-        call    hid_push_kbd_event
-
-    kbd_prs_next:
-        addi    s5, s5, 1
-        j       kbd_prs_outer
-
-    kbd_commit_state:
-        sb      s3, HID_OFF_KBD_MODS(s1)
-        sb      s4, HID_OFF_KBD_COUNT(s1)
-        li      t0, 0
-        li      t1, KEY_STATE_MAX_KEYS
-    kbd_commit_loop:
-        add     t2, sp, t0
-        lbu     t3, 0(t2)
-        addi    t4, s1, HID_OFF_KBD_KEYS
-        add     t4, t4, t0
-        sb      t3, 0(t4)
-        addi    t0, t0, 1
-        bltu    t0, t1, kbd_commit_loop
-
-    kbd_proc_done:
-        lw      s6, 12(sp)
-        lw      s5, 16(sp)
-        lw      s4, 20(sp)
-        lw      s3, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
-
-    hid_process_mouse:
-        lbu     t0, (HID_OFF_PAYLOAD + 0)(s1)
-        lb      t1, (HID_OFF_PAYLOAD + 1)(s1)
-        lb      t2, (HID_OFF_PAYLOAD + 2)(s1)
-        lb      t3, (HID_OFF_PAYLOAD + 3)(s1)
-
-        lhu     t4, HID_OFF_MOUSE_X(s1)
-        add     t4, t4, t1
-        bgez    t4, mouse_x_max
-        li      t4, 0
-        j       mouse_x_store
-    mouse_x_max:
-        li      t5, (VIDEO_WIDTH - 1)
-        ble     t4, t5, mouse_x_store
-        mv      t4, t5
-    mouse_x_store:
-        sh      t4, HID_OFF_MOUSE_X(s1)
-
-        lhu     t5, HID_OFF_MOUSE_Y(s1)
-        add     t5, t5, t2
-        bgez    t5, mouse_y_max
-        li      t5, 0
-        j       mouse_y_store
-    mouse_y_max:
-        li      t6, (VIDEO_HEIGHT - 1)
-        ble     t5, t6, mouse_y_store
-        mv      t5, t6
-    mouse_y_store:
-        sh      t5, HID_OFF_MOUSE_Y(s1)
-
-        or      t6, t1, t2
-        or      t6, t6, t3
-        beqz    t6, mouse_check_buttons
-
-        lbu     a0, HID_OFF_MPOS_HEAD(s1)
-        lbu     a1, HID_OFF_MPOS_TAIL(s1)
-        addi    a2, a0, 1
-        andi    a2, a2, HID_MPOS_RING_MASK
-        beq     a2, a1, mouse_check_buttons
-        slli    a0, a0, 3
-        addi    a3, s1, HID_OFF_MPOS_RING
-        add     a3, a3, a0
-        sh      t4, 0(a3)
-        sh      t5, 2(a3)
-        sb      t1, 4(a3)
-        sb      t2, 5(a3)
-        sb      t3, 6(a3)
-        sb      zero, 7(a3)
-        sb      a2, HID_OFF_MPOS_HEAD(s1)
-
-    mouse_check_buttons:
-        lbu     t1, HID_OFF_MOUSE_BTNS(s1)
-        xor     t2, t1, t0
-        beqz    t2, mouse_proc_done
-
-        sb      t0, HID_OFF_MOUSE_BTNS(s1)
-        li      t3, 0
-    mouse_btn_loop:
-        srl     t6, t2, t3
-        andi    t6, t6, 1
-        beqz    t6, mouse_btn_next
-
-        li      a4, 1
-        sll     a4, a4, t3
-        slli    a5, t0, MOUSE_EVENT_STATE_SHIFT
-        or      a4, a4, a5
-        srl     a5, t0, t3
-        andi    a5, a5, 1
-        beqz    a5, mouse_btn_enq
-        li      a5, MOUSE_EVENT_DOWN_BIT
-        or      a4, a4, a5
-    mouse_btn_enq:
-        lbu     a0, HID_OFF_MBTN_HEAD(s1)
-        lbu     a1, HID_OFF_MBTN_TAIL(s1)
-        addi    a2, a0, 1
-        andi    a2, a2, HID_MBTN_RING_MASK
-        beq     a2, a1, mouse_btn_next
-        slli    a0, a0, 3
-        addi    a3, s1, HID_OFF_MBTN_RING
-        add     a3, a3, a0
-        sw      a4, 0(a3)
-        sh      t4, 4(a3)
-        sh      t5, 6(a3)
-        sb      a2, HID_OFF_MBTN_HEAD(s1)
-
-    mouse_btn_next:
-        addi    t3, t3, 1
-        li      t6, 8
-        bltu    t3, t6, mouse_btn_loop
-
-    mouse_proc_done:
-        ret
-
-    input_kbd_try_read:
+    // ------------------------------------------------------------------------
+    // CSR-Guarded Ring Readers & Multi-Register ABI Handlers (Core Assembly)
+    // ------------------------------------------------------------------------
+    input_kbd_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_KBD_HEAD(t0)
         lbu     t2, HID_OFF_KBD_TAIL(t0)
-        beq     t1, t2, kbd_try_empty
+        beq     t1, t2, empty
 
         slli    t3, t2, 2
         addi    t4, t0, HID_OFF_KBD_RING
@@ -543,35 +487,37 @@ code @at ? {
         addi    t2, t2, 1
         andi    t2, t2, HID_KBD_RING_MASK
         sb      t2, HID_OFF_KBD_TAIL(t0)
-        j       kbd_try_done
-    kbd_try_empty:
+        j       done
+    empty:
         li      a0, ERR_EMPTY
-    kbd_try_done:
+    done:
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         ret
+    }
 
-    input_kbd_read:
+    input_kbd_read: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
-    kbd_read_loop:
+    loop:
         csrrci  s0, mstatus, MSTATUS_MIE_BIT
         call    input_kbd_try_read
-        bgez    a0, kbd_read_got
+        bgez    a0, got
         wfi
         andi    t0, s0, MSTATUS_MIE_BIT
         csrs    mstatus, t0
-        j       kbd_read_loop
-    kbd_read_got:
+        j       loop
+    got:
         andi    t0, s0, MSTATUS_MIE_BIT
         csrs    mstatus, t0
         lw      s0, 8(sp)
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
+    }
 
-    input_kbd_flush:
+    input_kbd_flush: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_KBD_HEAD(t0)
@@ -585,12 +531,13 @@ code @at ? {
         csrs    mstatus, t6
         li      a0, ERR_OK
         ret
+    }
 
-    input_kbd_state:
-        li      t0, USER_RAM_BASE
-        bltu    a0, t0, kbd_state_inval
-        li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE - KEY_STATE_BUF_SIZE)
-        bgtu    a0, t0, kbd_state_inval
+    input_kbd_state: {
+        li      t0, user_ram::start
+        bltu    a0, t0, inval
+        li      t0, (vram::end - KEY_STATE_BUF_SIZE)
+        bgtu    a0, t0, inval
         mv      t5, a0
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
@@ -600,14 +547,14 @@ code @at ? {
 
         li      t1, 0
         li      t2, KEY_STATE_MAX_KEYS
-    kbd_state_copy:
+    copy:
         addi    t3, t0, HID_OFF_KBD_KEYS
         add     t3, t3, t1
         lbu     t4, 0(t3)
         add     t3, t5, t1
         sb      t4, 0(t3)
         addi    t1, t1, 1
-        bltu    t1, t2, kbd_state_copy
+        bltu    t1, t2, copy
 
         sb      zero, 6(t5)
         sb      zero, 7(t5)
@@ -615,16 +562,17 @@ code @at ? {
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         ret
-    kbd_state_inval:
+    inval:
         li      a0, ERR_INVALID_ARG
         ret
+    }
 
-    input_mouse_pos_try_read:
+    input_mouse_pos_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MPOS_HEAD(t0)
         lbu     t2, HID_OFF_MPOS_TAIL(t0)
-        beq     t1, t2, mpos_try_empty
+        beq     t1, t2, empty
 
         slli    t3, t2, 3
         addi    t4, t0, HID_OFF_MPOS_RING
@@ -638,35 +586,37 @@ code @at ? {
         andi    t2, t2, HID_MPOS_RING_MASK
         sb      t2, HID_OFF_MPOS_TAIL(t0)
         li      a0, ERR_OK
-        j       mpos_try_done
-    mpos_try_empty:
+        j       done
+    empty:
         li      a0, ERR_EMPTY
-    mpos_try_done:
+    done:
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         ret
+    }
 
-    input_mouse_pos_read:
+    input_mouse_pos_read: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
-    mpos_read_loop:
+    loop:
         csrrci  s0, mstatus, MSTATUS_MIE_BIT
         call    input_mouse_pos_try_read
-        bgez    a0, mpos_read_got
+        bgez    a0, got
         wfi
         andi    t0, s0, MSTATUS_MIE_BIT
         csrs    mstatus, t0
-        j       mpos_read_loop
-    mpos_read_got:
+        j       loop
+    got:
         andi    t0, s0, MSTATUS_MIE_BIT
         csrs    mstatus, t0
         lw      s0, 8(sp)
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
+    }
 
-    input_mouse_pos_flush:
+    input_mouse_pos_flush: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MPOS_HEAD(t0)
@@ -675,13 +625,14 @@ code @at ? {
         csrs    mstatus, t6
         li      a0, ERR_OK
         ret
+    }
 
-    input_mouse_btn_try_read:
+    input_mouse_btn_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MBTN_HEAD(t0)
         lbu     t2, HID_OFF_MBTN_TAIL(t0)
-        beq     t1, t2, mbtn_try_empty
+        beq     t1, t2, empty
 
         slli    t3, t2, 3
         addi    t4, t0, HID_OFF_MBTN_RING
@@ -692,35 +643,37 @@ code @at ? {
         addi    t2, t2, 1
         andi    t2, t2, HID_MBTN_RING_MASK
         sb      t2, HID_OFF_MBTN_TAIL(t0)
-        j       mbtn_try_done
-    mbtn_try_empty:
+        j       done
+    empty:
         li      a0, ERR_EMPTY
-    mbtn_try_done:
+    done:
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         ret
+    }
 
-    input_mouse_btn_read:
+    input_mouse_btn_read: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
-    mbtn_read_loop:
+    loop:
         csrrci  s0, mstatus, MSTATUS_MIE_BIT
         call    input_mouse_btn_try_read
-        bgez    a0, mbtn_read_got
+        bgez    a0, got
         wfi
         andi    t0, s0, MSTATUS_MIE_BIT
         csrs    mstatus, t0
-        j       mbtn_read_loop
-    mbtn_read_got:
+        j       loop
+    got:
         andi    t0, s0, MSTATUS_MIE_BIT
         csrs    mstatus, t0
         lw      s0, 8(sp)
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
+    }
 
-    input_mouse_btn_flush:
+    input_mouse_btn_flush: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     t1, HID_OFF_MBTN_HEAD(t0)
@@ -729,8 +682,9 @@ code @at ? {
         csrs    mstatus, t6
         li      a0, ERR_OK
         ret
+    }
 
-    input_mouse_state:
+    input_mouse_state: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         lbu     a0, HID_OFF_MOUSE_BTNS(t0)
@@ -739,12 +693,13 @@ code @at ? {
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         ret
+    }
 
-    input_mouse_set_pos:
+    input_mouse_set_pos: {
         li      t0, VIDEO_WIDTH
-        bgeu    a0, t0, mpos_set_inval
+        bgeu    a0, t0, inval
         li      t0, VIDEO_HEIGHT
-        bgeu    a1, t0, mpos_set_inval
+        bgeu    a1, t0, inval
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
@@ -754,131 +709,66 @@ code @at ? {
         csrs    mstatus, t6
         li      a0, ERR_OK
         ret
-    mpos_set_inval:
+    inval:
         li      a0, ERR_INVALID_ARG
         ret
+    }
 
-    input_kbd_keycode_to_ascii:
-        li      t0, KEY_A
-        bltu    a0, t0, kbd_to_ascii_none
-        li      t0, KEY_SLASH
-        bgtu    a0, t0, kbd_to_ascii_keypad
-
-        addi    t1, a0, -KEY_A
-        andi    t2, a1, (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)
-        la      t0, kbd_ascii_normal
-        beqz    t2, kbd_to_ascii_lookup
-        la      t0, kbd_ascii_shift
-    kbd_to_ascii_lookup:
-        add     t0, t0, t1
-        lbu     a0, 0(t0)
-        ret
-
-    kbd_to_ascii_keypad:
-        li      t0, KEY_KP_DIVIDE
-        bltu    a0, t0, kbd_to_ascii_none
-        li      t0, KEY_KP_DOT
-        bgtu    a0, t0, kbd_to_ascii_none
-        addi    t1, a0, -KEY_KP_DIVIDE
-        la      t0, kbd_keypad_ascii
-        add     t0, t0, t1
-        lbu     a0, 0(t0)
-        ret
-
-    kbd_to_ascii_none:
-        li      a0, 0
-        ret
-
-    input_timer0_irq_handler:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-        sw      s1, 4(sp)
-
-        li      s0, TIMER0_BASE
-        li      t0, TIMER_ALARM0_BIT
-        sw      t0, TIMER_INTR_OFF(s0)
-        lw      zero, TIMER_INTR_OFF(s0)
-
-        li      s1, dpram::hid_state::start
-        lbu     t0, HID_OFF_RPT_KEY(s1)
-        beqz    t0, timer0_irq_done
-        lhu     t1, HID_OFF_RPT_DELAY_MS(s1)
-        beqz    t1, timer0_irq_done
-        lhu     t1, HID_OFF_RPT_RATE_MS(s1)
-        beqz    t1, timer0_irq_done
-
-        lbu     t2, HID_OFF_KBD_MODS(s1)
-        slli    t2, t2, KEY_EVENT_MOD_SHIFT
-        or      a0, t0, t2
-        li      t2, (KEY_EVENT_DOWN_BIT | KEY_EVENT_REPEAT_BIT)
-        or      a0, a0, t2
-        call    hid_push_kbd_event
-
-        lhu     t1, HID_OFF_RPT_RATE_MS(s1)
-        li      t2, 1000
-        mul     t1, t1, t2
-        lw      t2, TIMER_RAWL_OFF(s0)
-        add     t2, t2, t1
-        sw      t2, TIMER_ALARM0_OFF(s0)
-
-    timer0_irq_done:
-        lw      s1, 4(sp)
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    input_kbd_set_repeat:
+    input_kbd_set_repeat: {
         li      t0, KBD_REPEAT_MAX_MS
-        bgtu    a0, t0, rpt_inval
-        bgtu    a1, t0, rpt_inval
+        bgtu    a0, t0, inval
+        bgtu    a1, t0, inval
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
         sh      a0, HID_OFF_RPT_DELAY_MS(t0)
         sh      a1, HID_OFF_RPT_RATE_MS(t0)
 
-        beqz    a0, rpt_cancel
-        bnez    a1, rpt_done
-    rpt_cancel:
+        beqz    a0, cancel
+        bnez    a1, done
+    cancel:
         sb      zero, HID_OFF_RPT_KEY(t0)
         li      t0, TIMER0_BASE
         li      t1, TIMER_ALARM0_BIT
         sw      t1, TIMER_ARMED_OFF(t0)
         sw      t1, TIMER_INTR_OFF(t0)
-    rpt_done:
+    done:
         andi    t6, t6, MSTATUS_MIE_BIT
         csrs    mstatus, t6
         li      a0, ERR_OK
         ret
-    rpt_inval:
+    inval:
         li      a0, ERR_INVALID_ARG
         ret
+    }
 
-    input_kbd_get_repeat:
+    input_kbd_get_repeat: {
         li      t0, dpram::hid_state::start
         lhu     a0, HID_OFF_RPT_DELAY_MS(t0)
         lhu     a1, HID_OFF_RPT_RATE_MS(t0)
         ret
+    }
 
-    kbd_ascii_normal:
-        @u8 'a','b','c','d','e','f','g','h','i','j','k','l','m'
-        @u8 'n','o','p','q','r','s','t','u','v','w','x','y','z'
-        @u8 '1','2','3','4','5','6','7','8','9','0'
-        @u8 0, 0, 0, 0, ' '
-        @u8 '-','=','[',']','\\','#',';','\'','`',',','.','/'
+    @static kbd_ascii_normal: [u8; 53] = [
+        'a','b','c','d','e','f','g','h','i','j','k','l','m',
+        'n','o','p','q','r','s','t','u','v','w','x','y','z',
+        '1','2','3','4','5','6','7','8','9','0',
+        0, 0, 0, 0, ' ',
+        '-','=','[',']','\\','#',';','\'','`',',','.','/'
+    ]
 
-    kbd_ascii_shift:
-        @u8 'A','B','C','D','E','F','G','H','I','J','K','L','M'
-        @u8 'N','O','P','Q','R','S','T','U','V','W','X','Y','Z'
-        @u8 '!','@','#','$','%','^','&','*','(',')'
-        @u8 0, 0, 0, 0, ' '
-        @u8 '_','+','{','}','|','~',':','"','~','<','>','?'
+    @static kbd_ascii_shift: [u8; 53] = [
+        'A','B','C','D','E','F','G','H','I','J','K','L','M',
+        'N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
+        '!','@','#','$','%','^','&','*','(',')',
+        0, 0, 0, 0, ' ',
+        '_','+','{','}','|','~',':','"','~','<','>','?'
+    ]
 
-    kbd_keypad_ascii:
-        @u8 '/','*','-','+',0
-        @u8 '1','2','3','4','5','6','7','8','9','0','.'
+    @static kbd_keypad_ascii: [u8; 16] = [
+        '/','*','-','+',0,
+        '1','2','3','4','5','6','7','8','9','0','.'
+    ]
 }
 
 @use code::*

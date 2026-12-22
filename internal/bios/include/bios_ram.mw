@@ -3,8 +3,8 @@
 // ============================================================================
 // Mirrors `internal/bios/include/bios_ram.h`.
 // Resolved virtual scopes emit zero bytes and verify non-overlap / containment.
-// Reference labels directly (e.g. `dpram::misc_state::sd_flags`,
-// `scratch9::line_a`, `scratch8::core0_stack::end`).
+// `@static` fields provide typed lvalues in Midway Plus `@fn` and raw address
+// labels in Midway Core assembly.
 
 scratch8 @at 0x2008_0000..0x2008_1000 {
     core0_stack @at 0x2008_0000..0x2008_0C00 {}
@@ -23,25 +23,25 @@ dpram @at 0x5010_0000..0x5010_1000 {
     sd_sector_buf @at 0x5010_0000..0x5010_0200 {}
     hid_state @at 0x5010_0200..0x5010_0400 {}
     uart0_state @at 0x5010_0400..0x5010_0500 {
-        rx_bytes:    @u32 0
-        tx_bytes:    @u32 0
-        err_overrun: @u32 0
-        err_framing: @u32 0
-        err_break:   @u32 0
-        oaxf_retry:  @u32 0
+        @static rx_bytes:    u32
+        @static tx_bytes:    u32
+        @static err_overrun: u32
+        @static err_framing: u32
+        @static err_break:   u32
+        @static oaxf_retry:  u32
     }
     video_sync @at 0x5010_0500..0x5010_0540 {
-        vsync_count:   @u32 0
-        cursor_state:  @u32 0
-        text_attr_cur: @u32 0
+        @static vsync_count:   u32
+        @static cursor_state:  u32
+        @static text_attr_cur: u32
     }
     misc_state @at 0x5010_0540..0x5010_0600 {
-        os_ecall_handler: @u32 0
-        sd_flags:         @u32 0
-        sd_sectors:       @u32 0
-        sd_cd_stable:     @u32 0
-        sd_cd_last_raw:   @u32 0
-        sd_cd_change_us:  @u32 0
+        @static os_ecall_handler: u32
+        @static sd_flags:         u32
+        @static sd_sectors:       u32
+        @static sd_cd_stable:     u32
+        @static sd_cd_last_raw:   u32
+        @static sd_cd_change_us:  u32
     }
     free_headroom @at 0x5010_0600..0x5010_1000 {}
 }

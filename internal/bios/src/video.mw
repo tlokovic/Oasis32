@@ -49,8 +49,8 @@ code @at ? {
         sw      s2, 16(sp)
         sw      s3, 12(sp)
 
-        li      t0, VIDEO_FRAMEBUF_BASE
-        li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
+        li      t0, vram::framebuf
+        li      t1, vram::framebuf + @sizeof(vram::framebuf)
     clear_fb:
         sw      zero, 0(t0)
         addi    t0, t0, 4
@@ -58,14 +58,14 @@ code @at ? {
 
         call    font::font_load_default
 
-        li      t0, VIDEO_TEXT_BUF_BASE
-        li      t1, VIDEO_RAM_BASE + VIDEO_RAM_SIZE
+        li      t0, vram::text_buf
+        li      t1, vram::end
     clear_vram_rest:
         sw      zero, 0(t0)
         addi    t0, t0, 4
         bltu    t0, t1, clear_vram_rest
 
-        li      t0, VIDEO_CTRL_BASE
+        li      t0, vram::ctrl
         li      t1, VIDEO_CTRL_LATCH_OAM_BIT
         sw      t1, VIDEO_CTRL_FLAGS_OFF(t0)
 
@@ -219,7 +219,7 @@ code @at ? {
         sw      t1, DMA_INTR_OFF(s0)
 
         li      t0, scratch9::oam_latch
-        li      t1, scratch9::oam_latch + VIDEO_SPRITE_OAM_SIZE
+        li      t1, scratch9::oam_latch + @sizeof(vram::sprite_oam)
     zero_oam_latch:
         sw      zero, 0(t0)
         addi    t0, t0, 4
@@ -241,12 +241,12 @@ code @at ? {
         li      s2, 2
         li      s3, 0
         li      s4, scratch9::line_a
-        li      s6, VIDEO_FRAMEBUF_BASE
+        li      s6, vram::framebuf
         li      s7, dpram::video_sync::vsync_count
-        li      s8, VIDEO_FONT_RAM_BASE
-        li      s9, VIDEO_TEXT_BUF_BASE
+        li      s8, vram::font_ram
+        li      s9, vram::text_buf
         li      s10, scratch9::oam_latch
-        li      s11, VIDEO_SPRITE_PAT_BASE
+        li      s11, vram::sprite_pat
 
         li      t1, 0x1
         sw      t1, DMA_MULTI_TRIG_OFF(s0)
@@ -338,7 +338,7 @@ code @at ? {
         li      t3, VIDEO_STRIDE_BYTES
         mul     t1, t4, t3
         add     a1, s9, t1
-        li      a6, VIDEO_TEXT_ATTR_BASE
+        li      a6, vram::text_attr
         add     a6, a6, t1
         andi    t4, a5, 7
         add     a2, s8, t4
@@ -413,7 +413,7 @@ code @at ? {
         slli    t1, t1, 3
         add     t1, t1, a2
         lbu     t1, 0(t1)
-        li      t3, VIDEO_TEXT_ATTR_BASE
+        li      t3, vram::text_attr
         add     t3, t3, t0
         lbu     t3, 0(t3)
         andi    t3, t3, TEXT_ATTR_REVERSE
@@ -517,15 +517,15 @@ code @at ? {
         sw      zero, CMD_CURSOR_CNT_OFF(s5)
 
     cursor_latch_done:
-        li      t0, VIDEO_CTRL_BASE
+        li      t0, vram::ctrl
         lw      t6, VIDEO_CTRL_FLAGS_OFF(t0)
         sw      t6, CMD_VIDEO_CTRL_OFF(s5)
         andi    t1, t6, VIDEO_CTRL_LATCH_OAM_BIT
         beqz    t1, latch_live_mode
 
-        li      t0, VIDEO_SPRITE_OAM_BASE
+        li      t0, vram::sprite_oam
         li      t1, scratch9::oam_latch
-        li      t2, scratch9::oam_latch + VIDEO_SPRITE_OAM_SIZE
+        li      t2, scratch9::oam_latch + @sizeof(vram::sprite_oam)
     latch_copy_oam:
         lw      t3, 0(t0)
         sw      t3, 0(t1)
@@ -560,7 +560,7 @@ code @at ? {
         j       latch_apply_sprite_disables
 
     latch_live_mode:
-        li      s10, VIDEO_SPRITE_OAM_BASE
+        li      s10, vram::sprite_oam
         addi    t0, s5, CMD_BEHIND_LIST_OFF
         addi    t1, s5, CMD_FRONT_LIST_OFF
         li      t2, (SPRITE_OAM_COUNT - 1) * SPRITE_OAM_STRIDE

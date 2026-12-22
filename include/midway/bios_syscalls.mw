@@ -1,0 +1,281 @@
+// ============================================================================
+// Oasis32 Public ABI — Typed Midway Plus BIOS Syscall Wrappers (`bios_syscalls.mw`)
+// ============================================================================
+// Pure public-ABI `@at ?` module exporting typed `@asm_fn` wrappers around
+// resident BIOS `ecall` services (`include/midway/bios.mw`).
+//
+// Usable from Midway Plus `@fn` code in BIOS high-level modules, DOS, and
+// user programs. Place `bsys::code` once in your image.
+// ============================================================================
+
+bios @import "bios.mw"
+
+code @at ? {
+    // --- 0x00-0x0F: System Control ---
+    @asm_fn sys_version() -> u32 {
+        li      a7, bios::SYS_VERSION
+        ecall
+        ret
+    }
+
+    @asm_fn sys_reboot() {
+        li      a7, bios::SYS_REBOOT
+        ecall
+        ret
+    }
+
+    @asm_fn sys_set_os_ecall_handler(handler: *void) -> i32 {
+        li      a7, bios::SYS_SET_OS_ECALL_HANDLER
+        ecall
+        ret
+    }
+
+    // --- 0x10-0x1F: Serial Console ---
+    @asm_fn serial_read() -> i32 {
+        li      a7, bios::SERIAL_READ
+        ecall
+        ret
+    }
+
+    @asm_fn serial_try_read() -> i32 {
+        li      a7, bios::SERIAL_TRY_READ
+        ecall
+        ret
+    }
+
+    @asm_fn serial_write(ch: u32) -> i32 {
+        li      a7, bios::SERIAL_WRITE
+        ecall
+        ret
+    }
+
+    @asm_fn serial_try_write(ch: u32) -> i32 {
+        li      a7, bios::SERIAL_TRY_WRITE
+        ecall
+        ret
+    }
+
+    @asm_fn serial_get_stats(buf: *u32) -> i32 {
+        li      a7, bios::SERIAL_GET_STATS
+        ecall
+        ret
+    }
+
+    @asm_fn serial_reset_stats() -> i32 {
+        li      a7, bios::SERIAL_RESET_STATS
+        ecall
+        ret
+    }
+
+    // --- 0x20-0x2F: Video / VSYNC ---
+    @asm_fn video_frame_count() -> u32 {
+        li      a7, bios::VIDEO_FRAME_COUNT
+        ecall
+        ret
+    }
+
+    @asm_fn video_wait_vsync() -> u32 {
+        li      a7, bios::VIDEO_WAIT_VSYNC
+        ecall
+        ret
+    }
+
+    @asm_fn video_reset_font() -> i32 {
+        li      a7, bios::VIDEO_RESET_FONT
+        ecall
+        ret
+    }
+
+    // --- 0x30-0x3F: Input (Keyboard & Mouse) ---
+    @asm_fn keyboard_read() -> u32 {
+        li      a7, bios::KEYBOARD_READ
+        ecall
+        ret
+    }
+
+    @asm_fn keyboard_try_read() -> i32 {
+        li      a7, bios::KEYBOARD_TRY_READ
+        ecall
+        ret
+    }
+
+    @asm_fn keyboard_flush() -> i32 {
+        li      a7, bios::KEYBOARD_FLUSH
+        ecall
+        ret
+    }
+
+    @asm_fn keyboard_state(buf: *u8) -> i32 {
+        li      a7, bios::KEYBOARD_STATE
+        ecall
+        ret
+    }
+
+    @asm_fn keyboard_keycode_to_ascii(keycode: u32, mods: u32) -> i32 {
+        li      a7, bios::KEYBOARD_KEYCODE_TO_ASCII
+        ecall
+        ret
+    }
+
+    @asm_fn keyboard_set_repeat(delay_ms: u32, rate_ms: u32) -> i32 {
+        li      a7, bios::KEYBOARD_SET_REPEAT
+        ecall
+        ret
+    }
+
+    @asm_fn mouse_pos_flush() -> i32 {
+        li      a7, bios::MOUSE_POS_FLUSH
+        ecall
+        ret
+    }
+
+    @asm_fn mouse_button_read() -> u32 {
+        li      a7, bios::MOUSE_BUTTON_READ
+        ecall
+        ret
+    }
+
+    @asm_fn mouse_button_try_read() -> i32 {
+        li      a7, bios::MOUSE_BUTTON_TRY_READ
+        ecall
+        ret
+    }
+
+    @asm_fn mouse_button_flush() -> i32 {
+        li      a7, bios::MOUSE_BUTTON_FLUSH
+        ecall
+        ret
+    }
+
+    @asm_fn mouse_set_pos(x: i32, y: i32) -> i32 {
+        li      a7, bios::MOUSE_SET_POS
+        ecall
+        ret
+    }
+
+    // --- 0x40-0x4F: Storage (SD Disk Block I/O) ---
+    @asm_fn disk_status() -> u32 {
+        li      a7, bios::DISK_STATUS
+        ecall
+        ret
+    }
+
+    @asm_fn disk_init() -> i32 {
+        li      a7, bios::DISK_INIT
+        ecall
+        ret
+    }
+
+    @asm_fn disk_read(lba: u32, dst: *u8) -> i32 {
+        li      a7, bios::DISK_READ
+        ecall
+        ret
+    }
+
+    @asm_fn disk_write(lba: u32, src: *u8) -> i32 {
+        li      a7, bios::DISK_WRITE
+        ecall
+        ret
+    }
+
+    // DISK_CAPACITY returns a0=status, a1=sectors
+    @asm_fn disk_capacity(out_sectors: *u32) -> i32 {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+        li      a7, bios::DISK_CAPACITY
+        ecall
+        beqz    s0, done
+        sw      a1, 0(s0)
+    done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // --- 0x50-0x5F: Timer (1 MHz, low 32 bits) ---
+    @asm_fn time_us() -> u32 {
+        li      a7, bios::TIME_US
+        ecall
+        ret
+    }
+
+    // --- 0x60-0x6F: Audio ---
+    @asm_fn audio_tone(freq_hz: u32) -> i32 {
+        li      a7, bios::AUDIO_TONE
+        ecall
+        ret
+    }
+
+    // --- 0x70-0x7F: Status LEDs ---
+    @asm_fn led_write(led_id: u32, state: u32) -> i32 {
+        li      a7, bios::LED_WRITE
+        ecall
+        ret
+    }
+
+    @asm_fn led_read(led_id: u32) -> i32 {
+        li      a7, bios::LED_READ
+        ecall
+        ret
+    }
+
+    // --- 0x80-0x8F: Text Console (80x60) ---
+    @asm_fn text_clear() -> i32 {
+        li      a7, bios::TEXT_CLEAR
+        ecall
+        ret
+    }
+
+    @asm_fn text_putc(ch: u32) -> i32 {
+        li      a7, bios::TEXT_PUTC
+        ecall
+        ret
+    }
+
+    @asm_fn text_puts(s: *u8) -> i32 {
+        li      a7, bios::TEXT_PUTS
+        ecall
+        ret
+    }
+
+    @asm_fn text_set_cursor_pos(col: u32, row: u32) -> i32 {
+        li      a7, bios::TEXT_SET_CURSOR_POS
+        ecall
+        ret
+    }
+
+    @asm_fn text_set_cursor_state(visible: u32, glyph: u32) -> i32 {
+        li      a7, bios::TEXT_SET_CURSOR_STATE
+        ecall
+        ret
+    }
+
+    @asm_fn text_scroll_up(lines: u32) -> i32 {
+        li      a7, bios::TEXT_SCROLL_UP
+        ecall
+        ret
+    }
+
+    @asm_fn text_scroll_down(lines: u32) -> i32 {
+        li      a7, bios::TEXT_SCROLL_DOWN
+        ecall
+        ret
+    }
+
+    @asm_fn text_set_attr(attr: u32) -> i32 {
+        li      a7, bios::TEXT_SET_ATTR
+        ecall
+        ret
+    }
+
+    @asm_fn text_get_attr() -> u32 {
+        li      a7, bios::TEXT_GET_ATTR
+        ecall
+        ret
+    }
+}
+
+@use code::*

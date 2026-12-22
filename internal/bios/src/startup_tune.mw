@@ -42,7 +42,7 @@ code @at ? {
         ret
     }
 
-    play_startup_tune: {
+    @asm_fn play_startup_tune() {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)

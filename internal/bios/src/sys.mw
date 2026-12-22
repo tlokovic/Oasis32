@@ -18,7 +18,7 @@ code @at ? {
         ret
     }
 
-    sys_reboot: {
+    @asm_fn sys_reboot() {
         csrci   mstatus, MSTATUS_MIE_BIT
 
         li      t0, PSM_BASE
@@ -40,9 +40,9 @@ code @at ? {
 
         andi    t0, a0, 1
         bnez    t0, inval
-        li      t0, USER_RAM_BASE
+        li      t0, user_ram::start
         bltu    a0, t0, inval
-        li      t0, (USER_RAM_BASE + USER_RAM_SIZE - 2)
+        li      t0, (user_ram::end - 2)
         bgtu    a0, t0, inval
     ok:
         li      t0, dpram::misc_state::os_ecall_handler

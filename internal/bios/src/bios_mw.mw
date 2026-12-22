@@ -6,6 +6,7 @@
 
 flash_cfg  @import "bios_flash.mw"
 ram        @import "bios_ram.mw"
+bsys       @import "bios_syscalls.mw"
 
 boot       @import "boot.mw"
 clocks     @import "clocks.mw"
@@ -46,6 +47,8 @@ flash @at BIOS_FLASH_BASE {
     @align 4
     modules {
         @place boot::code
+        @align 4
+        @place bsys::code
         @align 4
         @place clocks::code
         @align 4

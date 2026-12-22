@@ -11,297 +11,202 @@ ram  @import "bios_ram.mw"
 @use ram::*
 
 code @at ? {
-    text_clear:
-        li      t0, VIDEO_TEXT_BUF_BASE
-        li      t1, VIDEO_TEXT_ATTR_BASE + VIDEO_TEXT_ATTR_SIZE
-    clear_loop:
-        sw      zero, 0(t0)
-        addi    t0, t0, 4
-        bltu    t0, t1, clear_loop
+    @fn text_clear() -> i32 {
+        let p: *u32 = bitcast(*u32, vram::text_buf);
+        let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
+        while p < end {
+            *p = 0;
+            p = p + 1;
+        }
+        dpram::video_sync::cursor_state = dpram::video_sync::cursor_state & 0xFFFF_0000;
+        return ERR_OK;
+    }
 
-        li      t0, dpram::video_sync::cursor_state
-        lw      t1, 0(t0)
-        srli    t1, t1, 16
-        slli    t1, t1, 16
-        sw      t1, 0(t0)
+    @fn text_set_cursor_pos(col: u32, row: u32) -> i32 {
+        if col >= VIDEO_TEXT_COLS || row >= VIDEO_TEXT_ROWS {
+            return ERR_INVALID_ARG;
+        }
+        dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
+        return ERR_OK;
+    }
 
-        li      a0, ERR_OK
-        ret
-
-    text_set_cursor_pos:
-        li      t0, VIDEO_TEXT_COLS
-        bgeu    a0, t0, set_pos_inval
-        li      t0, VIDEO_TEXT_ROWS
-        bgeu    a1, t0, set_pos_inval
-
-        li      t0, dpram::video_sync::cursor_state
-        lw      t1, 0(t0)
-        srli    t1, t1, 16
-        slli    t1, t1, 16
-        slli    t2, a1, 8
-        or      t1, t1, t2
-        or      t1, t1, a0
-        sw      t1, 0(t0)
-
-        li      a0, ERR_OK
-        ret
-    set_pos_inval:
-        li      a0, ERR_INVALID_ARG
-        ret
-
-    text_get_cursor_pos:
+    // Multi-register ABI return: a0 = col, a1 = row
+    text_get_cursor_pos: {
         li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         andi    a0, t1, 0xFF
         srli    a1, t1, 8
         andi    a1, a1, 0xFF
         ret
+    }
 
-    text_set_cursor_state:
-        li      t0, 255
-        bgtu    a1, t0, set_state_inval
+    @fn text_set_cursor_state(visible: u32, glyph: u32) -> i32 {
+        if glyph > 255 {
+            return ERR_INVALID_ARG;
+        }
+        let vis_bit: u32 = 0;
+        if visible != 0 {
+            vis_bit = 1 << 16;
+        }
+        dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0x0000_FFFF) | vis_bit | (glyph << 24);
+        return ERR_OK;
+    }
 
-        snez    t2, a0
-        slli    t2, t2, 16
-        slli    t3, a1, 24
-        or      t2, t2, t3
+    @fn text_scroll_up(lines: u32) -> i32 {
+        if lines == 0 {
+            return ERR_OK;
+        }
+        if lines >= VIDEO_TEXT_ROWS {
+            let p: *u32 = bitcast(*u32, vram::text_buf);
+            let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
+            while p < end {
+                *p = 0;
+                p = p + 1;
+            }
+            return ERR_OK;
+        }
 
-        li      t0, dpram::video_sync::cursor_state
-        lw      t1, 0(t0)
-        slli    t1, t1, 16
-        srli    t1, t1, 16
-        or      t1, t1, t2
-        sw      t1, 0(t0)
+        let shift_bytes: u32 = lines * VIDEO_TEXT_COLS;
+        let ch_base: u32 = ptr_to_u32(vram::text_buf);
+        let at_base: u32 = ptr_to_u32(vram::text_attr);
+        let dst_ch: *u32 = u32_to_ptr(*u32, ch_base);
+        let src_ch: *u32 = u32_to_ptr(*u32, ch_base + shift_bytes);
+        let end_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(vram::text_buf));
+        let dst_at: *u32 = u32_to_ptr(*u32, at_base);
+        let src_at: *u32 = u32_to_ptr(*u32, at_base + shift_bytes);
 
-        li      a0, ERR_OK
-        ret
-    set_state_inval:
-        li      a0, ERR_INVALID_ARG
-        ret
+        while src_ch < end_ch {
+            *dst_ch = *src_ch;
+            *dst_at = *src_at;
+            dst_ch = dst_ch + 1;
+            src_ch = src_ch + 1;
+            dst_at = dst_at + 1;
+            src_at = src_at + 1;
+        }
+        while dst_ch < end_ch {
+            *dst_ch = 0;
+            *dst_at = 0;
+            dst_ch = dst_ch + 1;
+            dst_at = dst_at + 1;
+        }
+        return ERR_OK;
+    }
 
-    text_scroll_up:
-        beqz    a0, scroll_up_done
+    @fn text_scroll_down(lines: u32) -> i32 {
+        if lines == 0 {
+            return ERR_OK;
+        }
+        if lines >= VIDEO_TEXT_ROWS {
+            let p: *u32 = bitcast(*u32, vram::text_buf);
+            let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
+            while p < end {
+                *p = 0;
+                p = p + 1;
+            }
+            return ERR_OK;
+        }
 
-        li      t0, VIDEO_TEXT_ROWS
-        bgeu    a0, t0, scroll_up_zero_all
+        let shift_bytes: u32 = lines * VIDEO_TEXT_COLS;
+        let ch_base: u32 = ptr_to_u32(vram::text_buf);
+        let at_base: u32 = ptr_to_u32(vram::text_attr);
+        let base_ch: *u32 = u32_to_ptr(*u32, ch_base);
+        let dst_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(vram::text_buf));
+        let src_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(vram::text_buf) - shift_bytes);
+        let dst_at: *u32 = u32_to_ptr(*u32, at_base + sizeof(vram::text_attr));
+        let src_at: *u32 = u32_to_ptr(*u32, at_base + sizeof(vram::text_attr) - shift_bytes);
 
-        li      t0, VIDEO_TEXT_COLS
-        mul     t0, a0, t0
-        li      t1, VIDEO_TEXT_BUF_BASE
-        add     t2, t1, t0
-        li      t3, VIDEO_TEXT_BUF_BASE + VIDEO_TEXT_BUF_SIZE
-        li      t5, VIDEO_TEXT_ATTR_BASE
-        add     t6, t5, t0
-    scroll_up_copy:
-        lw      t4, 0(t2)
-        sw      t4, 0(t1)
-        lw      t4, 0(t6)
-        sw      t4, 0(t5)
-        addi    t1, t1, 4
-        addi    t2, t2, 4
-        addi    t5, t5, 4
-        addi    t6, t6, 4
-        bltu    t2, t3, scroll_up_copy
+        while src_ch > base_ch {
+            dst_ch = dst_ch - 1;
+            src_ch = src_ch - 1;
+            *dst_ch = *src_ch;
+            dst_at = dst_at - 1;
+            src_at = src_at - 1;
+            *dst_at = *src_at;
+        }
 
-    scroll_up_zero:
-        sw      zero, 0(t1)
-        sw      zero, 0(t5)
-        addi    t1, t1, 4
-        addi    t5, t5, 4
-        bltu    t1, t3, scroll_up_zero
-        j       scroll_up_done
+        let p_ch: *u32 = base_ch;
+        let end_zero: *u32 = u32_to_ptr(*u32, ch_base + shift_bytes);
+        let p_at: *u32 = u32_to_ptr(*u32, at_base);
+        while p_ch < end_zero {
+            *p_ch = 0;
+            *p_at = 0;
+            p_ch = p_ch + 1;
+            p_at = p_at + 1;
+        }
+        return ERR_OK;
+    }
 
-    scroll_up_zero_all:
-        li      t1, VIDEO_TEXT_BUF_BASE
-        li      t3, VIDEO_TEXT_ATTR_BASE + VIDEO_TEXT_ATTR_SIZE
-    scroll_up_zero_all_loop:
-        sw      zero, 0(t1)
-        addi    t1, t1, 4
-        bltu    t1, t3, scroll_up_zero_all_loop
+    @fn text_putc(ch_in: u32) -> i32 {
+        let ch: u8 = trunc(u8, ch_in);
+        let state: u32 = dpram::video_sync::cursor_state;
+        let col: u32 = state & 0xFF;
+        let row: u32 = (state >> 8) & 0xFF;
 
-    scroll_up_done:
-        li      a0, ERR_OK
-        ret
+        if ch == '\n' {
+            col = 0;
+            row = row + 1;
+            if row >= VIDEO_TEXT_ROWS {
+                row = VIDEO_TEXT_ROWS - 1;
+                text_scroll_up(1);
+            }
+        } else if ch == '\r' {
+            col = 0;
+        } else if ch == '\b' {
+            if col > 0 {
+                col = col - 1;
+            } else if row > 0 {
+                col = VIDEO_TEXT_COLS - 1;
+                row = row - 1;
+            }
+        } else {
+            let idx: u32 = row * VIDEO_TEXT_COLS + col;
+            vram::text_buf[idx] = ch;
+            vram::text_attr[idx] = trunc(u8, dpram::video_sync::text_attr_cur);
 
-    text_scroll_down:
-        beqz    a0, scroll_down_done
+            col = col + 1;
+            if col >= VIDEO_TEXT_COLS {
+                col = 0;
+                row = row + 1;
+                if row >= VIDEO_TEXT_ROWS {
+                    row = VIDEO_TEXT_ROWS - 1;
+                    text_scroll_up(1);
+                }
+            }
+        }
 
-        li      t0, VIDEO_TEXT_ROWS
-        bgeu    a0, t0, scroll_down_zero_all
+        dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
+        return ERR_OK;
+    }
 
-        li      t0, VIDEO_TEXT_COLS
-        mul     t0, a0, t0
-        li      t3, VIDEO_TEXT_BUF_BASE
-        li      t1, VIDEO_TEXT_BUF_BASE + VIDEO_TEXT_BUF_SIZE
-        sub     t2, t1, t0
-        li      t5, VIDEO_TEXT_ATTR_BASE + VIDEO_TEXT_ATTR_SIZE
-        sub     t6, t5, t0
-    scroll_down_copy:
-        addi    t1, t1, -4
-        addi    t2, t2, -4
-        lw      t4, 0(t2)
-        sw      t4, 0(t1)
-        addi    t5, t5, -4
-        addi    t6, t6, -4
-        lw      t4, 0(t6)
-        sw      t4, 0(t5)
-        bgtu    t2, t3, scroll_down_copy
+    @fn text_puts(s: *u8) -> i32 {
+        let addr: u32 = ptr_to_u32(s);
+        let limit: u32 = vram::end;
+        if addr < user_ram::start || addr >= limit {
+            return ERR_INVALID_ARG;
+        }
+        let p: *u8 = s;
+        while ptr_to_u32(p) < limit {
+            let ch: u8 = *p;
+            if ch == 0 {
+                return ERR_OK;
+            }
+            text_putc(zext(u32, ch));
+            p = p + 1;
+        }
+        return ERR_INVALID_ARG;
+    }
 
-        add     t2, t3, t0
-        li      t5, VIDEO_TEXT_ATTR_BASE
-    scroll_down_zero:
-        sw      zero, 0(t3)
-        sw      zero, 0(t5)
-        addi    t3, t3, 4
-        addi    t5, t5, 4
-        bltu    t3, t2, scroll_down_zero
-        j       scroll_down_done
+    @fn text_set_attr(attr: u32) -> i32 {
+        if (attr & (0xFFFF_FFFF ^ TEXT_ATTR_REVERSE)) != 0 {
+            return ERR_INVALID_ARG;
+        }
+        dpram::video_sync::text_attr_cur = attr;
+        return ERR_OK;
+    }
 
-    scroll_down_zero_all:
-        li      t1, VIDEO_TEXT_BUF_BASE
-        li      t3, VIDEO_TEXT_ATTR_BASE + VIDEO_TEXT_ATTR_SIZE
-    scroll_down_zero_all_loop:
-        sw      zero, 0(t1)
-        addi    t1, t1, 4
-        bltu    t1, t3, scroll_down_zero_all_loop
-
-    scroll_down_done:
-        li      a0, ERR_OK
-        ret
-
-    text_putc:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-        sw      s1, 4(sp)
-        sw      s2, 0(sp)
-
-        andi    s0, a0, 0xFF
-        li      t0, dpram::video_sync::cursor_state
-        lw      t1, 0(t0)
-        andi    s1, t1, 0xFF
-        srli    s2, t1, 8
-        andi    s2, s2, 0xFF
-
-        li      t0, '\n'
-        beq     s0, t0, putc_newline
-        li      t0, '\r'
-        beq     s0, t0, putc_cr
-        li      t0, '\b'
-        beq     s0, t0, putc_bs
-
-        li      t0, VIDEO_TEXT_COLS
-        mul     t0, s2, t0
-        add     t0, t0, s1
-        li      t1, VIDEO_TEXT_BUF_BASE
-        add     t1, t1, t0
-        sb      s0, 0(t1)
-        li      t1, dpram::video_sync::text_attr_cur
-        lbu     t2, 0(t1)
-        li      t1, VIDEO_TEXT_ATTR_BASE
-        add     t1, t1, t0
-        sb      t2, 0(t1)
-
-        addi    s1, s1, 1
-        li      t0, VIDEO_TEXT_COLS
-        bltu    s1, t0, putc_commit
-        li      s1, 0
-        j       putc_advance_row
-
-    putc_newline:
-        li      s1, 0
-    putc_advance_row:
-        addi    s2, s2, 1
-        li      t0, VIDEO_TEXT_ROWS
-        bltu    s2, t0, putc_commit
-        li      s2, (VIDEO_TEXT_ROWS - 1)
-        li      a0, 1
-        call    text_scroll_up
-        j       putc_commit
-
-    putc_cr:
-        li      s1, 0
-        j       putc_commit
-
-    putc_bs:
-        beqz    s1, putc_bs_wrap
-        addi    s1, s1, -1
-        j       putc_commit
-    putc_bs_wrap:
-        beqz    s2, putc_commit
-        li      s1, (VIDEO_TEXT_COLS - 1)
-        addi    s2, s2, -1
-
-    putc_commit:
-        li      t0, dpram::video_sync::cursor_state
-        lw      t1, 0(t0)
-        srli    t1, t1, 16
-        slli    t1, t1, 16
-        slli    t2, s2, 8
-        or      t1, t1, t2
-        or      t1, t1, s1
-        sw      t1, 0(t0)
-
-        li      a0, ERR_OK
-        lw      s2, 0(sp)
-        lw      s1, 4(sp)
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    text_puts:
-        li      t0, USER_RAM_BASE
-        bltu    a0, t0, puts_invalid_early
-        li      t0, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE)
-        bgeu    a0, t0, puts_invalid_early
-
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-        sw      s1, 4(sp)
-
-        mv      s0, a0
-        li      s1, (VIDEO_RAM_BASE + VIDEO_RAM_SIZE)
-    puts_loop:
-        bgeu    s0, s1, puts_invalid
-        lbu     a0, 0(s0)
-        beqz    a0, puts_ok
-        call    text_putc
-        addi    s0, s0, 1
-        j       puts_loop
-
-    puts_ok:
-        li      a0, ERR_OK
-        j       puts_done
-    puts_invalid:
-        li      a0, ERR_INVALID_ARG
-    puts_done:
-        lw      s1, 4(sp)
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    puts_invalid_early:
-        li      a0, ERR_INVALID_ARG
-        ret
-
-    text_set_attr:
-        andi    t0, a0, ~TEXT_ATTR_REVERSE
-        bnez    t0, set_attr_inval
-        li      t0, dpram::video_sync::text_attr_cur
-        sw      a0, 0(t0)
-        li      a0, ERR_OK
-        ret
-    set_attr_inval:
-        li      a0, ERR_INVALID_ARG
-        ret
-
-    text_get_attr:
-        li      t0, dpram::video_sync::text_attr_cur
-        lw      a0, 0(t0)
-        ret
+    @fn text_get_attr() -> u32 {
+        return dpram::video_sync::text_attr_cur;
+    }
 }
 
 @use code::*

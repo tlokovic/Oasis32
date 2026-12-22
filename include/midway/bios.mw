@@ -2,43 +2,55 @@
 // Oasis32 Public ABI — Memory Map & Resident BIOS ecall Constants (`bios.mw`)
 // ============================================================================
 // Mirrors `include/abi/memory_map.h` and `include/abi/bios_abi.h`.
-// Pure Midway Core module (no layout emitted unless explicitly placed).
+// Uses unemitted `@at` virtual scopes + typed `@static`/`@struct` definitions
+// as the single source of truth for User RAM and Public VRAM extents.
 
-// --- Contiguous User SRAM (456 KB) ---
-@const USER_RAM_BASE        = 0x2000_0000
-@const USER_RAM_SIZE        = 0x0007_2000
-@const USER_RAM_END         = 0x2007_1FFF
-@const USER_STACK_TOP       = 0x2007_2000
+// --- Public Hardware & ABI Structs ---
+@struct VideoCtrl {
+    flags:    u32,
+    reserved: [u32; 15],
+}
 
-// --- Public Video Memory Block (56 KB: 0x2007_2000 - 0x2007_FFFF) ---
-@const VIDEO_RAM_BASE       = 0x2007_2000
-@const VIDEO_RAM_SIZE       = 0x0000_E000
-@const VIDEO_RAM_END        = 0x2007_FFFF
+@struct SpriteOam {
+    x:        i16,
+    y:        i16,
+    pat:      u8,
+    flags:    u8,
+    reserved: u16,
+}
 
-@const VIDEO_FRAMEBUF_BASE  = 0x2007_2000
-@const VIDEO_FRAMEBUF_SIZE  = 0x0000_9600   // 38,400 bytes (640x480 @ 1bpp)
-@const VIDEO_FONT_RAM_BASE  = 0x2007_B600
-@const VIDEO_FONT_RAM_SIZE  = 0x0000_0800   // 2,048 bytes (256 x 8B)
-@const VIDEO_TEXT_BUF_BASE  = 0x2007_BE00
-@const VIDEO_TEXT_BUF_SIZE  = 0x0000_12C0   // 4,800 bytes (80x60)
-@const VIDEO_TEXT_ATTR_BASE = 0x2007_D0C0
-@const VIDEO_TEXT_ATTR_SIZE = 0x0000_12C0   // 4,800 bytes (80x60)
-@const VIDEO_CTRL_BASE      = 0x2007_E380
-@const VIDEO_CTRL_SIZE      = 0x0000_0040   // 64 bytes
-@const VIDEO_SPRITE_OAM_BASE = 0x2007_E3C0
-@const VIDEO_SPRITE_OAM_SIZE = 0x0000_0080  // 128 bytes
-@const VIDEO_SPRITE_PAT_BASE = 0x2007_E440
-@const VIDEO_SPRITE_PAT_SIZE = 0x0000_1BC0  // 7,104 bytes
+@struct SpritePat {
+    pixels: [u8; 32],
+    mask:   [u8; 32],
+}
 
-// Virtual VRAM region (unemitted; zero binary cost)
+@struct SerialStats {
+    rx_bytes:     u32,
+    tx_bytes:     u32,
+    rx_overrun:   u32,
+    rx_framing:   u32,
+    rx_break:     u32,
+    boot_retries: u32,
+}
+
+@assert @sizeof(VideoCtrl) == 64,   "VideoCtrl must be 64 bytes"
+@assert @sizeof(SpriteOam) == 8,    "SpriteOam must be 8 bytes"
+@assert @sizeof(SpritePat) == 64,   "SpritePat must be 64 bytes"
+@assert @sizeof(SerialStats) == 24, "SerialStats must be 24 bytes"
+
+// --- Contiguous User SRAM (456 KB: 0x2000_0000..0x2007_2000) ---
+// `user_ram::start` = load base, `user_ram::end` = stack top, `user_ram::size` = 456 KB
+user_ram @at 0x2000_0000..0x2007_2000 {}
+
+// --- Public Video Memory Block (56 KB: 0x2007_2000..0x2008_0000) ---
 vram @at 0x2007_2000..0x2008_0000 {
-    framebuf:   @fill 0x9600, 0
-    font_ram:   @fill 0x0800, 0
-    text_buf:   @fill 0x12C0, 0
-    text_attr:  @fill 0x12C0, 0
-    ctrl:       @fill 0x0040, 0
-    sprite_oam: @fill 0x0080, 0
-    sprite_pat: @fill 0x1BC0, 0
+    @static framebuf:   [u8; 38400]         // 640x480 @ 1bpp (0x9600)
+    @static font_ram:   [u8; 2048]          // 256 x 8B glyphs (0x0800)
+    @static text_buf:   [u8; 4800]          // 80x60 CP437 cells (0x12C0)
+    @static text_attr:  [u8; 4800]          // 80x60 attribute bytes (0x12C0)
+    @static ctrl:       VideoCtrl           // 64 B control block (0x0040)
+    @static sprite_oam: [SpriteOam; 16]     // 16 x 8B OAM slots (0x0080)
+    @static sprite_pat: [SpritePat; 111]    // 111 x 64B 16x16 patterns (0x1BC0)
 }
 
 // --- Service ID Partitions & Error Codes ---

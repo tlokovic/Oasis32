@@ -25,6 +25,11 @@ set(OASIS32_MIDWAY_OPT "size" CACHE STRING
 set(_OASIS32_MW_PLUS "${MIDWAY_DIR}/python/mw_plus.py")
 if (EXISTS "${_OASIS32_MW_PLUS}")
     set(OASIS32_HAS_MIDWAY TRUE)
+    file(GLOB _OASIS32_MW_COMPILER_SRCS CONFIGURE_DEPENDS
+        "${MIDWAY_DIR}/python/*.py"
+        "${MIDWAY_DIR}/python/midway_core/*.py"
+        "${MIDWAY_DIR}/python/midway_plus/*.py"
+    )
     if (NOT Python3_EXECUTABLE)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
     endif()
@@ -34,6 +39,7 @@ endif()
 
 set(_OASIS32_MW_ABI_FILES
     "${OASIS32_ROOT}/include/midway/bios.mw"
+    "${OASIS32_ROOT}/include/midway/bios_syscalls.mw"
     "${OASIS32_ROOT}/include/midway/devices.mw"
     "${OASIS32_ROOT}/include/midway/dos.mw"
     "${OASIS32_ROOT}/include/midway/oa32.mw"
@@ -84,7 +90,7 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         DEPFILE "${_out_dep}"
         DEPENDS
             "${_entry_abs}"
-            "${_OASIS32_MW_PLUS}"
+            ${_OASIS32_MW_COMPILER_SRCS}
             ${_OASIS32_MW_ABI_FILES}
             ${_extra_deps}
         COMMENT "Assembling ${_img_name} with Midway Plus (--opt ${OASIS32_MIDWAY_OPT})"
@@ -154,7 +160,7 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
         DEPFILE "${_out_dep}"
         DEPENDS
             "${_entry_abs}"
-            "${_OASIS32_MW_PLUS}"
+            ${_OASIS32_MW_COMPILER_SRCS}
             ${_extra_deps}
         COMMENT "Assembling ${TARGET_NAME}.bin with Midway Plus (--opt ${OASIS32_MIDWAY_OPT})"
         VERBATIM

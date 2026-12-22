@@ -3,6 +3,7 @@
 // ============================================================================
 
 bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
 oa32 @import "oa32.mw"
 ram  @import "bios_ram.mw"
 
@@ -35,326 +36,171 @@ ram  @import "bios_ram.mw"
 @const BOAXF_OFF_EXPECTED_SEQ   = 0x08
 @const BOAXF_OFF_NEED_READY     = 0x0C
 
+@struct BootOaxfState {
+    total_size:   u32,
+    remaining:    u32,
+    expected_seq: u32,
+    need_ready:   u32,
+}
+
 code @at ? {
-    _bios_oaxf_tx_byte:
-        li      a7, SERIAL_WRITE
-        ecall
-        ret
+    @fn _bios_oaxf_tx_byte(ch: u32) {
+        bsys::serial_write(ch);
+    }
 
-    _bios_oaxf_rx_buf:
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        sw      s2, 16(sp)
-        sw      s3, 12(sp)
+    @fn _bios_oaxf_rx_buf(dst: *u8, len: u32, timeout_us: u32) -> i32 {
+        let p: *u8 = dst;
+        let rem: u32 = len;
+        while rem > 0 {
+            let t0: u32 = bsys::time_us();
+            loop {
+                let c: i32 = bsys::serial_try_read();
+                if c >= 0 {
+                    *p = trunc(u8, bitcast(u32, c));
+                    p = p + 1;
+                    rem = rem - 1;
+                    break;
+                }
+                if (bsys::time_us() - t0) >= timeout_us {
+                    return -1;
+                }
+            }
+        }
+        return 0;
+    }
 
-        mv      s0, a0
-        mv      s1, a1
-        mv      s3, a2
+    @fn _bios_oaxf_drain_idle() {
+        let t0: u32 = bsys::time_us();
+        loop {
+            if bsys::serial_try_read() >= 0 {
+                t0 = bsys::time_us();
+            } else if (bsys::time_us() - t0) >= OAXF_DRAIN_IDLE_US {
+                return;
+            }
+        }
+    }
 
-    rx_outer:
-        beqz    s1, rx_ok
-        li      a7, TIME_US
-        ecall
-        mv      s2, a0
-    rx_poll:
-        li      a7, SERIAL_TRY_READ
-        ecall
-        bgez    a0, rx_got
+    @fn _bios_oaxf_crc16(crc_in: u32, data: *u8, len: u32) -> u32 {
+        let crc: u32 = crc_in;
+        let i: u32 = 0;
+        while i < len {
+            crc = crc ^ (zext(u32, data[i]) << 8);
+            let b: u32 = 0;
+            while b < 8 {
+                let msb: u32 = crc & 0x8000;
+                crc = crc << 1;
+                if msb != 0 {
+                    crc = crc ^ OAXF_CRC16_POLY;
+                }
+                crc = crc & 0xFFFF;
+                b = b + 1;
+            }
+            i = i + 1;
+        }
+        return crc;
+    }
 
-        li      a7, TIME_US
-        ecall
-        sub     t0, a0, s2
-        bltu    t0, s3, rx_poll
+    @fn boot_oaxf_begin(st: *BootOaxfState, max_size: u32, first_byte: u32) -> i32 {
+        let hdr: [u8; 12];
+        let retries: u32 = 0;
 
-        li      a0, -1
-        j       rx_ret
-    rx_got:
-        sb      a0, 0(s0)
-        addi    s0, s0, 1
-        addi    s1, s1, -1
-        j       rx_outer
-    rx_ok:
-        li      a0, 0
-    rx_ret:
-        lw      s3, 12(sp)
-        lw      s2, 16(sp)
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
+        hdr[0] = trunc(u8, first_byte);
+        let rx_ok: bool = _bios_oaxf_rx_buf(&hdr[1], OAXF_START_SIZE - 1, OAXF_BYTE_TIMEOUT_US) == 0;
 
-    _bios_oaxf_drain_idle:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-        sw      s1, 4(sp)
+        loop {
+            if rx_ok {
+                let magic: u32 = zext(u32, hdr[0])
+                               | (zext(u32, hdr[1]) << 8)
+                               | (zext(u32, hdr[2]) << 16)
+                               | (zext(u32, hdr[3]) << 24);
+                let flags: u32 = zext(u32, hdr[8]) | (zext(u32, hdr[9]) << 8);
+                let got_crc: u32 = zext(u32, hdr[10]) | (zext(u32, hdr[11]) << 8);
+                if magic == OAXF_MAGIC && flags == 0 {
+                    let calc_crc: u32 = _bios_oaxf_crc16(OAXF_CRC16_INIT, hdr, 10);
+                    if calc_crc == got_crc {
+                        let total: u32 = zext(u32, hdr[4])
+                                       | (zext(u32, hdr[5]) << 8)
+                                       | (zext(u32, hdr[6]) << 16)
+                                       | (zext(u32, hdr[7]) << 24);
+                        if total < BOOT_HEADER_SIZE || total > max_size {
+                            _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
+                            return BOOT_OAXF_ERR_TOO_LARGE;
+                        }
+                        st.total_size = total;
+                        st.remaining = total;
+                        st.expected_seq = 0;
+                        st.need_ready = 1;
+                        return bitcast(i32, total);
+                    }
+                }
+            }
 
-        li      s1, OAXF_DRAIN_IDLE_US
-    drain_reset:
-        li      a7, TIME_US
-        ecall
-        mv      s0, a0
-    drain_poll:
-        li      a7, SERIAL_TRY_READ
-        ecall
-        bgez    a0, drain_reset
+            retries = retries + 1;
+            if retries > OAXF_MAX_RETRIES {
+                _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
+                return BOOT_OAXF_ERR_RETRIES;
+            }
+            dpram::uart0_state::oaxf_retry = dpram::uart0_state::oaxf_retry + 1;
 
-        li      a7, TIME_US
-        ecall
-        sub     t0, a0, s0
-        bltu    t0, s1, drain_poll
+            _bios_oaxf_drain_idle();
+            _bios_oaxf_tx_byte(OAXF_CTRL_RETRY);
+            rx_ok = _bios_oaxf_rx_buf(hdr, OAXF_START_SIZE, OAXF_BYTE_TIMEOUT_US) == 0;
+        }
+    }
 
-        lw      s1, 4(sp)
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
+    @fn boot_oaxf_next_chunk(st: *BootOaxfState, dst: *u8) -> i32 {
+        let hdr: [u8; 6];
 
-    _bios_oaxf_crc16:
-        beqz    a2, crc16_done
-        li      t4, OAXF_CRC16_POLY
-        li      t5, 0x8000
-        li      t6, 0xFFFF
-    crc16_byte:
-        lbu     t0, 0(a1)
-        slli    t0, t0, 8
-        xor     a0, a0, t0
-        li      t1, 8
-    crc16_bit:
-        and     t2, a0, t5
-        slli    a0, a0, 1
-        beqz    t2, crc16_mask
-        xor     a0, a0, t4
-    crc16_mask:
-        and     a0, a0, t6
-        addi    t1, t1, -1
-        bnez    t1, crc16_bit
+        if st.need_ready != 0 {
+            st.need_ready = 0;
+            _bios_oaxf_tx_byte(OAXF_CTRL_READY);
+        }
 
-        addi    a1, a1, 1
-        addi    a2, a2, -1
-        bnez    a2, crc16_byte
-    crc16_done:
-        ret
+        let rem: u32 = st.remaining;
+        if rem == 0 {
+            return 0;
+        }
 
-    boot_oaxf_begin:
-        addi    sp, sp, -48
-        sw      ra, 44(sp)
-        sw      s0, 40(sp)
-        sw      s1, 36(sp)
-        sw      s2, 32(sp)
-        sw      s3, 28(sp)
+        let exp_seq: u32 = st.expected_seq;
+        let retries: u32 = 0;
 
-        mv      s0, a0
-        mv      s1, a1
-        li      s3, 0
+        loop {
+            let ok: bool = _bios_oaxf_rx_buf(hdr, OAXF_DATA_HDR_SIZE, OAXF_BYTE_TIMEOUT_US) == 0;
+            if ok {
+                let seq: u32 = zext(u32, hdr[0]) | (zext(u32, hdr[1]) << 8);
+                let chunk_len: u32 = zext(u32, hdr[2]) | (zext(u32, hdr[3]) << 8);
+                if seq == (exp_seq & 0xFFFF) && chunk_len > 0 && chunk_len <= OAXF_MAX_CHUNK && chunk_len <= rem {
+                    if _bios_oaxf_rx_buf(dst, chunk_len, OAXF_BYTE_TIMEOUT_US) == 0 {
+                        if _bios_oaxf_rx_buf(&hdr[4], 2, OAXF_BYTE_TIMEOUT_US) == 0 {
+                            let crc: u32 = _bios_oaxf_crc16(OAXF_CRC16_INIT, hdr, OAXF_DATA_HDR_SIZE);
+                            crc = _bios_oaxf_crc16(crc, dst, chunk_len);
+                            let got_crc: u32 = zext(u32, hdr[4]) | (zext(u32, hdr[5]) << 8);
+                            if crc == got_crc {
+                                st.remaining = rem - chunk_len;
+                                st.expected_seq = exp_seq + 1;
+                                st.need_ready = 1;
+                                return bitcast(i32, chunk_len);
+                            }
+                        }
+                    }
+                }
+            }
 
-        sb      a2, 0(sp)
-        addi    a0, sp, 1
-        li      a1, OAXF_START_SIZE - 1
-        li      a2, OAXF_BYTE_TIMEOUT_US
-        call    _bios_oaxf_rx_buf
-        bnez    a0, ob_retry_start
-        j       ob_check_start
+            retries = retries + 1;
+            if retries > OAXF_MAX_RETRIES {
+                _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
+                return BOOT_OAXF_ERR_RETRIES;
+            }
+            dpram::uart0_state::oaxf_retry = dpram::uart0_state::oaxf_retry + 1;
 
-    ob_retry_start:
-        addi    s3, s3, 1
-        li      t0, OAXF_MAX_RETRIES
-        bgtu    s3, t0, ob_cancel_retries
+            _bios_oaxf_drain_idle();
+            _bios_oaxf_tx_byte(OAXF_CTRL_RETRY);
+        }
+    }
 
-        li      t0, dpram::uart0_state::oaxf_retry
-        lw      t1, 0(t0)
-        addi    t1, t1, 1
-        sw      t1, 0(t0)
-
-        call    _bios_oaxf_drain_idle
-        li      a0, OAXF_CTRL_RETRY
-        call    _bios_oaxf_tx_byte
-
-        mv      a0, sp
-        li      a1, OAXF_START_SIZE
-        li      a2, OAXF_BYTE_TIMEOUT_US
-        call    _bios_oaxf_rx_buf
-        bnez    a0, ob_retry_start
-
-    ob_check_start:
-        lw      t0, 0(sp)
-        li      t1, OAXF_MAGIC
-        bne     t0, t1, ob_retry_start
-
-        lhu     t0, 8(sp)
-        bnez    t0, ob_retry_start
-
-        li      a0, OAXF_CRC16_INIT
-        mv      a1, sp
-        li      a2, 10
-        call    _bios_oaxf_crc16
-        lhu     t0, 10(sp)
-        bne     a0, t0, ob_retry_start
-
-        lw      s2, 4(sp)
-        li      t0, BOOT_HEADER_SIZE
-        bltu    s2, t0, ob_cancel_size
-        bgtu    s2, s1, ob_cancel_size
-
-        sw      s2, BOAXF_OFF_TOTAL_SIZE(s0)
-        sw      s2, BOAXF_OFF_REMAINING(s0)
-        sw      zero, BOAXF_OFF_EXPECTED_SEQ(s0)
-        li      t0, 1
-        sw      t0, BOAXF_OFF_NEED_READY(s0)
-
-        mv      a0, s2
-        j       ob_ret
-
-    ob_cancel_timeout:
-        li      a0, OAXF_CTRL_CANCEL
-        call    _bios_oaxf_tx_byte
-        li      a0, BOOT_OAXF_ERR_TIMEOUT
-        j       ob_ret
-
-    ob_cancel_retries:
-        li      a0, OAXF_CTRL_CANCEL
-        call    _bios_oaxf_tx_byte
-        li      a0, BOOT_OAXF_ERR_RETRIES
-        j       ob_ret
-
-    ob_cancel_size:
-        li      a0, OAXF_CTRL_CANCEL
-        call    _bios_oaxf_tx_byte
-        li      a0, BOOT_OAXF_ERR_TOO_LARGE
-
-    ob_ret:
-        lw      s3, 28(sp)
-        lw      s2, 32(sp)
-        lw      s1, 36(sp)
-        lw      s0, 40(sp)
-        lw      ra, 44(sp)
-        addi    sp, sp, 48
-        ret
-
-    boot_oaxf_next_chunk:
-        addi    sp, sp, -48
-        sw      ra, 44(sp)
-        sw      s0, 40(sp)
-        sw      s1, 36(sp)
-        sw      s2, 32(sp)
-        sw      s3, 28(sp)
-        sw      s4, 24(sp)
-        sw      s5, 20(sp)
-
-        mv      s0, a0
-        mv      s1, a1
-
-        lw      t0, BOAXF_OFF_NEED_READY(s0)
-        beqz    t0, on_check_eof
-        sw      zero, BOAXF_OFF_NEED_READY(s0)
-        li      a0, OAXF_CTRL_READY
-        call    _bios_oaxf_tx_byte
-
-    on_check_eof:
-        lw      s2, BOAXF_OFF_REMAINING(s0)
-        beqz    s2, on_eof
-
-        lw      s4, BOAXF_OFF_EXPECTED_SEQ(s0)
-        li      s3, 0
-
-    on_rx_loop:
-        mv      a0, sp
-        li      a1, OAXF_DATA_HDR_SIZE
-        li      a2, OAXF_BYTE_TIMEOUT_US
-        call    _bios_oaxf_rx_buf
-        bnez    a0, on_retry_chunk
-
-        lhu     t0, 0(sp)
-        slli    t1, s4, 16
-        srli    t1, t1, 16
-        bne     t0, t1, on_retry_chunk
-
-        lhu     s5, 2(sp)
-        beqz    s5, on_retry_chunk
-        li      t0, OAXF_MAX_CHUNK
-        bgtu    s5, t0, on_retry_chunk
-        bgtu    s5, s2, on_retry_chunk
-
-        mv      a0, s1
-        mv      a1, s5
-        li      a2, OAXF_BYTE_TIMEOUT_US
-        call    _bios_oaxf_rx_buf
-        bnez    a0, on_retry_chunk
-
-        addi    a0, sp, 4
-        li      a1, 2
-        li      a2, OAXF_BYTE_TIMEOUT_US
-        call    _bios_oaxf_rx_buf
-        bnez    a0, on_retry_chunk
-
-        li      a0, OAXF_CRC16_INIT
-        mv      a1, sp
-        li      a2, OAXF_DATA_HDR_SIZE
-        call    _bios_oaxf_crc16
-        mv      a1, s1
-        mv      a2, s5
-        call    _bios_oaxf_crc16
-
-        lhu     t0, 4(sp)
-        bne     a0, t0, on_retry_chunk
-
-        sub     s2, s2, s5
-        addi    s4, s4, 1
-        sw      s2, BOAXF_OFF_REMAINING(s0)
-        sw      s4, BOAXF_OFF_EXPECTED_SEQ(s0)
-        li      t0, 1
-        sw      t0, BOAXF_OFF_NEED_READY(s0)
-
-        mv      a0, s5
-        j       on_ret
-
-    on_retry_chunk:
-        addi    s3, s3, 1
-        li      t0, OAXF_MAX_RETRIES
-        bgtu    s3, t0, on_cancel_retries
-
-        li      t0, dpram::uart0_state::oaxf_retry
-        lw      t1, 0(t0)
-        addi    t1, t1, 1
-        sw      t1, 0(t0)
-
-        call    _bios_oaxf_drain_idle
-        li      a0, OAXF_CTRL_RETRY
-        call    _bios_oaxf_tx_byte
-        j       on_rx_loop
-
-    on_eof:
-        li      a0, 0
-        j       on_ret
-
-    on_cancel_timeout:
-        li      a0, OAXF_CTRL_CANCEL
-        call    _bios_oaxf_tx_byte
-        li      a0, BOOT_OAXF_ERR_TIMEOUT
-        j       on_ret
-
-    on_cancel_retries:
-        li      a0, OAXF_CTRL_CANCEL
-        call    _bios_oaxf_tx_byte
-        li      a0, BOOT_OAXF_ERR_RETRIES
-
-    on_ret:
-        lw      s5, 20(sp)
-        lw      s4, 24(sp)
-        lw      s3, 28(sp)
-        lw      s2, 32(sp)
-        lw      s1, 36(sp)
-        lw      s0, 40(sp)
-        lw      ra, 44(sp)
-        addi    sp, sp, 48
-        ret
-
-    boot_oaxf_cancel:
-        li      a0, OAXF_CTRL_CANCEL
-        j       _bios_oaxf_tx_byte
+    @fn boot_oaxf_cancel() {
+        _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
+    }
 }
 
 @use code::*

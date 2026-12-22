@@ -3,6 +3,7 @@
 // ============================================================================
 
 bios       @import "bios.mw"
+bsys       @import "bios_syscalls.mw"
 dev        @import "devices.mw"
 keys       @import "keycodes.mw"
 tune       @import "startup_tune.mw"
@@ -13,530 +14,264 @@ bootloader @import "bootloader.mw"
 @use dev::*
 @use keys::*
 
-@const SPLASH_TIME_MINIMUM_US   = 6000000
-@const BOOT_SPLASH_MSG_COL      = 4
-@const BOOT_SPLASH_MSG_ROW      = 43
+@const SPLASH_TIME_MINIMUM_US     = 6000000
+@const BOOT_SPLASH_MSG_COL        = 4
+@const BOOT_SPLASH_MSG_ROW        = 43
 
-@const BOOT_MENU_VER_COL        = 13
-@const BOOT_MENU_VER_ROW        = 14
-@const BOOT_MENU_ITEM_COL       = 7
-@const BOOT_MENU_ITEM_ROW       = 38
-@const BOOT_MENU_HILITE_WIDTH   = 26
-@const BOOT_MENU_ITEM_COUNT     = 3
-@const BOOT_MENU_HINT_ROW       = 48
+@const BOOT_MENU_VER_COL          = 13
+@const BOOT_MENU_VER_ROW          = 14
+@const BOOT_MENU_ITEM_COL         = 7
+@const BOOT_MENU_ITEM_ROW         = 38
+@const BOOT_MENU_HILITE_WIDTH     = 26
+@const BOOT_MENU_ITEM_COUNT       = 3
+@const BOOT_MENU_HINT_ROW         = 48
 
-@const BOOT_SPLASH_BORDER_PX    = 5
-@const BOOT_SPLASH_BORDER_LEFT  = 0x1F
-@const BOOT_SPLASH_BORDER_RIGHT = 0xF8
-@const BOOT_SPLASH_MSG_CLEAR_COLS = (78 - BOOT_SPLASH_MSG_COL)
+@const BOOT_SPLASH_BORDER_PX      = 5
+@const BOOT_SPLASH_BORDER_LEFT    = 0x1F
+@const BOOT_SPLASH_BORDER_RIGHT   = 0xF8
+@const BOOT_SPLASH_MSG_CLEAR_COLS = 78 - BOOT_SPLASH_MSG_COL
 
 code @at ? {
-    bios_main:
-        li      a0, 0
-        li      a1, 0
-        li      a7, TEXT_SET_CURSOR_STATE
-        ecall
-
-        li      a0, TEXT_ATTR_NORMAL
-        li      a7, TEXT_SET_ATTR
-        ecall
-
-        li      a7, TEXT_CLEAR
-        ecall
-
-        call    boot_draw_boot_bg
-        call    boot_draw_version
-
-        li      a7, TIME_US
-        ecall
-        mv      s0, a0
-
-        call    tune::play_startup_tune
-
-        mv      a0, s0
-        call    bootloader::boot_auto_sd
-
-        call    boot_clear_splash_row
-        j       boot_menu_draw_overlay
-
-    boot_menu_draw:
-        li      a0, 0
-        li      a1, 0
-        li      a7, TEXT_SET_CURSOR_STATE
-        ecall
-
-        li      a0, TEXT_ATTR_NORMAL
-        li      a7, TEXT_SET_ATTR
-        ecall
-
-        li      a7, TEXT_CLEAR
-        ecall
-
-        call    boot_draw_boot_bg
-        call    boot_draw_version
-
-    boot_menu_draw_overlay:
-        li      a7, KEYBOARD_FLUSH
-        ecall
-
-        li      s2, 0
-        mv      a0, s2
-        call    boot_menu_draw_items
-
-        li      a0, BOOT_MENU_ITEM_COL
-        li      a1, BOOT_MENU_HINT_ROW
-        li      a7, TEXT_SET_CURSOR_POS
-        ecall
-        la      a0, str_menu_nav_hint
-        call    boot_text_puts
-
-    boot_menu_poll:
-        li      a7, KEYBOARD_READ
-        ecall
-
-        li      t0, KEY_EVENT_DOWN_BIT
-        and     t0, a0, t0
-        beqz    t0, boot_menu_poll
-
-        li      t0, KEY_EVENT_REPEAT_BIT
-        and     t0, a0, t0
-        bnez    t0, boot_menu_poll
-
-        andi    t1, a0, KEY_EVENT_CODE_MASK
-
-        li      t0, KEY_UP
-        beq     t1, t0, boot_menu_move_up
-
-        li      t0, KEY_DOWN
-        beq     t1, t0, boot_menu_move_down
-
-        li      t0, KEY_ENTER
-        beq     t1, t0, boot_menu_select
-        li      t0, KEY_KP_ENTER
-        beq     t1, t0, boot_menu_select
-
-        j       boot_menu_poll
-
-    boot_menu_move_up:
-        addi    s2, s2, -1
-        bgez    s2, move_up_draw
-        li      s2, BOOT_MENU_ITEM_COUNT - 1
-    move_up_draw:
-        mv      a0, s2
-        call    boot_menu_draw_items
-        j       boot_menu_poll
-
-    boot_menu_move_down:
-        addi    s2, s2, 1
-        li      t0, BOOT_MENU_ITEM_COUNT
-        blt     s2, t0, move_down_draw
-        li      s2, 0
-    move_down_draw:
-        mv      a0, s2
-        call    boot_menu_draw_items
-        j       boot_menu_poll
-
-    boot_menu_select:
-        call    boot_clear_screen
-
-        beqz    s2, boot_menu_do_sd
-        li      t0, 1
-        beq     s2, t0, boot_menu_do_write_sd
-        j       boot_menu_do_serial_boot
-
-    boot_menu_do_sd:
-        call    bootloader::boot_from_sd
-        j       boot_menu_draw
-
-    boot_menu_do_serial_boot:
-        call    bootloader::boot_from_serial
-        j       boot_menu_draw
-
-    boot_menu_do_write_sd:
-        call    bootloader::boot_write_sd
-        j       boot_menu_draw
-
-    boot_menu_draw_items:
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        sw      s2, 16(sp)
-        sw      s3, 12(sp)
-
-        mv      s0, a0
-        li      s1, 0
-
-    item_loop:
-        li      t0, BOOT_MENU_ITEM_COUNT
-        bge     s1, t0, items_done
-
-        li      a0, TEXT_ATTR_NORMAL
-        bne     s1, s0, item_set_attr
-        li      a0, TEXT_ATTR_REVERSE
-    item_set_attr:
-        li      a7, TEXT_SET_ATTR
-        ecall
-
-        li      a0, BOOT_MENU_ITEM_COL - 1
-        addi    a1, s1, BOOT_MENU_ITEM_ROW
-        li      a7, TEXT_SET_CURSOR_POS
-        ecall
-
-        li      a0, ' '
-        li      a7, TEXT_PUTC
-        ecall
-
-        la      t0, boot_menu_item_table
-        slli    t1, s1, 2
-        add     t0, t0, t1
-        lw      s2, 0(t0)
-        li      s3, 1
-
-    item_str_loop:
-        lbu     a0, 0(s2)
-        beqz    a0, item_pad_loop
-        li      a7, TEXT_PUTC
-        ecall
-        addi    s2, s2, 1
-        addi    s3, s3, 1
-        j       item_str_loop
-
-    item_pad_loop:
-        li      t0, BOOT_MENU_HILITE_WIDTH
-        bge     s3, t0, item_next
-        li      a0, ' '
-        li      a7, TEXT_PUTC
-        ecall
-        addi    s3, s3, 1
-        j       item_pad_loop
-
-    item_next:
-        addi    s1, s1, 1
-        j       item_loop
-
-    items_done:
-        li      a0, TEXT_ATTR_NORMAL
-        li      a7, TEXT_SET_ATTR
-        ecall
-
-        lw      s3, 12(sp)
-        lw      s2, 16(sp)
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
-
-    boot_text_puts:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-
-        mv      s0, a0
-    bputs_loop:
-        lbu     a0, 0(s0)
-        beqz    a0, bputs_done
-        li      a7, TEXT_PUTC
-        ecall
-        addi    s0, s0, 1
-        j       bputs_loop
-    bputs_done:
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_text_print_u8_dec:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-        sw      s1, 4(sp)
-
-        mv      s0, a0
-        li      s1, 0
-
-        li      t0, 100
-        bltu    s0, t0, dec_tens
-        divu    a0, s0, t0
-        remu    s0, s0, t0
-        addi    a0, a0, '0'
-        li      a7, TEXT_PUTC
-        ecall
-        li      s1, 1
-    dec_tens:
-        li      t0, 10
-        bnez    s1, dec_emit_tens
-        bltu    s0, t0, dec_ones
-    dec_emit_tens:
-        divu    a0, s0, t0
-        remu    s0, s0, t0
-        addi    a0, a0, '0'
-        li      a7, TEXT_PUTC
-        ecall
-    dec_ones:
-        addi    a0, s0, '0'
-        li      a7, TEXT_PUTC
-        ecall
-
-        lw      s1, 4(sp)
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_copy_framebuf:
-        mv      t0, a0
-        li      t1, VIDEO_FRAMEBUF_BASE
-        li      t2, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
-    copy_fb_loop:
-        lw      t3, 0(t0)
-        sw      t3, 0(t1)
-        addi    t0, t0, 4
-        addi    t1, t1, 4
-        bltu    t1, t2, copy_fb_loop
-        ret
-
-    boot_draw_boot_bg:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-
-        la      a0, bg::rodata::bios_boot_menu_bg_fb
-        call    boot_copy_framebuf
-
-        li      t0, VIDEO_FRAMEBUF_BASE
-        li      t1, VIDEO_FRAMEBUF_BASE + ((VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES)
-        li      t2, BOOT_SPLASH_BORDER_PX * VIDEO_STRIDE_WORDS
-        li      t3, -1
-    border_tb_loop:
-        sw      t3, 0(t0)
-        sw      t3, 0(t1)
-        addi    t0, t0, 4
-        addi    t1, t1, 4
-        addi    t2, t2, -1
-        bnez    t2, border_tb_loop
-
-        li      t0, VIDEO_FRAMEBUF_BASE + (BOOT_SPLASH_BORDER_PX * VIDEO_STRIDE_BYTES)
-        li      t1, VIDEO_FRAMEBUF_BASE + ((VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES)
-    border_lr_loop:
-        lbu     t2, 0(t0)
-        ori     t2, t2, BOOT_SPLASH_BORDER_LEFT
-        sb      t2, 0(t0)
-        lbu     t2, (VIDEO_STRIDE_BYTES - 1)(t0)
-        ori     t2, t2, BOOT_SPLASH_BORDER_RIGHT
-        sb      t2, (VIDEO_STRIDE_BYTES - 1)(t0)
-        addi    t0, t0, VIDEO_STRIDE_BYTES
-        bltu    t0, t1, border_lr_loop
-
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_clear_framebuf:
-        li      t0, VIDEO_FRAMEBUF_BASE
-        li      t1, VIDEO_FRAMEBUF_BASE + VIDEO_FRAMEBUF_SIZE
-    clear_fb_loop:
-        sw      zero, 0(t0)
-        addi    t0, t0, 4
-        bltu    t0, t1, clear_fb_loop
-        ret
-
-    boot_clear_screen:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-
-        li      a0, TEXT_ATTR_NORMAL
-        li      a7, TEXT_SET_ATTR
-        ecall
-
-        li      a7, TEXT_CLEAR
-        ecall
-
-        call    boot_clear_framebuf
-
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_draw_version:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-
-        li      a0, TEXT_ATTR_NORMAL
-        li      a7, TEXT_SET_ATTR
-        ecall
-
-        li      a0, BOOT_MENU_VER_COL
-        li      a1, BOOT_MENU_VER_ROW
-        li      a7, TEXT_SET_CURSOR_POS
-        ecall
-
-        la      a0, str_bios_ver_prefix
-        call    boot_text_puts
-
-        li      a7, SYS_VERSION
-        ecall
-        mv      s0, a0
-
-        srli    a0, s0, 16
-        andi    a0, a0, 0xFF
-        call    boot_text_print_u8_dec
-
-        li      a0, '.'
-        li      a7, TEXT_PUTC
-        ecall
-
-        srli    a0, s0, 8
-        andi    a0, a0, 0xFF
-        call    boot_text_print_u8_dec
-
-        li      a0, '.'
-        li      a7, TEXT_PUTC
-        ecall
-
-        andi    a0, s0, 0xFF
-        call    boot_text_print_u8_dec
-
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_clear_splash_row:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-
-        li      a0, TEXT_ATTR_NORMAL
-        li      a7, TEXT_SET_ATTR
-        ecall
-
-        li      a0, BOOT_SPLASH_MSG_COL
-        li      a1, BOOT_SPLASH_MSG_ROW
-        li      a7, TEXT_SET_CURSOR_POS
-        ecall
-
-        li      s0, BOOT_SPLASH_MSG_CLEAR_COLS
-    clear_row_loop:
-        li      a0, ' '
-        li      a7, TEXT_PUTC
-        ecall
-        addi    s0, s0, -1
-        bnez    s0, clear_row_loop
-
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_splash_print_msg:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-
-        mv      s0, a0
-
-        call    boot_clear_splash_row
-
-        li      a0, BOOT_SPLASH_MSG_COL
-        li      a1, BOOT_SPLASH_MSG_ROW
-        li      a7, TEXT_SET_CURSOR_POS
-        ecall
-
-        mv      a0, s0
-        call    boot_text_puts
-
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_splash_wait_min:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0, 8(sp)
-        sw      s1, 4(sp)
-
-        mv      s0, a0
-        li      s1, SPLASH_TIME_MINIMUM_US
-    wait_min_loop:
-        li      a7, TIME_US
-        ecall
-        sub     t0, a0, s0
-        bltu    t0, s1, wait_min_loop
-
-        lw      s1, 4(sp)
-        lw      s0, 8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-
-    boot_splash_wait_min_or_f1:
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        sw      s2, 16(sp)
-        sw      s3, 12(sp)
-
-        mv      s0, a0
-        li      s1, SPLASH_TIME_MINIMUM_US
-        mv      s2, a1
-        li      s3, 0
-
-    wait_f1_outer:
-    wait_f1_drain:
-        li      a7, KEYBOARD_TRY_READ
-        ecall
-        bltz    a0, wait_f1_time
-
-        bnez    s3, wait_f1_drain
-
-        li      t0, KEY_EVENT_DOWN_BIT
-        and     t0, a0, t0
-        beqz    t0, wait_f1_drain
-
-        andi    t1, a0, KEY_EVENT_CODE_MASK
-        li      t0, KEY_F1
-        bne     t1, t0, wait_f1_drain
-
-        li      s3, 1
-        mv      a0, s2
-        call    boot_splash_print_msg
-        j       wait_f1_drain
-
-    wait_f1_time:
-        li      a7, TIME_US
-        ecall
-        sub     t0, a0, s0
-        bltu    t0, s1, wait_f1_outer
-
-        mv      a0, s3
-        lw      s3, 12(sp)
-        lw      s2, 16(sp)
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
-
-    str_bios_ver_prefix:
-        @text "BIOS v\0"
-    str_menu_item_0:
-        @text "Boot from disk\0"
-    str_menu_item_1:
-        @text "Write disk from serial\0"
-    str_menu_item_2:
-        @text "Boot from serial\0"
-    str_menu_nav_hint:
-        @text "Up/Down: Menu   Enter: Select\0"
-
-    @align 4
-    boot_menu_item_table:
-        @u32 str_menu_item_0
-        @u32 str_menu_item_1
-        @u32 str_menu_item_2
+    @fn bios_main() {
+        bsys::text_set_cursor_state(0, 0);
+        bsys::text_set_attr(TEXT_ATTR_NORMAL);
+        bsys::text_clear();
+
+        boot_draw_boot_bg();
+        boot_draw_version();
+
+        let splash_start: u32 = bsys::time_us();
+        tune::play_startup_tune();
+
+        bootloader::boot_auto_sd(splash_start);
+        boot_clear_splash_row();
+
+        let need_redraw_bg: bool = false;
+        loop {
+            if need_redraw_bg {
+                bsys::text_set_cursor_state(0, 0);
+                bsys::text_set_attr(TEXT_ATTR_NORMAL);
+                bsys::text_clear();
+                boot_draw_boot_bg();
+                boot_draw_version();
+            }
+            need_redraw_bg = true;
+
+            bsys::keyboard_flush();
+            let sel: u32 = 0;
+            boot_menu_draw_items(sel);
+
+            bsys::text_set_cursor_pos(BOOT_MENU_ITEM_COL, BOOT_MENU_HINT_ROW);
+            boot_text_puts("Up/Down: Menu   Enter: Select");
+
+            loop {
+                let ev: u32 = bsys::keyboard_read();
+                if (ev & KEY_EVENT_DOWN_BIT) == 0 {
+                    continue;
+                }
+                if (ev & KEY_EVENT_REPEAT_BIT) != 0 {
+                    continue;
+                }
+                let code: u32 = ev & KEY_EVENT_CODE_MASK;
+                if code == KEY_UP {
+                    if sel == 0 {
+                        sel = BOOT_MENU_ITEM_COUNT - 1;
+                    } else {
+                        sel = sel - 1;
+                    }
+                    boot_menu_draw_items(sel);
+                } else if code == KEY_DOWN {
+                    sel = sel + 1;
+                    if sel >= BOOT_MENU_ITEM_COUNT {
+                        sel = 0;
+                    }
+                    boot_menu_draw_items(sel);
+                } else if code == KEY_ENTER || code == KEY_KP_ENTER {
+                    boot_clear_screen();
+                    if sel == 0 {
+                        bootloader::boot_from_sd();
+                    } else if sel == 1 {
+                        bootloader::boot_write_sd();
+                    } else {
+                        bootloader::boot_from_serial();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    @fn boot_menu_item_label(idx: u32) -> *u8 {
+        if idx == 0 {
+            return "Boot from disk";
+        }
+        if idx == 1 {
+            return "Write disk from serial";
+        }
+        return "Boot from serial";
+    }
+
+    @fn boot_menu_draw_items(sel: u32) {
+        let i: u32 = 0;
+        while i < BOOT_MENU_ITEM_COUNT {
+            if i == sel {
+                bsys::text_set_attr(TEXT_ATTR_REVERSE);
+            } else {
+                bsys::text_set_attr(TEXT_ATTR_NORMAL);
+            }
+            bsys::text_set_cursor_pos(BOOT_MENU_ITEM_COL - 1, BOOT_MENU_ITEM_ROW + i);
+            bsys::text_putc(' ');
+
+            let s: *u8 = boot_menu_item_label(i);
+            let col: u32 = 1;
+            while *s != 0 {
+                bsys::text_putc(zext(u32, *s));
+                s = s + 1;
+                col = col + 1;
+            }
+            while col < BOOT_MENU_HILITE_WIDTH {
+                bsys::text_putc(' ');
+                col = col + 1;
+            }
+            i = i + 1;
+        }
+        bsys::text_set_attr(TEXT_ATTR_NORMAL);
+    }
+
+    @fn boot_text_puts(s: *u8) {
+        let p: *u8 = s;
+        while *p != 0 {
+            bsys::text_putc(zext(u32, *p));
+            p = p + 1;
+        }
+    }
+
+    @fn boot_text_print_u8_dec(val_in: u32) {
+        let val: u32 = val_in;
+        let printed: bool = false;
+        if val >= 100 {
+            bsys::text_putc((val / 100) + '0');
+            val = val % 100;
+            printed = true;
+        }
+        if printed || val >= 10 {
+            bsys::text_putc((val / 10) + '0');
+            val = val % 10;
+        }
+        bsys::text_putc(val + '0');
+    }
+
+    @fn boot_copy_framebuf(src: *u32) {
+        let s: *u32 = src;
+        let fb_base: u32 = ptr_to_u32(vram::framebuf);
+        let dst: *u32 = u32_to_ptr(*u32, fb_base);
+        let end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(vram::framebuf));
+        while dst < end {
+            *dst = *s;
+            s = s + 1;
+            dst = dst + 1;
+        }
+    }
+
+    @fn boot_draw_boot_bg() {
+        boot_copy_framebuf(bitcast(*u32, bg::rodata::bios_boot_menu_bg_fb));
+
+        let fb_base: u32 = ptr_to_u32(vram::framebuf);
+        let top: *u32 = u32_to_ptr(*u32, fb_base);
+        let bot: *u32 = u32_to_ptr(*u32, fb_base + ((VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES));
+        let words: u32 = BOOT_SPLASH_BORDER_PX * VIDEO_STRIDE_WORDS;
+        while words > 0 {
+            *top = 0xFFFF_FFFF;
+            *bot = 0xFFFF_FFFF;
+            top = top + 1;
+            bot = bot + 1;
+            words = words - 1;
+        }
+
+        let off: u32 = BOOT_SPLASH_BORDER_PX * VIDEO_STRIDE_BYTES;
+        let end_off: u32 = (VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES;
+        while off < end_off {
+            vram::framebuf[off] = vram::framebuf[off] | BOOT_SPLASH_BORDER_LEFT;
+            vram::framebuf[off + VIDEO_STRIDE_BYTES - 1] = vram::framebuf[off + VIDEO_STRIDE_BYTES - 1] | BOOT_SPLASH_BORDER_RIGHT;
+            off = off + VIDEO_STRIDE_BYTES;
+        }
+    }
+
+    @fn boot_clear_framebuf() {
+        let fb_base: u32 = ptr_to_u32(vram::framebuf);
+        let dst: *u32 = u32_to_ptr(*u32, fb_base);
+        let end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(vram::framebuf));
+        while dst < end {
+            *dst = 0;
+            dst = dst + 1;
+        }
+    }
+
+    @fn boot_clear_screen() {
+        bsys::text_set_attr(TEXT_ATTR_NORMAL);
+        bsys::text_clear();
+        boot_clear_framebuf();
+    }
+
+    @fn boot_draw_version() {
+        bsys::text_set_attr(TEXT_ATTR_NORMAL);
+        bsys::text_set_cursor_pos(BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW);
+        boot_text_puts("BIOS v");
+
+        let ver: u32 = bsys::sys_version();
+        boot_text_print_u8_dec((ver >> 16) & 0xFF);
+        bsys::text_putc('.');
+        boot_text_print_u8_dec((ver >> 8) & 0xFF);
+        bsys::text_putc('.');
+        boot_text_print_u8_dec(ver & 0xFF);
+    }
+
+    @fn boot_clear_splash_row() {
+        bsys::text_set_attr(TEXT_ATTR_NORMAL);
+        bsys::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
+        let i: u32 = 0;
+        while i < BOOT_SPLASH_MSG_CLEAR_COLS {
+            bsys::text_putc(' ');
+            i = i + 1;
+        }
+    }
+
+    @fn boot_splash_print_msg(msg: *u8) {
+        boot_clear_splash_row();
+        bsys::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
+        boot_text_puts(msg);
+    }
+
+    @fn boot_splash_wait_min(start_us: u32) {
+        while (bsys::time_us() - start_us) < SPLASH_TIME_MINIMUM_US {
+        }
+    }
+
+    @fn boot_splash_wait_min_or_f1(start_us: u32, f1_msg: *u8) -> u32 {
+        let f1_seen: u32 = 0;
+        loop {
+            loop {
+                let ev_i: i32 = bsys::keyboard_try_read();
+                if ev_i < 0 {
+                    break;
+                }
+                if f1_seen != 0 {
+                    continue;
+                }
+                let ev: u32 = bitcast(u32, ev_i);
+                if (ev & KEY_EVENT_DOWN_BIT) == 0 {
+                    continue;
+                }
+                if (ev & KEY_EVENT_CODE_MASK) == KEY_F1 {
+                    f1_seen = 1;
+                    boot_splash_print_msg(f1_msg);
+                }
+            }
+            if (bsys::time_us() - start_us) >= SPLASH_TIME_MINIMUM_US {
+                return f1_seen;
+            }
+        }
+    }
 }
 
 @use code::*

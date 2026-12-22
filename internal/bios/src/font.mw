@@ -12,8 +12,8 @@ code @at ? {
     }
 
     font_load: {
-        li      t0, VIDEO_FONT_RAM_BASE
-        li      t1, VIDEO_FONT_RAM_BASE + VIDEO_FONT_RAM_SIZE
+        li      t0, vram::font_ram
+        li      t1, vram::font_ram + @sizeof(vram::font_ram)
     loop:
         lw      t2, 0(a0)
         sw      t2, 0(t0)

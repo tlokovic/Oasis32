@@ -107,9 +107,9 @@ code @at ? {
     uart0_get_stats: {
         andi    t0, a0, 3
         bnez    t0, invalid
-        li      t0, USER_RAM_BASE
+        li      t0, user_ram::start
         bltu    a0, t0, invalid
-        li      t0, (VIDEO_RAM_END + 1 - SERIAL_STATS_SIZE)
+        li      t0, (vram::end - @sizeof(SerialStats))
         bgtu    a0, t0, invalid
 
         li      t0, dpram::uart0_state::start
