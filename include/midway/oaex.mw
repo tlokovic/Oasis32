@@ -1,14 +1,20 @@
 // ============================================================================
 // Oasis32 DOS Executable Format Packager (`oaex.mw`)
 // ============================================================================
-// Mirrors `lib/dos/include/dos_abi.h` (32-byte header + raw payload):
-//   +0x00  "OAEX" (magic)
-//   +0x04  load_addr (>= 0x2001_0000)
-//   +0x08  entry_addr
-//   +0x0C  payload_size
+// DOS executable binary header (32 bytes, structurally identical to the boot
+// image header) followed immediately by raw payload bytes.
+//
+// Mirrors `lib/dos/include/dos_abi.h`:
+//   +0x00  "OAEX" (magic: 0x5845414F little-endian)
+//   +0x04  load_addr (>= EXE_RAM_BASE = 0x2001_0000)
+//   +0x08  entry_addr (2-byte aligned)
+//   +0x0C  payload_size (payload bytes)
 //   +0x10  IEEE 802.3 CRC-32 of payload
 //   +0x14  12 reserved zero bytes
-//   +0x20  raw payload bytes
+//   +0x20  start of raw payload bytes
+//
+// Reference: docs/helpfiles/exe-format.txt
+// ============================================================================
 
 @const HEADER_SIZE = 32
 

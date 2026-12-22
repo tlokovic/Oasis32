@@ -1,6 +1,18 @@
 // ============================================================================
 // Oasis32 BIOS — Host Serial Driver (PL011 UART0, 8N1) (`uart0.mw`)
 // ============================================================================
+// Exposes the host serial primitives matching SERIAL_* ABI:
+//   - uart0_read        ()        -> a0 = byte (0..255)  [blocking]
+//   - uart0_try_read    ()        -> a0 = byte (0..255)  or ERR_EMPTY (-3)
+//   - uart0_write       (a0=byte) -> a0 = ERR_OK (0)     [blocking]
+//   - uart0_try_write   (a0=byte) -> a0 = ERR_OK (0)     or ERR_BUSY (-4)
+//   - uart0_get_stats   (a0=dst)  -> a0 = ERR_OK (0)     or ERR_INVALID_ARG (-2)
+//   - uart0_reset_stats ()        -> a0 = ERR_OK (0)
+// Plus internal BIOS helper:
+//   - uart0_puts        (a0=cstr) -> prints NUL-terminated string
+//
+// Reference: rp2350-datasheet.pdf §12.1.8 (UART0), pp. 883-895
+// ============================================================================
 
 bios @import "bios.mw"
 regs @import "hw/rp2350_regs.mw"
@@ -15,24 +27,29 @@ ram  @import "bios_ram.mw"
 @use ram::*
 
 code @at ? {
+    // ------------------------------------------------------------------------
+    // uart0_init: Configure GP0/GP1 and PL011 UART0 for host serial (8N1, FIFOs)
+    // ------------------------------------------------------------------------
     @asm_fn uart0_init() {
         li      t0, UART0_BASE
-        sw      zero, UART_CR_OFF(t0)
+        sw      zero, UART_CR_OFF(t0)       // Disable UART while configuring
 
         li      t1, CFG_HOST_SERIAL_IBRD
         sw      t1, UART_IBRD_OFF(t0)
         li      t1, CFG_HOST_SERIAL_FBRD
         sw      t1, UART_FBRD_OFF(t0)
         li      t1, UART_LCR_8N1_FIFO
-        sw      t1, UART_LCR_H_OFF(t0)
+        sw      t1, UART_LCR_H_OFF(t0)      // 8N1 + 32-byte FIFOs (latches BRD)
         li      t1, UART_CR_EN_TX_RX
-        sw      t1, UART_CR_OFF(t0)
+        sw      t1, UART_CR_OFF(t0)         // UARTEN | TXE | RXE
 
+        // Route GP0 -> UART0 TX, GP1 -> UART0 RX (Function 2)
         li      t0, IO_BANK0_BASE
         li      t1, IO_FUNCSEL_UART
         sw      t1, IO_UART0_TX_CTRL_OFF(t0)
         sw      t1, IO_UART0_RX_CTRL_OFF(t0)
 
+        // Clear RP2350 pad isolation (ISO) on GP0/GP1; enable IE & PUE on GP1 RX
         li      t0, PADS_BANK0_BASE + ATOMIC_CLR
         li      t1, (PADS_ISO_BIT | PADS_OD_BIT | PADS_PDE_BIT)
         sw      t1, PADS_UART0_TX_OFF(t0)
@@ -45,23 +62,29 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // uart0_read() -> a0 = received byte (0..255), blocking
+    // ------------------------------------------------------------------------
     @asm_fn uart0_read() -> u32 {
         li      t0, UART0_BASE
     spin:
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_RXFE_BIT
-        bnez    t1, spin
+        bnez    t1, spin                    // Spin while RX FIFO is empty
         lw      a0, UART_DR_OFF(t0)
         li      t0, dpram::uart0_state::start
         lw      t2, @offsetof(SerialStats, rx_bytes)(t0)
         addi    t2, t2, 1
         sw      t2, @offsetof(SerialStats, rx_bytes)(t0)
-        srli    t1, a0, 8
+        srli    t1, a0, 8                   // Check PL011 error bits [11:8]
         bnez    t1, uart0_count_rx_err
         andi    a0, a0, 0xFF
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // uart0_try_read() -> a0 = received byte (0..255) or ERR_EMPTY (-3)
+    // ------------------------------------------------------------------------
     @asm_fn uart0_try_read() -> i32 {
         li      t0, UART0_BASE
         lw      t1, UART_FR_OFF(t0)
@@ -72,7 +95,7 @@ code @at ? {
         lw      t2, @offsetof(SerialStats, rx_bytes)(t0)
         addi    t2, t2, 1
         sw      t2, @offsetof(SerialStats, rx_bytes)(t0)
-        srli    t1, a0, 8
+        srli    t1, a0, 8                   // Check PL011 error bits [11:8]
         bnez    t1, uart0_count_rx_err
         andi    a0, a0, 0xFF
         ret
@@ -81,6 +104,13 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // Internal cold path: uart0_count_rx_err(a0 = raw UARTDR, t0 = state base,
+    //   t1 = a0 >> 8) -> a0 = a0 & 0xFF
+    //   Accumulates PL011 OE (bit 11 -> t1 bit 3), FE (bit 8 -> t1 bit 0), and
+    //   BE (bit 10 -> t1 bit 2) counts in BIOS USB DPRAM
+    //   (rp2350-datasheet.pdf §12.1.3.2.3, Table 1078, p. 875).
+    // ------------------------------------------------------------------------
     uart0_count_rx_err: {
         andi    t2, t1, (UART_DR_OE_BIT >> 8)
         beqz    t2, check_fe
@@ -104,6 +134,10 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // uart0_get_stats(a0 = dst_ptr) -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+    //   Copies 6 x u32 (24 B) into 4-byte-aligned dst_ptr in Public RAM.
+    // ------------------------------------------------------------------------
     @asm_fn uart0_get_stats(buf: *SerialStats) -> i32 {
         andi    t0, a0, 3
         bnez    t0, invalid
@@ -132,6 +166,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // uart0_reset_stats() -> a0 = ERR_OK (zeroes all 6 serial health counters)
+    // ------------------------------------------------------------------------
     @asm_fn uart0_reset_stats() -> i32 {
         li      t0, dpram::uart0_state::start
         sw      zero, 0(t0)
@@ -144,12 +181,15 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // uart0_write(a0 = byte) -> a0 = ERR_OK (0), blocking
+    // ------------------------------------------------------------------------
     @asm_fn uart0_write(ch: u32) -> i32 {
         li      t0, UART0_BASE
     spin:
         lw      t1, UART_FR_OFF(t0)
         andi    t1, t1, UART_FR_TXFF_BIT
-        bnez    t1, spin
+        bnez    t1, spin                    // Spin while TX FIFO is full
         andi    a0, a0, 0xFF
         sw      a0, UART_DR_OFF(t0)
         li      t0, dpram::uart0_state::start
@@ -160,6 +200,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // uart0_try_write(a0 = byte) -> a0 = ERR_OK (0) or ERR_BUSY (-4)
+    // ------------------------------------------------------------------------
     @asm_fn uart0_try_write(ch: u32) -> i32 {
         li      t0, UART0_BASE
         lw      t1, UART_FR_OFF(t0)
@@ -178,6 +221,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // uart0_puts(a0 = NUL-terminated string pointer)
+    // ------------------------------------------------------------------------
     @asm_fn uart0_puts(s: *u8) {
         addi    sp, sp, -16
         sw      ra, 12(sp)

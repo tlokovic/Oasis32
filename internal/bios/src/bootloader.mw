@@ -1,5 +1,25 @@
 // ============================================================================
-// Oasis32 BIOS -- Bootloader (SD Auto-Boot, SD Boot & Serial Loaders)
+// Oasis32 BIOS — Bootloader (SD Auto-Boot, SD Boot & Serial Loaders) (`bootloader.mw`)
+// ============================================================================
+// Implements the BIOS boot and disk-writing workflows defined in
+// internal/docs/BootBehavior.md §3.4–§3.5 strictly through the public BIOS ABI:
+//
+//   - boot_auto_sd()      : Post-splash automatic SD boot attempt. Returns to
+//                           the boot menu if no bootable disk is present or if
+//                           F1 is pressed; does not return if a valid disk
+//                           boots or a fatal SD/CRC error occurs.
+//   - boot_from_sd()      : Boots the currently seated valid boot SD card.
+//                           Does not return (jumps to entry_addr or halts on
+//                           SD/CRC error).
+//   - boot_from_serial()  : Receives a raw boot image over UART0 via OAXF v1
+//                           into User SRAM, verifies CRC-32, and jumps to
+//                           entry_addr. Returns only if cancelled via ESC
+//                           before byte 0 arrives.
+//   - boot_write_sd()     : Receives a raw boot image over UART0 via OAXF v1,
+//                           validates header & CRC-32 before touching SD, and
+//                           writes raw sectors starting at LBA 0. Returns on
+//                           cancel or after successful write (halts on
+//                           serial/header/CRC/SD error).
 // ============================================================================
 
 bios @import "bios.mw"
@@ -15,13 +35,17 @@ main @import "main.mw"
 @use dev::*
 @use keys::*
 
+// Validation error codes returned by boot_validate_header
 @const HDR_OK                   = 0
 @const HDR_ERR_MAGIC            = 1
 @const HDR_ERR_SIZE             = 2
 @const HDR_ERR_LOAD_RANGE       = 3
 @const HDR_ERR_ENTRY_ADDR       = 4
 
+// ASCII control character for pre-transfer serial cancel
 @const ASCII_ESC                = 0x1B
+
+// IEEE 802.3 CRC-32 reflected polynomial
 @const CRC32_POLY_REFLECTED     = 0xEDB8_8320
 
 @struct BootHeader {
@@ -33,13 +57,36 @@ main @import "main.mw"
 }
 
 code @at ? {
+    // ========================================================================
+    // Public Entry Points
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // boot_auto_sd(splash_start):
+    //   Called while the startup screen is displayed. Overlaps SD card probing,
+    //   boot header inspection, and payload loading with the minimum hold time
+    //   (SPLASH_TIME_MINIMUM_US):
+    //   - No card present           -> prints status msg, waits min time, returns
+    //   - Card without "OA32" magic -> prints status msg, waits min time, returns
+    //   - Card with "OA32" magic    -> prints "Booting from disk (or press F1 for
+    //                                  boot menu)...", validates header, loads
+    //                                  payload, verifies CRC-32; waits min time
+    //                                  while polling F1. If F1 is pressed, changes
+    //                                  message to "F1 pressed, going to boot
+    //                                  menu...", finishes waiting, and returns to
+    //                                  the boot menu. On fatal error, waits min
+    //                                  time, clears screen, and halts.
+    //   - SD init / LBA 0 read err  -> waits min time, clears screen, halts
+    // ------------------------------------------------------------------------
     @fn boot_auto_sd(splash_start: u32) {
+        // 1. Check SD card presence (GP6)
         if (bsys::disk_status() & DISK_STATUS_PRESENT) == 0 {
             main::boot_splash_print_msg("No disk detected, going to boot menu...");
             main::boot_splash_wait_min(splash_start);
             return;
         }
 
+        // 2. Initialize SD card over SPI0
         let init_rc: i32 = bsys::disk_init();
         if init_rc == ERR_NO_DEVICE {
             main::boot_splash_print_msg("No disk detected, going to boot menu...");
@@ -52,6 +99,7 @@ code @at ? {
             boot_fatal_error("Disk initialization failed.");
         }
 
+        // 3. Read LBA 0 into USER_RAM_BASE
         let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
         if bsys::disk_read(0, ram_base) < 0 {
             main::boot_splash_wait_min(splash_start);
@@ -59,6 +107,7 @@ code @at ? {
             boot_fatal_error("Disk read error.");
         }
 
+        // 4. Check "OA32" magic first: non-bootable media goes to boot menu
         let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
         if hdr.magic != BOOT_HEADER_MAGIC {
             main::boot_splash_print_msg("Non-bootable disk detected, going to boot menu...");
@@ -66,8 +115,10 @@ code @at ? {
             return;
         }
 
+        // 5. Bootable disk detected: inform user on splash screen and begin loading
         main::boot_splash_print_msg("Booting from disk (or press F1 for boot menu)...");
 
+        // Validate remaining header fields (size, load range, entry alignment)
         let vh: u32 = boot_validate_header(hdr);
         if vh != HDR_OK {
             main::boot_splash_wait_min(splash_start);
@@ -75,30 +126,42 @@ code @at ? {
             boot_fatal_header_err(vh);
         }
 
+        // Verify image fits within reported SD capacity (if non-zero)
         if boot_check_sd_capacity(hdr) != 0 {
             main::boot_splash_wait_min(splash_start);
             main::boot_clear_screen();
             boot_fatal_error("Disk image exceeds disk capacity.");
         }
 
+        // 6. Valid boot disk! Load remaining payload, verify CRC, wait min splash
         boot_sd_load_from_lba0(true, splash_start);
     }
 
+    // ------------------------------------------------------------------------
+    // boot_from_sd():
+    //   Menu Option [ENTER] — Re-reads LBA 0, validates header, loads payload into
+    //   User SRAM, verifies IEEE CRC-32, executes clean handoff + fence.i, and
+    //   jumps to entry_addr. On any error, prints to UART0 + DVI and halts.
+    // ------------------------------------------------------------------------
     @fn boot_from_sd() {
+        // Hide cursor and show status
         bsys::text_set_cursor_state(0, 0);
         boot_dual_puts("\n\n  Booting from disk...\n");
 
+        // Ensure SD card is initialized
         if (bsys::disk_status() & DISK_STATUS_READY) == 0 {
             if bsys::disk_init() < 0 {
                 boot_fatal_error("Disk initialization failed.");
             }
         }
 
+        // Read LBA 0 into USER_RAM_BASE
         let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
         if bsys::disk_read(0, ram_base) < 0 {
             boot_fatal_error("Disk read error.");
         }
 
+        // Validate header and media capacity
         let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
         let vh: u32 = boot_validate_header(hdr);
         if vh != HDR_OK {
@@ -109,16 +172,27 @@ code @at ? {
             boot_fatal_error("Disk image exceeds disk capacity.");
         }
 
+        // Menu-initiated boot: no splash hold
         boot_sd_load_from_lba0(false, 0);
     }
 
+    // ------------------------------------------------------------------------
+    // boot_sd_load_from_lba0(is_auto, splash_start):
+    //   LBA 0 is already loaded at USER_RAM_BASE. Copies payload bytes from
+    //   LBA 0 (offset 32..511) and LBA 1..N into [load_addr, load_addr +
+    //   payload_size), verifies IEEE CRC-32, and launches. When is_auto is
+    //   true, polls for F1 during the minimum splash hold and returns if F1
+    //   was pressed; otherwise never returns.
+    // ------------------------------------------------------------------------
     @fn boot_sd_load_from_lba0(is_auto: bool, splash_start: u32) {
+        // Snapshot validated header fields before moving data
         let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
         let load_addr: u32 = hdr.load_addr;
         let entry_addr: u32 = hdr.entry_addr;
         let payload_sz: u32 = hdr.payload_size;
         let exp_crc: u32 = hdr.crc32;
 
+        // Copy first min(480, payload_size) bytes from USER_RAM_BASE+32 -> load_addr
         let first_copy: u32 = payload_sz;
         if first_copy > BOOT_HEADER_LBA0_PAYLOAD_MAX {
             first_copy = BOOT_HEADER_LBA0_PAYLOAD_MAX;
@@ -135,6 +209,9 @@ code @at ? {
 
         while rem > 0 {
             if dst_addr > (user_ram::end - DISK_SECTOR_SIZE) {
+                // Edge case: final partial sector sits in the top 511 bytes of User SRAM
+                // (dst_addr + 512 > USER_STACK_TOP). Stage via USER_RAM_BASE, preserving
+                // its contents on the Bank 8 BIOS stack if load_addr overlaps USER_RAM_BASE.
                 let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
                 if load_addr < (user_ram::start + DISK_SECTOR_SIZE) {
                     let saved: [u8; 512];
@@ -161,6 +238,7 @@ code @at ? {
                 break;
             }
 
+            // [dst_addr, dst_addr + 512) fits within User SRAM: read directly into dst_addr
             if bsys::disk_read(lba, u32_to_ptr(*u8, dst_addr)) < 0 {
                 if is_auto {
                     main::boot_splash_wait_min(splash_start);
@@ -177,6 +255,7 @@ code @at ? {
             lba = lba + 1;
         }
 
+        // Verify IEEE 802.3 CRC-32 over [load_addr, load_addr + payload_size)
         let got_crc: u32 = boot_crc32(u32_to_ptr(*u8, load_addr), payload_sz);
         if got_crc != exp_crc {
             if is_auto {
@@ -186,29 +265,43 @@ code @at ? {
             boot_fatal_crc(exp_crc, got_crc);
         }
 
+        // If booting from startup screen, wait minimum hold time while polling F1
         if is_auto {
             if main::boot_splash_wait_min_or_f1(splash_start, "F1 pressed, going to boot menu...") != 0 {
                 return;
             }
         }
+        // Launch payload at entry_addr
         boot_handoff_and_jump(entry_addr);
     }
 
+    // ------------------------------------------------------------------------
+    // boot_from_serial():
+    //   OAXF v1 serial-to-SRAM boot over UART0.
+    //   Prints prompt over UART0 (and status on DVI), waits for byte 0 (ESC
+    //   cancels and returns to menu), receives full boot image via OAXF into
+    //   USER_RAM_BASE, validates 32-byte boot header & total_size, moves
+    //   payload to load_addr, verifies CRC-32, and launches.
+    // ------------------------------------------------------------------------
     @fn boot_from_serial() {
         let st: oaxf::BootOaxfState;
         let chunk: [u8; 512];
 
         bsys::text_set_cursor_state(0, 0);
+        // Print UART0 prompt and mirror status on DVI display
         boot_serial_puts("\nBoot from serial (OAXF): Transmit boot image now\n");
         boot_dvi_puts("\n\n  Boot from serial (OAXF): Transmit boot image now (or ESC to cancel)...\n");
 
+        // Drain any stale bytes from UART0 RX FIFO
         boot_serial_drain_rx();
+        // Wait for byte 0 (supports ESC cancel before transfer begins)
         let first: i32 = boot_serial_wait_first_byte();
         if first < 0 {
             boot_serial_puts("Cancelled.\n");
             return;
         }
 
+        // Start streaming OAXF v1 session (accepts bundled images > USER_RAM_SIZE)
         let total_i: i32 = oaxf::boot_oaxf_begin(&st, 0xFFFF_FFFF, bitcast(u32, first));
         if total_i < 0 {
             boot_fatal_oaxf_err(total_i);
@@ -217,7 +310,7 @@ code @at ? {
         boot_dvi_puts("  Receiving...\n");
 
         let received: u32 = 0;
-        let resident_size: u32 = 0;
+        let resident_size: u32 = 0;             // 0 until 32-byte header is validated
         let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
 
         loop {
@@ -231,6 +324,7 @@ code @at ? {
             let n: u32 = bitcast(u32, n_i);
 
             if resident_size == 0 {
+                // Still collecting initial 32-byte boot header
                 let need_hdr: u32 = BOOT_HEADER_SIZE - received;
                 let take: u32 = n;
                 if take > need_hdr {
@@ -239,9 +333,10 @@ code @at ? {
                 boot_memmove(chunk, ram_base + received, take);
                 received = received + take;
                 if received < BOOT_HEADER_SIZE {
-                    continue;
+                    continue;                   // wait for more header bytes
                 }
 
+                // Validate 32-byte boot header at USER_RAM_BASE
                 let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
                 let vh: u32 = boot_validate_header(hdr);
                 if vh != HDR_OK {
@@ -255,6 +350,7 @@ code @at ? {
                     boot_fatal_error("OAXF transfer size does not match boot header payload_size.");
                 }
 
+                // Copy any remaining bytes of this chunk up to resident_size
                 let tail: u32 = n - take;
                 if tail > 0 {
                     let room: u32 = resident_size - received;
@@ -265,6 +361,8 @@ code @at ? {
                     received = received + tail;
                 }
             } else if received < resident_size {
+                // Copy min(n, resident_size - received) into USER_RAM_BASE + received
+                // (once resident image is complete, trailing bytes are drained & discarded)
                 let room: u32 = resident_size - received;
                 let copy_n: u32 = n;
                 if copy_n > room {
@@ -285,31 +383,49 @@ code @at ? {
         let payload_sz: u32 = hdr.payload_size;
         let exp_crc: u32 = hdr.crc32;
 
+        // Move payload from USER_RAM_BASE + 32 -> load_addr (overlap-safe)
         boot_memmove(ram_base + BOOT_HEADER_SIZE, u32_to_ptr(*u8, load_addr), payload_sz);
 
+        // Verify IEEE CRC-32
         let got_crc: u32 = boot_crc32(u32_to_ptr(*u8, load_addr), payload_sz);
         if got_crc != exp_crc {
             boot_fatal_crc(exp_crc, got_crc);
         }
 
+        // Clean peripheral handoff + fence.i + jump to entry_addr
         boot_handoff_and_jump(entry_addr);
     }
 
+    // ------------------------------------------------------------------------
+    // boot_write_sd():
+    //   Streaming OAXF v1 serial-to-SD writer over UART0.
+    //   1. Buffers the first `32 + payload_size` bytes into `USER_RAM_BASE`,
+    //      validating the boot header and IEEE CRC-32 BEFORE touching SD.
+    //   2. Verifies `ceil(total_size / 512) <= sd_capacity` (no `USER_RAM_SIZE`
+    //      cap on `total_size`, supporting bundled images up to full SD capacity).
+    //   3. Writes the resident sectors to `LBA 0..K-1`, then streams all remaining
+    //      OAXF chunks through a 512-byte sector accumulator directly to
+    //      `BIOS_DISK_WRITE` between `READY` ACKs (zero-padding the final sector).
+    // ------------------------------------------------------------------------
     @fn boot_write_sd() {
         let st: oaxf::BootOaxfState;
         let chunk: [u8; 512];
 
         bsys::text_set_cursor_state(0, 0);
+        // Print UART0 prompt and mirror status on DVI display
         boot_serial_puts("\nWrite disk from serial (OAXF): Transmit boot image now\n");
         boot_dvi_puts("\n\n  Write disk from serial (OAXF): Transmit boot image (or ESC to cancel)...\n");
 
+        // Drain any stale UART0 RX bytes
         boot_serial_drain_rx();
+        // Wait for byte 0 (supports ESC cancel before transfer begins)
         let first: i32 = boot_serial_wait_first_byte();
         if first < 0 {
             boot_serial_puts("Cancelled.\n");
             return;
         }
 
+        // Start streaming OAXF v1 session
         let total_i: i32 = oaxf::boot_oaxf_begin(&st, 0xFFFF_FFFF, bitcast(u32, first));
         if total_i < 0 {
             boot_fatal_oaxf_err(total_i);
@@ -319,23 +435,25 @@ code @at ? {
 
         let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
         let received: u32 = 0;
-        let resident_size: u32 = 0;
+        let resident_size: u32 = 0;             // 0 until 32-byte header is validated
         let straddle_off: u32 = 0;
         let straddle_len: u32 = 0;
 
-        // Phase A: receive resident boot image into user_ram::start
+        // Phase A: Buffer resident `32 + payload_size` bytes into USER_RAM_BASE
         loop {
             let n_i: i32 = oaxf::boot_oaxf_next_chunk(&st, chunk);
             if n_i < 0 {
                 boot_fatal_oaxf_err(n_i);
             }
             if n_i == 0 {
+                // EOF before resident_size complete
                 boot_fatal_error("OAXF transfer size does not match boot header payload_size.");
             }
             let n: u32 = bitcast(u32, n_i);
             let off: u32 = 0;
 
             if resident_size == 0 {
+                // Still collecting initial 32-byte header
                 let need_hdr: u32 = BOOT_HEADER_SIZE - received;
                 let take: u32 = n;
                 if take > need_hdr {
@@ -348,6 +466,7 @@ code @at ? {
                     continue;
                 }
 
+                // Validate 32-byte boot header
                 let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
                 let vh: u32 = boot_validate_header(hdr);
                 if vh != HDR_OK {
@@ -362,6 +481,7 @@ code @at ? {
                 }
             }
 
+            // Copy min(n - off, resident_size - received) into USER_RAM_BASE
             let avail: u32 = n - off;
             let room: u32 = resident_size - received;
             let copy_n: u32 = avail;
@@ -373,13 +493,14 @@ code @at ? {
             off = off + copy_n;
 
             if received >= resident_size {
+                // Resident image complete! Save any straddling tail bytes in chunk
                 straddle_off = off;
                 straddle_len = n - off;
                 break;
             }
         }
 
-        // Verify resident payload CRC-32 before touching SD
+        // Phase B: Verify IEEE CRC-32 BEFORE touching SD card
         let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
         let exp_crc: u32 = hdr.crc32;
         let got_crc: u32 = boot_crc32(ram_base + BOOT_HEADER_SIZE, hdr.payload_size);
@@ -388,13 +509,16 @@ code @at ? {
             boot_fatal_crc(exp_crc, got_crc);
         }
 
+        // Notify user on DVI only (UART0 is still owned by active OAXF transfer)
         boot_dvi_puts("  CRC-32 verified. Writing image to disk...\n");
 
+        // Initialize SD card
         if bsys::disk_init() < 0 {
             oaxf::boot_oaxf_cancel();
             boot_fatal_error("Disk initialization failed.");
         }
 
+        // Verify ceil(total_size / 512) <= sd_capacity (when reported non-zero)
         let cap_sectors: u32 = 0;
         if bsys::disk_capacity(&cap_sectors) >= 0 && cap_sectors != 0 {
             let need_sectors: u32 = ((total_size - 1) >> 9) + 1;
@@ -404,7 +528,7 @@ code @at ? {
             }
         }
 
-        // Phase B: write all full 512-byte resident sectors
+        // Write full 512-byte sectors of resident image: LBA 0 .. (resident_size >> 9) - 1
         let full_sectors: u32 = resident_size >> 9;
         let lba: u32 = 0;
         while lba < full_sectors {
@@ -415,13 +539,13 @@ code @at ? {
             lba = lba + 1;
         }
 
-        // Move partial resident tail into sector accumulator at user_ram::start[0..accum_len)
+        // Move partial resident tail (resident_size & 511) down to USER_RAM_BASE as sector_accum
         let accum_len: u32 = resident_size & (DISK_SECTOR_SIZE - 1);
         if accum_len > 0 {
             boot_memmove(ram_base + (full_sectors << 9), ram_base, accum_len);
         }
 
-        // Phase C: feed straddling bytes then stream remaining OAXF chunks
+        // Phase C: Feed straddling bytes from last Phase-A chunk, then stream remaining OAXF chunks to SD
         let feed_ptr: *u8 = &chunk[straddle_off];
         let feed_len: u32 = straddle_len;
         loop {
@@ -448,6 +572,7 @@ code @at ? {
             feed_len = feed_len - take;
 
             if accum_len >= DISK_SECTOR_SIZE {
+                // Sector accumulator full: flush to lba and advance
                 if bsys::disk_write(lba, ram_base) < 0 {
                     oaxf::boot_oaxf_cancel();
                     boot_fatal_error("Disk write error.");
@@ -457,7 +582,7 @@ code @at ? {
             }
         }
 
-        // Flush final partial sector (zero-padded)
+        // Zero-pad and write final partial sector if accum_len > 0
         if accum_len > 0 {
             let p: u32 = accum_len;
             while p < DISK_SECTOR_SIZE {
@@ -470,19 +595,33 @@ code @at ? {
         }
 
         boot_dual_puts("  Boot image written successfully to disk.  Returning to boot menu...\n");
+        // Pause 1 second so the success message is visible before returning
         let t0: u32 = bsys::time_us();
         while (bsys::time_us() - t0) < 1000000 {
         }
     }
 
+    // ========================================================================
+    // Internal Bootloader Helpers
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // boot_validate_header(hdr) -> HDR_OK (0) or HDR_ERR_*
+    //   Validates magic, non-zero payload_size, User SRAM [load_addr, load_addr +
+    //   payload_size) bounds without wrap-around, and 2-byte aligned entry_addr.
+    // ------------------------------------------------------------------------
     @fn boot_validate_header(hdr: *BootHeader) -> u32 {
+        // 1. Magic == BOOT_HEADER_MAGIC ("OA32" = 0x3233414F)
         if hdr.magic != BOOT_HEADER_MAGIC {
             return HDR_ERR_MAGIC;
         }
+        // 2. payload_size > 0
         let payload_sz: u32 = hdr.payload_size;
         if payload_sz == 0 {
             return HDR_ERR_SIZE;
         }
+        // 3. load_addr in [USER_RAM_BASE, USER_STACK_TOP) and
+        //    payload_size <= USER_STACK_TOP - load_addr (overflow-safe)
         let load_addr: u32 = hdr.load_addr;
         if load_addr < user_ram::start || load_addr >= user_ram::end {
             return HDR_ERR_LOAD_RANGE;
@@ -490,6 +629,7 @@ code @at ? {
         if payload_sz > (user_ram::end - load_addr) {
             return HDR_ERR_LOAD_RANGE;
         }
+        // 4. entry_addr in [USER_RAM_BASE, USER_STACK_TOP) and 2-byte aligned
         let entry_addr: u32 = hdr.entry_addr;
         if entry_addr < user_ram::start || entry_addr >= user_ram::end || (entry_addr & 1) != 0 {
             return HDR_ERR_ENTRY_ADDR;
@@ -497,19 +637,27 @@ code @at ? {
         return HDR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // boot_check_sd_capacity(hdr) -> 0 if OK, 1 if exceeds card
+    //   Checks ceil((32 + payload_size) / 512) <= BIOS_DISK_CAPACITY (when > 0).
+    // ------------------------------------------------------------------------
     @fn boot_check_sd_capacity(hdr: *BootHeader) -> u32 {
         let total_bytes: u32 = hdr.payload_size + BOOT_HEADER_SIZE + DISK_SECTOR_SIZE - 1;
         let need_sectors: u32 = total_bytes >> 9;
         let cap_sectors: u32 = 0;
         if bsys::disk_capacity(&cap_sectors) < 0 {
-            return 1;
+            return 1;                           // Capacity unavailable -> reject
         }
-        if cap_sectors != 0 && need_sectors > cap_sectors {
+        if cap_sectors != 0 && need_sectors > cap_sectors { // 0 = unknown CSD -> allow
             return 1;
         }
         return 0;
     }
 
+    // ------------------------------------------------------------------------
+    // boot_crc32(data, len) -> IEEE 802.3 CRC-32
+    //   Polynomial 0xEDB88320 (reflected), init 0xFFFFFFFF, final XOR 0xFFFFFFFF.
+    // ------------------------------------------------------------------------
     @fn boot_crc32(data: *u8, len: u32) -> u32 {
         let crc: u32 = 0xFFFF_FFFF;
         let i: u32 = 0;
@@ -526,14 +674,18 @@ code @at ? {
             }
             i = i + 1;
         }
-        return ~crc;
+        return ~crc;                            // final XOR 0xFFFFFFFF
     }
 
+    // ------------------------------------------------------------------------
+    // boot_memmove(src, dst, len)
+    //   Overlap-safe byte copy.
+    // ------------------------------------------------------------------------
     @fn boot_memmove(src: *u8, dst: *u8, len: u32) {
         if len == 0 || src == dst {
             return;
         }
-        if dst > src {
+        if dst > src {                          // dst > src -> copy backward
             let i: u32 = len;
             while i > 0 {
                 i = i - 1;
@@ -548,11 +700,20 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_serial_drain_rx():
+    //   Discards any stale bytes sitting in the UART0 RX FIFO.
+    // ------------------------------------------------------------------------
     @fn boot_serial_drain_rx() {
         while bsys::serial_try_read() >= 0 {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_serial_wait_first_byte() -> byte (0..255) or -1 if cancelled
+    //   Waits indefinitely for byte 0 over UART0. Cancels if ESC (0x1B) arrives
+    //   over UART0, OR if ESC is pressed on the local USB keyboard.
+    // ------------------------------------------------------------------------
     @fn boot_serial_wait_first_byte() -> i32 {
         loop {
             let c: i32 = bsys::serial_try_read();
@@ -560,10 +721,11 @@ code @at ? {
                 if c == ASCII_ESC {
                     return -1;
                 }
-                return c;
+                return c;                       // Got valid byte 0
             }
             let ev_i: i32 = bsys::keyboard_try_read();
             if ev_i >= 0 {
+                // Only act on key-down events
                 let ev: u32 = bitcast(u32, ev_i);
                 if (ev & KEY_EVENT_DOWN_BIT) != 0 && (ev & KEY_EVENT_CODE_MASK) == KEY_ESC {
                     return -1;
@@ -572,25 +734,38 @@ code @at ? {
         }
     }
 
+    // Synchronize instruction stream, set User SRAM stack, and jump
     @asm_fn _boot_jump(entry_addr: u32) {
         fence.i
         li      sp, user_ram::end
         jr      a0
     }
 
+    // ------------------------------------------------------------------------
+    // boot_handoff_and_jump(entry_addr):
+    //   Performs the clean peripheral handoff guaranteed by ProgrammersReference
+    //   §3.3, executes fence.i, initializes sp = USER_STACK_TOP, and jumps to
+    //   entry_addr. Never returns.
+    // ------------------------------------------------------------------------
     @fn boot_handoff_and_jump(entry_addr: u32) {
+        // 1. Silence piezo buzzer and turn off all 3 status LEDs
         bsys::audio_tone(AUDIO_FREQ_OFF);
         bsys::led_write(LED_RED, 0);
         bsys::led_write(LED_GREEN, 0);
         bsys::led_write(LED_BLUE, 0);
+
+        // 2. Reset OS ecall handler hook
         bsys::sys_set_os_ecall_handler(null);
 
+        // 3. Flush keyboard & mouse queues, center mouse (320, 240), reset repeat
         bsys::keyboard_flush();
         bsys::mouse_pos_flush();
         bsys::mouse_button_flush();
         bsys::mouse_set_pos(320, 240);
         bsys::keyboard_set_repeat(500, 50);
 
+        // 4. Reset Video RAM: hide cursor, reset text attr, clear TEXT_BUF/ATTR,
+        //    zero FRAMEBUF/CTRL/OAM/PAT, reload default CP437 font, enable LATCH_OAM
         bsys::text_set_cursor_state(0, 0);
         bsys::text_set_attr(TEXT_ATTR_NORMAL);
         bsys::text_clear();
@@ -613,9 +788,16 @@ code @at ? {
         vram::ctrl.flags = VIDEO_CTRL_LATCH_OAM_BIT;
 
         bsys::video_reset_font();
+
+        // 5. Synchronize instruction stream, set User SRAM stack, and jump
         _boot_jump(entry_addr);
     }
 
+    // ========================================================================
+    // Dual Output (UART0 + DVI) & Fatal Error / Halt Helpers
+    // ========================================================================
+
+    // boot_dvi_puts(s = Flash/RAM cstr)
     @fn boot_dvi_puts(s: *u8) {
         let p: *u8 = s;
         while *p != 0 {
@@ -624,6 +806,7 @@ code @at ? {
         }
     }
 
+    // boot_serial_puts(s = Flash/RAM cstr): translates '\n' -> "\r\n" on UART0
     @fn boot_serial_puts(s: *u8) {
         let p: *u8 = s;
         while *p != 0 {
@@ -636,11 +819,13 @@ code @at ? {
         }
     }
 
+    // boot_dual_puts(s = Flash/RAM cstr): prints to BOTH UART0 and DVI
     @fn boot_dual_puts(s: *u8) {
         boot_serial_puts(s);
         boot_dvi_puts(s);
     }
 
+    // boot_dual_put_hex32(val): prints 8 uppercase hex digits to both UART0 and DVI
     @fn boot_dual_put_hex32(val: u32) {
         let shift: i32 = 28;
         while shift >= 0 {
@@ -657,16 +842,18 @@ code @at ? {
         }
     }
 
+    // boot_fatal_oaxf_err(err = BOOT_OAXF_ERR_*): selects message and halts
     @fn boot_fatal_oaxf_err(err: i32) {
-        if err == -1 {
+        if err == -1 {                          // BOOT_OAXF_ERR_TIMEOUT
             boot_fatal_error("Serial transfer timed out.");
-        } else if err == -2 {
+        } else if err == -2 {                   // BOOT_OAXF_ERR_RETRIES
             boot_fatal_error("Serial OAXF transfer failed (too many retries).");
-        } else {
+        } else {                                // BOOT_OAXF_ERR_TOO_LARGE
             boot_fatal_error("Invalid boot header: payload exceeds User SRAM.");
         }
     }
 
+    // boot_fatal_header_err(err = HDR_ERR_*): selects message and halts
     @fn boot_fatal_header_err(err: u32) {
         if err == HDR_ERR_MAGIC {
             boot_fatal_error("Invalid boot header magic.");
@@ -679,6 +866,7 @@ code @at ? {
         }
     }
 
+    // boot_fatal_crc(exp, got): prints mismatch & halts
     @fn boot_fatal_crc(exp: u32, got: u32) {
         bsys::text_set_cursor_state(0, 0);
         boot_dual_puts("\n\n  [BOOT ERROR] ");
@@ -690,6 +878,7 @@ code @at ? {
         boot_halt_now();
     }
 
+    // boot_fatal_error(msg): prints error to UART0 + DVI and halts
     @fn boot_fatal_error(msg: *u8) {
         bsys::text_set_cursor_state(0, 0);
         boot_dual_puts("\n\n  [BOOT ERROR] ");
@@ -699,6 +888,7 @@ code @at ? {
 
     @fn boot_halt_now() {
         boot_dual_puts("\n  System halted. Press Reset to restart.\n");
+        // Turn on Red status LED as a physical fault indicator
         bsys::led_write(LED_RED, 1);
         loop {
         }

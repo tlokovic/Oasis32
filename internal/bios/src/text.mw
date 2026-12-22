@@ -1,6 +1,37 @@
 // ============================================================================
 // Oasis32 BIOS — Text Console & Hardware Cursor (BIOS_BLK_TEXT, 0x80)
 // ============================================================================
+// Manages the 80x60 TEXT_BUF (0x2007BE00, 4,800 B), the parallel 80x60
+// TEXT_ATTR attribute buffer (0x2007D0C0, 4,800 B, bit 0 = reverse ^ 0xFF),
+// the current console attribute (dpram::video_sync::text_attr_cur), and the
+// BIOS-owned hardware text cursor state stored atomically in USB DPRAM
+// (dpram::video_sync::cursor_state):
+//   bits [7:0]   = col (0..79)
+//   bits [15:8]  = row (0..59)
+//   bits [23:16] = visible (0 = hidden, 1 = visible)
+//   bits [31:24] = blink_frames (0 = solid, 1..255 = 60 Hz half-period)
+//
+// Core 1 latches this 32-bit word once per frame during VBLANK and inverts
+// (^ 0xFF) the active 8x8 glyph non-destructively before OR-compositing in
+// Layer 3 (composing via XOR with TEXT_ATTR reverse so the cursor stays
+// visible over reversed cells without inverting underlying graphics).
+//
+// Exposes BIOS_BLK_TEXT (0x80-0x89):
+//   - text_clear            ()                  -> ERR_OK
+//   - text_putc             (a0=ch)             -> ERR_OK
+//   - text_puts             (a0=cstr_ptr)       -> ERR_OK or ERR_INVALID_ARG
+//   - text_set_cursor_pos   (a0=col, a1=row)    -> ERR_OK or ERR_INVALID_ARG
+//   - text_get_cursor_pos   ()                  -> a0=col, a1=row
+//   - text_set_cursor_state (a0=vis, a1=frames) -> ERR_OK or ERR_INVALID_ARG
+//   - text_scroll_up        (a0=lines)          -> ERR_OK
+//   - text_scroll_down      (a0=lines)          -> ERR_OK
+//   - text_set_attr         (a0=attr)           -> ERR_OK or ERR_INVALID_ARG
+//   - text_get_attr         ()                  -> a0=attr (0 or 1)
+//
+// References:
+//   - include/abi/bios_abi.h (BIOS_BLK_TEXT 0x80-0x89)
+//   - internal/docs/VideoArchitecture.md §2-§3
+// ============================================================================
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
@@ -11,6 +42,11 @@ ram  @import "bios_ram.mw"
 @use ram::*
 
 code @at ? {
+    // ------------------------------------------------------------------------
+    // text_clear() -> a0 = ERR_OK (0)
+    //   Zero-fills TEXT_BUF (4,800 B) and TEXT_ATTR (4,800 B) and resets cursor
+    //   to (0, 0), preserving visibility, blink rate, and current text attribute.
+    // ------------------------------------------------------------------------
     @fn text_clear() -> i32 {
         let p: *u32 = bitcast(*u32, vram::text_buf);
         let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
@@ -18,19 +54,28 @@ code @at ? {
             *p = 0;
             p = p + 1;
         }
+        // Clear col & row to (0, 0), preserving [blink:8 | vis:8]
         dpram::video_sync::cursor_state = dpram::video_sync::cursor_state & 0xFFFF_0000;
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // text_set_cursor_pos(a0 = col, a1 = row) -> a0 = ERR_OK or ERR_INVALID_ARG
+    //   Sets cursor position (col in 0..79, row in 0..59).
+    // ------------------------------------------------------------------------
     @fn text_set_cursor_pos(col: u32, row: u32) -> i32 {
         if col >= VIDEO_TEXT_COLS || row >= VIDEO_TEXT_ROWS {
             return ERR_INVALID_ARG;
         }
+        // Preserve [blink:8 | vis:8] while updating [row:8 | col:8]
         dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
         return ERR_OK;
     }
 
-    // Multi-register ABI return: a0 = col, a1 = row
+    // ------------------------------------------------------------------------
+    // text_get_cursor_pos() -> a0 = col (0..79), a1 = row (0..59)
+    //   Multi-register ABI return.
+    // ------------------------------------------------------------------------
     text_get_cursor_pos: {
         li      t0, dpram::video_sync::cursor_state
         lw      t1, 0(t0)
@@ -40,10 +85,16 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // text_set_cursor_state(a0 = vis, a1 = frames) -> a0 = ERR_OK or ERR_INVALID_ARG
+    //   vis: 0 = hidden, nonzero = visible
+    //   frames: 0 = solid, 1..255 = blink half-period in 60 Hz frames
+    // ------------------------------------------------------------------------
     @fn text_set_cursor_state(visible: u32, glyph: u32) -> i32 {
         if glyph > 255 {
             return ERR_INVALID_ARG;
         }
+        // Normalize vis to 0 or 1 in bit 16; preserve [row:8 | col:8]
         let vis_bit: u32 = 0;
         if visible != 0 {
             vis_bit = 1 << 16;
@@ -52,11 +103,17 @@ code @at ? {
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // text_scroll_up(a0 = lines) -> a0 = ERR_OK (0)
+    //   Scrolls TEXT_BUF and TEXT_ATTR up by `lines` rows in lockstep, filling
+    //   bottom rows of both buffers with 0x00. Does not alter cursor coordinates.
+    // ------------------------------------------------------------------------
     @fn text_scroll_up(lines: u32) -> i32 {
         if lines == 0 {
             return ERR_OK;
         }
         if lines >= VIDEO_TEXT_ROWS {
+            // Full clear of both contiguous TEXT_BUF and TEXT_ATTR buffers
             let p: *u32 = bitcast(*u32, vram::text_buf);
             let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
             while p < end {
@@ -66,6 +123,7 @@ code @at ? {
             return ERR_OK;
         }
 
+        // Forward word copy in lockstep for TEXT_BUF and TEXT_ATTR (shift = lines * 80)
         let shift_bytes: u32 = lines * VIDEO_TEXT_COLS;
         let ch_base: u32 = ptr_to_u32(vram::text_buf);
         let at_base: u32 = ptr_to_u32(vram::text_attr);
@@ -83,6 +141,7 @@ code @at ? {
             dst_at = dst_at + 1;
             src_at = src_at + 1;
         }
+        // Zero-fill bottom `lines` rows in both TEXT_BUF and TEXT_ATTR
         while dst_ch < end_ch {
             *dst_ch = 0;
             *dst_at = 0;
@@ -92,11 +151,17 @@ code @at ? {
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // text_scroll_down(a0 = lines) -> a0 = ERR_OK (0)
+    //   Scrolls TEXT_BUF and TEXT_ATTR down by `lines` rows in lockstep, filling
+    //   top rows of both buffers with 0x00. Does not alter cursor coordinates.
+    // ------------------------------------------------------------------------
     @fn text_scroll_down(lines: u32) -> i32 {
         if lines == 0 {
             return ERR_OK;
         }
         if lines >= VIDEO_TEXT_ROWS {
+            // Full clear of both contiguous TEXT_BUF and TEXT_ATTR buffers
             let p: *u32 = bitcast(*u32, vram::text_buf);
             let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
             while p < end {
@@ -106,6 +171,7 @@ code @at ? {
             return ERR_OK;
         }
 
+        // Backward word copy in lockstep for TEXT_BUF and TEXT_ATTR (shift = lines * 80)
         let shift_bytes: u32 = lines * VIDEO_TEXT_COLS;
         let ch_base: u32 = ptr_to_u32(vram::text_buf);
         let at_base: u32 = ptr_to_u32(vram::text_attr);
@@ -124,6 +190,7 @@ code @at ? {
             *dst_at = *src_at;
         }
 
+        // Zero-fill top `lines` rows in both TEXT_BUF and TEXT_ATTR
         let p_ch: *u32 = base_ch;
         let end_zero: *u32 = u32_to_ptr(*u32, ch_base + shift_bytes);
         let p_at: *u32 = u32_to_ptr(*u32, at_base);
@@ -136,12 +203,22 @@ code @at ? {
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // text_putc(a0 = ch) -> a0 = ERR_OK (0)
+    //   Writes character at current cursor position, advancing/wrapping and
+    //   auto-scrolling up past row 59.
+    //   Control chars:
+    //     '\n' (0x0A): Unix newline (col = 0, row++, scroll up if row >= 60)
+    //     '\r' (0x0D): Carriage return (col = 0)
+    //     '\b' (0x08): Left (col--; wraps to end of previous line if col == 0 & row > 0)
+    // ------------------------------------------------------------------------
     @fn text_putc(ch_in: u32) -> i32 {
         let ch: u8 = trunc(u8, ch_in);
         let state: u32 = dpram::video_sync::cursor_state;
         let col: u32 = state & 0xFF;
         let row: u32 = (state >> 8) & 0xFF;
 
+        // Check control characters
         if ch == '\n' {
             col = 0;
             row = row + 1;
@@ -159,10 +236,12 @@ code @at ? {
                 row = row - 1;
             }
         } else {
+            // Normal glyph write at TEXT_BUF[row * 80 + col] and attr at TEXT_ATTR[...]
             let idx: u32 = row * VIDEO_TEXT_COLS + col;
             vram::text_buf[idx] = ch;
             vram::text_attr[idx] = trunc(u8, dpram::video_sync::text_attr_cur);
 
+            // Advance col; wrap to next line at col == 80
             col = col + 1;
             if col >= VIDEO_TEXT_COLS {
                 col = 0;
@@ -174,10 +253,16 @@ code @at ? {
             }
         }
 
+        // Commit updated (col, row), preserving [blink:8 | vis:8]
         dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // text_puts(a0 = cstr_ptr) -> a0 = ERR_OK or ERR_INVALID_ARG
+    //   Prints NUL-terminated string in Public RAM (User SRAM + Video RAM) via
+    //   text_putc semantics.
+    // ------------------------------------------------------------------------
     @fn text_puts(s: *u8) -> i32 {
         let addr: u32 = ptr_to_u32(s);
         let limit: u32 = vram::end;
@@ -196,6 +281,12 @@ code @at ? {
         return ERR_INVALID_ARG;
     }
 
+    // ------------------------------------------------------------------------
+    // text_set_attr(a0 = attr) -> a0 = ERR_OK or ERR_INVALID_ARG
+    //   Sets the current text attribute byte written by text_putc / text_puts.
+    //   Valid values: TEXT_ATTR_NORMAL (0x00) or TEXT_ATTR_REVERSE (0x01).
+    //   Reserved bits [31:1] must be 0.
+    // ------------------------------------------------------------------------
     @fn text_set_attr(attr: u32) -> i32 {
         if (attr & (0xFFFF_FFFF ^ TEXT_ATTR_REVERSE)) != 0 {
             return ERR_INVALID_ARG;
@@ -204,6 +295,9 @@ code @at ? {
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // text_get_attr() -> a0 = current text attribute byte (0 or 1)
+    // ------------------------------------------------------------------------
     @fn text_get_attr() -> u32 {
         return dpram::video_sync::text_attr_cur;
     }

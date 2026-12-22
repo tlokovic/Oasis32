@@ -1,28 +1,37 @@
 // ============================================================================
 // Oasis32 Public ABI — Hardware-Independent Device Constants (`devices.mw`)
 // ============================================================================
+// Public geometry, bitfields, and format constants for Oasis32 virtual/public
+// devices (Display, Sprites, Storage, LEDs, HID Input). Contains ZERO RP2350
+// silicon registers or physical pin numbers.
+//
 // Mirrors `include/abi/devices.h`. Pure Midway Core module (no layout emitted).
+//
+// Reference: docs/ProgrammersReference.md §5–§6, internal/docs/VideoArchitecture.md
+// ============================================================================
 
 // --- Display & Text Overlay Geometry (640x480 1 bpp + 80x60 Text Overlay) ---
 @const VIDEO_WIDTH                          = 640
 @const VIDEO_HEIGHT                         = 480
-@const VIDEO_STRIDE_BYTES                   = 80
-@const VIDEO_STRIDE_WORDS                   = 20
+@const VIDEO_STRIDE_BYTES                   = 80        // 640 / 8
+@const VIDEO_STRIDE_WORDS                   = 20        // 640 / 32
 @const VIDEO_REFRESH_HZ                     = 60
 
 @const VIDEO_TEXT_COLS                      = 80
 @const VIDEO_TEXT_ROWS                      = 60
 @const VIDEO_FONT_GLYPHS                    = 256
-@const VIDEO_FONT_GLYPH_HEIGHT              = 8
+@const VIDEO_FONT_GLYPH_HEIGHT              = 8         // 8x8 glyphs, 8 bytes each
 
+// TEXT_ATTR per-cell attribute bits (80x60 grid, 1 byte/cell; bits 7:1 = 0)
 @const TEXT_ATTR_NORMAL                     = 0x00
-@const TEXT_ATTR_REVERSE                    = 1 << 0
+@const TEXT_ATTR_REVERSE                    = 1 << 0    // 1 = invert 8x8 glyph (^ 0xFF) before OR
 
-@const VIDEO_CTRL_LATCH_OAM_BIT             = 1 << 0
-@const VIDEO_CTRL_DISABLE_BITMAP_BIT        = 1 << 1
-@const VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT = 1 << 2
-@const VIDEO_CTRL_DISABLE_TEXT_BIT          = 1 << 3
-@const VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT = 1 << 4
+// VIDEO_CTRL flags bits (vram::ctrl.flags)
+@const VIDEO_CTRL_LATCH_OAM_BIT             = 1 << 0    // 1 = frame-latched, 0 = live
+@const VIDEO_CTRL_DISABLE_BITMAP_BIT        = 1 << 1    // 1 = disable Layer 1 (FRAMEBUF)
+@const VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT = 1 << 2   // 1 = disable Layer 2 (behind-text sprites)
+@const VIDEO_CTRL_DISABLE_TEXT_BIT          = 1 << 3    // 1 = disable Layer 3 (TEXT_BUF/ATTR + cursor)
+@const VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT = 1 << 4    // 1 = disable Layer 4 (in-front sprites)
 
 // --- Hardware Sprite Engine (16 OAM Slots, 111 Masked 16x16 Patterns) ---
 @const SPRITE_OAM_COUNT                     = 16
@@ -34,19 +43,19 @@
 @const SPRITE_FLAG_BEHIND_TEXT              = 1 << 3
 @const SPRITE_BLEND_SHIFT                   = 4
 @const SPRITE_BLEND_MASK                    = 3 << 4
-@const SPRITE_BLEND_OPAQUE                  = 0 << 4
-@const SPRITE_BLEND_OR                      = 1 << 4
-@const SPRITE_BLEND_XOR                     = 2 << 4
+@const SPRITE_BLEND_OPAQUE                  = 0 << 4    // (bg & ~mask) | pixels
+@const SPRITE_BLEND_OR                      = 1 << 4    // bg | pixels
+@const SPRITE_BLEND_XOR                     = 2 << 4    // bg ^ pixels
 
 @const SPRITE_PAT_COUNT                     = 111
-@const SPRITE_PAT_STRIDE                    = 64
+@const SPRITE_PAT_STRIDE                    = 64        // 32 B pixel plane + 32 B mask
 @const SPRITE_WIDTH                         = 16
 @const SPRITE_HEIGHT                        = 16
 
 // --- Block Storage (Disk) ---
 @const DISK_SECTOR_SIZE                     = 512
-@const DISK_STATUS_PRESENT                  = 1 << 0
-@const DISK_STATUS_READY                    = 1 << 1
+@const DISK_STATUS_PRESENT                  = 1 << 0    // Disk physically seated
+@const DISK_STATUS_READY                    = 1 << 1    // Disk initialized & ready
 
 // --- Audio (Piezo Buzzer) ---
 @const AUDIO_FREQ_OFF                       = 0

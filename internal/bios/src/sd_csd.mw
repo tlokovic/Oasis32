@@ -1,44 +1,66 @@
 // ============================================================================
 // Oasis32 BIOS — Pure SD CSD v1.0 / v2.0 Capacity Parser (`sd_csd.mw`)
 // ============================================================================
+// Standalone pure leaf routine with zero hardware/BIOS header dependencies.
 // Hardware-free `@at ?` Midway Plus module. Tested on host (`run_mw_tests.py`
 // + `rv32_sim.py` under `--opt size` and `--opt basic`) and on hardware
 // (`mw_test_suite-oasis32-boot`).
+//
+// References (sd-physical-layer-simplified-spec.pdf, Version 6.00):
+//   - §5.3.1, Table 5-3  (p. 163 / PDF p. 182): CSD_STRUCTURE (0=v1, 1=v2, 2-3=reserved)
+//   - §5.3.2, Table 5-4  (p. 163), Table 5-8 (p. 167): CSD v1.0 READ_BL_LEN (9..11),
+//     C_SIZE [73:62], C_SIZE_MULT [49:47]
+//   - §5.3.3, Table 5-16 (pp. 171-172 / PDF pp. 190-191): CSD v2.0 C_SIZE [69:48]
+// ============================================================================
 
 code @at ? {
+    // ------------------------------------------------------------------------
+    // sd_parse_csd_sectors(csd) -> total 512-byte sectors (u32)
+    //
+    // Parses a 16-byte raw big-endian CSD register (`csd[0]` = bits [127:120]).
+    // Returns 0 on NULL pointer, reserved CSD_STRUCTURE (>= 2), or CSD v1.0 with
+    // reserved READ_BL_LEN (outside 9..11). Clamps CSD v2.0 C_SIZE == 0x3FFFFF
+    // (where `(C_SIZE + 1) << 10` wraps 32 bits to 0) to 0xFFFFFFFF.
+    // ------------------------------------------------------------------------
     @fn sd_parse_csd_sectors(csd: *u8) -> u32 {
         if csd == null {
             return 0;
         }
 
-        let ver: u32 = zext(u32, csd[0]) >> 6;
+        let ver: u32 = zext(u32, csd[0]) >> 6;  // CSD_STRUCTURE = csd[0][7:6]
         if ver == 0 {
-            // CSD v1.0: READ_BL_LEN must be 9..11
+            // CSD v1.0: READ_BL_LEN must be 9..11 (Table 5-8); guarantees shift in 2..11
             let read_bl_len: u32 = zext(u32, csd[5]) & 0x0F;
             if read_bl_len < 9 || read_bl_len > 11 {
                 return 0;
             }
+            // C_SIZE [73:62] (0..4095)
             let c_size: u32 = ((zext(u32, csd[6]) & 0x03) << 10)
                             | (zext(u32, csd[7]) << 2)
                             | (zext(u32, csd[8]) >> 6);
+            // C_SIZE_MULT [49:47] (0..7)
             let c_mult: u32 = ((zext(u32, csd[9]) & 0x03) << 1)
                             | (zext(u32, csd[10]) >> 7);
+            // shift = READ_BL_LEN + C_SIZE_MULT - 7 (2..11)
             let shift: u32 = read_bl_len + c_mult - 7;
             return (c_size + 1) << shift;
         }
 
         if ver == 1 {
             // CSD v2.0: sectors = (C_SIZE + 1) * 1024; clamp 2^32 wrap to 0xFFFFFFFF
+            // C_SIZE [69:48] (0..0x3FFFFF)
             let c_size: u32 = ((zext(u32, csd[7]) & 0x3F) << 16)
                             | (zext(u32, csd[8]) << 8)
                             | zext(u32, csd[9]);
+            // wraps to 0 iff C_SIZE == 0x3FFFFF
             let sectors: u32 = (c_size + 1) << 10;
             if sectors == 0 {
-                return 0xFFFF_FFFF;
+                return 0xFFFF_FFFF;             // clamp to 0xFFFFFFFF
             }
             return sectors;
         }
 
+        // Reject reserved CSD_STRUCTURE 2..3
         return 0;
     }
 }

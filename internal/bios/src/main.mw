@@ -1,6 +1,27 @@
 // ============================================================================
 // Oasis32 BIOS — Main Entry Point, Auto-Boot & Hybrid Boot Menu (`main.mw`)
 // ============================================================================
+// Startup sequence (internal/docs/BootBehavior.md §3.5):
+//   1. Display 640x480 boot menu background bitmap with 5 px white border,
+//      play startup tune, and hold for at least SPLASH_TIME_MINIMUM_US (6 s)
+//      for reliable DVI/HDMI display lock-on.
+//   2. Attempt automatic SD boot (boot_auto_sd): if a card with a valid
+//      boot header is seated, load & verify it and launch after the minimum
+//      hold time unless F1 is pressed; otherwise fall through to the
+//      interactive hybrid graphical/textual boot menu.
+//   3. In the boot menu, keep `internal/bios/assets/boot_menu_background.bmp`
+//      (with its 5 px white border) in VIDEO_FRAMEBUF_BASE and overlay the
+//      BIOS version + three static items with TEXT_ATTR reverse-video
+//      highlighting:
+//        - Boot from disk
+//        - Write disk from serial
+//        - Boot from serial
+//      Up/Down cursor keys move the highlight (with wrap-around); Enter clears
+//      both framebuffer and text overlay and invokes the selected item.
+//
+// Note: Because BIOS_TEXT_PUTS enforces User SRAM bounds on caller pointers,
+// Flash-resident BIOS strings are printed via a local BIOS_TEXT_PUTC loop.
+// ============================================================================
 
 bios       @import "bios.mw"
 bsys       @import "bios_syscalls.mw"
@@ -14,25 +35,36 @@ bootloader @import "bootloader.mw"
 @use dev::*
 @use keys::*
 
-@const SPLASH_TIME_MINIMUM_US     = 6000000
-@const BOOT_SPLASH_MSG_COL        = 4
-@const BOOT_SPLASH_MSG_ROW        = 43
+@const SPLASH_TIME_MINIMUM_US     = 6000000     // Min 6 s on splash for DVI lock-on
+@const BOOT_SPLASH_MSG_COL        = 4           // X (col) of splash status message
+@const BOOT_SPLASH_MSG_ROW        = 43          // Y (row) of splash status message
 
-@const BOOT_MENU_VER_COL          = 13
-@const BOOT_MENU_VER_ROW          = 14
-@const BOOT_MENU_ITEM_COL         = 7
-@const BOOT_MENU_ITEM_ROW         = 38
-@const BOOT_MENU_HILITE_WIDTH     = 26
+// ----------------------------------------------------------------------------
+// Hybrid Boot Menu Layout Parameters (80x60 text grid coordinates)
+//   Tuned for the dark mid-lower-left region of internal/bios/assets/boot_menu_background.bmp
+//   (underneath the upper-left "Oasis32" logo, clear of the palm tree & sand).
+//   Highlight bar begins at (BOOT_MENU_ITEM_COL - 1) and spans
+//   BOOT_MENU_HILITE_WIDTH columns.
+// ----------------------------------------------------------------------------
+@const BOOT_MENU_VER_COL          = 13          // X (col) of "BIOS vX.Y.Z"
+@const BOOT_MENU_VER_ROW          = 14          // Y (row) of "BIOS vX.Y.Z"
+@const BOOT_MENU_ITEM_COL         = 7           // X (col) of first menu item text
+@const BOOT_MENU_ITEM_ROW         = 38          // Y (row) of first menu item
+@const BOOT_MENU_HILITE_WIDTH     = 26          // Highlight width in columns
 @const BOOT_MENU_ITEM_COUNT       = 3
-@const BOOT_MENU_HINT_ROW         = 48
+@const BOOT_MENU_HINT_ROW         = 48          // Y (row) of navigation hint
 
 @const BOOT_SPLASH_BORDER_PX      = 5
-@const BOOT_SPLASH_BORDER_LEFT    = 0x1F
-@const BOOT_SPLASH_BORDER_RIGHT   = 0xF8
+@const BOOT_SPLASH_BORDER_LEFT    = 0x1F        // LSB-left x = 0..4     (bits 0..4)
+@const BOOT_SPLASH_BORDER_RIGHT   = 0xF8        // LSB-left x = 635..639 (bits 3..7)
 @const BOOT_SPLASH_MSG_CLEAR_COLS = 78 - BOOT_SPLASH_MSG_COL
 
 code @at ? {
     @fn bios_main() {
+        // 1. Startup screen: display embedded 640x480 boot menu background with
+        //    5 px white border, record start time, play startup tune, and overlap
+        //    SD probing/auto-boot with the minimum DVI lock-on hold time
+        //    (SPLASH_TIME_MINIMUM_US).
         bsys::text_set_cursor_state(0, 0);
         bsys::text_set_attr(TEXT_ATTR_NORMAL);
         bsys::text_clear();
@@ -40,15 +72,25 @@ code @at ? {
         boot_draw_boot_bg();
         boot_draw_version();
 
+        // Record splash start timestamp before tune & SD probing
         let splash_start: u32 = bsys::time_us();
         tune::play_startup_tune();
 
+        // 2. Startup SD probing & automatic boot attempt.
+        //    - Prints status on the boot background at (BOOT_SPLASH_MSG_COL, ROW).
+        //    - Guarantees at least SPLASH_TIME_MINIMUM_US total time on screen
+        //      across all paths (boot menu, successful boot, or fatal error).
+        //    - Returns when no bootable disk is present or when F1 is pressed.
         bootloader::boot_auto_sd(splash_start);
+
+        // Background and BIOS version are already on screen; clear status row
         boot_clear_splash_row();
 
         let need_redraw_bg: bool = false;
         loop {
             if need_redraw_bg {
+                // Redraw 640x480 boot menu background + white border and BIOS version
+                // when returning from a menu action (selecting an item clears the screen).
                 bsys::text_set_cursor_state(0, 0);
                 bsys::text_set_attr(TEXT_ATTR_NORMAL);
                 bsys::text_clear();
@@ -57,15 +99,21 @@ code @at ? {
             }
             need_redraw_bg = true;
 
+            // Flush any buffered keystrokes before entering interactive menu
             bsys::keyboard_flush();
+
+            // Default selection to item 0 ("Boot from disk") and draw all items
             let sel: u32 = 0;
             boot_menu_draw_items(sel);
 
+            // Draw navigation hint at (BOOT_MENU_ITEM_COL, BOOT_MENU_HINT_ROW)
             bsys::text_set_cursor_pos(BOOT_MENU_ITEM_COL, BOOT_MENU_HINT_ROW);
             boot_text_puts("Up/Down: Menu   Enter: Select");
 
             loop {
+                // Block for next keyboard event
                 let ev: u32 = bsys::keyboard_read();
+                // Ignore key-up and typematic repeat events
                 if (ev & KEY_EVENT_DOWN_BIT) == 0 {
                     continue;
                 }
@@ -74,6 +122,7 @@ code @at ? {
                 }
                 let code: u32 = ev & KEY_EVENT_CODE_MASK;
                 if code == KEY_UP {
+                    // Cursor Up: move selection up with wrap-around
                     if sel == 0 {
                         sel = BOOT_MENU_ITEM_COUNT - 1;
                     } else {
@@ -81,19 +130,22 @@ code @at ? {
                     }
                     boot_menu_draw_items(sel);
                 } else if code == KEY_DOWN {
+                    // Cursor Down: move selection down with wrap-around
                     sel = sel + 1;
                     if sel >= BOOT_MENU_ITEM_COUNT {
                         sel = 0;
                     }
                     boot_menu_draw_items(sel);
                 } else if code == KEY_ENTER || code == KEY_KP_ENTER {
+                    // Enter (main or keypad): clear background bitmap and text overlay
+                    // before handing off to the currently highlighted item
                     boot_clear_screen();
                     if sel == 0 {
-                        bootloader::boot_from_sd();
+                        bootloader::boot_from_sd();     // Does not return
                     } else if sel == 1 {
-                        bootloader::boot_write_sd();
+                        bootloader::boot_write_sd();    // Returns on cancel or write complete
                     } else {
-                        bootloader::boot_from_serial();
+                        bootloader::boot_from_serial(); // Returns only on ESC cancel
                     }
                     break;
                 }
@@ -111,15 +163,27 @@ code @at ? {
         return "Boot from serial";
     }
 
+    // ------------------------------------------------------------------------
+    // boot_menu_draw_items(sel)
+    //   Draws all menu items stacked vertically starting at
+    //   (BOOT_MENU_ITEM_COL, BOOT_MENU_ITEM_ROW). The selected row is rendered
+    //   with TEXT_ATTR_REVERSE starting at (BOOT_MENU_ITEM_COL - 1) across
+    //   BOOT_MENU_HILITE_WIDTH columns; unselected rows are rendered with
+    //   TEXT_ATTR_NORMAL across the same span so moving the selection cleanly
+    //   clears the previous highlight. Restores TEXT_ATTR_NORMAL before returning.
+    // ------------------------------------------------------------------------
     @fn boot_menu_draw_items(sel: u32) {
         let i: u32 = 0;
         while i < BOOT_MENU_ITEM_COUNT {
+            // Choose TEXT_ATTR_REVERSE if i == sel, else TEXT_ATTR_NORMAL
             if i == sel {
                 bsys::text_set_attr(TEXT_ATTR_REVERSE);
             } else {
                 bsys::text_set_attr(TEXT_ATTR_NORMAL);
             }
+            // Position cursor 1 column left of item text on row (ITEM_ROW + i)
             bsys::text_set_cursor_pos(BOOT_MENU_ITEM_COL - 1, BOOT_MENU_ITEM_ROW + i);
+            // Leading space (left margin of highlight bar)
             bsys::text_putc(' ');
 
             let s: *u8 = boot_menu_item_label(i);
@@ -129,15 +193,22 @@ code @at ? {
                 s = s + 1;
                 col = col + 1;
             }
+            // Right-pad with spaces up to BOOT_MENU_HILITE_WIDTH columns
             while col < BOOT_MENU_HILITE_WIDTH {
                 bsys::text_putc(' ');
                 col = col + 1;
             }
             i = i + 1;
         }
+        // Restore normal text attribute
         bsys::text_set_attr(TEXT_ATTR_NORMAL);
     }
 
+    // ------------------------------------------------------------------------
+    // boot_text_puts(s)
+    //   Prints a NUL-terminated string (in Flash or RAM) to the DVI text
+    //   console via BIOS_TEXT_PUTC.
+    // ------------------------------------------------------------------------
     @fn boot_text_puts(s: *u8) {
         let p: *u8 = s;
         while *p != 0 {
@@ -146,6 +217,11 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_text_print_u8_dec(val_in)
+    //   Prints an unsigned 8-bit integer (0..255) in decimal to the DVI text
+    //   console.
+    // ------------------------------------------------------------------------
     @fn boot_text_print_u8_dec(val_in: u32) {
         let val: u32 = val_in;
         let printed: bool = false;
@@ -161,6 +237,11 @@ code @at ? {
         bsys::text_putc(val + '0');
     }
 
+    // ------------------------------------------------------------------------
+    // boot_copy_framebuf(src)
+    //   Copies a 4-byte-aligned 38,400-byte 640x480 1 bpp bitmap from XIP
+    //   Flash into VIDEO_FRAMEBUF_BASE.
+    // ------------------------------------------------------------------------
     @fn boot_copy_framebuf(src: *u32) {
         let s: *u32 = src;
         let fb_base: u32 = ptr_to_u32(vram::framebuf);
@@ -173,9 +254,19 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_draw_boot_bg()
+    //   Copies the 38,400-byte (9,600-word) Flash-resident boot menu background
+    //   (`bios_boot_menu_bg_fb` from `boot_menu_background.mw`) into
+    //   VIDEO_FRAMEBUF_BASE, then overlays a 5-pixel white outer border
+    //   (0,0)-(639,479) to aid DVI monitor/capture-card active-frame lock-on
+    //   after reset.
+    // ------------------------------------------------------------------------
     @fn boot_draw_boot_bg() {
+        // 1. Copy 38,400-byte boot background bitmap from Flash to VIDEO_FRAMEBUF_BASE
         boot_copy_framebuf(bitcast(*u32, bg::rodata::bios_boot_menu_bg_fb));
 
+        // 2. Top 5 rows (y = 0..4) and bottom 5 rows (y = 475..479): all white
         let fb_base: u32 = ptr_to_u32(vram::framebuf);
         let top: *u32 = u32_to_ptr(*u32, fb_base);
         let bot: *u32 = u32_to_ptr(*u32, fb_base + ((VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES));
@@ -188,6 +279,7 @@ code @at ? {
             words = words - 1;
         }
 
+        // 3. Left 5 px (0x1F) and right 5 px (0xF8) across middle rows (y = 5..474)
         let off: u32 = BOOT_SPLASH_BORDER_PX * VIDEO_STRIDE_BYTES;
         let end_off: u32 = (VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES;
         while off < end_off {
@@ -197,6 +289,10 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_clear_framebuf()
+    //   Zero-fills VIDEO_FRAMEBUF_BASE (38,400 bytes).
+    // ------------------------------------------------------------------------
     @fn boot_clear_framebuf() {
         let fb_base: u32 = ptr_to_u32(vram::framebuf);
         let dst: *u32 = u32_to_ptr(*u32, fb_base);
@@ -207,18 +303,28 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_clear_screen()
+    //   Resets text attribute to normal, clears TEXT_BUF/TEXT_ATTR (resetting
+    //   cursor to 0,0), and zero-fills VIDEO_FRAMEBUF_BASE.
+    // ------------------------------------------------------------------------
     @fn boot_clear_screen() {
         bsys::text_set_attr(TEXT_ATTR_NORMAL);
         bsys::text_clear();
         boot_clear_framebuf();
     }
 
+    // ------------------------------------------------------------------------
+    // boot_draw_version()
+    //   Prints "BIOS v<MAJOR>.<MINOR>.<PATCH>" at (BOOT_MENU_VER_COL,
+    //   BOOT_MENU_VER_ROW) in normal polarity.
+    // ------------------------------------------------------------------------
     @fn boot_draw_version() {
         bsys::text_set_attr(TEXT_ATTR_NORMAL);
         bsys::text_set_cursor_pos(BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW);
         boot_text_puts("BIOS v");
 
-        let ver: u32 = bsys::sys_version();
+        let ver: u32 = bsys::sys_version();     // (maj << 16) | (min << 8) | pat
         boot_text_print_u8_dec((ver >> 16) & 0xFF);
         bsys::text_putc('.');
         boot_text_print_u8_dec((ver >> 8) & 0xFF);
@@ -226,6 +332,11 @@ code @at ? {
         boot_text_print_u8_dec(ver & 0xFF);
     }
 
+    // ------------------------------------------------------------------------
+    // boot_clear_splash_row()
+    //   Clears the startup status message row (BOOT_SPLASH_MSG_ROW, columns
+    //   BOOT_SPLASH_MSG_COL..77) with spaces without disturbing the BIOS version.
+    // ------------------------------------------------------------------------
     @fn boot_clear_splash_row() {
         bsys::text_set_attr(TEXT_ATTR_NORMAL);
         bsys::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
@@ -236,33 +347,54 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_splash_print_msg(msg)
+    //   Clears the startup status row and prints a status message onto the
+    //   startup screen at (BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW) in normal
+    //   polarity, leaving the BIOS version header intact.
+    // ------------------------------------------------------------------------
     @fn boot_splash_print_msg(msg: *u8) {
         boot_clear_splash_row();
         bsys::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
         boot_text_puts(msg);
     }
 
+    // ------------------------------------------------------------------------
+    // boot_splash_wait_min(start_us)
+    //   Waits until at least SPLASH_TIME_MINIMUM_US microseconds have elapsed
+    //   since start_us (unsigned wrap-safe 32-bit subtraction).
+    // ------------------------------------------------------------------------
     @fn boot_splash_wait_min(start_us: u32) {
         while (bsys::time_us() - start_us) < SPLASH_TIME_MINIMUM_US {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // boot_splash_wait_min_or_f1(start_us, f1_msg) -> u32
+    //   Waits until at least SPLASH_TIME_MINIMUM_US microseconds have elapsed
+    //   since start_us while polling BIOS_KEYBOARD_TRY_READ for a KEY_F1
+    //   key-down event. On the first KEY_F1 key-down, replaces the startup
+    //   status message with f1_msg and continues waiting out
+    //   SPLASH_TIME_MINIMUM_US. Returns 1 if F1 was pressed, 0 otherwise.
+    // ------------------------------------------------------------------------
     @fn boot_splash_wait_min_or_f1(start_us: u32, f1_msg: *u8) -> u32 {
         let f1_seen: u32 = 0;
         loop {
+            // Drain any queued keyboard events, checking for KEY_F1 key-down
             loop {
                 let ev_i: i32 = bsys::keyboard_try_read();
                 if ev_i < 0 {
-                    break;
+                    break;                      // ERR_EMPTY -> check elapsed time
                 }
                 if f1_seen != 0 {
-                    continue;
+                    continue;                   // Already triggered -> keep draining
                 }
                 let ev: u32 = bitcast(u32, ev_i);
                 if (ev & KEY_EVENT_DOWN_BIT) == 0 {
-                    continue;
+                    continue;                   // Ignore key-up
                 }
                 if (ev & KEY_EVENT_CODE_MASK) == KEY_F1 {
+                    // First F1 press detected: update status message and keep waiting
                     f1_seen = 1;
                     boot_splash_print_msg(f1_msg);
                 }

@@ -1,6 +1,14 @@
 // ============================================================================
 // Oasis32 BIOS — Reset Entry, PICOBIN IMAGE_DEF & Early Bring-Up (`boot.mw`)
 // ============================================================================
+// `boot_entry` sits at 0x10000000 (lowest Flash address; default RP2350 RISC-V
+// Boot ROM entry). `picobin_block` sits immediately after, well inside the
+// Boot ROM's 4 KB scan window (rp2350-datasheet.pdf §5.9.5, p. 390).
+//
+// Zero BIOS state lives in Main SRAM (0x20000000-0x2007FFFF):
+//   - Core 0 boot/IRQ stack lives in Scratchpad Bank 8 (scratch8::core0_stack)
+//   - BIOS driver state lives in the 4 KB USB DPRAM (0x50100000-0x50100FFF)
+// ============================================================================
 
 regs    @import "hw/rp2350_regs.mw"
 flash   @import "bios_flash.mw"
@@ -22,12 +30,13 @@ main    @import "main.mw"
 
 boot_entry @at ? {
     _start:
-        la      sp, scratch8::core0_stack::end
+        la      sp, scratch8::core0_stack::end  // Scratchpad Bank 8 foreground stack (0x20080C00)
         li      t0, scratch8::core0_irq_stack::end
-        csrw    mscratch, t0
+        csrw    mscratch, t0                    // Disjoint Bank 8 IRQ stack (0x20081000)
         j       code::bios_boot_init
 }
 
+// Minimum viable RP2350 RISC-V IMAGE_DEF (rp2350-datasheet.pdf Table 504)
 picobin_block @at ? {
     picobin_image_def:
         @u32 PICOBIN_MARKER_START
@@ -39,10 +48,11 @@ picobin_block @at ? {
 
 code @at ? {
     bios_boot_init: {
-        // 1. Bring up 12 MHz XOSC -> 126.000 MHz PLL_SYS
+        // 1. Bring up 12 MHz XOSC -> 126.000 MHz PLL_SYS (clk_sys, clk_peri, clk_hstx)
         call    clocks::clocks_init_126mhz
 
-        // 2. Release active peripheral set from reset
+        // 2. Release active peripheral set from reset (including USBCTRL for 4 KB DPRAM
+        //    and BUSCTRL/DMA/HSTX for Core 1 Video Coprocessor)
         li      t0, RESETS_BASE + ATOMIC_CLR
         li      t1, (RESET_BIT_BUSCTRL | RESET_BIT_DMA | RESET_BIT_HSTX | RESET_BIT_IO_BANK0 | RESET_BIT_PADS_BANK0 | RESET_BIT_PWM | RESET_BIT_SPI0 | RESET_BIT_TIMER0 | RESET_BIT_UART0 | RESET_BIT_UART1 | RESET_BIT_USBCTRL)
         sw      t1, RESETS_RESET_OFF(t0)
@@ -53,7 +63,7 @@ code @at ? {
         and     t2, t2, t1
         bne     t2, t1, wait_resets
 
-        // 3. Zero-initialize the 4 KB BIOS-private USB DPRAM
+        // 3. Zero-initialize the 4 KB BIOS-private USB DPRAM (0x50100000-0x50100FFF)
         li      t0, dpram::start
         li      t1, dpram::end
     zero_dpram:
@@ -61,7 +71,7 @@ code @at ? {
         addi    t0, t0, 4
         bltu    t0, t1, zero_dpram
 
-        // 4. Initialize resident drivers
+        // 4. Initialize resident drivers (TIMER0, LEDs, Piezo, UART0, Input, SD, Video)
         call    timer::timer_init
         call    leds::leds_init
         call    piezo::piezo_init
@@ -70,7 +80,7 @@ code @at ? {
         call    sd::sd_hw_init
         call    video::video_init
 
-        // 5. Install Vectored mtvec trap table and enable Core 0 global IRQs
+        // 5. Install Vectored mtvec trap table and enable Core 0 global interrupts
         la      t0, abi::mtvec_sec::mtvec_table
         ori     t0, t0, BIOS_MTVEC_MODE_VECTORED
         csrw    mtvec, t0

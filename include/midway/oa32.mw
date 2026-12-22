@@ -1,7 +1,11 @@
 // ============================================================================
 // Oasis32 Boot Image Format Packager (`oa32.mw`)
 // ============================================================================
-// Mirrors `include/abi/boot_header.h` (32-byte header + raw payload):
+// Packed 32-byte little-endian header placed at LBA 0 (offset 0x00) of a
+// bootable SD card image or at the start of a raw binary serial image.
+// Raw payload bytes begin immediately at offset 0x20 (32).
+//
+// Mirrors `include/abi/boot_header.h`:
 //   +0x00  "OA32" (magic)
 //   +0x04  load_addr
 //   +0x08  entry_addr
@@ -9,17 +13,26 @@
 //   +0x10  IEEE 802.3 CRC-32 of payload
 //   +0x14  12 reserved zero bytes
 //   +0x20  raw payload bytes
+//
+// Reference: docs/helpfiles/boot-format.txt, internal/docs/BootBehavior.md §3.4
+// ============================================================================
 
 @const HEADER_SIZE                  = 32
-@const BOOT_HEADER_MAGIC            = 0x3233_414F   // "OA32" (little-endian)
+
+// Magic word: ASCII "OA32" (bytes 0x4F, 0x41, 0x33, 0x32 little-endian)
+@const BOOT_HEADER_MAGIC            = 0x3233_414F
+
+// Packed header size and byte offsets
 @const BOOT_HEADER_SIZE             = 32
-@const BOOT_HEADER_OFF_MAGIC        = 0x00
-@const BOOT_HEADER_OFF_LOAD_ADDR    = 0x04
-@const BOOT_HEADER_OFF_ENTRY_ADDR   = 0x08
-@const BOOT_HEADER_OFF_PAYLOAD_SZ   = 0x0C
-@const BOOT_HEADER_OFF_CRC32        = 0x10
-@const BOOT_HEADER_OFF_RESERVED     = 0x14
-@const BOOT_HEADER_OFF_PAYLOAD      = 0x20
+@const BOOT_HEADER_OFF_MAGIC        = 0x00          // u32: BOOT_HEADER_MAGIC
+@const BOOT_HEADER_OFF_LOAD_ADDR    = 0x04          // u32: SRAM destination
+@const BOOT_HEADER_OFF_ENTRY_ADDR   = 0x08          // u32: SRAM entry point
+@const BOOT_HEADER_OFF_PAYLOAD_SZ   = 0x0C          // u32: payload byte length
+@const BOOT_HEADER_OFF_CRC32        = 0x10          // u32: IEEE 802.3 CRC-32 of payload
+@const BOOT_HEADER_OFF_RESERVED     = 0x14          // 12 bytes: reserved (zero in ABI 0.1.0)
+@const BOOT_HEADER_OFF_PAYLOAD      = 0x20          // start of raw payload bytes
+
+// Number of payload bytes sharing LBA 0 with the 32-byte header (512 - 32)
 @const BOOT_HEADER_LBA0_PAYLOAD_MAX = 480
 
 @tmpl boot_file(app, entry) {

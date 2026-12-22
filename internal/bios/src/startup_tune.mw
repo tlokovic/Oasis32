@@ -1,6 +1,13 @@
 // ============================================================================
 // Oasis32 BIOS — Startup Chime & Blocking Note Player (`startup_tune.mw`)
 // ============================================================================
+// Plays a short retro-computer startup chime via the public BIOS ecall ABI
+// (AUDIO_TONE and TIME_US).
+//
+// Exports:
+//   - play_note(a0 = freq_hz, a1 = duration_ms)
+//   - play_startup_tune()
+// ============================================================================
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
@@ -9,28 +16,38 @@ dev  @import "devices.mw"
 @use dev::*
 
 code @at ? {
+    // ------------------------------------------------------------------------
+    // play_note(a0 = freq_hz, a1 = duration_ms):
+    //   Blocking note player. Plays `freq_hz` (or silence if 0) for `duration_ms`
+    //   milliseconds, then silences the piezo before returning.
+    // ------------------------------------------------------------------------
     @asm_fn play_note(freq_hz: u32, dur_ms: u32) {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
         sw      s1, 4(sp)
 
+        // Compute duration_us = duration_ms * 1000
         li      t0, 1000
         mul     s1, a1, t0
 
+        // Start tone (or silence if a0 == 0)
         li      a7, AUDIO_TONE
         ecall
 
+        // Snapshot monotonic start timestamp (low 32 bits of us counter)
         li      a7, TIME_US
         ecall
-        mv      s0, a0
+        mv      s0, a0                  // s0 = start_us
 
+        // Blocking wait until (now_us - start_us) >= duration_us
     wait:
         li      a7, TIME_US
         ecall
         sub     t0, a0, s0
         bltu    t0, s1, wait
 
+        // Silence piezo on exit
         li      a0, AUDIO_FREQ_OFF
         li      a7, AUDIO_TONE
         ecall
@@ -42,6 +59,11 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // play_startup_tune():
+    //   Plays a 5-note C-major boot chime (580 ms total) from
+    //   startup_tune_notes (terminated by duration_ms == 0).
+    // ------------------------------------------------------------------------
     @asm_fn play_startup_tune() {
         addi    sp, sp, -16
         sw      ra, 12(sp)
@@ -49,8 +71,8 @@ code @at ? {
 
         la      s0, startup_tune_notes
     loop:
-        lhu     a0, 0(s0)
-        lhu     a1, 2(s0)
+        lhu     a0, 0(s0)               // freq_hz (0 = rest)
+        lhu     a1, 2(s0)               // duration_ms (0 = end of tune)
         beqz    a1, done
         call    play_note
         addi    s0, s0, 4
@@ -61,14 +83,18 @@ code @at ? {
         addi    sp, sp, 16
         ret
 
+        // ====================================================================
+        // Startup Tune Note Table: { u16 freq_hz, u16 duration_ms }
+        //   5-note C5 -> E5 -> G5 -> C6 -> G5 chime (580 ms total)
+        // ====================================================================
         @align 4
     startup_tune_notes:
-        @u16  523,  90
-        @u16  659,  90
-        @u16  784,  90
-        @u16 1047, 220
-        @u16  784,  90
-        @u16    0,   0
+        @u16  523,  90                  // C5
+        @u16  659,  90                  // E5
+        @u16  784,  90                  // G5
+        @u16 1047, 220                  // C6
+        @u16  784,  90                  // G5
+        @u16    0,   0                  // terminator
     }
 }
 

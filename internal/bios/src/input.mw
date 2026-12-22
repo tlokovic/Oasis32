@@ -1,9 +1,34 @@
 // ============================================================================
 // Oasis32 BIOS — Keyboard & Mouse Driver (CH9350 over UART1, State 2)
 // ============================================================================
+// Interrupt-driven driver (Core 0 Xh3irq IRQ 34 / UART1_IRQ) that parses
+// CH9350 State 2 0x57 0xAB frames (CH9350DS.PDF §7.2.3.3, pp. 9-11), strips
+// USB Boot Protocol state snapshots into clean press/release events and
+// screen-space mouse coordinates, and buffers them in dpram::hid_state
+// (0x50100200, 512 B in USB DPRAM, mapped by `@struct HidState`).
+//
 // High-level CH9350 parser, keyboard rollover/repeat logic, mouse clamping,
-// and HID-to-ASCII translation in Midway Plus `@fn`; CSR-guarded ring readers
-// and multi-register ABI handlers kept in Core assembly scopes.
+// and HID-to-ASCII translation live in Midway Plus `@fn`; CSR-guarded ring
+// readers and multi-register ABI handlers stay in Core assembly scopes.
+//
+// Exposes BIOS_BLK_INPUT (0x30-0x3F):
+//   - input_init()
+//   - input_uart1_irq_handler()   / input_timer0_irq_handler()
+//   - input_kbd_read()            / input_kbd_try_read()
+//   - input_kbd_flush()           / input_kbd_state(a0=dst_ptr)
+//   - input_kbd_keycode_to_ascii(a0=keycode, a1=mods)
+//   - input_kbd_set_repeat(a0=delay_ms, a1=rate_ms) / input_kbd_get_repeat()
+//   - input_mouse_pos_read()      / input_mouse_pos_try_read()
+//   - input_mouse_pos_flush()
+//   - input_mouse_btn_read()      / input_mouse_btn_try_read()
+//   - input_mouse_btn_flush()
+//   - input_mouse_state()         / input_mouse_set_pos(a0=x, a1=y)
+//
+// References:
+//   - CH9350DS.PDF §7.2.3.3 (State 2 fixed HID datagrams, pp. 9-11)
+//   - rp2350-datasheet.pdf §12.1.8 (PL011 UART1, pp. 883-895), §3.2 (IRQ 34)
+//   - hazard3-manual.pdf §4.8.1 (h3.meiea, pp. 53-54)
+// ============================================================================
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
@@ -40,12 +65,13 @@ sys  @import "sys.mw"
 @const KBD_REPEAT_DEFAULT_RATE_MS   = 50
 @const KBD_REPEAT_MAX_MS            = 65535
 
-@const HID_KBD_RING_MASK            = 31
-@const HID_MPOS_RING_MASK           = 15
-@const HID_MBTN_RING_MASK           = 15
+// Ring buffer masks inside HidState (0x040..0x1BF = 384 B total)
+@const HID_KBD_RING_MASK            = 31        // 32 x 4 B = 128 B
+@const HID_MPOS_RING_MASK           = 15        // 16 x 8 B = 128 B
+@const HID_MBTN_RING_MASK           = 15        // 16 x 8 B = 128 B
 
-@const MOUSE_INIT_X                 = VIDEO_WIDTH / 2
-@const MOUSE_INIT_Y                 = VIDEO_HEIGHT / 2
+@const MOUSE_INIT_X                 = VIDEO_WIDTH / 2   // 320
+@const MOUSE_INIT_Y                 = VIDEO_HEIGHT / 2  // 240
 
 @struct MousePosEntry {
     x:  u16,
@@ -62,40 +88,49 @@ sys  @import "sys.mw"
     y:  u16,
 }
 
+// dpram::hid_state (0x50100200, 512 B) layout
 @struct HidState {
-    parser_st:    u8,           // +0x00
-    parser_cmd:   u8,           // +0x01
-    parser_len:   u8,           // +0x02
-    parser_idx:   u8,           // +0x03
-    payload:      [u8; 8],      // +0x04
-    kbd_mods:     u8,           // +0x0C
-    kbd_count:    u8,           // +0x0D
-    kbd_keys:     [u8; 6],      // +0x0E
-    mouse_btns:   u8,           // +0x14
+    parser_st:    u8,           // +0x00: CH9350 parser state (ST_SYNC1..ST_PAYLOAD)
+    parser_cmd:   u8,           // +0x01: current frame command byte
+    parser_len:   u8,           // +0x02: expected payload length
+    parser_idx:   u8,           // +0x03: payload byte index
+    payload:      [u8; 8],      // +0x04..0x0B: frame payload staging buffer
+    kbd_mods:     u8,           // +0x0C: live modifier bitmask
+    kbd_count:    u8,           // +0x0D: live held key count (0..6)
+    kbd_keys:     [u8; 6],      // +0x0E..0x13: live held keycodes
+    mouse_btns:   u8,           // +0x14: live mouse button mask
     pad_15:       u8,           // +0x15
-    mouse_x:      u16,          // +0x16
-    mouse_y:      u16,          // +0x18
+    mouse_x:      u16,          // +0x16: screen-space X (0..639)
+    mouse_y:      u16,          // +0x18: screen-space Y (0..479)
     pad_1a:       u16,          // +0x1A
-    kbd_head:     u8,           // +0x1C
-    kbd_tail:     u8,           // +0x1D
-    mpos_head:    u8,           // +0x1E
-    mpos_tail:    u8,           // +0x1F
-    mbtn_head:    u8,           // +0x20
-    mbtn_tail:    u8,           // +0x21
-    rpt_key:      u8,           // +0x22
-    reset_armed:  u8,           // +0x23
-    rpt_delay_ms: u16,          // +0x24
-    rpt_rate_ms:  u16,          // +0x26
+    kbd_head:     u8,           // +0x1C: keyboard ring head (0..31)
+    kbd_tail:     u8,           // +0x1D: keyboard ring tail (0..31)
+    mpos_head:    u8,           // +0x1E: mouse position ring head (0..15)
+    mpos_tail:    u8,           // +0x1F: mouse position ring tail (0..15)
+    mbtn_head:    u8,           // +0x20: mouse button ring head (0..15)
+    mbtn_tail:    u8,           // +0x21: mouse button ring tail (0..15)
+    rpt_key:      u8,           // +0x22: active repeating keycode (0 = none)
+    reset_armed:  u8,           // +0x23: 1 = F1+F2+F3 held, reboot on release
+    rpt_delay_ms: u16,          // +0x24: initial repeat delay (ms)
+    rpt_rate_ms:  u16,          // +0x26: repeat interval (ms)
     pad_28:       [u8; 24],     // +0x28..0x3F
-    kbd_ring:     [u32; 32],    // +0x040..0x0BF
-    mpos_ring:    [MousePosEntry; 16], // +0x0C0..0x13F
-    mbtn_ring:    [MouseBtnEntry; 16], // +0x140..0x1BF
+    kbd_ring:     [u32; 32],    // +0x040..0x0BF (32 x 4 B = 128 B)
+    mpos_ring:    [MousePosEntry; 16], // +0x0C0..0x13F (16 x 8 B = 128 B)
+    mbtn_ring:    [MouseBtnEntry; 16], // +0x140..0x1BF (16 x 8 B = 128 B)
 }
 
 @assert @sizeof(HidState) == 0x1C0, "HidState layout size mismatch"
 
 code @at ? {
+    // ========================================================================
+    // input_init(): Initialize HidState, UART1 (115200 8N1), GP20/GP21, and
+    //               enable TIMER0_IRQ_0 (IRQ 0) & UART1_IRQ (IRQ 34) in
+    //               Hazard3 Xh3irq (h3.meiea).
+    // ========================================================================
     @asm_fn input_init() {
+        // 1. Initialize default screen-space mouse cursor to center (320, 240) and
+        //    default keyboard typematic repeat (500 ms delay, 50 ms rate).
+        //    (All other bytes in dpram::hid_state are already zeroed by boot.)
         li      t0, dpram::hid_state::start
         li      t1, MOUSE_INIT_X
         sh      t1, @offsetof(HidState, mouse_x)(t0)
@@ -106,31 +141,35 @@ code @at ? {
         li      t1, KBD_REPEAT_DEFAULT_RATE_MS
         sh      t1, @offsetof(HidState, rpt_rate_ms)(t0)
 
+        // 2. Configure PL011 UART1 for 115200 8N1 with 32-byte FIFOs
         li      t0, UART1_BASE
-        sw      zero, UART_CR_OFF(t0)
+        sw      zero, UART_CR_OFF(t0)           // Disable UART1 while configuring
 
         li      t1, CFG_HID_UART1_IBRD
         sw      t1, UART_IBRD_OFF(t0)
         li      t1, CFG_HID_UART1_FBRD
         sw      t1, UART_FBRD_OFF(t0)
         li      t1, UART_LCR_8N1_FIFO
-        sw      t1, UART_LCR_H_OFF(t0)
+        sw      t1, UART_LCR_H_OFF(t0)          // 8N1 + FIFOs (latches BRD)
 
+        // Trigger RX IRQ at >= 1/8 FIFO (4 B) + RX timeout for tail bytes
         li      t1, UART_IFLS_RX_1_8
         sw      t1, UART_IFLS_OFF(t0)
         li      t1, 0x7FF
-        sw      t1, UART_ICR_OFF(t0)
+        sw      t1, UART_ICR_OFF(t0)            // Clear any stale IRQ flags
         li      t1, (UART_IMSC_RXIM_BIT | UART_IMSC_RTIM_BIT)
         sw      t1, UART_IMSC_OFF(t0)
 
         li      t1, UART_CR_EN_TX_RX
-        sw      t1, UART_CR_OFF(t0)
+        sw      t1, UART_CR_OFF(t0)             // UARTEN | TXE | RXE
 
+        // 3. Route GP20 -> UART1 TX, GP21 -> UART1 RX (Function 2)
         li      t0, IO_BANK0_BASE
         li      t1, IO_FUNCSEL_UART
         sw      t1, IO_UART1_TX_CTRL_OFF(t0)
         sw      t1, IO_UART1_RX_CTRL_OFF(t0)
 
+        // Clear RP2350 pad isolation (ISO) on GP20/GP21; enable IE & PUE on GP21
         li      t0, PADS_BANK0_BASE + ATOMIC_CLR
         li      t1, (PADS_ISO_BIT | PADS_OD_BIT)
         sw      t1, PADS_UART1_TX_OFF(t0)
@@ -141,13 +180,15 @@ code @at ? {
         li      t1, (PADS_IE_BIT | PADS_PUE_BIT)
         sw      t1, PADS_UART1_RX_OFF(t0)
 
+        // 4. Enable TIMER0 Alarm 0 IRQ (IRQ 0) for typematic key repeat
         li      t0, TIMER0_BASE
         li      t1, TIMER_ALARM0_BIT
-        sw      t1, TIMER_ARMED_OFF(t0)
-        sw      t1, TIMER_INTR_OFF(t0)
+        sw      t1, TIMER_ARMED_OFF(t0)         // Ensure Alarm 0 starts disarmed
+        sw      t1, TIMER_INTR_OFF(t0)          // Clear any stale raw IRQ
         li      t0, TIMER0_BASE + ATOMIC_SET
-        sw      t1, TIMER_INTE_OFF(t0)
+        sw      t1, TIMER_INTE_OFF(t0)          // Enable TIMER0_IRQ_0
 
+        // 5. Enable IRQ 0 (TIMER0_IRQ_0) & IRQ 34 (UART1_IRQ) in h3.meiea and mie.MEIE
         li      t0, H3_IRQ_TIMER0_0_MEIEA
         csrs    CSR_MEIEA, t0
         li      t0, H3_IRQ_UART1_MEIEA
@@ -157,27 +198,40 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // Internal (ISR): hid_push_kbd_event(hs = *HidState, ev = event_word)
+    //   Enqueues a packed keyboard event into HidState.kbd_ring.
+    //   Drops newest event if ring is full.
+    // ------------------------------------------------------------------------
     @fn hid_push_kbd_event(hs: *HidState, ev: u32) {
         let head: u32 = zext(u32, hs.kbd_head);
         let tail: u32 = zext(u32, hs.kbd_tail);
         let next: u32 = (head + 1) & HID_KBD_RING_MASK;
         if next == tail {
-            return;
+            return;                             // Full -> drop
         }
         hs.kbd_ring[head] = ev;
         hs.kbd_head = trunc(u8, next);
     }
 
+    // ------------------------------------------------------------------------
+    // Internal (ISR): hid_process_kbd(hs = *HidState)
+    //   Diffs an 8-byte CH9350 Boot Protocol keyboard snapshot in hs.payload:
+    //   payload[0] = new_mod, payload[1] = reserved, payload[2..7] = 6 key slots.
+    // ------------------------------------------------------------------------
     @fn hid_process_kbd(hs: *HidState) {
+        // 1. Pack non-zero keys from payload[2..7] into new_keys[0..5];
+        //    abort entire frame if ErrorRollOver (0x01) is present.
+        //    Also track F1/F2/F3 (0x3A..0x3C) for unconditional ISR reboot.
         let new_keys: [u8; 6];
         let new_cnt: u32 = 0;
-        let f_mask: u32 = 0;
+        let f_mask: u32 = 0;                    // bits [2:0] = F3/F2/F1 held
 
         let i: u32 = 0;
         while i < KEY_STATE_MAX_KEYS {
             let k: u8 = hs.payload[2 + i];
             if k == CH9350_KBD_ROLLOVER {
-                return;
+                return;                         // Phantom/rollover frame -> ignore
             }
             if k != 0 {
                 new_keys[new_cnt] = k;
@@ -190,9 +244,12 @@ code @at ? {
             i = i + 1;
         }
 
+        // Emergency hardware reset: arm when F1+F2+F3 are all simultaneously held,
+        // then trigger sys_reboot once all three are released (so F1 does not
+        // carry over into the next boot's F1-menu check).
         if hs.reset_armed != 0 {
             if f_mask == 0 {
-                sys::sys_reboot();
+                sys::sys_reboot();              // All three released -> reboot!
             }
             return;
         }
@@ -201,13 +258,14 @@ code @at ? {
             return;
         }
 
+        // Zero-pad remainder of new_keys[new_cnt..5]
         let p: u32 = new_cnt;
         while p < KEY_STATE_MAX_KEYS {
             new_keys[p] = 0;
             p = p + 1;
         }
 
-        // Diff modifier bits
+        // 2. Diff modifier byte and emit key-down/up events for 0xE0..0xE7
         let new_mods: u32 = zext(u32, hs.payload[0]);
         let mod_diff: u32 = zext(u32, hs.kbd_mods) ^ new_mods;
         if mod_diff != 0 {
@@ -224,7 +282,7 @@ code @at ? {
             }
         }
 
-        // Diff released keys
+        // 3. Diff released keys: in hs.kbd_keys[0..old_cnt-1], not in new_keys
         let old_cnt: u32 = zext(u32, hs.kbd_count);
         let oi: u32 = 0;
         while oi < old_cnt {
@@ -239,6 +297,7 @@ code @at ? {
                 ni = ni + 1;
             }
             if !found {
+                // If the released key is the active repeating key, cancel repeat & disarm Alarm 0
                 if ok == hs.rpt_key {
                     hs.rpt_key = 0;
                     *u32_to_ptr(*u32, TIMER0_BASE + TIMER_ARMED_OFF) = TIMER_ALARM0_BIT;
@@ -249,7 +308,7 @@ code @at ? {
             oi = oi + 1;
         }
 
-        // Diff newly pressed keys
+        // 4. Diff newly pressed keys: in new_keys[0..new_cnt-1], not in hs.kbd_keys[0..old_cnt-1]
         let ni: u32 = 0;
         while ni < new_cnt {
             let nk: u8 = new_keys[ni];
@@ -263,6 +322,7 @@ code @at ? {
                 oi2 = oi2 + 1;
             }
             if !found {
+                // Last-pressed non-modifier key owns typematic repeat; arm Alarm 0 for delay_ms
                 hs.rpt_key = nk;
                 let delay_ms: u32 = zext(u32, hs.rpt_delay_ms);
                 let rate_ms: u32 = zext(u32, hs.rpt_rate_ms);
@@ -276,7 +336,7 @@ code @at ? {
             ni = ni + 1;
         }
 
-        // Commit state
+        // 5. Commit new live keyboard state
         hs.kbd_mods = trunc(u8, new_mods);
         hs.kbd_count = trunc(u8, new_cnt);
         let ci: u32 = 0;
@@ -286,6 +346,11 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // Internal (ISR): hid_process_mouse(hs = *HidState)
+    //   Decodes a 4-byte CH9350 relative mouse report in hs.payload:
+    //   payload[0] = buttons (u8), [1] = dx (s8), [2] = dy (s8), [3] = dwheel (s8).
+    // ------------------------------------------------------------------------
     @fn hid_process_mouse(hs: *HidState) {
         let btns: u32 = zext(u32, hs.payload[0]);
         let dx_b: i8 = bitcast(i8, hs.payload[1]);
@@ -294,6 +359,7 @@ code @at ? {
         let dx: i32 = sext(i32, dx_b);
         let dy: i32 = sext(i32, dy_b);
 
+        // 1. Update and clamp screen-space (x, y) to [0..639] x [0..479]
         let x: i32 = bitcast(i32, zext(u32, hs.mouse_x)) + dx;
         if x < 0 {
             x = 0;
@@ -310,6 +376,7 @@ code @at ? {
         }
         hs.mouse_y = trunc(u16, bitcast(u32, y));
 
+        // 2. Enqueue position event if any of dx, dy, dwheel is non-zero (drop if full)
         if dx != 0 || dy != 0 || dz_b != 0 {
             let head: u32 = zext(u32, hs.mpos_head);
             let tail: u32 = zext(u32, hs.mpos_tail);
@@ -325,6 +392,7 @@ code @at ? {
             }
         }
 
+        // 3. Diff buttons and enqueue one event per changed button bit
         let old_btns: u32 = zext(u32, hs.mouse_btns);
         let diff: u32 = old_btns ^ btns;
         if diff == 0 {
@@ -335,6 +403,10 @@ code @at ? {
         let b: u32 = 0;
         while b < 8 {
             if ((diff >> b) & 1) != 0 {
+                // Build button event word:
+                //   bits 7:0   = (1 << b)
+                //   bits 15:8  = new_btns
+                //   bit  16    = down (1 if new_btns & (1 << b) else 0)
                 let ev: u32 = (1 << b) | (btns << MOUSE_EVENT_STATE_SHIFT);
                 if ((btns >> b) & 1) != 0 {
                     ev = ev | MOUSE_EVENT_DOWN_BIT;
@@ -353,6 +425,11 @@ code @at ? {
         }
     }
 
+    // ========================================================================
+    // input_uart1_irq_handler(): Called from trap_meip_entry (MIE=0, Bank 8 IRQ
+    //   stack). Drains UART1 RX FIFO, parses CH9350 State 2 frames, and enqueues
+    //   decoded keyboard/mouse events into dpram::hid_state.
+    // ========================================================================
     @fn input_uart1_irq_handler() {
         let fr: *u32 = u32_to_ptr(*u32, UART1_BASE + UART_FR_OFF);
         let dr: *u32 = u32_to_ptr(*u32, UART1_BASE + UART_DR_OFF);
@@ -370,6 +447,7 @@ code @at ? {
                 if ch == CH9350_SYNC2 {
                     hs.parser_st = CH9350_ST_CMD;
                 } else if ch != CH9350_SYNC1 {
+                    // Stay in ST_SYNC2 on repeated 0x57 0x57; otherwise resync
                     hs.parser_st = CH9350_ST_SYNC1;
                 }
             } else if st == CH9350_ST_CMD {
@@ -389,6 +467,7 @@ code @at ? {
                     hs.parser_len = plen;
                     hs.parser_st = CH9350_ST_PAYLOAD;
                 } else {
+                    // 0-byte frames (0x84, 0x86, 0x87) or unknown: reset to ST_SYNC1
                     hs.parser_st = CH9350_ST_SYNC1;
                 }
             } else {
@@ -397,6 +476,7 @@ code @at ? {
                 idx = idx + 1;
                 hs.parser_idx = trunc(u8, idx);
                 if idx >= zext(u32, hs.parser_len) {
+                    // Complete frame received -> reset parser and dispatch
                     hs.parser_st = CH9350_ST_SYNC1;
                     let cmd: u8 = hs.parser_cmd;
                     if cmd == CH9350_CMD_KBD {
@@ -408,11 +488,20 @@ code @at ? {
             }
         }
 
+        // Clear RX/RT interrupt flags and perform APB write-flush read
+        // (rp2350-datasheet.pdf §2.1.2, p. 28)
         *u32_to_ptr(*u32, UART1_BASE + UART_ICR_OFF) = UART_ICR_RXIC_BIT | UART_ICR_RTIC_BIT;
         let flush: u32 = *fr;
     }
 
+    // ------------------------------------------------------------------------
+    // input_timer0_irq_handler(): Called from trap_meip_entry (IRQ 0, MIE=0,
+    //   Bank 8 IRQ stack). Emits a synthetic repeat event for HidState.rpt_key
+    //   with KEY_EVENT_DOWN_BIT | KEY_EVENT_REPEAT_BIT and re-arms Alarm 0 for
+    //   HidState.rpt_rate_ms milliseconds.
+    // ------------------------------------------------------------------------
     @fn input_timer0_irq_handler() {
+        // Clear latched Alarm 0 IRQ + APB write-flush read (rp2350-datasheet.pdf §2.1.2, p. 28)
         let intr: *u32 = u32_to_ptr(*u32, TIMER0_BASE + TIMER_INTR_OFF);
         *intr = TIMER_ALARM0_BIT;
         let flush: u32 = *intr;
@@ -428,14 +517,23 @@ code @at ? {
             return;
         }
 
+        // Enqueue (KEY_EVENT_REPEAT_BIT | KEY_EVENT_DOWN_BIT | mods<<8 | key)
         let ev: u32 = rkey | (zext(u32, hs.kbd_mods) << KEY_EVENT_MOD_SHIFT) | KEY_EVENT_DOWN_BIT | KEY_EVENT_REPEAT_BIT;
         hid_push_kbd_event(hs, ev);
 
+        // Re-arm TIMER0 Alarm 0 for rate_ms * 1000 us
         let now: u32 = *u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
         *u32_to_ptr(*u32, TIMER0_BASE + TIMER_ALARM0_OFF) = now + (rate_ms * 1000);
     }
 
+    // ------------------------------------------------------------------------
+    // input_kbd_keycode_to_ascii(a0 = keycode, a1 = modifiers)
+    //   -> a0 = printable ASCII (0x20..0x7E), or 0 if non-printable.
+    //   Shift-aware US keyboard layout for main block (KEY_A..KEY_SLASH) and
+    //   numeric keypad (KEY_KP_DIVIDE..KEY_KP_DOT).
+    // ------------------------------------------------------------------------
     @fn input_kbd_keycode_to_ascii(keycode: u32, mods: u32) -> u32 {
+        // Main printable block: KEY_A (0x04) .. KEY_SLASH (0x38)
         if keycode >= KEY_A && keycode <= KEY_SLASH {
             let idx: u32 = keycode - KEY_A;
             if (mods & (KEY_MOD_LSHIFT | KEY_MOD_RSHIFT)) != 0 {
@@ -443,17 +541,23 @@ code @at ? {
             }
             return zext(u32, kbd_ascii_normal[idx]);
         }
+        // Numeric keypad printable block: KEY_KP_DIVIDE (0x54) .. KEY_KP_DOT (0x63)
         if keycode >= KEY_KP_DIVIDE && keycode <= KEY_KP_DOT {
             return zext(u32, kbd_keypad_ascii[keycode - KEY_KP_DIVIDE]);
         }
         return 0;
     }
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // Public BIOS ABI Service Implementations (0x30-0x37 Keyboard, 0x38-0x3F Mouse)
     // CSR-Guarded Ring Readers & Multi-Register ABI Handlers (Core Assembly)
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // input_kbd_try_read() -> a0 = key_event (>= 0) or ERR_EMPTY (-3)
     // ------------------------------------------------------------------------
     @asm_fn input_kbd_try_read() -> i32 {
-        csrrci  t6, mstatus, MSTATUS_MIE_BIT
+        csrrci  t6, mstatus, MSTATUS_MIE_BIT    // Enter critical section
         li      t0, dpram::hid_state::start
         lbu     t1, @offsetof(HidState, kbd_head)(t0)
         lbu     t2, @offsetof(HidState, kbd_tail)(t0)
@@ -471,21 +575,27 @@ code @at ? {
         li      a0, ERR_EMPTY
     done:
         andi    t6, t6, MSTATUS_MIE_BIT
-        csrs    mstatus, t6
+        csrs    mstatus, t6                     // Restore previous MIE
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_kbd_read() -> a0 = key_event (>= 0), blocking (race-free WFI sleep)
+    //   Sleeps via WFI when the queue is empty so Core 0 generates zero AHB5
+    //   traffic against USB DPRAM while waiting (preventing AHB5 splitter
+    //   contention with Core 1's HSTX/DMA video pipeline).
+    // ------------------------------------------------------------------------
     @asm_fn input_kbd_read() -> u32 {
         addi    sp, sp, -16
         sw      ra, 12(sp)
         sw      s0, 8(sp)
     loop:
-        csrrci  s0, mstatus, MSTATUS_MIE_BIT
+        csrrci  s0, mstatus, MSTATUS_MIE_BIT    // Close check->WFI race window
         call    input_kbd_try_read
         bgez    a0, got
-        wfi
+        wfi                                     // Wakes on pending enabled IRQ even with MIE=0
         andi    t0, s0, MSTATUS_MIE_BIT
-        csrs    mstatus, t0
+        csrs    mstatus, t0                     // Take pending IRQ
         j       loop
     got:
         andi    t0, s0, MSTATUS_MIE_BIT
@@ -496,6 +606,11 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_kbd_flush() -> a0 = ERR_OK (0)
+    //   Clears queued keyboard events and cancels any active typematic repeat so
+    //   a held key does not immediately inject a stale repeat into a fresh prompt.
+    // ------------------------------------------------------------------------
     @asm_fn input_kbd_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
@@ -512,17 +627,23 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_kbd_state(a0 = dst_ptr) -> a0 = count (0..6) or ERR_INVALID_ARG (-2),
+    //                                  a1 = modifiers (KEY_MOD_* mask)
+    //   Writes active keycodes to dst_ptr[0..count-1], zero-padded to 8 bytes.
+    // ------------------------------------------------------------------------
     input_kbd_state: {
+        // Validate [dst_ptr, dst_ptr + KEY_STATE_BUF_SIZE) inside Public RAM (User SRAM + Video RAM)
         li      t0, user_ram::start
         bltu    a0, t0, inval
         li      t0, (vram::end - KEY_STATE_BUF_SIZE)
         bgtu    a0, t0, inval
-        mv      t5, a0
+        mv      t5, a0                          // t5 = dst_ptr
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
-        lbu     a0, @offsetof(HidState, kbd_count)(t0)
-        lbu     a1, @offsetof(HidState, kbd_mods)(t0)
+        lbu     a0, @offsetof(HidState, kbd_count)(t0) // return count in a0
+        lbu     a1, @offsetof(HidState, kbd_mods)(t0)  // return modifiers in a1
 
         li      t1, 0
         li      t2, KEY_STATE_MAX_KEYS
@@ -535,6 +656,7 @@ code @at ? {
         addi    t1, t1, 1
         bltu    t1, t2, copy
 
+        // Zero-pad bytes 6 and 7 of the 8-byte caller buffer
         sb      zero, 6(t5)
         sb      zero, 7(t5)
 
@@ -546,6 +668,11 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_pos_try_read() ->
+    //   Success: a0 = 0, a1 = x, a2 = y, a3 = dx, a4 = dy, a5 = dwheel
+    //   Empty:   a0 = ERR_EMPTY (-3)
+    // ------------------------------------------------------------------------
     input_mouse_pos_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
@@ -556,11 +683,11 @@ code @at ? {
         slli    t3, t2, 3
         addi    t4, t0, @offsetof(HidState, mpos_ring)
         add     t4, t4, t3
-        lhu     a1, @offsetof(MousePosEntry, x)(t4)
-        lhu     a2, @offsetof(MousePosEntry, y)(t4)
-        lb      a3, @offsetof(MousePosEntry, dx)(t4)
-        lb      a4, @offsetof(MousePosEntry, dy)(t4)
-        lb      a5, @offsetof(MousePosEntry, dz)(t4)
+        lhu     a1, @offsetof(MousePosEntry, x)(t4)  // x (0..639)
+        lhu     a2, @offsetof(MousePosEntry, y)(t4)  // y (0..479)
+        lb      a3, @offsetof(MousePosEntry, dx)(t4) // dx (signed)
+        lb      a4, @offsetof(MousePosEntry, dy)(t4) // dy (signed)
+        lb      a5, @offsetof(MousePosEntry, dz)(t4) // dwheel (signed)
         addi    t2, t2, 1
         andi    t2, t2, HID_MPOS_RING_MASK
         sb      t2, @offsetof(HidState, mpos_tail)(t0)
@@ -574,6 +701,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_pos_read() -> a0 = 0, a1 = x, a2 = y, a3 = dx, a4 = dy, a5 = dw
+    // ------------------------------------------------------------------------
     input_mouse_pos_read: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
@@ -595,6 +725,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_pos_flush() -> a0 = ERR_OK (0)
+    // ------------------------------------------------------------------------
     @asm_fn input_mouse_pos_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
@@ -606,6 +739,11 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_btn_try_read() ->
+    //   Success: a0 = btn_event (>= 0), a1 = captured x, a2 = captured y
+    //   Empty:   a0 = ERR_EMPTY (-3)
+    // ------------------------------------------------------------------------
     input_mouse_btn_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
@@ -616,9 +754,9 @@ code @at ? {
         slli    t3, t2, 3
         addi    t4, t0, @offsetof(HidState, mbtn_ring)
         add     t4, t4, t3
-        lw      a0, @offsetof(MouseBtnEntry, ev)(t4)
-        lhu     a1, @offsetof(MouseBtnEntry, x)(t4)
-        lhu     a2, @offsetof(MouseBtnEntry, y)(t4)
+        lw      a0, @offsetof(MouseBtnEntry, ev)(t4) // packed button event
+        lhu     a1, @offsetof(MouseBtnEntry, x)(t4)  // captured x
+        lhu     a2, @offsetof(MouseBtnEntry, y)(t4)  // captured y
         addi    t2, t2, 1
         andi    t2, t2, HID_MBTN_RING_MASK
         sb      t2, @offsetof(HidState, mbtn_tail)(t0)
@@ -631,6 +769,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_btn_read() -> a0 = btn_event, a1 = captured x, a2 = captured y
+    // ------------------------------------------------------------------------
     input_mouse_btn_read: {
         addi    sp, sp, -16
         sw      ra, 12(sp)
@@ -652,6 +793,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_btn_flush() -> a0 = ERR_OK (0)
+    // ------------------------------------------------------------------------
     @asm_fn input_mouse_btn_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
@@ -663,6 +807,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_state() -> a0 = buttons (0..255), a1 = x (0..639), a2 = y (0..479)
+    // ------------------------------------------------------------------------
     input_mouse_state: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
         li      t0, dpram::hid_state::start
@@ -674,6 +821,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_mouse_set_pos(a0 = x, a1 = y) -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+    // ------------------------------------------------------------------------
     @asm_fn input_mouse_set_pos(x: u32, y: u32) -> i32 {
         li      t0, VIDEO_WIDTH
         bgeu    a0, t0, inval
@@ -693,6 +843,11 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_kbd_set_repeat(a0 = delay_ms, a1 = rate_ms)
+    //   -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+    //   Valid range: 0..65535 ms. Either 0 disables typematic repeat immediately.
+    // ------------------------------------------------------------------------
     @asm_fn input_kbd_set_repeat(delay_ms: u32, rate_ms: u32) -> i32 {
         li      t0, KBD_REPEAT_MAX_MS
         bgtu    a0, t0, inval
@@ -703,6 +858,7 @@ code @at ? {
         sh      a0, @offsetof(HidState, rpt_delay_ms)(t0)
         sh      a1, @offsetof(HidState, rpt_rate_ms)(t0)
 
+        // If disabled (either 0), cancel any active repeat & disarm Alarm 0
         beqz    a0, cancel
         bnez    a1, done
     cancel:
@@ -721,6 +877,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // input_kbd_get_repeat() -> a0 = delay_ms (0..65535), a1 = rate_ms (0..65535)
+    // ------------------------------------------------------------------------
     input_kbd_get_repeat: {
         li      t0, dpram::hid_state::start
         lhu     a0, @offsetof(HidState, rpt_delay_ms)(t0)
@@ -728,11 +887,16 @@ code @at ? {
         ret
     }
 
+    // ========================================================================
+    // Read-Only Keycode-to-ASCII Lookup Tables (XIP Flash)
+    // ========================================================================
+
+    // Main block KEY_A (0x04) .. KEY_SLASH (0x38): 53 entries (0 = non-printable)
     @static kbd_ascii_normal: [u8; 53] = [
         'a','b','c','d','e','f','g','h','i','j','k','l','m',
         'n','o','p','q','r','s','t','u','v','w','x','y','z',
         '1','2','3','4','5','6','7','8','9','0',
-        0, 0, 0, 0, ' ',
+        0, 0, 0, 0, ' ',                // Enter, Esc, Backspace, Tab, Space
         '-','=','[',']','\\','#',';','\'','`',',','.','/'
     ]
 
@@ -740,12 +904,13 @@ code @at ? {
         'A','B','C','D','E','F','G','H','I','J','K','L','M',
         'N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
         '!','@','#','$','%','^','&','*','(',')',
-        0, 0, 0, 0, ' ',
+        0, 0, 0, 0, ' ',                // Enter, Esc, Backspace, Tab, Space
         '_','+','{','}','|','~',':','"','~','<','>','?'
     ]
 
+    // Numeric keypad KEY_KP_DIVIDE (0x54) .. KEY_KP_DOT (0x63): 16 entries
     @static kbd_keypad_ascii: [u8; 16] = [
-        '/','*','-','+',0,
+        '/','*','-','+',0,              // /, *, -, +, KP Enter
         '1','2','3','4','5','6','7','8','9','0','.'
     ]
 }

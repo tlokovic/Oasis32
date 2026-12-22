@@ -1,16 +1,37 @@
 // ============================================================================
 // Oasis32 BIOS -- Default 8x8 CP437 Bitmap Font & RAM Loader (`font.mw`)
 // ============================================================================
+// Public-domain IBM Code Page 437 (256 glyphs x 8 bytes = 2,048 bytes) stored
+// in XIP Flash in glyph-major order: font[char * 8 + row].
+//
+// Human-Editable Visual Format:
+//   Each `@bits "..###..."` row is written visually LEFT-TO-RIGHT using
+//   `#` (lit pixel) and `.` (dark pixel). At assemble time, `@bits` maps
+//   character 0 to bit 0 (LSB) and character 7 to bit 7 (MSB) -- Oasis32
+//   native HSTX LSB-left pixel order -- so Core 1 scanline compositing is a
+//   single zero-overhead bitwise OR with FRAMEBUF.
+//
+// References:
+//   - internal/docs/VideoArchitecture.md §2-§3
+//   - include/abi/memory_map.h (vram::font_ram = 0x2007B600, 2,048 B)
+// ============================================================================
 
 bios @import "bios.mw"
 @use bios::*
 
 code @at ? {
+    // ------------------------------------------------------------------------
+    // font_load_default(): Copy default CP437 8x8 Flash font into vram::font_ram
+    // ------------------------------------------------------------------------
     @asm_fn font_load_default() {
         la      a0, font_cp437_8x8
         j       font_load
     }
 
+    // ------------------------------------------------------------------------
+    // font_load(a0 = 4-byte-aligned 2,048 B font table):
+    //   Copies 2,048 bytes (512 words) from a0 into vram::font_ram.
+    // ------------------------------------------------------------------------
     @asm_fn font_load(src: *u32) {
         li      t0, vram::font_ram
         li      t1, vram::font_ram + @sizeof(vram::font_ram)
@@ -23,6 +44,9 @@ code @at ? {
         ret
     }
 
+    // ========================================================================
+    // IBM Code Page 437 8x8 Font Table (256 glyphs x 8 bytes = 2,048 bytes)
+    // ========================================================================
     @align 4
     font_cp437_8x8:
 

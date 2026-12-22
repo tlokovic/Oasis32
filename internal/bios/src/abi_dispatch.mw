@@ -1,6 +1,25 @@
 // ============================================================================
 // Oasis32 BIOS — Vectored mtvec Trap Table & ecall ABI Dispatcher
 // ============================================================================
+// Installs the RP2350 Hazard3 Vectored Mode (MODE=1) trap table in `mtvec_sec`
+// (256-byte aligned inside the first 4 KB of Flash, `bios_mw.mw`).
+//
+// Trap Routing (internal/docs/ExecutionModel.md §3 & §5):
+//   - BASE + 0x00 (Sync exceptions):
+//       * mcause == 11 (M-mode ecall) -> Resident BIOS ABI Dispatcher
+//         - Saves ra, mepc+4, mstatus on caller's stack (16-byte aligned)
+//         - Re-enables mstatus.MIE during service execution
+//         - Dispatches a7 in 0x0000-0x00FF (BIOS) or >= 0x0100 (OS hook)
+//         - Restores mstatus/mepc with MIE=0, returns via mret
+//       * Other mcause -> BIOS fault halt (reports fault over UART0)
+//   - BASE + 0x2C (Cause 11: MEIP / Xh3irq):
+//       * Core 0 peripheral IRQs (IRQ 34 / UART1_IRQ, IRQ 0 / TIMER0_IRQ_0;
+//         swaps sp <-> mscratch)
+//
+// References:
+//   - riscv-privileged.pdf §3.1.6-§3.1.12 (mstatus, mtvec, mepc, mcause)
+//   - internal/docs/ExecutionModel.md §3, §5
+// ============================================================================
 
 bios  @import "bios.mw"
 regs  @import "hw/rp2350_regs.mw"
@@ -20,42 +39,64 @@ text  @import "text.mw"
 @use regs::*
 @use ram::*
 
+// ============================================================================
+// 1. Vectored mtvec Table (256-byte aligned, uncompressed 4-byte entries)
+// ============================================================================
 mtvec_sec @at ? {
     @norvc {
         mtvec_table:
-            j   code::trap_sync_entry       // +0x00: Sync exceptions (ecall, faults)
-            j   code::trap_unhandled_irq    // +0x04: Cause 1
-            j   code::trap_unhandled_irq    // +0x08: Cause 2
+            j   code::trap_sync_entry       // +0x00: Synchronous exceptions (ecall, faults)
+            j   code::trap_unhandled_irq    // +0x04: Cause 1  (reserved)
+            j   code::trap_unhandled_irq    // +0x08: Cause 2  (reserved)
             j   code::trap_unhandled_irq    // +0x0C: Cause 3  (MSIP)
-            j   code::trap_unhandled_irq    // +0x10: Cause 4
-            j   code::trap_unhandled_irq    // +0x14: Cause 5
-            j   code::trap_unhandled_irq    // +0x18: Cause 6
+            j   code::trap_unhandled_irq    // +0x10: Cause 4  (reserved)
+            j   code::trap_unhandled_irq    // +0x14: Cause 5  (reserved)
+            j   code::trap_unhandled_irq    // +0x18: Cause 6  (reserved)
             j   code::trap_unhandled_irq    // +0x1C: Cause 7  (MTIP)
-            j   code::trap_unhandled_irq    // +0x20: Cause 8
-            j   code::trap_unhandled_irq    // +0x24: Cause 9
-            j   code::trap_unhandled_irq    // +0x28: Cause 10
-            j   code::trap_meip_entry       // +0x2C: Cause 11 (MEIP / Xh3irq)
+            j   code::trap_unhandled_irq    // +0x20: Cause 8  (reserved)
+            j   code::trap_unhandled_irq    // +0x24: Cause 9  (reserved)
+            j   code::trap_unhandled_irq    // +0x28: Cause 10 (reserved)
+            j   code::trap_meip_entry       // +0x2C: Cause 11 (MEIP / Hazard3 Xh3irq)
     }
 }
 
+// ============================================================================
+// 2. Synchronous Trap Entry & Resident BIOS ecall Dispatcher
+// ============================================================================
 code @at ? {
     trap_sync_entry:
         csrr    t0, mcause
         li      t1, MCAUSE_ECALL_M
         bne     t0, t1, trap_fault
 
+        // M-mode ecall: save caller ra, advanced mepc, and mstatus on caller stack
         addi    sp, sp, -16
         sw      ra, 12(sp)
         csrr    t0, mepc
-        addi    t0, t0, 4
+        addi    t0, t0, 4                   // Advance past 4-byte ecall instruction
         sw      t0, 8(sp)
         csrr    t1, mstatus
         sw      t1, 4(sp)
 
+        // Re-enable global interrupts so Core 0 IRQs stay live during BIOS calls
         csrsi   mstatus, MSTATUS_MIE_BIT
 
+        // Partition check: a7 >= OS_SVC_BASE (0x0100) -> OS extension hook
         li      t0, OS_SVC_BASE
         bgeu    a7, t0, ecall_os_extension
+
+        // --------------------------------------------------------------------
+        // Resident BIOS Service Dispatch (0x0000 - 0x00FF)
+        //   0x00-0x02: System Control Services (version, reboot, OS ecall hook)
+        //   0x10-0x15: Serial Console Services (UART0)
+        //   0x20-0x22: Video / VSYNC Services (Core 1 Video Coprocessor)
+        //   0x30-0x3F: Input Services (Keyboard & Mouse over UART1 CH9350)
+        //   0x40-0x45: Storage Services (SD Card over SPI0)
+        //   0x50:      Timer Services (TIMER0 1 us monotonic clock)
+        //   0x60:      Audio Services (Piezo Buzzer)
+        //   0x70-0x71: Status LED Services (Red/Green/Blue)
+        //   0x80-0x89: Text Console & Hardware Cursor Services (80x60 TEXT_BUF/ATTR)
+        // --------------------------------------------------------------------
 
         li      t0, SYS_VERSION
         beq     a7, t0, svc_sys_version
@@ -303,6 +344,7 @@ code @at ? {
         li      a0, ERR_UNSUPPORTED
 
     ecall_return:
+        // Mask MIE while restoring mepc/mstatus so an IRQ cannot clobber them
         csrci   mstatus, MSTATUS_MIE_BIT
         lw      t0, 8(sp)
         csrw    mepc, t0
@@ -312,7 +354,11 @@ code @at ? {
         addi    sp, sp, 16
         mret
 
+    // ========================================================================
+    // 3. Unhandled Synchronous Fault & Hardware IRQ Handlers
+    // ========================================================================
     trap_fault: {
+        // Switch to known-good Bank 8 BIOS stack in case faulting sp is corrupt
         li      sp, scratch8::core0_irq_stack::end
         csrr    s0, mcause
         csrr    s1, mepc
@@ -340,6 +386,8 @@ code @at ? {
         j       halt
     }
 
+    // trap_print_hex32(a0 = u32): prints 8 uppercase hex digits via uart0_write
+    // (called from fault handler; must stay direct MMIO and must not ecall)
     @asm_fn trap_print_hex32(val: u32) {
         addi    sp, sp, -16
         sw      ra, 12(sp)
@@ -369,6 +417,7 @@ code @at ? {
     }
 
     trap_meip_entry: {
+        // Switch onto disjoint Core 0 private IRQ stack (Bank 8 top via mscratch)
         csrrw   sp, mscratch, sp
         addi    sp, sp, -64
         sw      ra,  0(sp)
@@ -389,7 +438,7 @@ code @at ? {
         sw      a7, 60(sp)
 
     dispatch_loop:
-        csrr    t0, CSR_MEINEXT
+        csrr    t0, CSR_MEINEXT             // (irq_num << 2), or bit 31 = 1 if none
         bltz    t0, done
         li      t1, (IRQ_UART1 << 2)
         beq     t0, t1, uart1

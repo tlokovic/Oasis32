@@ -1,6 +1,22 @@
 // ============================================================================
 // Oasis32 BIOS — SD Card Block Driver (PL022 SPI0 + GP6 Card Detect) (`sd.mw`)
 // ============================================================================
+// Synchronous 512-byte LBA block driver with bounded TIMER0 timeouts.
+// All SPI0 / GPIO / SD protocol details remain private to the BIOS.
+//
+// Exposes:
+//   - sd_hw_init  ()             -> boot-time SPI0 + GP2..GP6 setup
+//   - sd_status   ()             -> DISK_STATUS_* bitmask (>= 0)
+//   - sd_init     ()             -> ERR_OK, ERR_NO_DEVICE, or ERR_IO
+//   - sd_read     (lba, dst)     -> ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
+//   - sd_write    (lba, src)     -> ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
+//   - sd_capacity ()             -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = sectors
+//
+// References:
+//   - sd-physical-layer-simplified-spec.pdf §5.3 (CSD, pp. 163-173),
+//     §7.2-§7.3 (SPI Mode Init & Commands, pp. 185-194)
+//   - rp2350-datasheet.pdf §12.3.5 (PL022 SPI0, p. 958)
+// ============================================================================
 
 bios   @import "bios.mw"
 dev    @import "devices.mw"
@@ -17,16 +33,21 @@ sd_csd @import "sd_csd.mw"
 @use cfg::*
 @use ram::*
 
-@const SD_CD_DEBOUNCE_US        = 50000
-@const SD_CMD0_TIMEOUT_US       = 250000
-@const SD_ACMD41_TIMEOUT_US     = 1000000
-@const SD_READ_TOKEN_TIMEOUT_US = 250000
-@const SD_WRITE_BUSY_TIMEOUT_US = 500000
-@const SD_FLAG_SDHC             = 1 << 2
+@const SD_CD_DEBOUNCE_US        = 50000         // 50 ms mechanical CD debounce
+@const SD_CMD0_TIMEOUT_US       = 250000        // 250 ms power-up + CMD0 retry
+@const SD_ACMD41_TIMEOUT_US     = 1000000       // 1.0 s card power-up timeout
+@const SD_READ_TOKEN_TIMEOUT_US = 250000        // 250 ms data token timeout
+@const SD_WRITE_BUSY_TIMEOUT_US = 500000        // 500 ms flash program timeout
+@const SD_FLAG_SDHC             = 1 << 2        // Private: 1 = SDHC/SDXC, 0 = SDSC
 
 code @at ? {
+    // ========================================================================
+    // Low-Level PL022 SPI0 & CS/CD Helpers
+    // ========================================================================
+
+    // sd_spi_set_speed(cr0 = SSPCR0, cpsr = SSPCPSR)
     @fn sd_spi_set_speed(cr0: u32, cpsr: u32) {
-        *u32_to_ptr(*u32, SPI0_BASE + SPI_SSPCR1_OFF) = 0;
+        *u32_to_ptr(*u32, SPI0_BASE + SPI_SSPCR1_OFF) = 0;  // Disable SSE while changing clock
         *u32_to_ptr(*u32, SPI0_BASE + SPI_SSPCPSR_OFF) = cpsr;
         *u32_to_ptr(*u32, SPI0_BASE + SPI_SSPCR0_OFF) = cr0;
         *u32_to_ptr(*u32, SPI0_BASE + SPI_SSPCR1_OFF) = SPI_CR1_ENABLE;
@@ -34,17 +55,18 @@ code @at ? {
         let sr: *u32 = u32_to_ptr(*u32, SPI0_BASE + SPI_SSPSR_OFF);
         let dr: *u32 = u32_to_ptr(*u32, SPI0_BASE + SPI_SSPDR_OFF);
         while (*sr & SPI_SR_RNE_BIT) != 0 {
-            let dummy: u32 = *dr;
+            let dummy: u32 = *dr;               // Drain any stale RX FIFO bytes
         }
     }
 
+    // sd_spi_xfer(tx) -> rx_byte
     @fn sd_spi_xfer(tx: u32) -> u32 {
         let sr: *u32 = u32_to_ptr(*u32, SPI0_BASE + SPI_SSPSR_OFF);
         let dr: *u32 = u32_to_ptr(*u32, SPI0_BASE + SPI_SSPDR_OFF);
-        while (*sr & SPI_SR_TNF_BIT) == 0 {
+        while (*sr & SPI_SR_TNF_BIT) == 0 {     // Wait for TX FIFO space
         }
         *dr = tx;
-        while (*sr & SPI_SR_RNE_BIT) == 0 {
+        while (*sr & SPI_SR_RNE_BIT) == 0 {     // Wait for RX byte
         }
         return *dr & 0xFF;
     }
@@ -55,17 +77,22 @@ code @at ? {
 
     @fn sd_deselect_and_clock() {
         *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_OUT_SET_OFF) = SIO_SD_CS_MASK;
-        sd_spi_xfer(0xFF);
+        sd_spi_xfer(0xFF);                      // 8 trailing clocks to release MISO
     }
 
+    // sd_is_card_present() -> 1 if debounced GP6 is seated, 0 if empty.
+    // Also checks IO_BANK0 INTR0.GPIO6_EDGE_HIGH (hardware rising-edge latch) so
+    // even a fast remove-and-reinsert between polls invalidates DISK_STATUS_READY.
     @fn sd_is_card_present() -> u32 {
+        // 1. Check hardware rising-edge latch on GP6 (any removal invalidates ready)
         let intr0: *u32 = u32_to_ptr(*u32, IO_BANK0_BASE + IO_BANK0_INTR0_OFF);
         if (*intr0 & IO_INTR0_GPIO6_EDGE_HIGH) != 0 {
-            *intr0 = IO_INTR0_GPIO6_EDGE_HIGH;
+            *intr0 = IO_INTR0_GPIO6_EDGE_HIGH;  // Write-1-to-clear latch
             dpram::misc_state::sd_flags = 0;
             dpram::misc_state::sd_sectors = 0;
         }
 
+        // 2. Sample raw GP6 (LOW = seated -> 1, HIGH = empty -> 0) and debounce 50 ms
         let gpio_in: u32 = *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_IN_OFF);
         let raw_present: u32 = 0;
         if (gpio_in & SIO_SD_CD_MASK) == 0 {
@@ -74,19 +101,20 @@ code @at ? {
 
         let now: u32 = *u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
         if raw_present != dpram::misc_state::sd_cd_last_raw {
-            dpram::misc_state::sd_cd_last_raw = raw_present;
+            dpram::misc_state::sd_cd_last_raw = raw_present;    // raw changed -> reset debounce timer
             dpram::misc_state::sd_cd_change_us = now;
             return dpram::misc_state::sd_cd_stable;
         }
 
         let stable: u32 = dpram::misc_state::sd_cd_stable;
         if raw_present == stable {
-            return stable;
+            return stable;                      // Already stable
         }
         if (now - dpram::misc_state::sd_cd_change_us) < SD_CD_DEBOUNCE_US {
-            return stable;
+            return stable;                      // Still within 50 ms debounce window
         }
 
+        // Commit new debounced state
         dpram::misc_state::sd_cd_stable = raw_present;
         if raw_present == 0 {
             dpram::misc_state::sd_flags = 0;
@@ -95,7 +123,9 @@ code @at ? {
         return raw_present;
     }
 
+    // sd_send_cmd(cmd, arg, crc) -> R1
     @fn sd_send_cmd(cmd: u32, arg: u32, crc: u32) -> u32 {
+        // Wait up to 64 bytes for card DO to idle high (0xFF)
         let i: u32 = 0;
         while i < 64 {
             if sd_spi_xfer(0xFF) == 0xFF {
@@ -104,13 +134,14 @@ code @at ? {
             i = i + 1;
         }
 
-        sd_spi_xfer((cmd & 0x3F) | 0x40);
-        sd_spi_xfer((arg >> 24) & 0xFF);
-        sd_spi_xfer((arg >> 16) & 0xFF);
-        sd_spi_xfer((arg >> 8) & 0xFF);
-        sd_spi_xfer(arg & 0xFF);
-        sd_spi_xfer(crc);
+        sd_spi_xfer((cmd & 0x3F) | 0x40);       // Byte 0: 01 + cmd_idx
+        sd_spi_xfer((arg >> 24) & 0xFF);        // Byte 1: arg[31:24]
+        sd_spi_xfer((arg >> 16) & 0xFF);        // Byte 2: arg[23:16]
+        sd_spi_xfer((arg >> 8) & 0xFF);         // Byte 3: arg[15:8]
+        sd_spi_xfer(arg & 0xFF);                // Byte 4: arg[7:0]
+        sd_spi_xfer(crc);                       // Byte 5: CRC
 
+        // Poll up to 16 bytes for R1 (bit 7 == 0)
         let r1: u32 = 0xFF;
         let p: u32 = 0;
         while p < 16 {
@@ -123,7 +154,9 @@ code @at ? {
         return r1;
     }
 
+    // sd_read_data_packet(dst, len) -> 1 (ok) / 0 (fail)
     @fn sd_read_data_packet(dst: *u8, len: u32) -> u32 {
+        // Bounded 250 ms wait for 0xFE start block token
         let timer_rawl: *u32 = u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
         let deadline: u32 = *timer_rawl + SD_READ_TOKEN_TIMEOUT_US;
         let tok: u32 = 0xFF;
@@ -145,23 +178,30 @@ code @at ? {
             dst[i] = trunc(u8, sd_spi_xfer(0xFF));
             i = i + 1;
         }
-        sd_spi_xfer(0xFF);
+        sd_spi_xfer(0xFF);                      // Discard CRC16
         sd_spi_xfer(0xFF);
         return 1;
     }
 
+    // ========================================================================
+    // Boot-Time Hardware Initialization: sd_hw_init()
+    // ========================================================================
     @fn sd_hw_init() {
+        // 1. Configure SPI0 for 393.75 kHz Motorola SPI Mode 0, 8-bit
         sd_spi_set_speed(CFG_SPI_CR0_INIT_394K, CFG_SPI_CPSR_INIT_394K);
 
+        // 2. IO_BANK0: GP2/3/4 = SPI0 (F1), GP5/6 = SIO (F5)
         *u32_to_ptr(*u32, IO_BANK0_BASE + IO_SD_SCK_CTRL_OFF) = IO_FUNCSEL_SPI;
         *u32_to_ptr(*u32, IO_BANK0_BASE + IO_SD_MOSI_CTRL_OFF) = IO_FUNCSEL_SPI;
         *u32_to_ptr(*u32, IO_BANK0_BASE + IO_SD_MISO_CTRL_OFF) = IO_FUNCSEL_SPI;
         *u32_to_ptr(*u32, IO_BANK0_BASE + IO_SD_CS_CTRL_OFF) = IO_FUNCSEL_SIO;
         *u32_to_ptr(*u32, IO_BANK0_BASE + IO_SD_CD_CTRL_OFF) = IO_FUNCSEL_SIO;
 
+        // 3. SIO: GP5 (CSn) output HIGH; GP6 (CD) input
         *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_OUT_SET_OFF) = SIO_SD_CS_MASK;
         *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_OE_SET_OFF) = SIO_SD_CS_MASK;
 
+        // 4. PADS_BANK0: clear ISO/OD on GP2/3/5; set IE+PUE (clear ISO/PDE) on GP4/6
         let clr: u32 = PADS_BANK0_BASE + ATOMIC_CLR;
         *u32_to_ptr(*u32, clr + PADS_SD_SCK_OFF) = PADS_ISO_BIT | PADS_OD_BIT;
         *u32_to_ptr(*u32, clr + PADS_SD_MOSI_OFF) = PADS_ISO_BIT | PADS_OD_BIT;
@@ -170,9 +210,10 @@ code @at ? {
         *u32_to_ptr(*u32, clr + PADS_SD_CD_OFF) = PADS_ISO_BIT | PADS_PDE_BIT;
 
         let set_base: u32 = PADS_BANK0_BASE + ATOMIC_SET;
-        *u32_to_ptr(*u32, set_base + PADS_SD_MISO_OFF) = PADS_IE_BIT | PADS_PUE_BIT;
-        *u32_to_ptr(*u32, set_base + PADS_SD_CD_OFF) = PADS_IE_BIT | PADS_PUE_BIT;
+        *u32_to_ptr(*u32, set_base + PADS_SD_MISO_OFF) = PADS_IE_BIT | PADS_PUE_BIT;   // Pull-up on MISO (GP4)
+        *u32_to_ptr(*u32, set_base + PADS_SD_CD_OFF) = PADS_IE_BIT | PADS_PUE_BIT;     // Pull-up on CD (GP6, active LOW)
 
+        // 5. Wait 100 us for GP6 pull-up to settle, then snapshot initial CD state
         let timer_rawl: *u32 = u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
         let t0: u32 = *timer_rawl;
         let now: u32 = t0;
@@ -181,7 +222,7 @@ code @at ? {
         }
 
         let gpio_in: u32 = *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_IN_OFF);
-        let present: u32 = 0;
+        let present: u32 = 0;                   // 1 if seated at boot, 0 if empty
         if (gpio_in & SIO_SD_CD_MASK) == 0 {
             present = 1;
         }
@@ -189,37 +230,54 @@ code @at ? {
         dpram::misc_state::sd_cd_last_raw = present;
         dpram::misc_state::sd_cd_change_us = now;
 
+        // Clear any power-on GP6 rising-edge latch
         *u32_to_ptr(*u32, IO_BANK0_BASE + IO_BANK0_INTR0_OFF) = IO_INTR0_GPIO6_EDGE_HIGH;
     }
 
+    // ========================================================================
+    // Public BIOS ABI Service Implementations (BIOS_BLK_DISK, 0x40-0x44)
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // sd_status() -> DISK_STATUS_* bitmask (>= 0)
+    // ------------------------------------------------------------------------
     @fn sd_status() -> u32 {
         if sd_is_card_present() == 0 {
             return 0;
         }
+        // mask out private SD_FLAG_SDHC
         return (dpram::misc_state::sd_flags & DISK_STATUS_READY) | DISK_STATUS_PRESENT;
     }
 
+    // ------------------------------------------------------------------------
+    // sd_init() -> ERR_OK (0), ERR_NO_DEVICE (-6), or ERR_IO (-5)
+    // ------------------------------------------------------------------------
     @fn sd_init() -> i32 {
+        // 1. Verify card is physically seated (raw GP6 check; CMD0 loop handles settle)
         let gpio_in: u32 = *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_IN_OFF);
         if (gpio_in & SIO_SD_CD_MASK) != 0 {
             return ERR_NO_DEVICE;
         }
 
+        // Reset cached driver state and clear GP6 rising-edge latch
         dpram::misc_state::sd_flags = 0;
         dpram::misc_state::sd_sectors = 0;
         *u32_to_ptr(*u32, IO_BANK0_BASE + IO_BANK0_INTR0_OFF) = IO_INTR0_GPIO6_EDGE_HIGH;
 
+        // 2. Drop SPI0 to 393.75 kHz and retry (80 dummy clocks + CMD0) up to 250 ms
+        //    so a freshly inserted card cleanly rides out its power-up reset.
         sd_spi_set_speed(CFG_SPI_CR0_INIT_394K, CFG_SPI_CPSR_INIT_394K);
 
         let timer_rawl: *u32 = u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
         let cmd0_deadline: u32 = *timer_rawl + SD_CMD0_TIMEOUT_US;
         loop {
-            *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_OUT_SET_OFF) = SIO_SD_CS_MASK;
-            let d: u32 = 0;
+            *u32_to_ptr(*u32, SIO_BASE + SIO_GPIO_OUT_SET_OFF) = SIO_SD_CS_MASK;    // CS HIGH
+            let d: u32 = 0;                     // 80 dummy clocks (10 bytes)
             while d < 10 {
                 sd_spi_xfer(0xFF);
                 d = d + 1;
             }
+            // CMD0 (GO_IDLE_STATE, CRC=0x95) -> expect R1 = 0x01
             sd_cs_select();
             let r1: u32 = sd_send_cmd(0, 0, 0x95);
             sd_deselect_and_clock();
@@ -231,7 +289,7 @@ code @at ? {
             }
         }
 
-        // CMD8: voltage check (v2.0 vs v1.x)
+        // 3. CMD8 (SEND_IF_COND, 0x1AA, CRC=0x87) -> is_v2 (1 or 0)
         sd_cs_select();
         let r8: u32 = sd_send_cmd(8, 0x1AA, 0x87);
         let check_pat: u32 = 0;
@@ -239,7 +297,7 @@ code @at ? {
             sd_spi_xfer(0xFF);
             sd_spi_xfer(0xFF);
             sd_spi_xfer(0xFF);
-            check_pat = sd_spi_xfer(0xFF);
+            check_pat = sd_spi_xfer(0xFF);      // Echo check byte (expect 0xAA)
         }
         sd_deselect_and_clock();
 
@@ -248,26 +306,26 @@ code @at ? {
             if check_pat != 0xAA {
                 return ERR_IO;
             }
-            is_v2 = 1;
-        } else if r8 != 0x05 {
+            is_v2 = 1;                          // SD v2.0
+        } else if r8 != 0x05 {                  // 0x05 = Legacy SD v1.x
             return ERR_IO;
         }
 
-        // ACMD41: wait for card ready
+        // 4. ACMD41 polling loop with bounded 1.0 s timeout
         let acmd_deadline: u32 = *timer_rawl + SD_ACMD41_TIMEOUT_US;
         let acmd_arg: u32 = 0;
         if is_v2 != 0 {
-            acmd_arg = 0x4000_0000;
+            acmd_arg = 0x4000_0000;             // HCS = 1 for SD v2.0
         }
         loop {
             sd_cs_select();
-            sd_send_cmd(55, 0, 0xFF);
+            sd_send_cmd(55, 0, 0xFF);           // CMD55
             sd_deselect_and_clock();
 
             sd_cs_select();
-            let r41: u32 = sd_send_cmd(41, acmd_arg, 0xFF);
+            let r41: u32 = sd_send_cmd(41, acmd_arg, 0xFF); // ACMD41
             sd_deselect_and_clock();
-            if r41 == 0 {
+            if r41 == 0 {                       // R1 == 0x00 -> Ready!
                 break;
             }
             if bitcast(i32, *timer_rawl - acmd_deadline) >= 0 {
@@ -275,12 +333,12 @@ code @at ? {
             }
         }
 
-        // CMD58: read OCR to check CCS (SDHC/SDXC block addressing)
+        // 5. CMD58 (READ_OCR) -> inspect CCS bit (OCR[0] bit 6)
         sd_cs_select();
         let r58: u32 = sd_send_cmd(58, 0, 0xFF);
         let ocr0: u32 = 0;
         if r58 == 0 {
-            ocr0 = sd_spi_xfer(0xFF);
+            ocr0 = sd_spi_xfer(0xFF);           // OCR[0]
             sd_spi_xfer(0xFF);
             sd_spi_xfer(0xFF);
             sd_spi_xfer(0xFF);
@@ -290,11 +348,13 @@ code @at ? {
             return ERR_IO;
         }
 
+        // is_sdhc = is_v2 && (OCR[0] & 0x40)
         let is_sdhc: u32 = 0;
         if is_v2 != 0 && (ocr0 & 0x40) != 0 {
             is_sdhc = 1;
         }
 
+        // If SDSC (!is_sdhc), force 512-byte block length via CMD16
         if is_sdhc == 0 {
             sd_cs_select();
             let r16: u32 = sd_send_cmd(16, DISK_SECTOR_SIZE, 0xFF);
@@ -304,11 +364,12 @@ code @at ? {
             }
         }
 
+        // 6. Switch SPI0 to 12.60 MHz for data transfers
         sd_spi_set_speed(CFG_SPI_CR0_RUN_12M6, CFG_SPI_CPSR_RUN_12M6);
 
-        // CMD9: read 16-byte CSD and parse sector capacity
+        // 7. CMD9 (SEND_CSD): read 16-byte CSD and parse sector capacity (sd_csd.mw)
         let csd_buf: [u8; 16];
-        let sectors: u32 = 0;
+        let sectors: u32 = 0;                   // sectors = 0 if CSD unavailable
         sd_cs_select();
         let r9: u32 = sd_send_cmd(9, 0, 0xFF);
         if r9 == 0 {
@@ -321,6 +382,7 @@ code @at ? {
             sd_deselect_and_clock();
         }
 
+        // 8. Commit initialized state to USB DPRAM
         dpram::misc_state::sd_sectors = sectors;
         let flags: u32 = DISK_STATUS_READY;
         if is_sdhc != 0 {
@@ -333,6 +395,9 @@ code @at ? {
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // sd_read(lba, dst) -> ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
+    // ------------------------------------------------------------------------
     @fn sd_read(lba: u32, dst: *u8) -> i32 {
         if sd_is_card_present() == 0 {
             return ERR_NO_DEVICE;
@@ -342,22 +407,25 @@ code @at ? {
             return ERR_NO_DEVICE;
         }
 
+        // Validate [dst, dst + 512) inside Public RAM (User SRAM + Video RAM)
         let dst_addr: u32 = ptr_to_u32(dst);
         if dst_addr < user_ram::start || dst_addr > (vram::end - DISK_SECTOR_SIZE) {
             return ERR_INVALID_ARG;
         }
+        // Validate lba < physical sectors when known
         let sectors: u32 = dpram::misc_state::sd_sectors;
         if sectors != 0 && lba >= sectors {
             return ERR_INVALID_ARG;
         }
 
+        // Convert LBA to byte address for SDSC cards
         let addr: u32 = lba;
         if (flags & SD_FLAG_SDHC) == 0 {
             addr = lba << 9;
         }
 
         sd_cs_select();
-        if sd_send_cmd(17, addr, 0xFF) != 0 {
+        if sd_send_cmd(17, addr, 0xFF) != 0 {   // CMD17 (READ_SINGLE_BLOCK)
             sd_deselect_and_clock();
             return ERR_IO;
         }
@@ -369,6 +437,9 @@ code @at ? {
         return ERR_OK;
     }
 
+    // ------------------------------------------------------------------------
+    // sd_write(lba, src) -> ERR_OK / ERR_NO_DEVICE / ERR_INVALID_ARG / ERR_IO
+    // ------------------------------------------------------------------------
     @fn sd_write(lba: u32, src: *u8) -> i32 {
         if sd_is_card_present() == 0 {
             return ERR_NO_DEVICE;
@@ -378,45 +449,52 @@ code @at ? {
             return ERR_NO_DEVICE;
         }
 
+        // Validate [src, src + 512) inside Public RAM (User SRAM + Video RAM)
         let src_addr: u32 = ptr_to_u32(src);
         if src_addr < user_ram::start || src_addr > (vram::end - DISK_SECTOR_SIZE) {
             return ERR_INVALID_ARG;
         }
+        // Validate lba < physical sectors when known
         let sectors: u32 = dpram::misc_state::sd_sectors;
         if sectors != 0 && lba >= sectors {
             return ERR_INVALID_ARG;
         }
 
+        // Convert LBA to byte address for SDSC cards
         let addr: u32 = lba;
         if (flags & SD_FLAG_SDHC) == 0 {
             addr = lba << 9;
         }
 
         sd_cs_select();
-        if sd_send_cmd(24, addr, 0xFF) != 0 {
+        if sd_send_cmd(24, addr, 0xFF) != 0 {   // CMD24 (WRITE_BLOCK)
             sd_deselect_and_clock();
             return ERR_IO;
         }
 
+        // 1-byte gap + 0xFE Start Block Token
         sd_spi_xfer(0xFF);
         sd_spi_xfer(0xFE);
+        // Stream 512 bytes from caller's src buffer
         let i: u32 = 0;
         while i < DISK_SECTOR_SIZE {
             sd_spi_xfer(zext(u32, src[i]));
             i = i + 1;
         }
+        // 2 dummy CRC16 bytes + read data response token
         sd_spi_xfer(0xFF);
         sd_spi_xfer(0xFF);
         let resp: u32 = sd_spi_xfer(0xFF);
-        if (resp & 0x1F) != 0x05 {
+        if (resp & 0x1F) != 0x05 {              // 0b00101 = Data Accepted
             sd_deselect_and_clock();
             return ERR_IO;
         }
 
+        // Poll card busy (DO == 0x00) with bounded 500 ms timeout
         let timer_rawl: *u32 = u32_to_ptr(*u32, TIMER0_BASE + TIMER_RAWL_OFF);
         let deadline: u32 = *timer_rawl + SD_WRITE_BUSY_TIMEOUT_US;
         loop {
-            if sd_spi_xfer(0xFF) != 0 {
+            if sd_spi_xfer(0xFF) != 0 {         // Non-zero -> programming complete
                 sd_deselect_and_clock();
                 return ERR_OK;
             }
@@ -427,6 +505,9 @@ code @at ? {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // sd_capacity() -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = total 512-byte sectors
+    // ------------------------------------------------------------------------
     // Multi-register ABI return: a0 = ERR_OK, a1 = sectors
     sd_capacity: {
         addi    sp, sp, -16

@@ -1,47 +1,73 @@
 // ============================================================================
 // Oasis32 BIOS Private — Scratchpad SRAM & USB DPRAM Layout (Virtual Scopes)
 // ============================================================================
+// PRIVATE TO internal/bios/ — NEVER exposed to disks/ or docs/ProgrammersReference.md.
+//
+// All BIOS-private stacks, scanline buffers, and driver state live strictly in
+// Scratchpad Banks 8-9 (8 KB) and USB DPRAM (4 KB), leaving 100% of Main SRAM
+// (512 KB) user-facing.
+//
 // Mirrors `internal/bios/include/bios_ram.h`.
 // Resolved virtual scopes emit zero bytes and verify non-overlap / containment.
 // `@static` fields provide typed lvalues in Midway Plus `@fn` and raw address
 // labels in Midway Core assembly.
+//
+// Reference: internal/docs/MemoryMap.md §2.2-§2.3
+// ============================================================================
 
+// --- Scratchpad Bank 8 (4 KB, non-striped): Core 0 BIOS Boot & IRQ Stacks ---
+//   - 0x2008_0000-0x2008_0BFF (3 KB): Core 0 foreground BIOS/boot-menu stack
+//     (`core0_stack::end` = 0x2008_0C00 loaded into sp at boot)
+//   - 0x2008_0C00-0x2008_0FFF (1 KB): Core 0 private IRQ stack
+//     (`core0_irq_stack::end` = 0x2008_1000 loaded into mscratch for IRQs)
+// Keeping these disjoint ensures Core 0 IRQs never clobber foreground BIOS
+// frames (e.g. hardware_demo / boot menu) before a disk image runs.
 scratch8 @at 0x2008_0000..0x2008_1000 {
     core0_stack @at 0x2008_0000..0x2008_0C00 {}
     core0_irq_stack @at 0x2008_0C00..0x2008_1000 {}
 }
 
+// --- Scratchpad Bank 9 (4 KB, non-striped): Core 1 Video Coprocessor ---
 scratch9 @at 0x2008_1000..0x2008_2000 {
-    line_a:     @fill 80, 0
-    line_b:     @fill 80, 0
-    cmd_list:   @fill 352, 0
-    oam_latch:  @fill 128, 0
+    line_a:     @fill 80, 0                     // 80 B ping-pong scanline A
+    line_b:     @fill 80, 0                     // 80 B ping-pong scanline B
+    cmd_list:   @fill 352, 0                    // 352 B HSTX DMA cmd lists & state
+    oam_latch:  @fill 128, 0                    // 128 B frame-latched OAM copy
+    // 3,456 B Core 1 stack (floor = 0x2008_1280, initial sp = core1_stack::end = 0x2008_2000)
     core1_stack @at 0x2008_1280..0x2008_2000 {}
 }
 
+// --- USB DPRAM (4 KB, data-only): BIOS-Private Driver State & Buffers ---
+// Requires deasserting RESET_BIT_USBCTRL before access (USB stays disabled).
 dpram @at 0x5010_0000..0x5010_1000 {
+    // 512 B LBA staging buffer
     sd_sector_buf @at 0x5010_0000..0x5010_0200 {}
+    // 512 B CH9350 parser & queues
     hid_state @at 0x5010_0200..0x5010_0400 {}
+    // 256 B UART0 RX ring & state (named slots match bios::SerialStats layout)
     uart0_state @at 0x5010_0400..0x5010_0500 {
-        @static rx_bytes:    u32
-        @static tx_bytes:    u32
-        @static err_overrun: u32
-        @static err_framing: u32
-        @static err_break:   u32
-        @static oaxf_retry:  u32
+        @static rx_bytes:    u32                // total RX bytes
+        @static tx_bytes:    u32                // total TX bytes
+        @static err_overrun: u32                // PL011 OE count
+        @static err_framing: u32                // PL011 FE count
+        @static err_break:   u32                // PL011 BE count
+        @static oaxf_retry:  u32                // BIOS OAXF retries
     }
+    // 64 B Core 1 -> Core 0 sync
     video_sync @at 0x5010_0500..0x5010_0540 {
-        @static vsync_count:   u32
-        @static cursor_state:  u32
-        @static text_attr_cur: u32
+        @static vsync_count:   u32              // monotonic frame count
+        @static cursor_state:  u32              // [blink:8|vis:8|row:8|col:8]
+        @static text_attr_cur: u32              // current TEXT_ATTR_* byte
     }
+    // 192 B OS ecall ptr, SD/LED/piezo state
     misc_state @at 0x5010_0540..0x5010_0600 {
-        @static os_ecall_handler: u32
-        @static sd_flags:         u32
-        @static sd_sectors:       u32
-        @static sd_cd_stable:     u32
-        @static sd_cd_last_raw:   u32
-        @static sd_cd_change_us:  u32
+        @static os_ecall_handler: u32           // fn ptr (0 = none)
+        @static sd_flags:         u32           // DISK_STATUS_READY | SD_FLAG_SDHC
+        @static sd_sectors:       u32           // total 512-B sectors
+        @static sd_cd_stable:     u32           // debounced CD (0/1)
+        @static sd_cd_last_raw:   u32           // last raw CD (0/1)
+        @static sd_cd_change_us:  u32           // last raw CD edge us
     }
+    // 2,560 B unallocated headroom
     free_headroom @at 0x5010_0600..0x5010_1000 {}
 }

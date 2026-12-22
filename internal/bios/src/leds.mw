@@ -1,6 +1,14 @@
 // ============================================================================
 // Oasis32 BIOS — Status LED Driver (SIO GP26=Red, GP27=Green, GP28=Blue)
 // ============================================================================
+// Exposes the two LED primitives matching LED_* ABI:
+//   - led_write (a0=idx, a1=state) -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+//   - led_read  (a0=idx)           -> a0 = 0|1        or ERR_INVALID_ARG (-2)
+//
+// References:
+//   - rp2350-datasheet.pdf §3.1.11 (SIO), Table 17, pp. 49-51
+//   - rp2350-datasheet.pdf §9.11.1 (IO_BANK0), §9.11.3 (PADS_BANK0)
+// ============================================================================
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
@@ -13,11 +21,14 @@ pins @import "hw/oasis32_pins.mw"
 @use pins::*
 
 code @at ? {
+    // ------------------------------------------------------------------------
+    // leds_init(): Configure GP26 (Red), GP27 (Green), GP28 (Blue) as SIO outputs
+    // ------------------------------------------------------------------------
     @asm_fn leds_init() {
         li      t0, SIO_BASE
         li      t1, SIO_LED_ALL_MASK
-        sw      t1, SIO_GPIO_OUT_CLR_OFF(t0)
-        sw      t1, SIO_GPIO_OE_SET_OFF(t0)
+        sw      t1, SIO_GPIO_OUT_CLR_OFF(t0)    // Start all LEDs OFF
+        sw      t1, SIO_GPIO_OE_SET_OFF(t0)     // Enable SIO output drivers
 
         li      t0, IO_BANK0_BASE
         li      t1, IO_FUNCSEL_SIO
@@ -33,11 +44,14 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // led_write(a0 = idx [0..2], a1 = state [0=off, nonzero=on]) -> a0 = ERR_*
+    // ------------------------------------------------------------------------
     @asm_fn led_write(led_id: u32, state: u32) -> i32 {
         li      t0, LED_COUNT
         bgeu    a0, t0, inval
 
-        addi    t0, a0, 26
+        addi    t0, a0, 26                      // GP26=Red, GP27=Green, GP28=Blue
         li      t1, 1
         sll     t1, t1, t0
         li      t2, SIO_BASE
@@ -54,6 +68,9 @@ code @at ? {
         ret
     }
 
+    // ------------------------------------------------------------------------
+    // led_read(a0 = idx [0..2]) -> a0 = 0|1 or ERR_INVALID_ARG (-2)
+    // ------------------------------------------------------------------------
     @asm_fn led_read(led_id: u32) -> i32 {
         li      t0, LED_COUNT
         bgeu    a0, t0, inval

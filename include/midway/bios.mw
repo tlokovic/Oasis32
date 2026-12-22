@@ -1,36 +1,50 @@
 // ============================================================================
 // Oasis32 Public ABI — Memory Map & Resident BIOS ecall Constants (`bios.mw`)
 // ============================================================================
-// Mirrors `include/abi/memory_map.h` and `include/abi/bios_abi.h`.
+// Single source of truth for all public SRAM, Video Memory, and Resident BIOS
+// ecall constants in Midway (mirrors `include/abi/memory_map.h` and
+// `include/abi/bios_abi.h`).
+//
 // Uses unemitted `@at` virtual scopes + typed `@static`/`@struct` definitions
-// as the single source of truth for User RAM and Public VRAM extents.
+// for User RAM and Public VRAM extents.
+//
+// Calling Convention (RISC-V ILP32):
+//   - Invoke via `ecall`
+//   - a7 (x17)      : Service ID (0x0000-0x00FF = BIOS, 0x0100+ = OS extension)
+//   - a0-a5 (x10-15): Arguments (up to 6 word-sized inputs)
+//   - a0 (x10)      : Return value (>= 0 on success, < 0 on error)
+//   - Preserved     : s0-s11, sp, gp, tp, ra
+//
+// Reference: docs/ProgrammersReference.md §2, §4 & §6,
+//            internal/docs/MemoryMap.md §2.1, internal/docs/ExecutionModel.md §5
+// ============================================================================
 
 // --- Public Hardware & ABI Structs ---
 @struct VideoCtrl {
-    flags:    u32,
-    reserved: [u32; 15],
+    flags:    u32,              // VIDEO_CTRL_* bitmask (LATCH_OAM, layer disables)
+    reserved: [u32; 15],        // Future scroll/cursor fields (64 B total)
 }
 
 @struct SpriteOam {
-    x:        i16,
-    y:        i16,
-    pat:      u8,
-    flags:    u8,
+    x:        i16,              // Screen X (-15..639)
+    y:        i16,              // Screen Y (-15..479)
+    pat:      u8,               // Pattern index (0..110)
+    flags:    u8,               // SPRITE_FLAG_* & SPRITE_BLEND_* bits
     reserved: u16,
 }
 
 @struct SpritePat {
-    pixels: [u8; 32],
-    mask:   [u8; 32],
+    pixels: [u8; 32],           // 16x16 1 bpp pixel plane (32 bytes)
+    mask:   [u8; 32],           // 16x16 1 bpp mask plane (32 bytes)
 }
 
 @struct SerialStats {
-    rx_bytes:     u32,
-    tx_bytes:     u32,
-    rx_overrun:   u32,
-    rx_framing:   u32,
-    rx_break:     u32,
-    boot_retries: u32,
+    rx_bytes:     u32,          // Total RX bytes
+    tx_bytes:     u32,          // Total TX bytes
+    rx_overrun:   u32,          // PL011 overrun error count
+    rx_framing:   u32,          // PL011 framing error count
+    rx_break:     u32,          // PL011 break error count
+    boot_retries: u32,          // BIOS OAXF boot retries
 }
 
 @assert @sizeof(VideoCtrl) == 64,   "VideoCtrl must be 64 bytes"
@@ -38,26 +52,41 @@
 @assert @sizeof(SpritePat) == 64,   "SpritePat must be 64 bytes"
 @assert @sizeof(SerialStats) == 24, "SerialStats must be 24 bytes"
 
-// --- Contiguous User SRAM (456 KB: 0x2000_0000..0x2007_2000) ---
-// `user_ram::start` = load base, `user_ram::end` = stack top, `user_ram::size` = 456 KB
+// --- Contiguous User SRAM (456 KB = 466,944 bytes: 0x2000_0000..0x2007_2000) ---
+// User programs (disk images) are loaded and executed inside this window.
+// `user_ram::start` = load base, `user_ram::end` = stack top (16-byte aligned
+// per the RISC-V ILP32 psABI, growing downward into User SRAM),
+// `user_ram::size` = 456 KB.
 user_ram @at 0x2000_0000..0x2007_2000 {}
 
-// --- Public Video Memory Block (56 KB: 0x2007_2000..0x2008_0000) ---
+// --- Public Video Memory Block (56 KB = 57,344 bytes: 0x2007_2000..0x2008_0000) ---
+// Directly readable/writable by user programs; continuously scanned and
+// composited by the Video Coprocessor (no mode switching).
 vram @at 0x2007_2000..0x2008_0000 {
-    @static framebuf:   [u8; 38400]         // 640x480 @ 1bpp (0x9600)
-    @static font_ram:   [u8; 2048]          // 256 x 8B glyphs (0x0800)
-    @static text_buf:   [u8; 4800]          // 80x60 CP437 cells (0x12C0)
-    @static text_attr:  [u8; 4800]          // 80x60 attribute bytes (0x12C0)
-    @static ctrl:       VideoCtrl           // 64 B control block (0x0040)
-    @static sprite_oam: [SpriteOam; 16]     // 16 x 8B OAM slots (0x0080)
-    @static sprite_pat: [SpritePat; 111]    // 111 x 64B 16x16 patterns (0x1BC0)
+    // 640x480 @ 1 bpp monochrome framebuffer (80 bytes/scanline x 480 lines = 38,400 B / 0x9600)
+    @static framebuf:   [u8; 38400]
+    // 256 glyphs x 8 bytes, glyph-major: FONT_RAM[ch * 8 + row] (glyph 0 = empty; 2,048 B / 0x0800)
+    @static font_ram:   [u8; 2048]
+    // 80x60 character overlay grid: TEXT_BUF[row * 80 + col] (OR-composited; 4,800 B / 0x12C0)
+    @static text_buf:   [u8; 4800]
+    // 80x60 per-cell text attributes: TEXT_ATTR[row * 80 + col] (bit 0 = reverse; 4,800 B / 0x12C0)
+    @static text_attr:  [u8; 4800]
+    // Public video control/status block (LATCH_OAM, future scroll/cursor fields; 64 B / 0x0040)
+    @static ctrl:       VideoCtrl
+    // 16 simultaneous hardware sprite slots (8 bytes each; slot 0 = mouse cursor; 128 B / 0x0080)
+    @static sprite_oam: [SpriteOam; 16]
+    // 111 masked 16x16 2-plane sprite patterns (64 bytes each: 32 B px + 32 B mask; 7,104 B / 0x1BC0)
+    @static sprite_pat: [SpritePat; 111]
 }
 
-// --- Service ID Partitions & Error Codes ---
+// --- Service ID Partitions ---
+// Subsystem Service ID blocks are partitioned into 16 IDs per subsystem
+// (high nibble = subsystem).
 @const BIOS_SVC_MIN         = 0x0000
 @const BIOS_SVC_MAX         = 0x00FF
 @const OS_SVC_BASE          = 0x0100
 
+// --- Standardized Signed Error Codes (returned in a0 when a0 < 0) ---
 @const ERR_OK               = 0
 @const ERR_UNSUPPORTED      = -1
 @const ERR_INVALID_ARG      = -2
@@ -66,12 +95,27 @@ vram @at 0x2007_2000..0x2008_0000 {
 @const ERR_IO               = -5
 @const ERR_NO_DEVICE        = -6
 
-// --- 0x00-0x0F: System Control ---
+// --- 0x00-0x0F: System Control Services ---
+//   SYS_VERSION              ()           -> a0 = (maj<<16)|(min<<8)|pat
+//   SYS_REBOOT               ()           -> does not return (full reset)
+//   SYS_SET_OS_ECALL_HANDLER (a0=fn_ptr)  -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+//     Registers (or clears with 0) the OS syscall dispatcher for a7 >= 0x0100.
+//     Non-zero fn_ptr must be 2-byte aligned inside User SRAM.
 @const SYS_VERSION                  = 0x00
 @const SYS_REBOOT                   = 0x01
 @const SYS_SET_OS_ECALL_HANDLER     = 0x02
 
-// --- 0x10-0x1F: Serial Console ---
+// --- 0x10-0x1F: Serial Console Services (fixed 8N1, no flow control) ---
+//   SERIAL_BAUD        : Authoritative host serial baud rate (bps),
+//                        shared by BIOS and host OAXF tools.
+//   SERIAL_READ        ()        -> a0 = byte (0..255) [blocking]
+//   SERIAL_TRY_READ    ()        -> a0 = byte (0..255) or ERR_EMPTY (-3)
+//   SERIAL_WRITE       (a0=byte) -> a0 = ERR_OK (0)    [blocking]
+//   SERIAL_TRY_WRITE   (a0=byte) -> a0 = ERR_OK (0)    or ERR_BUSY (-4)
+//   SERIAL_GET_STATS   (a0=dst)  -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+//     Writes 24 bytes (SerialStats: 6 x u32) to 4-byte-aligned dst in Public
+//     RAM: rx_bytes, tx_bytes, rx_overrun, rx_framing, rx_break, boot_retries.
+//   SERIAL_RESET_STATS ()        -> a0 = ERR_OK (0) (zeroes all 6 counts)
 @const SERIAL_BAUD                  = 921600
 @const SERIAL_READ                  = 0x10
 @const SERIAL_TRY_READ              = 0x11
@@ -80,12 +124,31 @@ vram @at 0x2007_2000..0x2008_0000 {
 @const SERIAL_GET_STATS             = 0x14
 @const SERIAL_RESET_STATS           = 0x15
 
-// --- 0x20-0x2F: Video / VSYNC ---
+// --- 0x20-0x2F: Video / VSYNC Services (Core 1 Video Coprocessor) ---
+//   VIDEO_FRAME_COUNT () -> a0 = u32 monotonic VSYNC frame counter
+//   VIDEO_WAIT_VSYNC  () -> a0 = u32 new VSYNC frame counter [blocking]
+//   VIDEO_RESET_FONT  () -> a0 = ERR_OK (0) (reloads default CP437 8x8 font)
 @const VIDEO_FRAME_COUNT            = 0x20
 @const VIDEO_WAIT_VSYNC             = 0x21
 @const VIDEO_RESET_FONT             = 0x22
 
-// --- 0x30-0x3F: Input (Keyboard & Mouse) ---
+// --- 0x30-0x3F: Input Services — Keyboard & Mouse ---
+// Keyboard:
+//   KEYBOARD_READ         ()           -> a0 = key_event [blocking]
+//   KEYBOARD_TRY_READ     ()           -> a0 = key_event or ERR_EMPTY (-3)
+//   KEYBOARD_FLUSH        ()           -> a0 = ERR_OK (0)
+//   KEYBOARD_STATE        (a0=dst_ptr) -> a0 = count (0..6) or ERR_INVALID_ARG,
+//                                         a1 = modifiers (KEY_MOD_* mask)
+//     Writes count active keycodes to dst_ptr[0..count-1], zero-padded to 8 B.
+//   KEYBOARD_KEYCODE_TO_ASCII (a0=keycode, a1=modifiers)
+//                                      -> a0 = printable ASCII (0x20..0x7E) or 0
+//     Translates an Oasis32 keycode (`include/midway/keycodes.mw`) and modifier
+//     mask to its printable ASCII character, or 0 if non-printable.
+//   KEYBOARD_SET_REPEAT   (a0=delay_ms, a1=rate_ms)
+//                                      -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+//     Sets typematic repeat delay & interval (0..65535 ms; 0 disables repeat).
+//     Boot default: delay=500 ms, rate=50 ms. Repeat events set KEY_EVENT_REPEAT_BIT.
+//   KEYBOARD_GET_REPEAT   ()           -> a0 = delay_ms, a1 = rate_ms
 @const KEYBOARD_READ                = 0x30
 @const KEYBOARD_TRY_READ            = 0x31
 @const KEYBOARD_FLUSH               = 0x32
@@ -94,6 +157,17 @@ vram @at 0x2007_2000..0x2008_0000 {
 @const KEYBOARD_SET_REPEAT          = 0x35
 @const KEYBOARD_GET_REPEAT          = 0x36
 
+// Mouse (screen-space 0..639 x 0..479, boot default 320x240):
+//   MOUSE_POS_READ        ()           -> a0 = 0, a1 = x, a2 = y,
+//                                         a3 = dx, a4 = dy, a5 = dwheel [blocking]
+//     (dx > 0 right, dy > 0 down, dwheel > 0 wheel up; sign-extended -128..+127)
+//   MOUSE_POS_TRY_READ    ()           -> same, or a0 = ERR_EMPTY (-3)
+//   MOUSE_POS_FLUSH       ()           -> a0 = ERR_OK (0)
+//   MOUSE_BUTTON_READ     ()           -> a0 = btn_event, a1 = x, a2 = y [blocking]
+//   MOUSE_BUTTON_TRY_READ ()           -> same, or a0 = ERR_EMPTY (-3)
+//   MOUSE_BUTTON_FLUSH    ()           -> a0 = ERR_OK (0)
+//   MOUSE_STATE           ()           -> a0 = buttons, a1 = x, a2 = y
+//   MOUSE_SET_POS         (a0=x, a1=y) -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
 @const MOUSE_POS_READ               = 0x38
 @const MOUSE_POS_TRY_READ           = 0x39
 @const MOUSE_POS_FLUSH              = 0x3A
@@ -103,24 +177,57 @@ vram @at 0x2007_2000..0x2008_0000 {
 @const MOUSE_STATE                  = 0x3E
 @const MOUSE_SET_POS                = 0x3F
 
-// --- 0x40-0x4F: Storage (SD Disk Block I/O) ---
+// --- 0x40-0x4F: Storage Services — Disk Block I/O (512-byte LBA sectors) ---
+//   DISK_STATUS   ()                   -> a0 = DISK_STATUS_* bitmask (>= 0)
+//   DISK_INIT     ()                   -> a0 = ERR_OK, ERR_NO_DEVICE, or ERR_IO
+//   DISK_READ     (a0=lba, a1=buf_ptr) -> a0 = ERR_OK, ERR_NO_DEVICE, ERR_INVALID_ARG, or ERR_IO
+//   DISK_WRITE    (a0=lba, a1=buf_ptr) -> a0 = ERR_OK, ERR_NO_DEVICE, ERR_INVALID_ARG, or ERR_IO
+//   DISK_CAPACITY ()                   -> a0 = ERR_OK or ERR_NO_DEVICE, a1 = total 512-byte sectors
 @const DISK_STATUS                  = 0x40
 @const DISK_INIT                    = 0x41
 @const DISK_READ                    = 0x42
 @const DISK_WRITE                   = 0x43
 @const DISK_CAPACITY                = 0x44
 
-// --- 0x50-0x5F: Timer (1 MHz) ---
+// --- 0x50-0x5F: Timer Services (1 MHz / 1 us monotonic clock) ---
+//   TIME_US       ()                   -> a0 = us_lo, a1 = us_hi (64-bit)
 @const TIME_US                      = 0x50
 
-// --- 0x60-0x6F: Audio ---
+// --- 0x60-0x6F: Audio Services — Piezo Buzzer ---
+//   AUDIO_TONE    (a0=freq_hz)         -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+//     freq_hz = 0 silences the buzzer; 16..20000 Hz plays a 50% square wave.
 @const AUDIO_TONE                   = 0x60
 
-// --- 0x70-0x7F: Status LEDs ---
+// --- 0x70-0x7F: Status LED Services (LED_RED=0, LED_GREEN=1, LED_BLUE=2) ---
+//   LED_WRITE     (a0=idx, a1=state)   -> a0 = ERR_OK (0) or ERR_INVALID_ARG (-2)
+//   LED_READ      (a0=idx)             -> a0 = 0|1        or ERR_INVALID_ARG (-2)
 @const LED_WRITE                    = 0x70
 @const LED_READ                     = 0x71
 
-// --- 0x80-0x8F: Text Console (80x60) ---
+// --- 0x80-0x8F: Text Console Services (80x60 TEXT_BUF/TEXT_ATTR + Hardware Cursor) ---
+//   TEXT_CLEAR            ()                  -> a0 = ERR_OK (0)
+//     Zero-fills TEXT_BUF and TEXT_ATTR (0x00) and resets cursor to (0, 0).
+//   TEXT_PUTC             (a0=ch)             -> a0 = ERR_OK (0)
+//     Writes character at cursor (and current text attribute to TEXT_ATTR),
+//     advancing/wrapping and auto-scrolling up past row 59. Control chars:
+//     '\n' (Unix newline: col=0, row++), '\r' (col=0), '\b' (left).
+//   TEXT_PUTS             (a0=cstr_ptr)       -> a0 = ERR_OK or ERR_INVALID_ARG
+//     Prints NUL-terminated string via PUTC semantics (cstr_ptr in Public RAM).
+//   TEXT_SET_CURSOR_POS   (a0=col, a1=row)    -> a0 = ERR_OK or ERR_INVALID_ARG
+//     Sets cursor position (col in 0..79, row in 0..59).
+//   TEXT_GET_CURSOR_POS   ()                  -> a0 = col (0..79), a1 = row (0..59)
+//   TEXT_SET_CURSOR_STATE (a0=vis, a1=frames) -> a0 = ERR_OK or ERR_INVALID_ARG
+//     vis: 0 = hidden, nonzero = visible (inverts glyph cell via XOR 0xFF).
+//     frames: blink half-period in 60 Hz frames (0 = solid, 1..255 = blink;
+//             e.g. 30 = 0.5 s on / 0.5 s off).
+//   TEXT_SCROLL_UP        (a0=lines)          -> a0 = ERR_OK (0)
+//     Scrolls TEXT_BUF & TEXT_ATTR up by `lines` rows, filling bottom with 0x00.
+//   TEXT_SCROLL_DOWN      (a0=lines)          -> a0 = ERR_OK (0)
+//     Scrolls TEXT_BUF & TEXT_ATTR down by `lines` rows, filling top with 0x00.
+//   TEXT_SET_ATTR         (a0=attr)           -> a0 = ERR_OK or ERR_INVALID_ARG
+//     Sets current text attribute written by PUTC/PUTS (TEXT_ATTR_NORMAL=0x00
+//     or TEXT_ATTR_REVERSE=0x01; reserved bits [31:1] must be 0).
+//   TEXT_GET_ATTR         ()                  -> a0 = current attr (0 or 1)
 @const TEXT_CLEAR                   = 0x80
 @const TEXT_PUTC                    = 0x81
 @const TEXT_PUTS                    = 0x82

@@ -1,6 +1,18 @@
 // ============================================================================
 // Oasis32 BIOS — Internal OAXF v1 Serial Receiver (`oaxf_rx.mw`)
 // ============================================================================
+// Self-contained BIOS-internal implementation of the OAXF v1 receive protocol
+// (`docs/SerialTransfer.md`) for `boot_from_serial` and `boot_write_sd`.
+//
+// Intentionally independent of `lib/oaxf/` so `internal/bios/` maintains its
+// strict architectural boundary. Preserves ESC-to-cancel before byte 0 by
+// taking the already-received `first_byte` from `boot_serial_wait_first_byte`.
+//
+// Error return codes (when return < 0; CANCEL 0x18 already transmitted):
+//   BOOT_OAXF_ERR_TIMEOUT   (-1) : Per-byte 2 s timeout elapsed
+//   BOOT_OAXF_ERR_RETRIES   (-2) : Exceeded 5 consecutive retries
+//   BOOT_OAXF_ERR_TOO_LARGE (-3) : total_size < 32 or total_size > max_len
+// ============================================================================
 
 bios @import "bios.mw"
 bsys @import "bios_syscalls.mw"
@@ -24,8 +36,8 @@ ram  @import "bios_ram.mw"
 @const OAXF_CRC16_INIT          = 0xFFFF
 @const OAXF_CRC16_POLY          = 0x1021
 
-@const OAXF_BYTE_TIMEOUT_US     = 2000000
-@const OAXF_DRAIN_IDLE_US       = 50000
+@const OAXF_BYTE_TIMEOUT_US     = 2000000       // 2.0 s per-byte timeout
+@const OAXF_DRAIN_IDLE_US       = 50000         // 50 ms idle drain on retry
 
 @const BOOT_OAXF_ERR_TIMEOUT    = -1
 @const BOOT_OAXF_ERR_RETRIES    = -2
@@ -36,6 +48,13 @@ ram  @import "bios_ram.mw"
 @const BOAXF_OFF_EXPECTED_SEQ   = 0x08
 @const BOAXF_OFF_NEED_READY     = 0x0C
 
+// ============================================================================
+// Streaming OAXF v1 Receiver Session Layout (16 bytes, 4-byte aligned)
+//   0x00 : total_size   (u32)
+//   0x04 : remaining    (u32)
+//   0x08 : expected_seq (u32, low 16 bits used)
+//   0x0C : need_ready   (u32, 1 = transmit READY before next packet / EOF)
+// ============================================================================
 @struct BootOaxfState {
     total_size:   u32,
     remaining:    u32,
@@ -44,10 +63,16 @@ ram  @import "bios_ram.mw"
 }
 
 code @at ? {
+    // ------------------------------------------------------------------------
+    // Internal: _bios_oaxf_tx_byte(ch)
+    // ------------------------------------------------------------------------
     @fn _bios_oaxf_tx_byte(ch: u32) {
         bsys::serial_write(ch);
     }
 
+    // ------------------------------------------------------------------------
+    // Internal: _bios_oaxf_rx_buf(dst, len, timeout_us) -> 0 on OK, -1 on timeout
+    // ------------------------------------------------------------------------
     @fn _bios_oaxf_rx_buf(dst: *u8, len: u32, timeout_us: u32) -> i32 {
         let p: *u8 = dst;
         let rem: u32 = len;
@@ -62,24 +87,32 @@ code @at ? {
                     break;
                 }
                 if (bsys::time_us() - t0) >= timeout_us {
-                    return -1;
+                    return -1;                  // timeout
                 }
             }
         }
         return 0;
     }
 
+    // ------------------------------------------------------------------------
+    // Internal: _bios_oaxf_drain_idle()
+    //   Discards incoming UART0 bytes until the line is idle for 50 ms.
+    // ------------------------------------------------------------------------
     @fn _bios_oaxf_drain_idle() {
         let t0: u32 = bsys::time_us();
         loop {
             if bsys::serial_try_read() >= 0 {
-                t0 = bsys::time_us();
+                t0 = bsys::time_us();           // got a byte -> reset idle timer
             } else if (bsys::time_us() - t0) >= OAXF_DRAIN_IDLE_US {
                 return;
             }
         }
     }
 
+    // ------------------------------------------------------------------------
+    // Internal: _bios_oaxf_crc16(crc_in, data, len) -> crc16
+    //   CRC-16/CCITT-FALSE (poly 0x1021, MSB-first, no final XOR).
+    // ------------------------------------------------------------------------
     @fn _bios_oaxf_crc16(crc_in: u32, data: *u8, len: u32) -> u32 {
         let crc: u32 = crc_in;
         let i: u32 = 0;
@@ -100,10 +133,21 @@ code @at ? {
         return crc;
     }
 
+    // ========================================================================
+    // Public: boot_oaxf_begin(st, max_size, first_byte)
+    //         -> total_size (>= 32) on OK, or BOOT_OAXF_ERR_* (< 0)
+    //
+    // Receives and validates the 12-byte OAXF Start Packet using `first_byte`
+    // as byte 0, verifies `32 <= total_size <= max_size`, and initializes `st`
+    // with `need_ready = 1` (deferred READY so the caller can perform
+    // validation or cancel before requesting chunk 0). On error, transmits
+    // CANCEL first.
+    // ========================================================================
     @fn boot_oaxf_begin(st: *BootOaxfState, max_size: u32, first_byte: u32) -> i32 {
         let hdr: [u8; 12];
         let retries: u32 = 0;
 
+        // Receive remaining 11 bytes of Start Packet into hdr[1..11]
         hdr[0] = trunc(u8, first_byte);
         let rx_ok: bool = _bios_oaxf_rx_buf(&hdr[1], OAXF_START_SIZE - 1, OAXF_BYTE_TIMEOUT_US) == 0;
 
@@ -118,6 +162,7 @@ code @at ? {
                 if magic == OAXF_MAGIC && flags == 0 {
                     let calc_crc: u32 = _bios_oaxf_crc16(OAXF_CRC16_INIT, hdr, 10);
                     if calc_crc == got_crc {
+                        // Valid Start Packet: verify 32 <= total_size <= max_size
                         let total: u32 = zext(u32, hdr[4])
                                        | (zext(u32, hdr[5]) << 8)
                                        | (zext(u32, hdr[6]) << 16)
@@ -126,6 +171,7 @@ code @at ? {
                             _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
                             return BOOT_OAXF_ERR_TOO_LARGE;
                         }
+                        // Initialize streaming session (defer READY until first next_chunk)
                         st.total_size = total;
                         st.remaining = total;
                         st.expected_seq = 0;
@@ -140,6 +186,7 @@ code @at ? {
                 _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
                 return BOOT_OAXF_ERR_RETRIES;
             }
+            // Record BIOS OAXF retry in USB DPRAM
             dpram::uart0_state::oaxf_retry = dpram::uart0_state::oaxf_retry + 1;
 
             _bios_oaxf_drain_idle();
@@ -148,9 +195,19 @@ code @at ? {
         }
     }
 
+    // ========================================================================
+    // Public: boot_oaxf_next_chunk(st, dst)
+    //         -> chunk_len (1..OAXF_MAX_CHUNK), 0 on EOF (final READY sent),
+    //            or BOOT_OAXF_ERR_* (< 0, CANCEL sent)
+    //
+    // Transmits any deferred READY, then receives one verified Data Packet
+    // into `dst` (which must hold at least 512 bytes). Leaves `need_ready = 1`
+    // so the caller can validate or write to SD while the host waits for READY.
+    // ========================================================================
     @fn boot_oaxf_next_chunk(st: *BootOaxfState, dst: *u8) -> i32 {
         let hdr: [u8; 6];
 
+        // Send deferred READY for previous packet (or Start Packet)
         if st.need_ready != 0 {
             st.need_ready = 0;
             _bios_oaxf_tx_byte(OAXF_CTRL_READY);
@@ -165,17 +222,22 @@ code @at ? {
         let retries: u32 = 0;
 
         loop {
+            // Read 4-byte Data Header: seq (u16) + len (u16)
             let ok: bool = _bios_oaxf_rx_buf(hdr, OAXF_DATA_HDR_SIZE, OAXF_BYTE_TIMEOUT_US) == 0;
             if ok {
                 let seq: u32 = zext(u32, hdr[0]) | (zext(u32, hdr[1]) << 8);
                 let chunk_len: u32 = zext(u32, hdr[2]) | (zext(u32, hdr[3]) << 8);
                 if seq == (exp_seq & 0xFFFF) && chunk_len > 0 && chunk_len <= OAXF_MAX_CHUNK && chunk_len <= rem {
+                    // Read chunk_len payload bytes into dst
                     if _bios_oaxf_rx_buf(dst, chunk_len, OAXF_BYTE_TIMEOUT_US) == 0 {
+                        // Read 2-byte CRC-16 into hdr[4..5]
                         if _bios_oaxf_rx_buf(&hdr[4], 2, OAXF_BYTE_TIMEOUT_US) == 0 {
+                            // Verify CRC-16 over 4-byte header + chunk_len payload
                             let crc: u32 = _bios_oaxf_crc16(OAXF_CRC16_INIT, hdr, OAXF_DATA_HDR_SIZE);
                             crc = _bios_oaxf_crc16(crc, dst, chunk_len);
                             let got_crc: u32 = zext(u32, hdr[4]) | (zext(u32, hdr[5]) << 8);
                             if crc == got_crc {
+                                // Chunk valid: update session and defer READY until next call
                                 st.remaining = rem - chunk_len;
                                 st.expected_seq = exp_seq + 1;
                                 st.need_ready = 1;
@@ -191,6 +253,7 @@ code @at ? {
                 _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
                 return BOOT_OAXF_ERR_RETRIES;
             }
+            // Record BIOS OAXF retry in USB DPRAM
             dpram::uart0_state::oaxf_retry = dpram::uart0_state::oaxf_retry + 1;
 
             _bios_oaxf_drain_idle();
@@ -198,6 +261,10 @@ code @at ? {
         }
     }
 
+    // ========================================================================
+    // Public: boot_oaxf_cancel()
+    //   Transmits OAXF_CTRL_CANCEL (0x18) to abort an active transfer cleanly.
+    // ========================================================================
     @fn boot_oaxf_cancel() {
         _bios_oaxf_tx_byte(OAXF_CTRL_CANCEL);
     }

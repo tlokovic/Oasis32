@@ -1,7 +1,15 @@
 // ============================================================================
 // Oasis32 Public ABI — Keyboard Keycode Constants (`keycodes.mw`)
 // ============================================================================
+// Hardware-independent keycodes returned in bits [7:0] of keyboard events
+// (KEYBOARD_READ / KEYBOARD_TRY_READ) and in the keycode array written by
+// KEYBOARD_STATE.
+//
+// For printable ASCII translation (Shift-aware), pass (keycode, modifiers)
+// to KEYBOARD_KEYCODE_TO_ASCII.
+//
 // Mirrors `include/abi/keycodes.h`.
+// ============================================================================
 
 @const KEY_NONE         = 0x00
 
@@ -51,18 +59,18 @@
 @const KEY_BACKSPACE    = 0x2A
 @const KEY_TAB          = 0x2B
 @const KEY_SPACE        = 0x2C
-@const KEY_MINUS        = 0x2D
-@const KEY_EQUAL        = 0x2E
-@const KEY_LBRACKET     = 0x2F
-@const KEY_RBRACKET     = 0x30
-@const KEY_BACKSLASH    = 0x31
-@const KEY_NONUS_HASH   = 0x32
-@const KEY_SEMICOLON    = 0x33
-@const KEY_APOSTROPHE   = 0x34
-@const KEY_GRAVE        = 0x35
-@const KEY_COMMA        = 0x36
-@const KEY_DOT          = 0x37
-@const KEY_SLASH        = 0x38
+@const KEY_MINUS        = 0x2D      // - / _
+@const KEY_EQUAL        = 0x2E      // = / +
+@const KEY_LBRACKET     = 0x2F      // [ / {
+@const KEY_RBRACKET     = 0x30      // ] / }
+@const KEY_BACKSLASH    = 0x31      // \ / |
+@const KEY_NONUS_HASH   = 0x32      // # / ~ (ISO keyboards)
+@const KEY_SEMICOLON    = 0x33      // ; / :
+@const KEY_APOSTROPHE   = 0x34      // ' / "
+@const KEY_GRAVE        = 0x35      // ` / ~
+@const KEY_COMMA        = 0x36      // , / <
+@const KEY_DOT          = 0x37      // . / >
+@const KEY_SLASH        = 0x38      // / / ?
 @const KEY_CAPSLOCK     = 0x39
 
 // Function Keys (0x3A-0x45)
@@ -96,10 +104,10 @@
 @const KEY_NUMLOCK      = 0x53
 
 // Numeric Keypad (0x54-0x63)
-@const KEY_KP_DIVIDE    = 0x54
-@const KEY_KP_MULTIPLY  = 0x55
-@const KEY_KP_MINUS     = 0x56
-@const KEY_KP_PLUS      = 0x57
+@const KEY_KP_DIVIDE    = 0x54      // /
+@const KEY_KP_MULTIPLY  = 0x55      // *
+@const KEY_KP_MINUS     = 0x56      // -
+@const KEY_KP_PLUS      = 0x57      // +
 @const KEY_KP_ENTER     = 0x58
 @const KEY_KP_1         = 0x59
 @const KEY_KP_2         = 0x5A

@@ -1,8 +1,14 @@
 // ============================================================================
 // Oasis32 BIOS Private — Board Pin Wiring & DVI Crossbar
 // ============================================================================
+// PRIVATE TO internal/bios/ — NEVER exposed to disks/ or docs/ProgrammersReference.md.
+//
 // Mirrors `internal/bios/include/hw/oasis32_pins.h`.
+//
+// Reference: internal/docs/Hardware.md
+// ============================================================================
 
+// --- IO_BANK0 GPIOx_CTRL Offsets (8*x + 4) & PADS_BANK0 GPIOx Offsets (4*x + 4) ---
 // Debug Serial — CP2102N (UART0)
 @const IO_UART0_TX_CTRL_OFF     = 0x004     // GP0 = UART0 TX
 @const IO_UART0_RX_CTRL_OFF     = 0x00C     // GP1 = UART0 RX
@@ -24,8 +30,8 @@
 @const SIO_SD_CD_MASK           = (1 << 6)
 
 // Display — Adafruit DVI Sock (GP12-GP19 = HSTX BIT0-BIT7)
-@const IO_DVI_BASE_CTRL_OFF     = 0x064
-@const PADS_DVI_BASE_OFF        = 0x034
+@const IO_DVI_BASE_CTRL_OFF     = 0x064     // GP12 .. GP19 (0x09C)
+@const PADS_DVI_BASE_OFF        = 0x034     // GP12 .. GP19 (0x050)
 @const HSTX_LANE0_P             = ((1  << 8) | 0)
 @const HSTX_LANE0_N             = ((1 << 16) | (1  << 8) | 0)
 @const HSTX_CLK_P               = (1 << 17)
@@ -36,8 +42,8 @@
 @const HSTX_LANE1_N             = ((1 << 16) | (11 << 8) | 10)
 
 // Keyboard / Mouse — CH9350 (UART1, State 2 @ 115200 8N1)
-@const IO_UART1_TX_CTRL_OFF     = 0x0A4     // GP20 = UART1 TX
-@const IO_UART1_RX_CTRL_OFF     = 0x0AC     // GP21 = UART1 RX
+@const IO_UART1_TX_CTRL_OFF     = 0x0A4     // GP20 = UART1 TX -> CH9350 RX
+@const IO_UART1_RX_CTRL_OFF     = 0x0AC     // GP21 = UART1 RX <- CH9350 TX
 @const PADS_UART1_TX_OFF        = 0x054
 @const PADS_UART1_RX_OFF        = 0x058
 
