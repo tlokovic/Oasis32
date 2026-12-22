@@ -1,0 +1,113 @@
+// ============================================================================
+// Oasis32 Glob Library — Pure `*` Wildcard Matcher (`glob_match.mw`)
+// ============================================================================
+// Hardware-free `@at ?` Midway Plus library implementing the pure RAM-only
+// wildcard matching core of `oasis32_glob`:
+//   - glob_has_wildcard(s) -> 1 if '*' present, else 0
+//   - glob_match(pat, s)   -> 1 if match, else 0
+//
+// Zero `.data` / `.bss`, zero heap allocation, zero recursion, and zero
+// BIOS/hardware dependencies.
+//
+// Reference: lib/glob/include/glob.h, lib/glob/src/glob_match.S,
+//            docs/helpfiles/glob-api.txt
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// Bounded Wildcard Depth & Opaque Context Geometry
+// ----------------------------------------------------------------------------
+@const GLOB_WILDCARD_CHAR = 0x2A        // '*'
+@const GLOB_MAX_WILDCARDS = 4           // max wildcard segments per pattern
+@const GLOB_FRAME_SIZE    = 16          // head_lba, cursor, pat_off, out_len
+@const GLOB_CTX_SIZE      = 592         // 16-byte aligned (0x250 B)
+
+// ----------------------------------------------------------------------------
+// Glob-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
+// ----------------------------------------------------------------------------
+@const GLOB_ERR_TOO_MANY_WILDCARDS = -24
+
+code @at ? {
+    // ========================================================================
+    // glob_has_wildcard(s) -> 1 if '*' present, else 0
+    //
+    // Pure leaf scan for `GLOB_WILDCARD_CHAR` (`'*'`).
+    // NULL-safe: returns 0 if `s == null`.
+    // ========================================================================
+    @fn glob_has_wildcard(s: *u8) -> u32 {
+        if s == null {
+            return 0;
+        }
+        let p: *u8 = s;
+        loop {
+            let c: u8 = *p;
+            if c == 0 {
+                return 0;
+            }
+            if c == GLOB_WILDCARD_CHAR {
+                return 1;
+            }
+            p += 1;
+        }
+    }
+
+    // ========================================================================
+    // glob_match(pat, s) -> 1 if match, else 0
+    //
+    // Iterative two-pointer O(P*S) `*` wildcard matcher (`'*'` matches zero or
+    // more of any byte; `'?'` is a literal character; comparison is exact
+    // unsigned byte equality, so matching is case-sensitive and high-bit safe).
+    //
+    // Zero recursion, zero stack-allocated backtracking frames.
+    // NULL-safe: returns 0 if either `pat == null` or `s == null`.
+    // ========================================================================
+    @fn glob_match(pat: *u8, s: *u8) -> u32 {
+        if pat == null || s == null {
+            return 0;
+        }
+
+        let p: *u8 = pat;               // pattern cursor
+        let cur: *u8 = s;               // string cursor
+        let star_pat: *u8 = null;       // pattern pos right after last '*' (null = none seen)
+        let star_str: *u8 = null;       // string pos where last '*' started matching
+
+        loop {
+            let pc: u8 = *p;
+            let sc: u8 = *cur;
+
+            if pc == GLOB_WILDCARD_CHAR {
+                p += 1;
+                star_pat = p;           // remember pat pos after '*'
+                star_str = cur;         // remember str pos
+                continue;
+            }
+            if sc == 0 {
+                break;
+            }
+            if pc == sc {
+                // Exact match (both non-NUL)
+                p += 1;
+                cur += 1;
+                continue;
+            }
+
+            // Mismatch: backtrack to last '*' if any
+            if star_pat == null {
+                return 0;
+            }
+            star_str += 1;
+            cur = star_str;
+            p = star_pat;
+        }
+
+        // End of string reached: consume any trailing '*' in pattern
+        while *p == GLOB_WILDCARD_CHAR {
+            p += 1;
+        }
+        if *p != 0 {
+            return 0;
+        }
+        return 1;
+    }
+}
+
+@use code::*

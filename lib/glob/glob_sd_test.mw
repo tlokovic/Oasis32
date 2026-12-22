@@ -1,0 +1,306 @@
+// ============================================================================
+// Oasis32 Glob Library (`glob_walk.mw`) — Tier 2 OAFS Integration Tests
+// ============================================================================
+// Hardware-only `@at ?` suite runnable inside `mw_test_suite.mw` under the
+// LBA-0 self-boot safety gate. Formats a fresh 128-sector OAFS volume at
+// LBA 2048 and mirrors ALL test cases from `lib/glob/src/glob_sd_test.S`:
+//   1.  Literal paths (file with file_type, "/", missing)
+//   2.  Relative patterns with `..` + 2b leaf wildcard matching files & dirs
+//   3.  Intermediate wildcard (dirs only) + literal leaf
+//   4.  Multi-segment wildcard with literal middle (`/*/sub/*.txt`)
+//   5.  Max wildcard depth (4 ok, 5 -> GLOB_ERR_TOO_MANY_WILDCARDS)
+//   6.  Unmatched wildcards, missing leading prefix, & file-as-prefix
+//   7.  Mutation safety: deleting yielded files + 7b moving yielded files
+//   8.  Error handling: NULL ctx & undersized output buffer (literal & wild)
+// ============================================================================
+
+bios @import "bios.mw"
+th   @import "test_harness/src/test_harness.mw"
+str  @import "strings/strings.mw"
+path @import "path/path.mw"
+oafs @import "oafs/oafs.mw"
+gm   @import "glob/glob_match.mw"
+gw   @import "glob/glob_walk.mw"
+
+@const GLOB_TEST_SUPER_LBA = 2048
+@const GLOB_TEST_SECTORS   = 128
+
+bss @at ? {
+    @align 4
+    @static g_disk:    oafs::OafsDisk
+    @static g_root:    oafs::OafsFile
+    @static g_dir_a:   oafs::OafsFile
+    @static g_dir_b:   oafs::OafsFile
+    @static g_dir_sub: oafs::OafsFile
+    @static g_tmp:     oafs::OafsFile
+    @static g_tmp2:    oafs::OafsFile
+
+    g_ctx { @inst th::guarded_buf(gm::GLOB_CTX_SIZE) }
+    g_out { @inst th::guarded_buf(path::PATH_BUF_SIZE) }
+}
+
+code @at ? {
+    @fn assert_nez_u32(val: u32, label: *u8) {
+        if val == 0 {
+            th::test_fail(label, 0, 1);
+        }
+    }
+
+    @fn init_canaries() {
+        th::test_canary_init(bitcast(*u8, bss::g_ctx::data), gm::GLOB_CTX_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::g_out::data), path::PATH_BUF_SIZE);
+    }
+
+    @fn check_canaries() {
+        th::test_canary_check(bitcast(*u8, bss::g_ctx::data), gm::GLOB_CTX_SIZE, "glob g_ctx canary");
+        th::test_canary_check(bitcast(*u8, bss::g_out::data), path::PATH_BUF_SIZE, "glob g_out canary");
+    }
+
+    // ========================================================================
+    // Public Entry Point: run()
+    // ========================================================================
+    @fn run() {
+        let ctx: *gw::GlobCtx = bitcast(*gw::GlobCtx, bss::g_ctx::data);
+        let out: *u8          = bitcast(*u8, bss::g_out::data);
+        let info: gw::GlobMatchInfo;
+
+        init_canaries();
+
+        // Format fresh volume at LBA 2048
+        th::assert_eq_i32(
+            oafs::oafs_disk_format(&bss::g_disk, GLOB_TEST_SUPER_LBA, GLOB_TEST_SECTORS, "GLOBTEST"),
+            bios::ERR_OK,
+            "glob_sd format"
+        );
+
+        // Build test directory tree:
+        //   /top.txt
+        //   /a/1.txt (OAFS_TYPE_TEXT), /a/2.log, /a/sub/x.txt, /a/sub/y.txt
+        //   /b/1.txt, /b/sub/z.txt
+        //   /c/only.log
+        //   /d1/d2/d3/d4/deep.txt
+        th::assert_eq_i32(oafs::oafs_file_open_root(&bss::g_disk, &bss::g_root), bios::ERR_OK, "glob_sd root");
+
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_root, null, "top.txt", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+
+        // /a and children
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_root, &bss::g_dir_a, "a", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_a, null, "1.txt", 0, oafs::OAFS_TYPE_TEXT), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_a, null, "2.log", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_a, &bss::g_dir_sub, "sub", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_sub, null, "x.txt", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_sub, null, "y.txt", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+
+        // /b and children
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_root, &bss::g_dir_b, "b", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_b, null, "1.txt", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_b, &bss::g_tmp, "sub", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_tmp, null, "z.txt", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+
+        // /c/only.log
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_root, &bss::g_tmp, "c", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_tmp, null, "only.log", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+
+        // /d1/d2/d3/d4/deep.txt
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_root, &bss::g_tmp, "d1", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_tmp, &bss::g_tmp2, "d2", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_tmp2, &bss::g_tmp, "d3", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_tmp, &bss::g_tmp2, "d4", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_tmp2, null, "deep.txt", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "glob_sd seed");
+
+        // --------------------------------------------------------------------
+        // 1. Literal paths: /a/1.txt (with file_type), /, /missing
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/a/1.txt"), bios::ERR_OK, "glob T1 open /a/1.txt");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 1, "glob T1 match /a/1.txt");
+        th::assert_eq_u32(info.flags, oafs::OAFS_FLAG_USED, "glob T1 flags");
+        th::assert_eq_u32(info.file_type, oafs::OAFS_TYPE_TEXT, "glob T1 file_type");
+        assert_nez_u32(info.head_lba, "glob T1 head_lba");
+        th::test_assert_streq(out, "/a/1.txt", "glob T1 path /a/1.txt");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, null), 0, "glob T1 eof");
+
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/"), bios::ERR_OK, "glob T1 open /");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 1, "glob T1 match /");
+        assert_nez_u32(info.flags & oafs::OAFS_FLAG_DIR, "glob T1 / is dir");
+        assert_nez_u32(info.head_lba, "glob T1 / head_lba");
+        th::test_assert_streq(out, "/", "glob T1 / str");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 0, "glob T1 / eof");
+
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/missing"), bios::ERR_OK, "glob T1 open /missing");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 0, "glob T1 /missing eof");
+
+        // --------------------------------------------------------------------
+        // 2. Relative + '..' resolution: cwd=/a/sub, pat=../*.txt -> /a/1.txt
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/a/sub", "../*.txt"), bios::ERR_OK, "glob T2 open ../*.txt");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 1, "glob T2 match");
+        th::assert_eq_u32(info.flags, oafs::OAFS_FLAG_USED, "glob T2 flags");
+        th::assert_eq_u32(info.file_type, oafs::OAFS_TYPE_TEXT, "glob T2 type");
+        assert_nez_u32(info.head_lba, "glob T2 head_lba");
+        th::test_assert_streq(out, "/a/1.txt", "glob T2 path");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 0, "glob T2 eof");
+
+        // 2b. Leaf wildcard matching BOTH files and dirs: /a/* -> {1.txt, 2.log, sub}
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/a/*"), bios::ERR_OK, "glob T2b open /a/*");
+        let mask: u32 = 0;                  // 1=1.txt, 2=2.log, 4=sub
+        loop {
+            let rc: i32 = gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info);
+            if rc == 0 {
+                break;
+            }
+            th::assert_eq_i32(rc, 1, "glob T2b match");
+            assert_nez_u32(info.head_lba, "glob T2b head_lba");
+            if str::str_eq(out, "/a/1.txt") != 0 {
+                th::assert_eq_u32(info.flags & oafs::OAFS_FLAG_DIR, 0, "glob T2b 1.txt not dir");
+                mask |= 1;
+            } else if str::str_eq(out, "/a/2.log") != 0 {
+                th::assert_eq_u32(info.flags & oafs::OAFS_FLAG_DIR, 0, "glob T2b 2.log not dir");
+                mask |= 2;
+            } else {
+                th::assert_eq_u32(str::str_eq(out, "/a/sub"), 1, "glob T2b unexpected");
+                assert_nez_u32(info.flags & oafs::OAFS_FLAG_DIR, "glob T2b /a/sub is dir");
+                mask |= 4;
+            }
+        }
+        th::assert_eq_u32(mask, 7, "glob T2b mask==7");
+
+        // --------------------------------------------------------------------
+        // 3. Intermediate wildcard (dirs only) + literal leaf: /*/1.txt
+        //    Unordered set membership via bitmask: {/a/1.txt, /b/1.txt}
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/*/1.txt"), bios::ERR_OK, "glob T3 open /*/1.txt");
+        mask = 0;                           // 1=/a/1.txt, 2=/b/1.txt
+        loop {
+            let rc: i32 = gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info);
+            if rc == 0 {
+                break;
+            }
+            th::assert_eq_i32(rc, 1, "glob T3 m1");
+            if str::str_eq(out, "/a/1.txt") != 0 {
+                mask |= 1;
+            } else {
+                th::assert_eq_u32(str::str_eq(out, "/b/1.txt"), 1, "glob T3 s2");
+                mask |= 2;
+            }
+        }
+        th::assert_eq_u32(mask, 3, "glob T3 mask==3");
+
+        // --------------------------------------------------------------------
+        // 4. Multi-segment wildcard with literal middle: /*/sub/*.txt
+        //    Unordered set membership via bitmask: {/a/sub/x.txt, y.txt, /b/sub/z.txt}
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/*/sub/*.txt"), bios::ERR_OK, "glob T4 open /*/sub/*.txt");
+        mask = 0;                           // 1=ax, 2=ay, 4=bz
+        loop {
+            let rc: i32 = gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info);
+            if rc == 0 {
+                break;
+            }
+            th::assert_eq_i32(rc, 1, "glob T4 m1");
+            if str::str_eq(out, "/a/sub/x.txt") != 0 {
+                mask |= 1;
+            } else if str::str_eq(out, "/a/sub/y.txt") != 0 {
+                mask |= 2;
+            } else {
+                th::assert_eq_u32(str::str_eq(out, "/b/sub/z.txt"), 1, "glob T4 s3");
+                mask |= 4;
+            }
+        }
+        th::assert_eq_u32(mask, 7, "glob T4 mask==7");
+
+        // --------------------------------------------------------------------
+        // 5. Max wildcard depth (4 ok -> /d1/d2/d3/d4, 5 -> TOO_MANY_WILDCARDS)
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/*/*/*/*"), bios::ERR_OK, "glob T5 open 4 wildcards");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 1, "glob T5 m1");
+        th::test_assert_streq(out, "/d1/d2/d3/d4", "glob T5 s1");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 0, "glob T5 eof");
+
+        th::assert_eq_i32(
+            gw::glob_open(ctx, &bss::g_disk, "/", "/*/*/*/*/*"),
+            gm::GLOB_ERR_TOO_MANY_WILDCARDS,
+            "glob T5 5 wildcards err"
+        );
+
+        // --------------------------------------------------------------------
+        // 6. Unmatched wildcards, missing leading prefix & file-as-prefix
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/a/*.nope"), bios::ERR_OK, "glob T6 open nomatch");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 0, "glob T6 eof nomatch");
+
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/no_such_dir/*"), bios::ERR_OK, "glob T6 open nopfx");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 0, "glob T6 eof nopfx");
+
+        // Literal prefix hitting a regular file (/top.txt/*) -> 0 matches
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/top.txt/*"), bios::ERR_OK, "glob T6 open /top.txt/*");
+        th::assert_eq_i32(gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info), 0, "glob T6 eof /top.txt/*");
+
+        // --------------------------------------------------------------------
+        // 7. Mutation safety: delete each yielded file in /a/sub/*.txt
+        //    mid-iteration (order-independent via bitmask)
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/a/sub/*.txt"), bios::ERR_OK, "glob T7 open mutation");
+        mask = 0;                           // 1=x.txt, 2=y.txt
+        loop {
+            let rc: i32 = gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info);
+            if rc == 0 {
+                break;
+            }
+            th::assert_eq_i32(rc, 1, "glob T7 m1");
+            if str::str_eq(out, "/a/sub/x.txt") != 0 {
+                th::assert_eq_i32(oafs::oafs_dir_delete(&bss::g_dir_sub, "x.txt"), bios::ERR_OK, "glob T7 del x.txt");
+                mask |= 1;
+            } else {
+                th::assert_eq_u32(str::str_eq(out, "/a/sub/y.txt"), 1, "glob T7 s2");
+                th::assert_eq_i32(oafs::oafs_dir_delete(&bss::g_dir_sub, "y.txt"), bios::ERR_OK, "glob T7 del y.txt");
+                mask |= 2;
+            }
+        }
+        th::assert_eq_u32(mask, 3, "glob T7 del mask==3");
+
+        // 7b. oafs_dir_move mutation safety: create /b/m1.txt & /b/m2.txt,
+        //     move each yielded file into /a/sub mid-iteration
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_b, null, "m1.txt", 0, oafs::OAFS_TYPE_TEXT), bios::ERR_OK, "glob T7b create m1");
+        th::assert_eq_i32(oafs::oafs_dir_create(&bss::g_dir_b, null, "m2.txt", 0, oafs::OAFS_TYPE_TEXT), bios::ERR_OK, "glob T7b create m2");
+
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/b/m*.txt"), bios::ERR_OK, "glob T7b open /b/m*.txt");
+        mask = 0;
+        loop {
+            let rc: i32 = gw::glob_next(ctx, out, path::PATH_BUF_SIZE, &info);
+            if rc == 0 {
+                break;
+            }
+            th::assert_eq_i32(rc, 1, "glob T7b match");
+            if str::str_eq(out, "/b/m1.txt") != 0 {
+                th::assert_eq_i32(oafs::oafs_dir_move(&bss::g_dir_b, "m1.txt", &bss::g_dir_sub, "m1.txt"), bios::ERR_OK, "glob T7b move m1");
+                mask |= 1;
+            } else {
+                th::assert_eq_u32(str::str_eq(out, "/b/m2.txt"), 1, "glob T7b unexpected");
+                th::assert_eq_i32(oafs::oafs_dir_move(&bss::g_dir_b, "m2.txt", &bss::g_dir_sub, "m2.txt"), bios::ERR_OK, "glob T7b move m2");
+                mask |= 2;
+            }
+        }
+        th::assert_eq_u32(mask, 3, "glob T7b move mask==3");
+
+        // --------------------------------------------------------------------
+        // 8. Error handling: NULL ctx & undersized out_path buffer
+        // --------------------------------------------------------------------
+        th::assert_eq_i32(
+            gw::glob_open(null, &bss::g_disk, "/", "/a/1.txt"),
+            bios::ERR_INVALID_ARG,
+            "glob T8 null ctx"
+        );
+
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/a/1.txt"), bios::ERR_OK, "glob T8 open small");
+        th::assert_eq_i32(gw::glob_next(ctx, out, 4, &info), path::PATH_ERR_TOO_LONG, "glob T8 small out buf");
+
+        // PATH_ERR_TOO_LONG on a wildcard match (not just literal)
+        th::assert_eq_i32(gw::glob_open(ctx, &bss::g_disk, "/", "/a/*"), bios::ERR_OK, "glob T8 wild open");
+        th::assert_eq_i32(gw::glob_next(ctx, out, 4, &info), path::PATH_ERR_TOO_LONG, "glob T8 wild small out");
+
+        check_canaries();
+        th::test_pass("Tier 2 (oasis32_glob): multi-segment OAFS traversal & mutation safety");
+    }
+}
+
+@use code::run

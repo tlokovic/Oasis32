@@ -1,0 +1,1156 @@
+// ============================================================================
+// Oasis32 OasisFS (`oafs.mw`) — Tier 2 Destructive SD Integration Tests
+// ============================================================================
+// Hardware-only `@at ?` suite runnable inside `mw_test_suite.mw` under the
+// LBA-0 self-boot safety gate.
+//
+// Mirrors ALL test phases from `lib/oafs/src/oafs_sd_test.S`:
+//   Phase 1  — Volume lifecycle (`oafs_disk_*`, full card capacity)
+//   Phase 2  — File stream I/O, exact 496-byte boundaries, `seek` & `truncate`
+//   Phase 3  — Directory straddling, tombstones, `rename` & `set_type`
+//   Phase 4  — Subdirectories & `OAFS_ERR_NOT_EMPTY`
+//   Phase 5  — Bounded tiny-volume `OAFS_ERR_NO_SPACE` & recovery
+//   Phase 6  — Negative argument validation sweep
+//   Phase 7  — End-to-end `path.mw` + `oafs.mw` traversal
+//   Phase 9  — Position-agnostic multi-volume, switching, bounds & read-only
+//   Phase 10 — O(1) cross-directory `oafs_dir_move`
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+th   @import "test_harness/src/test_harness.mw"
+str  @import "strings/strings.mw"
+path @import "path/path.mw"
+oafs @import "oafs/oafs.mw"
+
+@const OAFS_TEST_SUPER_LBA = 2048
+@const OAFS_TEST_ROOT_LBA  = 2049
+@const OAFS_TEST_FIRST_FREE = 2050
+@const OAFS_TEST_VOL2_LBA  = 2064
+@const OAFS_TEST_TAG_BASE  = 0xCAFE_0000
+
+bss @at ? {
+    disk_a          { @inst th::guarded_buf(oafs::OAFS_DISK_SIZE) }
+    disk_b          { @inst th::guarded_buf(oafs::OAFS_DISK_SIZE) }
+
+    root_file       { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    file_a          { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    file_b          { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    sub_file        { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+
+    ptest_dir_file  { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    ptest_leaf_file { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    ptest_tmp_file  { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    ptest_comp_buf  { @inst th::guarded_buf(64) }
+    ptest_buf_a     { @inst th::guarded_buf(320) }
+    ptest_buf_b     { @inst th::guarded_buf(320) }
+
+    scratch_sector  { @inst th::guarded_buf(dev::DISK_SECTOR_SIZE) }
+    io_buf          { @inst th::guarded_buf(2048) }
+    name_buf        { @inst th::guarded_buf(oafs::OAFS_NAME_BUF_SIZE) }
+    label_buf       { @inst th::guarded_buf(oafs::OAFS_LABEL_BUF_SIZE) }
+}
+
+code @at ? {
+    // Non-ASCII / control-char test vectors
+    @static str_lbl_bad_ctrl:  [u8; 5] = [0x01, 'B', 'A', 'D', 0]
+    @static str_lbl_bad_hi:    [u8; 5] = [0x80, 'B', 'A', 'D', 0]
+    @static str_name_bad_ctrl: [u8; 5] = [0x01, 'b', 'a', 'd', 0]
+
+    // Raw BIOS wrappers for LBA corruption & half-ring verification
+    @asm_fn _sd_raw_read(lba: u32, buf: *u8) -> i32 {
+        li      a7, bios::DISK_READ
+        ecall
+        ret
+    }
+
+    @asm_fn _sd_raw_write(lba: u32, buf: *u8) -> i32 {
+        li      a7, bios::DISK_WRITE
+        ecall
+        ret
+    }
+
+    @asm_fn _sd_raw_capacity(out_sectors: *u32) -> i32 {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+        li      a7, bios::DISK_CAPACITY
+        ecall
+        bltz    a0, done
+        beqz    s0, done
+        sw      a1, 0(s0)
+    done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // Canary Init & Check Helpers (all 16 guarded BSS buffers)
+    // ------------------------------------------------------------------------
+    @fn init_all_canaries() {
+        th::test_canary_init(bitcast(*u8, bss::disk_a::data),          oafs::OAFS_DISK_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::disk_b::data),          oafs::OAFS_DISK_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::root_file::data),       oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::file_a::data),          oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::file_b::data),          oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::sub_file::data),        oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::ptest_dir_file::data),  oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::ptest_leaf_file::data), oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::ptest_tmp_file::data),  oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::ptest_comp_buf::data),  64);
+        th::test_canary_init(bitcast(*u8, bss::ptest_buf_a::data),     320);
+        th::test_canary_init(bitcast(*u8, bss::ptest_buf_b::data),     320);
+        th::test_canary_init(bitcast(*u8, bss::scratch_sector::data),  dev::DISK_SECTOR_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::io_buf::data),          2048);
+        th::test_canary_init(bitcast(*u8, bss::name_buf::data),        oafs::OAFS_NAME_BUF_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::label_buf::data),       oafs::OAFS_LABEL_BUF_SIZE);
+    }
+
+    @fn check_all_canaries() {
+        th::test_canary_check(bitcast(*u8, bss::disk_a::data),          oafs::OAFS_DISK_SIZE,      "canary: disk_a");
+        th::test_canary_check(bitcast(*u8, bss::disk_b::data),          oafs::OAFS_DISK_SIZE,      "canary: disk_b");
+        th::test_canary_check(bitcast(*u8, bss::root_file::data),       oafs::OAFS_FILE_SIZE,      "canary: root_file");
+        th::test_canary_check(bitcast(*u8, bss::file_a::data),          oafs::OAFS_FILE_SIZE,      "canary: file_a");
+        th::test_canary_check(bitcast(*u8, bss::file_b::data),          oafs::OAFS_FILE_SIZE,      "canary: file_b");
+        th::test_canary_check(bitcast(*u8, bss::sub_file::data),        oafs::OAFS_FILE_SIZE,      "canary: sub_file");
+        th::test_canary_check(bitcast(*u8, bss::ptest_dir_file::data),  oafs::OAFS_FILE_SIZE,      "canary: ptest_dir_file");
+        th::test_canary_check(bitcast(*u8, bss::ptest_leaf_file::data), oafs::OAFS_FILE_SIZE,      "canary: ptest_leaf_file");
+        th::test_canary_check(bitcast(*u8, bss::ptest_tmp_file::data),  oafs::OAFS_FILE_SIZE,      "canary: ptest_tmp_file");
+        th::test_canary_check(bitcast(*u8, bss::ptest_comp_buf::data),  64,                        "canary: ptest_comp_buf");
+        th::test_canary_check(bitcast(*u8, bss::ptest_buf_a::data),     320,                       "canary: ptest_buf_a");
+        th::test_canary_check(bitcast(*u8, bss::ptest_buf_b::data),     320,                       "canary: ptest_buf_b");
+        th::test_canary_check(bitcast(*u8, bss::scratch_sector::data),  dev::DISK_SECTOR_SIZE,     "canary: scratch_sector");
+        th::test_canary_check(bitcast(*u8, bss::io_buf::data),          2048,                      "canary: io_buf");
+        th::test_canary_check(bitcast(*u8, bss::name_buf::data),        oafs::OAFS_NAME_BUF_SIZE,  "canary: name_buf");
+        th::test_canary_check(bitcast(*u8, bss::label_buf::data),       oafs::OAFS_LABEL_BUF_SIZE, "canary: label_buf");
+    }
+
+    // ------------------------------------------------------------------------
+    // Pattern Generators & Verifiers: p(i) = ((i*37) ^ (i>>8) ^ 0xA5) & 0xFF
+    // ------------------------------------------------------------------------
+    @fn fill_pattern(dst: *u8, start_idx: u32, len: u32, xor_mask: u32) {
+        let idx: u32 = start_idx;
+        for let i: u32 = 0; i < len; i += 1 {
+            let v: u32 = ((idx * 37) ^ (idx >> 8) ^ 0xA5) ^ xor_mask;
+            dst[i] = trunc(u8, v);
+            idx += 1;
+        }
+    }
+
+    @fn verify_pattern(src: *u8, start_idx: u32, len: u32, label: *u8, xor_mask: u32) {
+        let idx: u32 = start_idx;
+        for let i: u32 = 0; i < len; i += 1 {
+            let exp: u32 = (((idx * 37) ^ (idx >> 8) ^ 0xA5) ^ xor_mask) & 0xFF;
+            let got: u32 = zext(u32, src[i]);
+            if got != exp {
+                th::test_fail(label, (idx << 16) | got, (idx << 16) | exp);
+            }
+            idx += 1;
+        }
+    }
+
+    @fn p3_name_at(idx: u32) -> *u8 {
+        if idx == 0 { return "f0"; }
+        if idx == 1 { return "f1"; }
+        if idx == 2 { return "f2"; }
+        if idx == 3 { return "f3"; }
+        if idx == 4 { return "f4"; }
+        if idx == 5 { return "f5"; }
+        if idx == 6 { return "f6"; }
+        if idx == 7 { return "f7"; }
+        if idx == 8 { return "f8"; }
+        if idx == 9 { return "f9"; }
+        return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    }
+
+    // ========================================================================
+    // Phase 1 — Volume Lifecycle (`oafs_disk_*`, Full Card Capacity)
+    // ========================================================================
+    @fn test_phase1_volume() {
+        let disk_a: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let disk_b: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, bss::disk_b::data);
+        let scratch: *u8            = bitcast(*u8, bss::scratch_sector::data);
+        let label_buf: *u8          = bitcast(*u8, bss::label_buf::data);
+        let info: oafs::OafsDiskInfo;
+        let sp: oafs::OafsSpaceStats;
+
+        // 1.1 Unformatted media detection
+        th::test_memzero(scratch, dev::DISK_SECTOR_SIZE);
+        th::assert_eq_i32(_sd_raw_write(OAFS_TEST_SUPER_LBA, scratch), bios::ERR_OK, "P1.1 zero LBA 2048");
+        th::assert_eq_i32(_sd_raw_write(OAFS_TEST_ROOT_LBA, scratch), bios::ERR_OK, "P1.1 zero LBA 2049");
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_a, OAFS_TEST_SUPER_LBA), oafs::OAFS_ERR_NOT_OAFS, "P1.1 open unformatted");
+
+        // 1.2 Format (remainder of card) & metadata inspection
+        let card_cap: u32 = 0;
+        th::assert_eq_i32(_sd_raw_capacity(&card_cap), bios::ERR_OK, "P1.2 BIOS_DISK_CAPACITY");
+        let exp_sectors: u32 = card_cap - OAFS_TEST_SUPER_LBA;
+
+        th::assert_eq_i32(
+            oafs::oafs_disk_format(disk_a, OAFS_TEST_SUPER_LBA, 0, "OAFS_TEST_VOL"),
+            bios::ERR_OK,
+            "P1.2 format"
+        );
+
+        th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a, label_buf, &info), bios::ERR_OK, "P1.2 get_info rc");
+        th::assert_eq_u32(info.sector_count,        exp_sectors,          "P1.2 get_info total_sectors");
+        th::assert_eq_u32(info.root_dir_lba,        OAFS_TEST_ROOT_LBA,   "P1.2 get_info root_dir_lba");
+        th::assert_eq_u32(info.free_list_lba,       0,                    "P1.2 get_info free_list_lba");
+        th::assert_eq_u32(info.first_unchained_lba, OAFS_TEST_FIRST_FREE, "P1.2 get_info first_unchained");
+        th::assert_eq_u32(info.flags,               0,                    "P1.2 get_info flags");
+        th::test_assert_streq(label_buf, "OAFS_TEST_VOL", "P1.2 get_info label");
+
+        let exp_unch: u32 = exp_sectors - 2;
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P1.2 stat_space rc");
+        th::assert_eq_u32(sp.total_free, exp_unch, "P1.2 stat_space total_free");
+        th::assert_eq_u32(sp.unchained,  exp_unch, "P1.2 stat_space unchained");
+        th::assert_eq_u32(sp.free_list,  0,        "P1.2 stat_space free_list");
+
+        // 1.3 Persistence across fresh context (`disk_b`)
+        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P1.3 open disk_b");
+        th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, label_buf, &info), bios::ERR_OK, "P1.3 disk_b get_info rc");
+        th::assert_eq_u32(info.sector_count,        exp_sectors,          "P1.3 disk_b total_sectors");
+        th::assert_eq_u32(info.root_dir_lba,        OAFS_TEST_ROOT_LBA,   "P1.3 disk_b root_dir_lba");
+        th::assert_eq_u32(info.free_list_lba,       0,                    "P1.3 disk_b free_list_lba");
+        th::assert_eq_u32(info.first_unchained_lba, OAFS_TEST_FIRST_FREE, "P1.3 disk_b first_unchained");
+        th::assert_eq_u32(info.flags,               0,                    "P1.3 disk_b flags");
+        th::test_assert_streq(label_buf, "OAFS_TEST_VOL", "P1.3 disk_b label");
+
+        // 1.4 Label updates & validation
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, str_lbl_bad_ctrl), bios::ERR_INVALID_ARG, "P1.4 set_label ctrl char");
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, str_lbl_bad_hi),   bios::ERR_INVALID_ARG, "P1.4 set_label non-ASCII");
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, "01234567890123456789012345678901"), bios::ERR_INVALID_ARG, "P1.4 set_label len 32");
+
+        th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a, label_buf, null), bios::ERR_OK, "P1.4 get_info unchanged rc");
+        th::test_assert_streq(label_buf, "OAFS_TEST_VOL", "P1.4 label unchanged");
+
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, "RENAMED_VOL"), bios::ERR_OK, "P1.4 set_label RENAMED_VOL");
+        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P1.4 reopen disk_b");
+        th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, label_buf, null), bios::ERR_OK, "P1.4 disk_b get_info rc");
+        th::test_assert_streq(label_buf, "RENAMED_VOL", "P1.4 disk_b renamed label");
+
+        // Exact 31-char label
+        let lbl31: *u8 = "0123456789012345678901234567890";
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, lbl31), bios::ERR_OK, "P1.4 set 31-char label");
+        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P1.4 reopen 31-char label");
+        th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, label_buf, null), bios::ERR_OK, "P1.4 info 31-char label");
+        th::test_assert_streq(label_buf, lbl31, "P1.4 verify 31-char label");
+
+        // Clear label with NULL
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, null), bios::ERR_OK, "P1.4 set_label NULL");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a, label_buf, null), bios::ERR_OK, "P1.4 get_info cleared rc");
+        th::test_assert_streq(label_buf, "", "P1.4 label cleared");
+
+        th::test_pass("Tier 2 / Phase 1: Volume lifecycle");
+    }
+
+    // ========================================================================
+    // Phase 2 — File Stream I/O, Exact 496-Byte Boundaries, `seek` & `truncate`
+    // ========================================================================
+    @fn test_phase2_file_io() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let root_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::root_file::data);
+        let file_a: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_a::data);
+        let scratch: *u8               = bitcast(*u8, bss::scratch_sector::data);
+        let scratch_w: *u32            = bitcast(*u32, scratch);
+        let io_buf: *u8                = bitcast(*u8, bss::io_buf::data);
+
+        let cur: u32 = 0;
+        let cur_lba: u32 = 0;
+        let sz: u32 = 0;
+        let blks: u32 = 0;
+        let sp: oafs::OafsSpaceStats;
+
+        // 2.1 Empty file baseline
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, root_file), bios::ERR_OK, "P2.1 open_root");
+        th::assert_eq_i32(
+            oafs::oafs_dir_create(root_file, file_a, "stream.bin", 0, oafs::OAFS_TYPE_BIN),
+            bios::ERR_OK,
+            "P2.1 create stream.bin"
+        );
+        th::assert_eq_i32(oafs::oafs_file_tell(file_a, &cur, &cur_lba), bios::ERR_OK, "P2.1 tell rc");
+        th::assert_eq_u32(cur, 0, "P2.1 tell cursor 0");
+        let head_lba: u32 = cur_lba;
+
+        // Half-ring check (1-block): raw head.prev_lba == head_lba
+        th::assert_eq_i32(_sd_raw_read(head_lba, scratch), bios::ERR_OK, "P2.1 half-ring read head");
+        th::assert_eq_u32(scratch_w[0], head_lba, "P2.1 head.prev == self");
+
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.1 stat rc");
+        th::assert_eq_u32(sz, 0, "P2.1 stat size 0");
+        th::assert_eq_u32(blks, 1, "P2.1 stat blocks 1");
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 16), 0, "P2.1 read empty EOF");
+
+        // 2.2 Exact 496-byte block boundary progression
+        fill_pattern(io_buf, 0, 1500, 0x00);
+
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 495), 495, "P2.2 write 495");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(495) rc");
+        th::assert_eq_u32(sz, 495, "P2.2 stat(495) size");
+        th::assert_eq_u32(blks, 1, "P2.2 stat(495) blocks");
+        th::assert_eq_i32(oafs::oafs_file_tell(file_a, &cur, null), bios::ERR_OK, "P2.2 tell(495) rc");
+        th::assert_eq_u32(cur, 495, "P2.2 tell(495) cursor");
+
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 495, 1), 1, "P2.2 write +1 (496)");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(496) rc");
+        th::assert_eq_u32(sz, 496, "P2.2 stat(496) size");
+        th::assert_eq_u32(blks, 1, "P2.2 stat(496) blocks");
+
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 496, 1), 1, "P2.2 write +1 (497)");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(497) rc");
+        th::assert_eq_u32(sz, 497, "P2.2 stat(497) size");
+        th::assert_eq_u32(blks, 2, "P2.2 stat(497) blocks");
+
+        // 2.3 Multi-block write (up to 1500 B -> 4 blocks) & odd-stride reads
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 497, 1003), 1003, "P2.3 write 1003 (1500)");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.3 stat(1500) rc");
+        th::assert_eq_u32(sz, 1500, "P2.3 stat(1500) size");
+        th::assert_eq_u32(blks, 4, "P2.3 stat(1500) blocks");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_SET, &cur), bios::ERR_OK, "P2.3 seek(0) rc");
+        th::assert_eq_u32(cur, 0, "P2.3 seek(0) cursor");
+
+        th::test_memzero(io_buf, 1500);
+        let dst: *u8 = io_buf;
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 1),   1,   "P2.3 odd-stride read len"); dst += 1;
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 17),  17,  "P2.3 odd-stride read len"); dst += 17;
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 496), 496, "P2.3 odd-stride read len"); dst += 496;
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 513), 513, "P2.3 odd-stride read len"); dst += 513;
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 473), 473, "P2.3 odd-stride read len"); dst += 473;
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 16),  0,   "P2.3 trailing read EOF");
+        verify_pattern(io_buf, 0, 1500, "P2.3 data verify p(i)", 0x00);
+
+        // 2.4 Mid-file overwrite straddling 496-byte boundary
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 490, oafs::OAFS_SEEK_SET, &cur), bios::ERR_OK, "P2.4 seek(490) rc");
+        th::assert_eq_u32(cur, 490, "P2.4 seek(490) cursor");
+        fill_pattern(io_buf, 490, 20, 0xFF);
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 20), 20, "P2.4 overwrite 20");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.4 stat rc");
+        th::assert_eq_u32(sz, 1500, "P2.4 stat size 1500");
+        th::assert_eq_u32(blks, 4, "P2.4 stat blocks 4");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 480, oafs::OAFS_SEEK_SET, &cur), bios::ERR_OK, "P2.4 seek(480) rc");
+        th::assert_eq_u32(cur, 480, "P2.4 seek(480) cursor");
+        th::test_memzero(io_buf, 40);
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 40), 40, "P2.4 read 40");
+        verify_pattern(io_buf,      480, 10, "P2.4 verify [480..490)", 0x00);
+        verify_pattern(io_buf + 10, 490, 20, "P2.4 verify [490..510)", 0xFF);
+        verify_pattern(io_buf + 30, 510, 10, "P2.4 verify [510..520)", 0x00);
+
+        // 2.5 Bidirectional seek & soft-fail clamping
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 496, oafs::OAFS_SEEK_SET, &cur), bios::ERR_OK, "P2.5 SEEK_SET(496) rc");
+        th::assert_eq_u32(cur, 496, "P2.5 SEEK_SET(496) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, -1, oafs::OAFS_SEEK_CUR, &cur), bios::ERR_OK, "P2.5 SEEK_CUR(-1) rc");
+        th::assert_eq_u32(cur, 495, "P2.5 SEEK_CUR(-1) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, -10, oafs::OAFS_SEEK_END, &cur), bios::ERR_OK, "P2.5 SEEK_END(-10) rc");
+        th::assert_eq_u32(cur, 1490, "P2.5 SEEK_END(-10) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_END, &cur), bios::ERR_OK, "P2.5 SEEK_END(0) rc");
+        th::assert_eq_u32(cur, 1500, "P2.5 SEEK_END(0) cur");
+
+        // Clamping checks
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, -1, oafs::OAFS_SEEK_SET, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 clamp SET(-1) rc");
+        th::assert_eq_u32(cur, 0, "P2.5 clamp SET(-1) cur");
+        oafs::oafs_file_tell(file_a, &cur, null);
+        th::assert_eq_u32(cur, 0, "P2.5 clamp SET(-1) tell");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, -99999, oafs::OAFS_SEEK_CUR, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 clamp CUR(-99999) rc");
+        th::assert_eq_u32(cur, 0, "P2.5 clamp CUR(-99999) cur");
+        oafs::oafs_file_tell(file_a, &cur, null);
+        th::assert_eq_u32(cur, 0, "P2.5 clamp CUR(-99999) tell");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 99999, oafs::OAFS_SEEK_SET, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 clamp SET(99999) rc");
+        th::assert_eq_u32(cur, 1500, "P2.5 clamp SET(99999) cur");
+        oafs::oafs_file_tell(file_a, &cur, null);
+        th::assert_eq_u32(cur, 1500, "P2.5 clamp SET(99999) tell");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 5, oafs::OAFS_SEEK_END, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 clamp END(+5) rc");
+        th::assert_eq_u32(cur, 1500, "P2.5 clamp END(+5) cur");
+        oafs::oafs_file_tell(file_a, &cur, null);
+        th::assert_eq_u32(cur, 1500, "P2.5 clamp END(+5) tell");
+
+        // INT32_MIN & INT32_MAX across SET/CUR/END
+        let i32_min: i32 = -2147483648;
+        let i32_max: i32 = 2147483647;
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, i32_min, oafs::OAFS_SEEK_SET, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 SEEK_SET(INT32_MIN) rc");
+        th::assert_eq_u32(cur, 0, "P2.5 SEEK_SET(INT32_MIN) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, i32_max, oafs::OAFS_SEEK_SET, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 SEEK_SET(INT32_MAX) rc");
+        th::assert_eq_u32(cur, 1500, "P2.5 SEEK_SET(INT32_MAX) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, i32_min, oafs::OAFS_SEEK_CUR, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 SEEK_CUR(INT32_MIN) rc");
+        th::assert_eq_u32(cur, 0, "P2.5 SEEK_CUR(INT32_MIN) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, i32_max, oafs::OAFS_SEEK_CUR, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 SEEK_CUR(INT32_MAX) rc");
+        th::assert_eq_u32(cur, 1500, "P2.5 SEEK_CUR(INT32_MAX) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, i32_min, oafs::OAFS_SEEK_END, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 SEEK_END(INT32_MIN) rc");
+        th::assert_eq_u32(cur, 0, "P2.5 SEEK_END(INT32_MIN) cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, i32_max, oafs::OAFS_SEEK_END, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 SEEK_END(INT32_MAX) rc");
+        th::assert_eq_u32(cur, 1500, "P2.5 SEEK_END(INT32_MAX) cur");
+
+        // Zero-length read & write on writable file
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 0), 0, "P2.5 file_read(0) writable");
+        oafs::oafs_file_tell(file_a, &cur, null);
+        th::assert_eq_u32(cur, 1500, "P2.5 rd0 tell");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 0), 0, "P2.5 file_write(0) writable");
+        oafs::oafs_file_tell(file_a, &cur, null);
+        th::assert_eq_u32(cur, 1500, "P2.5 wr0 tell");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, null), bios::ERR_OK, "P2.5 stat after 0-len rw");
+        th::assert_eq_u32(sz, 1500, "P2.5 size after 0-len rw");
+
+        // Half-ring check on 4-block file
+        oafs::oafs_file_tell(file_a, null, &cur_lba);
+        let tail_lba: u32 = cur_lba;
+        th::assert_eq_i32(_sd_raw_read(head_lba, scratch), bios::ERR_OK, "P2.5 half-ring read head");
+        th::assert_eq_u32(scratch_w[0], tail_lba, "P2.5 head.prev == tail");
+
+        // O(1) stat & backward seek clamp from head (0) and mid-file (500)
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_SET, null), bios::ERR_OK, "P2.5 seek 0");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.5 stat@0 rc");
+        th::assert_eq_u32(sz, 1500, "P2.5 stat@0 sz");
+        th::assert_eq_u32(blks, 4, "P2.5 stat@0 blk");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, -1, oafs::OAFS_SEEK_CUR, &cur), oafs::OAFS_ERR_CLAMPED, "P2.5 SEEK_CUR(-1)@0 rc");
+        th::assert_eq_u32(cur, 0, "P2.5 SEEK_CUR(-1)@0 cur");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_END, &cur), bios::ERR_OK, "P2.5 SEEK_END(0)@0 rc");
+        th::assert_eq_u32(cur, 1500, "P2.5 SEEK_END(0)@0 cur");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 500, oafs::OAFS_SEEK_SET, null), bios::ERR_OK, "P2.5 seek 500");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.5 stat@500 rc");
+        th::assert_eq_u32(sz, 1500, "P2.5 stat@500 sz");
+        th::assert_eq_u32(blks, 4, "P2.5 stat@500 blk");
+
+        // Partial read at EOF & mid-file overwrite extending past EOF
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 1490, oafs::OAFS_SEEK_SET, null), bios::ERR_OK, "P2.5 partial EOF seek");
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 100), 10, "P2.5 partial EOF read==10");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 1490, oafs::OAFS_SEEK_SET, null), bios::ERR_OK, "P2.5 extend seek");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 20), 20, "P2.5 extend write==20");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.5 extend stat rc");
+        th::assert_eq_u32(sz, 1510, "P2.5 extend stat sz==1510");
+        th::assert_eq_u32(blks, 4, "P2.5 extend stat blk==4");
+
+        // 2.6 Truncate & free-list recycling
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P2.6 stat_space base rc");
+        th::assert_eq_u32(sp.free_list, 0, "P2.6 base free_list 0");
+        let base_unch: u32 = sp.unchained;
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 500, oafs::OAFS_SEEK_SET, null), bios::ERR_OK, "P2.6 seek(500)");
+        th::assert_eq_i32(oafs::oafs_file_truncate(file_a), bios::ERR_OK, "P2.6 truncate(500)");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.6 stat(500) rc");
+        th::assert_eq_u32(sz, 500, "P2.6 stat(500) size");
+        th::assert_eq_u32(blks, 2, "P2.6 stat(500) blocks");
+
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P2.6 space(500) rc");
+        th::assert_eq_u32(sp.unchained, base_unch, "P2.6 space(500) unchained");
+        th::assert_eq_u32(sp.free_list, 2, "P2.6 space(500) free_list");
+
+        oafs::oafs_file_tell(file_a, null, &cur_lba);
+        th::assert_eq_i32(_sd_raw_read(head_lba, scratch), bios::ERR_OK, "P2.6 trunc2 read head");
+        th::assert_eq_u32(scratch_w[0], cur_lba, "P2.6 trunc2 head.prev");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_SET, null), bios::ERR_OK, "P2.6 seek(0)");
+        th::assert_eq_i32(oafs::oafs_file_truncate(file_a), bios::ERR_OK, "P2.6 truncate(0)");
+
+        th::assert_eq_i32(_sd_raw_read(head_lba, scratch), bios::ERR_OK, "P2.6 trunc1 read head");
+        th::assert_eq_u32(scratch_w[0], head_lba, "P2.6 trunc1 head.prev == self");
+
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.6 stat(0) rc");
+        th::assert_eq_u32(sz, 0, "P2.6 stat(0) size");
+        th::assert_eq_u32(blks, 1, "P2.6 stat(0) blocks");
+
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P2.6 space(0) rc");
+        th::assert_eq_u32(sp.unchained, base_unch, "P2.6 space(0) unchained");
+        th::assert_eq_u32(sp.free_list, 3, "P2.6 space(0) free_list");
+
+        // Write 1000 bytes -> pops free list, unchained unchanged
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 1000), 1000, "P2.6 write 1000");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P2.6 space(1k) rc");
+        th::assert_eq_u32(sp.unchained, base_unch, "P2.6 space(1k) unchained");
+        th::assert_eq_u32(sp.free_list, 1, "P2.6 space(1k) free_list");
+
+        th::test_pass("Tier 2 / Phase 2: File stream I/O, boundaries, seek & truncate");
+    }
+
+    // ========================================================================
+    // Phase 3 — Directory Straddling, Tombstones, `rename` & `set_type`
+    // ========================================================================
+    @fn test_phase3_directory() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let root_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::root_file::data);
+        let file_b: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_b::data);
+        let io_buf: *u8                = bitcast(*u8, bss::io_buf::data);
+        let io_w: *u32                 = bitcast(*u32, io_buf);
+        let name_buf: *u8              = bitcast(*u8, bss::name_buf::data);
+        let einfo: oafs::OafsInfo;
+
+        // 3.1 Create 11 files (f0..f9 + 47-char max name) with unique 4-byte tags
+        for let i: u32 = 0; i < 11; i += 1 {
+            th::assert_eq_i32(
+                oafs::oafs_dir_create(root_file, file_b, p3_name_at(i), 0, oafs::OAFS_TYPE_BIN),
+                bios::ERR_OK,
+                "P3.1 create file"
+            );
+            io_w[0] = OAFS_TEST_TAG_BASE + i;
+            th::assert_eq_i32(oafs::oafs_file_write(file_b, io_buf, 4), 4, "P3.1 write 4B tag");
+        }
+
+        // 3.2 Forward iteration & in-loop oafs_file_open_lba
+        th::assert_eq_i32(oafs::oafs_dir_rewind(root_file), bios::ERR_OK, "P3.2 dir_rewind");
+        let total_seen: u32 = 0;
+        let seen_mask: u32 = 0;
+        let stream_cnt: u32 = 0;
+
+        loop {
+            let rc: i32 = oafs::oafs_dir_read(root_file, name_buf, &einfo);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                break;
+            }
+            th::assert_eq_i32(rc, bios::ERR_OK, "P3.2 dir_read rc");
+            th::assert_eq_u32(einfo.flags, oafs::OAFS_FLAG_USED, "P3.2 entry flags");
+            th::assert_eq_u32(einfo.file_type, oafs::OAFS_TYPE_BIN, "P3.2 entry file_type");
+            total_seen += 1;
+
+            th::assert_eq_i32(oafs::oafs_file_open_lba(disk_a, file_b, einfo.head_lba), bios::ERR_OK, "P3.2 file_open_lba");
+
+            if str::str_eq(name_buf, "stream.bin") != 0 {
+                stream_cnt += 1;
+                let sz: u32 = 0;
+                th::assert_eq_i32(oafs::oafs_file_stat(file_b, &sz, null), bios::ERR_OK, "P3.2 stream.bin stat");
+                th::assert_eq_u32(sz, 1000, "P3.2 stream.bin size");
+            } else {
+                let matched: u32 = 0xFFFF_FFFF;
+                for let j: u32 = 0; j < 11; j += 1 {
+                    if str::str_eq(name_buf, p3_name_at(j)) != 0 {
+                        matched = j;
+                        break;
+                    }
+                }
+                if matched == 0xFFFF_FFFF {
+                    th::test_fail("P3.2 unknown dir entry", total_seen, 0);
+                }
+                let one: u32 = 1;
+                seen_mask |= (one << matched);
+                th::assert_eq_i32(oafs::oafs_file_read(file_b, io_buf, 4), 4, "P3.2 read 4B tag");
+                th::assert_eq_u32(io_w[0], OAFS_TEST_TAG_BASE + matched, "P3.2 verify 4B tag");
+            }
+        }
+        th::assert_eq_u32(total_seen, 12,    "P3.2 active entry count");
+        th::assert_eq_u32(stream_cnt, 1,     "P3.2 stream.bin seen");
+        th::assert_eq_u32(seen_mask,  0x7FF, "P3.2 all 11 files seen");
+
+        // 3.3 Name & duplicate validation
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "f0", 0, 0),  oafs::OAFS_ERR_EXISTS, "P3.3 duplicate name");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "", 0, 0),    bios::ERR_INVALID_ARG, "P3.3 empty name");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "a/b", 0, 0), bios::ERR_INVALID_ARG, "P3.3 slash in name");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, str_name_bad_ctrl, 0, 0), bios::ERR_INVALID_ARG, "P3.3 ctrl char in name");
+        th::assert_eq_i32(
+            oafs::oafs_dir_create(root_file, null, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0, 0),
+            bios::ERR_INVALID_ARG,
+            "P3.3 48-char name"
+        );
+
+        // 3.4 Tombstone hiding & slot reuse
+        let dir_sz_before: u32 = 0;
+        th::assert_eq_i32(oafs::oafs_file_stat(root_file, &dir_sz_before, null), bios::ERR_OK, "P3.4 dir stat before");
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_file, "f3"), bios::ERR_OK, "P3.4 delete f3");
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_file, "f6"), bios::ERR_OK, "P3.4 delete f6 (straddle)");
+
+        th::assert_eq_i32(oafs::oafs_dir_rewind(root_file), bios::ERR_OK, "P3.4 dir_rewind");
+        let count: u32 = 0;
+        loop {
+            let rc: i32 = oafs::oafs_dir_read(root_file, name_buf, null);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                break;
+            }
+            th::assert_eq_i32(rc, bios::ERR_OK, "P3.4 dir_read");
+            th::assert_eq_u32(str::str_eq(name_buf, "f3"), 0, "P3.4 tombstone f3 leaked");
+            th::assert_eq_u32(str::str_eq(name_buf, "f6"), 0, "P3.4 tombstone f6 leaked");
+            count += 1;
+        }
+        th::assert_eq_u32(count, 10, "P3.4 post-delete count");
+
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "reuse1", 0, oafs::OAFS_TYPE_BIN), bios::ERR_OK, "P3.4 create reuse1");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "reuse2", 0, oafs::OAFS_TYPE_BIN), bios::ERR_OK, "P3.4 create reuse2");
+        let dir_sz_after: u32 = 0;
+        th::assert_eq_i32(oafs::oafs_file_stat(root_file, &dir_sz_after, null), bios::ERR_OK, "P3.4 dir stat after");
+        th::assert_eq_u32(dir_sz_after, dir_sz_before, "P3.4 tombstone slot reuse");
+
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_b, "reuse1", null), bios::ERR_OK, "P3.4 open reuse1");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_b, "reuse2", null), bios::ERR_OK, "P3.4 open reuse2");
+
+        // 3.5 rename & set_type
+        th::assert_eq_i32(oafs::oafs_dir_rename(root_file, "f0", "f1"),           oafs::OAFS_ERR_EXISTS,    "P3.5 rename onto existing");
+        th::assert_eq_i32(oafs::oafs_dir_rename(root_file, "no_such_file", "f0_renamed"), oafs::OAFS_ERR_NOT_FOUND, "P3.5 rename missing");
+        th::assert_eq_i32(oafs::oafs_dir_rename(root_file, "f0", "f0"),           bios::ERR_OK,             "P3.5 rename same name");
+        th::assert_eq_i32(oafs::oafs_dir_rename(root_file, "f0", "f0_renamed"),   bios::ERR_OK,             "P3.5 rename f0->f0_renamed");
+
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_b, "f0", null), oafs::OAFS_ERR_NOT_FOUND, "P3.5 old f0 not found");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_b, "f0_renamed", null), bios::ERR_OK, "P3.5 open f0_renamed");
+        th::assert_eq_i32(oafs::oafs_file_read(file_b, io_buf, 4), 4, "P3.5 read f0_renamed tag");
+        th::assert_eq_u32(io_w[0], OAFS_TEST_TAG_BASE, "P3.5 f0_renamed tag match");
+
+        th::assert_eq_i32(oafs::oafs_dir_set_type(root_file, "f0_renamed", oafs::OAFS_TYPE_TEXT), bios::ERR_OK, "P3.5 set_type TEXT");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_b, "f0_renamed", &einfo), bios::ERR_OK, "P3.5 open after set_type");
+        th::assert_eq_u32(einfo.file_type, oafs::OAFS_TYPE_TEXT, "P3.5 file_type == TEXT");
+
+        th::test_pass("Tier 2 / Phase 3: Directory straddling, tombstones, rename & set_type");
+    }
+
+    // ========================================================================
+    // Phase 4 — Subdirectories & `OAFS_ERR_NOT_EMPTY`
+    // ========================================================================
+    @fn test_phase4_subdirs() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let root_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::root_file::data);
+        let file_a: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_a::data);
+        let sub_file: *oafs::OafsFile  = bitcast(*oafs::OafsFile, bss::sub_file::data);
+        let sp: oafs::OafsSpaceStats;
+        let einfo: oafs::OafsInfo;
+
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P4.0 stat_space before");
+        let free_before: u32 = sp.total_free;
+
+        // 4.1 Create subdir "sub" and open it
+        th::assert_eq_i32(
+            oafs::oafs_dir_create(root_file, sub_file, "sub", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE),
+            bios::ERR_OK,
+            "P4.1 create subdir sub"
+        );
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, sub_file, "sub", &einfo), bios::ERR_OK, "P4.1 open subdir sub");
+        th::assert_eq_u32(einfo.flags, oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR, "P4.1 sub flags");
+        th::assert_eq_u32(einfo.file_type, oafs::OAFS_TYPE_NONE, "P4.1 sub file_type");
+
+        // 4.2 Empty subdirectory read -> NOT_FOUND
+        th::assert_eq_i32(oafs::oafs_dir_read(sub_file, null, null), oafs::OAFS_ERR_NOT_FOUND, "P4.2 empty subdir read");
+
+        // 4.3 Create "hello.txt" & nested subdir "deep"
+        th::assert_eq_i32(
+            oafs::oafs_dir_create(sub_file, file_a, "hello.txt", 0, oafs::OAFS_TYPE_TEXT),
+            bios::ERR_OK,
+            "P4.3 create hello.txt"
+        );
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, "hello world", 11), 11, "P4.3 write hello world");
+        th::assert_eq_i32(
+            oafs::oafs_dir_create(sub_file, null, "deep", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE),
+            bios::ERR_OK,
+            "P4.3 create subdir deep"
+        );
+
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P4.3 stat_space mid");
+        let fl_mid: u32 = sp.free_list;
+
+        // 4.4 Deleting non-empty "sub" -> OAFS_ERR_NOT_EMPTY
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_file, "sub"), oafs::OAFS_ERR_NOT_EMPTY, "P4.4 delete non-empty sub");
+
+        // 4.5 Delete "deep", "hello.txt", then "sub"
+        th::assert_eq_i32(oafs::oafs_dir_delete(sub_file, "deep"),       bios::ERR_OK, "P4.5 delete deep");
+        th::assert_eq_i32(oafs::oafs_dir_delete(sub_file, "hello.txt"),  bios::ERR_OK, "P4.5 delete hello.txt");
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_file, "sub"),       bios::ERR_OK, "P4.5 delete sub");
+
+        // 4.6 Verify all 3 blocks returned
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P4.6 stat_space after");
+        th::assert_eq_u32(sp.total_free, free_before, "P4.6 total_free restored");
+        th::assert_eq_u32(sp.free_list,  fl_mid + 3,  "P4.6 free_list +3 blocks");
+
+        th::test_pass("Tier 2 / Phase 4: Subdirectories & OAFS_ERR_NOT_EMPTY");
+    }
+
+    // ========================================================================
+    // Phase 5 — Bounded Tiny-Volume `OAFS_ERR_NO_SPACE` & Recovery
+    // ========================================================================
+    @fn test_phase5_no_space() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let root_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::root_file::data);
+        let file_a: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_a::data);
+        let file_b: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_b::data);
+        let io_buf: *u8                = bitcast(*u8, bss::io_buf::data);
+        let name_buf: *u8              = bitcast(*u8, bss::name_buf::data);
+        let sp: oafs::OafsSpaceStats;
+        let cur: u32 = 0;
+        let sz: u32 = 0;
+        let blks: u32 = 0;
+
+        // 5.1 Format 7-sector volume (5 allocatable blocks)
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_a, OAFS_TEST_SUPER_LBA, 7, "TINY"), bios::ERR_OK, "P5.1 format 7 sectors");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, root_file), bios::ERR_OK, "P5.1 open_root");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P5.1 stat_space");
+        th::assert_eq_u32(sp.total_free, 5, "P5.1 5 free blocks");
+
+        // 5.2 Create "a" and "b", grow "a" to 4 * 496 = 1984 B
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, file_a, "a", 0, oafs::OAFS_TYPE_BIN), bios::ERR_OK, "P5.2 create a");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, file_b, "b", 0, oafs::OAFS_TYPE_BIN), bios::ERR_OK, "P5.2 create b");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 4 * oafs::OAFS_BLOCK_DATA_SIZE), 4 * oafs::OAFS_BLOCK_DATA_SIZE, "P5.2 write 4*496 to a");
+
+        // 5.3 Assert total_free == 0
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P5.3 stat_space");
+        th::assert_eq_u32(sp.total_free, 0, "P5.3 0 free blocks");
+
+        // 5.4 Write +1 byte to "a" -> OAFS_ERR_NO_SPACE
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 1), oafs::OAFS_ERR_NO_SPACE, "P5.4 write +1 NO_SPACE");
+
+        // 5.5 Create "c" -> OAFS_ERR_NO_SPACE (no leak)
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "c", 0, 0), oafs::OAFS_ERR_NO_SPACE, "P5.5 create c NO_SPACE");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P5.5 stat_space");
+        th::assert_eq_u32(sp.total_free, 0, "P5.5 no block leak");
+
+        // 5.6 Delete "b" -> 1 free, create "c" -> ERR_OK, 0 free
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_file, "b"), bios::ERR_OK, "P5.6 delete b");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P5.6 stat_space after del");
+        th::assert_eq_u32(sp.total_free, 1, "P5.6 total_free == 1");
+        th::assert_eq_u32(sp.free_list,  1, "P5.6 free_list == 1");
+
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "c", 0, 0), bios::ERR_OK, "P5.6 create c");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P5.6 stat_space after c");
+        th::assert_eq_u32(sp.total_free, 0, "P5.6 total_free == 0");
+
+        // 5.7 Partial-append OAFS_ERR_NO_SPACE still updates head.prev_lba
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_file, "c"), bios::ERR_OK, "P5.7 delete c");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_END, null), bios::ERR_OK, "P5.7 seek end");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 1000), oafs::OAFS_ERR_NO_SPACE, "P5.7 partial write NO_SPACE");
+
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P5.7 stat after partial rc");
+        th::assert_eq_u32(sz, 5 * oafs::OAFS_BLOCK_DATA_SIZE, "P5.7 stat after partial sz");
+        th::assert_eq_u32(blks, 5, "P5.7 stat after partial blk");
+
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_SET, null), bios::ERR_OK, "P5.7 seek 0");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_END, &cur), bios::ERR_OK, "P5.7 SEEK_END after partial rc");
+        th::assert_eq_u32(cur, 5 * oafs::OAFS_BLOCK_DATA_SIZE, "P5.7 SEEK_END after partial cur");
+
+        // 5.8 Non-vacuous dir_create NO_SPACE rollback
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_a, OAFS_TEST_SUPER_LBA, 10, "TINY"), bios::ERR_OK, "P5.8 fmt 10-sec");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, root_file), bios::ERR_OK, "P5.8 open root");
+        name_buf[0] = 'n';
+        name_buf[2] = 0;
+        for let i: u32 = 0; i < 7; i += 1 {
+            name_buf[1] = trunc(u8, '0' + i);
+            th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, name_buf, 0, 0), bios::ERR_OK, "P5.8 create 7 files");
+        }
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P5.8 stat pre rc");
+        th::assert_eq_u32(sp.total_free, 1, "P5.8 free==1 pre");
+
+        name_buf[1] = '7';
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, name_buf, 0, 0), oafs::OAFS_ERR_NO_SPACE, "P5.8 8th create NO_SPACE");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P5.8 stat post rc");
+        th::assert_eq_u32(sp.total_free, 1, "P5.8 free==1 no leak");
+
+        th::test_pass("Tier 2 / Phase 5: Bounded tiny-volume OAFS_ERR_NO_SPACE & recovery");
+    }
+
+    // ========================================================================
+    // Phase 6 — Negative Argument Validation Sweep
+    // ========================================================================
+    @fn test_phase6_invalid_args() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let disk_b: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_b::data);
+        let root_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::root_file::data);
+        let file_a: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_a::data);
+        let file_b: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_b::data);
+        let io_buf: *u8                = bitcast(*u8, bss::io_buf::data);
+        let name_buf: *u8              = bitcast(*u8, bss::name_buf::data);
+
+        let disk_a_u: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, bitcast(*u8, disk_a) + 1);
+        let disk_b_u: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, bitcast(*u8, disk_b) + 1);
+        let root_u:   *oafs::OafsFile = bitcast(*oafs::OafsFile, bitcast(*u8, root_file) + 1);
+        let file_a_u: *oafs::OafsFile = bitcast(*oafs::OafsFile, bitcast(*u8, file_a) + 1);
+        let file_b_u: *oafs::OafsFile = bitcast(*oafs::OafsFile, bitcast(*u8, file_b) + 1);
+
+        // oafs_disk_*
+        th::assert_eq_i32(oafs::oafs_disk_open(null, OAFS_TEST_SUPER_LBA),        bios::ERR_INVALID_ARG, "P6 disk_open(NULL)");
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b_u, OAFS_TEST_SUPER_LBA),    bios::ERR_INVALID_ARG, "P6 disk_open(+1)");
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, 0),                        bios::ERR_INVALID_ARG, "P6 disk_open(lba=0)");
+        th::assert_eq_i32(oafs::oafs_disk_format(null, OAFS_TEST_SUPER_LBA, 0, null), bios::ERR_INVALID_ARG, "P6 disk_format(NULL)");
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_b_u, OAFS_TEST_SUPER_LBA, 0, null), bios::ERR_INVALID_ARG, "P6 disk_format(+1)");
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_b, 0, 4, null),             bios::ERR_INVALID_ARG, "P6 disk_format(lba=0)");
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_b, OAFS_TEST_SUPER_LBA, 1, null), bios::ERR_INVALID_ARG, "P6 disk_format(cnt=1)");
+        th::assert_eq_i32(oafs::oafs_disk_set_flags(null, 0),                     bios::ERR_INVALID_ARG, "P6 disk_set_flags(NULL)");
+        th::assert_eq_i32(oafs::oafs_disk_set_flags(disk_a_u, 0),                 bios::ERR_INVALID_ARG, "P6 disk_set_flags(+1)");
+        th::assert_eq_i32(oafs::oafs_disk_set_flags(disk_a, 0x02),                bios::ERR_INVALID_ARG, "P6 disk_set_flags(rsvd)");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(null, null, null),             bios::ERR_INVALID_ARG, "P6 disk_get_info(NULL)");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a_u, null, null),         bios::ERR_INVALID_ARG, "P6 disk_get_info(+1)");
+        th::assert_eq_i32(oafs::oafs_disk_set_label(null, null),                  bios::ERR_INVALID_ARG, "P6 disk_set_label(NULL)");
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a_u, null),              bios::ERR_INVALID_ARG, "P6 disk_set_label(+1)");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(null, null),                 bios::ERR_INVALID_ARG, "P6 disk_stat_space(NULL)");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a_u, null),             bios::ERR_INVALID_ARG, "P6 disk_stat_space(+1)");
+
+        // oafs_file_*
+        th::assert_eq_i32(oafs::oafs_file_open_root(null, file_b),                bios::ERR_INVALID_ARG, "P6 open_root(d=NULL)");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, null),                bios::ERR_INVALID_ARG, "P6 open_root(f=NULL)");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a_u, file_b),            bios::ERR_INVALID_ARG, "P6 open_root(d=+1)");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, file_b_u),            bios::ERR_INVALID_ARG, "P6 open_root(f=+1)");
+        th::assert_eq_i32(oafs::oafs_file_open_lba(null, file_b, OAFS_TEST_ROOT_LBA), bios::ERR_INVALID_ARG, "P6 open_lba(d=NULL)");
+        th::assert_eq_i32(oafs::oafs_file_open_lba(disk_a, null, OAFS_TEST_ROOT_LBA), bios::ERR_INVALID_ARG, "P6 open_lba(f=NULL)");
+        th::assert_eq_i32(oafs::oafs_file_open_lba(disk_a_u, file_b, OAFS_TEST_ROOT_LBA), bios::ERR_INVALID_ARG, "P6 open_lba(d=+1)");
+        th::assert_eq_i32(oafs::oafs_file_open_lba(disk_a, file_b_u, OAFS_TEST_ROOT_LBA), bios::ERR_INVALID_ARG, "P6 open_lba(f=+1)");
+        th::assert_eq_i32(oafs::oafs_file_read(null, io_buf, 1),                  bios::ERR_INVALID_ARG, "P6 file_read(NULL)");
+        th::assert_eq_i32(oafs::oafs_file_read(file_a_u, io_buf, 1),              bios::ERR_INVALID_ARG, "P6 file_read(+1)");
+        th::assert_eq_i32(oafs::oafs_file_write(null, io_buf, 1),                 bios::ERR_INVALID_ARG, "P6 file_write(NULL)");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a_u, io_buf, 1),             bios::ERR_INVALID_ARG, "P6 file_write(+1)");
+        th::assert_eq_i32(oafs::oafs_file_seek(null, 0, oafs::OAFS_SEEK_SET, null), bios::ERR_INVALID_ARG, "P6 file_seek(NULL)");
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a_u, 0, oafs::OAFS_SEEK_SET, null), bios::ERR_INVALID_ARG, "P6 file_seek(+1)");
+        th::assert_eq_i32(oafs::oafs_file_tell(null, null, null),                 bios::ERR_INVALID_ARG, "P6 file_tell(NULL)");
+        th::assert_eq_i32(oafs::oafs_file_tell(file_a_u, null, null),             bios::ERR_INVALID_ARG, "P6 file_tell(+1)");
+        th::assert_eq_i32(oafs::oafs_file_stat(null, null, null),                 bios::ERR_INVALID_ARG, "P6 file_stat(NULL)");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a_u, null, null),             bios::ERR_INVALID_ARG, "P6 file_stat(+1)");
+        th::assert_eq_i32(oafs::oafs_file_truncate(null),                         bios::ERR_INVALID_ARG, "P6 file_truncate(NULL)");
+        th::assert_eq_i32(oafs::oafs_file_truncate(file_a_u),                     bios::ERR_INVALID_ARG, "P6 file_truncate(+1)");
+
+        // oafs_dir_*
+        th::assert_eq_i32(oafs::oafs_dir_rewind(null),                            bios::ERR_INVALID_ARG, "P6 dir_rewind(NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_rewind(root_u),                          bios::ERR_INVALID_ARG, "P6 dir_rewind(+1)");
+        th::assert_eq_i32(oafs::oafs_dir_read(null, name_buf, null),              bios::ERR_INVALID_ARG, "P6 dir_read(NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_read(root_u, name_buf, null),            bios::ERR_INVALID_ARG, "P6 dir_read(+1)");
+        th::assert_eq_i32(oafs::oafs_dir_open(null, file_b, "a", null),           bios::ERR_INVALID_ARG, "P6 dir_open(d=NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_u, file_b, "a", null),         bios::ERR_INVALID_ARG, "P6 dir_open(d=+1)");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, null, "a", null),        bios::ERR_INVALID_ARG, "P6 dir_open(f=NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_b_u, "a", null),    bios::ERR_INVALID_ARG, "P6 dir_open(f=+1)");
+        th::assert_eq_i32(oafs::oafs_dir_create(null, null, "b", 0, 0),           bios::ERR_INVALID_ARG, "P6 dir_create(d=NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_u, null, "b", 0, 0),         bios::ERR_INVALID_ARG, "P6 dir_create(d=+1)");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, file_b_u, "b", 0, 0),  bios::ERR_INVALID_ARG, "P6 dir_create(f=+1)");
+        th::assert_eq_i32(oafs::oafs_dir_delete(null, "a"),                       bios::ERR_INVALID_ARG, "P6 dir_delete(NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_u, "a"),                     bios::ERR_INVALID_ARG, "P6 dir_delete(+1)");
+        th::assert_eq_i32(oafs::oafs_dir_rename(null, "a", "b"),                  bios::ERR_INVALID_ARG, "P6 dir_rename(NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_rename(root_u, "a", "b"),                bios::ERR_INVALID_ARG, "P6 dir_rename(+1)");
+        th::assert_eq_i32(oafs::oafs_dir_set_type(null, "a", 0),                  bios::ERR_INVALID_ARG, "P6 dir_set_type(NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_set_type(root_u, "a", 0),                bios::ERR_INVALID_ARG, "P6 dir_set_type(+1)");
+
+        // Invalid whence, negative len, NULL buf, reserved flags, log level
+        th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, 3, null),               bios::ERR_INVALID_ARG, "P6 file_seek(whence=3)");
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 0x8000_0000),      bios::ERR_INVALID_ARG, "P6 file_read(len<0)");
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, null, 1),                  bios::ERR_INVALID_ARG, "P6 file_read(buf=NULL)");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 0x8000_0000),     bios::ERR_INVALID_ARG, "P6 file_write(len<0)");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, null, 1),                 bios::ERR_INVALID_ARG, "P6 file_write(buf=NULL)");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "b", 0x04, 0),   bios::ERR_INVALID_ARG, "P6 dir_create(rsvd flag)");
+        th::assert_eq_i32(oafs::oafs_set_log_level(4),                            bios::ERR_INVALID_ARG, "P6 set_log_level(4)");
+
+        // oafs_dir_move NULL & unaligned
+        th::assert_eq_i32(oafs::oafs_dir_move(null, "a", root_file, "b"),         bios::ERR_INVALID_ARG, "P6 dir_move src NULL");
+        th::assert_eq_i32(oafs::oafs_dir_move(root_u, "a", root_file, "b"),       bios::ERR_INVALID_ARG, "P6 dir_move src unal");
+        th::assert_eq_i32(oafs::oafs_dir_move(root_file, "a", null, "b"),         bios::ERR_INVALID_ARG, "P6 dir_move dst NULL");
+        th::assert_eq_i32(oafs::oafs_dir_move(root_file, "a", root_u, "b"),       bios::ERR_INVALID_ARG, "P6 dir_move dst unal");
+        th::assert_eq_i32(oafs::oafs_dir_move(root_file, null, file_a, "b"),      bios::ERR_INVALID_ARG, "P6 dir_move old NULL");
+        th::assert_eq_i32(oafs::oafs_dir_move(root_file, "a", file_a, null),      bios::ERR_INVALID_ARG, "P6 dir_move new NULL");
+
+        th::test_pass("Tier 2 / Phase 6: Negative argument validation sweep");
+    }
+
+    // ========================================================================
+    // Phase 7 — End-to-End `path.mw` + `oafs.mw` Traversal
+    // ========================================================================
+    @fn ptest_walk_to_parent(
+        disk: *oafs::OafsDisk,
+        abs_path: *u8,
+        out_parent_dir: *oafs::OafsFile,
+        out_leaf: *u8
+    ) {
+        let tmp_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::ptest_tmp_file::data);
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk, out_parent_dir), bios::ERR_OK, "P7 A.6 open_root");
+
+        let cursor: *u8 = abs_path;
+        let next: *u8 = null;
+        let einfo: oafs::OafsInfo;
+
+        loop {
+            let rc: i32 = path::path_next_component(cursor, out_leaf, path::PATH_COMPONENT_BUF_SIZE, &next, null);
+            th::assert_eq_i32(rc, bios::ERR_OK, "P7 A.6 next_component");
+            if next == null {
+                return;
+            }
+
+            cursor = next;
+            th::assert_eq_i32(
+                oafs::oafs_dir_open(out_parent_dir, tmp_file, out_leaf, &einfo),
+                bios::ERR_OK,
+                "P7 A.6 descend dir_open"
+            );
+            if (einfo.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                th::test_fail("P7 A.6 descend is_dir", 0, 1);
+            }
+
+            // Copy 16-byte OafsFile handle tmp_file -> out_parent_dir
+            out_parent_dir.disk     = tmp_file.disk;
+            out_parent_dir.cur_lba  = tmp_file.cur_lba;
+            out_parent_dir.cursor   = tmp_file.cursor;
+            out_parent_dir.head_lba = tmp_file.head_lba;
+        }
+    }
+
+    @fn test_phase7_path_oafs() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let dir_file: *oafs::OafsFile  = bitcast(*oafs::OafsFile, bss::ptest_dir_file::data);
+        let leaf_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::ptest_leaf_file::data);
+        let comp_buf: *u8              = bitcast(*u8, bss::ptest_comp_buf::data);
+        let buf_a: *u8                 = bitcast(*u8, bss::ptest_buf_a::data);
+        let buf_b: *u8                 = bitcast(*u8, bss::ptest_buf_b::data);
+
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_a, OAFS_TEST_SUPER_LBA, 0, null), bios::ERR_OK, "P7 A.6 disk_format");
+
+        // 1. Create "/p1" (dir)
+        th::assert_eq_i32(path::path_resolve("/", "p1", buf_a, path::PATH_BUF_SIZE), 3, "P7 A.6 resolve /p1");
+        ptest_walk_to_parent(disk_a, buf_a, dir_file, comp_buf);
+        th::assert_eq_i32(oafs::oafs_dir_create(dir_file, null, comp_buf, oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "P7 A.6 create /p1");
+
+        // 2. Create "/p1/p2" (dir)
+        th::assert_eq_i32(path::path_resolve("/p1", "p2", buf_a, path::PATH_BUF_SIZE), 6, "P7 A.6 resolve /p1/p2");
+        ptest_walk_to_parent(disk_a, buf_a, dir_file, comp_buf);
+        th::assert_eq_i32(oafs::oafs_dir_create(dir_file, null, comp_buf, oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "P7 A.6 create /p1/p2");
+
+        // 3. Create "/p1/p2/file.txt" and write "path-ok"
+        th::assert_eq_i32(path::path_resolve("/", "/p1/p2/file.txt", buf_a, path::PATH_BUF_SIZE), 15, "P7 A.6 resolve file.txt");
+        ptest_walk_to_parent(disk_a, buf_a, dir_file, comp_buf);
+        th::assert_eq_i32(oafs::oafs_dir_create(dir_file, leaf_file, comp_buf, 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "P7 A.6 create file.txt");
+        th::assert_eq_i32(oafs::oafs_file_write(leaf_file, "path-ok", 7), 7, "P7 A.6 write file.txt");
+
+        // 4. Resolve relative "../p2/./file.txt" from "/p1/p2", open & read
+        th::assert_eq_i32(path::path_resolve("/p1/p2", "../p2/./file.txt", buf_a, path::PATH_BUF_SIZE), 15, "P7 A.6 resolve ../p2/./file.txt");
+        ptest_walk_to_parent(disk_a, buf_a, dir_file, comp_buf);
+        th::assert_eq_i32(oafs::oafs_dir_open(dir_file, leaf_file, comp_buf, null), bios::ERR_OK, "P7 A.6 open file.txt");
+        th::assert_eq_i32(oafs::oafs_file_read(leaf_file, buf_b, 7), 7, "P7 A.6 read file.txt");
+        buf_b[7] = 0;
+        th::test_assert_streq(buf_b, "path-ok", "P7 A.6 verify payload");
+
+        // 5. Clean up
+        ptest_walk_to_parent(disk_a, "/p1/p2/file.txt", dir_file, comp_buf);
+        th::assert_eq_i32(oafs::oafs_dir_delete(dir_file, comp_buf), bios::ERR_OK, "P7 A.6 delete file.txt");
+        ptest_walk_to_parent(disk_a, "/p1/p2", dir_file, comp_buf);
+        th::assert_eq_i32(oafs::oafs_dir_delete(dir_file, comp_buf), bios::ERR_OK, "P7 A.6 delete /p1/p2");
+        ptest_walk_to_parent(disk_a, "/p1", dir_file, comp_buf);
+        th::assert_eq_i32(oafs::oafs_dir_delete(dir_file, comp_buf), bios::ERR_OK, "P7 A.6 delete /p1");
+
+        th::test_pass("Tier 2 / Phase 7: oasis32_path + oasis32_oafs traversal");
+    }
+
+    // ========================================================================
+    // Phase 9 — Position-Agnostic Multi-Volume, Switching, Bounds & Read-Only
+    // ========================================================================
+    @fn test_phase9_multi_vol_ro() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let disk_b: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_b::data);
+        let root_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::root_file::data);
+        let file_a: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_a::data);
+        let file_b: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_b::data);
+        let scratch: *u8               = bitcast(*u8, bss::scratch_sector::data);
+        let scratch_w: *u32            = bitcast(*u32, scratch);
+        let io_buf: *u8                = bitcast(*u8, bss::io_buf::data);
+        let label_buf: *u8             = bitcast(*u8, bss::label_buf::data);
+        let dinfo: oafs::OafsDiskInfo;
+        let sp: oafs::OafsSpaceStats;
+        let sz: u32 = 0;
+
+        // 9.1 Format two disjoint volumes
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_a, OAFS_TEST_SUPER_LBA, 8, "VOL_ONE"), bios::ERR_OK, "P9.1 format vol1");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, root_file), bios::ERR_OK, "P9.1 open_root vol1");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, file_a, "v1.txt", 0, oafs::OAFS_TYPE_TEXT), bios::ERR_OK, "P9.1 create v1.txt");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, "hello from vol1", 15), 15, "P9.1 write v1.txt");
+
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_b, OAFS_TEST_VOL2_LBA, 6, "VOL_TWO"), bios::ERR_OK, "P9.1 format vol2");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, label_buf, &dinfo), bios::ERR_OK, "P9.1 vol2 get_info rc");
+        th::assert_eq_u32(dinfo.sector_count, 6, "P9.1 vol2 sector_count");
+        th::assert_eq_u32(dinfo.root_dir_lba, OAFS_TEST_VOL2_LBA + 1, "P9.1 vol2 root_dir_lba");
+        th::assert_eq_u32(dinfo.flags, 0, "P9.1 vol2 flags");
+
+        // 9.2 Enforce per-volume sector_count bounds on Vol 2 (4 data blocks)
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_b, root_file), bios::ERR_OK, "P9.2 open_root vol2");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, file_b, "v2.txt", 0, oafs::OAFS_TYPE_BIN), bios::ERR_OK, "P9.2 create v2.txt");
+        th::assert_eq_i32(oafs::oafs_file_write(file_b, io_buf, 4 * oafs::OAFS_BLOCK_DATA_SIZE), 4 * oafs::OAFS_BLOCK_DATA_SIZE, "P9.2 fill vol2");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_b, &sp), bios::ERR_OK, "P9.2 vol2 stat_space");
+        th::assert_eq_u32(sp.total_free, 0, "P9.2 vol2 0 free");
+        th::assert_eq_i32(oafs::oafs_file_write(file_b, io_buf, 1), oafs::OAFS_ERR_NO_SPACE, "P9.2 vol2 NO_SPACE");
+
+        // 9.3 Switch `disk_a` back and forth between volumes
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_a, OAFS_TEST_VOL2_LBA), bios::ERR_OK, "P9.3 switch disk_a->vol2");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a, label_buf, &dinfo), bios::ERR_OK, "P9.3 vol2 info");
+        th::assert_eq_u32(dinfo.sector_count, 6, "P9.3 vol2 sector_count");
+        th::test_assert_streq(label_buf, "VOL_TWO", "P9.3 vol2 label");
+
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, root_file), bios::ERR_OK, "P9.3 vol2 root");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_a, "v1.txt", null), oafs::OAFS_ERR_NOT_FOUND, "P9.3 v1.txt absent on vol2");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_a, "v2.txt", null), bios::ERR_OK, "P9.3 open v2.txt");
+        th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, null), bios::ERR_OK, "P9.3 stat v2.txt");
+        th::assert_eq_u32(sz, 4 * oafs::OAFS_BLOCK_DATA_SIZE, "P9.3 v2.txt size");
+
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_a, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P9.3 switch disk_a->vol1");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a, label_buf, &dinfo), bios::ERR_OK, "P9.3 vol1 info");
+        th::assert_eq_u32(dinfo.sector_count, 8, "P9.3 vol1 sector_count");
+        th::test_assert_streq(label_buf, "VOL_ONE", "P9.3 vol1 label");
+
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, root_file), bios::ERR_OK, "P9.3 vol1 root");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_a, "v1.txt", null), bios::ERR_OK, "P9.3 open v1.txt");
+        th::test_memzero(io_buf, 32);
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 15), 15, "P9.3 read v1.txt");
+        th::test_assert_streq(io_buf, "hello from vol1", "P9.3 verify v1.txt");
+
+        // 9.4 Seal Vol 1 read-only & reject all mutations
+        th::assert_eq_i32(oafs::oafs_disk_set_flags(disk_a, oafs::OAFS_SUPER_FLAG_READONLY), bios::ERR_OK, "P9.4 set_flags READONLY");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a, null, &dinfo), bios::ERR_OK, "P9.4 get_info rc");
+        th::assert_eq_u32(dinfo.flags, oafs::OAFS_SUPER_FLAG_READONLY, "P9.4 flags == READONLY");
+
+        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P9.4 reopen vol1");
+        th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, null, &dinfo), bios::ERR_OK, "P9.4 reopen get_info rc");
+        th::assert_eq_u32(dinfo.flags, oafs::OAFS_SUPER_FLAG_READONLY, "P9.4 reopen flags == RO");
+
+        // Reads still succeed on RO volume
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_b, root_file), bios::ERR_OK, "P9.4 RO open_root");
+        th::assert_eq_i32(oafs::oafs_dir_open(root_file, file_a, "v1.txt", null), bios::ERR_OK, "P9.4 RO dir_open");
+        th::test_memzero(io_buf, 32);
+        th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 15), 15, "P9.4 RO file_read");
+        th::test_assert_streq(io_buf, "hello from vol1", "P9.4 RO verify data");
+
+        // Every mutating API returns OAFS_ERR_READ_ONLY
+        th::assert_eq_i32(oafs::oafs_disk_set_label(disk_b, "RENAMED_VOL"),       oafs::OAFS_ERR_READ_ONLY, "P9.4 RO set_label");
+        th::assert_eq_i32(oafs::oafs_disk_set_flags(disk_b, 0),                   oafs::OAFS_ERR_READ_ONLY, "P9.4 RO set_flags");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 1),               oafs::OAFS_ERR_READ_ONLY, "P9.4 RO file_write");
+        th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 0),               oafs::OAFS_ERR_READ_ONLY, "P9.4 RO file_write(0)");
+        th::assert_eq_i32(oafs::oafs_file_truncate(file_a),                       oafs::OAFS_ERR_READ_ONLY, "P9.4 RO file_truncate");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "v2.txt", 0, 0), oafs::OAFS_ERR_READ_ONLY, "P9.4 RO dir_create");
+        th::assert_eq_i32(oafs::oafs_dir_delete(root_file, "v1.txt"),             oafs::OAFS_ERR_READ_ONLY, "P9.4 RO dir_delete");
+        th::assert_eq_i32(oafs::oafs_dir_rename(root_file, "v1.txt", "v2.txt"),   oafs::OAFS_ERR_READ_ONLY, "P9.4 RO dir_rename");
+        th::assert_eq_i32(oafs::oafs_dir_set_type(root_file, "v1.txt", oafs::OAFS_TYPE_BIN), oafs::OAFS_ERR_READ_ONLY, "P9.4 RO dir_set_type");
+
+        // 9.5 Raw sector corruption
+        // 9.5a Root block prev_lba = 0
+        th::assert_eq_i32(_sd_raw_read(OAFS_TEST_ROOT_LBA, scratch), bios::ERR_OK, "P9.5 raw read root");
+        scratch_w[0] = 0;
+        th::assert_eq_i32(_sd_raw_write(OAFS_TEST_ROOT_LBA, scratch), bios::ERR_OK, "P9.5 raw write prev=0");
+
+        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P9.5 reopen for prev=0");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_b, root_file), oafs::OAFS_ERR_CORRUPT, "P9.5 open_root prev=0 corrupt");
+
+        // 9.5b Restore prev_lba, corrupt bytes_used (offset 0x0C = word 3) to 497
+        scratch_w[0] = OAFS_TEST_ROOT_LBA;
+        scratch_w[3] = 497;
+        th::assert_eq_i32(_sd_raw_write(OAFS_TEST_ROOT_LBA, scratch), bios::ERR_OK, "P9.5 raw write corrupt root");
+
+        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P9.5 reopen for corrupt blk");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_b, root_file), oafs::OAFS_ERR_CORRUPT, "P9.5 open_root corrupt blk");
+
+        // 9.5c Corrupt superblock root_dir_lba (offset 0x10 = word 4) to 0 -> NOT_OAFS
+        th::assert_eq_i32(_sd_raw_read(OAFS_TEST_SUPER_LBA, scratch), bios::ERR_OK, "P9.5 raw read superblock");
+        scratch_w[4] = 0;
+        th::assert_eq_i32(_sd_raw_write(OAFS_TEST_SUPER_LBA, scratch), bios::ERR_OK, "P9.5 raw write corrupt sb");
+
+        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), oafs::OAFS_ERR_NOT_OAFS, "P9.5 open corrupt sb");
+
+        th::test_pass("Tier 2 / Phase 9: Multi-volume, switching, bounds & read-only");
+    }
+
+    // ========================================================================
+    // Phase 10 — O(1) Cross-Directory `oafs_dir_move`
+    // ========================================================================
+    @fn test_phase10_dir_move() {
+        let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
+        let disk_b: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_b::data);
+        let root_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::root_file::data);
+        let file_a: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_a::data);
+        let file_b: *oafs::OafsFile    = bitcast(*oafs::OafsFile, bss::file_b::data);
+        let sub_file: *oafs::OafsFile  = bitcast(*oafs::OafsFile, bss::sub_file::data);
+        let leaf_file: *oafs::OafsFile = bitcast(*oafs::OafsFile, bss::ptest_leaf_file::data);
+        let io_buf: *u8                = bitcast(*u8, bss::io_buf::data);
+        let sp: oafs::OafsSpaceStats;
+        let einfo: oafs::OafsInfo;
+
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_a, OAFS_TEST_SUPER_LBA, 64, null), bios::ERR_OK, "P10 format");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_a, root_file), bios::ERR_OK, "P10 open root");
+
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, file_a, "d1", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "P10 mkdir d1");
+        th::assert_eq_i32(oafs::oafs_dir_create(root_file, file_b, "d2", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "P10 mkdir d2");
+
+        th::assert_eq_i32(oafs::oafs_dir_create(file_a, sub_file, "f.txt", 0, oafs::OAFS_TYPE_TEXT), bios::ERR_OK, "P10 create f.txt");
+        th::assert_eq_i32(oafs::oafs_file_write(sub_file, "moved_ok", 8), 8, "P10 write f.txt");
+
+        th::assert_eq_i32(oafs::oafs_dir_create(file_a, sub_file, "sub", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "P10 mkdir sub");
+        th::assert_eq_i32(oafs::oafs_dir_create(sub_file, leaf_file, "child.txt", 0, oafs::OAFS_TYPE_NONE), bios::ERR_OK, "P10 create child.txt");
+        th::assert_eq_i32(oafs::oafs_file_write(leaf_file, "deep", 4), 4, "P10 write child.txt");
+
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P10 stat before");
+        let free_before: u32 = sp.total_free;
+
+        // 10.1 Cross-dir file move: /d1/f.txt -> /d2/g.txt
+        th::assert_eq_i32(oafs::oafs_dir_move(file_a, "f.txt", file_b, "g.txt"), bios::ERR_OK, "P10 move f.txt -> d2/g.txt");
+        th::assert_eq_i32(oafs::oafs_dir_open(file_a, sub_file, "f.txt", null), oafs::OAFS_ERR_NOT_FOUND, "P10 d1/f.txt gone");
+        th::assert_eq_i32(oafs::oafs_dir_open(file_b, sub_file, "g.txt", &einfo), bios::ERR_OK, "P10 open d2/g.txt");
+        th::assert_eq_u32(einfo.file_type, oafs::OAFS_TYPE_TEXT, "P10 d2/g.txt file_type");
+        th::assert_eq_i32(oafs::oafs_file_read(sub_file, io_buf, 16), 8, "P10 read d2/g.txt");
+        io_buf[8] = 0;
+        th::test_assert_streq(io_buf, "moved_ok", "P10 d2/g.txt data");
+
+        // 10.2 Cross-dir dir move: /d1/sub -> /d2/sub_mv
+        th::assert_eq_i32(oafs::oafs_dir_move(file_a, "sub", file_b, "sub_mv"), bios::ERR_OK, "P10 move sub -> d2/sub_mv");
+        th::assert_eq_i32(oafs::oafs_disk_stat_space(disk_a, &sp), bios::ERR_OK, "P10 stat after");
+        th::assert_eq_u32(sp.total_free, free_before, "P10 O(1) zero extra blocks");
+
+        th::assert_eq_i32(oafs::oafs_dir_open(file_b, sub_file, "sub_mv", null), bios::ERR_OK, "P10 open d2/sub_mv");
+        th::assert_eq_i32(oafs::oafs_dir_open(sub_file, leaf_file, "child.txt", null), bios::ERR_OK, "P10 open d2/sub_mv/child.txt");
+        th::assert_eq_i32(oafs::oafs_file_read(leaf_file, io_buf, 16), 4, "P10 read child.txt");
+        io_buf[4] = 0;
+        th::test_assert_streq(io_buf, "deep", "P10 child.txt data");
+
+        // 10.3 Same-dir delegation: /d2/g.txt -> /d2/h.txt
+        th::assert_eq_i32(oafs::oafs_dir_move(file_b, "g.txt", file_b, "h.txt"), bios::ERR_OK, "P10 same-dir move delegation");
+
+        // 10.4 Error cases
+        th::assert_eq_i32(oafs::oafs_dir_create(file_a, null, "clash.txt", 0, oafs::OAFS_TYPE_TEXT), bios::ERR_OK, "P10.4 create clash.txt");
+        th::assert_eq_i32(oafs::oafs_dir_move(file_b, "h.txt", file_a, "clash.txt"), oafs::OAFS_ERR_EXISTS, "P10 move OAFS_ERR_EXISTS");
+
+        th::assert_eq_i32(oafs::oafs_disk_format(disk_b, OAFS_TEST_VOL2_LBA, 6, "VOL_TWO"), bios::ERR_OK, "P10.4 fmt vol2");
+        th::assert_eq_i32(oafs::oafs_file_open_root(disk_b, leaf_file), bios::ERR_OK, "P10.4 root vol2");
+        th::assert_eq_i32(oafs::oafs_dir_move(file_b, "h.txt", leaf_file, "h.txt"), bios::ERR_INVALID_ARG, "P10.4 cross-vol INVALID");
+
+        th::assert_eq_i32(oafs::oafs_dir_move(file_a, "f.txt", file_b, "f.txt"), oafs::OAFS_ERR_NOT_FOUND, "P10 move OAFS_ERR_NOT_FOUND");
+        th::assert_eq_i32(oafs::oafs_dir_move(file_b, "sub_mv", sub_file, "sub_mv"), bios::ERR_INVALID_ARG, "P10 move dir into self");
+
+        th::assert_eq_i32(oafs::oafs_disk_set_flags(disk_a, oafs::OAFS_SUPER_FLAG_READONLY), bios::ERR_OK, "P10 seal read-only");
+        th::assert_eq_i32(oafs::oafs_dir_move(file_b, "h.txt", file_a, "h.txt"), oafs::OAFS_ERR_READ_ONLY, "P10 move OAFS_ERR_READ_ONLY");
+
+        th::test_pass("Tier 2 / Phase 10: O(1) cross-directory oafs_dir_move");
+    }
+
+    // ========================================================================
+    // Public Entry Point: run()
+    // ========================================================================
+    @fn run() {
+        th::assert_eq_i32(oafs::oafs_set_log_level(oafs::OAFS_LOG_ERROR), bios::ERR_OK, "oafs_set_log_level failed");
+
+        init_all_canaries();
+
+        test_phase1_volume();
+        check_all_canaries();
+
+        test_phase2_file_io();
+        check_all_canaries();
+
+        test_phase3_directory();
+        check_all_canaries();
+
+        test_phase4_subdirs();
+        check_all_canaries();
+
+        test_phase5_no_space();
+        check_all_canaries();
+
+        test_phase6_invalid_args();
+        check_all_canaries();
+
+        test_phase7_path_oafs();
+        check_all_canaries();
+
+        test_phase9_multi_vol_ro();
+        check_all_canaries();
+
+        test_phase10_dir_move();
+        check_all_canaries();
+    }
+}
+
+@use code::run

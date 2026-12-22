@@ -1,0 +1,745 @@
+// ============================================================================
+// Oasis32 Serial Transfer Protocol (`OAXF` v1) Library (`lib/oaxf/oaxf.mw`)
+// ============================================================================
+// Self-contained Midway Plus port of the Oasis32 Serial Transfer Protocol
+// (`OAXF` v1) library:
+//   - Internal helpers:
+//       * _oaxf_crc16_update      (incremental CRC-16/CCITT-FALSE)
+//       * _oaxf_tx_byte           (blocking single-byte transmit)
+//       * _oaxf_tx_buf            (blocking byte-buffer transmit)
+//       * _oaxf_rx_byte_timeout   (polling receive with wrap-safe u32 deadline)
+//       * _oaxf_rx_buf_timeout    (multi-byte receive with per-byte timeout)
+//       * _oaxf_drain_idle        (drain RX until line quiet for idle_us)
+//   - Session introspection:
+//       * oaxf_session_retries    (cumulative packet retries across session)
+//   - Receive API:
+//       * oaxf_recv_begin         (blocking Start Packet receive)
+//       * oaxf_recv_try_begin     (non-blocking byte-0 probe + Start Packet)
+//       * oaxf_recv_chunk         (ACK previous packet & receive next chunk)
+//       * oaxf_recv_cancel        (abort active receive session with CANCEL)
+//   - Send API:
+//       * oaxf_send_begin         (transmit Start Packet & await READY)
+//       * oaxf_send_chunk         (transmit Data Packet & await READY)
+//
+// Zero library-owned global `.data`/`.bss` state: callers allocate a 4-byte-
+// aligned `OaxfSession` (16 bytes).
+//
+// Multi-register returns from the legacy `.S` ABI (`oaxf_recv_begin` and
+// `oaxf_recv_try_begin` returning `total_size` in `a1`) are expressed using a
+// nullable out-pointer parameter `out_total_size: *u32`.
+//
+// Errors reuse `bios::ERR_OK` (0), `bios::ERR_INVALID_ARG` (-2), and
+// `bios::ERR_EMPTY` (-3), plus `OAXF_ERR_*` (-16..-19).
+//
+// Mirrors `lib/oaxf/include/oaxf.h`, `lib/oaxf/src/oaxf_internal.h`,
+// `oaxf_internal.S`, `oaxf_recv.S`, and `oaxf_send.S`.
+// Reference: docs/SerialTransfer.md §3-§8
+// ============================================================================
+
+bios @import "bios.mw"
+
+// ----------------------------------------------------------------------------
+// Public Session Context Size & Protocol Limits
+//   496 B max payload + 4 B header + 2 B CRC-16 = 502 B max wire packet
+//   (fits within a 512 B USB-serial RX buffer and matches OAFS_BLOCK_DATA_SIZE).
+// ----------------------------------------------------------------------------
+@const OAXF_SESSION_SIZE         = 16
+@const OAXF_MAX_CHUNK            = 496
+
+// ----------------------------------------------------------------------------
+// OAXF-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
+// ----------------------------------------------------------------------------
+@const OAXF_ERR_TIMEOUT          = -16
+@const OAXF_ERR_CANCELLED        = -17
+@const OAXF_ERR_RETRIES          = -18
+@const OAXF_ERR_PROTOCOL         = -19
+
+// ----------------------------------------------------------------------------
+// Internal Wire Protocol Constants
+// ----------------------------------------------------------------------------
+@const OAXF_MAGIC                = 0x4658_414F  // "OAXF" (little-endian)
+@const OAXF_VERSION              = 1
+@const OAXF_START_SIZE           = 12
+@const OAXF_DATA_HDR_SIZE        = 4
+@const OAXF_CRC_SIZE             = 2
+
+@const OAXF_CTRL_READY           = 0x06         // ACK
+@const OAXF_CTRL_RETRY           = 0x15         // NAK
+@const OAXF_CTRL_CANCEL          = 0x18         // CAN
+
+@const OAXF_CRC16_POLY           = 0x1021       // CRC-16/CCITT-FALSE polynomial
+@const OAXF_CRC16_INIT           = 0xFFFF       // CRC-16/CCITT-FALSE initial value
+
+// Retry & timeout defaults (microseconds for bios::TIME_US)
+@const OAXF_MAX_RETRIES          = 5
+@const OAXF_BYTE_TIMEOUT_US      = 2000000      // 2 s inter-byte receive timeout
+@const OAXF_CTRL_TIMEOUT_US      = 5000000      // 5 s sender control-byte timeout
+@const OAXF_DRAIN_IDLE_US        = 50000        // 50 ms idle drain before RETRY/CANCEL
+
+// ----------------------------------------------------------------------------
+// Wire Packet Field Offsets
+// ----------------------------------------------------------------------------
+// Start Packet (12 bytes)
+@const OAXF_START_OFF_MAGIC      = 0x00
+@const OAXF_START_OFF_TOTAL_SIZE = 0x04
+@const OAXF_START_OFF_FLAGS      = 0x08
+@const OAXF_START_OFF_CRC16      = 0x0A
+
+// Data Packet Header (4 bytes + payload + 2-byte CRC-16)
+@const OAXF_DATA_OFF_SEQ         = 0x00
+@const OAXF_DATA_OFF_LEN         = 0x02
+@const OAXF_DATA_OFF_PAYLOAD     = 0x04
+
+// ----------------------------------------------------------------------------
+// Private `OaxfSession` Runtime Context Offsets & Enumerations (16 bytes)
+// ----------------------------------------------------------------------------
+@const OAXF_SESS_OFF_TOTAL_SIZE  = 0x00
+@const OAXF_SESS_OFF_REMAINING   = 0x04
+@const OAXF_SESS_OFF_SEQ         = 0x08
+@const OAXF_SESS_OFF_DIR         = 0x0A
+@const OAXF_SESS_OFF_STATE       = 0x0B
+@const OAXF_SESS_OFF_RETRIES     = 0x0C
+
+@const OAXF_DIR_RECV             = 0
+@const OAXF_DIR_SEND             = 1
+
+@const OAXF_STATE_ACTIVE         = 0
+@const OAXF_STATE_AWAIT_READY    = 1
+@const OAXF_STATE_DONE           = 2
+@const OAXF_STATE_ABORTED        = 3
+
+// ----------------------------------------------------------------------------
+// Session Context & Wire Packet Struct Layouts (little-endian)
+// ----------------------------------------------------------------------------
+@struct OaxfSession {
+    total_size: u32,    // +0x00: exact payload length in bytes
+    remaining:  u32,    // +0x04: remaining payload bytes to transfer
+    seq:        u16,    // +0x08: next packet sequence number (wraps mod 65536)
+    dir:        u8,     // +0x0A: OAXF_DIR_RECV (0) or OAXF_DIR_SEND (1)
+    state:      u8,     // +0x0B: OAXF_STATE_* (0..3)
+    retries:    u32,    // +0x0C: cumulative packet retries across session
+}
+
+@struct OaxfStartPkt {
+    magic:      u32,    // +0x00: OAXF_MAGIC ("OAXF", 0x4658414F)
+    total_size: u32,    // +0x04: exact payload length in bytes
+    flags:      u16,    // +0x08: reserved (must be 0 in v1)
+    crc16:      u16,    // +0x0A: CRC-16/CCITT-FALSE over bytes [0x00..0x09]
+}
+
+@struct OaxfDataHdr {
+    seq:        u16,    // +0x00: packet sequence number
+    len:        u16,    // +0x02: payload length (1..OAXF_MAX_CHUNK)
+}
+
+@assert @sizeof(OaxfSession)  == OAXF_SESSION_SIZE,  "OaxfSession must be 16 bytes"
+@assert @sizeof(OaxfStartPkt) == OAXF_START_SIZE,    "OaxfStartPkt must be 12 bytes"
+@assert @sizeof(OaxfDataHdr)  == OAXF_DATA_HDR_SIZE, "OaxfDataHdr must be 4 bytes"
+
+code @at ? {
+    // ========================================================================
+    // Self-Contained BIOS ecall Wrappers
+    // ========================================================================
+
+    // Blocking serial read: returns byte (0..255) in a0.
+    @asm_fn _oaxf_bios_serial_read() -> i32 {
+        li      a7, bios::SERIAL_READ
+        ecall
+        ret
+    }
+
+    // Non-blocking serial read: returns byte (0..255) or bios::ERR_EMPTY (-3).
+    @asm_fn _oaxf_bios_serial_try_read() -> i32 {
+        li      a7, bios::SERIAL_TRY_READ
+        ecall
+        ret
+    }
+
+    // Blocking serial write: transmits low 8 bits of `b`, returns bios::ERR_OK.
+    @asm_fn _oaxf_bios_serial_write(b: u8) -> i32 {
+        andi    a0, a0, 0xFF
+        li      a7, bios::SERIAL_WRITE
+        ecall
+        ret
+    }
+
+    // Monotonic 1 MHz microsecond timer (low 32 bits in a0; a1 discarded).
+    @asm_fn _oaxf_bios_time_us() -> u32 {
+        li      a7, bios::TIME_US
+        ecall
+        ret
+    }
+
+    // ========================================================================
+    // Internal Helpers (mirrors `oaxf_internal.S`)
+    // ========================================================================
+
+    // Validates that `sess` is non-NULL and 4-byte aligned.
+    @fn _oaxf_sess_ptr_valid(sess: *OaxfSession) -> bool {
+        if sess == null {
+            return false;
+        }
+        return (ptr_to_u32(sess) & 3) == 0;
+    }
+
+    // ------------------------------------------------------------------------
+    // _oaxf_crc16_update(crc: u32, buf: *u8, len: u32) -> u32
+    //
+    // Incremental CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, MSB-first,
+    // no reflect, no final XOR; check("123456789") == 0x29B1).
+    // Returns updated 16-bit CRC in 0x0000..0xFFFF.
+    // ------------------------------------------------------------------------
+    @fn _oaxf_crc16_update(crc: u32, buf: *u8, len: u32) -> u32 {
+        let c: u32 = crc & 0xFFFF;
+        for let i: u32 = 0; i < len; i += 1 {
+            c ^= zext(u32, buf[i]) << 8;
+            for let b: u32 = 0; b < 8; b += 1 {
+                if (c & 0x8000) != 0 {
+                    c = ((c << 1) ^ OAXF_CRC16_POLY) & 0xFFFF;
+                } else {
+                    c = (c << 1) & 0xFFFF;
+                }
+            }
+        }
+        return c;
+    }
+
+    // ------------------------------------------------------------------------
+    // _oaxf_tx_byte(b: u8)
+    //
+    // Sends one byte via blocking `bios::SERIAL_WRITE`.
+    // ------------------------------------------------------------------------
+    @fn _oaxf_tx_byte(b: u8) {
+        _oaxf_bios_serial_write(b);
+    }
+
+    // ------------------------------------------------------------------------
+    // _oaxf_tx_buf(buf: *u8, len: u32)
+    //
+    // Sends `len` bytes from `buf` via blocking `bios::SERIAL_WRITE`.
+    // ------------------------------------------------------------------------
+    @fn _oaxf_tx_buf(buf: *u8, len: u32) {
+        for let i: u32 = 0; i < len; i += 1 {
+            _oaxf_bios_serial_write(buf[i]);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // _oaxf_rx_byte_timeout(timeout_us: u32) -> i32
+    //
+    // Polls `bios::SERIAL_TRY_READ` until a byte arrives or `timeout_us`
+    // microseconds have elapsed (wrap-safe 32-bit `bios::TIME_US` difference).
+    // Returns byte (0..255) on success, or `OAXF_ERR_TIMEOUT` (-16).
+    // ------------------------------------------------------------------------
+    @fn _oaxf_rx_byte_timeout(timeout_us: u32) -> i32 {
+        let start_us: u32 = _oaxf_bios_time_us();
+        loop {
+            let r: i32 = _oaxf_bios_serial_try_read();
+            if r >= 0 {
+                return r;
+            }
+            let now_us: u32 = _oaxf_bios_time_us();
+            if (now_us - start_us) >= timeout_us {
+                return OAXF_ERR_TIMEOUT;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // _oaxf_rx_buf_timeout(buf: *u8, len: u32, byte_timeout_us: u32) -> i32
+    //
+    // Receives `len` bytes into `buf`, applying `byte_timeout_us` to each byte.
+    // Returns `bios::ERR_OK` (0) or `OAXF_ERR_TIMEOUT` (-16).
+    // ------------------------------------------------------------------------
+    @fn _oaxf_rx_buf_timeout(buf: *u8, len: u32, byte_timeout_us: u32) -> i32 {
+        for let i: u32 = 0; i < len; i += 1 {
+            let r: i32 = _oaxf_rx_byte_timeout(byte_timeout_us);
+            if r < 0 {
+                return r;
+            }
+            buf[i] = trunc(u8, bitcast(u32, r));
+        }
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // _oaxf_drain_idle(idle_us: u32)
+    //
+    // Discards incoming serial bytes until the line has been quiet for
+    // `idle_us` microseconds (used before transmitting `RETRY` or `CANCEL`).
+    // ------------------------------------------------------------------------
+    @fn _oaxf_drain_idle(idle_us: u32) {
+        while _oaxf_rx_byte_timeout(idle_us) >= 0 {
+            // Keep draining while bytes arrive within `idle_us`
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // oaxf_session_retries(sess: *OaxfSession) -> u32
+    //
+    // Returns the cumulative packet retries observed across the session so far
+    // (or 0 if `sess` is NULL or misaligned).
+    // ------------------------------------------------------------------------
+    @fn oaxf_session_retries(sess: *OaxfSession) -> u32 {
+        if !_oaxf_sess_ptr_valid(sess) {
+            return 0;
+        }
+        return sess.retries;
+    }
+
+    // ========================================================================
+    // Receive Operations (mirrors `oaxf_recv.S`)
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // _oaxf_recv_begin_common(sess, out_total_size, nonblocking) -> i32
+    //
+    // Shared implementation for `oaxf_recv_begin` and `oaxf_recv_try_begin`:
+    //   1. Waits for byte 0 of the 12-byte Start Packet (blocking forever,
+    //      or single non-blocking poll returning `bios::ERR_EMPTY` on first
+    //      attempt; retries always use `OAXF_BYTE_TIMEOUT_US` and cancel on
+    //      timeout).
+    //   2. Receives the remaining 11 bytes with `OAXF_BYTE_TIMEOUT_US` per byte.
+    //   3. Validates `magic == "OAXF"`, `flags == 0`, and `crc16` over bytes
+    //      [0..9] (draining and issuing `RETRY` up to `OAXF_MAX_RETRIES` times
+    //      on error, or draining + `CANCEL` + `OAXF_ERR_RETRIES` when exhausted).
+    //   4. Initializes `sess` in `OAXF_STATE_AWAIT_READY` (holding the sender
+    //      paused so the caller can inspect `total_size` before calling
+    //      `oaxf_recv_chunk` or `oaxf_recv_cancel`), and writes `total_size`
+    //      to `*out_total_size` if non-NULL.
+    // ------------------------------------------------------------------------
+    @fn _oaxf_recv_begin_common(
+        sess: *OaxfSession,
+        out_total_size: *u32,
+        nonblocking: bool,
+    ) -> i32 {
+        if !_oaxf_sess_ptr_valid(sess) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let pkt: OaxfStartPkt;
+        let pkt_bytes: *u8 = bitcast(*u8, &pkt);
+        let retry_count: u32 = 0;
+
+        loop {
+            // Byte 0: blocking or non-blocking probe on attempt 0;
+            // 2-second timeout on retries (cancels immediately on timeout).
+            let b0: i32 = 0;
+            if retry_count == 0 {
+                if nonblocking {
+                    b0 = _oaxf_bios_serial_try_read();
+                    if b0 < 0 {
+                        return b0;                  // bios::ERR_EMPTY
+                    }
+                } else {
+                    b0 = _oaxf_bios_serial_read();
+                }
+            } else {
+                b0 = _oaxf_rx_byte_timeout(OAXF_BYTE_TIMEOUT_US);
+                if b0 < 0 {
+                    _oaxf_tx_byte(OAXF_CTRL_CANCEL);
+                    return OAXF_ERR_TIMEOUT;
+                }
+            }
+            pkt_bytes[0] = trunc(u8, bitcast(u32, b0));
+
+            // Receive remaining 11 bytes and validate magic, flags, and CRC-16
+            let valid: bool = true;
+            if _oaxf_rx_buf_timeout(
+                pkt_bytes + 1,
+                OAXF_START_SIZE - 1,
+                OAXF_BYTE_TIMEOUT_US,
+            ) < 0 {
+                valid = false;
+            }
+            if valid && pkt.magic != OAXF_MAGIC {
+                valid = false;
+            }
+            if valid && pkt.flags != 0 {
+                valid = false;
+            }
+            if valid {
+                let calc_crc: u32 = _oaxf_crc16_update(
+                    OAXF_CRC16_INIT,
+                    pkt_bytes,
+                    OAXF_START_OFF_CRC16,
+                );
+                if calc_crc != zext(u32, pkt.crc16) {
+                    valid = false;
+                }
+            }
+
+            if valid {
+                // Initialize `sess` in AWAIT_READY (sender remains paused)
+                let total_size: u32 = pkt.total_size;
+                sess.total_size = total_size;
+                sess.remaining = total_size;
+                sess.seq = 0;
+                sess.dir = OAXF_DIR_RECV;
+                sess.state = OAXF_STATE_AWAIT_READY;
+                sess.retries = retry_count;
+                if out_total_size != null {
+                    *out_total_size = total_size;
+                }
+                return bios::ERR_OK;
+            }
+
+            // Bad Start Packet: retry up to OAXF_MAX_RETRIES times
+            retry_count += 1;
+            if retry_count > OAXF_MAX_RETRIES {
+                _oaxf_drain_idle(OAXF_DRAIN_IDLE_US);
+                _oaxf_tx_byte(OAXF_CTRL_CANCEL);
+                return OAXF_ERR_RETRIES;
+            }
+            _oaxf_drain_idle(OAXF_DRAIN_IDLE_US);
+            _oaxf_tx_byte(OAXF_CTRL_RETRY);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // oaxf_recv_begin(sess: *OaxfSession, out_total_size: *u32) -> i32
+    //
+    // Blocking sender-initiated receive start. Writes `total_size` to
+    // `*out_total_size` when `out_total_size != null` and return == `ERR_OK`.
+    // Returns `bios::ERR_OK` (0), `bios::ERR_INVALID_ARG` (-2),
+    // `OAXF_ERR_TIMEOUT` (-16), or `OAXF_ERR_RETRIES` (-18).
+    // ------------------------------------------------------------------------
+    @fn oaxf_recv_begin(sess: *OaxfSession, out_total_size: *u32) -> i32 {
+        return _oaxf_recv_begin_common(sess, out_total_size, false);
+    }
+
+    // ------------------------------------------------------------------------
+    // oaxf_recv_try_begin(sess: *OaxfSession, out_total_size: *u32) -> i32
+    //
+    // Non-blocking variant of `oaxf_recv_begin`: polls `bios::SERIAL_TRY_READ`
+    // once for byte 0 of the Start Packet. Returns `bios::ERR_EMPTY` (-3)
+    // immediately if no byte is buffered so callers can poll keyboard/UI
+    // cancel input. Once byte 0 arrives, completes the Start Packet handshake
+    // identically to `oaxf_recv_begin`.
+    // ------------------------------------------------------------------------
+    @fn oaxf_recv_try_begin(sess: *OaxfSession, out_total_size: *u32) -> i32 {
+        return _oaxf_recv_begin_common(sess, out_total_size, true);
+    }
+
+    // ------------------------------------------------------------------------
+    // oaxf_recv_chunk(sess: *OaxfSession, dst_buf: *u8, max_len: u32) -> i32
+    //
+    // Acknowledges the prior Start Packet or Data Packet with `OAXF_CTRL_READY`.
+    //   - If `sess.remaining == 0`: marks `sess` as `OAXF_STATE_DONE`, sends
+    //     the final `READY`, and returns `0` (transfer complete).
+    //   - Otherwise: receives and validates the next Data Packet directly into
+    //     `dst_buf` (draining and issuing `RETRY` up to `OAXF_MAX_RETRIES`
+    //     times), updates `remaining`, `seq`, and `retries`, keeps `sess` in
+    //     `OAXF_STATE_AWAIT_READY`, and returns `chunk_len` (`1..OAXF_MAX_CHUNK`).
+    //
+    // Returns `chunk_len` (`1..496`, or `0` on completion),
+    // `bios::ERR_INVALID_ARG` (-2), `OAXF_ERR_RETRIES` (-18), or
+    // `OAXF_ERR_PROTOCOL` (-19).
+    // ------------------------------------------------------------------------
+    @fn oaxf_recv_chunk(sess: *OaxfSession, dst_buf: *u8, max_len: u32) -> i32 {
+        if !_oaxf_sess_ptr_valid(sess) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if sess.dir != OAXF_DIR_RECV || sess.state != OAXF_STATE_AWAIT_READY {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // If all payload bytes have already been received, send final READY
+        if sess.remaining == 0 {
+            sess.state = OAXF_STATE_DONE;
+            _oaxf_tx_byte(OAXF_CTRL_READY);
+            return 0;
+        }
+
+        // Remaining > 0: caller must provide a valid destination buffer
+        if dst_buf == null || max_len == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let hdr: OaxfDataHdr;
+        let hdr_bytes: *u8 = bitcast(*u8, &hdr);
+        let rx_crc: u16 = 0;
+        let rx_crc_bytes: *u8 = bitcast(*u8, &rx_crc);
+        let retry_count: u32 = 0;
+
+        // Acknowledge previous Start Packet or Data Packet so sender sends next
+        _oaxf_tx_byte(OAXF_CTRL_READY);
+
+        loop {
+            let bad_pkt: bool = false;
+
+            // Read 4-byte header (`seq`, `len`)
+            if _oaxf_rx_buf_timeout(
+                hdr_bytes,
+                OAXF_DATA_HDR_SIZE,
+                OAXF_BYTE_TIMEOUT_US,
+            ) < 0 {
+                bad_pkt = true;
+            }
+
+            let pkt_seq: u32 = 0;
+            let pkt_len: u32 = 0;
+            if !bad_pkt {
+                pkt_seq = zext(u32, hdr.seq);
+                pkt_len = zext(u32, hdr.len);
+
+                // Validate `1 <= pkt_len <= OAXF_MAX_CHUNK` and `pkt_len <= remaining`
+                if pkt_len == 0 || pkt_len > OAXF_MAX_CHUNK || pkt_len > sess.remaining {
+                    bad_pkt = true;
+                }
+            }
+
+            // Valid protocol length, but exceeds caller's `dst_buf` capacity -> PROTOCOL
+            if !bad_pkt && pkt_len > max_len {
+                _oaxf_drain_idle(OAXF_DRAIN_IDLE_US);
+                sess.state = OAXF_STATE_ABORTED;
+                _oaxf_tx_byte(OAXF_CTRL_CANCEL);
+                return OAXF_ERR_PROTOCOL;
+            }
+
+            // Read `pkt_len` payload bytes directly into `dst_buf`
+            if !bad_pkt {
+                if _oaxf_rx_buf_timeout(dst_buf, pkt_len, OAXF_BYTE_TIMEOUT_US) < 0 {
+                    bad_pkt = true;
+                }
+            }
+
+            // Read 2-byte CRC-16 trailer
+            if !bad_pkt {
+                if _oaxf_rx_buf_timeout(
+                    rx_crc_bytes,
+                    OAXF_CRC_SIZE,
+                    OAXF_BYTE_TIMEOUT_US,
+                ) < 0 {
+                    bad_pkt = true;
+                }
+            }
+
+            // Verify sequence number
+            if !bad_pkt && pkt_seq != zext(u32, sess.seq) {
+                bad_pkt = true;
+            }
+
+            // Compute incremental CRC-16 over 4-byte header + `pkt_len` payload
+            if !bad_pkt {
+                let crc: u32 = _oaxf_crc16_update(
+                    OAXF_CRC16_INIT,
+                    hdr_bytes,
+                    OAXF_DATA_HDR_SIZE,
+                );
+                crc = _oaxf_crc16_update(crc, dst_buf, pkt_len);
+                if crc != zext(u32, rx_crc) {
+                    bad_pkt = true;
+                }
+            }
+
+            if !bad_pkt {
+                // Packet valid: advance `remaining`, `seq`, `retries`; stay AWAIT_READY
+                sess.remaining -= pkt_len;
+                sess.seq += 1;
+                sess.retries += retry_count;
+                return bitcast(i32, pkt_len);
+            }
+
+            // Bad Data Packet: retry up to OAXF_MAX_RETRIES times
+            retry_count += 1;
+            if retry_count > OAXF_MAX_RETRIES {
+                _oaxf_drain_idle(OAXF_DRAIN_IDLE_US);
+                sess.state = OAXF_STATE_ABORTED;
+                _oaxf_tx_byte(OAXF_CTRL_CANCEL);
+                return OAXF_ERR_RETRIES;
+            }
+            _oaxf_drain_idle(OAXF_DRAIN_IDLE_US);
+            _oaxf_tx_byte(OAXF_CTRL_RETRY);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // oaxf_recv_cancel(sess: *OaxfSession) -> i32
+    //
+    // Transmits `OAXF_CTRL_CANCEL` (`0x18`) to abort an active receive session
+    // immediately and marks `sess` as `OAXF_STATE_ABORTED`. Valid immediately
+    // after `oaxf_recv_begin` / `oaxf_recv_try_begin` or after any
+    // `oaxf_recv_chunk`.
+    // Returns `bios::ERR_OK` (0) or `bios::ERR_INVALID_ARG` (-2).
+    // ------------------------------------------------------------------------
+    @fn oaxf_recv_cancel(sess: *OaxfSession) -> i32 {
+        if !_oaxf_sess_ptr_valid(sess) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if sess.dir != OAXF_DIR_RECV || sess.state != OAXF_STATE_AWAIT_READY {
+            return bios::ERR_INVALID_ARG;
+        }
+        sess.state = OAXF_STATE_ABORTED;
+        _oaxf_tx_byte(OAXF_CTRL_CANCEL);
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Send Operations (mirrors `oaxf_send.S`)
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // oaxf_send_begin(sess: *OaxfSession, total_size: u32) -> i32
+    //
+    // Sender-initiated transfer start:
+    //   1. Builds the 12-byte Start Packet (`"OAXF"`, `total_size`, `flags = 0`,
+    //      `crc16`) on the stack.
+    //   2. Drains any stale RX bytes, then transmits the Start Packet and waits
+    //      up to `OAXF_CTRL_TIMEOUT_US` (5 s) for the receiver's control byte
+    //      (retransmitting up to `OAXF_MAX_RETRIES` times on `RETRY`, or
+    //      returning `OAXF_ERR_CANCELLED` on `CANCEL`).
+    //   3. Initializes `sess` (`OAXF_STATE_DONE` immediately if `total_size == 0`,
+    //      otherwise `OAXF_STATE_ACTIVE`).
+    //
+    // Returns `bios::ERR_OK` (0), `bios::ERR_INVALID_ARG` (-2),
+    // `OAXF_ERR_TIMEOUT` (-16), `OAXF_ERR_CANCELLED` (-17),
+    // `OAXF_ERR_RETRIES` (-18), or `OAXF_ERR_PROTOCOL` (-19).
+    // ------------------------------------------------------------------------
+    @fn oaxf_send_begin(sess: *OaxfSession, total_size: u32) -> i32 {
+        if !_oaxf_sess_ptr_valid(sess) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Populate 12-byte Start Packet on the stack
+        let pkt: OaxfStartPkt;
+        let pkt_bytes: *u8 = bitcast(*u8, &pkt);
+        pkt.magic = OAXF_MAGIC;
+        pkt.total_size = total_size;
+        pkt.flags = 0;
+        let crc: u32 = _oaxf_crc16_update(
+            OAXF_CRC16_INIT,
+            pkt_bytes,
+            OAXF_START_OFF_CRC16,
+        );
+        pkt.crc16 = trunc(u16, crc);
+
+        // Drain any stale RX bytes before transmitting Start Packet
+        while _oaxf_bios_serial_try_read() >= 0 {
+            // discard stale buffered bytes
+        }
+
+        let retry_count: u32 = 0;
+        loop {
+            _oaxf_tx_buf(pkt_bytes, OAXF_START_SIZE);
+
+            let ctrl: i32 = _oaxf_rx_byte_timeout(OAXF_CTRL_TIMEOUT_US);
+            if ctrl < 0 {
+                return ctrl;                        // OAXF_ERR_TIMEOUT
+            }
+
+            match ctrl {
+                OAXF_CTRL_READY => {
+                    sess.total_size = total_size;
+                    sess.remaining = total_size;
+                    sess.seq = 0;
+                    sess.dir = OAXF_DIR_SEND;
+                    if total_size == 0 {
+                        sess.state = OAXF_STATE_DONE;
+                    } else {
+                        sess.state = OAXF_STATE_ACTIVE;
+                    }
+                    sess.retries = retry_count;
+                    return bios::ERR_OK;
+                }
+                OAXF_CTRL_CANCEL => {
+                    return OAXF_ERR_CANCELLED;
+                }
+                OAXF_CTRL_RETRY => {
+                    retry_count += 1;
+                    if retry_count > OAXF_MAX_RETRIES {
+                        return OAXF_ERR_RETRIES;
+                    }
+                }
+                _ => {
+                    return OAXF_ERR_PROTOCOL;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // oaxf_send_chunk(sess: *OaxfSession, src_buf: *u8, len: u32) -> i32
+    //
+    // Transmits one Data Packet (`seq`, `len`, `src_buf[0..len-1]`, `crc16`)
+    // and waits up to `OAXF_CTRL_TIMEOUT_US` (5 s) for the receiver's control
+    // byte. Retransmits up to `OAXF_MAX_RETRIES` times on `RETRY`. On `READY`,
+    // updates `retries`, advances `seq`, and decrements `remaining` (marking
+    // `OAXF_STATE_DONE` when 0). Any terminal error marks `OAXF_STATE_ABORTED`.
+    //
+    // Preconditions: `1 <= len <= OAXF_MAX_CHUNK` and `len <= sess.remaining`.
+    // Returns `bios::ERR_OK` (0), `bios::ERR_INVALID_ARG` (-2),
+    // `OAXF_ERR_TIMEOUT` (-16), `OAXF_ERR_CANCELLED` (-17),
+    // `OAXF_ERR_RETRIES` (-18), or `OAXF_ERR_PROTOCOL` (-19).
+    // ------------------------------------------------------------------------
+    @fn oaxf_send_chunk(sess: *OaxfSession, src_buf: *u8, len: u32) -> i32 {
+        if !_oaxf_sess_ptr_valid(sess) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if sess.dir != OAXF_DIR_SEND || sess.state != OAXF_STATE_ACTIVE {
+            return bios::ERR_INVALID_ARG;
+        }
+        if src_buf == null || len == 0 || len > OAXF_MAX_CHUNK || len > sess.remaining {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Build 4-byte header and compute incremental CRC-16
+        let hdr: OaxfDataHdr;
+        let hdr_bytes: *u8 = bitcast(*u8, &hdr);
+        hdr.seq = sess.seq;
+        hdr.len = trunc(u16, len);
+
+        let crc: u32 = _oaxf_crc16_update(
+            OAXF_CRC16_INIT,
+            hdr_bytes,
+            OAXF_DATA_HDR_SIZE,
+        );
+        crc = _oaxf_crc16_update(crc, src_buf, len);
+        let crc16: u16 = trunc(u16, crc);
+        let crc_bytes: *u8 = bitcast(*u8, &crc16);
+
+        let retry_count: u32 = 0;
+        loop {
+            // Transmit header (4 B), payload (`len` B), and CRC-16 (2 B)
+            _oaxf_tx_buf(hdr_bytes, OAXF_DATA_HDR_SIZE);
+            _oaxf_tx_buf(src_buf, len);
+            _oaxf_tx_buf(crc_bytes, OAXF_CRC_SIZE);
+
+            // Wait for receiver control byte
+            let ctrl: i32 = _oaxf_rx_byte_timeout(OAXF_CTRL_TIMEOUT_US);
+            if ctrl < 0 {
+                sess.state = OAXF_STATE_ABORTED;
+                return ctrl;                        // OAXF_ERR_TIMEOUT
+            }
+
+            match ctrl {
+                OAXF_CTRL_READY => {
+                    sess.retries += retry_count;
+                    sess.seq += 1;
+                    sess.remaining -= len;
+                    if sess.remaining == 0 {
+                        sess.state = OAXF_STATE_DONE;
+                    }
+                    return bios::ERR_OK;
+                }
+                OAXF_CTRL_CANCEL => {
+                    sess.state = OAXF_STATE_ABORTED;
+                    return OAXF_ERR_CANCELLED;
+                }
+                OAXF_CTRL_RETRY => {
+                    retry_count += 1;
+                    if retry_count > OAXF_MAX_RETRIES {
+                        sess.state = OAXF_STATE_ABORTED;
+                        return OAXF_ERR_RETRIES;
+                    }
+                }
+                _ => {
+                    sess.state = OAXF_STATE_ABORTED;
+                    return OAXF_ERR_PROTOCOL;
+                }
+            }
+        }
+    }
+}
+
+@use code::*

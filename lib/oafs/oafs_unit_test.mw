@@ -1,0 +1,116 @@
+// ============================================================================
+// Oasis32 OasisFS (`oafs.mw`) — Tier 1 Pure RAM-Only Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite.oasis32-boot`).
+//
+// Mirrors all test cases (1.1 through 1.11 + canary check) from
+// `lib/oafs/src/oafs_unit_test.S`:
+//   - `_oafs_validate_dir_entry`: tombstones (clean & dirty), valid active
+//     files/dirs (including exact 47-byte max name), reserved flag bits
+//     (bit 2, bit 31, combined with DIR), and unterminated `name[47] != 0`.
+// ============================================================================
+
+th   @import "test_harness/src/test_harness.mw"
+oafs @import "oafs/oafs.mw"
+
+bss @at ? {
+    oafs_ut_entry {
+        @inst th::guarded_buf(oafs::OAFS_ENTRY_SIZE)
+    }
+}
+
+code @at ? {
+    @fn run() {
+        let entry_raw: *u8 = bitcast(*u8, bss::oafs_ut_entry::data);
+        let entry: *oafs::OafsEntry = bitcast(*oafs::OafsEntry, entry_raw);
+
+        th::test_canary_init(entry_raw, oafs::OAFS_ENTRY_SIZE);
+
+        // 1.1 — Tombstone: all-zero 64-byte slot -> 0
+        th::test_memzero(entry_raw, oafs::OAFS_ENTRY_SIZE);
+        th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 0, "oafs_unit: tomb_zero");
+
+        // 1.2 — Tombstone: USED == 0 with dirty flag bits & non-NUL name[47] -> 0
+        entry.flags = 0xFFFF_FFFE;
+        entry.name[oafs::OAFS_NAME_MAX_LEN] = 0xFF;
+        th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 0, "oafs_unit: tomb_dirty");
+
+        // 1.3 — Tombstone: DIR bit set without USED -> 0
+        entry.flags = oafs::OAFS_FLAG_DIR;
+        entry.name[oafs::OAFS_NAME_MAX_LEN] = 'X';
+        th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 0, "oafs_unit: tomb_dir");
+
+        // 1.4 — Valid active regular file (USED only, non-zero head_lba, NUL name)
+        th::test_memzero(entry_raw, oafs::OAFS_ENTRY_SIZE);
+        entry.flags = oafs::OAFS_FLAG_USED;
+        entry.head_lba = 10;
+        entry.name[0] = 'a';
+        th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 1, "oafs_unit: valid_file");
+
+        // 1.5 — Valid active directory (USED | DIR) -> 1
+        entry.flags = oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR;
+        th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 1, "oafs_unit: valid_dir");
+
+        // 1.6 — Valid active entry with max-length 47-char name (name[46] != 0, name[47] == 0) -> 1
+        for let i: u32 = 0; i < oafs::OAFS_NAME_MAX_LEN; i += 1 {
+            entry.name[i] = 'A';
+        }
+        entry.name[oafs::OAFS_NAME_MAX_LEN] = 0;
+        entry.flags = oafs::OAFS_FLAG_USED;
+        th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 1, "oafs_unit: valid_maxname");
+
+        // 1.7 — Corrupt: reserved flag bit 2 (0x04) -> OAFS_ERR_CORRUPT
+        th::test_memzero(entry_raw, oafs::OAFS_ENTRY_SIZE);
+        entry.head_lba = 10;
+        entry.name[0] = 'a';
+        entry.flags = oafs::OAFS_FLAG_USED | 0x04;
+        th::assert_eq_i32(
+            oafs::_oafs_validate_dir_entry(entry),
+            oafs::OAFS_ERR_CORRUPT,
+            "oafs_unit: bad_flag_bit2"
+        );
+
+        // 1.8 — Corrupt: reserved flag bit 31 (0x80000000) -> OAFS_ERR_CORRUPT
+        entry.flags = oafs::OAFS_FLAG_USED | 0x8000_0000;
+        th::assert_eq_i32(
+            oafs::_oafs_validate_dir_entry(entry),
+            oafs::OAFS_ERR_CORRUPT,
+            "oafs_unit: bad_flag_bit31"
+        );
+
+        // 1.9 — Corrupt: reserved flag bit with DIR set (0x00010003) -> OAFS_ERR_CORRUPT
+        entry.flags = oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR | 0x0001_0000;
+        th::assert_eq_i32(
+            oafs::_oafs_validate_dir_entry(entry),
+            oafs::OAFS_ERR_CORRUPT,
+            "oafs_unit: bad_flag_dir_res"
+        );
+
+        // 1.10 — Corrupt: unterminated name on file (name[47] != 0) -> OAFS_ERR_CORRUPT
+        entry.flags = oafs::OAFS_FLAG_USED;
+        entry.name[oafs::OAFS_NAME_MAX_LEN] = 'Z';
+        th::assert_eq_i32(
+            oafs::_oafs_validate_dir_entry(entry),
+            oafs::OAFS_ERR_CORRUPT,
+            "oafs_unit: nonul_file"
+        );
+
+        // 1.11 — Corrupt: unterminated name on dir (name[47] == 1) -> OAFS_ERR_CORRUPT
+        entry.flags = oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR;
+        entry.name[oafs::OAFS_NAME_MAX_LEN] = 1;
+        th::assert_eq_i32(
+            oafs::_oafs_validate_dir_entry(entry),
+            oafs::OAFS_ERR_CORRUPT,
+            "oafs_unit: nonul_dir"
+        );
+
+        // Verify buffer canaries remained intact
+        th::test_canary_check(entry_raw, oafs::OAFS_ENTRY_SIZE, "oafs_unit: canary");
+
+        th::test_pass("Tier 1 (oasis32_oafs): _oafs_validate_dir_entry");
+    }
+}
+
+@use code::run

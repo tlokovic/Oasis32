@@ -1,0 +1,95 @@
+// ============================================================================
+// Oasis32 Glob Library (`lib/glob/glob_match.mw`) — Tier 1 Pure Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite.oasis32-boot`). Zero BIOS/SD dependencies, zero BSS state.
+//
+// Mirrors all 48 test cases from `lib/glob/src/glob_test.S`:
+//   1. glob_has_wildcard (NULL, empty, literals, '?', leading/mid/trailing '*')
+//   2. glob_match — NULL, empty, exact, short/long, literal '?'
+//   3. glob_match — single and multi-'*' backtracking, trailing '*', middle
+//      "**", case-sensitivity, high-bit bytes (0x80..0xFF), and false-prefix
+//      backtracking
+// ============================================================================
+
+th   @import "test_harness/src/test_harness.mw"
+glob @import "glob/glob_match.mw"
+
+code @at ? {
+    // High-bit byte vectors (0x80..0xFF) to verify unsigned byte comparisons
+    @static str_gt_pat_hi: [u8; 4] = [0x80, '*', 0xFF, 0x00]
+    @static str_gt_hi_ok:  [u8; 4] = [0x80, 0xAA, 0xFF, 0x00]
+    @static str_gt_hi_no:  [u8; 4] = [0x80, 0xAA, 0xFE, 0x00]
+
+    @fn run() {
+        // --------------------------------------------------------------------
+        // 1. glob_has_wildcard
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(glob::glob_has_wildcard(null),    0, "glob_has_wildcard(NULL)");
+        th::assert_eq_u32(glob::glob_has_wildcard(""),      0, "glob_has_wildcard('')");
+        th::assert_eq_u32(glob::glob_has_wildcard("hello"), 0, "glob_has_wildcard('hello')");
+        th::assert_eq_u32(glob::glob_has_wildcard("a?b"),   0, "glob_has_wildcard('a?b')");
+        th::assert_eq_u32(glob::glob_has_wildcard("*"),     1, "glob_has_wildcard('*')");
+        th::assert_eq_u32(glob::glob_has_wildcard("*.txt"), 1, "glob_has_wildcard('*.txt')");
+        th::assert_eq_u32(glob::glob_has_wildcard("a*b"),   1, "glob_has_wildcard('a*b')");
+        th::assert_eq_u32(glob::glob_has_wildcard("foo*"),  1, "glob_has_wildcard('foo*')");
+
+        // --------------------------------------------------------------------
+        // 2. glob_match — NULL, empty, exact, literal '?'
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(glob::glob_match(null, null),      0, "glob_match(NULL, NULL)");
+        th::assert_eq_u32(glob::glob_match(null, "hello"),   0, "glob_match(NULL, s)");
+        th::assert_eq_u32(glob::glob_match("*", null),       0, "glob_match(p, NULL)");
+        th::assert_eq_u32(glob::glob_match("", ""),          1, "glob_match('', '')");
+        th::assert_eq_u32(glob::glob_match("", "hello"),     0, "glob_match('', 'hello')");
+        th::assert_eq_u32(glob::glob_match("hello", ""),     0, "glob_match('hello', '')");
+        th::assert_eq_u32(glob::glob_match("hello", "hello"),  1, "glob_match exact");
+        th::assert_eq_u32(glob::glob_match("hello", "hell"),   0, "glob_match short");
+        th::assert_eq_u32(glob::glob_match("hello", "helloo"), 0, "glob_match long");
+
+        // '?' is literal (not a wildcard)
+        th::assert_eq_u32(glob::glob_match("a?b", "axb"), 0, "glob_match '?' literal no");
+        th::assert_eq_u32(glob::glob_match("a?b", "a?b"), 1, "glob_match '?' literal yes");
+
+        // --------------------------------------------------------------------
+        // 3. glob_match — single and multi-'*' backtracking cases
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(glob::glob_match("*", ""),          1, "glob_match('*', '')");
+        th::assert_eq_u32(glob::glob_match("*", "hello"),     1, "glob_match('*', 'hello')");
+        th::assert_eq_u32(glob::glob_match("***", ""),        1, "glob_match('***', '')");
+        th::assert_eq_u32(glob::glob_match("*.txt", "foo.txt"),  1, "glob_match('*.txt', 'foo.txt')");
+        th::assert_eq_u32(glob::glob_match("*.txt", ".txt"),     1, "glob_match('*.txt', '.txt')");
+        th::assert_eq_u32(glob::glob_match("*.txt", "foo.txt2"), 0, "glob_match('*.txt', 'foo.txt2')");
+        th::assert_eq_u32(glob::glob_match("a*b", "ab"),      1, "glob_match('a*b', 'ab')");
+        th::assert_eq_u32(glob::glob_match("a*b", "axxb"),    1, "glob_match('a*b', 'axxb')");
+        th::assert_eq_u32(glob::glob_match("a*b", "axc"),     0, "glob_match('a*b', 'axc')");
+        th::assert_eq_u32(glob::glob_match("*a*a*b", "aaaab"), 1, "glob_match('*a*a*b', 'aaaab')");
+        th::assert_eq_u32(glob::glob_match("*a*b", "ababab"), 1, "glob_match('*a*b', 'ababab')");
+        th::assert_eq_u32(glob::glob_match("*a*b", "ababa"),  0, "glob_match('*a*b', 'ababa')");
+        th::assert_eq_u32(glob::glob_match("a*b*c", "abbc"),  1, "glob_match('a*b*c', 'abbc')");
+        th::assert_eq_u32(glob::glob_match("a*b*c", "ac"),    0, "glob_match('a*b*c', 'ac')");
+
+        // Trailing '*' ("foo*", "a*b*"), middle "**", case-sensitivity,
+        // high-bit bytes (0x80..0xFF), and false-prefix backtracking
+        th::assert_eq_u32(glob::glob_match("foo*", "foo"),     1, "glob_match('foo*', 'foo')");
+        th::assert_eq_u32(glob::glob_match("foo*", "foobar"),  1, "glob_match('foo*', 'foobar')");
+        th::assert_eq_u32(glob::glob_match("foo*", "fo"),      0, "glob_match('foo*', 'fo')");
+        th::assert_eq_u32(glob::glob_match("a*b*", "ab"),      1, "glob_match('a*b*', 'ab')");
+        th::assert_eq_u32(glob::glob_match("a*b*", "axby"),    1, "glob_match('a*b*', 'axby')");
+        th::assert_eq_u32(glob::glob_match("a*b*", "axc"),     0, "glob_match('a*b*', 'axc')");
+        th::assert_eq_u32(glob::glob_match("a**b", "ab"),      1, "glob_match('a**b', 'ab')");
+        th::assert_eq_u32(glob::glob_match("a**b", "axxb"),    1, "glob_match('a**b', 'axxb')");
+        th::assert_eq_u32(glob::glob_match("a**b", "axc"),     0, "glob_match('a**b', 'axc')");
+        th::assert_eq_u32(glob::glob_match("Foo", "foo"),      0, "glob_match case lit");
+        th::assert_eq_u32(glob::glob_match("*.TXT", "foo.txt"), 0, "glob_match case wild");
+        th::assert_eq_u32(glob::glob_match(str_gt_pat_hi, str_gt_hi_ok), 1, "glob_match high-bit ok");
+        th::assert_eq_u32(glob::glob_match(str_gt_pat_hi, str_gt_hi_no), 0, "glob_match high-bit no");
+        th::assert_eq_u32(glob::glob_match("*ab", "abxab"),    1, "glob_match('*ab', 'abxab')");
+        th::assert_eq_u32(glob::glob_match("*ab", "abxac"),    0, "glob_match('*ab', 'abxac')");
+
+        th::test_pass("Tier 1 (oasis32_glob): glob_has_wildcard & glob_match");
+    }
+}
+
+@use code::run

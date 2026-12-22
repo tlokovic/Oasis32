@@ -161,7 +161,7 @@ code @at ? {
         if phys >= gap_start {
             phys += gap_len;
         }
-        return bitcast(i32, zext(u32, gb.base[phys]));
+        return zext(i32, gb.base[phys]);
     }
 
     // ========================================================================

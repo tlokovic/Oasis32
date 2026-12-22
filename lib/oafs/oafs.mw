@@ -1,0 +1,2163 @@
+// ============================================================================
+// Oasis32 OasisFS (`OAFS`) Filesystem Library (`lib/oafs/oafs.mw`)
+// ============================================================================
+// Midway Plus port of `lib/oafs/` (`oafs_internal.S`, `oafs_disk.S`,
+// `oafs_file.S`, `oafs_dir.S`, `oafs_log.S`).
+//
+// Self-contained `@at ?` module:
+//   - `bss @at ?`  : 4-byte `_oafs_log_level` word (default 0 = OAFS_LOG_NONE).
+//   - `code @at ?` : BIOS ecall wrappers + all public & internal OAFS functions.
+//
+// Structs (with compile-time `@assert @sizeof(...)` checks):
+//   - `OafsSuper`      (512 B)  : On-disk superblock layout
+//   - `OafsBlkHdr`     (16 B)   : On-disk chained block header
+//   - `OafsEntry`      (64 B)   : On-disk directory entry
+//   - `OafsDisk`       (1040 B) : Caller-owned volume runtime context
+//   - `OafsFile`       (16 B)   : Caller-owned file/directory stream handle
+//   - `OafsInfo`       (16 B)   : Nullable out-param for dir read/open metadata
+//   - `OafsStatfs`     (12 B)   : Nullable out-param for volume stats
+//   - `OafsDiskInfo`   (20 B)   : Nullable out-param for `oafs_disk_get_info`
+//   - `OafsSpaceStats` (12 B)   : Nullable out-param for `oafs_disk_stat_space`
+//
+// Public API Signatures:
+//   Volume / Disk:
+//     oafs_disk_open(disk: *OafsDisk, super_lba: u32) -> i32
+//     oafs_disk_format(disk: *OafsDisk, super_lba: u32, sector_count: u32,
+//                      label_cstr: *u8) -> i32
+//     oafs_disk_get_info(disk: *OafsDisk, label_buf: *u8,
+//                        out_info: *OafsDiskInfo) -> i32
+//     oafs_disk_set_label(disk: *OafsDisk, label_cstr: *u8) -> i32
+//     oafs_disk_set_flags(disk: *OafsDisk, flags: u32) -> i32
+//     oafs_disk_stat_space(disk: *OafsDisk, out_stats: *OafsSpaceStats) -> i32
+//   File Streams:
+//     oafs_file_open_root(disk: *OafsDisk, file: *OafsFile) -> i32
+//     oafs_file_open_lba(disk: *OafsDisk, file: *OafsFile, head_lba: u32) -> i32
+//     oafs_file_tell(file: *OafsFile, out_cursor: *u32, out_cur_lba: *u32) -> i32
+//     oafs_file_stat(file: *OafsFile, out_size: *u32, out_blocks: *u32) -> i32
+//     oafs_file_read(file: *OafsFile, dst_ptr: *u8, len: u32) -> i32
+//     oafs_file_write(file: *OafsFile, src_ptr: *u8, len: u32) -> i32
+//     oafs_file_seek(file: *OafsFile, offset: i32, whence: u32,
+//                    out_cursor: *u32) -> i32
+//     oafs_file_truncate(file: *OafsFile) -> i32
+//   Directories:
+//     oafs_dir_rewind(dir_file: *OafsFile) -> i32
+//     oafs_dir_read(dir_file: *OafsFile, name_buf: *u8,
+//                   out_info: *OafsInfo) -> i32
+//     oafs_dir_open(dir_file: *OafsFile, out_file: *OafsFile, name_cstr: *u8,
+//                   out_info: *OafsInfo) -> i32
+//     oafs_dir_create(dir_file: *OafsFile, out_file: *OafsFile, name_cstr: *u8,
+//                     flags: u32, file_type: u32) -> i32
+//     oafs_dir_delete(dir_file: *OafsFile, name_cstr: *u8) -> i32
+//     oafs_dir_rename(dir_file: *OafsFile, old_name_cstr: *u8,
+//                     new_name_cstr: *u8) -> i32
+//     oafs_dir_set_type(dir_file: *OafsFile, name_cstr: *u8,
+//                       file_type: u32) -> i32
+//     oafs_dir_move(src_dir: *OafsFile, old_name_cstr: *u8, dst_dir: *OafsFile,
+//                   new_name_cstr: *u8) -> i32
+//   Logging & Exported Internal Seam:
+//     oafs_set_log_level(level: u32) -> i32
+//     _oafs_validate_dir_entry(entry_buf: *OafsEntry) -> i32
+//
+// Reference: docs/helpfiles/oafs-format.txt, docs/helpfiles/oafs-api.txt
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+
+// ----------------------------------------------------------------------------
+// Opaque Runtime Context Sizes (4-byte aligned in Public RAM)
+// ----------------------------------------------------------------------------
+@const OAFS_DISK_SIZE             = 1040
+@const OAFS_FILE_SIZE             = 16
+
+// ----------------------------------------------------------------------------
+// Public On-Disk Format & Geometry Constants (`help oafs-format`)
+// ----------------------------------------------------------------------------
+@const OAFS_MAGIC                 = 0x5346_414F   // "OAFS" (little-endian)
+@const OAFS_VERSION               = 1
+@const OAFS_BLOCK_HEADER_SIZE     = 16
+@const OAFS_BLOCK_DATA_SIZE       = 496           // 512 - OAFS_BLOCK_HEADER_SIZE
+@const OAFS_ENTRY_SIZE            = 64
+
+// ----------------------------------------------------------------------------
+// Public Volume & Directory Limits
+// ----------------------------------------------------------------------------
+@const OAFS_NAME_MAX_LEN          = 47
+@const OAFS_NAME_BUF_SIZE         = 48
+@const OAFS_LABEL_MAX_LEN         = 31
+@const OAFS_LABEL_BUF_SIZE        = 32
+
+// ----------------------------------------------------------------------------
+// Seek Origin (`whence`) Constants for `oafs_file_seek`
+// ----------------------------------------------------------------------------
+@const OAFS_SEEK_SET              = 0
+@const OAFS_SEEK_CUR              = 1
+@const OAFS_SEEK_END              = 2
+
+// ----------------------------------------------------------------------------
+// Superblock Volume Flags Bitmask
+// ----------------------------------------------------------------------------
+@const OAFS_SUPER_FLAG_READONLY   = 1 << 0
+@const OAFS_SUPER_FLAG_VALID_MASK = OAFS_SUPER_FLAG_READONLY
+
+// ----------------------------------------------------------------------------
+// Directory Entry Flags Bitmask
+// ----------------------------------------------------------------------------
+@const OAFS_FLAG_USED             = 1 << 0
+@const OAFS_FLAG_DIR              = 1 << 1
+@const OAFS_FLAG_CREATE_MASK      = OAFS_FLAG_DIR
+
+// ----------------------------------------------------------------------------
+// Common Advisory FourCC File Type Tags (little-endian ASCII)
+// ----------------------------------------------------------------------------
+@const OAFS_TYPE_NONE             = 0x0000_0000
+@const OAFS_TYPE_OA32             = 0x3233_414F   // "OA32"
+@const OAFS_TYPE_TEXT             = 0x5458_4554   // "TEXT"
+@const OAFS_TYPE_BIN              = 0x204E_4942   // "BIN "
+
+// ----------------------------------------------------------------------------
+// OAFS-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
+// ----------------------------------------------------------------------------
+@const OAFS_ERR_NOT_OAFS          = -16
+@const OAFS_ERR_NOT_FOUND         = -17
+@const OAFS_ERR_EXISTS            = -18
+@const OAFS_ERR_NO_SPACE          = -19
+@const OAFS_ERR_NOT_EMPTY         = -20
+@const OAFS_ERR_CLAMPED           = -21
+@const OAFS_ERR_CORRUPT           = -22
+@const OAFS_ERR_READ_ONLY         = -23
+
+// ----------------------------------------------------------------------------
+// Serial Debug Logging Levels (see `oafs_set_log_level`)
+// ----------------------------------------------------------------------------
+@const OAFS_LOG_NONE              = 0
+@const OAFS_LOG_ERROR             = 1
+@const OAFS_LOG_OPS               = 2
+@const OAFS_LOG_IO                = 3
+
+// ----------------------------------------------------------------------------
+// Internal Constants
+// ----------------------------------------------------------------------------
+@const OAFS_NO_CACHED_LBA         = 0xFFFF_FFFF
+@const OAFS_STR_MODE_LABEL        = 0
+@const OAFS_STR_MODE_NAME         = 1
+
+// ----------------------------------------------------------------------------
+// On-Disk & Runtime Data Structures
+// ----------------------------------------------------------------------------
+@struct OafsSuper {
+    magic:               u32,          // +0x00: OAFS_MAGIC ("OAFS")
+    version:             u32,          // +0x04: OAFS_VERSION (1)
+    flags:               u32,          // +0x08: OAFS_SUPER_FLAG_*
+    sector_count:        u32,          // +0x0C: total sectors in volume (>= 2)
+    root_dir_lba:        u32,          // +0x10: head LBA of root directory
+    free_list_lba:       u32,          // +0x14: head LBA of free list (or 0)
+    first_unchained_lba: u32,          // +0x18: frontier LBA
+    volume_label:        [u8; 32],     // +0x1C: NUL-terminated volume label
+    reserved:            [u8; 452],    // +0x3C: zero-padded to 512 B
+}
+
+@struct OafsBlkHdr {
+    prev_lba:    u32,                  // +0x00: prev LBA (head holds tail_lba)
+    next_lba:    u32,                  // +0x04: next LBA (0 on tail)
+    file_offset: u32,                  // +0x08: byte offset in file (% 496 == 0)
+    bytes_used:  u32,                  // +0x0C: valid payload bytes (0..496)
+}
+
+@struct OafsEntry {
+    flags:     u32,                    // +0x00: OAFS_FLAG_USED | OAFS_FLAG_DIR
+    head_lba:  u32,                    // +0x04: head block LBA of file/dir
+    file_type: u32,                    // +0x08: advisory FourCC
+    reserved:  u32,                    // +0x0C: 0
+    name:      [u8; 48],               // +0x10: NUL-terminated ASCII name
+}
+
+@struct OafsDisk {
+    super:      OafsSuper,             // +0x000: resident 512 B superblock
+    sector_buf: [u8; 512],             // +0x200: 1-sector write-through cache
+    cached_lba: u32,                   // +0x400: cached LBA or OAFS_NO_CACHED_LBA
+    super_lba:  u32,                   // +0x404: LBA of superblock
+    data_lba:   u32,                   // +0x408: super_lba + 1
+    reserved:   u32,                   // +0x40C: 0
+}
+
+@struct OafsFile {
+    disk:     *OafsDisk,               // +0x00: parent volume context
+    cur_lba:  u32,                     // +0x04: current block LBA
+    cursor:   u32,                     // +0x08: logical byte offset
+    head_lba: u32,                     // +0x0C: head block LBA
+}
+
+// Nullable out-parameter structs for multi-return APIs
+@struct OafsInfo {
+    flags:     u32,
+    head_lba:  u32,
+    file_type: u32,
+    size:      u32,
+}
+
+@struct OafsStatfs {
+    total_blocks: u32,
+    free_blocks:  u32,
+    flags:        u32,
+}
+
+@struct OafsDiskInfo {
+    sector_count:        u32,
+    root_dir_lba:        u32,
+    free_list_lba:       u32,
+    first_unchained_lba: u32,
+    flags:               u32,
+}
+
+@struct OafsSpaceStats {
+    total_free: u32,
+    unchained:  u32,
+    free_list:  u32,
+}
+
+@assert @sizeof(OafsSuper)      == 512,            "OafsSuper must be 512 bytes"
+@assert @sizeof(OafsBlkHdr)     == 16,             "OafsBlkHdr must be 16 bytes"
+@assert @sizeof(OafsEntry)      == 64,             "OafsEntry must be 64 bytes"
+@assert @sizeof(OafsDisk)       == OAFS_DISK_SIZE, "OafsDisk must be 1040 bytes"
+@assert @sizeof(OafsFile)       == OAFS_FILE_SIZE, "OafsFile must be 16 bytes"
+@assert @sizeof(OafsInfo)       == 16,             "OafsInfo must be 16 bytes"
+@assert @sizeof(OafsStatfs)     == 12,             "OafsStatfs must be 12 bytes"
+@assert @sizeof(OafsDiskInfo)   == 20,             "OafsDiskInfo must be 20 bytes"
+@assert @sizeof(OafsSpaceStats) == 12,             "OafsSpaceStats must be 12 bytes"
+
+// ----------------------------------------------------------------------------
+// Library BSS State (4 bytes: serial debug log level, zero-initialized)
+// ----------------------------------------------------------------------------
+bss @at ? {
+    @align 4
+    @static _oafs_log_level: u32
+}
+
+// ----------------------------------------------------------------------------
+// Library Code
+// ----------------------------------------------------------------------------
+code @at ? {
+    // ========================================================================
+    // 0. BIOS ecall Wrappers & Serial Debug Logging
+    // ========================================================================
+    @asm_fn _bios_disk_read(lba: u32, buf: *u8) -> i32 {
+        li      a7, bios::DISK_READ
+        ecall
+        ret
+    }
+
+    @asm_fn _bios_disk_write(lba: u32, buf: *u8) -> i32 {
+        li      a7, bios::DISK_WRITE
+        ecall
+        ret
+    }
+
+    @asm_fn _bios_disk_capacity(out_sectors: *u32) -> i32 {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0
+        li      a7, bios::DISK_CAPACITY
+        ecall
+        bltz    a0, done
+        beqz    s0, done
+        sw      a1, 0(s0)
+    done:
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    @asm_fn _bios_serial_write(ch: u32) -> i32 {
+        li      a7, bios::SERIAL_WRITE
+        ecall
+        ret
+    }
+
+    @fn _oafs_log_puts(s: *u8) {
+        let p: *u8 = s;
+        while *p != 0 {
+            _bios_serial_write(zext(u32, *p));
+            p += 1;
+        }
+    }
+
+    @fn _oafs_log_puthex32(val: u32) {
+        let v: u32 = val;
+        for let i: u32 = 0; i < 8; i += 1 {
+            let nib: u32 = v >> 28;
+            let ch: u32 = nib + '0';
+            if nib >= 10 {
+                ch = nib + ('A' - 10);
+            }
+            _bios_serial_write(ch);
+            v <<= 4;
+        }
+    }
+
+    @fn _oafs_log(level: u32, msg: *u8, argc: u32, v1: u32, v2: u32) {
+        if bss::_oafs_log_level < level {
+            return;
+        }
+        _oafs_log_puts("[OAFS] ");
+        _oafs_log_puts(msg);
+        if argc >= 1 {
+            _oafs_log_puts(" 0x");
+            _oafs_log_puthex32(v1);
+        }
+        if argc >= 2 {
+            _oafs_log_puts(" 0x");
+            _oafs_log_puthex32(v2);
+        }
+        _oafs_log_puts("\r\n");
+    }
+
+    @fn oafs_set_log_level(level: u32) -> i32 {
+        if level > OAFS_LOG_IO {
+            return bios::ERR_INVALID_ARG;
+        }
+        bss::_oafs_log_level = level;
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // 1. Pure Leaf Byte, Pointer & String Helpers
+    // ========================================================================
+    @fn _oafs_ptr_bad4(addr: u32) -> bool {
+        return addr == 0 || (addr & 3) != 0;
+    }
+
+    @fn _oafs_memzero(dst: *u8, len: u32) {
+        for let i: u32 = 0; i < len; i += 1 {
+            dst[i] = 0;
+        }
+    }
+
+    @fn _oafs_memcpy(dst: *u8, src: *u8, len: u32) {
+        for let i: u32 = 0; i < len; i += 1 {
+            dst[i] = src[i];
+        }
+    }
+
+    @fn _oafs_streq(s1: *u8, s2: *u8) -> u32 {
+        let p1: *u8 = s1;
+        let p2: *u8 = s2;
+        loop {
+            let c1: u8 = *p1;
+            let c2: u8 = *p2;
+            if c1 != c2 {
+                return 0;
+            }
+            if c1 == 0 {
+                return 1;
+            }
+            p1 += 1;
+            p2 += 1;
+        }
+    }
+
+    @fn _oafs_validate_copy_str(
+        src_cstr: *u8,
+        dst_buf: *u8,
+        buf_size: u32,
+        mode: u32
+    ) -> i32 {
+        if buf_size == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        if src_cstr == null {
+            if mode != OAFS_STR_MODE_LABEL {
+                return bios::ERR_INVALID_ARG;
+            }
+            if dst_buf != null {
+                _oafs_memzero(dst_buf, buf_size);
+            }
+            return bios::ERR_OK;
+        }
+
+        // Pass 1: validate length and character set without mutating dst_buf
+        let len: u32 = 0;
+        let max_len: u32 = buf_size - 1;
+        loop {
+            let c: u8 = src_cstr[len];
+            if c == 0 {
+                break;
+            }
+            if len >= max_len {
+                return bios::ERR_INVALID_ARG;
+            }
+            if c < 0x20 || c > 0x7E {
+                return bios::ERR_INVALID_ARG;
+            }
+            if mode != OAFS_STR_MODE_LABEL && c == 0x2F {
+                return bios::ERR_INVALID_ARG;
+            }
+            len += 1;
+        }
+
+        if mode != OAFS_STR_MODE_LABEL && len == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        if dst_buf != null {
+            // Pass 2: copy `len` bytes and zero-pad [len .. buf_size-1]
+            for let i: u32 = 0; i < len; i += 1 {
+                dst_buf[i] = src_cstr[i];
+            }
+            for let i: u32 = len; i < buf_size; i += 1 {
+                dst_buf[i] = 0;
+            }
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // 2. Sector Cache, Superblock I/O & Block Chain Management
+    // ========================================================================
+    @fn _oafs_cache_read(disk: *OafsDisk, lba: u32) -> i32 {
+        if disk.cached_lba == lba {
+            _oafs_log(OAFS_LOG_IO, "cache_read HIT lba=", 1, lba, 0);
+            return bios::ERR_OK;
+        }
+        _oafs_log(OAFS_LOG_IO, "cache_read MISS lba=", 1, lba, 0);
+        let rc: i32 = _bios_disk_read(lba, &disk.sector_buf[0]);
+        if rc < 0 {
+            _oafs_log(OAFS_LOG_ERROR, "cache_read ERR lba/err=", 2, lba, bitcast(u32, rc));
+            disk.cached_lba = OAFS_NO_CACHED_LBA;
+            return rc;
+        }
+        disk.cached_lba = lba;
+        return bios::ERR_OK;
+    }
+
+    @fn _oafs_cache_flush(disk: *OafsDisk, lba: u32) -> i32 {
+        _oafs_log(OAFS_LOG_IO, "cache_flush lba=", 1, lba, 0);
+        let rc: i32 = _bios_disk_write(lba, &disk.sector_buf[0]);
+        if rc < 0 {
+            _oafs_log(OAFS_LOG_ERROR, "cache_flush ERR lba/err=", 2, lba, bitcast(u32, rc));
+            disk.cached_lba = OAFS_NO_CACHED_LBA;
+            return rc;
+        }
+        disk.cached_lba = lba;
+        return bios::ERR_OK;
+    }
+
+    @fn _oafs_super_flush(disk: *OafsDisk) -> i32 {
+        _oafs_log(
+            OAFS_LOG_IO,
+            "super_flush free/unchained=",
+            2,
+            disk.super.free_list_lba,
+            disk.super.first_unchained_lba
+        );
+        let rc: i32 = _bios_disk_write(disk.super_lba, bitcast(*u8, disk));
+        if rc < 0 {
+            _oafs_log(OAFS_LOG_ERROR, "super_flush ERR=", 1, bitcast(u32, rc), 0);
+        }
+        return rc;
+    }
+
+    @fn _oafs_read_block(disk: *OafsDisk, lba: u32) -> i32 {
+        let data_lba: u32 = disk.data_lba;
+        let first_unch: u32 = disk.super.first_unchained_lba;
+        if lba < data_lba || lba >= first_unch {
+            _oafs_log(OAFS_LOG_ERROR, "read_block OOB lba=", 1, lba, 0);
+            return OAFS_ERR_CORRUPT;
+        }
+
+        let rc: i32 = _oafs_cache_read(disk, lba);
+        if rc < 0 {
+            return rc;
+        }
+
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+        let prev_lba: u32 = hdr.prev_lba;
+        let next_lba: u32 = hdr.next_lba;
+        let file_off: u32 = hdr.file_offset;
+        let used: u32     = hdr.bytes_used;
+
+        if prev_lba < data_lba || prev_lba >= first_unch {
+            _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
+            return OAFS_ERR_CORRUPT;
+        }
+        if used > OAFS_BLOCK_DATA_SIZE {
+            _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
+            return OAFS_ERR_CORRUPT;
+        }
+        if next_lba != 0 {
+            if next_lba < data_lba || next_lba >= first_unch || used != OAFS_BLOCK_DATA_SIZE {
+                _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
+                return OAFS_ERR_CORRUPT;
+            }
+        }
+        if (file_off % OAFS_BLOCK_DATA_SIZE) != 0 {
+            _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
+            return OAFS_ERR_CORRUPT;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn _oafs_alloc_block(disk: *OafsDisk, out_lba: *u32) -> i32 {
+        let data_lba: u32 = disk.data_lba;
+        let first_unch: u32 = disk.super.first_unchained_lba;
+        let free_lba: u32 = disk.super.free_list_lba;
+
+        if free_lba != 0 {
+            // Path 1: Pop head block from free_list_lba
+            if free_lba < data_lba || free_lba >= first_unch {
+                _oafs_log(OAFS_LOG_ERROR, "alloc_block CORRUPT lba=", 1, free_lba, 0);
+                return OAFS_ERR_CORRUPT;
+            }
+            let rc: i32 = _oafs_cache_read(disk, free_lba);
+            if rc < 0 {
+                return rc;
+            }
+            let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+            let next_free: u32 = hdr.next_lba;
+
+            if next_free != 0 {
+                if next_free < data_lba || next_free >= first_unch {
+                    _oafs_log(OAFS_LOG_ERROR, "alloc_block CORRUPT lba=", 1, next_free, 0);
+                    return OAFS_ERR_CORRUPT;
+                }
+                rc = _oafs_cache_read(disk, next_free);
+                if rc < 0 {
+                    return rc;
+                }
+                hdr.prev_lba = 0;
+                rc = _oafs_cache_flush(disk, next_free);
+                if rc < 0 {
+                    return rc;
+                }
+            }
+
+            _oafs_log(OAFS_LOG_OPS, "alloc_block free lba/next=", 2, free_lba, next_free);
+            disk.super.free_list_lba = next_free;
+            rc = _oafs_super_flush(disk);
+            if rc < 0 {
+                disk.super.free_list_lba = free_lba;
+                return rc;
+            }
+            if out_lba != null {
+                *out_lba = free_lba;
+            }
+            return bios::ERR_OK;
+        }
+
+        // Path 2: Claim next sector from the unchained frontier
+        let end_lba: u32 = disk.super_lba + disk.super.sector_count;
+        if first_unch >= end_lba {
+            _oafs_log(OAFS_LOG_ERROR, "alloc_block NO_SPACE", 0, 0, 0);
+            return OAFS_ERR_NO_SPACE;
+        }
+
+        let next_unch: u32 = first_unch + 1;
+        _oafs_log(OAFS_LOG_OPS, "alloc_block frontier lba/next=", 2, first_unch, next_unch);
+        disk.super.first_unchained_lba = next_unch;
+        let rc: i32 = _oafs_super_flush(disk);
+        if rc < 0 {
+            disk.super.first_unchained_lba = first_unch;
+            return rc;
+        }
+        if out_lba != null {
+            *out_lba = first_unch;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn _oafs_free_chain(disk: *OafsDisk, first_lba: u32, tail_lba: u32) -> i32 {
+        let data_lba: u32 = disk.data_lba;
+        let first_unch: u32 = disk.super.first_unchained_lba;
+
+        if first_lba < data_lba || first_lba >= first_unch ||
+           tail_lba < data_lba || tail_lba >= first_unch {
+            _oafs_log(OAFS_LOG_ERROR, "free_chain CORRUPT head/tail=", 2, first_lba, tail_lba);
+            return OAFS_ERR_CORRUPT;
+        }
+
+        let rc: i32 = _oafs_cache_read(disk, tail_lba);
+        if rc < 0 {
+            return rc;
+        }
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+        if hdr.next_lba != 0 {
+            _oafs_log(OAFS_LOG_ERROR, "free_chain CORRUPT head/tail=", 2, first_lba, tail_lba);
+            return OAFS_ERR_CORRUPT;
+        }
+
+        _oafs_log(OAFS_LOG_OPS, "free_chain head/tail=", 2, first_lba, tail_lba);
+        let old_free: u32 = disk.super.free_list_lba;
+        hdr.next_lba = old_free;
+        if first_lba == tail_lba {
+            hdr.prev_lba = 0;
+        }
+        rc = _oafs_cache_flush(disk, tail_lba);
+        if rc < 0 {
+            return rc;
+        }
+
+        if old_free != 0 {
+            if old_free < data_lba || old_free >= first_unch {
+                _oafs_log(OAFS_LOG_ERROR, "free_chain CORRUPT head/tail=", 2, first_lba, tail_lba);
+                return OAFS_ERR_CORRUPT;
+            }
+            rc = _oafs_cache_read(disk, old_free);
+            if rc < 0 {
+                return rc;
+            }
+            hdr.prev_lba = tail_lba;
+            rc = _oafs_cache_flush(disk, old_free);
+            if rc < 0 {
+                return rc;
+            }
+        }
+
+        if first_lba != tail_lba {
+            rc = _oafs_cache_read(disk, first_lba);
+            if rc < 0 {
+                return rc;
+            }
+            if hdr.prev_lba != 0 {
+                hdr.prev_lba = 0;
+                rc = _oafs_cache_flush(disk, first_lba);
+                if rc < 0 {
+                    return rc;
+                }
+            }
+        }
+
+        disk.super.free_list_lba = first_lba;
+        rc = _oafs_super_flush(disk);
+        if rc < 0 {
+            disk.super.free_list_lba = old_free;
+        }
+        return rc;
+    }
+
+    // ========================================================================
+    // 3. Volume & Disk Operations (`oafs_disk_*`)
+    // ========================================================================
+    @fn oafs_disk_open(disk: *OafsDisk, super_lba: u32) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        disk.cached_lba = OAFS_NO_CACHED_LBA;
+        if super_lba == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let card_sectors: u32 = 0;
+        let rc: i32 = _bios_disk_capacity(&card_sectors);
+        if rc < 0 {
+            return rc;
+        }
+        if super_lba >= card_sectors {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        rc = _bios_disk_read(super_lba, bitcast(*u8, disk));
+        if rc < 0 {
+            return rc;
+        }
+
+        // 1. Validate magic, version, and flags
+        if disk.super.magic != OAFS_MAGIC ||
+           disk.super.version != OAFS_VERSION ||
+           (disk.super.flags & (0xFFFF_FFFF ^ OAFS_SUPER_FLAG_VALID_MASK)) != 0 {
+            _oafs_log(OAFS_LOG_ERROR, "disk_open NOT_OAFS magic/ver=", 2, disk.super.magic, disk.super.version);
+            return OAFS_ERR_NOT_OAFS;
+        }
+
+        // 2. Validate sector_count >= 2, no uint32_t wrap, end_lba <= card
+        let sc: u32 = disk.super.sector_count;
+        if sc < 2 {
+            return OAFS_ERR_NOT_OAFS;
+        }
+        let end_lba: u32 = super_lba + sc;
+        if end_lba < super_lba || end_lba > card_sectors {
+            return OAFS_ERR_NOT_OAFS;
+        }
+
+        // 3. Validate first_unchained_lba in [data_lba + 1, end_lba]
+        let data_lba: u32 = super_lba + 1;
+        let first_unch: u32 = disk.super.first_unchained_lba;
+        if first_unch < (data_lba + 1) || first_unch > end_lba {
+            return OAFS_ERR_NOT_OAFS;
+        }
+
+        // 4. Validate root_dir_lba in [data_lba, first_unchained_lba)
+        let root_lba: u32 = disk.super.root_dir_lba;
+        if root_lba < data_lba || root_lba >= first_unch {
+            return OAFS_ERR_NOT_OAFS;
+        }
+
+        // 5. Validate free_list_lba == 0 OR in [data_lba, first_unchained_lba)
+        let free_lba: u32 = disk.super.free_list_lba;
+        if free_lba != 0 && (free_lba < data_lba || free_lba >= first_unch) {
+            return OAFS_ERR_NOT_OAFS;
+        }
+
+        disk.cached_lba = OAFS_NO_CACHED_LBA;
+        disk.super_lba = super_lba;
+        disk.data_lba = data_lba;
+        disk.reserved = 0;
+        _oafs_log(OAFS_LOG_OPS, "disk_open OK root/unchained=", 2, root_lba, first_unch);
+        return bios::ERR_OK;
+    }
+
+    @fn oafs_disk_format(
+        disk: *OafsDisk,
+        super_lba: u32,
+        sector_count: u32,
+        label_cstr: *u8
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        disk.cached_lba = OAFS_NO_CACHED_LBA;
+        if super_lba == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            label_cstr,
+            null,
+            OAFS_LABEL_BUF_SIZE,
+            OAFS_STR_MODE_LABEL
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        let card_sectors: u32 = 0;
+        rc = _bios_disk_capacity(&card_sectors);
+        if rc < 0 {
+            return rc;
+        }
+        if super_lba >= card_sectors {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let max_sectors: u32 = card_sectors - super_lba;
+        let sc: u32 = sector_count;
+        if sc == 0 {
+            sc = max_sectors;
+        }
+        if sc < 2 || sc > max_sectors {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let data_lba: u32 = super_lba + 1;
+
+        // Step 1: Write empty root directory block at data_lba (half-ring prev -> self)
+        _oafs_memzero(&disk.sector_buf[0], dev::DISK_SECTOR_SIZE);
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+        hdr.prev_lba = data_lba;
+        rc = _oafs_cache_flush(disk, data_lba);
+        if rc < 0 {
+            return rc;
+        }
+
+        // Step 2: Populate fresh superblock and commit to super_lba
+        _oafs_memzero(bitcast(*u8, disk), dev::DISK_SECTOR_SIZE);
+        disk.super.magic = OAFS_MAGIC;
+        disk.super.version = OAFS_VERSION;
+        disk.super.sector_count = sc;
+        disk.super.root_dir_lba = data_lba;
+        disk.super.first_unchained_lba = data_lba + 1;
+        _oafs_validate_copy_str(
+            label_cstr,
+            &disk.super.volume_label[0],
+            OAFS_LABEL_BUF_SIZE,
+            OAFS_STR_MODE_LABEL
+        );
+
+        disk.super_lba = super_lba;
+        disk.data_lba = data_lba;
+        disk.reserved = 0;
+
+        _oafs_log(OAFS_LOG_OPS, "disk_format super/count=", 2, super_lba, sc);
+        return _oafs_super_flush(disk);
+    }
+
+    @fn oafs_disk_get_info(
+        disk: *OafsDisk,
+        label_buf: *u8,
+        out_info: *OafsDiskInfo
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if label_buf != null {
+            _oafs_memcpy(label_buf, &disk.super.volume_label[0], OAFS_LABEL_BUF_SIZE);
+        }
+        if out_info != null {
+            out_info.sector_count = disk.super.sector_count;
+            out_info.root_dir_lba = disk.super.root_dir_lba;
+            out_info.free_list_lba = disk.super.free_list_lba;
+            out_info.first_unchained_lba = disk.super.first_unchained_lba;
+            out_info.flags = disk.super.flags;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn oafs_disk_set_label(disk: *OafsDisk, label_cstr: *u8) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            label_cstr,
+            null,
+            OAFS_LABEL_BUF_SIZE,
+            OAFS_STR_MODE_LABEL
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        let saved: [u8; OAFS_LABEL_BUF_SIZE];
+        _oafs_memcpy(saved, &disk.super.volume_label[0], OAFS_LABEL_BUF_SIZE);
+        _oafs_validate_copy_str(
+            label_cstr,
+            &disk.super.volume_label[0],
+            OAFS_LABEL_BUF_SIZE,
+            OAFS_STR_MODE_LABEL
+        );
+
+        rc = _oafs_super_flush(disk);
+        if rc < 0 {
+            _oafs_memcpy(&disk.super.volume_label[0], saved, OAFS_LABEL_BUF_SIZE);
+        }
+        return rc;
+    }
+
+    @fn oafs_disk_set_flags(disk: *OafsDisk, flags: u32) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (flags & (0xFFFF_FFFF ^ OAFS_SUPER_FLAG_VALID_MASK)) != 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        let old_flags: u32 = disk.super.flags;
+        if (old_flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        disk.super.flags = flags;
+        let rc: i32 = _oafs_super_flush(disk);
+        if rc < 0 {
+            disk.super.flags = old_flags;
+        }
+        return rc;
+    }
+
+    @fn oafs_disk_stat_space(disk: *OafsDisk, out_stats: *OafsSpaceStats) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let data_lba: u32 = disk.data_lba;
+        let first_unch: u32 = disk.super.first_unchained_lba;
+        if first_unch < data_lba {
+            return OAFS_ERR_CORRUPT;
+        }
+        let max_hops: u32 = first_unch - data_lba;
+
+        let cur: u32 = disk.super.free_list_lba;
+        let free_cnt: u32 = 0;
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+
+        while cur != 0 {
+            if free_cnt >= max_hops || cur < data_lba || cur >= first_unch {
+                _oafs_log(OAFS_LOG_ERROR, "disk_stat_space CORRUPT lba=", 1, cur, 0);
+                return OAFS_ERR_CORRUPT;
+            }
+            let rc: i32 = _oafs_cache_read(disk, cur);
+            if rc < 0 {
+                return rc;
+            }
+            cur = hdr.next_lba;
+            free_cnt += 1;
+        }
+
+        let end_lba: u32 = disk.super_lba + disk.super.sector_count;
+        if first_unch > end_lba {
+            return OAFS_ERR_CORRUPT;
+        }
+        let unchained: u32 = end_lba - first_unch;
+        if out_stats != null {
+            out_stats.total_free = unchained + free_cnt;
+            out_stats.unchained = unchained;
+            out_stats.free_list = free_cnt;
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // 4. File Stream Operations (`oafs_file_*`)
+    // ========================================================================
+    @fn oafs_file_open_lba(disk: *OafsDisk, file: *OafsFile, head_lba: u32) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) || _oafs_ptr_bad4(ptr_to_u32(file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let rc: i32 = _oafs_read_block(disk, head_lba);
+        if rc < 0 {
+            return rc;
+        }
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+        if hdr.file_offset != 0 {
+            _oafs_log(OAFS_LOG_ERROR, "file_open_lba CORRUPT lba=", 1, head_lba, 0);
+            return OAFS_ERR_CORRUPT;
+        }
+
+        file.disk = disk;
+        file.cur_lba = head_lba;
+        file.cursor = 0;
+        file.head_lba = head_lba;
+        return bios::ERR_OK;
+    }
+
+    @fn oafs_file_open_root(disk: *OafsDisk, file: *OafsFile) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        return oafs_file_open_lba(disk, file, disk.super.root_dir_lba);
+    }
+
+    @fn oafs_file_tell(
+        file: *OafsFile,
+        out_cursor: *u32,
+        out_cur_lba: *u32
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if out_cursor != null {
+            *out_cursor = file.cursor;
+        }
+        if out_cur_lba != null {
+            *out_cur_lba = file.cur_lba;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn oafs_file_stat(
+        file: *OafsFile,
+        out_size: *u32,
+        out_blocks: *u32
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let head_lba: u32 = file.head_lba;
+        let rc: i32 = _oafs_read_block(disk, head_lba);
+        if rc < 0 {
+            return rc;
+        }
+
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+        if hdr.file_offset != 0 {
+            return OAFS_ERR_CORRUPT;
+        }
+        let tail_lba: u32 = hdr.prev_lba;
+        if tail_lba != head_lba {
+            rc = _oafs_read_block(disk, tail_lba);
+            if rc < 0 {
+                return rc;
+            }
+        }
+
+        if hdr.next_lba != 0 {
+            return OAFS_ERR_CORRUPT;
+        }
+        let tail_off: u32 = hdr.file_offset;
+        let tail_used: u32 = hdr.bytes_used;
+        let sz: u32 = tail_off + tail_used;
+        if sz < tail_off {
+            return OAFS_ERR_CORRUPT;
+        }
+
+        if out_size != null {
+            *out_size = sz;
+        }
+        if out_blocks != null {
+            *out_blocks = (tail_off / OAFS_BLOCK_DATA_SIZE) + 1;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn oafs_file_read(file: *OafsFile, dst_ptr: *u8, len: u32) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if bitcast(i32, len) < 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len == 0 {
+            return 0;
+        }
+        if dst_ptr == null {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let first_unch: u32 = disk.super.first_unchained_lba;
+        let data_lba: u32 = disk.data_lba;
+        if first_unch < data_lba {
+            return OAFS_ERR_CORRUPT;
+        }
+        let hop_budget: u32 = first_unch - data_lba;
+
+        let dst: *u8 = dst_ptr;
+        let rem: u32 = len;
+        let total_read: u32 = 0;
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+
+        while rem != 0 {
+            let rc: i32 = _oafs_read_block(disk, file.cur_lba);
+            if rc < 0 {
+                return rc;
+            }
+
+            let file_off: u32 = hdr.file_offset;
+            let used: u32     = hdr.bytes_used;
+            let next_lba: u32 = hdr.next_lba;
+            let cursor: u32   = file.cursor;
+
+            if cursor < file_off {
+                return OAFS_ERR_CORRUPT;
+            }
+            let in_blk: u32 = cursor - file_off;
+            if in_blk > used {
+                return OAFS_ERR_CORRUPT;
+            }
+            if next_lba != 0 && in_blk >= OAFS_BLOCK_DATA_SIZE {
+                return OAFS_ERR_CORRUPT;
+            }
+
+            let avail: u32 = used - in_blk;
+            if avail == 0 {
+                break;
+            }
+            let chunk: u32 = avail;
+            if chunk > rem {
+                chunk = rem;
+            }
+
+            let src_data: *u8 = &disk.sector_buf[0] + OAFS_BLOCK_HEADER_SIZE + in_blk;
+            _oafs_memcpy(dst, src_data, chunk);
+
+            dst += chunk;
+            rem -= chunk;
+            total_read += chunk;
+            cursor += chunk;
+            file.cursor = cursor;
+
+            if next_lba != 0 && (cursor - file_off) >= OAFS_BLOCK_DATA_SIZE {
+                if hop_budget == 0 {
+                    return OAFS_ERR_CORRUPT;
+                }
+                hop_budget -= 1;
+                file.cur_lba = next_lba;
+            }
+        }
+
+        return bitcast(i32, total_read);
+    }
+
+    @fn oafs_file_write(file: *OafsFile, src_ptr: *u8, len: u32) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if bitcast(i32, len) < 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len == 0 {
+            if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+                return OAFS_ERR_READ_ONLY;
+            }
+            return 0;
+        }
+        if src_ptr == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+        if (file.cursor + len) < file.cursor {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let src: *u8 = src_ptr;
+        let rem: u32 = len;
+        let total_written: u32 = 0;
+        let new_tail_lba: u32 = 0;
+        let status: i32 = 0;
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+
+        while rem != 0 {
+            let cur_lba: u32 = file.cur_lba;
+            let rc: i32 = _oafs_read_block(disk, cur_lba);
+            if rc < 0 {
+                status = rc;
+                break;
+            }
+
+            let file_off: u32 = hdr.file_offset;
+            let used: u32     = hdr.bytes_used;
+            let next_lba: u32 = hdr.next_lba;
+            let cursor: u32   = file.cursor;
+
+            if cursor < file_off {
+                status = OAFS_ERR_CORRUPT;
+                break;
+            }
+            let in_blk: u32 = cursor - file_off;
+            if in_blk > used {
+                status = OAFS_ERR_CORRUPT;
+                break;
+            }
+
+            if in_blk == OAFS_BLOCK_DATA_SIZE {
+                // Valid only on a full tail block: append a new tail block
+                if next_lba != 0 {
+                    status = OAFS_ERR_CORRUPT;
+                    break;
+                }
+                let new_off: u32 = file_off + OAFS_BLOCK_DATA_SIZE;
+                if new_off < file_off {
+                    status = OAFS_ERR_NO_SPACE;
+                    break;
+                }
+
+                let new_lba: u32 = 0;
+                rc = _oafs_alloc_block(disk, &new_lba);
+                if rc < 0 {
+                    status = rc;
+                    break;
+                }
+                _oafs_log(OAFS_LOG_OPS, "file_write append old/new=", 2, cur_lba, new_lba);
+
+                // Initialize and flush new_lba BEFORE linking old_tail.next_lba
+                _oafs_memzero(&disk.sector_buf[0], dev::DISK_SECTOR_SIZE);
+                hdr.prev_lba = cur_lba;
+                hdr.file_offset = new_off;
+                rc = _oafs_cache_flush(disk, new_lba);
+                if rc < 0 {
+                    status = rc;
+                    break;
+                }
+
+                // Re-read old_tail, link next_lba = new_lba, and flush
+                rc = _oafs_cache_read(disk, cur_lba);
+                if rc < 0 {
+                    status = rc;
+                    break;
+                }
+                hdr.next_lba = new_lba;
+                rc = _oafs_cache_flush(disk, cur_lba);
+                if rc < 0 {
+                    status = rc;
+                    break;
+                }
+
+                new_tail_lba = new_lba;
+                file.cur_lba = new_lba;
+                continue;
+            }
+
+            let room: u32 = OAFS_BLOCK_DATA_SIZE - in_blk;
+            let chunk: u32 = room;
+            if chunk > rem {
+                chunk = rem;
+            }
+            let new_end: u32 = in_blk + chunk;
+
+            let dst_data: *u8 = &disk.sector_buf[0] + OAFS_BLOCK_HEADER_SIZE + in_blk;
+            _oafs_memcpy(dst_data, src, chunk);
+            if new_end > used {
+                hdr.bytes_used = new_end;
+            }
+
+            rc = _oafs_cache_flush(disk, cur_lba);
+            if rc < 0 {
+                status = rc;
+                break;
+            }
+
+            src += chunk;
+            rem -= chunk;
+            total_written += chunk;
+            file.cursor = cursor + chunk;
+
+            if new_end >= OAFS_BLOCK_DATA_SIZE && next_lba != 0 {
+                file.cur_lba = next_lba;
+            }
+        }
+
+        if status == 0 {
+            status = bitcast(i32, total_written);
+        }
+
+        // Amortized half-ring update: if 1+ blocks were appended, update head.prev_lba once
+        if new_tail_lba != 0 {
+            let head_lba: u32 = file.head_lba;
+            let hrc: i32 = _oafs_cache_read(disk, head_lba);
+            if hrc >= 0 {
+                hdr.prev_lba = new_tail_lba;
+                hrc = _oafs_cache_flush(disk, head_lba);
+            }
+            if hrc < 0 && status >= 0 {
+                status = hrc;
+            }
+        }
+
+        return status;
+    }
+
+    @fn oafs_file_seek(
+        file: *OafsFile,
+        offset: i32,
+        whence: u32,
+        out_cursor: *u32
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if whence > OAFS_SEEK_END {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let first_unch: u32 = disk.super.first_unchained_lba;
+        let data_lba: u32 = disk.data_lba;
+        if first_unch < data_lba {
+            return OAFS_ERR_CORRUPT;
+        }
+        let hop_budget: u32 = first_unch - data_lba;
+
+        let cur_lba: u32 = file.cur_lba;
+        let clamped: u32 = 0;
+        let force_eof: u32 = 0;
+        let target: u32 = 0;
+        let commit_now: bool = false;
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+
+        let rc: i32 = _oafs_read_block(disk, cur_lba);
+        if rc < 0 {
+            return rc;
+        }
+
+        if whence == OAFS_SEEK_SET {
+            if offset < 0 {
+                clamped = 1;
+                target = 0;
+            } else {
+                target = bitcast(u32, offset);
+            }
+        } else if whence == OAFS_SEEK_CUR {
+            let cur: u32 = file.cursor;
+            if offset < 0 {
+                let mag: u32 = 0 - bitcast(u32, offset);
+                if mag > cur {
+                    clamped = 1;
+                    target = 0;
+                } else {
+                    target = cur - mag;
+                }
+            } else {
+                let uoff: u32 = bitcast(u32, offset);
+                let sum: u32 = cur + uoff;
+                if sum < cur {
+                    clamped = 1;
+                    force_eof = 1;
+                } else {
+                    target = sum;
+                }
+            }
+        } else {
+            // OAFS_SEEK_END: jump to tail in O(1) via head.prev_lba
+            cur_lba = file.head_lba;
+            rc = _oafs_read_block(disk, cur_lba);
+            if rc < 0 {
+                return rc;
+            }
+            if hdr.file_offset != 0 {
+                return OAFS_ERR_CORRUPT;
+            }
+            let tail_lba: u32 = hdr.prev_lba;
+            if tail_lba != cur_lba {
+                cur_lba = tail_lba;
+                rc = _oafs_read_block(disk, cur_lba);
+                if rc < 0 {
+                    return rc;
+                }
+            }
+            if hdr.next_lba != 0 {
+                return OAFS_ERR_CORRUPT;
+            }
+            let tail_off: u32 = hdr.file_offset;
+            let eof: u32 = tail_off + hdr.bytes_used;
+            if eof < tail_off {
+                return OAFS_ERR_CORRUPT;
+            }
+
+            hop_budget = first_unch - data_lba;
+            if offset > 0 {
+                clamped = 1;
+                target = eof;
+                commit_now = true;
+            } else if offset == 0 {
+                target = eof;
+                commit_now = true;
+            } else {
+                let mag: u32 = 0 - bitcast(u32, offset);
+                if mag > eof {
+                    clamped = 1;
+                    target = 0;
+                } else {
+                    target = eof - mag;
+                }
+            }
+        }
+
+        if !commit_now {
+            loop {
+                let blk_off: u32  = hdr.file_offset;
+                let blk_used: u32 = hdr.bytes_used;
+                let blk_next: u32 = hdr.next_lba;
+                let blk_prev: u32 = hdr.prev_lba;
+
+                if force_eof != 0 {
+                    if blk_next == 0 {
+                        let blk_end: u32 = blk_off + blk_used;
+                        if blk_end < blk_off {
+                            return OAFS_ERR_CORRUPT;
+                        }
+                        target = blk_end;
+                        clamped = 1;
+                        break;
+                    }
+                    if hop_budget == 0 {
+                        return OAFS_ERR_CORRUPT;
+                    }
+                    hop_budget -= 1;
+                    cur_lba = blk_next;
+                    rc = _oafs_read_block(disk, cur_lba);
+                    if rc < 0 {
+                        return rc;
+                    }
+                    continue;
+                }
+
+                if target < blk_off {
+                    if blk_prev == 0 || hop_budget == 0 {
+                        return OAFS_ERR_CORRUPT;
+                    }
+                    hop_budget -= 1;
+                    cur_lba = blk_prev;
+                    rc = _oafs_read_block(disk, cur_lba);
+                    if rc < 0 {
+                        return rc;
+                    }
+                    continue;
+                }
+
+                let cap_end: u32 = blk_off + OAFS_BLOCK_DATA_SIZE;
+                if cap_end < blk_off {
+                    return OAFS_ERR_CORRUPT;
+                }
+                if target >= cap_end && blk_next != 0 {
+                    if hop_budget == 0 {
+                        return OAFS_ERR_CORRUPT;
+                    }
+                    hop_budget -= 1;
+                    cur_lba = blk_next;
+                    rc = _oafs_read_block(disk, cur_lba);
+                    if rc < 0 {
+                        return rc;
+                    }
+                    continue;
+                }
+
+                // Landed on target block
+                let blk_end: u32 = blk_off + blk_used;
+                if blk_end < blk_off {
+                    return OAFS_ERR_CORRUPT;
+                }
+                if target > blk_end {
+                    target = blk_end;
+                    clamped = 1;
+                }
+                break;
+            }
+        }
+
+        file.cur_lba = cur_lba;
+        file.cursor = target;
+        if out_cursor != null {
+            *out_cursor = target;
+        }
+        if clamped != 0 {
+            _oafs_log(OAFS_LOG_OPS, "file_seek CLAMPED lba/cur=", 2, cur_lba, target);
+            return OAFS_ERR_CLAMPED;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn oafs_file_truncate(file: *OafsFile) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        let cur_lba: u32 = file.cur_lba;
+        let rc: i32 = _oafs_read_block(disk, cur_lba);
+        if rc < 0 {
+            return rc;
+        }
+
+        let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+        let blk_off: u32  = hdr.file_offset;
+        let blk_used: u32 = hdr.bytes_used;
+        let old_next: u32 = hdr.next_lba;
+        let cursor: u32   = file.cursor;
+
+        if cursor < blk_off {
+            return OAFS_ERR_CORRUPT;
+        }
+        let new_used: u32 = cursor - blk_off;
+        if new_used > blk_used {
+            return OAFS_ERR_CORRUPT;
+        }
+        if old_next != 0 && new_used >= OAFS_BLOCK_DATA_SIZE {
+            return OAFS_ERR_CORRUPT;
+        }
+
+        // Already at exact EOF: nothing to write or free
+        if old_next == 0 && new_used == blk_used {
+            return bios::ERR_OK;
+        }
+
+        _oafs_log(OAFS_LOG_OPS, "file_truncate lba/used=", 2, cur_lba, new_used);
+        hdr.bytes_used = new_used;
+        hdr.next_lba = 0;
+
+        let head_lba: u32 = file.head_lba;
+        let old_tail: u32 = 0;
+        if cur_lba == head_lba {
+            old_tail = hdr.prev_lba;
+            hdr.prev_lba = cur_lba;
+        }
+
+        rc = _oafs_cache_flush(disk, cur_lba);
+        if rc < 0 {
+            return rc;
+        }
+
+        if old_next == 0 {
+            return bios::ERR_OK;
+        }
+
+        if cur_lba != head_lba {
+            rc = _oafs_read_block(disk, head_lba);
+            if rc < 0 {
+                return rc;
+            }
+            if hdr.file_offset != 0 {
+                return OAFS_ERR_CORRUPT;
+            }
+            old_tail = hdr.prev_lba;
+            hdr.prev_lba = cur_lba;
+            rc = _oafs_cache_flush(disk, head_lba);
+            if rc < 0 {
+                return rc;
+            }
+        }
+
+        return _oafs_free_chain(disk, old_next, old_tail);
+    }
+
+    // ========================================================================
+    // 5. Directory Operations (`_oafs_validate_dir_entry` & `oafs_dir_*`)
+    // ========================================================================
+    @fn _oafs_validate_dir_entry(entry_buf: *OafsEntry) -> i32 {
+        let flags: u32 = entry_buf.flags;
+        if (flags & OAFS_FLAG_USED) == 0 {
+            return 0;
+        }
+        if (flags & (0xFFFF_FFFF ^ (OAFS_FLAG_USED | OAFS_FLAG_DIR))) != 0 {
+            return OAFS_ERR_CORRUPT;
+        }
+        if entry_buf.name[OAFS_NAME_MAX_LEN] != 0 {
+            return OAFS_ERR_CORRUPT;
+        }
+        return 1;
+    }
+
+    @fn oafs_dir_rewind(dir_file: *OafsFile) -> i32 {
+        return oafs_file_seek(dir_file, 0, OAFS_SEEK_SET, null);
+    }
+
+    @fn _oafs_dir_find_entry(
+        dir_file: *OafsFile,
+        name_cstr: *u8,
+        entry_buf: *OafsEntry,
+        out_offset: *u32
+    ) -> i32 {
+        let rc: i32 = oafs_dir_rewind(dir_file);
+        if rc < 0 {
+            return rc;
+        }
+
+        let slot_off: u32 = 0;
+        loop {
+            rc = oafs_file_read(dir_file, bitcast(*u8, entry_buf), OAFS_ENTRY_SIZE);
+            if rc < 0 {
+                return rc;
+            }
+            if rc == 0 {
+                return OAFS_ERR_NOT_FOUND;
+            }
+            if rc != OAFS_ENTRY_SIZE {
+                return OAFS_ERR_CORRUPT;
+            }
+
+            let v: i32 = _oafs_validate_dir_entry(entry_buf);
+            if v < 0 {
+                return OAFS_ERR_CORRUPT;
+            }
+            if v != 0 && _oafs_streq(&entry_buf.name[0], name_cstr) != 0 {
+                if out_offset != null {
+                    *out_offset = slot_off;
+                }
+                return bios::ERR_OK;
+            }
+            slot_off += OAFS_ENTRY_SIZE;
+        }
+    }
+
+    @fn oafs_dir_read(
+        dir_file: *OafsFile,
+        name_buf: *u8,
+        out_info: *OafsInfo
+    ) -> i32 {
+        let entry: OafsEntry;
+        loop {
+            let rc: i32 = oafs_file_read(dir_file, bitcast(*u8, &entry), OAFS_ENTRY_SIZE);
+            if rc < 0 {
+                return rc;
+            }
+            if rc == 0 {
+                return OAFS_ERR_NOT_FOUND;
+            }
+            if rc != OAFS_ENTRY_SIZE {
+                return OAFS_ERR_CORRUPT;
+            }
+
+            let v: i32 = _oafs_validate_dir_entry(&entry);
+            if v < 0 {
+                return OAFS_ERR_CORRUPT;
+            }
+            if v == 0 {
+                continue;
+            }
+
+            if name_buf != null {
+                _oafs_memcpy(name_buf, &entry.name[0], OAFS_NAME_BUF_SIZE);
+            }
+            if out_info != null {
+                out_info.flags = entry.flags;
+                out_info.head_lba = entry.head_lba;
+                out_info.file_type = entry.file_type;
+                out_info.size = 0;
+            }
+            return bios::ERR_OK;
+        }
+    }
+
+    @fn oafs_dir_open(
+        dir_file: *OafsFile,
+        out_file: *OafsFile,
+        name_cstr: *u8,
+        out_info: *OafsInfo
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(dir_file)) ||
+           _oafs_ptr_bad4(ptr_to_u32(dir_file.disk)) ||
+           _oafs_ptr_bad4(ptr_to_u32(out_file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        let entry: OafsEntry;
+        let status: i32 = _oafs_dir_find_entry(dir_file, name_cstr, &entry, null);
+        if status >= 0 {
+            status = oafs_file_open_lba(dir_file.disk, out_file, entry.head_lba);
+        }
+
+        let rew: i32 = oafs_dir_rewind(dir_file);
+        if status < 0 {
+            return status;
+        }
+        if rew < 0 {
+            return rew;
+        }
+
+        if out_info != null {
+            out_info.flags = entry.flags;
+            out_info.head_lba = entry.head_lba;
+            out_info.file_type = entry.file_type;
+            out_info.size = 0;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn oafs_dir_create(
+        dir_file: *OafsFile,
+        out_file: *OafsFile,
+        name_cstr: *u8,
+        flags: u32,
+        file_type: u32
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(dir_file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = dir_file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if out_file != null && (ptr_to_u32(out_file) & 3) != 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (flags & (0xFFFF_FFFF ^ OAFS_FLAG_CREATE_MASK)) != 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        rc = oafs_dir_rewind(dir_file);
+        if rc < 0 {
+            return rc;
+        }
+
+        let entry: OafsEntry;
+        let scan_off: u32 = 0;
+        let first_tomb: u32 = 0xFFFF_FFFF;
+        let status: i32 = bios::ERR_OK;
+
+        loop {
+            rc = oafs_file_read(dir_file, bitcast(*u8, &entry), OAFS_ENTRY_SIZE);
+            if rc < 0 {
+                status = rc;
+                break;
+            }
+            if rc == 0 {
+                break;
+            }
+            if rc != OAFS_ENTRY_SIZE {
+                status = OAFS_ERR_CORRUPT;
+                break;
+            }
+
+            let v: i32 = _oafs_validate_dir_entry(&entry);
+            if v < 0 {
+                status = OAFS_ERR_CORRUPT;
+                break;
+            }
+            if v == 0 {
+                if first_tomb == 0xFFFF_FFFF {
+                    first_tomb = scan_off;
+                }
+            } else if _oafs_streq(&entry.name[0], name_cstr) != 0 {
+                status = OAFS_ERR_EXISTS;
+                break;
+            }
+            scan_off += OAFS_ENTRY_SIZE;
+        }
+
+        if status >= 0 {
+            let target_slot: u32 = first_tomb;
+            if target_slot == 0xFFFF_FFFF {
+                target_slot = scan_off;
+            }
+
+            let new_lba: u32 = 0;
+            rc = _oafs_alloc_block(disk, &new_lba);
+            if rc < 0 {
+                status = rc;
+            } else {
+                _oafs_memzero(&disk.sector_buf[0], dev::DISK_SECTOR_SIZE);
+                let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+                hdr.prev_lba = new_lba;
+                rc = _oafs_cache_flush(disk, new_lba);
+                if rc < 0 {
+                    status = rc;
+                } else {
+                    _oafs_memzero(bitcast(*u8, &entry), OAFS_ENTRY_SIZE);
+                    entry.flags = flags | OAFS_FLAG_USED;
+                    entry.head_lba = new_lba;
+                    entry.file_type = file_type;
+                    _oafs_validate_copy_str(
+                        name_cstr,
+                        &entry.name[0],
+                        OAFS_NAME_BUF_SIZE,
+                        OAFS_STR_MODE_NAME
+                    );
+
+                    rc = oafs_file_seek(dir_file, bitcast(i32, target_slot), OAFS_SEEK_SET, null);
+                    if rc >= 0 {
+                        rc = oafs_file_write(dir_file, bitcast(*u8, &entry), OAFS_ENTRY_SIZE);
+                    }
+                    if rc < 0 {
+                        status = rc;
+                        _oafs_free_chain(disk, new_lba, new_lba);
+                    } else {
+                        if out_file != null {
+                            out_file.disk = disk;
+                            out_file.cur_lba = new_lba;
+                            out_file.cursor = 0;
+                            out_file.head_lba = new_lba;
+                        }
+                        _oafs_log(OAFS_LOG_OPS, "dir_create OK head/slot=", 2, new_lba, target_slot);
+                    }
+                }
+            }
+        }
+
+        let rew: i32 = oafs_dir_rewind(dir_file);
+        if status < 0 {
+            return status;
+        }
+        return rew;
+    }
+
+    @fn oafs_dir_delete(dir_file: *OafsFile, name_cstr: *u8) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(dir_file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = dir_file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        let entry: OafsEntry;
+        let slot_off: u32 = 0;
+        let status: i32 = _oafs_dir_find_entry(dir_file, name_cstr, &entry, &slot_off);
+
+        if status >= 0 {
+            let target_head: u32 = entry.head_lba;
+            let target_flags: u32 = entry.flags;
+
+            // If deleting a subdirectory, verify it contains zero active entries
+            if (target_flags & OAFS_FLAG_DIR) != 0 {
+                let sub_file: OafsFile;
+                rc = oafs_file_open_lba(disk, &sub_file, target_head);
+                if rc < 0 {
+                    status = rc;
+                } else {
+                    rc = oafs_dir_read(&sub_file, null, null);
+                    if rc >= 0 {
+                        status = OAFS_ERR_NOT_EMPTY;
+                    } else if rc != OAFS_ERR_NOT_FOUND {
+                        status = rc;
+                    }
+                }
+            }
+
+            if status >= 0 {
+                _oafs_log(OAFS_LOG_OPS, "dir_delete head/slot=", 2, target_head, slot_off);
+                rc = oafs_file_seek(dir_file, bitcast(i32, slot_off), OAFS_SEEK_SET, null);
+                if rc < 0 {
+                    status = rc;
+                } else {
+                    _oafs_memzero(bitcast(*u8, &entry), OAFS_ENTRY_SIZE);
+                    rc = oafs_file_write(dir_file, bitcast(*u8, &entry), OAFS_ENTRY_SIZE);
+                    if rc < 0 {
+                        status = rc;
+                    } else {
+                        rc = _oafs_read_block(disk, target_head);
+                        if rc < 0 {
+                            status = rc;
+                        } else {
+                            let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+                            if hdr.file_offset != 0 {
+                                status = OAFS_ERR_CORRUPT;
+                            } else {
+                                status = _oafs_free_chain(disk, target_head, hdr.prev_lba);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let rew: i32 = oafs_dir_rewind(dir_file);
+        if status < 0 {
+            return status;
+        }
+        return rew;
+    }
+
+    @fn oafs_dir_rename(
+        dir_file: *OafsFile,
+        old_name_cstr: *u8,
+        new_name_cstr: *u8
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(dir_file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = dir_file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            old_name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+        rc = _oafs_validate_copy_str(
+            new_name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        rc = oafs_dir_rewind(dir_file);
+        if rc < 0 {
+            return rc;
+        }
+
+        let entry: OafsEntry;
+        let scan_off: u32 = 0;
+        let old_slot: u32 = 0xFFFF_FFFF;
+        let new_exists: bool = false;
+        let status: i32 = bios::ERR_OK;
+
+        loop {
+            rc = oafs_file_read(dir_file, bitcast(*u8, &entry), OAFS_ENTRY_SIZE);
+            if rc < 0 {
+                status = rc;
+                break;
+            }
+            if rc == 0 {
+                break;
+            }
+            if rc != OAFS_ENTRY_SIZE {
+                status = OAFS_ERR_CORRUPT;
+                break;
+            }
+
+            let v: i32 = _oafs_validate_dir_entry(&entry);
+            if v < 0 {
+                status = OAFS_ERR_CORRUPT;
+                break;
+            }
+            if v != 0 {
+                if _oafs_streq(&entry.name[0], old_name_cstr) != 0 {
+                    old_slot = scan_off;
+                }
+                if _oafs_streq(&entry.name[0], new_name_cstr) != 0 {
+                    new_exists = true;
+                }
+            }
+            scan_off += OAFS_ENTRY_SIZE;
+        }
+
+        if status >= 0 {
+            if old_slot == 0xFFFF_FFFF {
+                status = OAFS_ERR_NOT_FOUND;
+            } else if _oafs_streq(old_name_cstr, new_name_cstr) != 0 {
+                status = bios::ERR_OK;
+            } else if new_exists {
+                status = OAFS_ERR_EXISTS;
+            } else {
+                let name_buf: [u8; OAFS_NAME_BUF_SIZE];
+                _oafs_validate_copy_str(
+                    new_name_cstr,
+                    name_buf,
+                    OAFS_NAME_BUF_SIZE,
+                    OAFS_STR_MODE_NAME
+                );
+                rc = oafs_file_seek(
+                    dir_file,
+                    bitcast(i32, old_slot + 0x10),
+                    OAFS_SEEK_SET,
+                    null
+                );
+                if rc >= 0 {
+                    rc = oafs_file_write(dir_file, name_buf, OAFS_NAME_BUF_SIZE);
+                }
+                if rc < 0 {
+                    status = rc;
+                }
+            }
+        }
+
+        let rew: i32 = oafs_dir_rewind(dir_file);
+        if status < 0 {
+            return status;
+        }
+        return rew;
+    }
+
+    @fn oafs_dir_set_type(
+        dir_file: *OafsFile,
+        name_cstr: *u8,
+        file_type: u32
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(dir_file)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = dir_file.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        let entry: OafsEntry;
+        let slot_off: u32 = 0;
+        let status: i32 = _oafs_dir_find_entry(dir_file, name_cstr, &entry, &slot_off);
+
+        if status >= 0 {
+            rc = oafs_file_seek(
+                dir_file,
+                bitcast(i32, slot_off + 0x08),
+                OAFS_SEEK_SET,
+                null
+            );
+            if rc >= 0 {
+                let ft: u32 = file_type;
+                rc = oafs_file_write(dir_file, bitcast(*u8, &ft), 4);
+            }
+            if rc < 0 {
+                status = rc;
+            }
+        }
+
+        let rew: i32 = oafs_dir_rewind(dir_file);
+        if status < 0 {
+            return status;
+        }
+        return rew;
+    }
+
+    @fn oafs_dir_move(
+        src_dir: *OafsFile,
+        old_name_cstr: *u8,
+        dst_dir: *OafsFile,
+        new_name_cstr: *u8
+    ) -> i32 {
+        if _oafs_ptr_bad4(ptr_to_u32(src_dir)) || _oafs_ptr_bad4(ptr_to_u32(dst_dir)) {
+            return bios::ERR_INVALID_ARG;
+        }
+        let disk: *OafsDisk = src_dir.disk;
+        if _oafs_ptr_bad4(ptr_to_u32(disk)) || dst_dir.disk != disk {
+            return bios::ERR_INVALID_ARG;
+        }
+        if (disk.super.flags & OAFS_SUPER_FLAG_READONLY) != 0 {
+            return OAFS_ERR_READ_ONLY;
+        }
+
+        // Same directory -> delegate directly to oafs_dir_rename
+        if src_dir.head_lba == dst_dir.head_lba {
+            return oafs_dir_rename(src_dir, old_name_cstr, new_name_cstr);
+        }
+
+        let rc: i32 = _oafs_validate_copy_str(
+            old_name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+        rc = _oafs_validate_copy_str(
+            new_name_cstr,
+            null,
+            OAFS_NAME_BUF_SIZE,
+            OAFS_STR_MODE_NAME
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        let src_entry: OafsEntry;
+        let scan_entry: OafsEntry;
+        let src_slot: u32 = 0;
+        let status: i32 = _oafs_dir_find_entry(src_dir, old_name_cstr, &src_entry, &src_slot);
+
+        if status >= 0 {
+            if src_entry.head_lba == dst_dir.head_lba {
+                status = bios::ERR_INVALID_ARG;
+            }
+        }
+
+        if status >= 0 {
+            rc = oafs_dir_rewind(dst_dir);
+            if rc < 0 {
+                status = rc;
+            }
+        }
+
+        if status >= 0 {
+            let scan_off: u32 = 0;
+            let first_tomb: u32 = 0xFFFF_FFFF;
+
+            loop {
+                rc = oafs_file_read(dst_dir, bitcast(*u8, &scan_entry), OAFS_ENTRY_SIZE);
+                if rc < 0 {
+                    status = rc;
+                    break;
+                }
+                if rc == 0 {
+                    break;
+                }
+                if rc != OAFS_ENTRY_SIZE {
+                    status = OAFS_ERR_CORRUPT;
+                    break;
+                }
+
+                let v: i32 = _oafs_validate_dir_entry(&scan_entry);
+                if v < 0 {
+                    status = OAFS_ERR_CORRUPT;
+                    break;
+                }
+                if v == 0 {
+                    if first_tomb == 0xFFFF_FFFF {
+                        first_tomb = scan_off;
+                    }
+                } else if _oafs_streq(&scan_entry.name[0], new_name_cstr) != 0 {
+                    status = OAFS_ERR_EXISTS;
+                    break;
+                }
+                scan_off += OAFS_ENTRY_SIZE;
+            }
+
+            if status >= 0 {
+                let target_slot: u32 = first_tomb;
+                if target_slot == 0xFFFF_FFFF {
+                    target_slot = scan_off;
+                }
+
+                // Overwrite name field in src_entry with zero-padded new_name
+                _oafs_validate_copy_str(
+                    new_name_cstr,
+                    &src_entry.name[0],
+                    OAFS_NAME_BUF_SIZE,
+                    OAFS_STR_MODE_NAME
+                );
+
+                // Crash-safe step 1: write entry into dst_dir FIRST
+                rc = oafs_file_seek(dst_dir, bitcast(i32, target_slot), OAFS_SEEK_SET, null);
+                if rc >= 0 {
+                    rc = oafs_file_write(dst_dir, bitcast(*u8, &src_entry), OAFS_ENTRY_SIZE);
+                }
+                if rc < 0 {
+                    status = rc;
+                } else {
+                    // Crash-safe step 2: tombstone old slot in src_dir (zero flags word)
+                    rc = oafs_file_seek(src_dir, bitcast(i32, src_slot), OAFS_SEEK_SET, null);
+                    if rc >= 0 {
+                        let zero_word: u32 = 0;
+                        rc = oafs_file_write(src_dir, bitcast(*u8, &zero_word), 4);
+                    }
+                    if rc < 0 {
+                        status = rc;
+                    }
+                }
+            }
+        }
+
+        oafs_dir_rewind(src_dir);
+        oafs_dir_rewind(dst_dir);
+        return status;
+    }
+}
+
+@use code::*

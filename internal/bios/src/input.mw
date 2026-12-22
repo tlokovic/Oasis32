@@ -360,7 +360,7 @@ code @at ? {
         let dy: i32 = sext(i32, dy_b);
 
         // 1. Update and clamp screen-space (x, y) to [0..639] x [0..479]
-        let x: i32 = bitcast(i32, zext(u32, hs.mouse_x)) + dx;
+        let x: i32 = zext(i32, hs.mouse_x) + dx;
         if x < 0 {
             x = 0;
         } else if x > (VIDEO_WIDTH - 1) {
@@ -368,7 +368,7 @@ code @at ? {
         }
         hs.mouse_x = trunc(u16, bitcast(u32, x));
 
-        let y: i32 = bitcast(i32, zext(u32, hs.mouse_y)) + dy;
+        let y: i32 = zext(i32, hs.mouse_y) + dy;
         if y < 0 {
             y = 0;
         } else if y > (VIDEO_HEIGHT - 1) {

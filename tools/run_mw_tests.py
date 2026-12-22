@@ -93,6 +93,18 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("lib/textbuf/gapbuf.mw", "lib/textbuf/opring.mw", "lib/textbuf/textbuf.mw"),
         max_steps=3_000_000,
     ),
+    SuiteSpec(
+        name="glob",
+        test_file="lib/glob/glob_test.mw",
+        deps=("lib/glob/glob_match.mw",),
+        has_bss=False,
+    ),
+    SuiteSpec(
+        name="oafs",
+        test_file="lib/oafs/oafs_unit_test.mw",
+        deps=("lib/oafs/oafs.mw",),
+        dep_bss=("lib/oafs/oafs.mw",),
+    ),
 )
 
 

@@ -36,6 +36,15 @@ opring       @import "textbuf/opring.mw"
 opring_test  @import "textbuf/opring_test.mw"
 textbuf      @import "textbuf/textbuf.mw"
 tbuf_test    @import "textbuf/tbuf_test.mw"
+glob_match   @import "glob/glob_match.mw"
+glob_test    @import "glob/glob_test.mw"
+oafs         @import "oafs/oafs.mw"
+oafs_ut      @import "oafs/oafs_unit_test.mw"
+
+// Tier-2 destructive SD integration modules & suites (LBA-0 safety-gated)
+glob_walk    @import "glob/glob_walk.mw"
+oafs_sd_test @import "oafs/oafs_sd_test.mw"
+glob_sd_test @import "glob/glob_sd_test.mw"
 
 @const TEST_SUITE_SIG_LEN = 16
 
@@ -93,6 +102,8 @@ main @at ? {
         call    gapbuf_test::run
         call    opring_test::run
         call    tbuf_test::run
+        call    glob_test::run
+        call    oafs_ut::run
 
         // --------------------------------------------------------------------
         // Tier 2 / 3: Hardware & DOS integration tests (LBA-0 safety-gated)
@@ -119,7 +130,8 @@ main @at ? {
         j       tier1_only_done
 
     run_tier2:
-        // (Migrated Tier-2 / Tier-3 suites will be called here)
+        call    oafs_sd_test::run
+        call    glob_sd_test::run
         la      a0, str_all_passed
         call    th::test_puts
         j       done_green
@@ -265,6 +277,20 @@ app @at bios::user_ram::start {
     @align 4
     @place tbuf_test::code
     @align 4
+    @place glob_match::code
+    @align 4
+    @place glob_test::code
+    @align 4
+    @place oafs::code
+    @align 4
+    @place oafs_ut::code
+    @align 4
+    @place glob_walk::code
+    @align 4
+    @place oafs_sd_test::code
+    @align 4
+    @place glob_sd_test::code
+    @align 4
 }
 
 // Virtual BSS region immediately following emitted payload (zeroed at startup)
@@ -273,6 +299,8 @@ ram_bss @at app::end..bios::user_ram::end {
     lba0_sector: @fill dev::DISK_SECTOR_SIZE, 0
     @align 4
     @place th::bss
+    @align 4
+    @place oafs::bss
     @align 4
     @place sd_csd_test::bss
     @align 4
@@ -293,6 +321,12 @@ ram_bss @at app::end..bios::user_ram::end {
     @place opring_test::bss
     @align 4
     @place tbuf_test::bss
+    @align 4
+    @place oafs_ut::bss
+    @align 4
+    @place oafs_sd_test::bss
+    @align 4
+    @place glob_sd_test::bss
     @align 4
 }
 

@@ -1,0 +1,557 @@
+// ============================================================================
+// Oasis32 Glob Library — Bounded-Depth OAFS Pull Iterator (`glob_walk.mw`)
+// ============================================================================
+// Midway Plus port of `lib/glob/src/glob_walk.S`.
+//
+// Implements `glob_open` and `glob_next` over OasisFS (`oafs.mw`), supporting
+// multi-segment `*` wildcards up to `glob_match::GLOB_MAX_WILDCARDS` (4).
+//
+// Key invariants:
+//   - Runs `path::path_resolve` upfront so `.` / `..` collapse syntactically.
+//   - Intermediate wildcard segments match directories only (`OAFS_FLAG_DIR`);
+//     leaf segments match both files and directories.
+//   - Each wildcard frame stores `(head_lba, cursor, pat_off, out_len)` (16 B)
+//     and re-opens + seeks on resume, making caller mutations (`rm`, `mv`)
+//     during iteration 100% safe.
+//   - Zero global `.data` / `.bss`; caller owns the 592-byte `GlobCtx`.
+//
+// Reference: lib/glob/include/glob.h, lib/glob/src/glob_walk.S,
+//            docs/helpfiles/glob-api.txt
+// ============================================================================
+
+bios       @import "bios.mw"
+oafs       @import "oafs/oafs.mw"
+path       @import "path/path.mw"
+str        @import "strings/strings.mw"
+glob_match @import "glob/glob_match.mw"
+
+// ----------------------------------------------------------------------------
+// Internal Context State Flags (`GlobCtx.flags`)
+// ----------------------------------------------------------------------------
+@const GLOB_STATE_DONE    = 1 << 0
+@const GLOB_STATE_LITERAL = 1 << 1
+
+// ----------------------------------------------------------------------------
+// Public & Opaque Context Structures
+// ----------------------------------------------------------------------------
+@struct GlobFrame {
+    head_lba: u32,                      // +0x00: directory head block LBA
+    cursor:   u32,                      // +0x04: saved directory byte cursor
+    pat_off:  u32,                      // +0x08: offset of wildcard segment in pat_buf
+    out_len:  u32,                      // +0x0C: mat_buf prefix length before this frame
+}
+
+@struct GlobCtx {
+    disk:     *oafs::OafsDisk,                              // +0x000: OAFS volume context
+    depth:    u32,                                          // +0x004: active frame stack depth (0..4)
+    flags:    u32,                                          // +0x008: GLOB_STATE_*
+    reserved: u32,                                          // +0x00C: 0
+    frames:   [GlobFrame; glob_match::GLOB_MAX_WILDCARDS],  // +0x010: 4 * 16 B = 64 B
+    pat_buf:  [u8; path::PATH_BUF_SIZE],                    // +0x050: 256 B resolved pattern
+    mat_buf:  [u8; path::PATH_BUF_SIZE],                    // +0x150: 256 B materialized path
+}
+
+// Nullable out-parameter struct for `glob_next` metadata (replaces a1..a3)
+@struct GlobMatchInfo {
+    flags:     u32,                     // +0x00: OAFS_FLAG_*
+    file_type: u32,                     // +0x04: advisory FourCC (OAFS_TYPE_*)
+    head_lba:  u32,                     // +0x08: head block LBA of matched entry
+}
+
+@assert @sizeof(GlobFrame)     == glob_match::GLOB_FRAME_SIZE, "GlobFrame must be 16 bytes"
+@assert @sizeof(GlobCtx)       == glob_match::GLOB_CTX_SIZE,   "GlobCtx must be 592 bytes"
+@assert @sizeof(GlobMatchInfo) == 12,                          "GlobMatchInfo must be 12 bytes"
+
+code @at ? {
+    // ========================================================================
+    // Internal Helpers
+    // ========================================================================
+    @fn _glob_ptr_bad4(addr: u32) -> bool {
+        return addr == 0 || (addr & 3) != 0;
+    }
+
+    @fn _glob_copy_file(dst: *oafs::OafsFile, src: *oafs::OafsFile) {
+        dst.disk = src.disk;
+        dst.cur_lba = src.cur_lba;
+        dst.cursor = src.cursor;
+        dst.head_lba = src.head_lba;
+    }
+
+    // Copies characters up to '/' or NUL into `seg_buf` (capped at
+    // `PATH_COMPONENT_MAX` bytes, NUL-terminated).
+    // Returns pointer to the next segment after '/', or `null` if last segment.
+    @fn _glob_read_seg(pat_ptr: *u8, seg_buf: *u8) -> *u8 {
+        let p: *u8 = pat_ptr;
+        let len: u32 = 0;
+        loop {
+            let c: u8 = *p;
+            if c == 0 {
+                seg_buf[len] = 0;
+                return null;
+            }
+            if c == path::PATH_SEP {
+                seg_buf[len] = 0;
+                return p + 1;
+            }
+            if len < path::PATH_COMPONENT_MAX {
+                seg_buf[len] = c;
+                len += 1;
+            }
+            p += 1;
+        }
+    }
+
+    // Appends '/' + `name` + NUL at `mat_buf[cur_len]`, enforcing `PATH_MAX`.
+    // Returns new length (>= 0) or `path::PATH_ERR_TOO_LONG` (-16).
+    @fn _glob_append_seg(mat_buf: *u8, cur_len: u32, name: *u8) -> i32 {
+        let name_len: u32 = str::str_len(name);
+        let new_len: u32 = cur_len + 1 + name_len;
+        if new_len > path::PATH_MAX {
+            return path::PATH_ERR_TOO_LONG;
+        }
+
+        let dst: *u8 = mat_buf + cur_len;
+        *dst = path::PATH_SEP;
+        dst += 1;
+        let src: *u8 = name;
+        loop {
+            let c: u8 = *src;
+            *dst = c;
+            if c == 0 {
+                break;
+            }
+            src += 1;
+            dst += 1;
+        }
+        return bitcast(i32, new_len);
+    }
+
+    // Copies `src_path` into caller's `out_path` and populates `*out_info`
+    // (when non-null). Returns 1 on success or `path::PATH_ERR_TOO_LONG`.
+    @fn _glob_yield(
+        src_path: *u8,
+        out_path: *u8,
+        out_size: u32,
+        out_info: *GlobMatchInfo,
+        flags: u32,
+        file_type: u32,
+        head_lba: u32
+    ) -> i32 {
+        if str::str_copy(out_path, src_path, out_size) < 0 {
+            return path::PATH_ERR_TOO_LONG;
+        }
+        if out_info != null {
+            out_info.flags = flags;
+            out_info.file_type = file_type;
+            out_info.head_lba = head_lba;
+        }
+        return 1;
+    }
+
+    // ========================================================================
+    // Public: glob_open(ctx, disk, cwd, raw_pattern) -> bios::ERR_OK or < 0
+    //
+    // Resolves `raw_pattern` against `cwd`, validates wildcard count (<= 4),
+    // and pre-walks any leading non-wildcard directory prefix. If a leading
+    // literal prefix is missing or is a regular file, succeeds with 0 matches
+    // (`GLOB_STATE_DONE`).
+    // ========================================================================
+    @fn glob_open(
+        ctx: *GlobCtx,
+        disk: *oafs::OafsDisk,
+        cwd: *u8,
+        raw_pattern: *u8
+    ) -> i32 {
+        if _glob_ptr_bad4(ptr_to_u32(ctx)) ||
+           disk == null || cwd == null || raw_pattern == null {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Resolve raw_pattern against cwd into ctx.pat_buf
+        let rc: i32 = path::path_resolve(
+            cwd,
+            raw_pattern,
+            &ctx.pat_buf[0],
+            path::PATH_BUF_SIZE
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        // Initialize header fields
+        ctx.disk = disk;
+        ctx.depth = 0;
+        ctx.flags = 0;
+        ctx.reserved = 0;
+
+        // Count wildcard segments in ctx.pat_buf (skip leading '/')
+        let p: *u8 = &ctx.pat_buf[1];
+        let wc_count: u32 = 0;
+        let seg_has_wc: u32 = 0;
+        loop {
+            let c: u8 = *p;
+            if c == 0 {
+                wc_count += seg_has_wc;
+                break;
+            }
+            if c == path::PATH_SEP {
+                wc_count += seg_has_wc;
+                seg_has_wc = 0;
+            } else if c == glob_match::GLOB_WILDCARD_CHAR {
+                seg_has_wc = 1;
+            }
+            p += 1;
+        }
+
+        if wc_count > glob_match::GLOB_MAX_WILDCARDS {
+            return glob_match::GLOB_ERR_TOO_MANY_WILDCARDS;
+        }
+
+        // Literal path (0 wildcards)
+        if wc_count == 0 {
+            ctx.flags = GLOB_STATE_LITERAL;
+            return bios::ERR_OK;
+        }
+
+        // Open root directory and walk leading non-wildcard prefix
+        let cur_dir: oafs::OafsFile;
+        let tmp_file: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        let seg_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        rc = oafs::oafs_file_open_root(disk, &cur_dir);
+        if rc < 0 {
+            return rc;
+        }
+
+        let mat_len: u32 = 0;
+        ctx.mat_buf[0] = 0;
+        let pat_cur: *u8 = &ctx.pat_buf[1];
+
+        loop {
+            let next_pat: *u8 = _glob_read_seg(pat_cur, seg_buf);
+            if glob_match::glob_has_wildcard(seg_buf) != 0 {
+                // Reached first wildcard segment: push frame 0
+                let head_lba: u32 = 0;
+                rc = oafs::oafs_file_tell(&cur_dir, null, &head_lba);
+                if rc < 0 {
+                    return rc;
+                }
+                ctx.frames[0].head_lba = head_lba;
+                ctx.frames[0].cursor = 0;
+                ctx.frames[0].pat_off = bitcast(u32, pat_cur - &ctx.pat_buf[0]);
+                ctx.frames[0].out_len = mat_len;
+                ctx.depth = 1;
+                return bios::ERR_OK;
+            }
+
+            // Descend leading literal directory segment
+            rc = oafs::oafs_dir_open(&cur_dir, &tmp_file, seg_buf, &info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                ctx.flags = GLOB_STATE_DONE;
+                return bios::ERR_OK;
+            }
+            if rc < 0 {
+                return rc;
+            }
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                // Intermediate segment is a regular file -> 0 matches
+                ctx.flags = GLOB_STATE_DONE;
+                return bios::ERR_OK;
+            }
+
+            _glob_copy_file(&cur_dir, &tmp_file);
+            let new_len: i32 = _glob_append_seg(&ctx.mat_buf[0], mat_len, seg_buf);
+            if new_len < 0 {
+                return new_len;
+            }
+            mat_len = bitcast(u32, new_len);
+            pat_cur = next_pat;
+        }
+    }
+
+    // ========================================================================
+    // Public: glob_next(ctx, out_path, out_size, out_info) -> i32
+    //
+    // Pulls the next matching path into `out_path` (up to `out_size` bytes
+    // incl. NUL). When `out_info != null`, fills `{flags, file_type, head_lba}`
+    // on match (or zeroes it on done/error).
+    //
+    // Returns:
+    //   1   Match yielded.
+    //   0   Iteration complete (no more matches).
+    //   < 0 Error (e.g. `ERR_INVALID_ARG`, `PATH_ERR_TOO_LONG`, OAFS/I/O err).
+    // ========================================================================
+    @fn glob_next(
+        ctx: *GlobCtx,
+        out_path: *u8,
+        out_size: u32,
+        out_info: *GlobMatchInfo
+    ) -> i32 {
+        if out_info != null {
+            out_info.flags = 0;
+            out_info.file_type = 0;
+            out_info.head_lba = 0;
+        }
+        if _glob_ptr_bad4(ptr_to_u32(ctx)) || out_path == null || out_size == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let disk: *oafs::OafsDisk = ctx.disk;
+        let flags: u32 = ctx.flags;
+
+        if (flags & GLOB_STATE_DONE) != 0 {
+            return 0;
+        }
+
+        let cur_dir: oafs::OafsFile;
+        let child_dir: oafs::OafsFile;
+        let tmp_file: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        let pat_seg_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        let name_buf:    [u8; path::PATH_COMPONENT_BUF_SIZE];
+        let lit_seg_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        // --------------------------------------------------------------------
+        // Literal path fast path (0 wildcards)
+        // --------------------------------------------------------------------
+        if (flags & GLOB_STATE_LITERAL) != 0 {
+            ctx.flags = flags | GLOB_STATE_DONE;
+
+            let rc: i32 = oafs::oafs_file_open_root(disk, &child_dir);
+            if rc < 0 {
+                return rc;
+            }
+
+            let lit_cur: *u8 = &ctx.pat_buf[1];
+            if *lit_cur == 0 {
+                // Pattern is "/"
+                let root_lba: u32 = 0;
+                rc = oafs::oafs_file_tell(&child_dir, null, &root_lba);
+                if rc < 0 {
+                    return rc;
+                }
+                return _glob_yield(
+                    &ctx.pat_buf[0],
+                    out_path,
+                    out_size,
+                    out_info,
+                    oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR,
+                    oafs::OAFS_TYPE_NONE,
+                    root_lba
+                );
+            }
+
+            loop {
+                let seg_next: *u8 = _glob_read_seg(lit_cur, lit_seg_buf);
+                rc = oafs::oafs_dir_open(&child_dir, &tmp_file, lit_seg_buf, &info);
+                if rc == oafs::OAFS_ERR_NOT_FOUND {
+                    return 0;
+                }
+                if rc < 0 {
+                    return rc;
+                }
+
+                if seg_next == null {
+                    let head_lba: u32 = 0;
+                    rc = oafs::oafs_file_tell(&tmp_file, null, &head_lba);
+                    if rc < 0 {
+                        return rc;
+                    }
+                    return _glob_yield(
+                        &ctx.pat_buf[0],
+                        out_path,
+                        out_size,
+                        out_info,
+                        info.flags,
+                        info.file_type,
+                        head_lba
+                    );
+                }
+
+                // Intermediate literal must be a directory
+                if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    return 0;
+                }
+                _glob_copy_file(&child_dir, &tmp_file);
+                lit_cur = seg_next;
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Wildcard backtracking loop
+        // --------------------------------------------------------------------
+        loop {
+            let depth: u32 = ctx.depth;
+            if depth == 0 {
+                ctx.flags |= GLOB_STATE_DONE;
+                return 0;
+            }
+
+            let frame: *GlobFrame = &ctx.frames[depth - 1];
+
+            // Re-open frame's directory and seek to saved cursor (mutation-safe!)
+            let rc: i32 = oafs::oafs_file_open_lba(disk, &cur_dir, frame.head_lba);
+            if rc < 0 {
+                return rc;
+            }
+            rc = oafs::oafs_file_seek(
+                &cur_dir,
+                bitcast(i32, frame.cursor),
+                oafs::OAFS_SEEK_SET,
+                null
+            );
+            if rc < 0 && rc != oafs::OAFS_ERR_CLAMPED {
+                return rc;
+            }
+
+            // Extract this frame's wildcard segment pattern
+            let pat_seg_ptr: *u8 = &ctx.pat_buf[0] + frame.pat_off;
+            let next_pat_ptr: *u8 = _glob_read_seg(pat_seg_ptr, pat_seg_buf);
+
+            let frame_changed: bool = false;
+            loop {
+                rc = oafs::oafs_dir_read(&cur_dir, name_buf, &info);
+                if rc == oafs::OAFS_ERR_NOT_FOUND {
+                    // Exhausted this directory -> pop frame
+                    ctx.depth = depth - 1;
+                    frame_changed = true;
+                    break;
+                }
+                if rc < 0 {
+                    return rc;
+                }
+
+                let entry_head_lba: u32 = info.head_lba;
+                let entry_flags: u32    = info.flags;
+                let entry_type: u32     = info.file_type;
+
+                // Save updated dir cursor immediately
+                let new_cursor: u32 = 0;
+                rc = oafs::oafs_file_tell(&cur_dir, &new_cursor, null);
+                if rc < 0 {
+                    return rc;
+                }
+                frame.cursor = new_cursor;
+
+                // Match entry name against frame's wildcard segment
+                if glob_match::glob_match(pat_seg_buf, name_buf) == 0 {
+                    continue;
+                }
+
+                // Append matched name to mat_buf at frame.out_len
+                let cur_mat_len_i: i32 = _glob_append_seg(
+                    &ctx.mat_buf[0],
+                    frame.out_len,
+                    name_buf
+                );
+                if cur_mat_len_i < 0 {
+                    return cur_mat_len_i;
+                }
+                let cur_mat_len: u32 = bitcast(u32, cur_mat_len_i);
+
+                // Leaf wildcard -> yield match!
+                if next_pat_ptr == null {
+                    return _glob_yield(
+                        &ctx.mat_buf[0],
+                        out_path,
+                        out_size,
+                        out_info,
+                        entry_flags,
+                        entry_type,
+                        entry_head_lba
+                    );
+                }
+
+                // Intermediate wildcard -> must be a directory
+                if (entry_flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    continue;
+                }
+
+                // Open matched subdirectory into child_dir
+                rc = oafs::oafs_file_open_lba(disk, &child_dir, entry_head_lba);
+                if rc < 0 {
+                    return rc;
+                }
+
+                // Walk any consecutive literal segments starting at next_pat_ptr
+                let lit_pat_cur: *u8 = next_pat_ptr;
+                loop {
+                    let seg_next: *u8 = _glob_read_seg(lit_pat_cur, lit_seg_buf);
+
+                    if glob_match::glob_has_wildcard(lit_seg_buf) != 0 {
+                        // Hit next wildcard segment -> push new frame at ctx.depth
+                        let child_head_lba: u32 = 0;
+                        rc = oafs::oafs_file_tell(&child_dir, null, &child_head_lba);
+                        if rc < 0 {
+                            return rc;
+                        }
+                        let new_frame: *GlobFrame = &ctx.frames[depth];
+                        new_frame.head_lba = child_head_lba;
+                        new_frame.cursor = 0;
+                        new_frame.pat_off = bitcast(u32, lit_pat_cur - &ctx.pat_buf[0]);
+                        new_frame.out_len = cur_mat_len;
+                        ctx.depth = depth + 1;
+                        frame_changed = true;
+                        break;
+                    }
+
+                    // Open literal segment inside child_dir
+                    rc = oafs::oafs_dir_open(&child_dir, &tmp_file, lit_seg_buf, &info);
+                    if rc == oafs::OAFS_ERR_NOT_FOUND {
+                        // Branch dead; resume scanning cur_dir
+                        break;
+                    }
+                    if rc < 0 {
+                        return rc;
+                    }
+
+                    let lit_flags: u32 = info.flags;
+                    let lit_type: u32  = info.file_type;
+
+                    cur_mat_len_i = _glob_append_seg(
+                        &ctx.mat_buf[0],
+                        cur_mat_len,
+                        lit_seg_buf
+                    );
+                    if cur_mat_len_i < 0 {
+                        return cur_mat_len_i;
+                    }
+                    cur_mat_len = bitcast(u32, cur_mat_len_i);
+
+                    // Final literal segment -> yield match!
+                    if seg_next == null {
+                        let lit_head_lba: u32 = 0;
+                        rc = oafs::oafs_file_tell(&tmp_file, null, &lit_head_lba);
+                        if rc < 0 {
+                            return rc;
+                        }
+                        return _glob_yield(
+                            &ctx.mat_buf[0],
+                            out_path,
+                            out_size,
+                            out_info,
+                            lit_flags,
+                            lit_type,
+                            lit_head_lba
+                        );
+                    }
+
+                    // Intermediate literal must be a directory
+                    if (lit_flags & oafs::OAFS_FLAG_DIR) == 0 {
+                        break;
+                    }
+
+                    _glob_copy_file(&child_dir, &tmp_file);
+                    lit_pat_cur = seg_next;
+                }
+
+                if frame_changed {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+@use code::*
