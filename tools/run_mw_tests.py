@@ -127,6 +127,12 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("lib/stack/stack.mw",),
         dep_bss=("lib/stack/stack.mw",),
     ),
+    SuiteSpec(
+        name="heap",
+        test_file="lib/heap/heap_test.mw",
+        deps=("lib/stack/stack.mw", "lib/heap/heap.mw"),
+        dep_bss=("lib/stack/stack.mw", "lib/heap/heap.mw"),
+    ),
 )
 
 

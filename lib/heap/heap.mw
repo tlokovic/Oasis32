@@ -1,0 +1,317 @@
+// ============================================================================
+// Oasis32 Heap Allocator Library (`lib/heap/heap.mw`)
+// ============================================================================
+// Pure RV32IMAC Midway Plus `@at ?` library (zero BIOS/DOS dependencies)
+// implementing a K&R-style address-ordered singly-linked free-list allocator
+// with first-fit splitting and immediate bidirectional coalescing.
+//
+// Block Format (all blocks 4-byte aligned, minimum total size 8 bytes):
+//   +0x00  hdr: u32    bits [31:2] = total block size (multiple of 4, >= 8)
+//                      bit 0       = ALLOC_BIT (1 = allocated, 0 = free)
+//                      bit 1       = 0 (reserved; validated on free)
+//   +0x04  payload     user data (allocated, >= 4 bytes, 4-byte aligned)
+//                      OR `next: *FreeBlock` pointer (when free)
+//
+// Stack Guard Integration:
+//   - `try_alloc`, `alloc`, and `free` automatically invoke `stk::check()` as
+//     a best-effort guard (fast no-op if `stk::set_bounds()` was not called).
+//   - Callers must `@place heap::code` + `stk::code` and `heap::bss` + `stk::bss`.
+//
+// Usage:
+//   stk  @import "stack/stack.mw"
+//   heap @import "heap/heap.mw"
+//   ... at startup: `heap::init(memmap::heap::start, memmap::heap::end);`
+//   ... allocate:   `let n = heap::new(Node);` / `let arr = heap::new(u32, cnt);`
+//   ... free:       `heap::free(n);` (implicit `*T -> *void`)
+//
+// Reference: docs/helpfiles/heap-api.txt
+// ============================================================================
+
+stk @import "stack/stack.mw"
+
+@const OK              = 0
+@const ERR_OOM         = 1      // allocation failed in fatal heap::alloc()
+@const ERR_DOUBLE_FREE = 2      // free() called on already-free block
+@const ERR_BAD_FREE    = 3      // free() called on OOB, unaligned, or bad header
+@const ERR_BAD_INIT    = 4      // invalid [start, end) passed to heap::init()
+@const ERR_CORRUPT     = 5      // free-list overlap/corruption detected
+
+@const HEADER_SIZE     = 4
+@const MIN_BLOCK_SIZE  = 8
+@const ALLOC_BIT       = 1
+@const SIZE_MASK       = 0xFFFF_FFFC
+
+@struct FreeBlock {
+    hdr:  u32,
+    next: *FreeBlock,
+}
+
+@assert @sizeof(FreeBlock) == 8, "FreeBlock must be 8 bytes"
+
+@struct HeapState {
+    start:         u32,
+    end:           u32,
+    used_bytes:    u32,
+    free_head:     *FreeBlock,
+    fault_handler: fn(u32),
+}
+
+@assert @sizeof(HeapState) == 20, "HeapState must be 20 bytes"
+
+bss @at ? @align 4 {
+    @static state: HeapState
+}
+
+code @at ? @align 4 {
+    @asm_fn _trap() {
+        ebreak
+        ret
+    }
+
+    @fn _fault(code: u32) {
+        let cb: fn(u32) = bss::state.fault_handler;
+        if cb != null {
+            cb(code);
+            return;
+        }
+        _trap();
+    }
+
+    // ------------------------------------------------------------------------
+    // set_fault_handler(handler: fn(u32))
+    //
+    // Installs (or clears with `null`) the fatal fault callback invoked on
+    // OOM (in `alloc`), double-free, bad-free, bad-init, or corruption.
+    // Default (`null`) executes `ebreak`.
+    // ------------------------------------------------------------------------
+    @fn set_fault_handler(handler: fn(u32)) {
+        bss::state.fault_handler = handler;
+    }
+
+    // ------------------------------------------------------------------------
+    // init(start: u32, end: u32)
+    //
+    // Initializes the heap over the half-open 4-byte-aligned region
+    // `[start, end)` containing at least `MIN_BLOCK_SIZE` (8) bytes.
+    // ------------------------------------------------------------------------
+    @fn init(start: u32, end: u32) {
+        if start == 0 || (start & 3) != 0 || (end & 3) != 0 || end <= start || (end - start) < MIN_BLOCK_SIZE {
+            _fault(ERR_BAD_INIT);
+            return;
+        }
+
+        let total: u32 = end - start;
+        let first: *FreeBlock = u32_to_ptr(*FreeBlock, start);
+        first.hdr = total;              // free (ALLOC_BIT == 0)
+        first.next = null;
+
+        bss::state.start = start;
+        bss::state.end = end;
+        bss::state.used_bytes = 0;
+        bss::state.free_head = first;
+    }
+
+    // ------------------------------------------------------------------------
+    // try_alloc(bytes: u32) -> *void
+    //
+    // Fallible 4-byte-aligned first-fit allocation. Calls `stk::check()`.
+    // Returns `null` on `bytes == 0` or OOM (never invokes `_fault(ERR_OOM)`).
+    // ------------------------------------------------------------------------
+    @fn try_alloc(bytes: u32) -> *void {
+        stk::check();
+
+        if bytes == 0 || bytes > 0xFFFF_FFF8 {
+            return null;
+        }
+
+        let aligned_payload: u32 = (bytes + 3) & SIZE_MASK;
+        let need: u32 = HEADER_SIZE + aligned_payload;
+
+        let prev: *FreeBlock = null;
+        let cur: *FreeBlock = bss::state.free_head;
+
+        while cur != null {
+            let blk_size: u32 = cur.hdr & SIZE_MASK;
+            if blk_size >= need {
+                let rem: u32 = blk_size - need;
+                if rem >= MIN_BLOCK_SIZE {
+                    // Split tail into a new free block
+                    let rem_blk: *FreeBlock = u32_to_ptr(*FreeBlock, ptr_to_u32(cur) + need);
+                    rem_blk.hdr = rem;
+                    rem_blk.next = cur.next;
+                    if prev == null {
+                        bss::state.free_head = rem_blk;
+                    } else {
+                        prev.next = rem_blk;
+                    }
+                    cur.hdr = need | ALLOC_BIT;
+                    bss::state.used_bytes += need;
+                } else {
+                    // Exact fit or 4-byte sliver: hand over entire block
+                    if prev == null {
+                        bss::state.free_head = cur.next;
+                    } else {
+                        prev.next = cur.next;
+                    }
+                    cur.hdr = blk_size | ALLOC_BIT;
+                    bss::state.used_bytes += blk_size;
+                }
+                return u32_to_ptr(*void, ptr_to_u32(cur) + HEADER_SIZE);
+            }
+            prev = cur;
+            cur = cur.next;
+        }
+
+        return null;
+    }
+
+    // ------------------------------------------------------------------------
+    // alloc(bytes: u32) -> *void
+    //
+    // Default fatal-on-OOM allocator (used by `heap::new(T [, count])`).
+    // Returns `null` without faulting when `bytes == 0`; invokes
+    // `_fault(ERR_OOM)` if allocation fails for `bytes > 0`.
+    // ------------------------------------------------------------------------
+    @fn alloc(bytes: u32) -> *void {
+        if bytes == 0 {
+            stk::check();
+            return null;
+        }
+        let p: *void = try_alloc(bytes);
+        if p == null {
+            _fault(ERR_OOM);
+        }
+        return p;
+    }
+
+    // ------------------------------------------------------------------------
+    // free(ptr: *void)
+    //
+    // Null-safe free with bounds/alignment/header validation and immediate
+    // bidirectional coalescing in the address-ordered free list.
+    // Calls `stk::check()`.
+    // ------------------------------------------------------------------------
+    @fn free(ptr: *void) {
+        stk::check();
+
+        if ptr == null {
+            return;
+        }
+
+        let h_start: u32 = bss::state.start;
+        let h_end: u32 = bss::state.end;
+        let p_addr: u32 = ptr_to_u32(ptr);
+
+        if h_end <= h_start || (p_addr & 3) != 0 || p_addr < h_start + HEADER_SIZE || p_addr >= h_end {
+            _fault(ERR_BAD_FREE);
+            return;
+        }
+
+        let blk_addr: u32 = p_addr - HEADER_SIZE;
+        let blk: *FreeBlock = u32_to_ptr(*FreeBlock, blk_addr);
+        let hdr: u32 = blk.hdr;
+        let blk_size: u32 = hdr & SIZE_MASK;
+
+        if (hdr & 2) != 0 || blk_size < MIN_BLOCK_SIZE || blk_size > (h_end - blk_addr) {
+            _fault(ERR_BAD_FREE);
+            return;
+        }
+        if (hdr & ALLOC_BIT) == 0 {
+            _fault(ERR_DOUBLE_FREE);
+            return;
+        }
+
+        // Mark block free and account bytes
+        blk.hdr = blk_size;
+        bss::state.used_bytes -= blk_size;
+
+        // Locate insertion point in address-ordered free list
+        let prev: *FreeBlock = null;
+        let cur: *FreeBlock = bss::state.free_head;
+        while cur != null && ptr_to_u32(cur) < blk_addr {
+            prev = cur;
+            cur = cur.next;
+        }
+
+        // Verify non-overlap with neighbors
+        if prev != null {
+            let prev_end: u32 = ptr_to_u32(prev) + (prev.hdr & SIZE_MASK);
+            if prev_end > blk_addr {
+                _fault(ERR_CORRUPT);
+                return;
+            }
+        }
+        if cur != null && blk_addr + blk_size > ptr_to_u32(cur) {
+            _fault(ERR_CORRUPT);
+            return;
+        }
+
+        // Coalesce with right neighbor (`cur`) if immediately adjacent
+        if cur != null && blk_addr + blk_size == ptr_to_u32(cur) {
+            blk_size += cur.hdr & SIZE_MASK;
+            blk.hdr = blk_size;
+            blk.next = cur.next;
+        } else {
+            blk.next = cur;
+        }
+
+        // Coalesce with left neighbor (`prev`) if immediately adjacent
+        if prev != null {
+            let prev_size: u32 = prev.hdr & SIZE_MASK;
+            if ptr_to_u32(prev) + prev_size == blk_addr {
+                prev.hdr = prev_size + blk_size;
+                prev.next = blk.next;
+            } else {
+                prev.next = blk;
+            }
+        } else {
+            bss::state.free_head = blk;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // used() -> u32
+    //
+    // Returns total bytes currently allocated (including 4-byte block headers).
+    // ------------------------------------------------------------------------
+    @fn used() -> u32 {
+        return bss::state.used_bytes;
+    }
+
+    // ------------------------------------------------------------------------
+    // avail() -> u32
+    //
+    // Returns total free bytes in the heap (including headers of free blocks).
+    // ------------------------------------------------------------------------
+    @fn avail() -> u32 {
+        let total: u32 = bss::state.end - bss::state.start;
+        if bss::state.used_bytes >= total {
+            return 0;
+        }
+        return total - bss::state.used_bytes;
+    }
+
+    // ------------------------------------------------------------------------
+    // largest_free() -> u32
+    //
+    // Returns the largest usable payload size (excluding 4-byte header) that
+    // can currently be satisfied by a single allocation, or 0 if full.
+    // ------------------------------------------------------------------------
+    @fn largest_free() -> u32 {
+        let best: u32 = 0;
+        let cur: *FreeBlock = bss::state.free_head;
+        while cur != null {
+            let sz: u32 = cur.hdr & SIZE_MASK;
+            if sz > HEADER_SIZE {
+                let payload: u32 = sz - HEADER_SIZE;
+                if payload > best {
+                    best = payload;
+                }
+            }
+            cur = cur.next;
+        }
+        return best;
+    }
+}
+
+@use code::*

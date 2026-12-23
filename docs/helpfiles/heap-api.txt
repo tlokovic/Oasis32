@@ -1,0 +1,74 @@
+OASIS32 LIBRARY: lib/heap (K&R COALESCING HEAP ALLOCATOR API)
+=============================================================
+
+`lib/heap/heap.mw` is a pure RV32IMAC Midway Plus `@at ?` library (zero
+BIOS or DOS dependencies) implementing a K&R-style address-ordered
+singly-linked free-list allocator with first-fit splitting and immediate
+bidirectional coalescing.
+
+PLACEMENT
+---------
+  stk  @import "stack/stack.mw"
+  heap @import "heap/heap.mw"
+  - Place `heap::code` and `stk::code` in your code region, and `heap::bss`
+    and `stk::bss` in your zero-initialized BSS region. All four scopes
+    declare `@align 4`.
+  - `try_alloc`, `alloc`, and `free` automatically invoke `stk::check()` as
+    a best-effort stack guard (fast no-op if `stk::set_bounds()` was not
+    called).
+
+BLOCK FORMAT & ALIGNMENT
+------------------------
+  - Every returned pointer is 4-byte aligned (satisfying the maximum natural
+    alignment of all Midway Plus v1 types, as required by `<scope>::new`).
+  - Overhead: 4-byte header per allocated block (`size | ALLOC_BIT`), 8-byte
+    minimum total block size (`next` pointer stored inside free payload).
+
+FAULT CODES
+-----------
+  heap::OK              = 0   Healthy
+  heap::ERR_OOM         = 1   Out of memory in fatal heap::alloc()
+  heap::ERR_DOUBLE_FREE = 2   free() called on an already-free block
+  heap::ERR_BAD_FREE    = 3   free() called on OOB, unaligned, or bad header
+  heap::ERR_BAD_INIT    = 4   Invalid [start, end) passed to heap::init()
+  heap::ERR_CORRUPT     = 5   Free-list overlap/corruption detected
+
+FUNCTIONS
+---------
+  init(start: u32, end: u32)
+    Initializes the heap over the half-open 4-byte-aligned region
+    `[start, end)` (e.g., `memmap::heap::start, memmap::heap::end`) with
+    `end - start >= 8`. Faults with `ERR_BAD_INIT` on invalid bounds.
+
+  alloc(bytes: u32) -> *void
+    Default fatal-on-OOM allocator (used by `heap::new(T)` and
+    `heap::new(T, count)`). Returns `null` without faulting when
+    `bytes == 0`; invokes the fault handler (or `ebreak`) with `ERR_OOM` on
+    allocation failure.
+
+  try_alloc(bytes: u32) -> *void
+    Fallible variant of `alloc()`. Returns `null` on `bytes == 0` or OOM
+    without invoking the fault handler.
+
+  free(ptr: *void)
+    Null-safe free (accepts any `*T` via implicit `*T -> *void` coercion).
+    Validates bounds, 4-byte alignment, and `ALLOC_BIT` before inserting
+    into the address-ordered free list and coalescing adjacent free blocks.
+
+  set_fault_handler(handler: fn(u32))
+    Installs a custom fault callback receiving the `ERR_*` code, or restores
+    the default `ebreak` trap when passed `null`.
+
+  used() -> u32
+    Returns total bytes currently allocated (including 4-byte headers).
+
+  avail() -> u32
+    Returns total free bytes in the heap (`(end - start) - used()`).
+
+  largest_free() -> u32
+    Returns the largest single contiguous payload size currently allocatable
+    (excluding its 4-byte header), or 0 if full.
+
+SEE ALSO
+--------
+  `help stack-api`, `help memmap`, `help midway-plus`

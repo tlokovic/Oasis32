@@ -1,0 +1,253 @@
+// ============================================================================
+// Oasis32 Heap Allocator (`lib/heap/heap.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Test coverage:
+//   1. Invalid heap::init() arguments -> ERR_BAD_INIT
+//   2. Valid init() over 256-byte arena: used()==0, avail()==256, largest()==252
+//   3. alloc(0) & try_alloc(0) -> null without OOM fault
+//   4. Splitting via heap::new(Node), heap::new(u32, 4), heap::new(u8, 5):
+//      4-byte alignment, disjoint payload writes/reads, exact byte accounting
+//   5. Exact-fit reuse & 4-byte sliver absorption
+//   6. Right coalescing (free B then A)
+//   7. Left coalescing (free A then B)
+//   8. Both-sides coalescing (free A, free C, free B -> full 256 B recovery)
+//   9. OOM: try_alloc() returns null quietly; alloc() invokes ERR_OOM handler
+//  10. free(null) no-op, double-free -> ERR_DOUBLE_FREE, OOB/unaligned -> ERR_BAD_FREE
+//  11. Automatic stk::check() guard invoked inside heap::alloc() / heap::free()
+// ============================================================================
+
+th   @import "test_harness/src/test_harness.mw"
+stk  @import "stack/stack.mw"
+heap @import "heap/heap.mw"
+
+@const ARENA_SIZE = 256
+
+@struct Node {
+    val:  u32,
+    next: *Node,
+    tag:  u8,
+}
+// sizeof(Node) = 12 -> block size = 4 + 12 = 16
+
+bss @at ? @align 4 {
+    @static arena:            [u8; ARENA_SIZE]
+    @static heap_fault_count: u32
+    @static heap_last_fault:  u32
+    @static stk_fault_count:  u32
+    @static stk_last_fault:   u32
+}
+
+code @at ? @align 4 {
+    @fn on_heap_fault(code: u32) {
+        bss::heap_fault_count += 1;
+        bss::heap_last_fault = code;
+    }
+
+    @fn on_stk_fault(code: u32) {
+        bss::stk_fault_count += 1;
+        bss::stk_last_fault = code;
+    }
+
+    @fn run() {
+        bss::heap_fault_count = 0;
+        bss::heap_last_fault = 0;
+        bss::stk_fault_count = 0;
+        bss::stk_last_fault = 0;
+
+        stk::clear_bounds();
+        stk::set_fault_handler(on_stk_fault);
+        heap::set_fault_handler(on_heap_fault);
+
+        let a_start: u32 = ptr_to_u32(bss::arena);
+        let a_end: u32 = a_start + ARENA_SIZE;
+
+        // --------------------------------------------------------------------
+        // 1. Invalid heap::init() arguments -> ERR_BAD_INIT
+        // --------------------------------------------------------------------
+        heap::init(0, a_end);
+        th::assert_eq_u32(bss::heap_fault_count, 1, "heap_init_zero_cnt");
+        th::assert_eq_u32(bss::heap_last_fault, heap::ERR_BAD_INIT, "heap_init_zero_code");
+
+        heap::init(a_start + 1, a_end);
+        th::assert_eq_u32(bss::heap_fault_count, 2, "heap_init_align_cnt");
+        th::assert_eq_u32(bss::heap_last_fault, heap::ERR_BAD_INIT, "heap_init_align_code");
+
+        heap::init(a_start, a_start + 4);
+        th::assert_eq_u32(bss::heap_fault_count, 3, "heap_init_tiny_cnt");
+        th::assert_eq_u32(bss::heap_last_fault, heap::ERR_BAD_INIT, "heap_init_tiny_code");
+
+        // --------------------------------------------------------------------
+        // 2. Valid init() & initial accounting
+        // --------------------------------------------------------------------
+        bss::heap_fault_count = 0;
+        bss::heap_last_fault = 0;
+        heap::init(a_start, a_end);
+        th::assert_eq_u32(bss::heap_fault_count, 0, "heap_init_ok");
+        th::assert_eq_u32(heap::used(), 0, "heap_init_used");
+        th::assert_eq_u32(heap::avail(), ARENA_SIZE, "heap_init_avail");
+        th::assert_eq_u32(heap::largest_free(), ARENA_SIZE - 4, "heap_init_largest");
+
+        // --------------------------------------------------------------------
+        // 3. alloc(0) & try_alloc(0) -> null without OOM fault
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(ptr_to_u32(heap::try_alloc(0)), 0, "heap_try_alloc_0");
+        th::assert_eq_u32(ptr_to_u32(heap::alloc(0)), 0, "heap_alloc_0");
+        th::assert_eq_u32(bss::heap_fault_count, 0, "heap_alloc_0_no_fault");
+
+        // --------------------------------------------------------------------
+        // 4. Splitting via heap::new(T) & heap::new(T, count)
+        // --------------------------------------------------------------------
+        // Block A: Node (12 B payload -> 16 B block)
+        let n1 = heap::new(Node);
+        th::assert_eq_u32(ptr_to_u32(n1) & 3, 0, "heap_n1_align");
+        n1.val = 0x1111_2222;
+        n1.next = null;
+        n1.tag = 0xAA;
+
+        // Block B: [u32; 4] (16 B payload -> 20 B block)
+        let arr = heap::new(u32, 4);
+        th::assert_eq_u32(ptr_to_u32(arr) & 3, 0, "heap_arr_align");
+        arr[0] = 10;
+        arr[1] = 20;
+        arr[2] = 30;
+        arr[3] = 40;
+
+        // Block C: [u8; 5] (5 B -> rounded to 8 B payload -> 12 B block)
+        let bytes = heap::new(u8, 5);
+        th::assert_eq_u32(ptr_to_u32(bytes) & 3, 0, "heap_bytes_align");
+        bytes[0] = 'O';
+        bytes[4] = 'S';
+
+        // Total used = 16 + 20 + 12 = 48 B; avail = 208 B
+        th::assert_eq_u32(heap::used(), 48, "heap_split_used");
+        th::assert_eq_u32(heap::avail(), 208, "heap_split_avail");
+        th::assert_eq_u32(heap::largest_free(), 204, "heap_split_largest");
+
+        // Verify payload integrity across splits
+        th::assert_eq_u32(n1.val, 0x1111_2222, "heap_n1_val");
+        th::assert_eq_u32(arr[3], 40, "heap_arr_3");
+        th::assert_eq_u32(zext(u32, bytes[0]), 'O', "heap_bytes_0");
+        th::assert_eq_u32(zext(u32, bytes[4]), 'S', "heap_bytes_4");
+
+        // --------------------------------------------------------------------
+        // 5. Exact-fit reuse & 4-byte sliver absorption
+        // --------------------------------------------------------------------
+        let arr_addr: u32 = ptr_to_u32(arr);
+        heap::free(arr);                                // free middle 20 B block
+        th::assert_eq_u32(heap::used(), 28, "heap_free_mid_used");
+
+        // Request 12 B payload (16 B needed -> 4 B sliver < MIN_BLOCK_SIZE -> absorbs full 20 B!)
+        let reuse = heap::new(Node);
+        th::assert_eq_u32(ptr_to_u32(reuse), arr_addr, "heap_reuse_exact_addr");
+        th::assert_eq_u32(heap::used(), 48, "heap_sliver_absorbed");
+
+        // --------------------------------------------------------------------
+        // 6. Both-sides coalescing: free A, free C, then free B (middle)
+        // --------------------------------------------------------------------
+        heap::free(n1);                                 // free A (16 B)
+        heap::free(bytes);                              // free C (12 B) -> merges right with tail (208 B) = 220 B
+        th::assert_eq_u32(heap::used(), 20, "heap_coalesce_right_used");
+        th::assert_eq_u32(heap::largest_free(), 216, "heap_coalesce_right_largest");
+
+        heap::free(reuse);                              // free B (20 B) -> merges left (16) + B (20) + right (220) = 256 B!
+        th::assert_eq_u32(heap::used(), 0, "heap_coalesce_both_used");
+        th::assert_eq_u32(heap::avail(), ARENA_SIZE, "heap_coalesce_both_avail");
+        th::assert_eq_u32(heap::largest_free(), ARENA_SIZE - 4, "heap_coalesce_both_largest");
+
+        // --------------------------------------------------------------------
+        // 7. Left coalescing (free A then free B)
+        // --------------------------------------------------------------------
+        let p1: *u32 = heap::new(u32, 8);               // 36 B block
+        let p2: *u32 = heap::new(u32, 8);               // 36 B block
+        let p3: *u32 = heap::new(u32, 8);               // 36 B block (barrier)
+        heap::free(p1);
+        heap::free(p2);                                 // merges left with p1 -> 72 B free block (68 B payload)
+        th::assert_eq_u32(heap::used(), 36, "heap_coalesce_left_used");
+        let big: *u32 = heap::new(u32, 16);             // 68 B block fits into merged 72 B hole!
+        th::assert_eq_u32(ptr_to_u32(big), ptr_to_u32(p1), "heap_coalesce_left_reuse");
+        heap::free(big);
+        heap::free(p3);
+        th::assert_eq_u32(heap::largest_free(), ARENA_SIZE - 4, "heap_left_full_recover");
+
+        // --------------------------------------------------------------------
+        // 8. OOM: try_alloc() returns null quietly; alloc() faults ERR_OOM
+        // --------------------------------------------------------------------
+        bss::heap_fault_count = 0;
+        let oom_soft: *void = heap::try_alloc(ARENA_SIZE);
+        th::assert_eq_u32(ptr_to_u32(oom_soft), 0, "heap_oom_soft_null");
+        th::assert_eq_u32(bss::heap_fault_count, 0, "heap_oom_soft_no_fault");
+
+        let oom_hard: *void = heap::alloc(ARENA_SIZE);
+        th::assert_eq_u32(ptr_to_u32(oom_hard), 0, "heap_oom_hard_null");
+        th::assert_eq_u32(bss::heap_fault_count, 1, "heap_oom_hard_cnt");
+        th::assert_eq_u32(bss::heap_last_fault, heap::ERR_OOM, "heap_oom_hard_code");
+
+        // Exact max allocation (ARENA_SIZE - 4 = 252 B payload) succeeds!
+        let max_blk: *void = heap::try_alloc(ARENA_SIZE - 4);
+        th::assert_eq_u32(ptr_to_u32(max_blk), a_start + 4, "heap_exact_max_addr");
+        th::assert_eq_u32(heap::avail(), 0, "heap_exact_max_avail");
+        th::assert_eq_u32(heap::largest_free(), 0, "heap_exact_max_largest");
+        heap::free(max_blk);
+        th::assert_eq_u32(heap::avail(), ARENA_SIZE, "heap_exact_max_freed");
+
+        // --------------------------------------------------------------------
+        // 9. free(null), double-free, and bad-free validation
+        // --------------------------------------------------------------------
+        bss::heap_fault_count = 0;
+        heap::free(null);
+        th::assert_eq_u32(bss::heap_fault_count, 0, "heap_free_null_ok");
+
+        let df: *u32 = heap::new(u32);
+        let guard: *u32 = heap::new(u32);
+        heap::free(df);
+        heap::free(df);                                 // double-free!
+        th::assert_eq_u32(bss::heap_fault_count, 1, "heap_df_cnt");
+        th::assert_eq_u32(bss::heap_last_fault, heap::ERR_DOUBLE_FREE, "heap_df_code");
+
+        // Unaligned pointer -> ERR_BAD_FREE
+        heap::free(u32_to_ptr(*void, ptr_to_u32(guard) + 1));
+        th::assert_eq_u32(bss::heap_fault_count, 2, "heap_unalign_cnt");
+        th::assert_eq_u32(bss::heap_last_fault, heap::ERR_BAD_FREE, "heap_unalign_code");
+
+        // Out-of-bounds pointer -> ERR_BAD_FREE
+        heap::free(u32_to_ptr(*void, a_end + 16));
+        th::assert_eq_u32(bss::heap_fault_count, 3, "heap_oob_cnt");
+        th::assert_eq_u32(bss::heap_last_fault, heap::ERR_BAD_FREE, "heap_oob_code");
+
+        heap::free(guard);
+
+        // --------------------------------------------------------------------
+        // 10. Automatic stk::check() guard inside heap::try_alloc() & heap::free()
+        // --------------------------------------------------------------------
+        let cur_sp: u32 = stk::get_sp();
+        let s_start: u32 = (cur_sp - 256) & 0xFFFF_FFFC;
+        let s_end: u32 = cur_sp + 64;
+        stk::set_bounds(s_start, s_end);
+        th::assert_eq_u32(bss::stk_fault_count, 0, "heap_stk_init_ok");
+
+        // Clobber stack canary and call heap::try_alloc -> must trigger stk::ERR_CANARY
+        let canary_ptr: *u32 = u32_to_ptr(*u32, s_start);
+        *canary_ptr = 0xBAD0_0000;
+        let tmp: *void = heap::try_alloc(8);
+        th::assert_eq_u32(bss::stk_fault_count, 1, "heap_alloc_stk_guard_cnt");
+        th::assert_eq_u32(bss::stk_last_fault, stk::ERR_CANARY, "heap_alloc_stk_guard_code");
+
+        // Restore canary, free tmp, verify no additional stack fault
+        *canary_ptr = stk::STACK_CANARY;
+        heap::free(tmp);
+        th::assert_eq_u32(bss::stk_fault_count, 1, "heap_free_stk_ok");
+
+        // Cleanup global handlers/bounds for subsequent suites
+        stk::clear_bounds();
+        stk::set_fault_handler(null);
+        heap::set_fault_handler(null);
+
+        th::test_pass("Tier 1: oasis32_heap unit tests");
+    }
+}
+
+@use code::run

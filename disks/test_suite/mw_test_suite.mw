@@ -44,6 +44,8 @@ dos_util     @import "dos/dos_util.mw"
 dos_util_ut  @import "dos/dos_util_test.mw"
 stk          @import "stack/stack.mw"
 stack_test   @import "stack/stack_test.mw"
+heap         @import "heap/heap.mw"
+heap_test    @import "heap/heap_test.mw"
 
 // Tier-2 / Tier-3 destructive SD & DOS integration modules & suites (LBA-0 safety-gated)
 glob_walk      @import "glob/glob_walk.mw"
@@ -113,6 +115,7 @@ main @at ? {
         call    oafs_ut::run
         call    dos_util_ut::run
         call    stack_test::run
+        call    heap_test::run
 
         // --------------------------------------------------------------------
         // Tier 2 / 3: Hardware & DOS integration tests (LBA-0 safety-gated)
@@ -274,6 +277,8 @@ app @at bios::user_ram::start {
     @place dos_util_ut::code
     @place stk::code
     @place stack_test::code
+    @place heap::code
+    @place heap_test::code
     @place glob_walk::code
     @place oafs_sd_test::code
     @place glob_sd_test::code
@@ -302,6 +307,8 @@ ram_bss @at app::end..bios::user_ram::end {
     @place dos_util_ut::bss
     @place stk::bss
     @place stack_test::bss
+    @place heap::bss
+    @place heap_test::bss
     @place oafs_sd_test::bss
     @place glob_sd_test::bss
     @place dos_tools_test::bss
