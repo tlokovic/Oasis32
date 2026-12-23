@@ -227,18 +227,19 @@ main @at ? @align 4 {
         while p[0] != 0 && count < SAMPLE_MAX_LINES {
             let line_start: *u8 = p;
             let len: u32 = 0;
-            while p[0] != 0 && p[0] != '\n' {
+            while p[0] != 0 && p[0] != '\n' && p[0] != '\r' && len < SAMPLE_INT_W {
                 p = p + 1;
                 len = len + 1;
             }
-            let disp_len: u32 = len;
-            if disp_len > 0 && line_start[disp_len - 1] == '\r' {
-                disp_len = disp_len - 1;
-            }
             ptrs[count] = line_start;
-            lens[count] = disp_len;
+            lens[count] = len;
             count = count + 1;
-            if p[0] == '\n' {
+            if p[0] == '\r' {
+                p = p + 1;
+                if p[0] == '\n' {
+                    p = p + 1;
+                }
+            } else if p[0] == '\n' {
                 p = p + 1;
             }
         }
@@ -264,7 +265,7 @@ main @at ? @align 4 {
                 }
             }
             while col < SAMPLE_INT_W {
-                put_cell(SAMPLE_INT_X + col, SAMPLE_INT_Y + row, ' ', dev::TEXT_ATTR_NORMAL);
+                put_cell(SAMPLE_INT_X + col, SAMPLE_INT_Y + row, 0, dev::TEXT_ATTR_NORMAL);
                 col = col + 1;
             }
             row = row + 1;
@@ -274,11 +275,11 @@ main @at ? @align 4 {
     @fn draw_status_bar(right_msg: *u8, prompt_mode: u32) {
         let col: u32 = 0;
         while col < dev::VIDEO_TEXT_COLS {
-            put_cell(col, STATUS_ROW, ' ', dev::TEXT_ATTR_NORMAL);
+            put_cell(col, STATUS_ROW, 0, dev::TEXT_ATTR_NORMAL);
             col = col + 1;
         }
         if prompt_mode != 0 {
-            draw_str_centered(40, STATUS_ROW, " Unsaved changes! Save? (y/n, Esc=cancel) ", dev::TEXT_ATTR_REVERSE);
+            draw_str(STATUS_COL_LEFT, STATUS_ROW, " Unsaved changes! Save? (y/n, Esc=cancel) ", dev::TEXT_ATTR_REVERSE);
             return;
         }
         draw_str(STATUS_COL_LEFT, STATUS_ROW, "s: Save   Esc: Quit", dev::TEXT_ATTR_NORMAL);
@@ -293,10 +294,10 @@ main @at ? @align 4 {
     }
 
     @fn draw_static_chrome() {
-        draw_str_centered(40, 1, "Oasis32 Font Editor", dev::TEXT_ATTR_NORMAL);
+        draw_str(28, 1, "Oasis32 Font Editor", dev::TEXT_ATTR_NORMAL);
 
-        draw_str_centered(PICKER_BOX_X + (PICKER_BOX_W >> 1), 3, "Choose glyph to edit", dev::TEXT_ATTR_NORMAL);
-        draw_str_centered(PICKER_BOX_X + (PICKER_BOX_W >> 1), 4, "(Left-Click or cursor keys)", dev::TEXT_ATTR_NORMAL);
+        draw_str(13, 3, "Choose glyph to edit", dev::TEXT_ATTR_NORMAL);
+        draw_str(9, 4, "(Left-Click or cursor keys)", dev::TEXT_ATTR_NORMAL);
         draw_box(PICKER_BOX_X, PICKER_BOX_Y, PICKER_BOX_W, PICKER_BOX_H);
         let g: u32 = 0;
         while g < 256 {
@@ -306,19 +307,31 @@ main @at ? @align 4 {
             g = g + 1;
         }
 
-        draw_str_centered(EDIT_BOX_X + (EDIT_BOX_W >> 1), 3, "Edit Glyph", dev::TEXT_ATTR_NORMAL);
-        draw_str_centered(EDIT_BOX_X + (EDIT_BOX_W >> 1), 4, "(Left-click draw, Right-click erase)", dev::TEXT_ATTR_NORMAL);
+        draw_str(51, 3, "Edit Glyph", dev::TEXT_ATTR_NORMAL);
+        draw_str(41, 4, "(Left-click draw, Right-click erase)", dev::TEXT_ATTR_NORMAL);
         draw_box(EDIT_BOX_X, EDIT_BOX_Y, EDIT_BOX_W, EDIT_BOX_H);
 
-        draw_str_centered(REF_BOX_X + (REF_BOX_W >> 1), 17, "Reference Glyph", dev::TEXT_ATTR_NORMAL);
-        draw_str_centered(REF_BOX_X + (REF_BOX_W >> 1), 18, "(From standard font in BIOS)", dev::TEXT_ATTR_NORMAL);
+        draw_str(49, 17, "Reference Glyph", dev::TEXT_ATTR_NORMAL);
+        draw_str(43, 18, "(From standard font in BIOS)", dev::TEXT_ATTR_NORMAL);
         draw_box(REF_BOX_X, REF_BOX_Y, REF_BOX_W, REF_BOX_H);
 
-        draw_str_centered(40, 31, "Example text (Mouse wheel to scroll)", dev::TEXT_ATTR_NORMAL);
+        draw_str(22, 31, "Example text (Mouse wheel to scroll)", dev::TEXT_ATTR_NORMAL);
         draw_box(SAMPLE_BOX_X, SAMPLE_BOX_Y, SAMPLE_BOX_W, SAMPLE_BOX_H);
     }
 
     // --- Hardware Sprite 0 mouse pointer ---
+
+    @fn clear_all_sprites() {
+        let i: u32 = 0;
+        while i < dev::SPRITE_OAM_COUNT {
+            bios::memmap::vram::sprite_oam[i].x = 0;
+            bios::memmap::vram::sprite_oam[i].y = 0;
+            bios::memmap::vram::sprite_oam[i].pat = 0;
+            bios::memmap::vram::sprite_oam[i].flags = 0;
+            bios::memmap::vram::sprite_oam[i].reserved = 0;
+            i = i + 1;
+        }
+    }
 
     @fn sprite_init(mx: i32, my: i32) {
         let src: *u8 = bitcast(*u8, app_rodata::mouse_cursor_pat);
@@ -338,10 +351,6 @@ main @at ? @align 4 {
     @fn sprite_set_pos(mx: i32, my: i32) {
         bios::memmap::vram::sprite_oam[0].x = trunc(i16, mx);
         bios::memmap::vram::sprite_oam[0].y = trunc(i16, my);
-    }
-
-    @fn sprite_disable() {
-        bios::memmap::vram::sprite_oam[0].flags = 0;
     }
 
     // --- Pixel editing ---
@@ -421,7 +430,7 @@ main @at ? @align 4 {
                 return rc;
             }
         } else if rc == oafs::OAFS_ERR_NOT_FOUND {
-            rc = oafs::oafs_dir_create(pdir, f, name, 0, oafs::OAFS_TYPE_BIN);
+            rc = oafs::oafs_dir_create(pdir, f, name, 0, oafs::OAFS_TYPE_NONE);
             if rc < 0 {
                 return rc;
             }
@@ -462,7 +471,7 @@ main @at ? @align 4 {
             let n: u32 = 0;
             while p[n] != 0 && p[n] != '/' {
                 if n + 1 >= path::PATH_COMPONENT_BUF_SIZE {
-                    return bios::ERR_INVALID_ARG;
+                    return -200;
                 }
                 comp[n] = p[n];
                 n = n + 1;
@@ -507,23 +516,23 @@ main @at ? @align 4 {
         // 1. Validate CLI argument
         if argc != 2 {
             dsys::console_puts("Usage: fontedit <file>\n");
-            return bios::ERR_INVALID_ARG;
+            return 1;
         }
 
         let cwd_buf: *u8 = bitcast(*u8, app_bss::cwd_buf);
         if dsys::get_cwd(cwd_buf, path::PATH_BUF_SIZE) < 0 {
             dsys::console_puts("fontedit: no disk mounted\n");
-            return bios::ERR_NO_DEVICE;
+            return 1;
         }
 
         let abs_path: *u8 = bitcast(*u8, app_bss::abs_path_buf);
         if path::path_resolve(cwd_buf, argv[1], abs_path, path::PATH_BUF_SIZE) < 0 {
             dsys::console_puts("fontedit: invalid path\n");
-            return bios::ERR_INVALID_ARG;
+            return 1;
         }
         if abs_path[0] == '/' && abs_path[1] == 0 {
             dsys::console_puts("fontedit: path is a directory\n");
-            return bios::ERR_INVALID_ARG;
+            return 1;
         }
 
         let last_s: u32 = 0;
@@ -534,10 +543,15 @@ main @at ? @align 4 {
             }
             idx = idx + 1;
         }
+        let leaf: *u8 = abs_path + last_s + 1;
+        if str::str_len(leaf) >= path::PATH_COMPONENT_BUF_SIZE {
+            dsys::console_puts("fontedit: invalid path\n");
+            return 1;
+        }
         let tname: *u8 = bitcast(*u8, app_bss::target_name_buf);
         let ti: u32 = 0;
         loop {
-            let b: u8 = abs_path[last_s + 1 + ti];
+            let b: u8 = leaf[ti];
             tname[ti] = b;
             if b == 0 {
                 break;
@@ -546,13 +560,13 @@ main @at ? @align 4 {
         }
         if has_font_ext(tname) == 0 {
             dsys::console_puts("fontedit: filename must end with .font\n");
-            return bios::ERR_INVALID_ARG;
+            return 1;
         }
 
         let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::disk_ctx);
         if oafs::oafs_disk_open(disk, dos::USER_FS_SUPER_LBA) < 0 {
             dsys::console_puts("fontedit: failed to open volume\n");
-            return bios::ERR_IO;
+            return 1;
         }
 
         let parent_path: [u8; path::PATH_BUF_SIZE];
@@ -570,13 +584,17 @@ main @at ? @align 4 {
 
         let pdir: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::parent_dir_ctx);
         let prc: i32 = open_dir_by_path(&parent_path[0], pdir);
+        if prc == -200 {
+            dsys::console_puts("fontedit: invalid path\n");
+            return 1;
+        }
         if prc == oafs::OAFS_ERR_NOT_FOUND || prc == bios::ERR_INVALID_ARG {
             dsys::console_puts("fontedit: parent directory not found\n");
-            return prc;
+            return 1;
         }
         if prc < 0 {
             dsys::console_puts("fontedit: disk I/O error\n");
-            return prc;
+            return 1;
         }
 
         // If target exists, read & validate `.font` image before leaving DOS UI
@@ -587,35 +605,44 @@ main @at ? @align 4 {
         if frc == bios::ERR_OK {
             if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
                 dsys::console_puts("fontedit: path is a directory\n");
-                return bios::ERR_INVALID_ARG;
+                return 1;
             }
             let fsize: u32 = 0;
             if oafs::oafs_file_stat(f, &fsize, null) < 0 {
                 dsys::console_puts("fontedit: disk I/O error\n");
-                return bios::ERR_IO;
+                return 1;
             }
             if fsize != font::FONT_FILE_SIZE {
                 dsys::console_puts("fontedit: invalid .font file\n");
-                return bios::ERR_INVALID_ARG;
+                return 1;
             }
             let fbuf: *u8 = bitcast(*u8, app_bss::file_buf);
             let n: i32 = oafs::oafs_file_read(f, fbuf, font::FONT_FILE_SIZE);
             if n != font::FONT_FILE_SIZE {
                 dsys::console_puts("fontedit: disk I/O error\n");
-                return bios::ERR_IO;
+                return 1;
             }
             if font::font_validate_buf(fbuf, font::FONT_FILE_SIZE) < 0 {
                 dsys::console_puts("fontedit: invalid .font file\n");
-                return bios::ERR_INVALID_ARG;
+                return 1;
             }
             loaded_from_file = 1;
         } else if frc != oafs::OAFS_ERR_NOT_FOUND {
             dsys::console_puts("fontedit: disk I/O error\n");
-            return frc;
+            return 1;
         }
 
-        // 2. Enter fullscreen 80x60 text UI
+        // 2. Enter fullscreen 80x60 text UI (clear bitmap FB, OAM, and latch OAM)
         dsys::set_gui_enabled(0);
+        let fb: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
+        let fb_words: u32 = dev::VIDEO_STRIDE_WORDS * dev::VIDEO_HEIGHT;
+        let fbi: u32 = 0;
+        while fbi < fb_words {
+            fb[fbi] = 0;
+            fbi = fbi + 1;
+        }
+        clear_all_sprites();
+        bios::memmap::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
         bsys::text_clear();
 
         bsys::video_reset_font();
@@ -656,63 +683,99 @@ main @at ? @align 4 {
         draw_status_bar("", 0);
         bsys::text_set_cursor_state(1, CURSOR_BLINK_FRAMES);
 
-        // 3. Main VSYNC-paced Event Loop
+        // 3. Main VSYNC-paced Event Loop (keyboard -> mouse buttons -> mouse pos/wheel -> OAM -> VSYNC)
         let quit: u32 = 0;
         while quit == 0 {
-            bsys::video_wait_vsync();
-
-            // 3a. Drain mouse position & wheel events
-            let mpos: bsys::MousePos;
+            // 3a. Drain keyboard events
             loop {
-                if bsys::mouse_pos_try_read(&mpos) < 0 {
+                let kev: i32 = bsys::keyboard_try_read();
+                if kev < 0 {
                     break;
                 }
-                mx = mpos.x;
-                my = mpos.y;
-                sprite_set_pos(mx, my);
+                let ukev: u32 = bitcast(u32, kev);
+                if (ukev & dev::KEY_EVENT_DOWN_BIT) == 0 {
+                    continue;
+                }
+                let is_repeat: u32 = ukev & dev::KEY_EVENT_REPEAT_BIT;
+                let kc: u32 = ukev & dev::KEY_EVENT_CODE_MASK;
+                let mods: u32 = (ukev & dev::KEY_EVENT_MOD_MASK) >> dev::KEY_EVENT_MOD_SHIFT;
 
-                if mpos.dwheel != 0 {
-                    let old_top: u32 = scroll_top;
-                    if mpos.dwheel > 0 {
-                        if scroll_top > WHEEL_SCROLL_LINES {
-                            scroll_top = scroll_top - WHEEL_SCROLL_LINES;
-                        } else {
-                            scroll_top = 0;
+                if prompt_mode != 0 {
+                    if is_repeat != 0 {
+                        continue;
+                    }
+                    if kc == keys::KEY_Y {
+                        if save_font_file() == bios::ERR_OK {
+                            quit = 1;
+                            break;
                         }
+                        prompt_mode = 0;
+                        draw_status_bar("Save error!", 0);
+                    } else if kc == keys::KEY_N {
+                        quit = 1;
+                        break;
+                    } else if kc == keys::KEY_ESC {
+                        prompt_mode = 0;
+                        let sm: *u8 = "";
+                        if dirty != 0 {
+                            sm = "[Modified]";
+                        }
+                        draw_status_bar(sm, 0);
+                    }
+                    continue;
+                }
+
+                if kc == keys::KEY_ESC {
+                    if is_repeat != 0 {
+                        continue;
+                    }
+                    if dirty == 0 {
+                        quit = 1;
+                        break;
+                    }
+                    prompt_mode = 1;
+                    drag_mode = DRAG_NONE;
+                    draw_status_bar(null, 1);
+                } else if kc == keys::KEY_S {
+                    if is_repeat != 0 {
+                        continue;
+                    }
+                    if (mods & (dev::KEY_MOD_LCTRL | dev::KEY_MOD_RCTRL | dev::KEY_MOD_LALT | dev::KEY_MOD_RALT)) != 0 {
+                        continue;
+                    }
+                    if save_font_file() == bios::ERR_OK {
+                        dirty = 0;
+                        draw_status_bar("Saved", 0);
                     } else {
-                        let max_top: u32 = 0;
-                        if total_lines > SAMPLE_INT_H {
-                            max_top = total_lines - SAMPLE_INT_H;
-                        }
-                        scroll_top = scroll_top + WHEEL_SCROLL_LINES;
-                        if scroll_top > max_top {
-                            scroll_top = max_top;
-                        }
+                        draw_status_bar("Save error!", 0);
                     }
-                    if scroll_top != old_top {
-                        draw_sample_pane(scroll_top, total_lines);
+                } else if kc == keys::KEY_LEFT {
+                    let gx: u32 = cur_glyph & 15;
+                    if gx > 0 {
+                        cur_glyph = cur_glyph - 1;
+                        draw_edit_and_ref_grids(cur_glyph);
+                    }
+                } else if kc == keys::KEY_RIGHT {
+                    let gx: u32 = cur_glyph & 15;
+                    if gx < 15 {
+                        cur_glyph = cur_glyph + 1;
+                        draw_edit_and_ref_grids(cur_glyph);
+                    }
+                } else if kc == keys::KEY_UP {
+                    if cur_glyph >= 16 {
+                        cur_glyph = cur_glyph - 16;
+                        draw_edit_and_ref_grids(cur_glyph);
+                    }
+                } else if kc == keys::KEY_DOWN {
+                    if cur_glyph < 240 {
+                        cur_glyph = cur_glyph + 16;
+                        draw_edit_and_ref_grids(cur_glyph);
                     }
                 }
+            }
 
-                if prompt_mode == 0 {
-                    if drag_mode == DRAG_DRAW {
-                        if try_edit_pixel(cur_glyph, mx, my, 1) != 0 {
-                            dirty = 1;
-                            draw_status_bar("[Modified]", 0);
-                        }
-                    } else if drag_mode == DRAG_ERASE {
-                        if try_edit_pixel(cur_glyph, mx, my, 0) != 0 {
-                            dirty = 1;
-                            draw_status_bar("[Modified]", 0);
-                        }
-                    } else if drag_mode == DRAG_PICK {
-                        let g_i: i32 = hit_test_picker(mx, my);
-                        if g_i >= 0 && bitcast(u32, g_i) != cur_glyph {
-                            cur_glyph = bitcast(u32, g_i);
-                            draw_edit_and_ref_grids(cur_glyph);
-                        }
-                    }
-                }
+            if quit != 0 {
+                break;
             }
 
             // 3b. Drain mouse button events
@@ -747,110 +810,96 @@ main @at ? @align 4 {
                             cur_glyph = bitcast(u32, g_i);
                             draw_edit_and_ref_grids(cur_glyph);
                         }
-                    } else {
+                    } else if bx >= 0 && by >= 0 {
                         let col: u32 = bitcast(u32, bx) >> 3;
                         let row: u32 = bitcast(u32, by) >> 3;
-                        if bx >= 0 && by >= 0 && col >= EDIT_INT_X && col < EDIT_INT_X + 8 && row >= EDIT_INT_Y && row < EDIT_INT_Y + 8 {
+                        if col >= EDIT_INT_X && col < EDIT_INT_X + 8 && row >= EDIT_INT_Y && row < EDIT_INT_Y + 8 {
                             drag_mode = DRAG_DRAW;
-                            if try_edit_pixel(cur_glyph, bx, by, 1) != 0 {
+                            if try_edit_pixel(cur_glyph, bx, by, 1) != 0 && dirty == 0 {
                                 dirty = 1;
                                 draw_status_bar("[Modified]", 0);
                             }
                         }
                     }
                 } else if btn == dev::MOUSE_BTN_RIGHT {
-                    let col: u32 = bitcast(u32, bx) >> 3;
-                    let row: u32 = bitcast(u32, by) >> 3;
-                    if bx >= 0 && by >= 0 && col >= EDIT_INT_X && col < EDIT_INT_X + 8 && row >= EDIT_INT_Y && row < EDIT_INT_Y + 8 {
-                        drag_mode = DRAG_ERASE;
-                        if try_edit_pixel(cur_glyph, bx, by, 0) != 0 {
+                    if bx >= 0 && by >= 0 {
+                        let col: u32 = bitcast(u32, bx) >> 3;
+                        let row: u32 = bitcast(u32, by) >> 3;
+                        if col >= EDIT_INT_X && col < EDIT_INT_X + 8 && row >= EDIT_INT_Y && row < EDIT_INT_Y + 8 {
+                            drag_mode = DRAG_ERASE;
+                            if try_edit_pixel(cur_glyph, bx, by, 0) != 0 && dirty == 0 {
+                                dirty = 1;
+                                draw_status_bar("[Modified]", 0);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3c. Drain mouse position & wheel events (accumulate wheel delta)
+            let mpos: bsys::MousePos;
+            let wheel_accum: i32 = 0;
+            loop {
+                if bsys::mouse_pos_try_read(&mpos) < 0 {
+                    break;
+                }
+                mx = mpos.x;
+                my = mpos.y;
+                wheel_accum = wheel_accum + mpos.dwheel;
+
+                if prompt_mode == 0 {
+                    if drag_mode == DRAG_DRAW {
+                        if try_edit_pixel(cur_glyph, mx, my, 1) != 0 && dirty == 0 {
                             dirty = 1;
                             draw_status_bar("[Modified]", 0);
                         }
+                    } else if drag_mode == DRAG_ERASE {
+                        if try_edit_pixel(cur_glyph, mx, my, 0) != 0 && dirty == 0 {
+                            dirty = 1;
+                            draw_status_bar("[Modified]", 0);
+                        }
+                    } else if drag_mode == DRAG_PICK {
+                        let g_i: i32 = hit_test_picker(mx, my);
+                        if g_i >= 0 && bitcast(u32, g_i) != cur_glyph {
+                            cur_glyph = bitcast(u32, g_i);
+                            draw_edit_and_ref_grids(cur_glyph);
+                        }
                     }
                 }
             }
 
-            // 3c. Drain keyboard events
-            loop {
-                let kev: i32 = bsys::keyboard_try_read();
-                if kev < 0 {
-                    break;
+            if wheel_accum != 0 {
+                let old_top: u32 = scroll_top;
+                let max_top: u32 = 0;
+                if total_lines > SAMPLE_INT_H {
+                    max_top = total_lines - SAMPLE_INT_H;
                 }
-                let ukev: u32 = bitcast(u32, kev);
-                if (ukev & dev::KEY_EVENT_DOWN_BIT) == 0 {
-                    continue;
+                let delta: i32 = wheel_accum * WHEEL_SCROLL_LINES;
+                let new_top: i32 = bitcast(i32, scroll_top) - delta;
+                if new_top < 0 {
+                    scroll_top = 0;
+                } else if bitcast(u32, new_top) > max_top {
+                    scroll_top = max_top;
+                } else {
+                    scroll_top = bitcast(u32, new_top);
                 }
-                let kc: u32 = ukev & dev::KEY_EVENT_CODE_MASK;
-
-                if prompt_mode != 0 {
-                    if kc == keys::KEY_Y {
-                        if save_font_file() == bios::ERR_OK {
-                            quit = 1;
-                            break;
-                        }
-                        prompt_mode = 0;
-                        draw_status_bar("Save error!", 0);
-                    } else if kc == keys::KEY_N {
-                        quit = 1;
-                        break;
-                    } else if kc == keys::KEY_ESC {
-                        prompt_mode = 0;
-                        let sm: *u8 = "";
-                        if dirty != 0 {
-                            sm = "[Modified]";
-                        }
-                        draw_status_bar(sm, 0);
-                    }
-                    continue;
-                }
-
-                if kc == keys::KEY_ESC {
-                    if dirty == 0 {
-                        quit = 1;
-                        break;
-                    }
-                    prompt_mode = 1;
-                    drag_mode = DRAG_NONE;
-                    draw_status_bar(null, 1);
-                } else if kc == keys::KEY_S {
-                    if save_font_file() == bios::ERR_OK {
-                        dirty = 0;
-                        draw_status_bar("Saved", 0);
-                    } else {
-                        draw_status_bar("Save error!", 0);
-                    }
-                } else if kc == keys::KEY_LEFT {
-                    let gx: u32 = cur_glyph & 15;
-                    if gx > 0 {
-                        cur_glyph = cur_glyph - 1;
-                        draw_edit_and_ref_grids(cur_glyph);
-                    }
-                } else if kc == keys::KEY_RIGHT {
-                    let gx: u32 = cur_glyph & 15;
-                    if gx < 15 {
-                        cur_glyph = cur_glyph + 1;
-                        draw_edit_and_ref_grids(cur_glyph);
-                    }
-                } else if kc == keys::KEY_UP {
-                    if cur_glyph >= 16 {
-                        cur_glyph = cur_glyph - 16;
-                        draw_edit_and_ref_grids(cur_glyph);
-                    }
-                } else if kc == keys::KEY_DOWN {
-                    if cur_glyph < 240 {
-                        cur_glyph = cur_glyph + 16;
-                        draw_edit_and_ref_grids(cur_glyph);
-                    }
+                if scroll_top != old_top {
+                    draw_sample_pane(scroll_top, total_lines);
                 }
             }
+
+            // 3d. Sync Sprite 0 OAM position and wait for VSYNC
+            bsys::mouse_state(&mx, &my);
+            sprite_set_pos(mx, my);
+            bsys::video_wait_vsync();
         }
 
-        // 4. Clean exit & restore DOS split-pane GUI
-        sprite_disable();
+        // 4. Clean exit (clear sprites, hide cursor, flush input queues; DOS redraws UI)
+        clear_all_sprites();
         bsys::text_set_cursor_state(0, 0);
-        bsys::text_clear();
-        dsys::set_gui_enabled(1);
+        bsys::keyboard_flush();
+        bsys::mouse_pos_flush();
+        bsys::mouse_button_flush();
         return bios::ERR_OK;
     }
 }
