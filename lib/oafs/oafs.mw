@@ -2063,10 +2063,5 @@ extra @at ? {
     }
 }
 
-@use extra::oafs_disk_set_label
-@use extra::oafs_disk_set_flags
-@use extra::oafs_disk_stat_space
-@use extra::oafs_dir_rename
-@use extra::oafs_dir_set_type
-@use extra::oafs_dir_move
+@use extra::*
 @use code::*

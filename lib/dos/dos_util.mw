@@ -948,9 +948,5 @@ core @at ? {
     }
 }
 
-@use core::dos_util_err_str
-@use core::dos_validate_img_header
-@use core::dos_cmdq_pop_line
-@use core::dos_cmdq_split_semi
-@use core::dos_argv_pack
+@use core::*
 @use code::*
