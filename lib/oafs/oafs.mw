@@ -4,9 +4,9 @@
 // Midway Plus port of `lib/oafs/` (`oafs_internal.S`, `oafs_disk.S`,
 // `oafs_file.S`, `oafs_dir.S`, `oafs_log.S`).
 //
-// Self-contained `@at ?` module:
-//   - `bss @at ?`  : 4-byte `_oafs_log_level` word (default 0 = OAFS_LOG_NONE).
-//   - `code @at ?` : BIOS ecall wrappers + all public & internal OAFS functions.
+// Self-contained, zero-BSS `@at ?` module:
+//   - `code @at ?`  : BIOS disk wrappers + core public & internal OAFS ops.
+//   - `extra @at ?` : optional disk/dir mutator & space-stat helpers.
 //
 // Structs (with compile-time `@assert @sizeof(...)` checks):
 //   - `OafsSuper`      (512 B)  : On-disk superblock layout
@@ -54,8 +54,7 @@
 //                       file_type: u32) -> i32
 //     oafs_dir_move(src_dir: *OafsFile, old_name_cstr: *u8, dst_dir: *OafsFile,
 //                   new_name_cstr: *u8) -> i32
-//   Logging & Exported Internal Seam:
-//     oafs_set_log_level(level: u32) -> i32
+//   Exported Internal Seam:
 //     _oafs_validate_dir_entry(entry_buf: *OafsEntry) -> i32
 //
 // Reference: docs/helpfiles/oafs-format.txt, docs/helpfiles/oafs-api.txt
@@ -126,14 +125,6 @@ dev  @import "devices.mw"
 @const OAFS_ERR_CLAMPED           = -21
 @const OAFS_ERR_CORRUPT           = -22
 @const OAFS_ERR_READ_ONLY         = -23
-
-// ----------------------------------------------------------------------------
-// Serial Debug Logging Levels (see `oafs_set_log_level`)
-// ----------------------------------------------------------------------------
-@const OAFS_LOG_NONE              = 0
-@const OAFS_LOG_ERROR             = 1
-@const OAFS_LOG_OPS               = 2
-@const OAFS_LOG_IO                = 3
 
 // ----------------------------------------------------------------------------
 // Internal Constants
@@ -227,19 +218,11 @@ dev  @import "devices.mw"
 @assert @sizeof(OafsSpaceStats) == 12,             "OafsSpaceStats must be 12 bytes"
 
 // ----------------------------------------------------------------------------
-// Library BSS State (4 bytes: serial debug log level, zero-initialized)
-// ----------------------------------------------------------------------------
-bss @at ? {
-    @align 4
-    @static _oafs_log_level: u32
-}
-
-// ----------------------------------------------------------------------------
 // Library Code
 // ----------------------------------------------------------------------------
 code @at ? {
     // ========================================================================
-    // 0. BIOS ecall Wrappers & Serial Debug Logging
+    // 0. BIOS Disk ecall Wrappers
     // ========================================================================
     @asm_fn _bios_disk_read(lba: u32, buf: *u8) -> i32 {
         li      a7, bios::DISK_READ
@@ -268,58 +251,6 @@ code @at ? {
         lw      ra, 12(sp)
         addi    sp, sp, 16
         ret
-    }
-
-    @asm_fn _bios_serial_write(ch: u32) -> i32 {
-        li      a7, bios::SERIAL_WRITE
-        ecall
-        ret
-    }
-
-    @fn _oafs_log_puts(s: *u8) {
-        let p: *u8 = s;
-        while *p != 0 {
-            _bios_serial_write(zext(u32, *p));
-            p += 1;
-        }
-    }
-
-    @fn _oafs_log_puthex32(val: u32) {
-        let v: u32 = val;
-        for let i: u32 = 0; i < 8; i += 1 {
-            let nib: u32 = v >> 28;
-            let ch: u32 = nib + '0';
-            if nib >= 10 {
-                ch = nib + ('A' - 10);
-            }
-            _bios_serial_write(ch);
-            v <<= 4;
-        }
-    }
-
-    @fn _oafs_log(level: u32, msg: *u8, argc: u32, v1: u32, v2: u32) {
-        if bss::_oafs_log_level < level {
-            return;
-        }
-        _oafs_log_puts("[OAFS] ");
-        _oafs_log_puts(msg);
-        if argc >= 1 {
-            _oafs_log_puts(" 0x");
-            _oafs_log_puthex32(v1);
-        }
-        if argc >= 2 {
-            _oafs_log_puts(" 0x");
-            _oafs_log_puthex32(v2);
-        }
-        _oafs_log_puts("\r\n");
-    }
-
-    @fn oafs_set_log_level(level: u32) -> i32 {
-        if level > OAFS_LOG_IO {
-            return bios::ERR_INVALID_ARG;
-        }
-        bss::_oafs_log_level = level;
-        return bios::ERR_OK;
     }
 
     // ========================================================================
@@ -419,13 +350,10 @@ code @at ? {
     // ========================================================================
     @fn _oafs_cache_read(disk: *OafsDisk, lba: u32) -> i32 {
         if disk.cached_lba == lba {
-            _oafs_log(OAFS_LOG_IO, "cache_read HIT lba=", 1, lba, 0);
             return bios::ERR_OK;
         }
-        _oafs_log(OAFS_LOG_IO, "cache_read MISS lba=", 1, lba, 0);
         let rc: i32 = _bios_disk_read(lba, &disk.sector_buf[0]);
         if rc < 0 {
-            _oafs_log(OAFS_LOG_ERROR, "cache_read ERR lba/err=", 2, lba, bitcast(u32, rc));
             disk.cached_lba = OAFS_NO_CACHED_LBA;
             return rc;
         }
@@ -434,10 +362,8 @@ code @at ? {
     }
 
     @fn _oafs_cache_flush(disk: *OafsDisk, lba: u32) -> i32 {
-        _oafs_log(OAFS_LOG_IO, "cache_flush lba=", 1, lba, 0);
         let rc: i32 = _bios_disk_write(lba, &disk.sector_buf[0]);
         if rc < 0 {
-            _oafs_log(OAFS_LOG_ERROR, "cache_flush ERR lba/err=", 2, lba, bitcast(u32, rc));
             disk.cached_lba = OAFS_NO_CACHED_LBA;
             return rc;
         }
@@ -446,16 +372,8 @@ code @at ? {
     }
 
     @fn _oafs_super_flush(disk: *OafsDisk) -> i32 {
-        _oafs_log(
-            OAFS_LOG_IO,
-            "super_flush free/unchained=",
-            2,
-            disk.super.free_list_lba,
-            disk.super.first_unchained_lba
-        );
         let rc: i32 = _bios_disk_write(disk.super_lba, bitcast(*u8, disk));
         if rc < 0 {
-            _oafs_log(OAFS_LOG_ERROR, "super_flush ERR=", 1, bitcast(u32, rc), 0);
         }
         return rc;
     }
@@ -464,7 +382,6 @@ code @at ? {
         let data_lba: u32 = disk.data_lba;
         let first_unch: u32 = disk.super.first_unchained_lba;
         if lba < data_lba || lba >= first_unch {
-            _oafs_log(OAFS_LOG_ERROR, "read_block OOB lba=", 1, lba, 0);
             return OAFS_ERR_CORRUPT;
         }
 
@@ -480,21 +397,17 @@ code @at ? {
         let used: u32     = hdr.bytes_used;
 
         if prev_lba < data_lba || prev_lba >= first_unch {
-            _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
             return OAFS_ERR_CORRUPT;
         }
         if used > OAFS_BLOCK_DATA_SIZE {
-            _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
             return OAFS_ERR_CORRUPT;
         }
         if next_lba != 0 {
             if next_lba < data_lba || next_lba >= first_unch || used != OAFS_BLOCK_DATA_SIZE {
-                _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
                 return OAFS_ERR_CORRUPT;
             }
         }
         if (file_off % OAFS_BLOCK_DATA_SIZE) != 0 {
-            _oafs_log(OAFS_LOG_ERROR, "read_block CORRUPT lba/used=", 2, lba, used);
             return OAFS_ERR_CORRUPT;
         }
         return bios::ERR_OK;
@@ -508,7 +421,6 @@ code @at ? {
         if free_lba != 0 {
             // Path 1: Pop head block from free_list_lba
             if free_lba < data_lba || free_lba >= first_unch {
-                _oafs_log(OAFS_LOG_ERROR, "alloc_block CORRUPT lba=", 1, free_lba, 0);
                 return OAFS_ERR_CORRUPT;
             }
             let rc: i32 = _oafs_cache_read(disk, free_lba);
@@ -520,7 +432,6 @@ code @at ? {
 
             if next_free != 0 {
                 if next_free < data_lba || next_free >= first_unch {
-                    _oafs_log(OAFS_LOG_ERROR, "alloc_block CORRUPT lba=", 1, next_free, 0);
                     return OAFS_ERR_CORRUPT;
                 }
                 rc = _oafs_cache_read(disk, next_free);
@@ -534,7 +445,6 @@ code @at ? {
                 }
             }
 
-            _oafs_log(OAFS_LOG_OPS, "alloc_block free lba/next=", 2, free_lba, next_free);
             disk.super.free_list_lba = next_free;
             rc = _oafs_super_flush(disk);
             if rc < 0 {
@@ -550,12 +460,10 @@ code @at ? {
         // Path 2: Claim next sector from the unchained frontier
         let end_lba: u32 = disk.super_lba + disk.super.sector_count;
         if first_unch >= end_lba {
-            _oafs_log(OAFS_LOG_ERROR, "alloc_block NO_SPACE", 0, 0, 0);
             return OAFS_ERR_NO_SPACE;
         }
 
         let next_unch: u32 = first_unch + 1;
-        _oafs_log(OAFS_LOG_OPS, "alloc_block frontier lba/next=", 2, first_unch, next_unch);
         disk.super.first_unchained_lba = next_unch;
         let rc: i32 = _oafs_super_flush(disk);
         if rc < 0 {
@@ -574,7 +482,6 @@ code @at ? {
 
         if first_lba < data_lba || first_lba >= first_unch ||
            tail_lba < data_lba || tail_lba >= first_unch {
-            _oafs_log(OAFS_LOG_ERROR, "free_chain CORRUPT head/tail=", 2, first_lba, tail_lba);
             return OAFS_ERR_CORRUPT;
         }
 
@@ -584,11 +491,9 @@ code @at ? {
         }
         let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
         if hdr.next_lba != 0 {
-            _oafs_log(OAFS_LOG_ERROR, "free_chain CORRUPT head/tail=", 2, first_lba, tail_lba);
             return OAFS_ERR_CORRUPT;
         }
 
-        _oafs_log(OAFS_LOG_OPS, "free_chain head/tail=", 2, first_lba, tail_lba);
         let old_free: u32 = disk.super.free_list_lba;
         hdr.next_lba = old_free;
         if first_lba == tail_lba {
@@ -601,7 +506,6 @@ code @at ? {
 
         if old_free != 0 {
             if old_free < data_lba || old_free >= first_unch {
-                _oafs_log(OAFS_LOG_ERROR, "free_chain CORRUPT head/tail=", 2, first_lba, tail_lba);
                 return OAFS_ERR_CORRUPT;
             }
             rc = _oafs_cache_read(disk, old_free);
@@ -667,7 +571,6 @@ code @at ? {
         if disk.super.magic != OAFS_MAGIC ||
            disk.super.version != OAFS_VERSION ||
            (disk.super.flags & (0xFFFF_FFFF ^ OAFS_SUPER_FLAG_VALID_MASK)) != 0 {
-            _oafs_log(OAFS_LOG_ERROR, "disk_open NOT_OAFS magic/ver=", 2, disk.super.magic, disk.super.version);
             return OAFS_ERR_NOT_OAFS;
         }
 
@@ -704,7 +607,6 @@ code @at ? {
         disk.super_lba = super_lba;
         disk.data_lba = data_lba;
         disk.reserved = 0;
-        _oafs_log(OAFS_LOG_OPS, "disk_open OK root/unchained=", 2, root_lba, first_unch);
         return bios::ERR_OK;
     }
 
@@ -779,7 +681,6 @@ code @at ? {
         disk.data_lba = data_lba;
         disk.reserved = 0;
 
-        _oafs_log(OAFS_LOG_OPS, "disk_format super/count=", 2, super_lba, sc);
         return _oafs_super_flush(disk);
     }
 
@@ -818,7 +719,6 @@ code @at ? {
         }
         let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
         if hdr.file_offset != 0 {
-            _oafs_log(OAFS_LOG_ERROR, "file_open_lba CORRUPT lba=", 1, head_lba, 0);
             return OAFS_ERR_CORRUPT;
         }
 
@@ -1060,7 +960,6 @@ code @at ? {
                     status = rc;
                     break;
                 }
-                _oafs_log(OAFS_LOG_OPS, "file_write append old/new=", 2, cur_lba, new_lba);
 
                 // Initialize and flush new_lba BEFORE linking old_tail.next_lba
                 _oafs_memzero(&disk.sector_buf[0], dev::DISK_SECTOR_SIZE);
@@ -1326,7 +1225,6 @@ code @at ? {
             *out_cursor = target;
         }
         if clamped != 0 {
-            _oafs_log(OAFS_LOG_OPS, "file_seek CLAMPED lba/cur=", 2, cur_lba, target);
             return OAFS_ERR_CLAMPED;
         }
         return bios::ERR_OK;
@@ -1372,7 +1270,6 @@ code @at ? {
             return bios::ERR_OK;
         }
 
-        _oafs_log(OAFS_LOG_OPS, "file_truncate lba/used=", 2, cur_lba, new_used);
         hdr.bytes_used = new_used;
         hdr.next_lba = 0;
 
@@ -1671,7 +1568,6 @@ code @at ? {
                             out_file.cursor = 0;
                             out_file.head_lba = new_lba;
                         }
-                        _oafs_log(OAFS_LOG_OPS, "dir_create OK head/slot=", 2, new_lba, target_slot);
                     }
                 }
             }
@@ -1731,7 +1627,6 @@ code @at ? {
             }
 
             if status >= 0 {
-                _oafs_log(OAFS_LOG_OPS, "dir_delete head/slot=", 2, target_head, slot_off);
                 rc = oafs_file_seek(dir_file, bitcast(i32, slot_off), OAFS_SEEK_SET, null);
                 if rc < 0 {
                     status = rc;
@@ -1845,7 +1740,6 @@ extra @at ? {
 
         while cur != 0 {
             if free_cnt >= max_hops || cur < data_lba || cur >= first_unch {
-                code::_oafs_log(OAFS_LOG_ERROR, "disk_stat_space CORRUPT lba=", 1, cur, 0);
                 return OAFS_ERR_CORRUPT;
             }
             let rc: i32 = code::_oafs_cache_read(disk, cur);

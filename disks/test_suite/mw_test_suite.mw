@@ -321,8 +321,6 @@ ram_bss @at app::end..bios::user_ram::end {
     @align 4
     @place th::bss
     @align 4
-    @place oafs::bss
-    @align 4
     @place sd_csd_test::bss
     @align 4
     @place rand_test::bss

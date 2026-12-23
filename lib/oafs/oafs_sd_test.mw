@@ -821,14 +821,13 @@ code @at ? {
         th::assert_eq_i32(oafs::oafs_dir_set_type(null, "a", 0),                  bios::ERR_INVALID_ARG, "P6 dir_set_type(NULL)");
         th::assert_eq_i32(oafs::oafs_dir_set_type(root_u, "a", 0),                bios::ERR_INVALID_ARG, "P6 dir_set_type(+1)");
 
-        // Invalid whence, negative len, NULL buf, reserved flags, log level
+        // Invalid whence, negative len, NULL buf, reserved flags
         th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, 3, null),               bios::ERR_INVALID_ARG, "P6 file_seek(whence=3)");
         th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 0x8000_0000),      bios::ERR_INVALID_ARG, "P6 file_read(len<0)");
         th::assert_eq_i32(oafs::oafs_file_read(file_a, null, 1),                  bios::ERR_INVALID_ARG, "P6 file_read(buf=NULL)");
         th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 0x8000_0000),     bios::ERR_INVALID_ARG, "P6 file_write(len<0)");
         th::assert_eq_i32(oafs::oafs_file_write(file_a, null, 1),                 bios::ERR_INVALID_ARG, "P6 file_write(buf=NULL)");
         th::assert_eq_i32(oafs::oafs_dir_create(root_file, null, "b", 0x04, 0),   bios::ERR_INVALID_ARG, "P6 dir_create(rsvd flag)");
-        th::assert_eq_i32(oafs::oafs_set_log_level(4),                            bios::ERR_INVALID_ARG, "P6 set_log_level(4)");
 
         // oafs_dir_move NULL & unaligned
         th::assert_eq_i32(oafs::oafs_dir_move(null, "a", root_file, "b"),         bios::ERR_INVALID_ARG, "P6 dir_move src NULL");
@@ -1120,8 +1119,6 @@ code @at ? {
     // Public Entry Point: run()
     // ========================================================================
     @fn run() {
-        th::assert_eq_i32(oafs::oafs_set_log_level(oafs::OAFS_LOG_ERROR), bios::ERR_OK, "oafs_set_log_level failed");
-
         init_all_canaries();
 
         test_phase1_volume();

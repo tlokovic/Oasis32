@@ -104,7 +104,6 @@ SUITES: tuple[SuiteSpec, ...] = (
         name="oafs",
         test_file="lib/oafs/oafs_unit_test.mw",
         deps=("lib/oafs/oafs.mw",),
-        dep_bss=("lib/oafs/oafs.mw",),
         dep_extra_code=(("lib/oafs/oafs.mw", "extra"),),
     ),
     SuiteSpec(
@@ -117,7 +116,6 @@ SUITES: tuple[SuiteSpec, ...] = (
             "lib/oafs/oafs.mw",
             "lib/dos/dos_util.mw",
         ),
-        dep_bss=("lib/oafs/oafs.mw",),
         dep_extra_code=(
             ("lib/oafs/oafs.mw", "extra"),
             ("lib/dos/dos_util.mw", "core"),

@@ -162,8 +162,6 @@ ram_bss @at app::end {
     @align 4
     @place main_bss
     @align 4
-    @place oafs::bss
-    @align 4
     @place con::bss
     @align 4
     @place pr::bss
