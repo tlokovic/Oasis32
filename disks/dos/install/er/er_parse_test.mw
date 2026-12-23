@@ -1,0 +1,122 @@
+// ============================================================================
+// Oasis32 `er` Error Browser (`er_parse.mw`) — Tier 1 RAM-Only Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `disks/dos/install/er/er_parse_test.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+str  @import "strings/strings.mw"
+th   @import "test_harness/src/test_harness.mw"
+erp  @import "er_parse.mw"
+
+bss @at ? @align 4 {
+    @static ut_lines: [erp::ErLine; 8]
+    ut_cmd {
+        @inst th::guarded_buf(132)
+    }
+}
+
+code @at ? @align 4 {
+    @fn run() {
+        // --------------------------------------------------------------------
+        // 1. `er_index_lines`: empty, LF, CRLF, no-trailing-LF, max_lines clamp
+        // --------------------------------------------------------------------
+        let buf1: *u8 = "abc\r\n\ndef\n";
+        let buf2: *u8 = "x\ny";
+
+        th::assert_eq_u32(
+            erp::er_index_lines(buf1, 0, &bss::ut_lines[0], 8),
+            0,
+            "er: idx empty",
+        );
+
+        th::assert_eq_u32(
+            erp::er_index_lines(buf1, 10, &bss::ut_lines[0], 8),
+            3,
+            "er: idx cnt 3",
+        );
+        th::assert_eq_u32(bss::ut_lines[0].off, 0, "er: idx l0 off");
+        th::assert_eq_u32(bss::ut_lines[0].len, 3, "er: idx l0 len");
+        th::assert_eq_u32(bss::ut_lines[1].off, 5, "er: idx l1 off");
+        th::assert_eq_u32(bss::ut_lines[1].len, 0, "er: idx l1 len");
+        th::assert_eq_u32(bss::ut_lines[2].off, 6, "er: idx l2 off");
+        th::assert_eq_u32(bss::ut_lines[2].len, 3, "er: idx l2 len");
+
+        th::assert_eq_u32(
+            erp::er_index_lines(buf2, 3, &bss::ut_lines[0], 1),
+            1,
+            "er: idx clamp",
+        );
+
+        // --------------------------------------------------------------------
+        // 2. `er_parse_loc`: valid & edge cases
+        // --------------------------------------------------------------------
+        let loc: erp::ErLoc;
+
+        // 2a. "ERROR: ERR_DOMAIN at /a/b/foo.ity:4" (len 35)
+        let s1: *u8 = "ERROR: ERR_DOMAIN at /a/b/foo.ity:4";
+        th::assert_eq_u32(erp::er_parse_loc(s1, 35, &loc), 4, "er: loc1 line");
+        th::assert_eq_u32(bitcast(u32, loc.path_ptr), bitcast(u32, s1 + 21), "er: loc1 ptr");
+        th::assert_eq_u32(loc.path_len, 12, "er: loc1 len");
+
+        // 2b. "  at /a/b/bar.ity:12" (len 20)
+        let s2: *u8 = "  at /a/b/bar.ity:12";
+        th::assert_eq_u32(erp::er_parse_loc(s2, 20, &loc), 12, "er: loc2 line");
+        th::assert_eq_u32(bitcast(u32, loc.path_ptr), bitcast(u32, s2 + 5), "er: loc2 ptr");
+        th::assert_eq_u32(loc.path_len, 12, "er: loc2 len");
+
+        // 2c. Start-of-line: "at foo.ity:1" (len 12)
+        let s3: *u8 = "at foo.ity:1";
+        th::assert_eq_u32(erp::er_parse_loc(s3, 12, &loc), 1, "er: loc3 line");
+        th::assert_eq_u32(bitcast(u32, loc.path_ptr), bitcast(u32, s3 + 3), "er: loc3 ptr");
+        th::assert_eq_u32(loc.path_len, 7, "er: loc3 len");
+
+        // 2d. Earlier "at " in message + space in path:
+        //     "bad at EOF at /my dir/a.ity:99" (len 30)
+        let s4: *u8 = "bad at EOF at /my dir/a.ity:99";
+        th::assert_eq_u32(erp::er_parse_loc(s4, 30, &loc), 99, "er: loc4 line");
+        th::assert_eq_u32(bitcast(u32, loc.path_ptr), bitcast(u32, s4 + 14), "er: loc4 ptr");
+        th::assert_eq_u32(loc.path_len, 13, "er: loc4 len");
+
+        // 2e. Negative cases: word-ending "cat", line 0, overflow, empty path, no match
+        th::assert_eq_u32(erp::er_parse_loc("cat /a/b.ity:4", 14, &loc), 0, "er: loc reject cat");
+        th::assert_eq_u32(erp::er_parse_loc("at foo.ity:0", 12, &loc), 0, "er: loc reject 0");
+        th::assert_eq_u32(erp::er_parse_loc("at foo.ity:4294967296", 21, &loc), 0, "er: loc reject ovf");
+        th::assert_eq_u32(erp::er_parse_loc("at :4", 5, &loc), 0, "er: loc reject nopath");
+        th::assert_eq_u32(erp::er_parse_loc("  ... (3 more frames)", 21, &loc), 0, "er: loc reject plain");
+
+        // --------------------------------------------------------------------
+        // 3. `er_format_ed_cmd`: normal, escaping, and 127-char / cap bounds
+        // --------------------------------------------------------------------
+        let cmd_buf: *u8 = bitcast(*u8, bss::ut_cmd::data);
+        th::test_canary_init(cmd_buf, 132);
+
+        // 3a. Normal
+        let rc: i32 = erp::er_format_ed_cmd(cmd_buf, 132, "/a/foo.ity", 10, 4);
+        th::assert_eq_i32(rc, 29, "er: fmt1 len");
+        th::assert_eq_u32(str::str_eq(cmd_buf, "ed --gotoline 4 \"/a/foo.ity\"\n"), 1, "er: fmt1 eq");
+
+        // 3b. Escaping quotes & backslash
+        rc = erp::er_format_ed_cmd(cmd_buf, 132, "a\"b\\c", 5, 7);
+        th::assert_eq_i32(rc, 26, "er: fmt2 len");
+        th::assert_eq_u32(str::str_eq(cmd_buf, "ed --gotoline 7 \"a\\\"b\\\\c\"\n"), 1, "er: fmt2 eq");
+
+        // 3c. Too small dst_cap rejected
+        rc = erp::er_format_ed_cmd(cmd_buf, 20, "/a/foo.ity", 10, 4);
+        th::assert_eq_i32(rc, bios::ERR_INVALID_ARG, "er: fmt small cap");
+
+        // 3d. Exceeding 127-char DOS cmdqueue limit rejected (115-char path -> >127)
+        let long_path: *u8 = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        rc = erp::er_format_ed_cmd(cmd_buf, 132, long_path, 115, 4);
+        th::assert_eq_i32(rc, bios::ERR_INVALID_ARG, "er: fmt >127 reject");
+
+        th::test_canary_check(cmd_buf, 132, "er: fmt canaries");
+        th::test_pass("Tier 1 (er/er_parse): line index, at file:line, cmd fmt");
+    }
+}
+
+@use code::run

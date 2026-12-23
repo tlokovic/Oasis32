@@ -133,6 +133,12 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("lib/stack/stack.mw", "lib/heap/heap.mw"),
         dep_bss=("lib/stack/stack.mw", "lib/heap/heap.mw"),
     ),
+    SuiteSpec(
+        name="er_parse",
+        test_file="disks/dos/install/er/er_parse_test.mw",
+        deps=("lib/strings/strings.mw", "disks/dos/install/er/er_parse.mw"),
+        include_dirs=("disks/dos/install/er",),
+    ),
 )
 
 

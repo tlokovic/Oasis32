@@ -1,0 +1,327 @@
+// ============================================================================
+// Oasis32 DOS Utility — `serialterm` (Fullscreen Scrollable Serial Terminal)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/serialterm` (DOS executable).
+// Coexists with `serialterm.S`. Strictly uses public BIOS + DOS ABIs.
+//
+// Usage:
+//   serialterm
+//
+// Disables the DOS split-pane GUI and renders directly into public Video RAM:
+//   - Rows 0..58 (59 rows): 80-column scrollable viewport backed by a 512-row
+//     pre-wrapped ring buffer in BSS (`PageUp`/`PageDown` scroll 29 rows with
+//     scroll-pinning when viewing history).
+//   - Row 59: Reverse-video status bar (`921600 8N1, no flow`, `[SCROLLED]`,
+//     `serialterm (ESC to exit)`).
+//   - Serial RX bytes are drained in batches before re-rendering so 921,600
+//     baud bursts never overrun the UART0 RX FIFO.
+//   - Keyboard press/repeat events translate to ASCII/CP437 and transmit via
+//     `bsys::serial_write` without local echo. `Esc` restores DOS GUI & exits.
+//
+// Reference: docs/helpfiles/serialterm.txt, docs/helpfiles/bios-serial.txt
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+keys @import "keycodes.mw"
+dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
+oaex @import "oaex.mw"
+
+@const ST_COLS            = dev::VIDEO_TEXT_COLS       // 80
+@const ST_VIEW_ROWS       = dev::VIDEO_TEXT_ROWS - 1   // 59 (rows 0..58)
+@const ST_STATUS_ROW      = dev::VIDEO_TEXT_ROWS - 1   // row 59
+@const ST_PAGE_STEP       = 29                         // half-screen PageUp/Down
+@const ST_SCROLLBACK_ROWS = 512                        // power of 2
+@const ST_SCROLLBACK_MASK = ST_SCROLLBACK_ROWS - 1
+@const ST_SCROLLBACK_SIZE = ST_SCROLLBACK_ROWS * ST_COLS
+@const CURSOR_BLINK_FRAMES = 30
+
+app_bss @at ? @align 4 {
+    @static sb_buf:     [u8; ST_SCROLLBACK_SIZE]
+    @static sb_total:   u32
+    @static sb_col:     u32
+    @static sb_scroll:  u32
+    @static cursor_vis: i32
+}
+
+main @at ? @align 4 {
+    @fn st_sb_clear_slot(slot: u32) {
+        let words: *u32 = bitcast(*u32, &app_bss::sb_buf[slot * ST_COLS]);
+        for let i: u32 = 0; i < ST_COLS / 4; i += 1 {
+            words[i] = 0;
+        }
+    }
+
+    @fn st_sb_init() {
+        let words: *u32 = bitcast(*u32, &app_bss::sb_buf[0]);
+        for let i: u32 = 0; i < ST_SCROLLBACK_SIZE / 4; i += 1 {
+            words[i] = 0;
+        }
+        app_bss::sb_total   = 1;
+        app_bss::sb_col     = 0;
+        app_bss::sb_scroll  = 0;
+        app_bss::cursor_vis = -1;   // force initial cursor sync
+    }
+
+    @fn st_sb_max_scroll() -> u32 {
+        let total: u32 = app_bss::sb_total;
+        if total > ST_SCROLLBACK_ROWS {
+            total = ST_SCROLLBACK_ROWS;
+        }
+        if total > ST_VIEW_ROWS {
+            return total - ST_VIEW_ROWS;
+        }
+        return 0;
+    }
+
+    @fn st_sb_newline() {
+        app_bss::sb_total += 1;
+        st_sb_clear_slot((app_bss::sb_total - 1) & ST_SCROLLBACK_MASK);
+        app_bss::sb_col = 0;
+
+        // Scroll-pinning: if viewing history, advance scroll & clamp
+        if app_bss::sb_scroll > 0 {
+            app_bss::sb_scroll += 1;
+            let max_s: u32 = st_sb_max_scroll();
+            if app_bss::sb_scroll > max_s {
+                app_bss::sb_scroll = max_s;
+            }
+        }
+    }
+
+    @fn st_sb_putc_raw(byte: u32) {
+        let ch: u8 = trunc(u8, byte & 0xFF);
+        if ch == '\n' {
+            st_sb_newline();
+            return;
+        }
+        if ch == '\r' {
+            app_bss::sb_col = 0;
+            return;
+        }
+        if ch == '\b' {
+            if app_bss::sb_col > 0 {
+                app_bss::sb_col -= 1;
+            }
+            return;
+        }
+        if ch == '\t' {
+            let next_col: u32 = (app_bss::sb_col + 8) & (0xFFFF_FFFF ^ 7);
+            if next_col > ST_COLS {
+                next_col = ST_COLS;
+            }
+            app_bss::sb_col = next_col;
+            return;
+        }
+
+        // Resolve pending wrap if col >= 80
+        if app_bss::sb_col >= ST_COLS {
+            st_sb_newline();
+        }
+        let slot: u32 = (app_bss::sb_total - 1) & ST_SCROLLBACK_MASK;
+        app_bss::sb_buf[slot * ST_COLS + app_bss::sb_col] = ch;
+        app_bss::sb_col += 1;
+    }
+
+    @fn st_render_status_bar() {
+        let row_off: u32 = ST_STATUS_ROW * ST_COLS;
+        let tbuf_w: *u32  = bitcast(*u32, &bios::memmap::vram::text_buf[row_off]);
+        let tattr_w: *u32 = bitcast(*u32, &bios::memmap::vram::text_attr[row_off]);
+        for let i: u32 = 0; i < ST_COLS / 4; i += 1 {
+            tbuf_w[i]  = 0x2020_2020;
+            tattr_w[i] = 0x0101_0101;
+        }
+
+        let left: *u8 = "921600 8N1, no flow";
+        for let i: u32 = 0; left[i] != 0; i += 1 {
+            bios::memmap::vram::text_buf[row_off + 1 + i] = left[i];
+        }
+
+        if app_bss::sb_scroll > 0 {
+            let sc: *u8 = "[SCROLLED]";
+            for let i: u32 = 0; sc[i] != 0; i += 1 {
+                bios::memmap::vram::text_buf[row_off + 35 + i] = sc[i];
+            }
+        }
+
+        let right: *u8 = "serialterm (ESC to exit)";
+        for let i: u32 = 0; right[i] != 0; i += 1 {
+            bios::memmap::vram::text_buf[row_off + 55 + i] = right[i];
+        }
+    }
+
+    @fn st_render_viewport() {
+        let total: u32 = app_bss::sb_total;
+        let stored: u32 = total;
+        if stored > ST_SCROLLBACK_ROWS {
+            stored = ST_SCROLLBACK_ROWS;
+        }
+
+        let dst_w: *u32 = bitcast(*u32, &bios::memmap::vram::text_buf[0]);
+        if stored <= ST_VIEW_ROWS {
+            // Case A: copy rows 0..stored-1, zero-fill remainder
+            for let r: u32 = 0; r < stored; r += 1 {
+                let src_w: *u32 = bitcast(*u32, &app_bss::sb_buf[r * ST_COLS]);
+                let base: u32 = r * (ST_COLS / 4);
+                for let w: u32 = 0; w < ST_COLS / 4; w += 1 {
+                    dst_w[base + w] = src_w[w];
+                }
+            }
+            let start_w: u32 = stored * (ST_COLS / 4);
+            let end_w: u32   = ST_VIEW_ROWS * (ST_COLS / 4);
+            for let w: u32 = start_w; w < end_w; w += 1 {
+                dst_w[w] = 0;
+            }
+        } else {
+            // Case B: top_row = (total - 59) - scroll
+            let top_row: u32 = (total - ST_VIEW_ROWS) - app_bss::sb_scroll;
+            for let r: u32 = 0; r < ST_VIEW_ROWS; r += 1 {
+                let slot: u32 = (top_row + r) & ST_SCROLLBACK_MASK;
+                let src_w: *u32 = bitcast(*u32, &app_bss::sb_buf[slot * ST_COLS]);
+                let base: u32 = r * (ST_COLS / 4);
+                for let w: u32 = 0; w < ST_COLS / 4; w += 1 {
+                    dst_w[base + w] = src_w[w];
+                }
+            }
+        }
+
+        // Show blinking cursor when scroll == 0; hide when scrolled up
+        if app_bss::sb_scroll == 0 {
+            if app_bss::cursor_vis != 1 {
+                app_bss::cursor_vis = 1;
+                bsys::text_set_cursor_state(1, CURSOR_BLINK_FRAMES);
+            }
+            let cx: u32 = app_bss::sb_col;
+            if cx > ST_COLS - 1 {
+                cx = ST_COLS - 1;
+            }
+            let cy: u32 = app_bss::sb_total - 1;
+            if cy > ST_VIEW_ROWS - 1 {
+                cy = ST_VIEW_ROWS - 1;
+            }
+            bsys::text_set_cursor_pos(cx, cy);
+        } else {
+            if app_bss::cursor_vis != 0 {
+                app_bss::cursor_vis = 0;
+                bsys::text_set_cursor_state(0, 0);
+            }
+        }
+    }
+
+    @fn st_scroll_up(lines: u32) {
+        let max_s: u32 = st_sb_max_scroll();
+        let next: u32 = app_bss::sb_scroll + lines;
+        if next > max_s {
+            next = max_s;
+        }
+        if next != app_bss::sb_scroll {
+            app_bss::sb_scroll = next;
+            st_render_status_bar();
+            st_render_viewport();
+        }
+    }
+
+    @fn st_scroll_down(lines: u32) {
+        if app_bss::sb_scroll == 0 {
+            return;
+        }
+        if lines >= app_bss::sb_scroll {
+            app_bss::sb_scroll = 0;
+        } else {
+            app_bss::sb_scroll -= lines;
+        }
+        st_render_status_bar();
+        st_render_viewport();
+    }
+
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        if argc != 1 {
+            dsys::console_puts("Usage: serialterm\n");
+            return 1;
+        }
+
+        dsys::set_gui_enabled(0);
+        bsys::text_clear();
+
+        st_sb_init();
+        st_render_status_bar();
+        st_render_viewport();
+
+        // Flush stale keyboard events (leave serial RX untouched)
+        bsys::keyboard_flush();
+
+        loop {
+            // 1. Drain all pending serial RX bytes into scrollback before rendering
+            let dirty: bool = false;
+            loop {
+                let b: i32 = bsys::serial_try_read();
+                if b < 0 {
+                    break;
+                }
+                st_sb_putc_raw(bitcast(u32, b));
+                dirty = true;
+            }
+            if dirty {
+                st_render_viewport();
+            }
+
+            // 2. Poll keyboard for press/repeat events
+            let ev: i32 = bsys::keyboard_try_read();
+            if ev < 0 {
+                continue;
+            }
+            let ev_u: u32 = bitcast(u32, ev);
+            if (ev_u & dev::KEY_EVENT_DOWN_BIT) == 0 {
+                continue;
+            }
+
+            let kc: u32   = ev_u & dev::KEY_EVENT_CODE_MASK;
+            let mods: u32 = (ev_u >> dev::KEY_EVENT_MOD_SHIFT) & 0xFF;
+
+            if kc == keys::KEY_ESC {
+                break;
+            } else if kc == keys::KEY_PAGEUP {
+                st_scroll_up(ST_PAGE_STEP);
+            } else if kc == keys::KEY_PAGEDOWN {
+                st_scroll_down(ST_PAGE_STEP);
+            } else if kc == keys::KEY_ENTER || kc == keys::KEY_KP_ENTER {
+                bsys::serial_write('\n');
+            } else if kc == keys::KEY_BACKSPACE {
+                bsys::serial_write('\b');
+            } else if kc == keys::KEY_TAB {
+                bsys::serial_write('\t');
+            } else {
+                let ascii: i32 = bsys::keyboard_keycode_to_ascii(kc, mods);
+                if ascii > 0 {
+                    bsys::serial_write(bitcast(u32, ascii));
+                }
+            }
+        }
+
+        dsys::set_gui_enabled(1);
+        return 0;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place bsys::code
+        @place dsys::code
+        @align 4
+    }
+    bss @align 4 {
+        @place app_bss
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "serialterm: need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_serialterm.oasis32-exe" exe

@@ -1,0 +1,470 @@
+// ============================================================================
+// Oasis32 DOS Utility — `er` (Interactive Error Browser)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/er` (DOS executable).
+// Coexists with `er.S`. Strictly uses public BIOS + DOS + OAFS ABIs.
+//
+// Usage:
+//   er
+//
+// Reads `/tmp/error`, displays it in a fullscreen 80x60 browser (rows 0..58
+// viewport with no line wrapping and the current line highlighted in reverse
+// video; row 59 reverse-video title bar), and lets the user navigate:
+//   - Up / Down           : Move selection 1 line (scrolls vertically)
+//   - Page Up / Page Down : Move selection 29 lines
+//   - Home / End          : Jump to first / last line
+//   - Left / Right        : Scroll horizontally 1 col (Shift: 8 cols)
+//   - Enter               : If selected line ends with `at <file>:<line>`,
+//                           enqueue `ed --gotoline <line> "<file>"` in
+//                           `/tmp/cmdqueue` and exit to DOS
+//   - Esc                 : Cancel and return to DOS
+//
+// Reference: docs/helpfiles/er.txt
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+keys @import "keycodes.mw"
+dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
+oaex @import "oaex.mw"
+oafs @import "oafs/oafs.mw"
+str  @import "strings/strings.mw"
+erp  @import "er_parse.mw"
+
+@const ER_COLS         = dev::VIDEO_TEXT_COLS   // 80
+@const ER_VIEW_ROWS    = 59                     // rows 0..58
+@const ER_STATUS_ROW   = 59                     // row 59
+@const ER_HALF_STEP    = 29
+@const ER_FILE_BUF_CAP = 32768                  // 32 KB max error log
+@const ER_MAX_LINES    = 1024                   // up to 1,024 indexed lines
+@const ER_CMD_BUF_CAP  = 132                    // 127 + '\n' + NUL + pad
+
+app_bss @at ? @align 4 {
+    @static disk:       oafs::OafsDisk
+    @static dir:        oafs::OafsFile
+    @static file:       oafs::OafsFile
+    @static line_count: u32
+    @static cur_line:   u32
+    @static top_line:   u32
+    @static hscroll:    u32
+    @static status_msg: *u8
+    @static cmd_buf:    [u8; ER_CMD_BUF_CAP]
+    @static lines:      [erp::ErLine; ER_MAX_LINES]
+    @static file_buf:   [u8; ER_FILE_BUF_CAP]
+}
+
+main @at ? @align 4 {
+    // Clamp `top_line` so `cur_line` is visible in [top_line, top_line + 59)
+    @fn er_ensure_visible() {
+        let cur: u32 = app_bss::cur_line;
+        let top: u32 = app_bss::top_line;
+        if cur < top {
+            app_bss::top_line = cur;
+        } else if cur >= top + ER_VIEW_ROWS {
+            app_bss::top_line = cur - (ER_VIEW_ROWS - 1);
+        }
+    }
+
+    // Redraw rows 0..58 (with reverse highlight on cur_line) & row 59 title bar
+    @fn er_render() {
+        let line_idx: u32 = app_bss::top_line;
+        let cur_line: u32 = app_bss::cur_line;
+        let line_cnt: u32 = app_bss::line_count;
+        let hscroll: u32  = app_bss::hscroll;
+
+        for let row: u32 = 0; row < ER_VIEW_ROWS; row += 1 {
+            let row_off: u32 = row * ER_COLS;
+            let attr: u8 = 0;
+            if line_idx == cur_line {
+                attr = dev::TEXT_ATTR_REVERSE;
+            }
+            for let c: u32 = 0; c < ER_COLS; c += 1 {
+                bios::memmap::vram::text_attr[row_off + c] = attr;
+            }
+
+            let col: u32 = 0;
+            if line_idx < line_cnt {
+                let loff: u32 = app_bss::lines[line_idx].off;
+                let llen: u32 = app_bss::lines[line_idx].len;
+                if hscroll < llen {
+                    let rem: u32 = llen - hscroll;
+                    let src_idx: u32 = loff + hscroll;
+                    while col < ER_COLS && rem > 0 {
+                        let ch: u8 = app_bss::file_buf[src_idx];
+                        if ch < 0x20 {
+                            if ch == '\t' {
+                                ch = 0x1A;
+                            } else if ch == '\r' {
+                                ch = 0x19;
+                            } else {
+                                ch = '?';
+                            }
+                        } else if ch == 0x7F {
+                            ch = '?';
+                        }
+                        bios::memmap::vram::text_buf[row_off + col] = ch;
+                        src_idx += 1;
+                        col += 1;
+                        rem -= 1;
+                    }
+                }
+            }
+
+            while col < ER_COLS {
+                bios::memmap::vram::text_buf[row_off + col] = ' ';
+                col += 1;
+            }
+            line_idx += 1;
+        }
+
+        // Render row 59 title bar (or transient status message)
+        let msg: *u8 = app_bss::status_msg;
+        if msg == null {
+            msg = " Error browser (enter to edit, ESC to cancel)";
+        }
+        let title_off: u32 = ER_STATUS_ROW * ER_COLS;
+        let col: u32 = 0;
+        while col < ER_COLS && msg[col] != 0 {
+            bios::memmap::vram::text_buf[title_off + col] = msg[col];
+            col += 1;
+        }
+        while col < ER_COLS {
+            bios::memmap::vram::text_buf[title_off + col] = ' ';
+            col += 1;
+        }
+    }
+
+    // Appends `app_bss::cmd_buf[0..cmd_len)` to `/tmp/cmdqueue`
+    @fn er_enqueue_cmd(cmd_len: u32) -> i32 {
+        let info: oafs::OafsInfo;
+        if oafs::oafs_file_open_root(&app_bss::disk, &app_bss::dir) < 0 {
+            return -1;
+        }
+
+        // Open or create /tmp
+        let rc: i32 = oafs::oafs_dir_open(&app_bss::dir, &app_bss::file, "tmp", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            if oafs::oafs_dir_create(
+                &app_bss::dir,
+                &app_bss::file,
+                "tmp",
+                oafs::OAFS_FLAG_DIR,
+                oafs::OAFS_TYPE_NONE,
+            ) < 0 {
+                return -1;
+            }
+        } else if rc < 0 || (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            return -1;
+        }
+        app_bss::dir.disk     = app_bss::file.disk;
+        app_bss::dir.cur_lba  = app_bss::file.cur_lba;
+        app_bss::dir.cursor   = app_bss::file.cursor;
+        app_bss::dir.head_lba = app_bss::file.head_lba;
+
+        // Open+seek-end or create /tmp/cmdqueue
+        rc = oafs::oafs_dir_open(&app_bss::dir, &app_bss::file, "cmdqueue", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            if oafs::oafs_dir_create(
+                &app_bss::dir,
+                &app_bss::file,
+                "cmdqueue",
+                0,
+                oafs::OAFS_TYPE_TEXT,
+            ) < 0 {
+                return -1;
+            }
+        } else if rc < 0 || (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            return -1;
+        } else {
+            if oafs::oafs_file_seek(&app_bss::file, 0, oafs::OAFS_SEEK_END, null) < 0 {
+                return -1;
+            }
+        }
+
+        if oafs::oafs_file_write(&app_bss::file, &app_bss::cmd_buf[0], cmd_len) < 0 {
+            return -1;
+        }
+        return 0;
+    }
+
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        // Zero BSS ([memmap::bss::start, memmap::bss::end))
+        let bss_p: *u32 = bitcast(*u32, memmap::bss::start);
+        let bss_end: *u32 = bitcast(*u32, memmap::bss::end);
+        while bss_p < bss_end {
+            *bss_p = 0;
+            bss_p = bss_p + 1;
+        }
+
+        // 1. Validate CLI arguments (no arguments accepted)
+        if argc != 1 {
+            dsys::console_puts("usage: er\n");
+            return 1;
+        }
+
+        // 2. Open user OasisFS volume and load `/tmp/error`
+        if oafs::oafs_disk_open(&app_bss::disk, dos::USER_FS_SUPER_LBA) < 0 {
+            dsys::console_puts("er: disk I/O error\n");
+            return 1;
+        }
+        if oafs::oafs_file_open_root(&app_bss::disk, &app_bss::dir) < 0 {
+            dsys::console_puts("er: disk I/O error\n");
+            return 1;
+        }
+
+        let info: oafs::OafsInfo;
+        let rc: i32 = oafs::oafs_dir_open(&app_bss::dir, &app_bss::file, "tmp", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            dsys::console_puts("er: /tmp/error not found\n");
+            return 1;
+        }
+        if rc < 0 {
+            dsys::console_puts("er: disk I/O error\n");
+            return 1;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            dsys::console_puts("er: /tmp/error not found\n");
+            return 1;
+        }
+        app_bss::dir.disk     = app_bss::file.disk;
+        app_bss::dir.cur_lba  = app_bss::file.cur_lba;
+        app_bss::dir.cursor   = app_bss::file.cursor;
+        app_bss::dir.head_lba = app_bss::file.head_lba;
+
+        rc = oafs::oafs_dir_open(&app_bss::dir, &app_bss::file, "error", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            dsys::console_puts("er: /tmp/error not found\n");
+            return 1;
+        }
+        if rc < 0 {
+            dsys::console_puts("er: disk I/O error\n");
+            return 1;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            dsys::console_puts("er: /tmp/error not found\n");
+            return 1;
+        }
+
+        let fsize: u32 = 0;
+        if oafs::oafs_file_stat(&app_bss::file, &fsize, null) < 0 {
+            dsys::console_puts("er: disk I/O error\n");
+            return 1;
+        }
+        if fsize == 0 {
+            dsys::console_puts("er: /tmp/error is empty\n");
+            return 1;
+        }
+
+        // Read up to ER_FILE_BUF_CAP bytes
+        let total: u32 = 0;
+        while total < ER_FILE_BUF_CAP {
+            let got: i32 = oafs::oafs_file_read(
+                &app_bss::file,
+                &app_bss::file_buf[total],
+                ER_FILE_BUF_CAP - total,
+            );
+            if got < 0 {
+                dsys::console_puts("er: disk I/O error\n");
+                return 1;
+            }
+            if got == 0 {
+                break;
+            }
+            total += bitcast(u32, got);
+        }
+        if total == 0 {
+            dsys::console_puts("er: /tmp/error is empty\n");
+            return 1;
+        }
+
+        let cnt: u32 = erp::er_index_lines(&app_bss::file_buf[0], total, &app_bss::lines[0], ER_MAX_LINES);
+        if cnt == 0 {
+            dsys::console_puts("er: /tmp/error is empty\n");
+            return 1;
+        }
+        app_bss::line_count = cnt;
+
+        // Auto-select first line matching `at <file>:<line>` (fallback: line 0)
+        let first_sel: u32 = 0;
+        for let i: u32 = 0; i < cnt; i += 1 {
+            if erp::er_parse_loc(
+                &app_bss::file_buf[app_bss::lines[i].off],
+                app_bss::lines[i].len,
+                null,
+            ) != 0 {
+                first_sel = i;
+                break;
+            }
+        }
+        app_bss::cur_line = first_sel;
+        er_ensure_visible();
+
+        // 3. Enter fullscreen 80x60 text mode
+        dsys::set_gui_enabled(0);
+
+        let fb: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
+        for let i: u32 = 0; i < dev::VIDEO_STRIDE_WORDS * dev::VIDEO_HEIGHT; i += 1 {
+            fb[i] = 0;
+        }
+        bsys::text_clear();
+        bsys::text_set_cursor_state(0, 0);
+
+        let title_off: u32 = ER_STATUS_ROW * ER_COLS;
+        for let c: u32 = 0; c < ER_COLS; c += 1 {
+            bios::memmap::vram::text_attr[title_off + c] = dev::TEXT_ATTR_REVERSE;
+        }
+
+        bsys::keyboard_flush();
+        er_render();
+
+        // 4. Interactive keyboard loop
+        loop {
+            let ev_u: u32 = bsys::keyboard_read();
+            if (ev_u & (dev::KEY_EVENT_DOWN_BIT | dev::KEY_EVENT_REPEAT_BIT)) == 0 {
+                continue;
+            }
+
+            let kc: u32   = ev_u & dev::KEY_EVENT_CODE_MASK;
+            let mods: u32 = (ev_u >> dev::KEY_EVENT_MOD_SHIFT) & 0xFF;
+
+            // Ignore pure modifier presses (0xE0..0xE7)
+            if kc >= keys::KEY_LCTRL {
+                continue;
+            }
+
+            let had_msg: bool = app_bss::status_msg != null;
+            app_bss::status_msg = null;
+
+            if kc == keys::KEY_ESC {
+                break;
+            }
+
+            let dirty: bool = had_msg;
+            if kc == keys::KEY_ENTER || kc == keys::KEY_KP_ENTER {
+                let idx: u32 = app_bss::cur_line;
+                let loc: erp::ErLoc;
+                if erp::er_parse_loc(
+                    &app_bss::file_buf[app_bss::lines[idx].off],
+                    app_bss::lines[idx].len,
+                    &loc,
+                ) != 0 {
+                    let clen: i32 = erp::er_format_ed_cmd(
+                        &app_bss::cmd_buf[0],
+                        ER_CMD_BUF_CAP,
+                        loc.path_ptr,
+                        loc.path_len,
+                        loc.line_num,
+                    );
+                    if clen < 0 {
+                        app_bss::status_msg = " Path too long for command queue (127-char limit)";
+                        dirty = true;
+                    } else if er_enqueue_cmd(bitcast(u32, clen)) < 0 {
+                        app_bss::status_msg = " Failed to write /tmp/cmdqueue";
+                        dirty = true;
+                    } else {
+                        break;
+                    }
+                }
+            } else if kc == keys::KEY_UP {
+                if app_bss::cur_line > 0 {
+                    app_bss::cur_line -= 1;
+                    er_ensure_visible();
+                    dirty = true;
+                }
+            } else if kc == keys::KEY_DOWN {
+                if app_bss::cur_line + 1 < app_bss::line_count {
+                    app_bss::cur_line += 1;
+                    er_ensure_visible();
+                    dirty = true;
+                }
+            } else if kc == keys::KEY_PAGEUP {
+                if app_bss::cur_line > 0 {
+                    if app_bss::cur_line < ER_HALF_STEP {
+                        app_bss::cur_line = 0;
+                    } else {
+                        app_bss::cur_line -= ER_HALF_STEP;
+                    }
+                    er_ensure_visible();
+                    dirty = true;
+                }
+            } else if kc == keys::KEY_PAGEDOWN {
+                let last: u32 = app_bss::line_count - 1;
+                if app_bss::cur_line < last {
+                    if app_bss::cur_line + ER_HALF_STEP > last {
+                        app_bss::cur_line = last;
+                    } else {
+                        app_bss::cur_line += ER_HALF_STEP;
+                    }
+                    er_ensure_visible();
+                    dirty = true;
+                }
+            } else if kc == keys::KEY_HOME {
+                if app_bss::cur_line > 0 {
+                    app_bss::cur_line = 0;
+                    er_ensure_visible();
+                    dirty = true;
+                }
+            } else if kc == keys::KEY_END {
+                let last: u32 = app_bss::line_count - 1;
+                if app_bss::cur_line != last {
+                    app_bss::cur_line = last;
+                    er_ensure_visible();
+                    dirty = true;
+                }
+            } else if kc == keys::KEY_LEFT {
+                if app_bss::hscroll > 0 {
+                    let step: u32 = 1;
+                    if (mods & (dev::KEY_MOD_LSHIFT | dev::KEY_MOD_RSHIFT)) != 0 {
+                        step = 8;
+                    }
+                    if app_bss::hscroll < step {
+                        app_bss::hscroll = 0;
+                    } else {
+                        app_bss::hscroll -= step;
+                    }
+                    dirty = true;
+                }
+            } else if kc == keys::KEY_RIGHT {
+                let step: u32 = 1;
+                if (mods & (dev::KEY_MOD_LSHIFT | dev::KEY_MOD_RSHIFT)) != 0 {
+                    step = 8;
+                }
+                app_bss::hscroll += step;
+                dirty = true;
+            }
+
+            if dirty {
+                er_render();
+            }
+        }
+
+        dsys::set_gui_enabled(1);
+        return 0;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place bsys::code
+        @place dsys::code
+        @place str::code
+        @place oafs::code
+        @place erp::code
+        @align 4
+    }
+    bss @align 4 {
+        @place app_bss
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "er: need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_er.oasis32-exe" exe

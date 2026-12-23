@@ -150,7 +150,7 @@ if (OASIS32_HAS_MIDWAY)
         "/dos/bin/df|${CMAKE_CURRENT_BINARY_DIR}/install/df/mw_df.oasis32-exe"
         "/dos/bin/dl|${CMAKE_CURRENT_BINARY_DIR}/install/dl/mw_dl.oasis32-exe"
         "/dos/bin/ed|$<TARGET_FILE_DIR:ed-oasis32-exe>/ed.oasis32-exe"
-        "/dos/bin/er|$<TARGET_FILE_DIR:er-oasis32-exe>/er.oasis32-exe"
+        "/dos/bin/er|${CMAKE_CURRENT_BINARY_DIR}/install/er/mw_er.oasis32-exe"
         "/dos/bin/font|${CMAKE_CURRENT_BINARY_DIR}/install/font/mw_font.oasis32-exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
         "/dos/bin/help|${CMAKE_CURRENT_BINARY_DIR}/install/help/mw_help.oasis32-exe"
@@ -161,7 +161,7 @@ if (OASIS32_HAS_MIDWAY)
         "/dos/bin/rm|${CMAKE_CURRENT_BINARY_DIR}/install/rm/mw_rm.oasis32-exe"
         "/dos/bin/rmdir|${CMAKE_CURRENT_BINARY_DIR}/install/rmdir/mw_rmdir.oasis32-exe"
         "/dos/bin/serialstat|${CMAKE_CURRENT_BINARY_DIR}/install/serialstat/mw_serialstat.oasis32-exe"
-        "/dos/bin/serialterm|$<TARGET_FILE_DIR:serialterm-oasis32-exe>/serialterm.oasis32-exe"
+        "/dos/bin/serialterm|${CMAKE_CURRENT_BINARY_DIR}/install/serialterm/mw_serialterm.oasis32-exe"
         "/dos/bin/touch|${CMAKE_CURRENT_BINARY_DIR}/install/touch/mw_touch.oasis32-exe"
         "/dos/bin/ul|${CMAKE_CURRENT_BINARY_DIR}/install/ul/mw_ul.oasis32-exe"
         "/dos/bin/unpack|${CMAKE_CURRENT_BINARY_DIR}/install/unpack/mw_unpack.oasis32-exe"
@@ -174,7 +174,7 @@ if (OASIS32_HAS_MIDWAY)
         mw_df-oasis32-exe
         mw_dl-oasis32-exe
         ed-oasis32-exe
-        er-oasis32-exe
+        mw_er-oasis32-exe
         mw_font-oasis32-exe
         fontedit-oasis32-exe
         mw_help-oasis32-exe
@@ -185,7 +185,7 @@ if (OASIS32_HAS_MIDWAY)
         mw_rm-oasis32-exe
         mw_rmdir-oasis32-exe
         mw_serialstat-oasis32-exe
-        serialterm-oasis32-exe
+        mw_serialterm-oasis32-exe
         mw_touch-oasis32-exe
         mw_ul-oasis32-exe
         mw_unpack-oasis32-exe

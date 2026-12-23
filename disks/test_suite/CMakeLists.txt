@@ -81,6 +81,7 @@ oasis32_add_midway_boot(mw_test_suite
     mw_test_suite.mw
     INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/internal/bios/src"
+        "${CMAKE_SOURCE_DIR}/disks/dos/install/er"
 )
 
 if (OASIS32_HAS_MIDWAY)
