@@ -59,7 +59,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // sys_set_os_ecall_handler(a0 = fn_ptr) -> a0 = ERR_OK or ERR_INVALID_ARG
     //   Accepts 0 (clear handler) or a 2-byte-aligned address in User SRAM
-    //   [user_ram::start, user_ram::end).
+    //   [memmap::user_ram::start, memmap::user_ram::end).
     // ------------------------------------------------------------------------
     @asm_fn sys_set_os_ecall_handler(handler: *void) -> i32 {
         beqz    a0, ok                  // 0 = unregister OS handler
@@ -67,12 +67,12 @@ code @at ? @align 4 {
         // Must be at least 2-byte aligned (RV32IMAC) and inside User SRAM
         andi    t0, a0, 1
         bnez    t0, inval
-        li      t0, user_ram::start
+        li      t0, memmap::user_ram::start
         bltu    a0, t0, inval
-        li      t0, (user_ram::end - 2)
+        li      t0, (memmap::user_ram::end - 2)
         bgtu    a0, t0, inval
     ok:
-        li      t0, dpram::misc_state::os_ecall_handler
+        li      t0, internal_memmap::dpram::misc_state::os_ecall_handler
         sw      a0, 0(t0)
         li      a0, ERR_OK
         ret

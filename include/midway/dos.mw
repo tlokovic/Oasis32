@@ -10,13 +10,17 @@
 // Reference: docs/helpfiles/dos-abi.txt, docs/helpfiles/exe-format.txt
 // ============================================================================
 
-// --- Transient Program Area (DOS Executable Memory Window) ---
-// Resident Oasis32 DOS occupies 64 KB at [0x2000_0000, 0x2000_FFFF].
-// Hosted DOS executables load at EXE_RAM_BASE (0x2001_0000) and share
-// the downward-growing user stack at EXE_RAM_END (0x2007_2000).
-@const EXE_RAM_BASE             = 0x2001_0000
-@const EXE_RAM_END              = 0x2007_2000
-@const EXE_RAM_SIZE             = EXE_RAM_END - EXE_RAM_BASE   // 392 KB
+bios @import "bios.mw"
+
+// --- Public Memory Map (Transient Program Area for DOS Executables) ---
+// Hosted DOS executables load inside `dos::memmap::tpa` with downward-growing
+// user stack starting at `tpa::end`.
+memmap {
+    tpa @at 0x2001_0000..bios::memmap::user_ram::end @align 16 {}
+}
+
+@assert memmap::tpa::size == 392 * 1024, "DOS TPA must be 392 KB"
+@assert (memmap::tpa::end & 15) == 0,    "DOS TPA stack top must be 16-byte aligned"
 
 // --- Fixed SD Card User Volume Start LBA ---
 @const USER_FS_SUPER_LBA        = 65536                        // User OasisFS volume (32 MiB)

@@ -27,7 +27,7 @@ oafs @import "oafs/oafs.mw"
 path @import "path/path.mw"
 str  @import "strings/strings.mw"
 
-// Transient scratch layout at `dos::EXE_RAM_BASE` (`0x2001_0000`) used during
+// Transient scratch layout at `dos::memmap::tpa::start` (`0x2001_0000`) used during
 // `format` and `reinstall` (when no DOS executable is running).
 @const INST_COPY_BUF_SIZE = 4096
 @const INST_MAX_DEPTH     = 16
@@ -121,10 +121,10 @@ code @at ? @align 4 {
     // Internal: dos_open_install_vol() -> bios::ERR_OK or < 0
     //   Opens and validates the read-only install `OasisFS` volume at
     //   `DOS_INSTALL_FS_SUPER_LBA` (128) into transient scratch RAM at
-    //   `dos::EXE_RAM_BASE` and enforces `sector_count <= 65408`.
+    //   `dos::memmap::tpa::start` and enforces `sector_count <= 65408`.
     // ========================================================================
     @fn dos_open_install_vol() -> i32 {
-        let sc: *InstScratch = u32_to_ptr(*InstScratch, dos::EXE_RAM_BASE);
+        let sc: *InstScratch = u32_to_ptr(*InstScratch, dos::memmap::tpa::start);
 
         let rc: i32 = oafs::oafs_disk_open(&sc.src_disk, defs::DOS_INSTALL_FS_SUPER_LBA);
         if rc == oafs::OAFS_ERR_NOT_OAFS {
@@ -158,7 +158,7 @@ code @at ? @align 4 {
     //   all other user files.
     // ========================================================================
     @fn dos_do_install_opened() -> i32 {
-        let sc: *InstScratch = u32_to_ptr(*InstScratch, dos::EXE_RAM_BASE);
+        let sc: *InstScratch = u32_to_ptr(*InstScratch, dos::memmap::tpa::start);
         pr::dos_busy_set_label("installing");
 
         let depth: u32 = 0;

@@ -90,7 +90,7 @@ code @at ? @align 4 {
 
     // ========================================================================
     // Public: dos_prompt_render()
-    //   Renders `<prompt_prefix><cmd_buf>` into `bios::vram::text_buf` rows
+    //   Renders `<prompt_prefix><cmd_buf>` into `bios::memmap::vram::text_buf` rows
     //   58..59 (zero-filling trailing cells) and updates the hardware cursor.
     // ========================================================================
     @fn dos_prompt_render() {
@@ -98,7 +98,7 @@ code @at ? @align 4 {
             return;
         }
 
-        let dst: *u8 = &bios::vram::text_buf[defs::DOS_PROMPT_ROW * defs::DOS_COLS];
+        let dst: *u8 = &bios::memmap::vram::text_buf[defs::DOS_PROMPT_ROW * defs::DOS_COLS];
         let cell: u32 = 0;
 
         // 1. Copy configurable prompt prefix
@@ -537,7 +537,7 @@ code @at ? @align 4 {
 
         let pos: u32 = bss::dos_busy_spin_pos;
         bss::dos_busy_prefix_buf[pos] = ch;
-        bios::vram::text_buf[defs::DOS_PROMPT_ROW * defs::DOS_COLS + pos] = ch;
+        bios::memmap::vram::text_buf[defs::DOS_PROMPT_ROW * defs::DOS_COLS + pos] = ch;
     }
 }
 

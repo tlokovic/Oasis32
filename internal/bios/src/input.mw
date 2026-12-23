@@ -4,7 +4,7 @@
 // Interrupt-driven driver (Core 0 Xh3irq IRQ 34 / UART1_IRQ) that parses
 // CH9350 State 2 0x57 0xAB frames (CH9350DS.PDF §7.2.3.3, pp. 9-11), strips
 // USB Boot Protocol state snapshots into clean press/release events and
-// screen-space mouse coordinates, and buffers them in dpram::hid_state
+// screen-space mouse coordinates, and buffers them in internal_memmap::dpram::hid_state
 // (0x50100200, 512 B in USB DPRAM, mapped by `@struct HidState`).
 //
 // High-level CH9350 parser, keyboard rollover/repeat logic, mouse clamping,
@@ -88,7 +88,7 @@ sys  @import "sys.mw"
     y:  u16,
 }
 
-// dpram::hid_state (0x50100200, 512 B) layout
+// internal_memmap::dpram::hid_state (0x50100200, 512 B) layout
 @struct HidState {
     parser_st:    u8,           // +0x00: CH9350 parser state (ST_SYNC1..ST_PAYLOAD)
     parser_cmd:   u8,           // +0x01: current frame command byte
@@ -130,8 +130,8 @@ code @at ? @align 4 {
     @asm_fn input_init() {
         // 1. Initialize default screen-space mouse cursor to center (320, 240) and
         //    default keyboard typematic repeat (500 ms delay, 50 ms rate).
-        //    (All other bytes in dpram::hid_state are already zeroed by boot.)
-        li      t0, dpram::hid_state::start
+        //    (All other bytes in internal_memmap::dpram::hid_state are already zeroed by boot.)
+        li      t0, internal_memmap::dpram::hid_state::start
         li      t1, MOUSE_INIT_X
         sh      t1, @offsetof(HidState, mouse_x)(t0)
         li      t1, MOUSE_INIT_Y
@@ -428,12 +428,12 @@ code @at ? @align 4 {
     // ========================================================================
     // input_uart1_irq_handler(): Called from trap_meip_entry (MIE=0, Bank 8 IRQ
     //   stack). Drains UART1 RX FIFO, parses CH9350 State 2 frames, and enqueues
-    //   decoded keyboard/mouse events into dpram::hid_state.
+    //   decoded keyboard/mouse events into internal_memmap::dpram::hid_state.
     // ========================================================================
     @fn input_uart1_irq_handler() {
         let fr: *u32 = u32_to_ptr(*u32, UART1_BASE + UART_FR_OFF);
         let dr: *u32 = u32_to_ptr(*u32, UART1_BASE + UART_DR_OFF);
-        let hs: *HidState = u32_to_ptr(*HidState, dpram::hid_state::start);
+        let hs: *HidState = u32_to_ptr(*HidState, internal_memmap::dpram::hid_state::start);
 
         while (*fr & UART_FR_RXFE_BIT) == 0 {
             let ch: u8 = trunc(u8, *dr & 0xFF);
@@ -506,7 +506,7 @@ code @at ? @align 4 {
         *intr = TIMER_ALARM0_BIT;
         let flush: u32 = *intr;
 
-        let hs: *HidState = u32_to_ptr(*HidState, dpram::hid_state::start);
+        let hs: *HidState = u32_to_ptr(*HidState, internal_memmap::dpram::hid_state::start);
         let rkey: u32 = zext(u32, hs.rpt_key);
         if rkey == 0 {
             return;
@@ -558,7 +558,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn input_kbd_try_read() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT    // Enter critical section
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     t1, @offsetof(HidState, kbd_head)(t0)
         lbu     t2, @offsetof(HidState, kbd_tail)(t0)
         beq     t1, t2, empty
@@ -613,7 +613,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn input_kbd_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     t1, @offsetof(HidState, kbd_head)(t0)
         sb      t1, @offsetof(HidState, kbd_tail)(t0)
         sb      zero, @offsetof(HidState, rpt_key)(t0)
@@ -634,14 +634,14 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     input_kbd_state: {
         // Validate [dst_ptr, dst_ptr + KEY_STATE_BUF_SIZE) inside Public RAM (User SRAM + Video RAM)
-        li      t0, user_ram::start
+        li      t0, memmap::user_ram::start
         bltu    a0, t0, inval
-        li      t0, (vram::end - KEY_STATE_BUF_SIZE)
+        li      t0, (memmap::vram::end - KEY_STATE_BUF_SIZE)
         bgtu    a0, t0, inval
         mv      t5, a0                          // t5 = dst_ptr
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     a0, @offsetof(HidState, kbd_count)(t0) // return count in a0
         lbu     a1, @offsetof(HidState, kbd_mods)(t0)  // return modifiers in a1
 
@@ -675,7 +675,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     input_mouse_pos_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     t1, @offsetof(HidState, mpos_head)(t0)
         lbu     t2, @offsetof(HidState, mpos_tail)(t0)
         beq     t1, t2, empty
@@ -730,7 +730,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn input_mouse_pos_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     t1, @offsetof(HidState, mpos_head)(t0)
         sb      t1, @offsetof(HidState, mpos_tail)(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
@@ -746,7 +746,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     input_mouse_btn_try_read: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     t1, @offsetof(HidState, mbtn_head)(t0)
         lbu     t2, @offsetof(HidState, mbtn_tail)(t0)
         beq     t1, t2, empty
@@ -798,7 +798,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn input_mouse_btn_flush() -> i32 {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     t1, @offsetof(HidState, mbtn_head)(t0)
         sb      t1, @offsetof(HidState, mbtn_tail)(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
@@ -812,7 +812,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     input_mouse_state: {
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lbu     a0, @offsetof(HidState, mouse_btns)(t0)
         lhu     a1, @offsetof(HidState, mouse_x)(t0)
         lhu     a2, @offsetof(HidState, mouse_y)(t0)
@@ -831,7 +831,7 @@ code @at ? @align 4 {
         bgeu    a1, t0, inval
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         sh      a0, @offsetof(HidState, mouse_x)(t0)
         sh      a1, @offsetof(HidState, mouse_y)(t0)
         andi    t6, t6, MSTATUS_MIE_BIT
@@ -854,7 +854,7 @@ code @at ? @align 4 {
         bgtu    a1, t0, inval
 
         csrrci  t6, mstatus, MSTATUS_MIE_BIT
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         sh      a0, @offsetof(HidState, rpt_delay_ms)(t0)
         sh      a1, @offsetof(HidState, rpt_rate_ms)(t0)
 
@@ -881,7 +881,7 @@ code @at ? @align 4 {
     // input_kbd_get_repeat() -> a0 = delay_ms (0..65535), a1 = rate_ms (0..65535)
     // ------------------------------------------------------------------------
     input_kbd_get_repeat: {
-        li      t0, dpram::hid_state::start
+        li      t0, internal_memmap::dpram::hid_state::start
         lhu     a0, @offsetof(HidState, rpt_delay_ms)(t0)
         lhu     a1, @offsetof(HidState, rpt_rate_ms)(t0)
         ret

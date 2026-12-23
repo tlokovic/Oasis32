@@ -9,7 +9,7 @@
 //        - Reads & validates the 32-byte boot header via `dos_validate_img_header`.
 //        - Streams the file to verify IEEE 802.3 CRC-32 so corrupt files return
 //          cleanly to the DOS prompt without vacating User SRAM.
-//        - Copies the relocated trampoline (`tramp @at bios::vram::sprite_pat`,
+//        - Copies the relocated trampoline (`tramp @at bios::memmap::vram::sprite_pat`,
 //          embedded in `app` via `@displace`) to `0x2007_E440`, executes
 //          `fence.i`, switches `sp = 0x2008_0000`, and jumps into VRAM.
 //        - Trampoline walks the `OasisFS` block chain directly into
@@ -45,7 +45,7 @@ du   @import "dos/dos_util.mw"
 
 @const DOS_TRAMP_BASE           = 0x2007_E440               // VIDEO_SPRITE_PAT_BASE
 @const DOS_TRAMP_SECTOR_BUF     = 0x2007_F400               // 512 B staging in SPRITE_PAT
-@const DOS_TRAMP_STACK_TOP      = bios::vram::end           // 0x2008_0000
+@const DOS_TRAMP_STACK_TOP      = bios::memmap::vram::end           // 0x2008_0000
 @const DOS_CRC32_POLY           = 0xEDB8_8320
 
 // OasisFS chained block header offsets (from OafsBlkHdr)
@@ -65,7 +65,7 @@ bss @at ? @align 4 {
 }
 
 // ============================================================================
-// Relocated VRAM Loader Trampoline (linked at `bios::vram::sprite_pat` =
+// Relocated VRAM Loader Trampoline (linked at `bios::memmap::vram::sprite_pat` =
 // `0x2007_E440`, embedded in resident `app` via `@displace` in `tramp_img`)
 // ============================================================================
 // Entry ABI:
@@ -91,7 +91,7 @@ tramp @at DOS_TRAMP_BASE {
         li      s7, oa32::BOOT_HEADER_SIZE  // s7 = skip (32 on block 0, 0 after)
 
         // Blank display layers during load so user sees clean black screen
-        li      t0, bios::vram::ctrl
+        li      t0, bios::memmap::vram::ctrl
         c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT | dev::VIDEO_CTRL_DISABLE_BITMAP_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT | dev::VIDEO_CTRL_DISABLE_TEXT_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT
         sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
 
@@ -208,23 +208,23 @@ tramp @at DOS_TRAMP_BASE {
         ecall
 
         // Zero FRAMEBUF (38,400 B)
-        li      t0, bios::vram::framebuf
-        li      t1, bios::vram::framebuf + @sizeof(bios::vram::framebuf)
+        li      t0, bios::memmap::vram::framebuf
+        li      t1, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
     zero_fb:
         sw      zero, 0(t0)
         c.addi  t0, 4
         bltu    t0, t1, zero_fb
 
         // Zero VIDEO_CTRL and SPRITE_OAM (0x2007_E380..0x2007_E43F)
-        li      t0, bios::vram::ctrl
-        li      t1, bios::vram::sprite_pat
+        li      t0, bios::memmap::vram::ctrl
+        li      t1, bios::memmap::vram::sprite_pat
     zero_ctrl:
         sw      zero, 0(t0)
         c.addi  t0, 4
         bltu    t0, t1, zero_ctrl
 
         // Restore default VIDEO_CTRL (LATCH_OAM = 1, all 4 layers enabled)
-        li      t0, bios::vram::ctrl
+        li      t0, bios::memmap::vram::ctrl
         c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT
         sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
 
@@ -234,7 +234,7 @@ tramp @at DOS_TRAMP_BASE {
 
         // Synchronize instruction fetch, set User SRAM stack, and jump
         fence.i
-        li      sp, bios::user_ram::end
+        li      sp, bios::memmap::user_ram::end
         c.jr    s2
 
         // Trampoline fatal error handler (User SRAM already overwritten)
@@ -256,7 +256,7 @@ tramp @at DOS_TRAMP_BASE {
         ecall
 
         // Re-enable display layers so error text is visible
-        li      t0, bios::vram::ctrl
+        li      t0, bios::memmap::vram::ctrl
         c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT
         sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
 
@@ -266,8 +266,8 @@ tramp @at DOS_TRAMP_BASE {
         li      a7, bios::TEXT_CLEAR
         ecall
 
-        li      t0, bios::vram::framebuf
-        li      t1, bios::vram::framebuf + @sizeof(bios::vram::framebuf)
+        li      t0, bios::memmap::vram::framebuf
+        li      t1, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
     fatal_fb:
         sw      zero, 0(t0)
         c.addi  t0, 4
@@ -315,7 +315,7 @@ tramp @at DOS_TRAMP_BASE {
     @align 4
 }
 
-@assert tramp::start == bios::vram::sprite_pat, "tramp must align with bios::vram::sprite_pat"
+@assert tramp::start == bios::memmap::vram::sprite_pat, "tramp must align with bios::memmap::vram::sprite_pat"
 @assert tramp::end <= DOS_TRAMP_SECTOR_BUF, "VRAM trampoline overlaps DOS_TRAMP_SECTOR_BUF"
 
 // Storage image of `tramp` inside resident DOS (`@place launch::tramp_img`)
@@ -338,7 +338,7 @@ code @at ? @align 4 {
     // ========================================================================
     // Internal: dos_jump_tramp(head_lba, load_addr, entry_addr, payload_size,
     //                          expected_crc32)
-    //   Copies the relocated trampoline image into `bios::vram::sprite_pat`,
+    //   Copies the relocated trampoline image into `bios::memmap::vram::sprite_pat`,
     //   executes `fence.i`, switches `sp` to `0x2008_0000`, and jumps into
     //   VRAM (point of no return).
     // ========================================================================
@@ -691,7 +691,7 @@ code @at ? @align 4 {
         if du::dos_argv_pack(
             &src_ptrs[0],
             argc,
-            bios::user_ram::end,
+            bios::memmap::user_ram::end,
             info.load_addr + info.payload_size,
             &argv_out
         ) < 0 {
@@ -748,21 +748,21 @@ code @at ? @align 4 {
 
         // Unconditionally clear FRAMEBUF, disable all sprites, and restore
         // default VIDEO_CTRL (preserving FONT_RAM for tools like `font`).
-        let fb_p: *u32 = bitcast(*u32, &bios::vram::framebuf[0]);
+        let fb_p: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
         let w: u32 = 0;
-        while w < (sizeof(bios::vram::framebuf) >> 2) {
+        while w < (sizeof(bios::memmap::vram::framebuf) >> 2) {
             fb_p[w] = 0;
             w += 1;
         }
 
-        let ctrl_p: *u32 = bitcast(*u32, &bios::vram::ctrl);
-        let ctrl_words: u32 = (sizeof(bios::VideoCtrl) + sizeof(bios::vram::sprite_oam)) >> 2;
+        let ctrl_p: *u32 = bitcast(*u32, &bios::memmap::vram::ctrl);
+        let ctrl_words: u32 = (sizeof(bios::VideoCtrl) + sizeof(bios::memmap::vram::sprite_oam)) >> 2;
         w = 0;
         while w < ctrl_words {
             ctrl_p[w] = 0;
             w += 1;
         }
-        bios::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
+        bios::memmap::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
 
         if con::bss::dos_ui_enabled == 0 {
             ui::dos_set_gui_enabled(1);

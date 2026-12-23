@@ -3,9 +3,9 @@
 // ============================================================================
 // Manages the 80x60 TEXT_BUF (0x2007BE00, 4,800 B), the parallel 80x60
 // TEXT_ATTR attribute buffer (0x2007D0C0, 4,800 B, bit 0 = reverse ^ 0xFF),
-// the current console attribute (dpram::video_sync::text_attr_cur), and the
+// the current console attribute (internal_memmap::dpram::video_sync::text_attr_cur), and the
 // BIOS-owned hardware text cursor state stored atomically in USB DPRAM
-// (dpram::video_sync::cursor_state):
+// (internal_memmap::dpram::video_sync::cursor_state):
 //   bits [7:0]   = col (0..79)
 //   bits [15:8]  = row (0..59)
 //   bits [23:16] = visible (0 = hidden, 1 = visible)
@@ -48,14 +48,14 @@ code @at ? @align 4 {
     //   to (0, 0), preserving visibility, blink rate, and current text attribute.
     // ------------------------------------------------------------------------
     @fn text_clear() -> i32 {
-        let p: *u32 = bitcast(*u32, vram::text_buf);
-        let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
+        let p: *u32 = bitcast(*u32, memmap::vram::text_buf);
+        let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(memmap::vram::text_attr) + sizeof(memmap::vram::text_attr));
         while p < end {
             *p = 0;
             p = p + 1;
         }
         // Clear col & row to (0, 0), preserving [blink:8 | vis:8]
-        dpram::video_sync::cursor_state = dpram::video_sync::cursor_state & 0xFFFF_0000;
+        internal_memmap::dpram::video_sync::cursor_state = internal_memmap::dpram::video_sync::cursor_state & 0xFFFF_0000;
         return ERR_OK;
     }
 
@@ -68,7 +68,7 @@ code @at ? @align 4 {
             return ERR_INVALID_ARG;
         }
         // Preserve [blink:8 | vis:8] while updating [row:8 | col:8]
-        dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
+        internal_memmap::dpram::video_sync::cursor_state = (internal_memmap::dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
         return ERR_OK;
     }
 
@@ -77,7 +77,7 @@ code @at ? @align 4 {
     //   Multi-register ABI return.
     // ------------------------------------------------------------------------
     text_get_cursor_pos: {
-        li      t0, dpram::video_sync::cursor_state
+        li      t0, internal_memmap::dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         andi    a0, t1, 0xFF
         srli    a1, t1, 8
@@ -99,7 +99,7 @@ code @at ? @align 4 {
         if visible != 0 {
             vis_bit = 1 << 16;
         }
-        dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0x0000_FFFF) | vis_bit | (glyph << 24);
+        internal_memmap::dpram::video_sync::cursor_state = (internal_memmap::dpram::video_sync::cursor_state & 0x0000_FFFF) | vis_bit | (glyph << 24);
         return ERR_OK;
     }
 
@@ -114,8 +114,8 @@ code @at ? @align 4 {
         }
         if lines >= VIDEO_TEXT_ROWS {
             // Full clear of both contiguous TEXT_BUF and TEXT_ATTR buffers
-            let p: *u32 = bitcast(*u32, vram::text_buf);
-            let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
+            let p: *u32 = bitcast(*u32, memmap::vram::text_buf);
+            let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(memmap::vram::text_attr) + sizeof(memmap::vram::text_attr));
             while p < end {
                 *p = 0;
                 p = p + 1;
@@ -125,11 +125,11 @@ code @at ? @align 4 {
 
         // Forward word copy in lockstep for TEXT_BUF and TEXT_ATTR (shift = lines * 80)
         let shift_bytes: u32 = lines * VIDEO_TEXT_COLS;
-        let ch_base: u32 = ptr_to_u32(vram::text_buf);
-        let at_base: u32 = ptr_to_u32(vram::text_attr);
+        let ch_base: u32 = ptr_to_u32(memmap::vram::text_buf);
+        let at_base: u32 = ptr_to_u32(memmap::vram::text_attr);
         let dst_ch: *u32 = u32_to_ptr(*u32, ch_base);
         let src_ch: *u32 = u32_to_ptr(*u32, ch_base + shift_bytes);
-        let end_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(vram::text_buf));
+        let end_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(memmap::vram::text_buf));
         let dst_at: *u32 = u32_to_ptr(*u32, at_base);
         let src_at: *u32 = u32_to_ptr(*u32, at_base + shift_bytes);
 
@@ -162,8 +162,8 @@ code @at ? @align 4 {
         }
         if lines >= VIDEO_TEXT_ROWS {
             // Full clear of both contiguous TEXT_BUF and TEXT_ATTR buffers
-            let p: *u32 = bitcast(*u32, vram::text_buf);
-            let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(vram::text_attr) + sizeof(vram::text_attr));
+            let p: *u32 = bitcast(*u32, memmap::vram::text_buf);
+            let end: *u32 = u32_to_ptr(*u32, ptr_to_u32(memmap::vram::text_attr) + sizeof(memmap::vram::text_attr));
             while p < end {
                 *p = 0;
                 p = p + 1;
@@ -173,13 +173,13 @@ code @at ? @align 4 {
 
         // Backward word copy in lockstep for TEXT_BUF and TEXT_ATTR (shift = lines * 80)
         let shift_bytes: u32 = lines * VIDEO_TEXT_COLS;
-        let ch_base: u32 = ptr_to_u32(vram::text_buf);
-        let at_base: u32 = ptr_to_u32(vram::text_attr);
+        let ch_base: u32 = ptr_to_u32(memmap::vram::text_buf);
+        let at_base: u32 = ptr_to_u32(memmap::vram::text_attr);
         let base_ch: *u32 = u32_to_ptr(*u32, ch_base);
-        let dst_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(vram::text_buf));
-        let src_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(vram::text_buf) - shift_bytes);
-        let dst_at: *u32 = u32_to_ptr(*u32, at_base + sizeof(vram::text_attr));
-        let src_at: *u32 = u32_to_ptr(*u32, at_base + sizeof(vram::text_attr) - shift_bytes);
+        let dst_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(memmap::vram::text_buf));
+        let src_ch: *u32 = u32_to_ptr(*u32, ch_base + sizeof(memmap::vram::text_buf) - shift_bytes);
+        let dst_at: *u32 = u32_to_ptr(*u32, at_base + sizeof(memmap::vram::text_attr));
+        let src_at: *u32 = u32_to_ptr(*u32, at_base + sizeof(memmap::vram::text_attr) - shift_bytes);
 
         while src_ch > base_ch {
             dst_ch = dst_ch - 1;
@@ -214,7 +214,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @fn text_putc(ch_in: u32) -> i32 {
         let ch: u8 = trunc(u8, ch_in);
-        let state: u32 = dpram::video_sync::cursor_state;
+        let state: u32 = internal_memmap::dpram::video_sync::cursor_state;
         let col: u32 = state & 0xFF;
         let row: u32 = (state >> 8) & 0xFF;
 
@@ -238,8 +238,8 @@ code @at ? @align 4 {
         } else {
             // Normal glyph write at TEXT_BUF[row * 80 + col] and attr at TEXT_ATTR[...]
             let idx: u32 = row * VIDEO_TEXT_COLS + col;
-            vram::text_buf[idx] = ch;
-            vram::text_attr[idx] = trunc(u8, dpram::video_sync::text_attr_cur);
+            memmap::vram::text_buf[idx] = ch;
+            memmap::vram::text_attr[idx] = trunc(u8, internal_memmap::dpram::video_sync::text_attr_cur);
 
             // Advance col; wrap to next line at col == 80
             col = col + 1;
@@ -254,7 +254,7 @@ code @at ? @align 4 {
         }
 
         // Commit updated (col, row), preserving [blink:8 | vis:8]
-        dpram::video_sync::cursor_state = (dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
+        internal_memmap::dpram::video_sync::cursor_state = (internal_memmap::dpram::video_sync::cursor_state & 0xFFFF_0000) | (row << 8) | col;
         return ERR_OK;
     }
 
@@ -265,8 +265,8 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @fn text_puts(s: *u8) -> i32 {
         let addr: u32 = ptr_to_u32(s);
-        let limit: u32 = vram::end;
-        if addr < user_ram::start || addr >= limit {
+        let limit: u32 = memmap::vram::end;
+        if addr < memmap::user_ram::start || addr >= limit {
             return ERR_INVALID_ARG;
         }
         let p: *u8 = s;
@@ -291,7 +291,7 @@ code @at ? @align 4 {
         if (attr & (0xFFFF_FFFF ^ TEXT_ATTR_REVERSE)) != 0 {
             return ERR_INVALID_ARG;
         }
-        dpram::video_sync::text_attr_cur = attr;
+        internal_memmap::dpram::video_sync::text_attr_cur = attr;
         return ERR_OK;
     }
 
@@ -299,7 +299,7 @@ code @at ? @align 4 {
     // text_get_attr() -> a0 = current text attribute byte (0 or 1)
     // ------------------------------------------------------------------------
     @fn text_get_attr() -> u32 {
-        return dpram::video_sync::text_attr_cur;
+        return internal_memmap::dpram::video_sync::text_attr_cur;
     }
 }
 

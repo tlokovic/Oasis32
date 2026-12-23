@@ -8,9 +8,9 @@
 //   - Core 1 (`core1_video_entry`): owns Scratchpad Bank 9 (0x20081000-1FFF),
 //     HSTX (GP12-GP19), and ping-pong DMA channels 0 & 1 (DREQ_HSTX = 52).
 //     Streams 640x480 @ 60 Hz DVI by copying each active scanline from
-//     vram::framebuf into the inactive Bank 9 ping-pong line buffer
-//     (scratch9::line_a / scratch9::line_b) while DMA streams the active
-//     line buffer to HSTX_FIFO. Increments dpram::video_sync::vsync_count once
+//     memmap::vram::framebuf into the inactive Bank 9 ping-pong line buffer
+//     (internal_memmap::scratch9::line_a / internal_memmap::scratch9::line_b) while DMA streams the active
+//     line buffer to HSTX_FIFO. Increments internal_memmap::dpram::video_sync::vsync_count once
 //     per frame at the start of VBLANK.
 //
 // Video Coprocessor Capabilities (Bitmap + Text/Attr + Sprites):
@@ -20,7 +20,7 @@
 //       3. TEXT_BUF / FONT_RAM (80x60 OR-composited 8x8 CP437 glyphs) +
 //          TEXT_ATTR per-cell reverse (^ 0xFF) + hardware cursor (^ 0xFF)
 //       4. In-front sprites (BEHIND_TEXT=0, OAM Slot 15 -> Slot 0)
-//   - VBLANK frame-latching of SPRITE_OAM into scratch9::oam_latch when
+//   - VBLANK frame-latching of SPRITE_OAM into internal_memmap::scratch9::oam_latch when
 //     VIDEO_CTRL.LATCH_OAM (bit 0) is set, or live beam-racing when clear.
 //
 // Primary References:
@@ -46,7 +46,7 @@ font @import "font.mw"
 @use ram::*
 
 // Scratchpad Bank 9 Core 1 HSTX DMA command lists & scanline state
-// (base = scratch9::cmd_list = 0x200810A0, 352 bytes available;
+// (base = internal_memmap::scratch9::cmd_list = 0x200810A0, 352 bytes available;
 // accessed via @offsetof(Core1State, ...) off s5).
 @struct Core1State {
     vblank_off:   [u32; 6],   // +0x00: 6 words (24 B)
@@ -64,7 +64,7 @@ font @import "font.mw"
 
 @assert @offsetof(Core1State, vblank_on) == 24,   "Core1State vblank_on layout mismatch"
 @assert @offsetof(Core1State, vactive_pre) == 48, "Core1State vactive_pre layout mismatch"
-@assert @sizeof(Core1State) <= 352,               "Core1State exceeds scratch9::cmd_list"
+@assert @sizeof(Core1State) <= 352,               "Core1State exceeds internal_memmap::scratch9::cmd_list"
 
 @const CMD_LIST_TOTAL_WORDS     = 19            // 76 bytes of Flash DMA cmd lists
 @const SPR_LIST_END             = 0xFF          // Sentinel terminating Bank 9 sprite lists
@@ -83,10 +83,10 @@ font @import "font.mw"
 code @at ? @align 4 {
     // ========================================================================
     // Core 0 Entry: video_init()
-    //   1. Zero-fills public FRAMEBUF (vram::framebuf, 38,400 bytes), loads
+    //   1. Zero-fills public FRAMEBUF (memmap::vram::framebuf, 38,400 bytes), loads
     //      default CP437 font, clears remaining VRAM, sets LATCH_OAM = 1.
     //   2. Launches Core 1 via the 6-word Boot ROM SIO FIFO protocol:
-    //        { 0, 0, 1, core1_trap_halt, scratch9::core1_stack::end, core1_video_entry }
+    //        { 0, 0, 1, core1_trap_halt, internal_memmap::scratch9::core1_stack::end, core1_video_entry }
     //   3. Waits for Core 1's CORE1_VIDEO_READY_TOKEN over the SIO FIFO.
     // ========================================================================
     @asm_fn video_init() {
@@ -98,26 +98,26 @@ code @at ? @align 4 {
         sw      s3, 12(sp)
 
         // 1. Clear 640x480 1 bpp public framebuffer to black (0x20072000..0x2007B5FF)
-        li      t0, vram::framebuf
-        li      t1, vram::framebuf + @sizeof(vram::framebuf)
+        li      t0, memmap::vram::framebuf
+        li      t1, memmap::vram::framebuf + @sizeof(memmap::vram::framebuf)
     clear_fb:
         sw      zero, 0(t0)
         addi    t0, t0, 4
         bltu    t0, t1, clear_fb
 
-        // 1b. Load default CP437 8x8 Flash font into vram::font_ram (2,048 B),
+        // 1b. Load default CP437 8x8 Flash font into memmap::vram::font_ram (2,048 B),
         //     clear TEXT_BUF, TEXT_ATTR, VIDEO_CTRL, SPRITE_OAM, and SPRITE_PAT,
         //     and enable default frame-latched OAM mode (VIDEO_CTRL.LATCH_OAM = 1).
         call    font::font_load_default
 
-        li      t0, vram::text_buf
-        li      t1, vram::end
+        li      t0, memmap::vram::text_buf
+        li      t1, memmap::vram::end
     clear_vram_rest:
         sw      zero, 0(t0)
         addi    t0, t0, 4
         bltu    t0, t1, clear_vram_rest
 
-        li      t0, vram::ctrl
+        li      t0, memmap::vram::ctrl
         li      t1, VIDEO_CTRL_LATCH_OAM_BIT
         sw      t1, @offsetof(VideoCtrl, flags)(t0)
 
@@ -190,7 +190,7 @@ code @at ? @align 4 {
     // video_frame_count() -> a0 = uint32_t monotonic VSYNC frame counter
     // ------------------------------------------------------------------------
     @asm_fn video_frame_count() -> u32 {
-        li      t0, dpram::video_sync::vsync_count
+        li      t0, internal_memmap::dpram::video_sync::vsync_count
         lw      a0, 0(t0)
         ret
     }
@@ -199,7 +199,7 @@ code @at ? @align 4 {
     // video_wait_vsync() -> a0 = uint32_t new VSYNC frame counter (blocks ~<=16.7ms)
     // ------------------------------------------------------------------------
     @asm_fn video_wait_vsync() -> u32 {
-        li      t0, dpram::video_sync::vsync_count
+        li      t0, internal_memmap::dpram::video_sync::vsync_count
         lw      t1, 0(t0)
     vsync_spin:
         lw      a0, 0(t0)
@@ -209,7 +209,7 @@ code @at ? @align 4 {
 
     // ========================================================================
     // Core 1 Entry: core1_video_entry()
-    //   Entered from RP2350 Boot ROM with sp = scratch9::core1_stack::end
+    //   Entered from RP2350 Boot ROM with sp = internal_memmap::scratch9::core1_stack::end
     //   (0x20082000) and mtvec = core1_trap_halt. Never returns.
     //
     // Register Allocation in Steady-State Scanline Loop (zero RAM state overhead):
@@ -217,20 +217,20 @@ code @at ? @align 4 {
     //   s1  = dma_pong_next                (0 = waiting on CH0, 1 = waiting on CH1)
     //   s2  = v_scanline                   (0..524; next scanline to queue)
     //   s3  = vactive_cmdlist_posted       (0 = queue prefix + compose line, 1 = queue pixels)
-    //   s4  = active_line_buf              (scratch9::line_a or scratch9::line_b)
-    //   s5  = scratch9::cmd_list           (0x200810A0: base of Bank 9 Core1State)
-    //   s6  = vram::framebuf               (0x20072000)
-    //   s7  = dpram::video_sync::vsync_count (0x50100500)
-    //   s8  = vram::font_ram               (0x2007B600)
-    //   s9  = vram::text_buf               (0x2007BE00)
-    //   s10 = active_oam_base              (scratch9::oam_latch or vram::sprite_oam)
-    //   s11 = vram::sprite_pat             (0x2007E440)
+    //   s4  = active_line_buf              (internal_memmap::scratch9::line_a or internal_memmap::scratch9::line_b)
+    //   s5  = internal_memmap::scratch9::cmd_list           (0x200810A0: base of Bank 9 Core1State)
+    //   s6  = memmap::vram::framebuf               (0x20072000)
+    //   s7  = internal_memmap::dpram::video_sync::vsync_count (0x50100500)
+    //   s8  = memmap::vram::font_ram               (0x2007B600)
+    //   s9  = memmap::vram::text_buf               (0x2007BE00)
+    //   s10 = active_oam_base              (internal_memmap::scratch9::oam_latch or memmap::vram::sprite_oam)
+    //   s11 = memmap::vram::sprite_pat             (0x2007E440)
     // ========================================================================
     core1_video_entry:
         // 1. Copy HSTX DMA command lists (19 words) from Flash into Bank 9 SRAM
-        //    (scratch9::cmd_list = 0x200810A0) so all DMA reads are 0-wait-state.
+        //    (internal_memmap::scratch9::cmd_list = 0x200810A0) so all DMA reads are 0-wait-state.
         la      t0, hstx_cmd_lists_flash
-        li      t1, scratch9::cmd_list
+        li      t1, internal_memmap::scratch9::cmd_list
         li      t2, CMD_LIST_TOTAL_WORDS
     copy_cmds:
         lw      t3, 0(t0)
@@ -294,7 +294,7 @@ code @at ? @align 4 {
         //    trigger CH0 BEFORE enabling HSTX so the HSTX FIFO is pre-filled with
         //    valid VBLANK sync symbols before the first TMDS clock edge leaves the pins.
         li      s0, DMA_BASE
-        li      s5, scratch9::cmd_list
+        li      s5, internal_memmap::scratch9::cmd_list
         addi    t1, s5, @offsetof(Core1State, vblank_off)
         li      t2, HSTX_FIFO_DATA
         li      t3, 6
@@ -316,8 +316,8 @@ code @at ? @align 4 {
         sw      t1, DMA_INTR_OFF(s0)
 
         // Zero Bank 9 latched OAM mirror (128 B) and terminate sprite lists
-        li      t0, scratch9::oam_latch
-        li      t1, scratch9::oam_latch + @sizeof(vram::sprite_oam)
+        li      t0, internal_memmap::scratch9::oam_latch
+        li      t1, internal_memmap::scratch9::oam_latch + @sizeof(memmap::vram::sprite_oam)
     zero_oam_latch:
         sw      zero, 0(t0)
         addi    t0, t0, 4
@@ -340,13 +340,13 @@ code @at ? @align 4 {
         li      s1, 0                       // dma_pong_next = 0 (CH0 finishes first)
         li      s2, 2                       // v_scanline = 2 (lines 0 & 1 pre-loaded)
         li      s3, 0                       // vactive_cmdlist_posted = 0
-        li      s4, scratch9::line_a        // First active line composes into LINE_A
-        li      s6, vram::framebuf
-        li      s7, dpram::video_sync::vsync_count
-        li      s8, vram::font_ram
-        li      s9, vram::text_buf
-        li      s10, scratch9::oam_latch
-        li      s11, vram::sprite_pat
+        li      s4, internal_memmap::scratch9::line_a        // First active line composes into LINE_A
+        li      s6, memmap::vram::framebuf
+        li      s7, internal_memmap::dpram::video_sync::vsync_count
+        li      s8, memmap::vram::font_ram
+        li      s9, memmap::vram::text_buf
+        li      s10, internal_memmap::scratch9::oam_latch
+        li      s11, memmap::vram::sprite_pat
 
         // Start Channel 0 (PING) via MULTI_CHAN_TRIGGER to prime HSTX FIFO
         li      t1, 0x1
@@ -468,7 +468,7 @@ code @at ? @align 4 {
         li      t3, VIDEO_STRIDE_BYTES
         mul     t1, t4, t3                      // row_off = text_row * 80
         add     a1, s9, t1                      // a1 = &TEXT_BUF[text_row * 80]
-        li      a6, vram::text_attr
+        li      a6, memmap::vram::text_attr
         add     a6, a6, t1                      // a6 = &TEXT_ATTR[text_row * 80]
         andi    t4, a5, 7                       // glyph_row = y & 7 (0..7)
         add     a2, s8, t4                      // a2 = &FONT_RAM[0 + (y & 7)]
@@ -546,7 +546,7 @@ code @at ? @align 4 {
         slli    t1, t1, 3
         add     t1, t1, a2                      // &FONT_RAM[ch * 8 + (y & 7)]
         lbu     t1, 0(t1)                       // glyph_byte
-        li      t3, vram::text_attr
+        li      t3, memmap::vram::text_attr
         add     t3, t3, t0
         lbu     t3, 0(t3)                       // attr = TEXT_ATTR[cell_idx]
         andi    t3, t3, TEXT_ATTR_REVERSE
@@ -575,7 +575,7 @@ code @at ? @align 4 {
         li      s3, 0                       // vactive_cmdlist_posted = 0
 
         // Swap Bank 9 ping-pong buffer: LINE_A (0x20081000) <-> LINE_B (0x20081050)
-        li      t2, (scratch9::line_a ^ scratch9::line_b)
+        li      t2, (internal_memmap::scratch9::line_a ^ internal_memmap::scratch9::line_b)
         xor     s4, s4, t2
 
         // Advance scanline; wrap 525 -> 0 (VSYNC count & OAM latch run in VBLANK!)
@@ -614,15 +614,15 @@ code @at ? @align 4 {
     // core1_vblank_latch_oam:
     //   Runs once per frame on VBLANK line 0 (4,000 idle cycles available).
     //   If VIDEO_CTRL.LATCH_OAM == 1, copies SPRITE_OAM (128 B) into Bank 9
-    //   (scratch9::oam_latch), sets s10 = scratch9::oam_latch, and builds the
+    //   (internal_memmap::scratch9::oam_latch), sets s10 = internal_memmap::scratch9::oam_latch, and builds the
     //   compact enabled-slot lists at Core1State.behind_list and front_list
     //   (in Slot 15 -> Slot 0 order). If LATCH_OAM == 0 (live beam-racing), sets
-    //   s10 = vram::sprite_oam and populates both lists with all 16 slots.
+    //   s10 = memmap::vram::sprite_oam and populates both lists with all 16 slots.
     // ------------------------------------------------------------------------
     core1_vblank_latch_oam:
         // Latch packed cursor state [blink:8 | vis:8 | row:8 | col:8] from USB DPRAM
         // and advance 60 Hz blink phase once per frame during VBLANK.
-        li      t0, dpram::video_sync::cursor_state
+        li      t0, internal_memmap::dpram::video_sync::cursor_state
         lw      t1, 0(t0)
         srli    t2, t1, 16
         andi    t2, t2, 0xFF                    // t2 = visible
@@ -669,23 +669,23 @@ code @at ? @align 4 {
 
     cursor_latch_done:
         // Latch VIDEO_CTRL flags once per frame during VBLANK (LATCH_OAM + layer disables)
-        li      t0, vram::ctrl
+        li      t0, memmap::vram::ctrl
         lw      t6, @offsetof(VideoCtrl, flags)(t0)
         sw      t6, @offsetof(Core1State, video_ctrl)(s5)
         andi    t1, t6, VIDEO_CTRL_LATCH_OAM_BIT
         beqz    t1, latch_live_mode
 
         // Frame-latched mode: copy 32 words SPRITE_OAM -> Bank 9 mirror
-        li      t0, vram::sprite_oam
-        li      t1, scratch9::oam_latch
-        li      t2, scratch9::oam_latch + @sizeof(vram::sprite_oam)
+        li      t0, memmap::vram::sprite_oam
+        li      t1, internal_memmap::scratch9::oam_latch
+        li      t2, internal_memmap::scratch9::oam_latch + @sizeof(memmap::vram::sprite_oam)
     latch_copy_oam:
         lw      t3, 0(t0)
         sw      t3, 0(t1)
         addi    t0, t0, 4
         addi    t1, t1, 4
         bltu    t1, t2, latch_copy_oam
-        li      s10, scratch9::oam_latch
+        li      s10, internal_memmap::scratch9::oam_latch
 
         // Partition enabled slots (15 -> 0) into behind_list & front_list
         addi    t0, s5, @offsetof(Core1State, behind_list) // behind write ptr
@@ -715,7 +715,7 @@ code @at ? @align 4 {
 
     latch_live_mode:
         // Dynamic / beam-racing mode: read live SPRITE_OAM, scan all 16 slots
-        li      s10, vram::sprite_oam
+        li      s10, memmap::vram::sprite_oam
         addi    t0, s5, @offsetof(Core1State, behind_list)
         addi    t1, s5, @offsetof(Core1State, front_list)
         li      t2, (SPRITE_OAM_COUNT - 1) * SPRITE_OAM_STRIDE
@@ -746,7 +746,7 @@ code @at ? @align 4 {
     // core1_draw_sprite_list(a0=y, a1=line_buf, a2=oam_base, a3=list_ptr):
     //   Walks the 0xFF-terminated Bank 9 slot-offset list (Slot 15 -> Slot 0).
     //   For each sprite covering scanline `y`, fetches its 16-bit pixel & mask
-    //   row from vram::sprite_pat (in s11), applies VFLIP/HFLIP, clips
+    //   row from memmap::vram::sprite_pat (in s11), applies VFLIP/HFLIP, clips
     //   horizontally to [0..639], and blends (OPAQUE / OR / XOR) into `line_buf`.
     //   Preserves s0-s11 and a5 (active_y).
     // ------------------------------------------------------------------------
@@ -956,10 +956,10 @@ code @at ? @align 4 {
         @u32 0
         @u32 1
         @u32 core1_trap_halt                // Core 1 mtvec (Direct mode)
-        @u32 scratch9::core1_stack::end     // Core 1 sp (0x20082000)
+        @u32 internal_memmap::scratch9::core1_stack::end     // Core 1 sp (0x20082000)
         @u32 core1_video_entry              // Core 1 entry PC
 
-    // HSTX DVI command lists (copied to scratch9::cmd_list in Bank 9 at boot).
+    // HSTX DVI command lists (copied to internal_memmap::scratch9::cmd_list in Bank 9 at boot).
     // TMDS control symbols (DVI 1.0 Table 3-5):
     //   00 = 0x354, 01 = 0x0AB, 10 = 0x154, 11 = 0x2AB
     hstx_cmd_lists_flash:

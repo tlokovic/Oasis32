@@ -244,9 +244,9 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @fn boot_copy_framebuf(src: *u32) {
         let s: *u32 = src;
-        let fb_base: u32 = ptr_to_u32(vram::framebuf);
+        let fb_base: u32 = ptr_to_u32(memmap::vram::framebuf);
         let dst: *u32 = u32_to_ptr(*u32, fb_base);
-        let end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(vram::framebuf));
+        let end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(memmap::vram::framebuf));
         while dst < end {
             *dst = *s;
             s = s + 1;
@@ -267,7 +267,7 @@ code @at ? @align 4 {
         boot_copy_framebuf(bitcast(*u32, bg::rodata::bios_boot_menu_bg_fb));
 
         // 2. Top 5 rows (y = 0..4) and bottom 5 rows (y = 475..479): all white
-        let fb_base: u32 = ptr_to_u32(vram::framebuf);
+        let fb_base: u32 = ptr_to_u32(memmap::vram::framebuf);
         let top: *u32 = u32_to_ptr(*u32, fb_base);
         let bot: *u32 = u32_to_ptr(*u32, fb_base + ((VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES));
         let words: u32 = BOOT_SPLASH_BORDER_PX * VIDEO_STRIDE_WORDS;
@@ -283,8 +283,8 @@ code @at ? @align 4 {
         let off: u32 = BOOT_SPLASH_BORDER_PX * VIDEO_STRIDE_BYTES;
         let end_off: u32 = (VIDEO_HEIGHT - BOOT_SPLASH_BORDER_PX) * VIDEO_STRIDE_BYTES;
         while off < end_off {
-            vram::framebuf[off] = vram::framebuf[off] | BOOT_SPLASH_BORDER_LEFT;
-            vram::framebuf[off + VIDEO_STRIDE_BYTES - 1] = vram::framebuf[off + VIDEO_STRIDE_BYTES - 1] | BOOT_SPLASH_BORDER_RIGHT;
+            memmap::vram::framebuf[off] = memmap::vram::framebuf[off] | BOOT_SPLASH_BORDER_LEFT;
+            memmap::vram::framebuf[off + VIDEO_STRIDE_BYTES - 1] = memmap::vram::framebuf[off + VIDEO_STRIDE_BYTES - 1] | BOOT_SPLASH_BORDER_RIGHT;
             off = off + VIDEO_STRIDE_BYTES;
         }
     }
@@ -294,9 +294,9 @@ code @at ? @align 4 {
     //   Zero-fills VIDEO_FRAMEBUF_BASE (38,400 bytes).
     // ------------------------------------------------------------------------
     @fn boot_clear_framebuf() {
-        let fb_base: u32 = ptr_to_u32(vram::framebuf);
+        let fb_base: u32 = ptr_to_u32(memmap::vram::framebuf);
         let dst: *u32 = u32_to_ptr(*u32, fb_base);
-        let end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(vram::framebuf));
+        let end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(memmap::vram::framebuf));
         while dst < end {
             *dst = 0;
             dst = dst + 1;

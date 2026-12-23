@@ -6,7 +6,7 @@
 // Boot ROM's 4 KB scan window (rp2350-datasheet.pdf §5.9.5, p. 390).
 //
 // Zero BIOS state lives in Main SRAM (0x20000000-0x2007FFFF):
-//   - Core 0 boot/IRQ stack lives in Scratchpad Bank 8 (scratch8::core0_stack)
+//   - Core 0 boot/IRQ stack lives in Scratchpad Bank 8 (internal_memmap::scratch8::core0_stack)
 //   - BIOS driver state lives in the 4 KB USB DPRAM (0x50100000-0x50100FFF)
 // ============================================================================
 
@@ -30,8 +30,8 @@ main    @import "main.mw"
 
 boot_entry @at ? {
     _start:
-        la      sp, scratch8::core0_stack::end  // Scratchpad Bank 8 foreground stack (0x20080C00)
-        li      t0, scratch8::core0_irq_stack::end
+        la      sp, internal_memmap::scratch8::core0_stack::end  // Scratchpad Bank 8 foreground stack (0x20080C00)
+        li      t0, internal_memmap::scratch8::core0_irq_stack::end
         csrw    mscratch, t0                    // Disjoint Bank 8 IRQ stack (0x20081000)
         j       code::bios_boot_init
 }
@@ -64,8 +64,8 @@ code @at ? @align 4 {
         bne     t2, t1, wait_resets
 
         // 3. Zero-initialize the 4 KB BIOS-private USB DPRAM (0x50100000-0x50100FFF)
-        li      t0, dpram::start
-        li      t1, dpram::end
+        li      t0, internal_memmap::dpram::start
+        li      t1, internal_memmap::dpram::end
     zero_dpram:
         sw      zero, 0(t0)
         addi    t0, t0, 4

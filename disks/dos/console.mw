@@ -3,7 +3,7 @@
 // ============================================================================
 // Manages the 200-row x 80-column pre-wrapped visual scrollback ring buffer
 // (16,000 bytes, character data only) and renders the 57 visible rows into
-// `bios::vram::text_buf`.
+// `bios::memmap::vram::text_buf`.
 //
 // Also hosts the shared `dos_ui_enabled` / `dos_enter_enabled` flags and
 // `dos_print_u32` / `dos_print_err` helpers so all higher DOS layers form a
@@ -135,7 +135,7 @@ code @at ? @align 4 {
 
     // ========================================================================
     // Public: dos_console_render()
-    //   Copies the 57 visible scrollback rows into `bios::vram::text_buf`
+    //   Copies the 57 visible scrollback rows into `bios::memmap::vram::text_buf`
     //   (rows 0..56) using 32-bit word stores.
     // ========================================================================
     @fn dos_console_render() {
@@ -145,7 +145,7 @@ code @at ? @align 4 {
             stored = defs::DOS_SCROLLBACK_ROWS;
         }
 
-        let dst: *u32 = bitcast(*u32, &bios::vram::text_buf[0]);
+        let dst: *u32 = bitcast(*u32, &bios::memmap::vram::text_buf[0]);
         let row_words: u32 = defs::DOS_COLS >> 2;
 
         if stored <= defs::DOS_CONSOLE_ROWS {

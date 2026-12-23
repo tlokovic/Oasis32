@@ -100,7 +100,7 @@ code @at ? @align 4 {
         }
 
         // 3. Read LBA 0 into USER_RAM_BASE
-        let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
+        let ram_base: *u8 = u32_to_ptr(*u8, memmap::user_ram::start);
         if bsys::disk_read(0, ram_base) < 0 {
             main::boot_splash_wait_min(splash_start);
             main::boot_clear_screen();
@@ -108,7 +108,7 @@ code @at ? @align 4 {
         }
 
         // 4. Check "OA32" magic first: non-bootable media goes to boot menu
-        let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
+        let hdr: *BootHeader = u32_to_ptr(*BootHeader, memmap::user_ram::start);
         if hdr.magic != BOOT_HEADER_MAGIC {
             main::boot_splash_print_msg("Non-bootable disk detected, going to boot menu...");
             main::boot_splash_wait_min(splash_start);
@@ -156,13 +156,13 @@ code @at ? @align 4 {
         }
 
         // Read LBA 0 into USER_RAM_BASE
-        let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
+        let ram_base: *u8 = u32_to_ptr(*u8, memmap::user_ram::start);
         if bsys::disk_read(0, ram_base) < 0 {
             boot_fatal_error("Disk read error.");
         }
 
         // Validate header and media capacity
-        let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
+        let hdr: *BootHeader = u32_to_ptr(*BootHeader, memmap::user_ram::start);
         let vh: u32 = boot_validate_header(hdr);
         if vh != HDR_OK {
             boot_fatal_header_err(vh);
@@ -186,7 +186,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @fn boot_sd_load_from_lba0(is_auto: bool, splash_start: u32) {
         // Snapshot validated header fields before moving data
-        let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
+        let hdr: *BootHeader = u32_to_ptr(*BootHeader, memmap::user_ram::start);
         let load_addr: u32 = hdr.load_addr;
         let entry_addr: u32 = hdr.entry_addr;
         let payload_sz: u32 = hdr.payload_size;
@@ -198,7 +198,7 @@ code @at ? @align 4 {
             first_copy = BOOT_HEADER_LBA0_PAYLOAD_MAX;
         }
         boot_memmove(
-            u32_to_ptr(*u8, user_ram::start + BOOT_HEADER_SIZE),
+            u32_to_ptr(*u8, memmap::user_ram::start + BOOT_HEADER_SIZE),
             u32_to_ptr(*u8, load_addr),
             first_copy
         );
@@ -208,12 +208,12 @@ code @at ? @align 4 {
         let lba: u32 = 1;
 
         while rem > 0 {
-            if dst_addr > (user_ram::end - DISK_SECTOR_SIZE) {
+            if dst_addr > (memmap::user_ram::end - DISK_SECTOR_SIZE) {
                 // Edge case: final partial sector sits in the top 511 bytes of User SRAM
                 // (dst_addr + 512 > USER_STACK_TOP). Stage via USER_RAM_BASE, preserving
                 // its contents on the Bank 8 BIOS stack if load_addr overlaps USER_RAM_BASE.
-                let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
-                if load_addr < (user_ram::start + DISK_SECTOR_SIZE) {
+                let ram_base: *u8 = u32_to_ptr(*u8, memmap::user_ram::start);
+                if load_addr < (memmap::user_ram::start + DISK_SECTOR_SIZE) {
                     let saved: [u8; 512];
                     boot_memmove(ram_base, saved, DISK_SECTOR_SIZE);
                     if bsys::disk_read(lba, ram_base) < 0 {
@@ -311,7 +311,7 @@ code @at ? @align 4 {
 
         let received: u32 = 0;
         let resident_size: u32 = 0;             // 0 until 32-byte header is validated
-        let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
+        let ram_base: *u8 = u32_to_ptr(*u8, memmap::user_ram::start);
 
         loop {
             let n_i: i32 = oaxf::boot_oaxf_next_chunk(&st, chunk);
@@ -337,7 +337,7 @@ code @at ? @align 4 {
                 }
 
                 // Validate 32-byte boot header at USER_RAM_BASE
-                let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
+                let hdr: *BootHeader = u32_to_ptr(*BootHeader, memmap::user_ram::start);
                 let vh: u32 = boot_validate_header(hdr);
                 if vh != HDR_OK {
                     oaxf::boot_oaxf_cancel();
@@ -377,7 +377,7 @@ code @at ? @align 4 {
             boot_fatal_error("OAXF transfer size does not match boot header payload_size.");
         }
 
-        let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
+        let hdr: *BootHeader = u32_to_ptr(*BootHeader, memmap::user_ram::start);
         let load_addr: u32 = hdr.load_addr;
         let entry_addr: u32 = hdr.entry_addr;
         let payload_sz: u32 = hdr.payload_size;
@@ -433,7 +433,7 @@ code @at ? @align 4 {
         let total_size: u32 = bitcast(u32, total_i);
         boot_dvi_puts("  Receiving...\n");
 
-        let ram_base: *u8 = u32_to_ptr(*u8, user_ram::start);
+        let ram_base: *u8 = u32_to_ptr(*u8, memmap::user_ram::start);
         let received: u32 = 0;
         let resident_size: u32 = 0;             // 0 until 32-byte header is validated
         let straddle_off: u32 = 0;
@@ -467,7 +467,7 @@ code @at ? @align 4 {
                 }
 
                 // Validate 32-byte boot header
-                let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
+                let hdr: *BootHeader = u32_to_ptr(*BootHeader, memmap::user_ram::start);
                 let vh: u32 = boot_validate_header(hdr);
                 if vh != HDR_OK {
                     oaxf::boot_oaxf_cancel();
@@ -501,7 +501,7 @@ code @at ? @align 4 {
         }
 
         // Phase B: Verify IEEE CRC-32 BEFORE touching SD card
-        let hdr: *BootHeader = u32_to_ptr(*BootHeader, user_ram::start);
+        let hdr: *BootHeader = u32_to_ptr(*BootHeader, memmap::user_ram::start);
         let exp_crc: u32 = hdr.crc32;
         let got_crc: u32 = boot_crc32(ram_base + BOOT_HEADER_SIZE, hdr.payload_size);
         if got_crc != exp_crc {
@@ -623,15 +623,15 @@ code @at ? @align 4 {
         // 3. load_addr in [USER_RAM_BASE, USER_STACK_TOP) and
         //    payload_size <= USER_STACK_TOP - load_addr (overflow-safe)
         let load_addr: u32 = hdr.load_addr;
-        if load_addr < user_ram::start || load_addr >= user_ram::end {
+        if load_addr < memmap::user_ram::start || load_addr >= memmap::user_ram::end {
             return HDR_ERR_LOAD_RANGE;
         }
-        if payload_sz > (user_ram::end - load_addr) {
+        if payload_sz > (memmap::user_ram::end - load_addr) {
             return HDR_ERR_LOAD_RANGE;
         }
         // 4. entry_addr in [USER_RAM_BASE, USER_STACK_TOP) and 2-byte aligned
         let entry_addr: u32 = hdr.entry_addr;
-        if entry_addr < user_ram::start || entry_addr >= user_ram::end || (entry_addr & 1) != 0 {
+        if entry_addr < memmap::user_ram::start || entry_addr >= memmap::user_ram::end || (entry_addr & 1) != 0 {
             return HDR_ERR_ENTRY_ADDR;
         }
         return HDR_OK;
@@ -737,7 +737,7 @@ code @at ? @align 4 {
     // Synchronize instruction stream, set User SRAM stack, and jump
     @asm_fn _boot_jump(entry_addr: u32) {
         fence.i
-        li      sp, user_ram::end
+        li      sp, memmap::user_ram::end
         jr      a0
     }
 
@@ -770,22 +770,22 @@ code @at ? @align 4 {
         bsys::text_set_attr(TEXT_ATTR_NORMAL);
         bsys::text_clear();
 
-        let fb_base: u32 = ptr_to_u32(vram::framebuf);
+        let fb_base: u32 = ptr_to_u32(memmap::vram::framebuf);
         let fb: *u32 = u32_to_ptr(*u32, fb_base);
-        let fb_end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(vram::framebuf));
+        let fb_end: *u32 = u32_to_ptr(*u32, fb_base + sizeof(memmap::vram::framebuf));
         while fb < fb_end {
             *fb = 0;
             fb = fb + 1;
         }
 
-        let ctrl: *u32 = bitcast(*u32, &vram::ctrl);
-        let vram_end: *u32 = u32_to_ptr(*u32, vram::end);
+        let ctrl: *u32 = bitcast(*u32, &memmap::vram::ctrl);
+        let vram_end: *u32 = u32_to_ptr(*u32, memmap::vram::end);
         while ctrl < vram_end {
             *ctrl = 0;
             ctrl = ctrl + 1;
         }
 
-        vram::ctrl.flags = VIDEO_CTRL_LATCH_OAM_BIT;
+        memmap::vram::ctrl.flags = VIDEO_CTRL_LATCH_OAM_BIT;
 
         bsys::video_reset_font();
 

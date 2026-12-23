@@ -335,7 +335,7 @@ code @at ? @align 4 {
         j       ecall_return
 
     ecall_os_extension:
-        li      t0, dpram::misc_state::os_ecall_handler
+        li      t0, internal_memmap::dpram::misc_state::os_ecall_handler
         lw      t0, 0(t0)
         beqz    t0, os_ext_unreg
         jalr    ra, t0, 0
@@ -359,7 +359,7 @@ code @at ? @align 4 {
     // ========================================================================
     trap_fault: {
         // Switch to known-good Bank 8 BIOS stack in case faulting sp is corrupt
-        li      sp, scratch8::core0_irq_stack::end
+        li      sp, internal_memmap::scratch8::core0_irq_stack::end
         csrr    s0, mcause
         csrr    s1, mepc
         csrr    s2, mtval

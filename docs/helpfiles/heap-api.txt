@@ -71,4 +71,4 @@ FUNCTIONS
 
 SEE ALSO
 --------
-  `help stack-api`, `help memmap`, `help midway-plus`
+  `help stack-api`, `help memmap`, `help dos-abi`

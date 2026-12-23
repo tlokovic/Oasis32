@@ -50,9 +50,9 @@ main @at ? {
     //   2. Jump to `dos_main`
     // ========================================================================
     entry:
-        li      sp, dos::EXE_RAM_BASE
-        la      t0, ram_bss::start
-        la      t1, ram_bss::end
+        li      sp, memmap::stack::end
+        la      t0, memmap::bss::start
+        la      t1, memmap::bss::end
     bss_zero:
         bgeu    t0, t1, bss_done
         sw      zero, 0(t0)
@@ -124,42 +124,48 @@ main @at ? {
 }
 
 // ============================================================================
-// Resident DOS Memory Layout (64 KB ceiling: 0x2000_0000..0x2001_0000)
+// Resident DOS Memory Map (64 KB ceiling: 0x2000_0000..0x2001_0000)
 // ============================================================================
-app @at bios::user_ram::start {
-    @place main
-    @place bsys::code
-    @place str::code
-    @place path::code
-    @place oafs::code
-    @place du::core
-    @place con::code
-    @place pr::code
-    @place ui::code
-    @place dsk::code
-    @place lch::code
-    @place lch::tramp_img
-    @place cmd::code
-    @place sys::code
-    @align 4
+memmap @at bios::memmap::user_ram::start..dos::memmap::tpa::start {
+    // Emitted resident payload (code + rodata + relocated VRAM trampoline)
+    app {
+        @place main
+        @place bsys::code
+        @place str::code
+        @place path::code
+        @place oafs::code
+        @place du::core
+        @place con::code
+        @place pr::code
+        @place ui::code
+        @place dsk::code
+        @place lch::code
+        @place lch::tramp_img
+        @place cmd::code
+        @place sys::code
+        @align 4
+    }
+
+    // Virtual BSS region immediately following emitted payload (zeroed at startup)
+    bss @align 4 {
+        @place main_bss
+        @place con::bss
+        @place pr::bss
+        @place ui::bss
+        @place dsk::bss
+        @place lch::bss
+        @place sys::bss
+        @align 4
+    }
+
+    // Resident OS stack (grows downward from memmap::stack::end == 0x2001_0000)
+    stack @at ..dos::memmap::tpa::start {}
 }
 
-// Virtual BSS region immediately following emitted payload (zeroed at startup)
-ram_bss @at app::end {
-    @place main_bss
-    @place con::bss
-    @place pr::bss
-    @place ui::bss
-    @place dsk::bss
-    @place lch::bss
-    @place sys::bss
-    @align 4
-}
-
-@assert ram_bss::end + defs::DOS_MIN_STACK_SIZE <= dos::EXE_RAM_BASE, "Oasis32 DOS exceeded 64 KB resident RAM ceiling (< 4 KB stack headroom)"
+@assert memmap::stack::size >= defs::DOS_MIN_STACK_SIZE, "Oasis32 DOS exceeded 64 KB resident RAM ceiling (< 4 KB stack headroom)"
 
 boot @at 0 {
-    @inst oa32::boot_file(app, main::entry)
+    @inst oa32::boot_file(memmap::app, main::entry)
 }
 
 @output "mw_dos_kernel.oasis32-boot" boot

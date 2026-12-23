@@ -52,32 +52,34 @@
 @assert @sizeof(SpritePat) == 64,   "SpritePat must be 64 bytes"
 @assert @sizeof(SerialStats) == 24, "SerialStats must be 24 bytes"
 
-// --- Contiguous User SRAM (456 KB = 466,944 bytes: 0x2000_0000..0x2007_2000) ---
-// User programs (disk images) are loaded and executed inside this window.
-// `user_ram::start` = load base, `user_ram::end` = stack top (16-byte aligned
-// per the RISC-V ILP32 psABI, growing downward into User SRAM),
-// `user_ram::size` = 456 KB.
-user_ram @at 0x2000_0000..0x2007_2000 {}
+// --- Public Memory Map ---
+memmap {
+    // Contiguous User SRAM; user_ram::end is the initial empty stack top
+    // (16-byte aligned per RV32 ILP32 psABI, growing downward).
+    user_ram @at 0x2000_0000..0x2007_2000 @align 16 {}
 
-// --- Public Video Memory Block (56 KB = 57,344 bytes: 0x2007_2000..0x2008_0000) ---
-// Directly readable/writable by user programs; continuously scanned and
-// composited by the Video Coprocessor (no mode switching).
-vram @at 0x2007_2000..0x2008_0000 {
-    // 640x480 @ 1 bpp monochrome framebuffer (80 bytes/scanline x 480 lines = 38,400 B / 0x9600)
-    @static framebuf:   [u8; 38400]
-    // 256 glyphs x 8 bytes, glyph-major: FONT_RAM[ch * 8 + row] (glyph 0 = empty; 2,048 B / 0x0800)
-    @static font_ram:   [u8; 2048]
-    // 80x60 character overlay grid: TEXT_BUF[row * 80 + col] (OR-composited; 4,800 B / 0x12C0)
-    @static text_buf:   [u8; 4800]
-    // 80x60 per-cell text attributes: TEXT_ATTR[row * 80 + col] (bit 0 = reverse; 4,800 B / 0x12C0)
-    @static text_attr:  [u8; 4800]
-    // Public video control/status block (LATCH_OAM, future scroll/cursor fields; 64 B / 0x0040)
-    @static ctrl:       VideoCtrl
-    // 16 simultaneous hardware sprite slots (8 bytes each; slot 0 = mouse cursor; 128 B / 0x0080)
-    @static sprite_oam: [SpriteOam; 16]
-    // 111 masked 16x16 2-plane sprite patterns (64 bytes each: 32 B px + 32 B mask; 7,104 B / 0x1BC0)
-    @static sprite_pat: [SpritePat; 111]
+    // Public Video Memory Block, continuously scanned by the Video Coprocessor.
+    vram @at 0x2007_2000..0x2008_0000 @align 16 {
+        // 640x480 @ 1 bpp monochrome framebuffer (80 B/line x 480)
+        @static framebuf:   [u8; 38400]
+        // 256 glyphs x 8 bytes, glyph-major: FONT_RAM[ch * 8 + row]
+        @static font_ram:   [u8; 2048]
+        // 80x60 character overlay grid: TEXT_BUF[row * 80 + col]
+        @static text_buf:   [u8; 4800]
+        // 80x60 per-cell text attributes: TEXT_ATTR[row * 80 + col]
+        @static text_attr:  [u8; 4800]
+        // Public video control/status block (LATCH_OAM, layer disables)
+        @static ctrl:       VideoCtrl
+        // 16 simultaneous hardware sprite slots (slot 0 = mouse cursor)
+        @static sprite_oam: [SpriteOam; 16]
+        // 111 masked 16x16 2-plane sprite patterns (32 B px + 32 B mask each)
+        @static sprite_pat: [SpritePat; 111]
+    }
 }
+
+@assert memmap::user_ram::size == 456 * 1024, "User SRAM must be 456 KB"
+@assert (memmap::user_ram::end & 15) == 0,    "Initial stack top must be 16-byte aligned"
+@assert memmap::vram::size == 56 * 1024,      "Public VRAM must be 56 KB"
 
 // --- Service ID Partitions ---
 // Subsystem Service ID blocks are partitioned into 16 IDs per subsystem

@@ -187,7 +187,7 @@ code @at ? @align 4 {
                 return BOOT_OAXF_ERR_RETRIES;
             }
             // Record BIOS OAXF retry in USB DPRAM
-            dpram::uart0_state::oaxf_retry = dpram::uart0_state::oaxf_retry + 1;
+            internal_memmap::dpram::uart0_state::oaxf_retry = internal_memmap::dpram::uart0_state::oaxf_retry + 1;
 
             _bios_oaxf_drain_idle();
             _bios_oaxf_tx_byte(OAXF_CTRL_RETRY);
@@ -254,7 +254,7 @@ code @at ? @align 4 {
                 return BOOT_OAXF_ERR_RETRIES;
             }
             // Record BIOS OAXF retry in USB DPRAM
-            dpram::uart0_state::oaxf_retry = dpram::uart0_state::oaxf_retry + 1;
+            internal_memmap::dpram::uart0_state::oaxf_retry = internal_memmap::dpram::uart0_state::oaxf_retry + 1;
 
             _bios_oaxf_drain_idle();
             _bios_oaxf_tx_byte(OAXF_CTRL_RETRY);

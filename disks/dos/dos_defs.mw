@@ -90,16 +90,25 @@ dos  @import "dos.mw"
 @const DOS_ARG_BUF_SIZE             = 128
 
 // ----------------------------------------------------------------------------
-// Transient TPA Scratch Addresses (used only when no DOS executable is running,
-// matching `InstScratch` at `dos::EXE_RAM_BASE` = 0x2001_0000):
-//   0x2001_0000 .. 0x2001_1BFF : `InstScratch` (format / reinstall)
-//   0x2001_4000 .. 0x2001_43FF : `dos_argv_buf` (8 x 128 B = 1,024 B)
-//   0x2001_4400 .. 0x2001_4603 : `dos_sector_io_buf` (516 B)
-// All reads of `dos_argv_buf` complete in `dos_argv_pack` before `dos_launch_exe`
-// loads any executable payload into `0x2001_0000+`.
+// Transient TPA Scratch Map (used only when no DOS executable is running):
+//   0x2001_0000 .. 0x2001_3FFF : `inst_scratch` (format / reinstall scratch)
+//   0x2001_4000 .. 0x2001_43FF : `argv_buf` (8 x 128 B = 1,024 B)
+//   0x2001_4400 .. 0x2001_4603 : `io_buf` (516 B sector staging)
+// All reads of `argv_buf` complete in `dos_argv_pack` before `dos_launch_exe`
+// loads any executable payload into `dos::memmap::tpa::start`.
 // ----------------------------------------------------------------------------
-@const DOS_TPA_ARGV_BUF             = dos::EXE_RAM_BASE + 0x4000
-@const DOS_TPA_IO_BUF               = dos::EXE_RAM_BASE + 0x4400
+tpa_scratch @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    inst_scratch @at dos::memmap::tpa::start..(dos::memmap::tpa::start + 0x4000) {}
+    argv_buf     @at (dos::memmap::tpa::start + 0x4000) {
+        @static data: [u8; DOS_MAX_ARGS * DOS_ARG_BUF_SIZE]
+    }
+    io_buf       @at (dos::memmap::tpa::start + 0x4400) {
+        @static data: [u8; 516]
+    }
+}
+
+@const DOS_TPA_ARGV_BUF             = tpa_scratch::argv_buf::start
+@const DOS_TPA_IO_BUF               = tpa_scratch::io_buf::start
 
 // ----------------------------------------------------------------------------
 // Keyboard Modifier Masks

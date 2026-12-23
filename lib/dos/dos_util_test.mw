@@ -178,14 +178,14 @@ code @at ? @align 4 {
         // 6.1 Valid boot image (exact size) + verify out_info outputs
         th::test_memzero(hdr_raw, oa32::BOOT_HEADER_SIZE);
         hdr[0] = oa32::BOOT_HEADER_MAGIC;
-        hdr[1] = bios::user_ram::start;
-        hdr[2] = bios::user_ram::start + 4;
+        hdr[1] = bios::memmap::user_ram::start;
+        hdr[2] = bios::memmap::user_ram::start + 4;
         hdr[3] = 128;
         hdr[4] = 0x1234_5678;
 
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_OK, "img_hdr: boot ok");
-        th::assert_eq_u32(info.load_addr,    bios::user_ram::start,     "img_hdr: boot load_addr");
-        th::assert_eq_u32(info.entry_addr,   bios::user_ram::start + 4, "img_hdr: boot entry_addr");
+        th::assert_eq_u32(info.load_addr,    bios::memmap::user_ram::start,     "img_hdr: boot load_addr");
+        th::assert_eq_u32(info.entry_addr,   bios::memmap::user_ram::start + 4, "img_hdr: boot entry_addr");
         th::assert_eq_u32(info.payload_size, 128,                       "img_hdr: boot payload_sz");
         th::assert_eq_u32(info.crc32,        0x1234_5678,               "img_hdr: boot crc32");
 
@@ -222,30 +222,30 @@ code @at ? @align 4 {
 
         // 6.6 Boot image load_addr out of range -> BAD_RANGE
         hdr[3] = 128;
-        hdr[1] = bios::user_ram::start - 4;
+        hdr[1] = bios::memmap::user_ram::start - 4;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: boot range lo");
 
-        hdr[1] = bios::user_ram::end - 64;
+        hdr[1] = bios::memmap::user_ram::end - 64;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: boot range hi");
 
         // 6.7 Boot image entry_addr odd / == USER_STACK_TOP -> BAD_ENTRY
-        hdr[1] = bios::user_ram::start;
-        hdr[2] = bios::user_ram::start + 1;
+        hdr[1] = bios::memmap::user_ram::start;
+        hdr[2] = bios::memmap::user_ram::start + 1;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: boot entry odd");
 
-        hdr[2] = bios::user_ram::end;
+        hdr[2] = bios::memmap::user_ram::end;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oa32::BOOT_HEADER_SIZE + 128, 0, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: boot entry hi");
 
         // 6.8 Valid DOS executable ("OAEX", exact size) + verify all out_info fields
         th::test_memzero(hdr_raw, oa32::BOOT_HEADER_SIZE);
         hdr[0] = du::DOS_EXE_HEADER_MAGIC;
-        hdr[1] = dos::EXE_RAM_BASE;
-        hdr[2] = dos::EXE_RAM_BASE + 8;
+        hdr[1] = dos::memmap::tpa::start;
+        hdr[2] = dos::memmap::tpa::start + 8;
         hdr[3] = 256;
         hdr[4] = 0x89AB_CDEF;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_OK, "img_hdr: exe ok");
-        th::assert_eq_u32(info.load_addr,    dos::EXE_RAM_BASE,     "img_hdr: exe load_addr");
-        th::assert_eq_u32(info.entry_addr,   dos::EXE_RAM_BASE + 8, "img_hdr: exe entry_addr");
+        th::assert_eq_u32(info.load_addr,    dos::memmap::tpa::start,     "img_hdr: exe load_addr");
+        th::assert_eq_u32(info.entry_addr,   dos::memmap::tpa::start + 8, "img_hdr: exe entry_addr");
         th::assert_eq_u32(info.payload_size, 256,                   "img_hdr: exe payload_sz");
         th::assert_eq_u32(info.crc32,        0x89AB_CDEF,           "img_hdr: exe crc32");
 
@@ -286,24 +286,24 @@ code @at ? @align 4 {
         th::test_memzero(hdr_raw, oa32::BOOT_HEADER_SIZE);
         hdr[0] = du::DOS_EXE_HEADER_MAGIC;
         hdr[3] = 256;
-        hdr[1] = bios::user_ram::start;
-        hdr[2] = bios::user_ram::start + 8;     // valid relative to load_addr
+        hdr[1] = bios::memmap::user_ram::start;
+        hdr[2] = bios::memmap::user_ram::start + 8;     // valid relative to load_addr
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: exe range dos_ram");
 
         // Upper-RAM overflow: load_addr + payload_size > USER_STACK_TOP -> BAD_RANGE
-        hdr[1] = bios::user_ram::end - 64;
-        hdr[2] = bios::user_ram::end - 60;
+        hdr[1] = bios::memmap::user_ram::end - 64;
+        hdr[2] = bios::memmap::user_ram::end - 60;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_RANGE, "img_hdr: exe range hi");
 
         // 6.12 DOS exe entry_addr invalid (odd, == load_end, < load_addr) -> BAD_ENTRY
-        hdr[1] = dos::EXE_RAM_BASE;
-        hdr[2] = dos::EXE_RAM_BASE + 1;
+        hdr[1] = dos::memmap::tpa::start;
+        hdr[2] = dos::memmap::tpa::start + 1;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: exe entry odd");
 
-        hdr[2] = dos::EXE_RAM_BASE + 256;
+        hdr[2] = dos::memmap::tpa::start + 256;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: exe entry end");
 
-        hdr[2] = dos::EXE_RAM_BASE - 2;
+        hdr[2] = dos::memmap::tpa::start - 2;
         th::assert_eq_u32(du::dos_validate_img_header(hdr, oaex::HEADER_SIZE + 256, 1, &info), du::DOS_IMG_HDR_BAD_ENTRY, "img_hdr: exe entry lo");
 
         th::test_canary_check(hdr_raw, oa32::BOOT_HEADER_SIZE, "img_hdr: canary");

@@ -599,11 +599,11 @@ core @at ? @align 4 {
         }
 
         // 3. Validate [load_addr, load_addr + payload_size) in [min_base, USER_STACK_TOP)
-        let min_base: u32 = bios::user_ram::start;
+        let min_base: u32 = bios::memmap::user_ram::start;
         if is_exe != 0 {
-            min_base = dos::EXE_RAM_BASE;
+            min_base = dos::memmap::tpa::start;
         }
-        let stack_top: u32 = bios::user_ram::end;
+        let stack_top: u32 = bios::memmap::user_ram::end;
         if load_addr < min_base || load_addr >= stack_top {
             return DOS_IMG_HDR_BAD_RANGE;
         }

@@ -34,7 +34,7 @@ main @at ? {
         @text "Usage: cls\n\0"
 }
 
-app @at dos::EXE_RAM_BASE {
+app @at dos::memmap::tpa::start {
     @place main
 }
 

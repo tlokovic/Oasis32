@@ -41,8 +41,8 @@ code @at ? @align 4 {
         }
 
         let row_off: u32 = defs::DOS_SEP_ROW * defs::DOS_COLS;
-        let tbuf: *u8 = &bios::vram::text_buf[row_off];
-        let abuf: *u8 = &bios::vram::text_attr[row_off];
+        let tbuf: *u8 = &bios::memmap::vram::text_buf[row_off];
+        let abuf: *u8 = &bios::memmap::vram::text_attr[row_off];
         let fill: u8 = trunc(u8, bss::dos_sep_fill_char);
 
         // 1. Fill row 57 TEXT_BUF with spaces and TEXT_ATTR with REVERSE
@@ -123,9 +123,9 @@ code @at ? @align 4 {
         }
 
         // Ensure normal polarity across all 80x60 cells (4,800 B = 1,200 words)
-        let attr_p: *u32 = bitcast(*u32, &bios::vram::text_attr[0]);
+        let attr_p: *u32 = bitcast(*u32, &bios::memmap::vram::text_attr[0]);
         let i: u32 = 0;
-        while i < (sizeof(bios::vram::text_attr) >> 2) {
+        while i < (sizeof(bios::memmap::vram::text_attr) >> 2) {
             attr_p[i] = 0;
             i += 1;
         }
@@ -173,7 +173,7 @@ code @at ? @align 4 {
         }
 
         con::bss::dos_ui_enabled = 1;
-        bios::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
+        bios::memmap::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
 
         dos_ui_redraw_all();
 

@@ -13,7 +13,7 @@
 //
 // References:
 //   - internal/docs/VideoArchitecture.md §2-§3
-//   - include/abi/memory_map.h (vram::font_ram = 0x2007B600, 2,048 B)
+//   - include/abi/memory_map.h (memmap::vram::font_ram = 0x2007B600, 2,048 B)
 // ============================================================================
 
 bios @import "bios.mw"
@@ -21,7 +21,7 @@ bios @import "bios.mw"
 
 code @at ? @align 4 {
     // ------------------------------------------------------------------------
-    // font_load_default(): Copy default CP437 8x8 Flash font into vram::font_ram
+    // font_load_default(): Copy default CP437 8x8 Flash font into memmap::vram::font_ram
     // ------------------------------------------------------------------------
     @asm_fn font_load_default() {
         la      a0, font_cp437_8x8
@@ -30,11 +30,11 @@ code @at ? @align 4 {
 
     // ------------------------------------------------------------------------
     // font_load(a0 = 4-byte-aligned 2,048 B font table):
-    //   Copies 2,048 bytes (512 words) from a0 into vram::font_ram.
+    //   Copies 2,048 bytes (512 words) from a0 into memmap::vram::font_ram.
     // ------------------------------------------------------------------------
     @asm_fn font_load(src: *u32) {
-        li      t0, vram::font_ram
-        li      t1, vram::font_ram + @sizeof(vram::font_ram)
+        li      t0, memmap::vram::font_ram
+        li      t1, memmap::vram::font_ram + @sizeof(memmap::vram::font_ram)
     loop:
         lw      t2, 0(a0)
         sw      t2, 0(t0)

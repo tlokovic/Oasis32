@@ -36,7 +36,7 @@ oafs @import "oafs/oafs.mw"
 path @import "path/path.mw"
 str  @import "strings/strings.mw"
 
-@const PUBLIC_RAM_END = bios::vram::end
+@const PUBLIC_RAM_END = bios::memmap::vram::end
 
 bss @at ? @align 4 {
     @align 4
@@ -52,7 +52,7 @@ code @at ? @align 4 {
     //   PUBLIC_RAM_END)` and is NUL-terminated before `PUBLIC_RAM_END`.
     // ========================================================================
     @fn dos_validate_ro_cstr(ptr_addr: u32) -> u32 {
-        if ptr_addr < bios::user_ram::start || ptr_addr >= PUBLIC_RAM_END {
+        if ptr_addr < bios::memmap::user_ram::start || ptr_addr >= PUBLIC_RAM_END {
             return 0;
         }
         let cur: u32 = ptr_addr;
@@ -76,10 +76,10 @@ code @at ? @align 4 {
         if size == 0 {
             return 0;
         }
-        if ptr_addr < dos::EXE_RAM_BASE || ptr_addr >= bios::user_ram::end {
+        if ptr_addr < dos::memmap::tpa::start || ptr_addr >= dos::memmap::tpa::end {
             return 0;
         }
-        let max_size: u32 = bios::user_ram::end - ptr_addr;
+        let max_size: u32 = bios::memmap::user_ram::end - ptr_addr;
         if size > max_size {
             return 0;
         }
