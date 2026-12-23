@@ -1,0 +1,155 @@
+// ============================================================================
+// Oasis32 Stack Bounds Library (`lib/stack/stack.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Test coverage:
+//   1. Unregistered default state: soft_check()==OK, check() no-op,
+//      used()==0, avail()==0
+//   2. Invalid set_bounds() arguments -> ERR_BAD_BOUNDS without changing state
+//   3. Valid set_bounds(low, high): canary written at *low, soft_check()==OK,
+//      check() no-op, exact used()/avail() accounting
+//   4. Canary clobber -> soft_check()==ERR_CANARY, check() faults with
+//      ERR_CANARY, restoring canary recovers OK
+//   5. Simulated overflow (low + 4 > sp) -> set_bounds() faults ERR_OVERFLOW,
+//      soft_check()==ERR_OVERFLOW, check() faults ERR_OVERFLOW, avail()==0
+//   6. Simulated underflow (high < sp) -> set_bounds() faults ERR_UNDERFLOW,
+//      soft_check()==ERR_UNDERFLOW, check() faults ERR_UNDERFLOW, used()==0
+//   7. clear_bounds() restores unregistered no-op state
+// ============================================================================
+
+th  @import "test_harness/src/test_harness.mw"
+stk @import "stack/stack.mw"
+
+bss @at ? @align 4 {
+    @static fault_count: u32
+    @static last_fault:  u32
+}
+
+code @at ? @align 4 {
+    @fn on_fault(code: u32) {
+        bss::fault_count += 1;
+        bss::last_fault = code;
+    }
+
+    @fn run() {
+        bss::fault_count = 0;
+        bss::last_fault = 0;
+        stk::clear_bounds();
+        stk::set_fault_handler(on_fault);
+
+        // --------------------------------------------------------------------
+        // 1. Unregistered default state
+        // --------------------------------------------------------------------
+        th::assert_eq_u32(stk::soft_check(), stk::OK, "stk_unreg_soft");
+        stk::check();
+        th::assert_eq_u32(bss::fault_count, 0, "stk_unreg_check");
+        th::assert_eq_u32(stk::used(), 0, "stk_unreg_used");
+        th::assert_eq_u32(stk::avail(), 0, "stk_unreg_avail");
+
+        // Snapshot current sp (16-byte aligned inside active stack)
+        let cur_sp: u32 = stk::get_sp();
+        let low: u32 = (cur_sp - 256) & 0xFFFF_FFFC;
+        let high: u32 = cur_sp + 64;
+
+        // --------------------------------------------------------------------
+        // 2. Invalid set_bounds() arguments -> ERR_BAD_BOUNDS
+        // --------------------------------------------------------------------
+        stk::set_bounds(0, high);
+        th::assert_eq_u32(bss::fault_count, 1, "stk_bad_zero_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_BAD_BOUNDS, "stk_bad_zero_code");
+
+        stk::set_bounds(low + 1, high);
+        th::assert_eq_u32(bss::fault_count, 2, "stk_bad_align_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_BAD_BOUNDS, "stk_bad_align_code");
+
+        stk::set_bounds(high, low);
+        th::assert_eq_u32(bss::fault_count, 3, "stk_bad_inv_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_BAD_BOUNDS, "stk_bad_inv_code");
+
+        stk::set_bounds(low, low + 4);
+        th::assert_eq_u32(bss::fault_count, 4, "stk_bad_tiny_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_BAD_BOUNDS, "stk_bad_tiny_code");
+
+        // Still unregistered after rejected set_bounds() calls
+        th::assert_eq_u32(stk::soft_check(), stk::OK, "stk_still_unreg");
+
+        // --------------------------------------------------------------------
+        // 3. Valid set_bounds(low, high): canary, check, used(), avail()
+        // --------------------------------------------------------------------
+        bss::fault_count = 0;
+        bss::last_fault = 0;
+        stk::set_bounds(low, high);
+        th::assert_eq_u32(bss::fault_count, 0, "stk_valid_no_fault");
+
+        let canary_ptr: *u32 = u32_to_ptr(*u32, low);
+        th::assert_eq_u32(*canary_ptr, stk::STACK_CANARY, "stk_canary_written");
+        th::assert_eq_u32(stk::soft_check(), stk::OK, "stk_valid_soft");
+        stk::check();
+        th::assert_eq_u32(bss::fault_count, 0, "stk_valid_check");
+
+        // Zero-frame used() and avail() match live get_sp() exactly
+        let live_sp: u32 = stk::get_sp();
+        th::assert_eq_u32(stk::used(), high - live_sp, "stk_used_exact");
+        th::assert_eq_u32(stk::avail(), live_sp - (low + 4), "stk_avail_exact");
+
+        // --------------------------------------------------------------------
+        // 4. Canary clobber detection & recovery
+        // --------------------------------------------------------------------
+        *canary_ptr = 0x1234_5678;
+        th::assert_eq_u32(stk::soft_check(), stk::ERR_CANARY, "stk_canary_soft");
+        stk::check();
+        th::assert_eq_u32(bss::fault_count, 1, "stk_canary_fault_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_CANARY, "stk_canary_fault_code");
+
+        *canary_ptr = stk::STACK_CANARY;
+        th::assert_eq_u32(stk::soft_check(), stk::OK, "stk_canary_restored");
+
+        // --------------------------------------------------------------------
+        // 5. Simulated overflow (sp < low + 4 without moving real sp)
+        // --------------------------------------------------------------------
+        bss::fault_count = 0;
+        bss::last_fault = 0;
+        stk::set_bounds(cur_sp + 16, cur_sp + 128);
+        th::assert_eq_u32(bss::fault_count, 1, "stk_ovf_set_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_OVERFLOW, "stk_ovf_set_code");
+        th::assert_eq_u32(stk::soft_check(), stk::ERR_OVERFLOW, "stk_ovf_soft");
+        th::assert_eq_u32(stk::avail(), 0, "stk_ovf_avail_zero");
+
+        stk::check();
+        th::assert_eq_u32(bss::fault_count, 2, "stk_ovf_check_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_OVERFLOW, "stk_ovf_check_code");
+
+        // --------------------------------------------------------------------
+        // 6. Simulated underflow (sp > high without moving real sp)
+        // --------------------------------------------------------------------
+        bss::fault_count = 0;
+        bss::last_fault = 0;
+        stk::set_bounds(cur_sp - 256, cur_sp - 64);
+        th::assert_eq_u32(bss::fault_count, 1, "stk_udf_set_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_UNDERFLOW, "stk_udf_set_code");
+        th::assert_eq_u32(stk::soft_check(), stk::ERR_UNDERFLOW, "stk_udf_soft");
+        th::assert_eq_u32(stk::used(), 0, "stk_udf_used_zero");
+
+        stk::check();
+        th::assert_eq_u32(bss::fault_count, 2, "stk_udf_check_cnt");
+        th::assert_eq_u32(bss::last_fault, stk::ERR_UNDERFLOW, "stk_udf_check_code");
+
+        // --------------------------------------------------------------------
+        // 7. clear_bounds() restores unregistered no-op state
+        // --------------------------------------------------------------------
+        bss::fault_count = 0;
+        stk::clear_bounds();
+        stk::set_fault_handler(null);
+        th::assert_eq_u32(stk::soft_check(), stk::OK, "stk_clear_soft");
+        stk::check();
+        th::assert_eq_u32(stk::used(), 0, "stk_clear_used");
+        th::assert_eq_u32(stk::avail(), 0, "stk_clear_avail");
+
+        th::test_pass("Tier 1: oasis32_stack unit tests");
+    }
+}
+
+@use code::run

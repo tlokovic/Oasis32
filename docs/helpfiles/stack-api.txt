@@ -1,0 +1,71 @@
+OASIS32 LIBRARY: lib/stack (STACK BOUNDS CHECKING API)
+======================================================
+
+`lib/stack/stack.mw` is a pure RV32IMAC Midway Plus `@at ?` library (zero
+BIOS or DOS dependencies) providing opt-in cooperative stack overflow,
+underflow, and bottom-canary checking.
+
+PLACEMENT
+---------
+  stk @import "stack/stack.mw"
+  - Place `stk::code` in your code region and `stk::bss` in your zero-
+    initialized BSS region. Both scopes declare `@align 4`.
+  - When bounds have not been registered (`start == 0 && end == 0`, default
+    after BSS zeroing), `soft_check()` and `check()` are fast no-ops.
+
+MEMORY MODEL
+------------
+For a downward-growing stack in the half-open region `[start, end)` (e.g.,
+`memmap::stack::start..memmap::stack::end`):
+  - `[start, start + 4)` 4-byte canary word (`STACK_CANARY = 0x57AC_C0DE`)
+                         written by `set_bounds()` to detect transient
+                         overflows that returned before `check()` ran.
+  - `[start + 4, end)`   usable stack bytes (an empty stack has `sp == end`;
+                         valid `sp` values satisfy `start + 4 <= sp <= end`).
+
+STATUS CODES
+------------
+  stk::OK              = 0   Healthy or unregistered
+  stk::ERR_OVERFLOW    = 1   sp < start + 4
+  stk::ERR_UNDERFLOW   = 2   sp > end
+  stk::ERR_CANARY      = 3   *(u32 *)start != STACK_CANARY
+  stk::ERR_BAD_BOUNDS  = 4   Invalid arguments to set_bounds()
+
+FUNCTIONS
+---------
+  set_bounds(start: u32, end: u32)
+    Records half-open `[start, end)` without moving `sp`, verifies
+    `start != 0`, `(start & 3) == 0`, `end - start > 4`, and
+    `start + 4 <= sp <= end`, then writes `STACK_CANARY` at `*start`.
+    Invokes the fault handler (or traps via `ebreak`) on invalid arguments
+    or immediate out-of-bounds `sp`.
+
+  clear_bounds()
+    Disables checking by resetting `start` and `end` to 0.
+
+  set_fault_handler(handler: fn(u32))
+    Installs a custom fault callback receiving the `ERR_*` status code, or
+    restores the default `ebreak` trap when passed `null`.
+
+  soft_check() -> u32
+    Zero-frame non-fatal check returning `OK` or `ERR_OVERFLOW` /
+    `ERR_UNDERFLOW` / `ERR_CANARY`. Never traps; intended for tests and
+    custom diagnostics.
+
+  check()
+    Zero-frame-on-happy-path fatal check. No-op when unregistered or OK;
+    invokes `fault_handler(code)` (if set) or executes `ebreak` on failure.
+
+  get_sp() -> u32
+    Zero-frame helper returning the caller's live `sp`.
+
+  used() -> u32
+    Zero-frame helper returning `end - sp` (or 0 if unregistered/underflow).
+
+  avail() -> u32
+    Zero-frame helper returning `sp - (start + 4)` (or 0 if unregistered or
+    at/below the canary word).
+
+SEE ALSO
+--------
+  `help memmap`, `help dos-abi`, `help arch`

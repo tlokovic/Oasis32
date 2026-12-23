@@ -121,6 +121,12 @@ SUITES: tuple[SuiteSpec, ...] = (
             ("lib/dos/dos_util.mw", "core"),
         ),
     ),
+    SuiteSpec(
+        name="stack",
+        test_file="lib/stack/stack_test.mw",
+        deps=("lib/stack/stack.mw",),
+        dep_bss=("lib/stack/stack.mw",),
+    ),
 )
 
 

@@ -1,0 +1,254 @@
+// ============================================================================
+// Oasis32 Stack Bounds Library (`lib/stack/stack.mw`)
+// ============================================================================
+// Pure RV32IMAC Midway Plus `@at ?` library (zero BIOS/DOS dependencies) for
+// opt-in cooperative stack overflow, underflow, and canary checking.
+//
+// Memory Model (downward-growing RV32 stack in half-open [start, end)):
+//   - `[start, start + 4)` : 4-byte canary word (`STACK_CANARY = 0x57AC_C0DE`)
+//                            written by `set_bounds(start, end)` to catch
+//                            transient overflows that returned before `check()`.
+//   - `[start + 4, end)`   : usable stack bytes (`sp` starts at `end` when
+//                            empty and must stay in `[start + 4, end]`).
+//   - When bounds are unregistered (`start == 0 && end == 0`, default after BSS
+//     zeroing), `soft_check()` and `check()` are fast no-ops.
+//
+// Fault Handling:
+//   - `soft_check() -> u32` returns a status code (`OK`, `ERR_OVERFLOW`,
+//     `ERR_UNDERFLOW`, `ERR_CANARY`) with zero stack frame and never traps.
+//   - `check()` has zero stack frame on the happy path; on failure it invokes
+//     the registered `fault_handler(code)` (if non-null) or executes `ebreak`
+//     (caught by BIOS `trap_fault` on hardware or `rv32_sim` on host).
+//
+// Usage:
+//   stk @import "stack/stack.mw"
+//   ... in `app`: `@place stk::code`
+//   ... in `bss`: `@place stk::bss`
+//   ... at startup: `stk::set_bounds(memmap::stack::start, memmap::stack::end);`
+//
+// Reference: docs/helpfiles/stack-api.txt
+// ============================================================================
+
+@const OK              = 0
+@const ERR_OVERFLOW    = 1      // sp < start + 4
+@const ERR_UNDERFLOW   = 2      // sp > end
+@const ERR_CANARY      = 3      // *(u32 *)start != STACK_CANARY
+@const ERR_BAD_BOUNDS  = 4      // invalid args to set_bounds()
+
+@const STACK_CANARY    = 0x57AC_C0DE
+
+@struct StackState {
+    start:         u32,         // inclusive bottom (canary word at *start)
+    end:           u32,         // exclusive top (initial empty sp == end)
+    fault_handler: fn(u32),     // optional fault callback (null -> ebreak)
+}
+
+@assert @sizeof(StackState) == 12, "StackState must be 12 bytes"
+
+@const ST_OFF_START = @offsetof(StackState, start)
+@const ST_OFF_END   = @offsetof(StackState, end)
+
+bss @at ? @align 4 {
+    @static state: StackState
+}
+
+code @at ? @align 4 {
+    // ------------------------------------------------------------------------
+    // get_sp() -> u32
+    //
+    // Returns the caller's live stack pointer (zero-frame leaf).
+    // ------------------------------------------------------------------------
+    @asm_fn get_sp() -> u32 {
+        mv      a0, sp
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // _trap()
+    //
+    // Default fatal trap when no custom fault handler is installed.
+    // ------------------------------------------------------------------------
+    @asm_fn _trap() {
+        ebreak
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // _fault(code: u32)
+    //
+    // Dispatches a stack fault to `bss::state.fault_handler` if registered,
+    // or executes `ebreak` via `_trap()`.
+    // ------------------------------------------------------------------------
+    @fn _fault(code: u32) {
+        let cb: fn(u32) = bss::state.fault_handler;
+        if cb != null {
+            cb(code);
+            return;
+        }
+        _trap();
+    }
+
+    // ------------------------------------------------------------------------
+    // set_fault_handler(handler: fn(u32))
+    //
+    // Installs (or clears with `null`) the fatal fault callback invoked by
+    // `check()` and `set_bounds()`. When `null` (default), faults execute
+    // `ebreak`.
+    // ------------------------------------------------------------------------
+    @fn set_fault_handler(handler: fn(u32)) {
+        bss::state.fault_handler = handler;
+    }
+
+    // ------------------------------------------------------------------------
+    // clear_bounds()
+    //
+    // Disables stack bounds checking (restores unregistered no-op state).
+    // ------------------------------------------------------------------------
+    @fn clear_bounds() {
+        bss::state.start = 0;
+        bss::state.end = 0;
+    }
+
+    // ------------------------------------------------------------------------
+    // set_bounds(start: u32, end: u32)
+    //
+    // Records the half-open stack memory region `[start, end)` without moving
+    // `sp`, checks that `sp` is currently within `[start + 4, end]` (empty
+    // stack has `sp == end`), and writes the 4-byte canary word at `*start`.
+    //
+    // Requirements:
+    //   - `start != 0`, `(start & 3) == 0`, and `end > start + 4`
+    //   - On invalid arguments, invokes `_fault(ERR_BAD_BOUNDS)` without
+    //     modifying the existing bounds or writing memory.
+    //   - If `sp` is already outside `[start + 4, end]`, records `(start, end)`
+    //     and invokes `_fault(ERR_OVERFLOW / ERR_UNDERFLOW)` without writing
+    //     the canary (avoiding clobbering active stack frames).
+    // ------------------------------------------------------------------------
+    @fn set_bounds(start: u32, end: u32) {
+        if start == 0 || (start & 3) != 0 || end <= start || (end - start) <= 4 {
+            _fault(ERR_BAD_BOUNDS);
+            return;
+        }
+
+        bss::state.start = start;
+        bss::state.end = end;
+
+        let cur_sp: u32 = get_sp();
+        if cur_sp < start + 4 {
+            _fault(ERR_OVERFLOW);
+            return;
+        }
+        if cur_sp > end {
+            _fault(ERR_UNDERFLOW);
+            return;
+        }
+
+        let canary_ptr: *u32 = u32_to_ptr(*u32, start);
+        *canary_ptr = STACK_CANARY;
+    }
+
+    // ------------------------------------------------------------------------
+    // soft_check() -> u32
+    //
+    // Zero-frame non-fatal stack bounds & canary check. Returns:
+    //   - `OK` (0) if unregistered or `start + 4 <= sp <= end` and canary intact
+    //   - `ERR_OVERFLOW` (1) if `sp < start + 4`
+    //   - `ERR_UNDERFLOW` (2) if `sp > end`
+    //   - `ERR_CANARY` (3) if `*(u32 *)start != STACK_CANARY`
+    // ------------------------------------------------------------------------
+    @asm_fn soft_check() -> u32 {
+        la      t0, bss::state
+        lw      t1, ST_OFF_START(t0)        // t1 = start
+        lw      t2, ST_OFF_END(t0)          // t2 = end
+        or      t3, t1, t2
+        beqz    t3, ok                      // unregistered -> OK
+        addi    t3, t1, 4                   // t3 = start + 4 (past canary)
+        bltu    sp, t3, overflow
+        bgtu    sp, t2, underflow
+        lw      t3, 0(t1)                   // t3 = *(u32 *)start
+        li      t4, STACK_CANARY
+        bne     t3, t4, canary
+    ok:
+        li      a0, OK
+        ret
+    overflow:
+        li      a0, ERR_OVERFLOW
+        ret
+    underflow:
+        li      a0, ERR_UNDERFLOW
+        ret
+    canary:
+        li      a0, ERR_CANARY
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // check()
+    //
+    // Zero-frame-on-happy-path fatal stack bounds & canary check. No-op when
+    // unregistered or healthy; tail-calls `_fault(code)` on violation.
+    // ------------------------------------------------------------------------
+    @asm_fn check() {
+        la      t0, bss::state
+        lw      t1, ST_OFF_START(t0)        // t1 = start
+        lw      t2, ST_OFF_END(t0)          // t2 = end
+        or      t3, t1, t2
+        beqz    t3, ok                      // unregistered -> no-op
+        addi    t3, t1, 4                   // t3 = start + 4 (past canary)
+        bltu    sp, t3, overflow
+        bgtu    sp, t2, underflow
+        lw      t3, 0(t1)                   // t3 = *(u32 *)start
+        li      t4, STACK_CANARY
+        bne     t3, t4, canary
+    ok:
+        ret
+    overflow:
+        li      a0, ERR_OVERFLOW
+        tail    _fault
+    underflow:
+        li      a0, ERR_UNDERFLOW
+        tail    _fault
+    canary:
+        li      a0, ERR_CANARY
+        tail    _fault
+    }
+
+    // ------------------------------------------------------------------------
+    // used() -> u32
+    //
+    // Returns bytes currently used on the stack (`end - sp`), or 0 if
+    // unregistered or `sp >= end`. Zero-frame leaf.
+    // ------------------------------------------------------------------------
+    @asm_fn used() -> u32 {
+        la      t0, bss::state
+        lw      t2, ST_OFF_END(t0)
+        beqz    t2, ret_zero
+        bgeu    sp, t2, ret_zero
+        sub     a0, t2, sp
+        ret
+    ret_zero:
+        li      a0, 0
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // avail() -> u32
+    //
+    // Returns usable stack bytes remaining above the 4-byte canary word
+    // (`sp - (start + 4)`), or 0 if unregistered or `sp <= start + 4`. Zero-frame.
+    // ------------------------------------------------------------------------
+    @asm_fn avail() -> u32 {
+        la      t0, bss::state
+        lw      t1, ST_OFF_START(t0)
+        beqz    t1, ret_zero
+        addi    t1, t1, 4
+        bleu    sp, t1, ret_zero
+        sub     a0, sp, t1
+        ret
+    ret_zero:
+        li      a0, 0
+        ret
+    }
+}
+
+@use code::*
