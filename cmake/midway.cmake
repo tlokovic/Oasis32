@@ -5,8 +5,10 @@
 # When `midway/python/mw_plus.py` is present, provides:
 #   - oasis32_add_midway_executable(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> targets `<base_name>-oasis32-exe` and `send_<base_name>-oasis32-exe`
-#   - oasis32_add_midway_boot(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
+#   - oasis32_add_midway_boot(<base_name> <entry.mw> [KERNEL_ONLY] [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> targets `<base_name>-oasis32-boot` and `send_<base_name>-oasis32-boot`
+#          (when `KERNEL_ONLY` is set, emits `<base_name>_kernel.oasis32-boot`
+#          and omits `send_*` so `oasis32_add_install_bundle` can wrap it)
 #   - oasis32_add_midway_bios(<target_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> target `<target_name>` emitting `<target_name>.bin` and `<target_name>.uf2`
 # When `midway` is absent, all helpers are graceful no-ops so gas/ld builds
@@ -42,6 +44,7 @@ set(_OASIS32_MW_ABI_FILES
     "${OASIS32_ROOT}/include/midway/bios_syscalls.mw"
     "${OASIS32_ROOT}/include/midway/devices.mw"
     "${OASIS32_ROOT}/include/midway/dos.mw"
+    "${OASIS32_ROOT}/include/midway/keycodes.mw"
     "${OASIS32_ROOT}/include/midway/oa32.mw"
     "${OASIS32_ROOT}/include/midway/oaex.mw"
 )
@@ -51,11 +54,15 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         return()
     endif()
 
-    cmake_parse_arguments(MW "" "" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+    cmake_parse_arguments(MW "KERNEL_ONLY" "" "INCLUDE_DIRS;DEPENDS" ${ARGN})
 
     get_filename_component(_entry_abs "${ENTRY_MW}" ABSOLUTE
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-    set(_img_name "${BASE_NAME}.${EXT}")
+    if (MW_KERNEL_ONLY)
+        set(_img_name "${BASE_NAME}_kernel.${EXT}")
+    else()
+        set(_img_name "${BASE_NAME}.${EXT}")
+    endif()
     set(_out_img "${CMAKE_CURRENT_BINARY_DIR}/${_img_name}")
     set(_out_dep "${_out_img}.d")
     set(_target_name "${BASE_NAME}-${EXT}")
@@ -101,13 +108,15 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         DEPENDS "${_out_img}"
     )
 
-    add_custom_target(send_${_target_name}
-        DEPENDS ${_target_name}
-        COMMAND ${Python3_EXECUTABLE} "${_send_script}" "${_out_img}"
-        COMMENT "Sending ${_img_name} to Oasis32 over serial"
-        USES_TERMINAL
-        VERBATIM
-    )
+    if (NOT MW_KERNEL_ONLY)
+        add_custom_target(send_${_target_name}
+            DEPENDS ${_target_name}
+            COMMAND ${Python3_EXECUTABLE} "${_send_script}" "${_out_img}"
+            COMMENT "Sending ${_img_name} to Oasis32 over serial"
+            USES_TERMINAL
+            VERBATIM
+        )
+    endif()
 endfunction()
 
 function(oasis32_add_midway_executable BASE_NAME ENTRY_MW)

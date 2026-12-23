@@ -31,6 +31,7 @@ class SuiteSpec:
     test_file: str                  # Repo-relative path to `*_test.mw`
     deps: tuple[str, ...] = ()      # Repo-relative paths to dependency `.mw` modules
     dep_bss: tuple[str, ...] = ()   # Subset of `deps` that also define a `bss` scope
+    dep_extra_code: tuple[tuple[str, str], ...] = ()  # Extra `(dep_rel, scope)` placements
     has_bss: bool = True            # Whether `test_file` defines a `bss` scope
     include_dirs: tuple[str, ...] = ()
     max_steps: int = 1_000_000
@@ -104,6 +105,7 @@ SUITES: tuple[SuiteSpec, ...] = (
         test_file="lib/oafs/oafs_unit_test.mw",
         deps=("lib/oafs/oafs.mw",),
         dep_bss=("lib/oafs/oafs.mw",),
+        dep_extra_code=(("lib/oafs/oafs.mw", "extra"),),
     ),
     SuiteSpec(
         name="dos_util",
@@ -116,6 +118,10 @@ SUITES: tuple[SuiteSpec, ...] = (
             "lib/dos/dos_util.mw",
         ),
         dep_bss=("lib/oafs/oafs.mw",),
+        dep_extra_code=(
+            ("lib/oafs/oafs.mw", "extra"),
+            ("lib/dos/dos_util.mw", "core"),
+        ),
     ),
 )
 
@@ -127,13 +133,13 @@ def _generate_wrapper(suite: SuiteSpec, oasis_root: Path) -> str:
         'sink  @import "test_harness/src/test_sink_host.mw"',
     ]
 
-    dep_aliases: list[tuple[str, bool]] = []
+    dep_aliases: list[tuple[str, str, bool]] = []
     dep_bss_set = set(suite.dep_bss)
     for idx, dep_rel in enumerate(suite.deps):
         alias = f"dep_{idx}"
         dep_abs = (oasis_root / dep_rel).resolve().as_posix()
         lines.append(f'{alias} @import "{dep_abs}"')
-        dep_aliases.append((alias, dep_rel in dep_bss_set))
+        dep_aliases.append((dep_rel, alias, dep_rel in dep_bss_set))
 
     test_abs = (oasis_root / suite.test_file).resolve().as_posix()
     lines.append(f'suite @import "{test_abs}"')
@@ -147,7 +153,13 @@ def _generate_wrapper(suite: SuiteSpec, oasis_root: Path) -> str:
     lines.append("    @place th::code")
     lines.append("    @align 4")
     lines.append("    @place sink::code")
-    for alias, _ in dep_aliases:
+    extra_by_dep: dict[str, list[str]] = {}
+    for dep_rel, scope_name in suite.dep_extra_code:
+        extra_by_dep.setdefault(dep_rel, []).append(scope_name)
+    for dep_rel, alias, _ in dep_aliases:
+        for scope_name in extra_by_dep.get(dep_rel, ()):
+            lines.append("    @align 4")
+            lines.append(f"    @place {alias}::{scope_name}")
         lines.append("    @align 4")
         lines.append(f"    @place {alias}::code")
     lines.append("    @align 4")
@@ -156,7 +168,7 @@ def _generate_wrapper(suite: SuiteSpec, oasis_root: Path) -> str:
     lines.append("    @place th::bss")
     lines.append("    @align 4")
     lines.append("    @place sink::bss")
-    for alias, has_dep_bss in dep_aliases:
+    for _, alias, has_dep_bss in dep_aliases:
         if has_dep_bss:
             lines.append("    @align 4")
             lines.append(f"    @place {alias}::bss")

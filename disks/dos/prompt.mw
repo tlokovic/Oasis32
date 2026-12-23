@@ -1,0 +1,544 @@
+// ============================================================================
+// Oasis32 DOS — Command Prompt Pane, 16-Entry History & Busy Spinner (`prompt.mw`)
+// ============================================================================
+// Manages the 2-row command prompt area (`160` cells, rows 58..59), a
+// configurable prompt prefix string (default `"> "`, may be empty `""`), a
+// 127-character insert-mode edit buffer, hardware cursor placement, a 16-entry
+// circular command history buffer with in-progress draft preservation,
+// response-input latch state, and the rotating busy spinner (`| / - \`).
+//
+// Mirrors `disks/dos/prompt.S` (with `dos_try_read_response` /
+// `dos_read_response` hosted in `ui.mw` to keep the module graph acyclic).
+//
+// Reference: docs/DOS.md §5.1
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+defs @import "dos_defs.mw"
+con  @import "console.mw"
+str  @import "strings/strings.mw"
+
+bss @at ? {
+    @align 4
+    @static dos_prompt_prefix_ptr:     *u8
+    @static dos_prompt_prefix_len:     u32
+    @static dos_cmd_len:               u32
+    @static dos_cmd_cursor:            u32
+    @static dos_hist_count:            u32
+    @static dos_hist_head:             u32
+    @static dos_hist_pos:              i32
+    @static dos_resp_mode:             u32
+    @static dos_resp_saved_prefix_ptr: *u8
+    @static dos_resp_pending_ready:    u32
+    @static dos_resp_pending_len:      u32
+    @static dos_cmd_buf:               [u8; defs::DOS_CMD_BUF_SIZE]
+    @static dos_draft_buf:             [u8; defs::DOS_CMD_BUF_SIZE]
+    @static dos_resp_pending_buf:      [u8; defs::DOS_CMD_BUF_SIZE]
+    @static dos_resp_prefix_buf:       [u8; defs::DOS_PROMPT_PREFIX_MAX + 4]
+    @align 4
+    @static dos_busy_active:           u32
+    @static dos_busy_spin_idx:         u32
+    @static dos_busy_spin_pos:         u32
+    @static dos_busy_last_us:          u32
+    @static dos_busy_default_label:    [u8; defs::DOS_BUSY_LABEL_MAX + 4]
+    @static dos_busy_prefix_buf:       [u8; defs::DOS_PROMPT_PREFIX_MAX + 4]
+    @static dos_hist_buf:              [u8; defs::DOS_HIST_SIZE]
+}
+
+code @at ? {
+    @static str_busy_spinner: [u8; 4] = ['|', '/', '-', 0x5C]
+
+    // ========================================================================
+    // Internal: dos_strcpy_len(dst, src) -> length copied (<= 127)
+    //   Copies a NUL-terminated string (clamped to DOS_CMD_MAX_LEN) and writes
+    //   the trailing NUL.
+    // ========================================================================
+    @fn dos_strcpy_len(dst: *u8, src: *u8) -> u32 {
+        let i: u32 = 0;
+        while i < defs::DOS_CMD_MAX_LEN {
+            let c: u8 = src[i];
+            if c == 0 {
+                break;
+            }
+            dst[i] = c;
+            i += 1;
+        }
+        dst[i] = 0;
+        return i;
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_update_cursor()
+    //   Positions the BIOS hardware cursor at `prefix_len + cursor` within
+    //   rows 58..59.
+    // ========================================================================
+    @fn dos_prompt_update_cursor() {
+        if con::bss::dos_ui_enabled == 0 {
+            return;
+        }
+        let cell: u32 = bss::dos_prompt_prefix_len + bss::dos_cmd_cursor;
+        if cell >= defs::DOS_PROMPT_CELLS {
+            cell = defs::DOS_PROMPT_CELLS - 1;
+        }
+        if cell < defs::DOS_COLS {
+            bsys::text_set_cursor_pos(cell, defs::DOS_PROMPT_ROW);
+        } else {
+            bsys::text_set_cursor_pos(cell - defs::DOS_COLS, defs::DOS_PROMPT_ROW + 1);
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_render()
+    //   Renders `<prompt_prefix><cmd_buf>` into `bios::vram::text_buf` rows
+    //   58..59 (zero-filling trailing cells) and updates the hardware cursor.
+    // ========================================================================
+    @fn dos_prompt_render() {
+        if con::bss::dos_ui_enabled == 0 {
+            return;
+        }
+
+        let dst: *u8 = &bios::vram::text_buf[defs::DOS_PROMPT_ROW * defs::DOS_COLS];
+        let cell: u32 = 0;
+
+        // 1. Copy configurable prompt prefix
+        let pfx: *u8 = bss::dos_prompt_prefix_ptr;
+        let pfx_len: u32 = bss::dos_prompt_prefix_len;
+        let i: u32 = 0;
+        while i < pfx_len && cell < defs::DOS_PROMPT_CELLS {
+            dst[cell] = pfx[i];
+            cell += 1;
+            i += 1;
+        }
+
+        // 2. Copy current command buffer
+        let cmd_len: u32 = bss::dos_cmd_len;
+        i = 0;
+        while i < cmd_len && cell < defs::DOS_PROMPT_CELLS {
+            dst[cell] = bss::dos_cmd_buf[i];
+            cell += 1;
+            i += 1;
+        }
+
+        // 3. Zero-fill remaining cells in rows 58..59
+        while cell < defs::DOS_PROMPT_CELLS {
+            dst[cell] = 0;
+            cell += 1;
+        }
+
+        dos_prompt_update_cursor();
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_set_prefix(cstr)
+    //   Sets the prompt prefix string (may point to `""`) and caches its
+    //   length (clamped to `DOS_PROMPT_PREFIX_MAX` = 32).
+    // ========================================================================
+    @fn dos_prompt_set_prefix(cstr: *u8) {
+        bss::dos_prompt_prefix_ptr = cstr;
+        let n: u32 = 0;
+        while n < defs::DOS_PROMPT_PREFIX_MAX && cstr[n] != 0 {
+            n += 1;
+        }
+        bss::dos_prompt_prefix_len = n;
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_get_prefix_ptr() / dos_prompt_get_prefix_len()
+    // ========================================================================
+    @fn dos_prompt_get_prefix_ptr() -> *u8 {
+        return bss::dos_prompt_prefix_ptr;
+    }
+
+    @fn dos_prompt_get_prefix_len() -> u32 {
+        return bss::dos_prompt_prefix_len;
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_init()
+    //   Initializes prompt prefix to default `"> "`, clears edit buffer, and
+    //   resets history state.
+    // ========================================================================
+    @fn dos_prompt_init() {
+        dos_prompt_set_prefix("> ");
+        bss::dos_cmd_buf[0]   = 0;
+        bss::dos_cmd_len      = 0;
+        bss::dos_cmd_cursor   = 0;
+        bss::dos_hist_count   = 0;
+        bss::dos_hist_head    = 0;
+        bss::dos_hist_pos     = -1;
+        bss::dos_draft_buf[0] = 0;
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_insert(ch)
+    //   Inserts one character at `dos_cmd_cursor` (insert mode) if len < 127.
+    // ========================================================================
+    @fn dos_prompt_insert(ch: u32) {
+        let len: u32 = bss::dos_cmd_len;
+        if len >= defs::DOS_CMD_MAX_LEN {
+            return;
+        }
+        let cur: u32 = bss::dos_cmd_cursor;
+
+        // Shift buf[cur .. len] right by 1 (including trailing NUL)
+        let i: u32 = len;
+        loop {
+            bss::dos_cmd_buf[i + 1] = bss::dos_cmd_buf[i];
+            if i <= cur {
+                break;
+            }
+            i -= 1;
+        }
+
+        bss::dos_cmd_buf[cur] = trunc(u8, ch);
+        bss::dos_cmd_len      = len + 1;
+        bss::dos_cmd_cursor   = cur + 1;
+        dos_prompt_render();
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_backspace()
+    //   Deletes the character immediately to the left of `dos_cmd_cursor`.
+    // ========================================================================
+    @fn dos_prompt_backspace() {
+        let cur: u32 = bss::dos_cmd_cursor;
+        if cur == 0 {
+            return;
+        }
+        let len: u32 = bss::dos_cmd_len;
+        let i: u32 = cur;
+        while i <= len {
+            bss::dos_cmd_buf[i - 1] = bss::dos_cmd_buf[i];
+            i += 1;
+        }
+        bss::dos_cmd_cursor = cur - 1;
+        bss::dos_cmd_len    = len - 1;
+        dos_prompt_render();
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_delete()
+    //   Deletes the character under `dos_cmd_cursor`.
+    // ========================================================================
+    @fn dos_prompt_delete() {
+        let cur: u32 = bss::dos_cmd_cursor;
+        let len: u32 = bss::dos_cmd_len;
+        if cur >= len {
+            return;
+        }
+        let i: u32 = cur + 1;
+        while i <= len {
+            bss::dos_cmd_buf[i - 1] = bss::dos_cmd_buf[i];
+            i += 1;
+        }
+        bss::dos_cmd_len = len - 1;
+        dos_prompt_render();
+    }
+
+    // ========================================================================
+    // Public: Cursor Movement — Left / Right / Home / End
+    // ========================================================================
+    @fn dos_prompt_left() {
+        if bss::dos_cmd_cursor != 0 {
+            bss::dos_cmd_cursor -= 1;
+            dos_prompt_update_cursor();
+        }
+    }
+
+    @fn dos_prompt_right() {
+        if bss::dos_cmd_cursor < bss::dos_cmd_len {
+            bss::dos_cmd_cursor += 1;
+            dos_prompt_update_cursor();
+        }
+    }
+
+    @fn dos_prompt_home() {
+        if bss::dos_cmd_cursor != 0 {
+            bss::dos_cmd_cursor = 0;
+            dos_prompt_update_cursor();
+        }
+    }
+
+    @fn dos_prompt_end() {
+        if bss::dos_cmd_cursor != bss::dos_cmd_len {
+            bss::dos_cmd_cursor = bss::dos_cmd_len;
+            dos_prompt_update_cursor();
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_clear()
+    //   Clears the current command line (Esc or post-Enter) and exits history
+    //   browsing mode.
+    // ========================================================================
+    @fn dos_prompt_clear() {
+        bss::dos_cmd_buf[0] = 0;
+        bss::dos_cmd_len    = 0;
+        bss::dos_cmd_cursor = 0;
+        bss::dos_hist_pos   = -1;
+        dos_prompt_render();
+    }
+
+    // ========================================================================
+    // Internal: dos_prompt_load_hist_slot(age: 0..count-1)
+    //   Copies history entry at `age` (0 = newest) into `dos_cmd_buf` and
+    //   moves cursor to end of line.
+    // ========================================================================
+    @fn dos_prompt_load_hist_slot(age: u32) {
+        let slot: u32 = (bss::dos_hist_head - 1 - age) & defs::DOS_HIST_MASK;
+        let src: *u8 = &bss::dos_hist_buf[slot << 7];
+        let len: u32 = dos_strcpy_len(&bss::dos_cmd_buf[0], src);
+        bss::dos_cmd_len    = len;
+        bss::dos_cmd_cursor = len;
+        dos_prompt_render();
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_hist_up()
+    //   Navigates to an older history entry, preserving the current in-
+    //   progress draft when entering history browsing (`dos_hist_pos == -1`).
+    // ========================================================================
+    @fn dos_prompt_hist_up() {
+        if bss::dos_resp_mode != 0 {
+            return;
+        }
+        let count: u32 = bss::dos_hist_count;
+        if count == 0 {
+            return;
+        }
+        let pos: i32 = bss::dos_hist_pos;
+        if pos < 0 {
+            // Transition -1 -> 0: save in-progress draft first
+            dos_strcpy_len(&bss::dos_draft_buf[0], &bss::dos_cmd_buf[0]);
+            bss::dos_hist_pos = 0;
+            dos_prompt_load_hist_slot(0);
+            return;
+        }
+        let next_pos: u32 = bitcast(u32, pos) + 1;
+        if next_pos >= count {
+            return;
+        }
+        bss::dos_hist_pos = bitcast(i32, next_pos);
+        dos_prompt_load_hist_slot(next_pos);
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_hist_down()
+    //   Navigates to a newer history entry, restoring the saved draft when
+    //   stepping past the newest entry (`dos_hist_pos == 0 -> -1`).
+    // ========================================================================
+    @fn dos_prompt_hist_down() {
+        if bss::dos_resp_mode != 0 {
+            return;
+        }
+        let pos: i32 = bss::dos_hist_pos;
+        if pos < 0 {
+            return;
+        }
+        if pos == 0 {
+            bss::dos_hist_pos = -1;
+            let len: u32 = dos_strcpy_len(&bss::dos_cmd_buf[0], &bss::dos_draft_buf[0]);
+            bss::dos_cmd_len    = len;
+            bss::dos_cmd_cursor = len;
+            dos_prompt_render();
+            return;
+        }
+        let next_pos: u32 = bitcast(u32, pos - 1);
+        bss::dos_hist_pos = pos - 1;
+        dos_prompt_load_hist_slot(next_pos);
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_hist_push(cstr)
+    //   Appends a non-empty command to the 16-entry circular history buffer,
+    //   skipping consecutive duplicates.
+    // ========================================================================
+    @fn dos_prompt_hist_push(cstr: *u8) {
+        if cstr[0] == 0 {
+            return;
+        }
+        let count: u32 = bss::dos_hist_count;
+        let head: u32 = bss::dos_hist_head;
+        if count != 0 {
+            let last_slot: u32 = (head - 1) & defs::DOS_HIST_MASK;
+            let last_ptr: *u8 = &bss::dos_hist_buf[last_slot << 7];
+            if str::str_eq(cstr, last_ptr) != 0 {
+                return;
+            }
+        }
+
+        dos_strcpy_len(&bss::dos_hist_buf[head << 7], cstr);
+        bss::dos_hist_head = (head + 1) & defs::DOS_HIST_MASK;
+        if count < defs::DOS_HIST_ENTRIES {
+            bss::dos_hist_count = count + 1;
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_take_cmd(dst_buf) -> len (0 if empty)
+    //   If `dos_cmd_len > 0`, copies the current command into `dst_buf`,
+    //   pushes it to history, clears the prompt, and returns its length.
+    // ========================================================================
+    @fn dos_prompt_take_cmd(dst_buf: *u8) -> u32 {
+        if bss::dos_cmd_len == 0 {
+            return 0;
+        }
+        let len: u32 = dos_strcpy_len(dst_buf, &bss::dos_cmd_buf[0]);
+        dos_prompt_hist_push(dst_buf);
+        dos_prompt_clear();
+        return len;
+    }
+
+    // ========================================================================
+    // Public: dos_set_response_enabled(enabled, prompt_cstr) -> bios::ERR_OK
+    //   Enables or disables interactive response-input mode:
+    //     - Enabling saves the current prompt prefix, optionally sets a custom
+    //       prompt prefix (`prompt_cstr != null`), shares the live type-ahead
+    //       edit buffer (`dos_cmd_buf`), and enables Enter (empty allowed).
+    //     - Disabling restores the saved prompt prefix (keeping type-ahead).
+    // ========================================================================
+    @fn dos_set_response_enabled(enabled: u32, prompt_cstr: *u8) -> i32 {
+        if enabled == 0 {
+            if bss::dos_resp_mode == 0 {
+                return bios::ERR_OK;
+            }
+            bss::dos_resp_mode          = 0;
+            bss::dos_resp_pending_ready = 0;
+            dos_prompt_set_prefix(bss::dos_resp_saved_prefix_ptr);
+            dos_prompt_render();
+            return bios::ERR_OK;
+        }
+
+        if bss::dos_resp_mode == 0 {
+            bss::dos_resp_saved_prefix_ptr = bss::dos_prompt_prefix_ptr;
+            bss::dos_hist_pos              = -1;
+            bss::dos_resp_mode             = 1;
+            bss::dos_resp_pending_ready    = 0;
+        }
+
+        if prompt_cstr != null {
+            let i: u32 = 0;
+            while i < defs::DOS_PROMPT_PREFIX_MAX && prompt_cstr[i] != 0 {
+                bss::dos_resp_prefix_buf[i] = prompt_cstr[i];
+                i += 1;
+            }
+            bss::dos_resp_prefix_buf[i] = 0;
+            dos_prompt_set_prefix(&bss::dos_resp_prefix_buf[0]);
+        }
+
+        dos_prompt_render();
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_prompt_latch_response()
+    //   Called by `dos_poll_ui` when Enter is pressed in response-input mode.
+    //   Latches `dos_cmd_buf` (even if empty!) into the 1-line pending buffer
+    //   without pushing to shell history, and clears the edit pane.
+    // ========================================================================
+    @fn dos_prompt_latch_response() {
+        if bss::dos_resp_pending_ready != 0 {
+            return;
+        }
+        let len: u32 = dos_strcpy_len(&bss::dos_resp_pending_buf[0], &bss::dos_cmd_buf[0]);
+        bss::dos_resp_pending_len   = len;
+        bss::dos_resp_pending_ready = 1;
+        dos_prompt_clear();
+    }
+
+    // ========================================================================
+    // Public: dos_busy_set_label(label_or_null) -> bios::ERR_OK
+    //   Formats `dos_busy_prefix_buf` as `<label> <spinner> ` (reverting to
+    //   `dos_busy_default_label` if `label` is null or empty). If busy mode
+    //   is active and response mode is inactive, updates and re-renders.
+    // ========================================================================
+    @fn dos_busy_set_label(label: *u8) -> i32 {
+        let src: *u8 = label;
+        if src == null || src[0] == 0 {
+            src = &bss::dos_busy_default_label[0];
+        }
+
+        let i: u32 = 0;
+        while i < defs::DOS_BUSY_LABEL_MAX && src[i] != 0 {
+            bss::dos_busy_prefix_buf[i] = src[i];
+            i += 1;
+        }
+        bss::dos_busy_prefix_buf[i]     = ' ';
+        let spin_ch: u8 = str_busy_spinner[bss::dos_busy_spin_idx & 3];
+        bss::dos_busy_prefix_buf[i + 1] = spin_ch;
+        bss::dos_busy_prefix_buf[i + 2] = ' ';
+        bss::dos_busy_prefix_buf[i + 3] = 0;
+        bss::dos_busy_spin_pos          = i + 1;
+
+        if bss::dos_busy_active != 0 && bss::dos_resp_mode == 0 {
+            dos_prompt_set_prefix(&bss::dos_busy_prefix_buf[0]);
+            dos_prompt_render();
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_busy_enter(default_label_or_null)
+    //   Enters busy-spinner prompt mode (`<label> <spinner> `) before
+    //   launching a built-in or DOS executable.
+    // ========================================================================
+    @fn dos_busy_enter(default_label: *u8) {
+        let src: *u8 = default_label;
+        if src == null || src[0] == 0 {
+            src = "busy";
+        }
+        let i: u32 = 0;
+        while i < defs::DOS_BUSY_LABEL_MAX && src[i] != 0 {
+            bss::dos_busy_default_label[i] = src[i];
+            i += 1;
+        }
+        bss::dos_busy_default_label[i] = 0;
+
+        bss::dos_busy_active   = 1;
+        bss::dos_busy_spin_idx = 0;
+        bss::dos_busy_last_us  = bsys::time_us();
+
+        dos_busy_set_label(null);
+    }
+
+    // ========================================================================
+    // Public: dos_busy_exit()
+    //   Exits busy-spinner mode on return and restores the idle `> ` prompt.
+    // ========================================================================
+    @fn dos_busy_exit() {
+        bss::dos_busy_active = 0;
+        dos_prompt_set_prefix("> ");
+        dos_prompt_render();
+    }
+
+    // ========================================================================
+    // Public: dos_busy_tick()
+    //   Advances the rotating busy spinner (`|`, `/`, `-`, `\`) every 125 ms
+    //   while an executable is running with DOS UI enabled and response mode
+    //   inactive.
+    // ========================================================================
+    @fn dos_busy_tick() {
+        if con::bss::dos_ui_enabled == 0 {
+            return;
+        }
+        if bss::dos_busy_active == 0 || bss::dos_resp_mode != 0 {
+            return;
+        }
+        let now: u32 = bsys::time_us();
+        if (now - bss::dos_busy_last_us) < defs::DOS_BUSY_SPIN_INTERVAL_US {
+            return;
+        }
+        bss::dos_busy_last_us = now;
+
+        let idx: u32 = (bss::dos_busy_spin_idx + 1) & 3;
+        bss::dos_busy_spin_idx = idx;
+        let ch: u8 = str_busy_spinner[idx];
+
+        let pos: u32 = bss::dos_busy_spin_pos;
+        bss::dos_busy_prefix_buf[pos] = ch;
+        bios::vram::text_buf[defs::DOS_PROMPT_ROW * defs::DOS_COLS + pos] = ch;
+    }
+}
+
+@use code::*

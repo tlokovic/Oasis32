@@ -1,0 +1,585 @@
+// ============================================================================
+// Oasis32 DOS — Disk Lifecycle, Hot-Swap Polling, Path Traversal & Cmd Queue
+// (`disk.mw`)
+// ============================================================================
+// Owns:
+//   - Resident `oafs::OafsDisk` context (1,040 B) and CWD string (256 B)
+//   - 5-state disk lifecycle machine (`DOS_DISK_*`, docs/DOS.md §7.2)
+//   - 60 Hz shell hot-swap polling (`dos_disk_poll`), non-blocking syscall
+//     removal check, and post-executable disk/CWD re-sync
+//   - Single-pass `OasisFS` path-traversal helpers (`dos_fs_walk_to_parent`,
+//     `dos_fs_open_path`)
+//   - File-backed `/tmp/cmdqueue` helpers (`dos_cmdq_clear`,
+//     `dos_cmdq_check_esc`, `dos_cmdq_pop`, `dos_cmdq_write`)
+//
+// Mirrors `disks/dos/disk.S` + the `/tmp/cmdqueue` section of `cmd.S`.
+// Reference: docs/DOS.md §7, docs/Paths.md §6, docs/Filesystem.md §9
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+dos  @import "dos.mw"
+kc   @import "keycodes.mw"
+defs @import "dos_defs.mw"
+con  @import "console.mw"
+ui   @import "ui.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+du   @import "dos/dos_util.mw"
+
+bss @at ? {
+    @align 4
+    @static dos_oafs_disk:      oafs::OafsDisk
+    @align 4
+    @static dos_disk_state:     u32
+    @align 4
+    @static dos_cwd_buf:        [u8; path::PATH_BUF_SIZE]
+    @align 4
+    @static dos_fs_tmp_file:    oafs::OafsFile
+    @align 4
+    @static dos_fs_parent_file: oafs::OafsFile
+    @align 4
+    @static dos_fs_leaf_buf:    [u8; path::PATH_COMPONENT_BUF_SIZE]
+}
+
+code @at ? {
+    // ========================================================================
+    // Public: dos_cwd_reset_root()
+    //   Sets `dos_cwd_buf` to "/".
+    // ========================================================================
+    @fn dos_cwd_reset_root() {
+        bss::dos_cwd_buf[0] = path::PATH_SEP;
+        bss::dos_cwd_buf[1] = 0;
+    }
+
+    // ========================================================================
+    // Public: dos_disk_set_state(new_state)
+    //   Updates `dos_disk_state`, points `dos_sep_cwd_ptr` at the appropriate
+    //   status indicator or live CWD string, and redraws row 57.
+    // ========================================================================
+    @fn dos_disk_set_state(new_state: u32) {
+        bss::dos_disk_state = new_state;
+
+        let label: *u8 = "<no disk>";
+        if new_state == defs::DOS_DISK_MOUNTED {
+            label = &bss::dos_cwd_buf[0];
+        } else if new_state == defs::DOS_DISK_UNFORMATTED {
+            label = "<unformatted>";
+        } else if new_state == defs::DOS_DISK_ERROR {
+            label = "<disk error>";
+        } else if new_state == defs::DOS_DISK_UNMOUNTED {
+            label = "<unmounted>";
+        }
+
+        ui::bss::dos_sep_cwd_ptr = label;
+        ui::dos_ui_render_sep();
+    }
+
+    // ========================================================================
+    // Public: dos_cmdq_clear()
+    //   Deletes `/tmp/cmdqueue` if the user volume is mounted and the file
+    //   exists. Silent no-op if unmounted, `/tmp` missing, or file missing.
+    // ========================================================================
+    @fn dos_cmdq_clear() {
+        if bss::dos_disk_state != defs::DOS_DISK_MOUNTED {
+            return;
+        }
+        let root_ctx: oafs::OafsFile;
+        let tmp_ctx:  oafs::OafsFile;
+        let info:     oafs::OafsInfo;
+
+        if oafs::oafs_file_open_root(&bss::dos_oafs_disk, &root_ctx) < 0 {
+            return;
+        }
+        if oafs::oafs_dir_open(&root_ctx, &tmp_ctx, "tmp", &info) < 0 {
+            return;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            return;
+        }
+        oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+    }
+
+    // ========================================================================
+    // Public: dos_disk_mount_now() -> bios::ERR_OK or < 0
+    //   Probes BIOS SD status, initializes card if needed, opens `OasisFS` at
+    //   `dos::USER_FS_SUPER_LBA` (65536) into `dos_oafs_disk`, resets CWD to
+    //   "/", and updates state/UI.
+    // ========================================================================
+    @fn dos_disk_mount_now() -> i32 {
+        dos_cwd_reset_root();
+
+        let st: u32 = bsys::disk_status();
+        if (st & dev::DISK_STATUS_PRESENT) == 0 {
+            dos_disk_set_state(defs::DOS_DISK_NONE);
+            return bios::ERR_NO_DEVICE;
+        }
+
+        if (st & dev::DISK_STATUS_READY) == 0 {
+            let rc: i32 = bsys::disk_init();
+            if rc < 0 {
+                dos_disk_set_state(defs::DOS_DISK_ERROR);
+                return rc;
+            }
+        }
+
+        let rc: i32 = oafs::oafs_disk_open(&bss::dos_oafs_disk, dos::USER_FS_SUPER_LBA);
+        if rc == 0 {
+            dos_disk_set_state(defs::DOS_DISK_MOUNTED);
+            dos_cmdq_clear();       // drop any stale /tmp/cmdqueue on mount
+            return bios::ERR_OK;
+        }
+        if rc == oafs::OAFS_ERR_NOT_OAFS {
+            dos_disk_set_state(defs::DOS_DISK_UNFORMATTED);
+            return rc;
+        }
+        dos_disk_set_state(defs::DOS_DISK_ERROR);
+        return rc;
+    }
+
+    // ========================================================================
+    // Public: dos_disk_init()
+    //   Initial mount pass at DOS startup.
+    // ========================================================================
+    @fn dos_disk_init() -> i32 {
+        return dos_disk_mount_now();
+    }
+
+    // ========================================================================
+    // Public: dos_disk_poll()
+    //   Called from the 60 Hz shell idle loop (NEVER from dos_yield while a
+    //   DOS executable is running). Detects card removal/insertion/swap via
+    //   the non-blocking BIOS_DISK_STATUS hardware removal latch.
+    // ========================================================================
+    @fn dos_disk_poll() {
+        let st: u32 = bsys::disk_status();
+        let present: u32 = st & dev::DISK_STATUS_PRESENT;
+        let ready:   u32 = st & dev::DISK_STATUS_READY;
+        let state:   u32 = bss::dos_disk_state;
+
+        // Card absent
+        if present == 0 {
+            if state != defs::DOS_DISK_NONE {
+                dos_cwd_reset_root();
+                dos_disk_set_state(defs::DOS_DISK_NONE);
+            }
+            return;
+        }
+
+        // Card present: if NONE or UNMOUNTED -> auto-mount
+        if state == defs::DOS_DISK_NONE || state == defs::DOS_DISK_UNMOUNTED {
+            dos_disk_mount_now();
+            return;
+        }
+
+        // If ERROR -> don't spam-retry every frame while bad card stays seated
+        if state == defs::DOS_DISK_ERROR {
+            return;
+        }
+
+        // MOUNTED or UNFORMATTED: if READY cleared -> card was swapped!
+        if ready == 0 {
+            dos_disk_mount_now();
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_disk_check_removal_nonblocking()
+    //   Safe for use inside OS syscalls while a DOS executable is running
+    //   (docs/DOS.md §7.3): queries non-blocking `BIOS_DISK_STATUS` (NEVER
+    //   calls `BIOS_DISK_INIT`). If `DISK_STATUS_READY == 0`, marks DOS
+    //   unmounted/none, resets CWD to "/", and refreshes separator bar.
+    // ========================================================================
+    @fn dos_disk_check_removal_nonblocking() {
+        let st: u32 = bsys::disk_status();
+        let present: u32 = st & dev::DISK_STATUS_PRESENT;
+        let ready:   u32 = st & dev::DISK_STATUS_READY;
+        let state:   u32 = bss::dos_disk_state;
+
+        if present == 0 {
+            if state != defs::DOS_DISK_NONE {
+                dos_cwd_reset_root();
+                dos_disk_set_state(defs::DOS_DISK_NONE);
+            }
+            return;
+        }
+
+        // Card present but READY cleared -> DOS_DISK_UNMOUNTED (do not init)
+        if ready == 0 && state != defs::DOS_DISK_UNMOUNTED {
+            dos_cwd_reset_root();
+            dos_disk_set_state(defs::DOS_DISK_UNMOUNTED);
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_fs_walk_to_parent(abs_path, out_parent, out_leaf_48)
+    //         -> bios::ERR_OK or < 0
+    //   Single-pass traversal of a normalized absolute path (docs/Paths.md §6):
+    //   opens root and descends all intermediate directories so `out_parent`
+    //   is positioned on the parent directory and `out_leaf_48` holds the
+    //   final component name. Rejects "/" with `bios::ERR_INVALID_ARG`.
+    // ========================================================================
+    @fn dos_fs_walk_to_parent(
+        abs_path:    *u8,
+        out_parent:  *oafs::OafsFile,
+        out_leaf_48: *u8
+    ) -> i32 {
+        // Reject non-absolute or bare "/"
+        if abs_path[0] != path::PATH_SEP || abs_path[1] == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let rc: i32 = oafs::oafs_file_open_root(&bss::dos_oafs_disk, out_parent);
+        if rc < 0 {
+            return rc;
+        }
+
+        let cursor: *u8 = abs_path;
+        let next_cur: *u8 = null;
+        let info: oafs::OafsInfo;
+
+        loop {
+            rc = path::path_next_component(
+                cursor,
+                out_leaf_48,
+                path::PATH_COMPONENT_BUF_SIZE,
+                &next_cur,
+                null
+            );
+            if rc < 0 {
+                return rc;
+            }
+            if next_cur == null {
+                return bios::ERR_OK;    // final component reached
+            }
+
+            // Intermediate component: open and verify it is a directory
+            cursor = next_cur;
+            rc = oafs::oafs_dir_open(out_parent, &bss::dos_fs_tmp_file, out_leaf_48, &info);
+            if rc < 0 {
+                return rc;
+            }
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+
+            // Copy 16-byte OafsFile handle dos_fs_tmp_file -> out_parent
+            out_parent.disk     = bss::dos_fs_tmp_file.disk;
+            out_parent.cur_lba  = bss::dos_fs_tmp_file.cur_lba;
+            out_parent.cursor   = bss::dos_fs_tmp_file.cursor;
+            out_parent.head_lba = bss::dos_fs_tmp_file.head_lba;
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_fs_open_path(abs_path, out_file, out_flags)
+    //         -> bios::ERR_OK or < 0
+    //   Opens any normalized absolute path (including "/") into `out_file`,
+    //   writing `OAFS_FLAG_*` to `*out_flags` when non-null.
+    // ========================================================================
+    @fn dos_fs_open_path(
+        abs_path:  *u8,
+        out_file:  *oafs::OafsFile,
+        out_flags: *u32
+    ) -> i32 {
+        if abs_path[0] != path::PATH_SEP {
+            if out_flags != null {
+                *out_flags = 0;
+            }
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Special case: "/" -> open root directory
+        if abs_path[1] == 0 {
+            let rc: i32 = oafs::oafs_file_open_root(&bss::dos_oafs_disk, out_file);
+            if rc < 0 {
+                return rc;
+            }
+            if out_flags != null {
+                *out_flags = oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR;
+            }
+            return bios::ERR_OK;
+        }
+
+        let rc: i32 = dos_fs_walk_to_parent(
+            abs_path,
+            &bss::dos_fs_parent_file,
+            &bss::dos_fs_leaf_buf[0]
+        );
+        if rc < 0 {
+            return rc;
+        }
+
+        let info: oafs::OafsInfo;
+        rc = oafs::oafs_dir_open(&bss::dos_fs_parent_file, out_file, &bss::dos_fs_leaf_buf[0], &info);
+        if rc >= 0 && out_flags != null {
+            *out_flags = info.flags;
+        }
+        return rc;
+    }
+
+    // ========================================================================
+    // Public: dos_disk_resync_after_exe()
+    //   Called unconditionally when a DOS executable returns:
+    //   re-syncs disk state even if `DISK_STATUS_READY` stayed 1 (since an
+    //   unsandboxed DOS executable may have mutated the volume or deleted
+    //   CWD), verifies saved CWD still exists as a directory (falling back to
+    //   "/"), and redraws the separator bar.
+    // ========================================================================
+    @fn dos_disk_resync_after_exe() {
+        let was_mounted: u32 = 0;
+        if bss::dos_disk_state == defs::DOS_DISK_MOUNTED {
+            was_mounted = 1;
+        }
+        let saved_cwd: [u8; path::PATH_BUF_SIZE];
+        str::str_copy(&saved_cwd[0], &bss::dos_cwd_buf[0], path::PATH_BUF_SIZE);
+
+        let st: u32 = bsys::disk_status();
+        if (st & dev::DISK_STATUS_PRESENT) == 0 {
+            dos_cwd_reset_root();
+            dos_disk_set_state(defs::DOS_DISK_NONE);
+            return;
+        }
+
+        if (st & dev::DISK_STATUS_READY) == 0 {
+            // Card was removed/re-inserted while exe ran -> drop saved CWD & init
+            was_mounted = 0;
+            if bsys::disk_init() < 0 {
+                dos_cwd_reset_root();
+                dos_disk_set_state(defs::DOS_DISK_ERROR);
+                return;
+            }
+        }
+
+        let rc: i32 = oafs::oafs_disk_open(&bss::dos_oafs_disk, dos::USER_FS_SUPER_LBA);
+        if rc != 0 {
+            dos_cwd_reset_root();
+            if rc == oafs::OAFS_ERR_NOT_OAFS {
+                dos_disk_set_state(defs::DOS_DISK_UNFORMATTED);
+            } else {
+                dos_disk_set_state(defs::DOS_DISK_ERROR);
+            }
+            return;
+        }
+
+        if was_mounted != 0 {
+            let flags: u32 = 0;
+            if dos_fs_open_path(&saved_cwd[0], &bss::dos_fs_tmp_file, &flags) >= 0 {
+                if (flags & oafs::OAFS_FLAG_DIR) != 0 {
+                    str::str_copy(&bss::dos_cwd_buf[0], &saved_cwd[0], path::PATH_BUF_SIZE);
+                    dos_disk_set_state(defs::DOS_DISK_MOUNTED);
+                    return;
+                }
+            }
+        }
+
+        dos_cwd_reset_root();
+        dos_disk_set_state(defs::DOS_DISK_MOUNTED);
+    }
+
+    // ========================================================================
+    // Public: dos_disk_ensure_mounted() -> bios::ERR_OK or < 0 (prints msg)
+    //   Refreshes disk state and verifies an OasisFS volume is mounted.
+    // ========================================================================
+    @fn dos_disk_ensure_mounted() -> i32 {
+        dos_disk_poll();
+
+        if bss::dos_disk_state == defs::DOS_DISK_MOUNTED {
+            return bios::ERR_OK;
+        }
+
+        // If previously in ERROR, allow one explicit retry on user command
+        if bss::dos_disk_state == defs::DOS_DISK_ERROR {
+            dos_disk_mount_now();
+            if bss::dos_disk_state == defs::DOS_DISK_MOUNTED {
+                return bios::ERR_OK;
+            }
+        }
+
+        if bss::dos_disk_state == defs::DOS_DISK_NONE {
+            con::dos_console_puts("No disk inserted.\n");
+            return bios::ERR_NO_DEVICE;
+        }
+        if bss::dos_disk_state == defs::DOS_DISK_UNFORMATTED {
+            con::dos_console_puts("Disk is not formatted (run 'format').\n");
+            return oafs::OAFS_ERR_NOT_OAFS;
+        }
+
+        con::dos_console_puts("Disk I/O error.\n");
+        return bios::ERR_IO;
+    }
+
+    // ========================================================================
+    // Public: dos_cmdq_check_esc() -> 1 if Esc key-down is queued, 0 else
+    //   Drains pending keyboard events between queued commands.
+    // ========================================================================
+    @fn dos_cmdq_check_esc() -> u32 {
+        let saw_esc: u32 = 0;
+        loop {
+            let ev: i32 = bsys::keyboard_try_read();
+            if ev < 0 {
+                return saw_esc;
+            }
+            let ev_u: u32 = bitcast(u32, ev);
+            if (ev_u & dev::KEY_EVENT_DOWN_BIT) != 0 {
+                if (ev_u & dev::KEY_EVENT_CODE_MASK) == kc::KEY_ESC {
+                    saw_esc = 1;
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_cmdq_pop(out_cmd128) -> 1 (popped), 0 (empty), -1 (err)
+    //   Reads `/tmp/cmdqueue` (up to 1,024 B on stack), pops the first non-
+    //   empty command line via `dos_cmdq_pop_line`, and either rewrites/
+    //   truncates the remaining lines or deletes `/tmp/cmdqueue` once empty
+    //   or on line error.
+    // ========================================================================
+    @fn dos_cmdq_pop(out_cmd128: *u8) -> i32 {
+        if bss::dos_disk_state != defs::DOS_DISK_MOUNTED {
+            return 0;
+        }
+
+        let qbuf:      [u8; 1024];
+        let tmp_ctx:   oafs::OafsFile;
+        let qfile_ctx: oafs::OafsFile;
+        let info:      oafs::OafsInfo;
+
+        // Open /tmp
+        if oafs::oafs_file_open_root(&bss::dos_oafs_disk, &qfile_ctx) < 0 {
+            return 0;
+        }
+        if oafs::oafs_dir_open(&qfile_ctx, &tmp_ctx, "tmp", &info) < 0 {
+            return 0;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            return 0;
+        }
+
+        // Open /tmp/cmdqueue
+        if oafs::oafs_dir_open(&tmp_ctx, &qfile_ctx, "cmdqueue", &info) < 0 {
+            return 0;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            return 0;
+        }
+
+        // Read up to 1024 bytes into qbuf
+        let total_read: u32 = 0;
+        while total_read < 1024 {
+            let n: i32 = oafs::oafs_file_read(&qfile_ctx, &qbuf[total_read], 1024 - total_read);
+            if n <= 0 {
+                break;
+            }
+            total_read += bitcast(u32, n);
+        }
+
+        let next_off: u32 = 0;
+        let status: i32 = du::dos_cmdq_pop_line(
+            &qbuf[0],
+            total_read,
+            out_cmd128,
+            defs::DOS_CMD_BUF_SIZE,
+            &next_off
+        );
+
+        if status == 0 {
+            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+            return 0;
+        }
+        if status < 0 {
+            con::dos_console_puts("Command queue error: line exceeds 127 chars.\n");
+            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+            return status;
+        }
+
+        // Popped a line (status == 1): delete if no bytes remain, else rewrite tail
+        let rem: u32 = total_read - next_off;
+        if rem == 0 {
+            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+            return 1;
+        }
+
+        if oafs::oafs_file_seek(&qfile_ctx, 0, oafs::OAFS_SEEK_SET, null) < 0
+            || oafs::oafs_file_write(&qfile_ctx, &qbuf[next_off], rem) < 0
+        {
+            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+            return 1;
+        }
+        oafs::oafs_file_truncate(&qfile_ctx);
+        return 1;
+    }
+
+    // ========================================================================
+    // Public: dos_cmdq_write(buf, len) -> 0 (ok) or 1 (error)
+    //   Creates or overwrites `/tmp/cmdqueue` with `buf[0..len-1]` (creating
+    //   `/tmp` if absent). Requires a mounted user volume; prints a diagnostic
+    //   on failure.
+    // ========================================================================
+    @fn dos_cmdq_write(buf: *u8, len: u32) -> u32 {
+        if dos_disk_ensure_mounted() < 0 {
+            return 1;
+        }
+
+        let tmp_ctx:   oafs::OafsFile;
+        let qfile_ctx: oafs::OafsFile;
+        let info:      oafs::OafsInfo;
+
+        let rc: i32 = oafs::oafs_file_open_root(&bss::dos_oafs_disk, &qfile_ctx);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+
+        rc = oafs::oafs_dir_open(&qfile_ctx, &tmp_ctx, "tmp", &info);
+        if rc == 0 {
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                con::dos_console_puts("Not a directory.\n");
+                return 1;
+            }
+        } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+            rc = oafs::oafs_dir_create(&qfile_ctx, &tmp_ctx, "tmp", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE);
+            if rc < 0 {
+                con::dos_print_err(rc);
+                return 1;
+            }
+        } else {
+            con::dos_print_err(rc);
+            return 1;
+        }
+
+        rc = oafs::oafs_dir_open(&tmp_ctx, &qfile_ctx, "cmdqueue", &info);
+        if rc == 0 {
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                con::dos_print_err(bios::ERR_INVALID_ARG);
+                return 1;
+            }
+        } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+            rc = oafs::oafs_dir_create(&tmp_ctx, &qfile_ctx, "cmdqueue", 0, oafs::OAFS_TYPE_TEXT);
+            if rc < 0 {
+                con::dos_print_err(rc);
+                return 1;
+            }
+        } else {
+            con::dos_print_err(rc);
+            return 1;
+        }
+
+        rc = oafs::oafs_file_write(&qfile_ctx, buf, len);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+        rc = oafs::oafs_file_truncate(&qfile_ctx);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+        return 0;
+    }
+}
+
+@use code::*

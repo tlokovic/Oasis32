@@ -1,0 +1,260 @@
+// ============================================================================
+// Oasis32 DOS — Resident OS Syscall Dispatcher (`a7 >= 0x0100`) (`syscall.mw`)
+// ============================================================================
+// Registered with the BIOS via `BIOS_SYS_SET_OS_ECALL_HANDLER` at startup.
+// Runs directly on the caller's stack as a standard ILP32 function
+// (`docs/ProgrammersReference.md §4.4`), preserving `s0`–`s11`, `gp`, `tp`,
+// and `sp` across every syscall.
+//
+// Implements the §6 OS syscall interface (`include/midway/dos.mw`):
+//   0x0100  SYS_YIELD
+//   0x0101  SYS_VERSION
+//   0x0110  CONSOLE_PUTS
+//   0x0111  SET_GUI_ENABLED
+//   0x0112  CONSOLE_CLEAR
+//   0x0113  UI_SET_BUSY_PROMPT
+//   0x0114  GET_GUI_ENABLED
+//   0x0120  RESPONSE_SET_ENABLED
+//   0x0121  RESPONSE_READ
+//   0x0122  RESPONSE_TRY_READ
+//   0x0130  GET_CWD
+//   0x0131  SET_CWD
+//
+// Mirrors `disks/dos/syscall.S`.
+// Reference: docs/DOS.md §6 & §7.3
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dos  @import "dos.mw"
+defs @import "dos_defs.mw"
+con  @import "console.mw"
+pr   @import "prompt.mw"
+ui   @import "ui.mw"
+dsk  @import "disk.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+
+@const PUBLIC_RAM_END = bios::vram::end
+
+bss @at ? {
+    @align 4
+    @static dos_sc_path_buf: [u8; path::PATH_BUF_SIZE]
+    @align 4
+    @static dos_sc_file:     oafs::OafsFile
+}
+
+code @at ? {
+    // ========================================================================
+    // Internal: dos_validate_ro_cstr(ptr_addr) -> 1 if valid, 0 if invalid
+    //   Verifies `ptr_addr` lies within Public RAM `[USER_RAM_BASE,
+    //   PUBLIC_RAM_END)` and is NUL-terminated before `PUBLIC_RAM_END`.
+    // ========================================================================
+    @fn dos_validate_ro_cstr(ptr_addr: u32) -> u32 {
+        if ptr_addr < bios::user_ram::start || ptr_addr >= PUBLIC_RAM_END {
+            return 0;
+        }
+        let cur: u32 = ptr_addr;
+        while cur < PUBLIC_RAM_END {
+            let p: *u8 = u32_to_ptr(*u8, cur);
+            if *p == 0 {
+                return 1;
+            }
+            cur += 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Internal: dos_validate_exe_buf(ptr_addr, size) -> 1 if valid, 0 else
+    //   Verifies `size > 0` and `[ptr, ptr + size) ⊆ [EXE_RAM_BASE,
+    //   USER_STACK_TOP)` with no unsigned wrap-around so a buggy DOS
+    //   executable cannot ask DOS to overwrite its own resident 64 KB window.
+    // ========================================================================
+    @fn dos_validate_exe_buf(ptr_addr: u32, size: u32) -> u32 {
+        if size == 0 {
+            return 0;
+        }
+        if ptr_addr < dos::EXE_RAM_BASE || ptr_addr >= bios::user_ram::end {
+            return 0;
+        }
+        let max_size: u32 = bios::user_ram::end - ptr_addr;
+        if size > max_size {
+            return 0;
+        }
+        return 1;
+    }
+
+    // ========================================================================
+    // Internal: dos_syscall_dispatch(arg0, arg1, svc_id) -> result
+    //   Standard ILP32 Midway Plus dispatcher called by `dos_ecall_handler`.
+    // ========================================================================
+    @fn dos_syscall_dispatch(arg0: u32, arg1: u32, svc_id: u32) -> i32 {
+        // --- 0x0100: DOS_SYS_YIELD() -> ERR_OK ---
+        if svc_id == dos::SYS_YIELD {
+            if con::bss::dos_ui_enabled != 0 {
+                ui::dos_poll_ui(null);
+                dsk::dos_disk_check_removal_nonblocking();
+            }
+            return bios::ERR_OK;
+        }
+
+        // --- 0x0101: DOS_SYS_VERSION() -> (maj<<16)|(min<<8)|pat ---
+        if svc_id == dos::SYS_VERSION {
+            return defs::DOS_VERSION_PACKED;
+        }
+
+        // --- 0x0110: DOS_CONSOLE_PUTS(a0 = cstr_ptr) -> ERR_OK / ERR_INVALID_ARG ---
+        if svc_id == dos::CONSOLE_PUTS {
+            if dos_validate_ro_cstr(arg0) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            con::dos_console_puts(u32_to_ptr(*u8, arg0));
+            if con::bss::dos_ui_enabled != 0 {
+                ui::dos_poll_ui(null);
+                dsk::dos_disk_check_removal_nonblocking();
+            }
+            return bios::ERR_OK;
+        }
+
+        // --- 0x0111: DOS_SET_GUI_ENABLED(a0 = enabled) -> ERR_OK ---
+        if svc_id == dos::SET_GUI_ENABLED {
+            return ui::dos_set_gui_enabled(arg0);
+        }
+
+        // --- 0x0112: DOS_CONSOLE_CLEAR() -> ERR_OK ---
+        if svc_id == dos::CONSOLE_CLEAR {
+            con::dos_console_init();
+            if con::bss::dos_ui_enabled != 0 {
+                con::dos_console_render();
+            }
+            return bios::ERR_OK;
+        }
+
+        // --- 0x0113: DOS_UI_SET_BUSY_PROMPT(a0 = label_cstr|0) -> ERR_OK / < 0 ---
+        if svc_id == dos::UI_SET_BUSY_PROMPT {
+            if arg0 != 0 && dos_validate_ro_cstr(arg0) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            return pr::dos_busy_set_label(u32_to_ptr(*u8, arg0));
+        }
+
+        // --- 0x0114: DOS_GET_GUI_ENABLED() -> 0|1 ---
+        if svc_id == dos::GET_GUI_ENABLED {
+            if con::bss::dos_ui_enabled != 0 {
+                return 1;
+            }
+            return 0;
+        }
+
+        // --- 0x0120: DOS_RESPONSE_SET_ENABLED(a0 = enabled, a1 = prompt_cstr|0) ---
+        if svc_id == dos::RESPONSE_SET_ENABLED {
+            if arg0 != 0 && arg1 != 0 && dos_validate_ro_cstr(arg1) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            return pr::dos_set_response_enabled(arg0, u32_to_ptr(*u8, arg1));
+        }
+
+        // --- 0x0121: DOS_RESPONSE_READ(a0 = dst_buf, a1 = dst_size) -> len / < 0 ---
+        if svc_id == dos::RESPONSE_READ {
+            if dos_validate_exe_buf(arg0, arg1) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            let dst: *u8 = u32_to_ptr(*u8, arg0);
+            loop {
+                if con::bss::dos_ui_enabled != 0 {
+                    dsk::dos_disk_check_removal_nonblocking();
+                }
+                let rc: i32 = ui::dos_try_read_response(dst, arg1);
+                if rc != bios::ERR_EMPTY {
+                    return rc;
+                }
+                bsys::video_wait_vsync();
+            }
+        }
+
+        // --- 0x0122: DOS_RESPONSE_TRY_READ(a0 = dst_buf, a1 = dst_size) -> len / < 0 ---
+        if svc_id == dos::RESPONSE_TRY_READ {
+            if dos_validate_exe_buf(arg0, arg1) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            if con::bss::dos_ui_enabled != 0 {
+                dsk::dos_disk_check_removal_nonblocking();
+            }
+            return ui::dos_try_read_response(u32_to_ptr(*u8, arg0), arg1);
+        }
+
+        // --- 0x0130: DOS_GET_CWD(a0 = dst_buf, a1 = dst_size) -> len / < 0 ---
+        if svc_id == dos::GET_CWD {
+            if dos_validate_exe_buf(arg0, arg1) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            dsk::dos_disk_check_removal_nonblocking();
+            if dsk::bss::dos_disk_state != defs::DOS_DISK_MOUNTED {
+                return bios::ERR_NO_DEVICE;
+            }
+            let cwd_len: u32 = str::str_len(&dsk::bss::dos_cwd_buf[0]);
+            if arg1 < cwd_len + 1 {
+                return bios::ERR_INVALID_ARG;
+            }
+            return str::str_copy(u32_to_ptr(*u8, arg0), &dsk::bss::dos_cwd_buf[0], arg1);
+        }
+
+        // --- 0x0131: DOS_SET_CWD(a0 = path_cstr) -> ERR_OK / < 0 ---
+        if svc_id == dos::SET_CWD {
+            if dos_validate_ro_cstr(arg0) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            dsk::dos_disk_check_removal_nonblocking();
+            if dsk::bss::dos_disk_state != defs::DOS_DISK_MOUNTED {
+                return bios::ERR_NO_DEVICE;
+            }
+
+            // Resolve path relative to current CWD
+            let rc: i32 = path::path_resolve(
+                &dsk::bss::dos_cwd_buf[0],
+                u32_to_ptr(*u8, arg0),
+                &bss::dos_sc_path_buf[0],
+                path::PATH_BUF_SIZE
+            );
+            if rc < 0 {
+                return rc;
+            }
+
+            // Refresh OAFS superblock/cache without calling BIOS_DISK_INIT
+            rc = oafs::oafs_disk_open(&dsk::bss::dos_oafs_disk, dos::USER_FS_SUPER_LBA);
+            if rc < 0 {
+                return rc;
+            }
+
+            // Verify target exists and is a directory
+            let flags: u32 = 0;
+            rc = dsk::dos_fs_open_path(&bss::dos_sc_path_buf[0], &bss::dos_sc_file, &flags);
+            if rc < 0 {
+                return rc;
+            }
+            if (flags & oafs::OAFS_FLAG_DIR) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+
+            str::str_copy(&dsk::bss::dos_cwd_buf[0], &bss::dos_sc_path_buf[0], path::PATH_BUF_SIZE);
+            ui::dos_ui_render_sep();
+            return bios::ERR_OK;
+        }
+
+        return bios::ERR_UNSUPPORTED;
+    }
+
+    // ========================================================================
+    // Public: dos_ecall_handler(a7 = service_id, a0..a5 = args) -> a0 = result
+    //   Top-level OS ecall entry point registered with BIOS. Forwards `a7` in
+    //   `a2` and tail-jumps into `dos_syscall_dispatch`.
+    // ========================================================================
+    @asm_fn dos_ecall_handler() {
+        mv      a2, a7
+        j       dos_syscall_dispatch
+    }
+}
+
+@use code::*

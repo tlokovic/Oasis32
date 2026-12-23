@@ -1,0 +1,346 @@
+// ============================================================================
+// Oasis32 DOS — Split-Pane UI Controller, Separator Bar & Input Polling (`ui.mw`)
+// ============================================================================
+// Owns the separator bar (row 57), full-screen redraw, GUI enable/disable,
+// cooperative keyboard polling (`dos_poll_ui`), and response-input consumption
+// (`dos_try_read_response`, `dos_read_response`).
+//
+// Mirrors `disks/dos/ui.S` + the response-read consumers from `prompt.S`.
+// Reference: docs/DOS.md §5
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+kc   @import "keycodes.mw"
+defs @import "dos_defs.mw"
+con  @import "console.mw"
+pr   @import "prompt.mw"
+str  @import "strings/strings.mw"
+
+bss @at ? {
+    @align 4
+    @static dos_sep_title_ptr: *u8
+    @static dos_sep_cwd_ptr:   *u8
+    @static dos_sep_fill_char: u32
+}
+
+code @at ? {
+    // ========================================================================
+    // Public: dos_ui_render_sep()
+    //   Renders row 57 in reverse video (`TEXT_ATTR_REVERSE`) filled with
+    //   spaces:
+    //     - Right-aligned `dos_sep_title_ptr` ending at column 78 (inclusive).
+    //     - Left-aligned `dos_sep_cwd_ptr` starting at column 1; if longer
+    //       than `title_start_col - 1 - DOS_SEP_GAP_COLS`, truncated on the
+    //       left with `"..."` so the tail of CWD stays visible.
+    // ========================================================================
+    @fn dos_ui_render_sep() {
+        if con::bss::dos_ui_enabled == 0 {
+            return;
+        }
+
+        let row_off: u32 = defs::DOS_SEP_ROW * defs::DOS_COLS;
+        let tbuf: *u8 = &bios::vram::text_buf[row_off];
+        let abuf: *u8 = &bios::vram::text_attr[row_off];
+        let fill: u8 = trunc(u8, bss::dos_sep_fill_char);
+
+        // 1. Fill row 57 TEXT_BUF with spaces and TEXT_ATTR with REVERSE
+        let i: u32 = 0;
+        while i < defs::DOS_COLS {
+            tbuf[i] = fill;
+            abuf[i] = dev::TEXT_ATTR_REVERSE;
+            i += 1;
+        }
+
+        // 2. Measure title string length (clamped to DOS_SEP_TITLE_END_COL + 1)
+        let title_start_col: u32 = defs::DOS_SEP_TITLE_END_COL + 1; // 79
+        let title: *u8 = bss::dos_sep_title_ptr;
+        if title != null {
+            let tlen: u32 = 0;
+            while tlen < title_start_col && title[tlen] != 0 {
+                tlen += 1;
+            }
+            // 3. Draw title right-aligned ending at column 78: start = 79 - len
+            if tlen != 0 {
+                title_start_col -= tlen;
+                let k: u32 = 0;
+                while k < tlen {
+                    tbuf[title_start_col + k] = title[k];
+                    k += 1;
+                }
+            }
+        }
+
+        // 4. Draw CWD starting at col 1, left-truncated with "..." if too long
+        let min_used: u32 = defs::DOS_SEP_CWD_COL + defs::DOS_SEP_GAP_COLS;
+        if title_start_col <= min_used {
+            return;
+        }
+        let max_cwd_w: u32 = title_start_col - min_used;
+
+        let cwd: *u8 = bss::dos_sep_cwd_ptr;
+        if cwd == null {
+            return;
+        }
+        let cwd_len: u32 = str::str_len(cwd);
+        if cwd_len == 0 {
+            return;
+        }
+
+        let dst: *u8 = &tbuf[defs::DOS_SEP_CWD_COL];
+        let src: *u8 = cwd;
+        let count: u32 = cwd_len;
+
+        if cwd_len > max_cwd_w {
+            let tail_len: u32 = max_cwd_w;
+            if max_cwd_w >= 3 {
+                dst[0] = '.';
+                dst[1] = '.';
+                dst[2] = '.';
+                dst += 3;
+                tail_len = max_cwd_w - 3;
+            }
+            src = cwd + (cwd_len - tail_len);
+            count = tail_len;
+        }
+
+        let k: u32 = 0;
+        while k < count {
+            dst[k] = src[k];
+            k += 1;
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_ui_redraw_all()
+    //   Clears all 80x60 text attributes to normal polarity and redraws all
+    //   three split-pane regions (console, separator, prompt + cursor).
+    // ========================================================================
+    @fn dos_ui_redraw_all() {
+        if con::bss::dos_ui_enabled == 0 {
+            return;
+        }
+
+        // Ensure normal polarity across all 80x60 cells (4,800 B = 1,200 words)
+        let attr_p: *u32 = bitcast(*u32, &bios::vram::text_attr[0]);
+        let i: u32 = 0;
+        while i < (sizeof(bios::vram::text_attr) >> 2) {
+            attr_p[i] = 0;
+            i += 1;
+        }
+
+        con::dos_console_render();
+        dos_ui_render_sep();
+        pr::dos_prompt_render();
+    }
+
+    // ========================================================================
+    // Public: dos_ui_init()
+    //   Clears text VRAM, initializes console & prompt state, draws the
+    //   split-pane UI, and enables the 0.5 s blinking hardware edit cursor.
+    // ========================================================================
+    @fn dos_ui_init() {
+        bsys::text_clear();
+
+        con::bss::dos_ui_enabled    = 1;
+        con::bss::dos_enter_enabled = 1;
+        bss::dos_sep_title_ptr      = "Oasis32 DOS v1.0";
+        bss::dos_sep_cwd_ptr        = "<no disk>";
+        bss::dos_sep_fill_char      = defs::DOS_SEP_FILL_CHAR;
+
+        con::dos_console_init();
+        pr::dos_prompt_init();
+        dos_ui_redraw_all();
+
+        // Enable blinking hardware cursor (0.5 s half-period = 30 frames @ 60 Hz)
+        bsys::text_set_cursor_state(1, defs::DOS_CURSOR_BLINK_FRAMES);
+    }
+
+    // ========================================================================
+    // Public: dos_set_gui_enabled(enabled) -> bios::ERR_OK
+    //   Disables or re-enables the Oasis32 DOS split-pane UI (docs/DOS.md §5.2):
+    //     - Disabling (0): sets `dos_ui_enabled = 0` and hides hardware cursor.
+    //     - Enabling (!= 0): sets `dos_ui_enabled = 1`, restores default
+    //       VIDEO_CTRL layer flags, redraws full split-pane UI, and restores
+    //       the blinking cursor.
+    // ========================================================================
+    @fn dos_set_gui_enabled(enabled: u32) -> i32 {
+        if enabled == 0 {
+            con::bss::dos_ui_enabled = 0;
+            bsys::text_set_cursor_state(0, 0);
+            return bios::ERR_OK;
+        }
+
+        con::bss::dos_ui_enabled = 1;
+        bios::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
+
+        dos_ui_redraw_all();
+
+        bsys::text_set_cursor_state(1, defs::DOS_CURSOR_BLINK_FRAMES);
+        pr::dos_prompt_update_cursor();
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_poll_ui(submitted_cmd_buf) -> cmd_len (0 if none)
+    //   Drains pending BIOS keyboard events and updates the split-pane UI.
+    //   If a non-empty command is submitted via Enter/KP_Enter (while
+    //   `dos_enter_enabled != 0` and `submitted_cmd_buf != null`), copies the
+    //   command into `submitted_cmd_buf`, snaps console scroll to the bottom,
+    //   and returns its length (> 0) immediately.
+    // ========================================================================
+    @fn dos_poll_ui(submitted_cmd_buf: *u8) -> u32 {
+        if con::bss::dos_ui_enabled == 0 {
+            return 0;
+        }
+
+        pr::dos_busy_tick();
+
+        loop {
+            let ev: i32 = bsys::keyboard_try_read();
+            if ev < 0 {
+                return 0;
+            }
+            let ev_u: u32 = bitcast(u32, ev);
+
+            // Ignore key-release events (bit 16 == 0)
+            if (ev_u & dev::KEY_EVENT_DOWN_BIT) == 0 {
+                continue;
+            }
+
+            let code: u32 = ev_u & dev::KEY_EVENT_CODE_MASK;
+            let mods: u32 = (ev_u >> dev::KEY_EVENT_MOD_SHIFT) & 0xFF;
+
+            // Page Up / Page Down -> half-page console scroll (28 rows)
+            if code == kc::KEY_PAGEUP {
+                con::dos_console_scroll_up(defs::DOS_PAGE_SCROLL_LINES);
+                continue;
+            }
+            if code == kc::KEY_PAGEDOWN {
+                con::dos_console_scroll_down(defs::DOS_PAGE_SCROLL_LINES);
+                continue;
+            }
+
+            // Up / Down -> Ctrl+Up/Down scrolls 1 line; unmodified navigates history
+            if code == kc::KEY_UP {
+                if (mods & defs::DOS_MOD_CTRL_MASK) != 0 {
+                    con::dos_console_scroll_up(1);
+                } else {
+                    pr::dos_prompt_hist_up();
+                }
+                continue;
+            }
+            if code == kc::KEY_DOWN {
+                if (mods & defs::DOS_MOD_CTRL_MASK) != 0 {
+                    con::dos_console_scroll_down(1);
+                } else {
+                    pr::dos_prompt_hist_down();
+                }
+                continue;
+            }
+
+            // Prompt navigation & editing keys
+            if code == kc::KEY_LEFT {
+                pr::dos_prompt_left();
+                continue;
+            }
+            if code == kc::KEY_RIGHT {
+                pr::dos_prompt_right();
+                continue;
+            }
+            if code == kc::KEY_HOME {
+                pr::dos_prompt_home();
+                continue;
+            }
+            if code == kc::KEY_END {
+                pr::dos_prompt_end();
+                continue;
+            }
+            if code == kc::KEY_BACKSPACE {
+                pr::dos_prompt_backspace();
+                continue;
+            }
+            if code == kc::KEY_DELETE {
+                pr::dos_prompt_delete();
+                continue;
+            }
+            if code == kc::KEY_ESC {
+                pr::dos_prompt_clear();
+                continue;
+            }
+
+            // Enter / Keypad Enter
+            if code == kc::KEY_ENTER || code == kc::KEY_KP_ENTER {
+                if pr::bss::dos_resp_mode != 0 {
+                    if pr::bss::dos_resp_pending_ready == 0 {
+                        pr::dos_prompt_latch_response();
+                        con::dos_console_scroll_bottom();
+                    }
+                    continue;
+                }
+                if con::bss::dos_enter_enabled == 0 || submitted_cmd_buf == null {
+                    continue;
+                }
+                let cmd_len: u32 = pr::dos_prompt_take_cmd(submitted_cmd_buf);
+                if cmd_len == 0 {
+                    continue;
+                }
+                con::dos_console_scroll_bottom();
+                return cmd_len;
+            }
+
+            // Printable ASCII insertion: ignore if Ctrl/Alt/GUI is held
+            if (mods & defs::DOS_MOD_NON_SHIFT_MASK) != 0 {
+                continue;
+            }
+            let ch: i32 = bsys::keyboard_keycode_to_ascii(code, mods);
+            if ch != 0 {
+                pr::dos_prompt_insert(bitcast(u32, ch));
+            }
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_try_read_response(dst_buf, dst_size)
+    //         -> len (>= 0), bios::ERR_EMPTY (-3), or bios::ERR_INVALID_ARG (-2)
+    //   Non-blocking: services UI once, then consumes the pending response if
+    //   one is latched.
+    // ========================================================================
+    @fn dos_try_read_response(dst_buf: *u8, dst_size: u32) -> i32 {
+        if dst_buf == null || dst_size == 0 || pr::bss::dos_resp_mode == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        dos_poll_ui(null);
+
+        if pr::bss::dos_resp_pending_ready == 0 {
+            return bios::ERR_EMPTY;
+        }
+
+        // Check dst_size >= pending_len + 1 before consuming latch
+        if dst_size < (pr::bss::dos_resp_pending_len + 1) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        pr::bss::dos_resp_pending_ready = 0;
+        return str::str_copy(dst_buf, &pr::bss::dos_resp_pending_buf[0], dst_size);
+    }
+
+    // ========================================================================
+    // Public: dos_read_response(dst_buf, dst_size) -> len or < 0
+    //   Blocking: paces at 60 Hz VSYNC while polling UI until a response is
+    //   submitted via Enter.
+    // ========================================================================
+    @fn dos_read_response(dst_buf: *u8, dst_size: u32) -> i32 {
+        loop {
+            let rc: i32 = dos_try_read_response(dst_buf, dst_size);
+            if rc != bios::ERR_EMPTY {
+                return rc;
+            }
+            bsys::video_wait_vsync();
+        }
+    }
+}
+
+@use code::*

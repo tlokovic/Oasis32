@@ -1,0 +1,754 @@
+// ============================================================================
+// Oasis32 DOS — Built-In Command Dispatcher & Resident Shell Commands (`cmd.mw`)
+// ============================================================================
+// Tokenizes command lines using `str_tokenize_next` (double quotes + backslash
+// escaping) and dispatches the 6 resident built-in commands:
+//   pwd, cd, format [-f] [-label <name>], unformat [-f], reinstall, restart [path]
+// All other commands are launched as DOS executables via `dos_launch_exe`.
+//
+// Also implements `dos_print_banner()` (streaming `/dos/assets/banner.txt`
+// when mounted, or falling back to `"Oasis32 DOS v1.0\n"`).
+//
+// Mirrors `disks/dos/cmd.S` (with `/tmp/cmdqueue` helpers hosted in `disk.mw`).
+// Reference: docs/DOS.md §5, §7, §8
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+dos  @import "dos.mw"
+defs @import "dos_defs.mw"
+con  @import "console.mw"
+pr   @import "prompt.mw"
+ui   @import "ui.mw"
+dsk  @import "disk.mw"
+lch  @import "launch.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+
+// Transient scratch layout at `dos::EXE_RAM_BASE` (`0x2001_0000`) used during
+// `format` and `reinstall` (when no DOS executable is running).
+@const INST_COPY_BUF_SIZE = 4096
+@const INST_MAX_DEPTH     = 16
+
+@struct InstFrame {
+    src:      oafs::OafsFile,
+    dst:      oafs::OafsFile,
+    path_len: u32,
+}
+
+@struct InstScratch {
+    src_disk:  oafs::OafsDisk,
+    copy_buf:  [u8; INST_COPY_BUF_SIZE],
+    path_buf:  [u8; path::PATH_BUF_SIZE],
+    dir_stack: [InstFrame; INST_MAX_DEPTH],
+    tmp_src:   oafs::OafsFile,
+    tmp_dst:   oafs::OafsFile,
+    name_buf:  [u8; oafs::OAFS_NAME_BUF_SIZE],
+}
+
+code @at ? {
+    // ========================================================================
+    // Internal: dos_argv_ptr(idx) -> &tpa_argv_buf[idx * 128]
+    // ========================================================================
+    @fn dos_argv_ptr(idx: u32) -> *u8 {
+        return u32_to_ptr(*u8, defs::DOS_TPA_ARGV_BUF + (idx << 7));
+    }
+
+    // ========================================================================
+    // Internal: dos_stream_file(file) -> bios::ERR_OK or < 0
+    //   Streams an open regular file to the DOS console in 512-byte chunks via
+    //   `cmd_io_buf`, replacing embedded NULs with spaces, keeping UI scrolling
+    //   responsive, and appending a trailing '\n' if non-empty and not already
+    //   newline-terminated.
+    // ========================================================================
+    @fn dos_stream_file(file: *oafs::OafsFile) -> i32 {
+        let io_buf: *u8 = u32_to_ptr(*u8, defs::DOS_TPA_IO_BUF);
+        let last_byte: u8 = 0;
+
+        loop {
+            let n: i32 = oafs::oafs_file_read(file, io_buf, dev::DISK_SECTOR_SIZE);
+            if n < 0 {
+                return n;
+            }
+            if n == 0 {
+                break;
+            }
+            let nu: u32 = bitcast(u32, n);
+            io_buf[nu] = 0;
+            last_byte = io_buf[nu - 1];
+
+            // Replace embedded NULs with space so dos_console_puts prints full chunk
+            let i: u32 = 0;
+            while i < nu {
+                if io_buf[i] == 0 {
+                    io_buf[i] = 0x20;
+                }
+                i += 1;
+            }
+
+            con::dos_console_puts(io_buf);
+            ui::dos_poll_ui(null);      // keep scrolling responsive
+        }
+
+        if last_byte != 0 && last_byte != 0x0A {
+            con::dos_console_putc(0x0A);
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_print_banner()
+    //   Prints `/dos/assets/banner.txt` from the mounted volume if present;
+    //   otherwise prints the short fallback banner string.
+    // ========================================================================
+    @fn dos_print_banner() {
+        if dsk::bss::dos_disk_state == defs::DOS_DISK_MOUNTED {
+            let flags: u32 = 0;
+            if dsk::dos_fs_open_path("/dos/assets/banner.txt", &lch::bss::launch_file, &flags) >= 0 {
+                if (flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    if dos_stream_file(&lch::bss::launch_file) >= 0 {
+                        return;
+                    }
+                }
+            }
+        }
+        con::dos_console_puts("Oasis32 DOS v1.0\n");
+    }
+
+    // ========================================================================
+    // Internal: dos_open_install_vol() -> bios::ERR_OK or < 0
+    //   Opens and validates the read-only install `OasisFS` volume at
+    //   `DOS_INSTALL_FS_SUPER_LBA` (128) into transient scratch RAM at
+    //   `dos::EXE_RAM_BASE` and enforces `sector_count <= 65408`.
+    // ========================================================================
+    @fn dos_open_install_vol() -> i32 {
+        let sc: *InstScratch = u32_to_ptr(*InstScratch, dos::EXE_RAM_BASE);
+
+        let rc: i32 = oafs::oafs_disk_open(&sc.src_disk, defs::DOS_INSTALL_FS_SUPER_LBA);
+        if rc == oafs::OAFS_ERR_NOT_OAFS {
+            con::dos_console_puts("No install volume found at LBA 128.\n");
+            return rc;
+        }
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return rc;
+        }
+
+        // Enforce strict region isolation: sector_count <= 65408
+        let dinfo: oafs::OafsDiskInfo;
+        rc = oafs::oafs_disk_get_info(&sc.src_disk, null, &dinfo);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return rc;
+        }
+        if dinfo.sector_count > defs::DOS_INSTALL_FS_MAX_SECTORS {
+            con::dos_console_puts("Install volume exceeds reserved region.\n");
+            return bios::ERR_INVALID_ARG;
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Internal: dos_do_install_opened() -> bios::ERR_OK or < 0
+    //   Recursively merges `/` from the already-opened install volume at
+    //   `InstScratch.src_disk` onto the mounted user volume (`dos_oafs_disk`),
+    //   creating directories and overwriting matching files while preserving
+    //   all other user files.
+    // ========================================================================
+    @fn dos_do_install_opened() -> i32 {
+        let sc: *InstScratch = u32_to_ptr(*InstScratch, dos::EXE_RAM_BASE);
+        pr::dos_busy_set_label("installing");
+
+        let depth: u32 = 0;
+        let files_installed: u32 = 0;
+        let dirs_installed:  u32 = 0;
+
+        let rc: i32 = oafs::oafs_file_open_root(&sc.src_disk, &sc.dir_stack[0].src);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return rc;
+        }
+        rc = oafs::oafs_file_open_root(&dsk::bss::dos_oafs_disk, &sc.dir_stack[0].dst);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return rc;
+        }
+        sc.dir_stack[0].path_len = 0;
+        sc.path_buf[0] = 0;
+
+        let info: oafs::OafsInfo;
+
+        loop {
+            let cur: *InstFrame = &sc.dir_stack[depth];
+            rc = oafs::oafs_dir_read(&cur.src, &sc.name_buf[0], &info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+                sc.path_buf[sc.dir_stack[depth].path_len] = 0;
+                continue;
+            }
+            if rc < 0 {
+                con::dos_print_err(rc);
+                return rc;
+            }
+
+            // Build full path string: path_buf[0..base_len] + "/" + name
+            let base_len: u32 = cur.path_len;
+            let new_len: u32 = base_len;
+            sc.path_buf[new_len] = path::PATH_SEP;
+            new_len += 1;
+
+            let ni: u32 = 0;
+            while sc.name_buf[ni] != 0 {
+                if new_len >= path::PATH_BUF_SIZE - 1 {
+                    con::dos_print_err(path::PATH_ERR_TOO_LONG);
+                    return path::PATH_ERR_TOO_LONG;
+                }
+                sc.path_buf[new_len] = sc.name_buf[ni];
+                new_len += 1;
+                ni += 1;
+            }
+            sc.path_buf[new_len] = 0;
+
+            let is_dir: u32 = info.flags & oafs::OAFS_FLAG_DIR;
+
+            // Print "Installing <path>[/]\n"
+            con::dos_console_puts("Installing ");
+            con::dos_console_puts(&sc.path_buf[0]);
+            if is_dir != 0 {
+                con::dos_console_putc(path::PATH_SEP);
+            }
+            con::dos_console_putc(0x0A);
+            ui::dos_poll_ui(null);
+
+            if is_dir != 0 {
+                // --- Directory entry: open or create on user volume, then descend ---
+                if depth + 1 >= INST_MAX_DEPTH {
+                    con::dos_print_err(path::PATH_ERR_TOO_LONG);
+                    return path::PATH_ERR_TOO_LONG;
+                }
+                let next: *InstFrame = &sc.dir_stack[depth + 1];
+                let dinfo: oafs::OafsInfo;
+                rc = oafs::oafs_dir_open(&cur.dst, &next.dst, &sc.name_buf[0], &dinfo);
+                if rc == 0 {
+                    if (dinfo.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                        con::dos_console_puts("Install conflict: file/directory type mismatch.\n");
+                        return oafs::OAFS_ERR_EXISTS;
+                    }
+                } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+                    rc = oafs::oafs_dir_create(
+                        &cur.dst,
+                        &next.dst,
+                        &sc.name_buf[0],
+                        oafs::OAFS_FLAG_DIR,
+                        oafs::OAFS_TYPE_NONE
+                    );
+                    if rc < 0 {
+                        con::dos_print_err(rc);
+                        return rc;
+                    }
+                } else {
+                    con::dos_print_err(rc);
+                    return rc;
+                }
+
+                depth += 1;
+                dirs_installed += 1;
+                next.path_len = new_len;
+
+                rc = oafs::oafs_file_open_lba(&sc.src_disk, &next.src, info.head_lba);
+                if rc < 0 {
+                    con::dos_print_err(rc);
+                    return rc;
+                }
+            } else {
+                // --- Regular file entry: open/create+truncate & stream ---
+                rc = oafs::oafs_file_open_lba(&sc.src_disk, &sc.tmp_src, info.head_lba);
+                if rc < 0 {
+                    con::dos_print_err(rc);
+                    return rc;
+                }
+
+                let finfo: oafs::OafsInfo;
+                rc = oafs::oafs_dir_open(&cur.dst, &sc.tmp_dst, &sc.name_buf[0], &finfo);
+                if rc == 0 {
+                    if (finfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                        con::dos_console_puts("Install conflict: file/directory type mismatch.\n");
+                        return oafs::OAFS_ERR_EXISTS;
+                    }
+                    rc = oafs::oafs_file_truncate(&sc.tmp_dst);
+                    if rc < 0 {
+                        con::dos_print_err(rc);
+                        return rc;
+                    }
+                } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+                    rc = oafs::oafs_dir_create(
+                        &cur.dst,
+                        &sc.tmp_dst,
+                        &sc.name_buf[0],
+                        0,
+                        oafs::OAFS_TYPE_NONE
+                    );
+                    if rc < 0 {
+                        con::dos_print_err(rc);
+                        return rc;
+                    }
+                } else {
+                    con::dos_print_err(rc);
+                    return rc;
+                }
+
+                loop {
+                    let n: i32 = oafs::oafs_file_read(&sc.tmp_src, &sc.copy_buf[0], INST_COPY_BUF_SIZE);
+                    if n < 0 {
+                        con::dos_print_err(n);
+                        return n;
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                    rc = oafs::oafs_file_write(&sc.tmp_dst, &sc.copy_buf[0], bitcast(u32, n));
+                    if rc < 0 {
+                        con::dos_print_err(rc);
+                        return rc;
+                    }
+                    ui::dos_poll_ui(null);
+                }
+
+                files_installed += 1;
+                sc.path_buf[base_len] = 0;
+            }
+        }
+
+        con::dos_console_puts("Install complete (");
+        con::dos_print_u32(files_installed);
+        con::dos_console_puts(" files, ");
+        con::dos_print_u32(dirs_installed);
+        con::dos_console_puts(" dirs).\n");
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Internal: dos_confirm_yes(warn_msg) -> 1 if user typed "yes", 0 else
+    //   Shared interactive confirmation prompt for `format` and `unformat`.
+    // ========================================================================
+    @fn dos_confirm_yes(warn_msg: *u8) -> u32 {
+        let resp_buf: [u8; defs::DOS_CMD_BUF_SIZE];
+        con::dos_console_puts(warn_msg);
+
+        pr::dos_set_response_enabled(1, "Confirm: ");
+        ui::dos_read_response(&resp_buf[0], defs::DOS_CMD_BUF_SIZE);
+        pr::dos_set_response_enabled(0, null);
+
+        con::dos_console_puts("Confirm: ");
+        con::dos_console_puts(&resp_buf[0]);
+        con::dos_console_putc(0x0A);
+
+        str::str_tolower(&resp_buf[0]);
+        return str::str_eq(&resp_buf[0], "yes");
+    }
+
+    // ========================================================================
+    // Built-In: pwd
+    // ========================================================================
+    @fn cmd_pwd(argc: u32) -> u32 {
+        if dsk::dos_disk_ensure_mounted() < 0 {
+            return 1;
+        }
+        con::dos_console_puts(&dsk::bss::dos_cwd_buf[0]);
+        con::dos_console_putc(0x0A);
+        return 0;
+    }
+
+    // ========================================================================
+    // Built-In: cd [path]
+    //   With no argument, changes to the root directory (`/`).
+    // ========================================================================
+    @fn cmd_cd(argc: u32) -> u32 {
+        if argc > 2 {
+            con::dos_console_puts("Usage: cd [path]\n");
+            return 1;
+        }
+        if dsk::dos_disk_ensure_mounted() < 0 {
+            return 1;
+        }
+        if argc == 1 {
+            dsk::dos_cwd_reset_root();
+            ui::dos_ui_render_sep();
+            return 0;
+        }
+
+        let rc: i32 = path::path_resolve(
+            &dsk::bss::dos_cwd_buf[0],
+            dos_argv_ptr(1),
+            &lch::bss::launch_path_buf[0],
+            path::PATH_BUF_SIZE
+        );
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+
+        let flags: u32 = 0;
+        rc = dsk::dos_fs_open_path(&lch::bss::launch_path_buf[0], &lch::bss::launch_file, &flags);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+        if (flags & oafs::OAFS_FLAG_DIR) == 0 {
+            con::dos_console_puts("Not a directory.\n");
+            return 1;
+        }
+
+        str::str_copy(&dsk::bss::dos_cwd_buf[0], &lch::bss::launch_path_buf[0], path::PATH_BUF_SIZE);
+        ui::dos_ui_render_sep();
+        return 0;
+    }
+
+    // ========================================================================
+    // Built-In: format [-f] [-label <name>]
+    // ========================================================================
+    @fn cmd_format(argc: u32) -> u32 {
+        let force: u32 = 0;
+        let has_label: u32 = 0;
+        let label_buf: [u8; oafs::OAFS_LABEL_BUF_SIZE];
+        label_buf[0] = 0;
+
+        // 1. Parse optional flags: -f and -label <name>
+        let i: u32 = 1;
+        while i < argc {
+            let arg: *u8 = dos_argv_ptr(i);
+            if str::str_eq(arg, "-f") != 0 {
+                force = 1;
+                i += 1;
+            } else if str::str_eq(arg, "-label") != 0 {
+                i += 1;
+                if i >= argc {
+                    con::dos_console_puts("Usage: format [-f] [-label <name>]\n");
+                    return 1;
+                }
+                if str::str_copy(&label_buf[0], dos_argv_ptr(i), oafs::OAFS_LABEL_BUF_SIZE) < 0 {
+                    con::dos_console_puts("Label too long (max 31 chars).\n");
+                    return 1;
+                }
+                has_label = 1;
+                i += 1;
+            } else {
+                con::dos_console_puts("Usage: format [-f] [-label <name>]\n");
+                return 1;
+            }
+        }
+
+        // 2. Verify an SD card is physically seated
+        if (bsys::disk_status() & dev::DISK_STATUS_PRESENT) == 0 {
+            con::dos_console_puts("No disk inserted.\n");
+            return 1;
+        }
+
+        // 3. Interactive label prompt if -label was omitted
+        if has_label == 0 {
+            let resp_buf: [u8; defs::DOS_CMD_BUF_SIZE];
+            con::dos_console_puts("Enter volume label (max 31 chars, empty for none):\n");
+            pr::dos_set_response_enabled(1, "Label: ");
+            ui::dos_read_response(&resp_buf[0], defs::DOS_CMD_BUF_SIZE);
+            pr::dos_set_response_enabled(0, null);
+
+            con::dos_console_puts("Label: ");
+            con::dos_console_puts(&resp_buf[0]);
+            con::dos_console_putc(0x0A);
+
+            if str::str_copy(&label_buf[0], &resp_buf[0], oafs::OAFS_LABEL_BUF_SIZE) < 0 {
+                con::dos_console_puts("Label too long (max 31 chars).\n");
+                return 1;
+            }
+        }
+
+        // 4. Interactive case-insensitive "yes" confirmation if -f was omitted
+        if force == 0 {
+            if dos_confirm_yes(
+                "WARNING: This will erase all OasisFS files on the disk!\nType 'yes' to confirm:\n"
+            ) == 0 {
+                con::dos_console_puts("Format cancelled.\n");
+                return 1;
+            }
+        }
+
+        // 5. Initialize SD if needed and format OasisFS volume at LBA 65536+
+        pr::dos_busy_set_label("formatting");
+        let st: u32 = bsys::disk_status();
+        if (st & dev::DISK_STATUS_PRESENT) == 0 {
+            con::dos_console_puts("No disk inserted.\n");
+            return 1;
+        }
+        if (st & dev::DISK_STATUS_READY) == 0 {
+            let rc: i32 = bsys::disk_init();
+            if rc < 0 {
+                con::dos_print_err(rc);
+                return 1;
+            }
+        }
+
+        // Pre-flight: require a valid install volume at LBA 128 before wiping LBA 65536
+        if dos_open_install_vol() < 0 {
+            return 1;
+        }
+
+        let label_ptr: *u8 = null;
+        if label_buf[0] != 0 {
+            label_ptr = &label_buf[0];
+        }
+        let rc: i32 = oafs::oafs_disk_format(
+            &dsk::bss::dos_oafs_disk,
+            dos::USER_FS_SUPER_LBA,
+            0,
+            label_ptr
+        );
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+
+        dsk::dos_cwd_reset_root();
+        dsk::dos_disk_set_state(defs::DOS_DISK_MOUNTED);
+        con::dos_console_puts("Filesystem creation complete.\n");
+
+        if dos_do_install_opened() < 0 {
+            return 1;
+        }
+        con::dos_console_puts("Format complete.\n");
+        return 0;
+    }
+
+    // ========================================================================
+    // Built-In: unformat [-f]
+    //   Zeroes LBA 0, LBA 128, and LBA 65536 and transitions to `<unformatted>`.
+    // ========================================================================
+    @fn cmd_unformat(argc: u32) -> u32 {
+        let force: u32 = 0;
+        if argc == 2 && str::str_eq(dos_argv_ptr(1), "-f") != 0 {
+            force = 1;
+        } else if argc != 1 {
+            con::dos_console_puts("Usage: unformat [-f]\n");
+            return 1;
+        }
+
+        if (bsys::disk_status() & dev::DISK_STATUS_PRESENT) == 0 {
+            con::dos_console_puts("No disk inserted.\n");
+            return 1;
+        }
+
+        if force == 0 {
+            if dos_confirm_yes(
+                "WARNING: This will zero LBA 0, 128, and 65536 (boot header & superblocks)!\nType 'yes' to confirm:\n"
+            ) == 0 {
+                con::dos_console_puts("Unformat cancelled.\n");
+                return 1;
+            }
+        }
+
+        let st: u32 = bsys::disk_status();
+        if (st & dev::DISK_STATUS_PRESENT) == 0 {
+            con::dos_console_puts("No disk inserted.\n");
+            return 1;
+        }
+        if (st & dev::DISK_STATUS_READY) == 0 {
+            let rc: i32 = bsys::disk_init();
+            if rc < 0 {
+                con::dos_print_err(rc);
+                return 1;
+            }
+        }
+
+        // Zero 512-byte sector buffer in transient TPA scratch
+        let io_buf: *u8 = u32_to_ptr(*u8, defs::DOS_TPA_IO_BUF);
+        let zp: *u32 = bitcast(*u32, io_buf);
+        let w: u32 = 0;
+        while w < (dev::DISK_SECTOR_SIZE >> 2) {
+            zp[w] = 0;
+            w += 1;
+        }
+
+        con::dos_console_puts("Zeroing LBA 0, 128, and 65536...\n");
+
+        let rc: i32 = bsys::disk_write(0, io_buf);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+        rc = bsys::disk_write(defs::DOS_INSTALL_FS_SUPER_LBA, io_buf);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+        rc = bsys::disk_write(dos::USER_FS_SUPER_LBA, io_buf);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+
+        dsk::dos_cwd_reset_root();
+        dsk::dos_disk_set_state(defs::DOS_DISK_UNFORMATTED);
+        con::dos_console_puts("Unformat complete.\n");
+        return 0;
+    }
+
+    // ========================================================================
+    // Built-In: reinstall
+    //   Updates/repairs `/dos/` on the mounted user volume from LBA 128.
+    // ========================================================================
+    @fn cmd_reinstall(argc: u32) -> u32 {
+        if argc != 1 {
+            con::dos_console_puts("Usage: reinstall\n");
+            return 1;
+        }
+        if dsk::dos_disk_ensure_mounted() < 0 {
+            return 1;
+        }
+        if dos_open_install_vol() < 0 {
+            return 1;
+        }
+        if dos_do_install_opened() < 0 {
+            return 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Built-In: restart [path]
+    //   With no arguments, reboots Oasis32 (`BIOS_SYS_REBOOT`).
+    //   With `<path>`, validates the `.boot` image and boots via VRAM trampoline.
+    // ========================================================================
+    @fn cmd_restart(argc: u32) -> u32 {
+        if argc == 1 {
+            bsys::sys_reboot();
+            loop {}
+        }
+        if argc == 2 {
+            lch::dos_launch_boot_image(dos_argv_ptr(1));
+            return 1;       // returning from boot launch means error
+        }
+        con::dos_console_puts("Usage: restart [image.boot]\n");
+        return 1;
+    }
+
+    // ========================================================================
+    // Public: dos_cmd_exec(cmd_line) -> 0 (ok) or 1 (error)
+    //   Echoes `<prompt><cmd_line>\n`, tokenizes into `dos_argv_buf[0..argc-1]`,
+    //   and dispatches resident built-ins or `dos_launch_exe`.
+    // ========================================================================
+    @fn dos_cmd_exec(cmd_line: *u8) -> u32 {
+        // 1. Echo `<prompt><cmd_line>\n`
+        if pr::dos_prompt_get_prefix_len() != 0 {
+            con::dos_console_puts(pr::dos_prompt_get_prefix_ptr());
+        }
+        con::dos_console_puts(cmd_line);
+        con::dos_console_putc(0x0A);
+
+        // 2. Tokenize command line into dos_argv_buf[0..DOS_MAX_ARGS-1]
+        let argv_ptrs: [*u8; defs::DOS_MAX_ARGS];
+        let argc: u32 = 0;
+        let cursor: *u8 = cmd_line;
+
+        loop {
+            if argc >= defs::DOS_MAX_ARGS {
+                con::dos_console_puts("Error: too many arguments (max 8).\n");
+                return 1;
+            }
+            let out_p: *u8 = dos_argv_ptr(argc);
+            let next_cur: *u8 = null;
+            let rc: i32 = str::str_tokenize_next(
+                cursor,
+                out_p,
+                defs::DOS_ARG_BUF_SIZE,
+                &next_cur,
+                null
+            );
+            if rc == bios::ERR_EMPTY {
+                break;
+            }
+            if rc < 0 {
+                if rc == str::STR_ERR_UNCLOSED_QUOTE {
+                    con::dos_console_puts("Syntax error: unclosed double quote.\n");
+                } else if rc == str::STR_ERR_TRAILING_ESC {
+                    con::dos_console_puts("Syntax error: trailing backslash.\n");
+                } else if rc == str::STR_ERR_BAD_ESCAPE {
+                    con::dos_console_puts("Syntax error: invalid escape sequence.\n");
+                } else {
+                    con::dos_console_puts("Error: argument too long.\n");
+                }
+                return 1;
+            }
+
+            argv_ptrs[argc] = out_p;
+            argc += 1;
+            if next_cur == null {
+                break;
+            }
+            cursor = next_cur;
+        }
+
+        if argc == 0 {
+            return 0;       // whitespace-only line -> quiet no-op
+        }
+
+        // 3. If argv[0] contains '/', skip built-ins and resolve strictly as path
+        let cmd: *u8 = argv_ptrs[0];
+        let p: *u8 = cmd;
+        while *p != 0 {
+            if *p == path::PATH_SEP {
+                return lch::dos_launch_exe(argc, &argv_ptrs[0], 1);
+            }
+            p += 1;
+        }
+
+        // 4. Match bare argv[0] against resident built-ins
+        let builtin_id: u32 = 0;
+        if str::str_eq(cmd, "pwd") != 0 {
+            builtin_id = 1;
+        } else if str::str_eq(cmd, "cd") != 0 {
+            builtin_id = 2;
+        } else if str::str_eq(cmd, "format") != 0 {
+            builtin_id = 3;
+        } else if str::str_eq(cmd, "unformat") != 0 {
+            builtin_id = 4;
+        } else if str::str_eq(cmd, "reinstall") != 0 {
+            builtin_id = 5;
+        } else if str::str_eq(cmd, "restart") != 0 {
+            builtin_id = 6;
+        }
+
+        if builtin_id != 0 {
+            con::bss::dos_enter_enabled = 0;
+            pr::dos_busy_enter(cmd);
+
+            let rc_u: u32 = 1;
+            if builtin_id == 1 {
+                rc_u = cmd_pwd(argc);
+            } else if builtin_id == 2 {
+                rc_u = cmd_cd(argc);
+            } else if builtin_id == 3 {
+                rc_u = cmd_format(argc);
+            } else if builtin_id == 4 {
+                rc_u = cmd_unformat(argc);
+            } else if builtin_id == 5 {
+                rc_u = cmd_reinstall(argc);
+            } else {
+                rc_u = cmd_restart(argc);
+            }
+
+            pr::dos_set_response_enabled(0, null);
+            pr::dos_busy_exit();
+            con::bss::dos_enter_enabled = 1;
+            return rc_u;
+        }
+
+        // 5. Not a built-in -> search PATH (CWD -> /bin -> /dos/bin)
+        return lch::dos_launch_exe(argc, &argv_ptrs[0], 0);
+    }
+}
+
+@use code::*

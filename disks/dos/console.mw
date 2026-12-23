@@ -1,0 +1,283 @@
+// ============================================================================
+// Oasis32 DOS — Scrollable Console Output Pane (Rows 0..56) (`console.mw`)
+// ============================================================================
+// Manages the 200-row x 80-column pre-wrapped visual scrollback ring buffer
+// (16,000 bytes, character data only) and renders the 57 visible rows into
+// `bios::vram::text_buf`.
+//
+// Also hosts the shared `dos_ui_enabled` / `dos_enter_enabled` flags and
+// `dos_print_u32` / `dos_print_err` helpers so all higher DOS layers form a
+// strict import DAG.
+//
+// Ring Buffer Invariants:
+//   - `dos_sb_total` >= 1: total logical visual rows allocated so far.
+//   - Active write row = `dos_sb_total - 1`, stored at ring slot
+//     `(dos_sb_total - 1) % 200`.
+//   - `dos_sb_col` in 0..80: 80 indicates pending wrap (the next printable
+//     character advances to a new row; '\n' advances once without inserting
+//     a blank line).
+//   - `dos_sb_scroll` in 0..max_scroll: rows scrolled up from the bottom.
+//     When `dos_sb_scroll > 0`, appending a new row increments `dos_sb_scroll`
+//     (clamped to `max_scroll`) so the viewport stays pinned to history.
+//
+// Mirrors `disks/dos/console.S`.
+// Reference: docs/DOS.md §5.1
+// ============================================================================
+
+bios @import "bios.mw"
+defs @import "dos_defs.mw"
+str  @import "strings/strings.mw"
+du   @import "dos/dos_util.mw"
+
+bss @at ? {
+    @align 4
+    @static dos_ui_enabled:    u32
+    @static dos_enter_enabled: u32
+    @static dos_sb_total:      u32
+    @static dos_sb_col:        u32
+    @static dos_sb_scroll:     u32
+    @static dos_sb_buf:        [u8; defs::DOS_SCROLLBACK_SIZE]
+    @static dec_buf:           [u8; 16]
+}
+
+code @at ? {
+    // ========================================================================
+    // Internal: dos_console_clear_slot(slot: 0..199)
+    //   Zero-fills one 80-byte row in `dos_sb_buf` (20 words).
+    // ========================================================================
+    @fn dos_console_clear_slot(slot: u32) {
+        let row_p: *u32 = bitcast(*u32, &bss::dos_sb_buf[slot * defs::DOS_COLS]);
+        let i: u32 = 0;
+        while i < (defs::DOS_COLS >> 2) {
+            row_p[i] = 0;
+            i += 1;
+        }
+    }
+
+    // ========================================================================
+    // Internal: dos_console_max_scroll() -> max_scroll (0..143)
+    //   Computes `max(0, min(dos_sb_total, 200) - 57)`.
+    // ========================================================================
+    @fn dos_console_max_scroll() -> u32 {
+        let stored: u32 = bss::dos_sb_total;
+        if stored > defs::DOS_SCROLLBACK_ROWS {
+            stored = defs::DOS_SCROLLBACK_ROWS;
+        }
+        if stored <= defs::DOS_CONSOLE_ROWS {
+            return 0;
+        }
+        return stored - defs::DOS_CONSOLE_ROWS;
+    }
+
+    // ========================================================================
+    // Internal: dos_console_newline()
+    //   Advances to a new visual row, clears its ring slot, resets
+    //   `dos_sb_col`, and maintains scroll-pinning if scrolled up.
+    // ========================================================================
+    @fn dos_console_newline() {
+        let total: u32 = bss::dos_sb_total + 1;
+        bss::dos_sb_total = total;
+        dos_console_clear_slot((total - 1) % defs::DOS_SCROLLBACK_ROWS);
+        bss::dos_sb_col = 0;
+
+        let scroll: u32 = bss::dos_sb_scroll;
+        if scroll != 0 {
+            scroll += 1;
+            let max_s: u32 = dos_console_max_scroll();
+            if scroll > max_s {
+                scroll = max_s;
+            }
+            bss::dos_sb_scroll = scroll;
+        }
+    }
+
+    // ========================================================================
+    // Internal: dos_console_putc_raw(ch)
+    //   Appends one character to the scrollback buffer without re-rendering.
+    // ========================================================================
+    @fn dos_console_putc_raw(ch: u32) {
+        let b: u8 = trunc(u8, ch);
+        if b == 0x0A {
+            dos_console_newline();
+            return;
+        }
+        if b == 0x0D {
+            bss::dos_sb_col = 0;
+            return;
+        }
+
+        // Resolve pending wrap if col >= 80
+        if bss::dos_sb_col >= defs::DOS_COLS {
+            dos_console_newline();
+        }
+
+        let slot: u32 = (bss::dos_sb_total - 1) % defs::DOS_SCROLLBACK_ROWS;
+        let col: u32 = bss::dos_sb_col;
+        bss::dos_sb_buf[slot * defs::DOS_COLS + col] = b;
+        bss::dos_sb_col = col + 1;
+    }
+
+    // ========================================================================
+    // Public: dos_console_init()
+    //   Clears scrollback ring buffer and resets state to row 0, col 0.
+    // ========================================================================
+    @fn dos_console_init() {
+        let p: *u32 = bitcast(*u32, &bss::dos_sb_buf[0]);
+        let i: u32 = 0;
+        while i < (defs::DOS_SCROLLBACK_SIZE >> 2) {
+            p[i] = 0;
+            i += 1;
+        }
+        bss::dos_sb_total  = 1;
+        bss::dos_sb_col    = 0;
+        bss::dos_sb_scroll = 0;
+    }
+
+    // ========================================================================
+    // Public: dos_console_render()
+    //   Copies the 57 visible scrollback rows into `bios::vram::text_buf`
+    //   (rows 0..56) using 32-bit word stores.
+    // ========================================================================
+    @fn dos_console_render() {
+        let total: u32 = bss::dos_sb_total;
+        let stored: u32 = total;
+        if stored > defs::DOS_SCROLLBACK_ROWS {
+            stored = defs::DOS_SCROLLBACK_ROWS;
+        }
+
+        let dst: *u32 = bitcast(*u32, &bios::vram::text_buf[0]);
+        let row_words: u32 = defs::DOS_COLS >> 2;
+
+        if stored <= defs::DOS_CONSOLE_ROWS {
+            // Case A: stored <= 57 — copy rows 0..stored-1, then zero-fill remainder
+            let r: u32 = 0;
+            while r < stored {
+                let src: *u32 = bitcast(*u32, &bss::dos_sb_buf[r * defs::DOS_COLS]);
+                let w: u32 = 0;
+                while w < row_words {
+                    dst[w] = src[w];
+                    w += 1;
+                }
+                dst += row_words;
+                r += 1;
+            }
+            let rem_words: u32 = (defs::DOS_CONSOLE_ROWS - stored) * row_words;
+            let w: u32 = 0;
+            while w < rem_words {
+                dst[w] = 0;
+                w += 1;
+            }
+        } else {
+            // Case B: stored > 57 — top_row = (total - 57) - scroll
+            let top_row: u32 = (total - defs::DOS_CONSOLE_ROWS) - bss::dos_sb_scroll;
+            let r: u32 = 0;
+            while r < defs::DOS_CONSOLE_ROWS {
+                let slot: u32 = (top_row + r) % defs::DOS_SCROLLBACK_ROWS;
+                let src: *u32 = bitcast(*u32, &bss::dos_sb_buf[slot * defs::DOS_COLS]);
+                let w: u32 = 0;
+                while w < row_words {
+                    dst[w] = src[w];
+                    w += 1;
+                }
+                dst += row_words;
+                r += 1;
+            }
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_console_putc(ch) -> bios::ERR_OK
+    // ========================================================================
+    @fn dos_console_putc(ch: u32) -> i32 {
+        dos_console_putc_raw(ch);
+        if bss::dos_ui_enabled != 0 {
+            dos_console_render();
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_console_puts(cstr) -> bios::ERR_OK
+    // ========================================================================
+    @fn dos_console_puts(cstr: *u8) -> i32 {
+        let p: *u8 = cstr;
+        while *p != 0 {
+            dos_console_putc_raw(zext(u32, *p));
+            p += 1;
+        }
+        if bss::dos_ui_enabled != 0 {
+            dos_console_render();
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_console_scroll_up(lines)
+    //   Scrolls the console viewport up toward older history (clamped to max).
+    // ========================================================================
+    @fn dos_console_scroll_up(lines: u32) {
+        let max_s: u32 = dos_console_max_scroll();
+        let old_s: u32 = bss::dos_sb_scroll;
+        let cand: u32 = old_s + lines;
+        if cand > max_s {
+            cand = max_s;
+        }
+        if cand != old_s {
+            bss::dos_sb_scroll = cand;
+            if bss::dos_ui_enabled != 0 {
+                dos_console_render();
+            }
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_console_scroll_down(lines)
+    //   Scrolls the console viewport down toward the live tail (clamped to 0).
+    // ========================================================================
+    @fn dos_console_scroll_down(lines: u32) {
+        let old_s: u32 = bss::dos_sb_scroll;
+        if old_s == 0 {
+            return;
+        }
+        let next_s: u32 = 0;
+        if lines < old_s {
+            next_s = old_s - lines;
+        }
+        bss::dos_sb_scroll = next_s;
+        if bss::dos_ui_enabled != 0 {
+            dos_console_render();
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_console_scroll_bottom()
+    //   Snaps the console viewport directly to the bottom (live tail).
+    // ========================================================================
+    @fn dos_console_scroll_bottom() {
+        if bss::dos_sb_scroll != 0 {
+            bss::dos_sb_scroll = 0;
+            if bss::dos_ui_enabled != 0 {
+                dos_console_render();
+            }
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_print_u32(val)
+    //   Formats `val` as unsigned decimal and prints it to the console pane.
+    // ========================================================================
+    @fn dos_print_u32(val: u32) {
+        str::str_u32_to_dec(val, &bss::dec_buf[0], 16);
+        dos_console_puts(&bss::dec_buf[0]);
+    }
+
+    // ========================================================================
+    // Public: dos_print_err(err_code)
+    //   Prints a human-readable error message for BIOS / OAFS / Path errors.
+    // ========================================================================
+    @fn dos_print_err(err_code: i32) {
+        dos_console_puts(du::dos_util_err_str(err_code));
+    }
+}
+
+@use code::*

@@ -1,0 +1,789 @@
+// ============================================================================
+// Oasis32 DOS — Boot Image & DOS Executable Launcher + VRAM Trampoline
+// (`launch.mw`)
+// ============================================================================
+// Implements boot-image launching and DOS executable loading:
+//   1. Boot images (`.boot`, magic `"OA32"`):
+//        - Checks `.boot` filename extension.
+//        - Resolves path relative to CWD, opens file (rejecting directories).
+//        - Reads & validates the 32-byte boot header via `dos_validate_img_header`.
+//        - Streams the file to verify IEEE 802.3 CRC-32 so corrupt files return
+//          cleanly to the DOS prompt without vacating User SRAM.
+//        - Copies the relocated trampoline (`tramp @at bios::vram::sprite_pat`,
+//          embedded in `app` via `@displace`) to `0x2007_E440`, executes
+//          `fence.i`, switches `sp = 0x2008_0000`, and jumps into VRAM.
+//        - Trampoline walks the `OasisFS` block chain directly into
+//          `[load_addr, load_addr + payload_size)`, verifies CRC-32, performs
+//          the clean peripheral handoff (`ProgrammersReference.md §3.3`),
+//          executes `fence.i`, sets `sp = USER_STACK_TOP`, and jumps to
+//          `entry_addr`.
+//   2. DOS executables (magic `"OAEX"`):
+//        - Resolves explicit path (if `has_slash != 0`) or fixed `PATH`
+//          (`CWD` -> `/bin` -> `/dos/bin`), validates header & CRC-32, packs
+//          `argv` arena & pointer table below `USER_STACK_TOP`, invokes via
+//          `dos_exe_invoke`, and runs post-exit UI/VRAM/disk cleanup.
+//
+// Mirrors `disks/dos/launch.S`.
+// Reference: docs/DOS.md §4, docs/helpfiles/boot-format.txt, exe-format.txt
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+dos  @import "dos.mw"
+oa32 @import "oa32.mw"
+oaex @import "oaex.mw"
+defs @import "dos_defs.mw"
+con  @import "console.mw"
+pr   @import "prompt.mw"
+ui   @import "ui.mw"
+dsk  @import "disk.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+du   @import "dos/dos_util.mw"
+
+@const DOS_TRAMP_BASE           = 0x2007_E440               // VIDEO_SPRITE_PAT_BASE
+@const DOS_TRAMP_SECTOR_BUF     = 0x2007_F400               // 512 B staging in SPRITE_PAT
+@const DOS_TRAMP_STACK_TOP      = bios::vram::end           // 0x2008_0000
+@const DOS_CRC32_POLY           = 0xEDB8_8320
+
+// OasisFS chained block header offsets (from OafsBlkHdr)
+@const OAFS_BLK_OFF_NEXT_LBA    = @offsetof(oafs::OafsBlkHdr, next_lba)
+@const OAFS_BLK_OFF_BYTES_USED  = @offsetof(oafs::OafsBlkHdr, bytes_used)
+@const OAFS_BLK_OFF_DATA        = oafs::OAFS_BLOCK_HEADER_SIZE
+
+bss @at ? {
+    @align 4
+    @static dos_saved_os_sp: u32
+    @align 4
+    @static launch_path_buf: [u8; path::PATH_BUF_SIZE]
+    @align 4
+    @static launch_file:     oafs::OafsFile
+    @align 4
+    @static launch_hdr_buf:  [u32; oa32::BOOT_HEADER_SIZE >> 2]
+}
+
+// ============================================================================
+// Relocated VRAM Loader Trampoline (linked at `bios::vram::sprite_pat` =
+// `0x2007_E440`, embedded in resident `app` via `@displace` in `tramp_img`)
+// ============================================================================
+// Entry ABI:
+//   a0 = head_lba
+//   a1 = load_addr
+//   a2 = entry_addr
+//   a3 = payload_size
+//   a4 = expected_crc32
+//   sp = 0x2008_0000
+//
+// Self-contained Core assembly: makes ZERO calls into User SRAM because the
+// loaded `.boot` image overwrites `[0x2000_0000, ...)`.
+// ============================================================================
+tramp @at DOS_TRAMP_BASE {
+    entry:
+        c.mv    s0, a0                      // s0 = cur_lba
+        c.mv    s1, a1                      // s1 = load_addr
+        c.mv    s2, a2                      // s2 = entry_addr
+        c.mv    s3, a3                      // s3 = payload_size
+        c.mv    s4, a4                      // s4 = expected_crc32
+        c.mv    s5, a1                      // s5 = dst_ptr
+        c.mv    s6, a3                      // s6 = remaining
+        li      s7, oa32::BOOT_HEADER_SIZE  // s7 = skip (32 on block 0, 0 after)
+
+        // Blank display layers during load so user sees clean black screen
+        li      t0, bios::vram::ctrl
+        c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT | dev::VIDEO_CTRL_DISABLE_BITMAP_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT | dev::VIDEO_CTRL_DISABLE_TEXT_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT
+        sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
+
+        // Walk OasisFS block chain directly into User SRAM
+    chain_loop:
+        beqz    s6, verify_crc
+        beqz    s0, err_chain
+
+        c.mv    a0, s0
+        li      a1, DOS_TRAMP_SECTOR_BUF
+        li      a7, bios::DISK_READ
+        ecall
+        bltz    a0, err_sd
+
+        li      t0, DOS_TRAMP_SECTOR_BUF
+        lw      t1, OAFS_BLK_OFF_NEXT_LBA(t0)
+        lw      t2, OAFS_BLK_OFF_BYTES_USED(t0)
+        bltu    t2, s7, err_chain
+        sub     t2, t2, s7                  // avail = bytes_used - skip
+        bleu    t2, s6, copy_ready
+        c.mv    t2, s6                      // to_copy = min(avail, remaining)
+    copy_ready:
+        addi    t3, t0, OAFS_BLK_OFF_DATA
+        c.add   t3, s7                      // src = buf + 16 + skip
+        c.mv    t4, s5                      // dst
+        c.mv    t5, t2                      // count
+    copy_byte:
+        beqz    t5, copy_done
+        lbu     t6, 0(t3)
+        sb      t6, 0(t4)
+        c.addi  t3, 1
+        c.addi  t4, 1
+        c.addi  t5, -1
+        c.j     copy_byte
+    copy_done:
+        c.add   s5, t2                      // dst_ptr += to_copy
+        sub     s6, s6, t2                  // remaining -= to_copy
+        c.mv    s0, t1                      // cur_lba = next_lba
+        c.li    s7, 0                       // skip = 0 for all subsequent blocks
+        c.j     chain_loop
+
+        // Verify IEEE 802.3 CRC-32 over [s1, s1 + s3)
+    verify_crc:
+        c.li    t0, -1
+        li      t2, DOS_CRC32_POLY
+        c.mv    t5, s1
+        c.mv    t6, s3
+        beqz    t6, crc_done
+    crc_byte:
+        lbu     t1, 0(t5)
+        xor     t0, t0, t1
+        c.li    t3, 8
+    crc_bit:
+        andi    t4, t0, 1
+        srli    t0, t0, 1
+        neg     t4, t4
+        and     t4, t4, t2
+        xor     t0, t0, t4
+        c.addi  t3, -1
+        bnez    t3, crc_bit
+
+        c.addi  t5, 1
+        c.addi  t6, -1
+        bnez    t6, crc_byte
+    crc_done:
+        not     t0, t0
+        bne     t0, s4, err_crc
+
+        // Clean Peripheral & Video Handoff (ProgrammersReference.md §3.3)
+        c.li    a0, dev::AUDIO_FREQ_OFF
+        li      a7, bios::AUDIO_TONE
+        ecall
+
+        c.li    a0, dev::LED_RED
+        c.li    a1, 0
+        li      a7, bios::LED_WRITE
+        ecall
+        c.li    a0, dev::LED_GREEN
+        c.li    a1, 0
+        li      a7, bios::LED_WRITE
+        ecall
+        c.li    a0, dev::LED_BLUE
+        c.li    a1, 0
+        li      a7, bios::LED_WRITE
+        ecall
+
+        c.li    a0, 0
+        c.li    a7, bios::SYS_SET_OS_ECALL_HANDLER
+        ecall
+
+        li      a7, bios::KEYBOARD_FLUSH
+        ecall
+        li      a7, bios::MOUSE_POS_FLUSH
+        ecall
+        li      a7, bios::MOUSE_BUTTON_FLUSH
+        ecall
+        li      a0, 320
+        li      a1, 240
+        li      a7, bios::MOUSE_SET_POS
+        ecall
+        li      a0, 500
+        li      a1, 50
+        li      a7, bios::KEYBOARD_SET_REPEAT
+        ecall
+
+        c.li    a0, 0
+        c.li    a1, 0
+        li      a7, bios::TEXT_SET_CURSOR_STATE
+        ecall
+        c.li    a0, dev::TEXT_ATTR_NORMAL
+        li      a7, bios::TEXT_SET_ATTR
+        ecall
+        li      a7, bios::TEXT_CLEAR
+        ecall
+
+        // Zero FRAMEBUF (38,400 B)
+        li      t0, bios::vram::framebuf
+        li      t1, bios::vram::framebuf + @sizeof(bios::vram::framebuf)
+    zero_fb:
+        sw      zero, 0(t0)
+        c.addi  t0, 4
+        bltu    t0, t1, zero_fb
+
+        // Zero VIDEO_CTRL and SPRITE_OAM (0x2007_E380..0x2007_E43F)
+        li      t0, bios::vram::ctrl
+        li      t1, bios::vram::sprite_pat
+    zero_ctrl:
+        sw      zero, 0(t0)
+        c.addi  t0, 4
+        bltu    t0, t1, zero_ctrl
+
+        // Restore default VIDEO_CTRL (LATCH_OAM = 1, all 4 layers enabled)
+        li      t0, bios::vram::ctrl
+        c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT
+        sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
+
+        // Reload default CP437 8x8 font
+        li      a7, bios::VIDEO_RESET_FONT
+        ecall
+
+        // Synchronize instruction fetch, set User SRAM stack, and jump
+        fence.i
+        li      sp, bios::user_ram::end
+        c.jr    s2
+
+        // Trampoline fatal error handler (User SRAM already overwritten)
+    err_sd:
+        la      a0, str_tr_sd
+        c.j     fatal
+    err_chain:
+        la      a0, str_tr_chain
+        c.j     fatal
+    err_crc:
+        la      a0, str_tr_crc
+
+    fatal:
+        c.mv    s0, a0
+
+        c.li    a0, dev::LED_RED
+        c.li    a1, 1
+        li      a7, bios::LED_WRITE
+        ecall
+
+        // Re-enable display layers so error text is visible
+        li      t0, bios::vram::ctrl
+        c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT
+        sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
+
+        c.li    a0, dev::TEXT_ATTR_NORMAL
+        li      a7, bios::TEXT_SET_ATTR
+        ecall
+        li      a7, bios::TEXT_CLEAR
+        ecall
+
+        li      t0, bios::vram::framebuf
+        li      t1, bios::vram::framebuf + @sizeof(bios::vram::framebuf)
+    fatal_fb:
+        sw      zero, 0(t0)
+        c.addi  t0, 4
+        bltu    t0, t1, fatal_fb
+
+        c.mv    a0, s0
+        li      a7, bios::TEXT_PUTS
+        ecall
+        la      a0, str_tr_reboot
+        li      a7, bios::TEXT_PUTS
+        ecall
+
+        c.mv    t0, s0
+    fatal_ser:
+        lbu     a0, 0(t0)
+        c.beqz  a0, fatal_wait
+        c.li    a7, bios::SERIAL_WRITE
+        ecall
+        c.addi  t0, 1
+        c.j     fatal_ser
+    fatal_wait:
+        li      a7, bios::KEYBOARD_FLUSH
+        ecall
+    fatal_key:
+        li      a7, bios::KEYBOARD_READ
+        ecall
+        li      t0, dev::KEY_EVENT_DOWN_BIT
+        and     t0, a0, t0
+        beqz    t0, fatal_key
+
+        c.li    a7, bios::SYS_REBOOT
+        ecall
+    fatal_halt:
+        c.j     fatal_halt
+
+    str_tr_sd:     @text "\r\nOasis32 DOS ERROR: Disk read failed while loading .boot image.\r\n"
+                   @u8 0
+    str_tr_chain:  @text "\r\nOasis32 DOS ERROR: Corrupt OasisFS chain while loading .boot image.\r\n"
+                   @u8 0
+    str_tr_crc:    @text "\r\nOasis32 DOS ERROR: CRC-32 mismatch while loading .boot image.\r\n"
+                   @u8 0
+    str_tr_reboot: @text "\nPress any key to reboot...\n"
+                   @u8 0
+
+    @align 4
+}
+
+@assert tramp::start == bios::vram::sprite_pat, "tramp must align with bios::vram::sprite_pat"
+@assert tramp::end <= DOS_TRAMP_SECTOR_BUF, "VRAM trampoline overlaps DOS_TRAMP_SECTOR_BUF"
+
+// Storage image of `tramp` inside resident DOS (`@place launch::tramp_img`)
+tramp_img @at ? {
+    @align 4
+    @displace tramp
+    @align 4
+}
+
+code @at ? {
+    // ========================================================================
+    // Internal: dos_fence_i()
+    //   Synchronizes instruction fetch after writing code to User SRAM.
+    // ========================================================================
+    @asm_fn dos_fence_i() {
+        fence.i
+        ret
+    }
+
+    // ========================================================================
+    // Internal: dos_jump_tramp(head_lba, load_addr, entry_addr, payload_size,
+    //                          expected_crc32)
+    //   Copies the relocated trampoline image into `bios::vram::sprite_pat`,
+    //   executes `fence.i`, switches `sp` to `0x2008_0000`, and jumps into
+    //   VRAM (point of no return).
+    // ========================================================================
+    @asm_fn dos_jump_tramp(
+        head_lba:       u32,
+        load_addr:      u32,
+        entry_addr:     u32,
+        payload_size:   u32,
+        expected_crc32: u32
+    ) {
+        la      t0, tramp_img::start
+        la      t1, tramp_img::end
+        li      t2, tramp::start
+    copy_loop:
+        bgeu    t0, t1, copy_done
+        lw      t3, 0(t0)
+        sw      t3, 0(t2)
+        addi    t0, t0, 4
+        addi    t2, t2, 4
+        j       copy_loop
+    copy_done:
+        fence.i
+        li      sp, DOS_TRAMP_STACK_TOP
+        li      t0, tramp::entry
+        jr      t0
+    }
+
+    // ========================================================================
+    // Internal: dos_exe_invoke(argc, argv, user_sp, entry_addr) -> exit_code
+    //   Saves DOS's callee-saved registers (`ra`, `s0`–`s11`) onto DOS's
+    //   private OS stack, stashes OS `sp` in `dos_saved_os_sp`, switches to
+    //   `user_sp`, calls `entry_addr(argc, argv)`, and restores DOS's OS
+    //   stack & registers when the DOS executable returns via `ret`.
+    // ========================================================================
+    @asm_fn dos_exe_invoke(
+        argc:       u32,
+        argv:       **u8,
+        user_sp:    u32,
+        entry_addr: u32
+    ) -> i32 {
+        addi    sp, sp, -64
+        sw      ra, 60(sp)
+        sw      s0, 56(sp)
+        sw      s1, 52(sp)
+        sw      s2, 48(sp)
+        sw      s3, 44(sp)
+        sw      s4, 40(sp)
+        sw      s5, 36(sp)
+        sw      s6, 32(sp)
+        sw      s7, 28(sp)
+        sw      s8, 24(sp)
+        sw      s9, 20(sp)
+        sw      s10, 16(sp)
+        sw      s11, 12(sp)
+
+        la      t0, bss::dos_saved_os_sp
+        sw      sp, 0(t0)
+
+        mv      t1, a3                  // entry_addr
+        mv      sp, a2                  // 16-byte-aligned user stack below argv
+        jalr    ra, t1, 0               // call entry_addr(a0=argc, a1=argv)
+
+        // Stash exit code in t0 and restore DOS's private OS stack
+        mv      t0, a0
+        la      t1, bss::dos_saved_os_sp
+        lw      sp, 0(t1)
+
+        lw      s11, 12(sp)
+        lw      s10, 16(sp)
+        lw      s9, 20(sp)
+        lw      s8, 24(sp)
+        lw      s7, 28(sp)
+        lw      s6, 32(sp)
+        lw      s5, 36(sp)
+        lw      s4, 40(sp)
+        lw      s3, 44(sp)
+        lw      s2, 48(sp)
+        lw      s1, 52(sp)
+        lw      s0, 56(sp)
+        lw      ra, 60(sp)
+        addi    sp, sp, 64
+        mv      a0, t0
+        ret
+    }
+
+    // ========================================================================
+    // Internal: dos_crc32_update(crc, buf, len) -> crc
+    //   IEEE 802.3 CRC-32 step (caller initializes crc = 0xFFFF_FFFF and
+    //   inverts the final result with `^ 0xFFFF_FFFF`).
+    // ========================================================================
+    @fn dos_crc32_update(crc: u32, buf: *u8, len: u32) -> u32 {
+        let c: u32 = crc;
+        let i: u32 = 0;
+        while i < len {
+            c ^= zext(u32, buf[i]);
+            let b: u32 = 0;
+            while b < 8 {
+                let mask: u32 = 0 - (c & 1);
+                c = (c >> 1) ^ (mask & DOS_CRC32_POLY);
+                b += 1;
+            }
+            i += 1;
+        }
+        return c;
+    }
+
+    // ========================================================================
+    // Internal: dos_has_boot_ext(cstr) -> 1 if ends with ".boot", else 0
+    // ========================================================================
+    @fn dos_has_boot_ext(cstr: *u8) -> u32 {
+        let len: u32 = str::str_len(cstr);
+        if len < 5 {
+            return 0;
+        }
+        return str::str_eq(cstr + (len - 5), ".boot");
+    }
+
+    // ========================================================================
+    // Public: dos_launch_boot_image(path_arg)
+    //   Validates that `path_arg` has the `.boot` extension and is a valid
+    //   boot image on `OasisFS`, then boots into it via the VRAM trampoline
+    //   (never returning on success; printing an error on pre-flight failure).
+    // ========================================================================
+    @fn dos_launch_boot_image(path_arg: *u8) {
+        // 1. Check .boot extension
+        if dos_has_boot_ext(path_arg) == 0 {
+            con::dos_console_puts("Boot image must have a '.boot' extension.\n");
+            return;
+        }
+
+        // 2. Ensure OasisFS volume is mounted
+        if dsk::dos_disk_ensure_mounted() < 0 {
+            return;
+        }
+
+        // 3. Resolve path relative to CWD and open file
+        let rc: i32 = path::path_resolve(
+            &dsk::bss::dos_cwd_buf[0],
+            path_arg,
+            &bss::launch_path_buf[0],
+            path::PATH_BUF_SIZE
+        );
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return;
+        }
+
+        let flags: u32 = 0;
+        rc = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, &flags);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return;
+        }
+        if (flags & oafs::OAFS_FLAG_DIR) != 0 {
+            con::dos_console_puts("Cannot boot a directory.\n");
+            return;
+        }
+
+        // Capture immutable head_lba while cursor == 0
+        let head_lba: u32 = 0;
+        oafs::oafs_file_tell(&bss::launch_file, null, &head_lba);
+
+        // Check total file size > 32
+        let file_size: u32 = 0;
+        rc = oafs::oafs_file_stat(&bss::launch_file, &file_size, null);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return;
+        }
+        if file_size <= oa32::BOOT_HEADER_SIZE {
+            con::dos_console_puts("Invalid boot image (size mismatch).\n");
+            return;
+        }
+
+        // 4. Read & validate 32-byte boot header
+        let hdr_bytes: *u8 = bitcast(*u8, &bss::launch_hdr_buf[0]);
+        if oafs::oafs_file_read(&bss::launch_file, hdr_bytes, oa32::BOOT_HEADER_SIZE)
+            != oa32::BOOT_HEADER_SIZE
+        {
+            con::dos_console_puts("Invalid boot image (size mismatch).\n");
+            return;
+        }
+
+        let info: du::DosImgHdrInfo;
+        let hdr_rc: u32 = du::dos_validate_img_header(&bss::launch_hdr_buf[0], file_size, 0, &info);
+        if hdr_rc != du::DOS_IMG_HDR_OK {
+            if hdr_rc == du::DOS_IMG_HDR_BAD_MAGIC {
+                con::dos_console_puts("Invalid boot image (bad magic header).\n");
+            } else if hdr_rc == du::DOS_IMG_HDR_BAD_SIZE {
+                con::dos_console_puts("Invalid boot image (size mismatch).\n");
+            } else if hdr_rc == du::DOS_IMG_HDR_BAD_RANGE {
+                con::dos_console_puts("Invalid boot image (load range outside User SRAM).\n");
+            } else {
+                con::dos_console_puts("Invalid boot image (invalid entry address).\n");
+            }
+            return;
+        }
+
+        // 5. Pre-flight IEEE 802.3 CRC-32 check before vacating User SRAM
+        let io_buf: *u8 = u32_to_ptr(*u8, defs::DOS_TPA_IO_BUF);
+        let rem: u32 = info.payload_size;
+        let crc: u32 = 0xFFFF_FFFF;
+        while rem != 0 {
+            let chunk: u32 = dev::DISK_SECTOR_SIZE;
+            if chunk > rem {
+                chunk = rem;
+            }
+            let n: i32 = oafs::oafs_file_read(&bss::launch_file, io_buf, chunk);
+            if n <= 0 {
+                con::dos_print_err(bios::ERR_IO);
+                return;
+            }
+            let nu: u32 = bitcast(u32, n);
+            rem -= nu;
+            crc = dos_crc32_update(crc, io_buf, nu);
+        }
+        if (crc ^ 0xFFFF_FFFF) != info.crc32 {
+            con::dos_console_puts("Invalid boot image (CRC-32 mismatch).\n");
+            return;
+        }
+
+        // 6. Copy trampoline to VRAM & vacate SRAM (point of no return)
+        dos_jump_tramp(head_lba, info.load_addr, info.entry_addr, info.payload_size, info.crc32);
+    }
+
+    // ========================================================================
+    // Public: dos_launch_exe(argc, argv_ptrs, has_slash) -> 0 (ok) or 1 (err)
+    //   Resolves a DOS executable (explicit path if `has_slash != 0`, else
+    //   fixed `PATH`: `CWD` -> `/bin` -> `/dos/bin`), validates its 32-byte
+    //   executable header (magic `"OAEX"`) and CRC-32, builds the packed
+    //   `argv` arena & pointer table below `USER_STACK_TOP`, invokes the
+    //   program, and performs post-exit UI, response-mode, and disk re-sync
+    //   cleanup.
+    // ========================================================================
+    @fn dos_launch_exe(argc: u32, argv_ptrs: **u8, has_slash: u32) -> u32 {
+        // 1. Unmounted disks fail immediately without PATH probes
+        if dsk::dos_disk_ensure_mounted() < 0 {
+            return 1;
+        }
+
+        let cmd_name: *u8 = argv_ptrs[0];
+        let flags: u32 = 0;
+
+        // 2. Resolve candidate path (explicit path vs CWD -> /bin -> /dos/bin)
+        if has_slash != 0 {
+            let rc: i32 = path::path_resolve(
+                &dsk::bss::dos_cwd_buf[0],
+                cmd_name,
+                &bss::launch_path_buf[0],
+                path::PATH_BUF_SIZE
+            );
+            if rc < 0 {
+                con::dos_print_err(rc);
+                return 1;
+            }
+            rc = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, &flags);
+            if rc < 0 {
+                con::dos_print_err(rc);
+                return 1;
+            }
+        } else {
+            let found: u32 = 0;
+            let cand: u32 = 0;
+            while cand < 3 {
+                let base_dir: *u8 = "/dos/bin";
+                if cand == 0 {
+                    base_dir = &dsk::bss::dos_cwd_buf[0];
+                } else if cand == 1 {
+                    base_dir = "/bin";
+                }
+
+                let rc: i32 = path::path_resolve(
+                    base_dir,
+                    cmd_name,
+                    &bss::launch_path_buf[0],
+                    path::PATH_BUF_SIZE
+                );
+                if rc >= 0 {
+                    rc = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, &flags);
+                    if rc == 0 {
+                        found = 1;
+                        break;
+                    }
+                    if rc != oafs::OAFS_ERR_NOT_FOUND {
+                        con::dos_print_err(rc);
+                        return 1;
+                    }
+                }
+                cand += 1;
+            }
+
+            if found == 0 {
+                con::dos_console_puts("Unknown command: ");
+                con::dos_console_puts(cmd_name);
+                con::dos_console_putc(0x0A);
+                return 1;
+            }
+        }
+
+        // 3. Validate matched entry (reject directory, verify DOS exe header)
+        if (flags & oafs::OAFS_FLAG_DIR) != 0 {
+            con::dos_console_puts("Cannot execute a directory.\n");
+            return 1;
+        }
+
+        let file_size: u32 = 0;
+        let rc: i32 = oafs::oafs_file_stat(&bss::launch_file, &file_size, null);
+        if rc < 0 {
+            con::dos_print_err(rc);
+            return 1;
+        }
+        if file_size <= oaex::HEADER_SIZE {
+            con::dos_console_puts("Invalid executable (size mismatch).\n");
+            return 1;
+        }
+
+        let hdr_bytes: *u8 = bitcast(*u8, &bss::launch_hdr_buf[0]);
+        if oafs::oafs_file_read(&bss::launch_file, hdr_bytes, oaex::HEADER_SIZE)
+            != oaex::HEADER_SIZE
+        {
+            con::dos_console_puts("Invalid executable (size mismatch).\n");
+            return 1;
+        }
+
+        let info: du::DosImgHdrInfo;
+        let hdr_rc: u32 = du::dos_validate_img_header(&bss::launch_hdr_buf[0], file_size, 1, &info);
+        if hdr_rc != du::DOS_IMG_HDR_OK {
+            if hdr_rc == du::DOS_IMG_HDR_BAD_MAGIC {
+                con::dos_console_puts("Invalid executable (bad magic header).\n");
+            } else if hdr_rc == du::DOS_IMG_HDR_BAD_SIZE {
+                con::dos_console_puts("Invalid executable (size mismatch).\n");
+            } else if hdr_rc == du::DOS_IMG_HDR_BAD_RANGE {
+                con::dos_console_puts("Invalid executable (load range outside executable RAM).\n");
+            } else {
+                con::dos_console_puts("Invalid executable (invalid entry address).\n");
+            }
+            return 1;
+        }
+
+        // 4. Pack argv arena & pointer table below USER_STACK_TOP
+        let src_ptrs: [*u8; defs::DOS_MAX_ARGS];
+        src_ptrs[0] = &bss::launch_path_buf[0];     // argv[0] = canonical absolute path
+        let i: u32 = 1;
+        while i < argc {
+            src_ptrs[i] = argv_ptrs[i];
+            i += 1;
+        }
+
+        let argv_out: du::DosArgvOut;
+        if du::dos_argv_pack(
+            &src_ptrs[0],
+            argc,
+            bios::user_ram::end,
+            info.load_addr + info.payload_size,
+            &argv_out
+        ) < 0 {
+            con::dos_console_puts("Invalid executable (load range outside executable RAM).\n");
+            return 1;
+        }
+
+        // 5. Load payload directly into [load_addr, load_addr + payload_size)
+        let dst: *u8 = u32_to_ptr(*u8, info.load_addr);
+        let rem: u32 = info.payload_size;
+        while rem != 0 {
+            let n: i32 = oafs::oafs_file_read(&bss::launch_file, dst, rem);
+            if n <= 0 {
+                con::dos_print_err(bios::ERR_IO);
+                return 1;
+            }
+            let nu: u32 = bitcast(u32, n);
+            dst += nu;
+            rem -= nu;
+        }
+
+        // Verify IEEE 802.3 CRC-32 over [load_addr, load_addr + payload_size)
+        let crc: u32 = dos_crc32_update(
+            0xFFFF_FFFF,
+            u32_to_ptr(*u8, info.load_addr),
+            info.payload_size
+        ) ^ 0xFFFF_FFFF;
+        if crc != info.crc32 {
+            con::dos_console_puts("Invalid executable (CRC-32 mismatch).\n");
+            return 1;
+        }
+
+        // 6. Synchronize instruction fetch, enter busy prompt, and invoke
+        dos_fence_i();
+        con::bss::dos_enter_enabled = 0;
+
+        // Default busy spinner label = basename(argv[0])
+        let base_p: *u8 = argv_out.argv_table[0];
+        let scan_p: *u8 = base_p;
+        while *scan_p != 0 {
+            if *scan_p == path::PATH_SEP {
+                base_p = scan_p + 1;
+            }
+            scan_p += 1;
+        }
+        pr::dos_busy_enter(base_p);
+
+        let exit_code: i32 = dos_exe_invoke(argc, argv_out.argv_table, argv_out.user_sp, info.entry_addr);
+
+        // 7. Automatic post-exit cleanup & disk re-sync (docs/DOS.md §4.2 & §7.3)
+        con::bss::dos_enter_enabled = 1;
+        pr::dos_set_response_enabled(0, null);
+        pr::dos_busy_exit();
+
+        // Unconditionally clear FRAMEBUF, disable all sprites, and restore
+        // default VIDEO_CTRL (preserving FONT_RAM for tools like `font`).
+        let fb_p: *u32 = bitcast(*u32, &bios::vram::framebuf[0]);
+        let w: u32 = 0;
+        while w < (sizeof(bios::vram::framebuf) >> 2) {
+            fb_p[w] = 0;
+            w += 1;
+        }
+
+        let ctrl_p: *u32 = bitcast(*u32, &bios::vram::ctrl);
+        let ctrl_words: u32 = (sizeof(bios::VideoCtrl) + sizeof(bios::vram::sprite_oam)) >> 2;
+        w = 0;
+        while w < ctrl_words {
+            ctrl_p[w] = 0;
+            w += 1;
+        }
+        bios::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
+
+        if con::bss::dos_ui_enabled == 0 {
+            ui::dos_set_gui_enabled(1);
+        }
+
+        dsk::dos_disk_resync_after_exe();
+
+        // Print non-zero exit status if exit_code != 0
+        if exit_code != 0 {
+            con::dos_console_puts("Exited with non-zero error status ");
+            let mag: u32 = bitcast(u32, exit_code);
+            if exit_code < 0 {
+                con::dos_console_putc('-');
+                mag = 0 - mag;
+            }
+            con::dos_print_u32(mag);
+            con::dos_console_putc(0x0A);
+            return 1;
+        }
+        return 0;
+    }
+}
+
+@use code::*

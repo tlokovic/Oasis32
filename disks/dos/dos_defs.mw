@@ -1,0 +1,109 @@
+// ============================================================================
+// Oasis32 DOS — Internal Implementation Constants (`dos_defs.mw`)
+// ============================================================================
+// Private geometry, buffer sizes, disk lifecycle states, and key-modifier
+// masks for the resident Oasis32 DOS kernel (`disks/dos/`).
+// Shared OS syscall and DOS executable ABI definitions live in
+// `include/midway/dos.mw`.
+//
+// Pure constants module (emits no code or data).
+// Mirrors `disks/dos/dos_defs.h`.
+//
+// Reference: docs/helpfiles/dos.txt, docs/helpfiles/dos-abi.txt
+// ============================================================================
+
+dev  @import "devices.mw"
+dos  @import "dos.mw"
+
+// ----------------------------------------------------------------------------
+// Oasis32 DOS Version (packed 24-bit: (major << 16) | (minor << 8) | patch)
+// ----------------------------------------------------------------------------
+@const DOS_VERSION_MAJOR            = 1
+@const DOS_VERSION_MINOR            = 0
+@const DOS_VERSION_PATCH            = 0
+@const DOS_VERSION_PACKED           = (DOS_VERSION_MAJOR << 16) | (DOS_VERSION_MINOR << 8) | DOS_VERSION_PATCH
+
+// ----------------------------------------------------------------------------
+// Split-Pane Display Geometry (80x60 Text Overlay)
+//   Rows  0..56 : Console Output Pane (57 rows)
+//   Row   57    : Separator / Title Bar (1 row)
+//   Rows 58..59 : Command Prompt Pane (2 rows = 160 cells)
+// ----------------------------------------------------------------------------
+@const DOS_COLS                     = dev::VIDEO_TEXT_COLS          // 80
+@const DOS_CONSOLE_ROWS             = 57                            // rows 0..56
+@const DOS_SEP_ROW                  = 57                            // row 57
+@const DOS_PROMPT_ROW               = 58                            // rows 58..59
+@const DOS_PROMPT_ROWS              = 2
+@const DOS_PROMPT_CELLS             = DOS_PROMPT_ROWS * DOS_COLS    // 160
+
+// ----------------------------------------------------------------------------
+// Console Scrollback Ring Buffer (200 pre-wrapped 80-col visual rows)
+// ----------------------------------------------------------------------------
+@const DOS_SCROLLBACK_ROWS          = 200
+@const DOS_SCROLLBACK_SIZE          = DOS_SCROLLBACK_ROWS * DOS_COLS // 16,000 B
+@const DOS_PAGE_SCROLL_LINES        = 28                            // half of 57-row pane
+
+// ----------------------------------------------------------------------------
+// Command Prompt & History Buffers
+//   Max command length: 127 chars + NUL = 128 bytes.
+//   Max prompt prefix length: 32 chars (32 + 127 = 159 < 160 cells, so the
+//   hardware edit cursor always stays within rows 58..59).
+// ----------------------------------------------------------------------------
+@const DOS_CMD_MAX_LEN              = 127
+@const DOS_CMD_BUF_SIZE             = 128
+@const DOS_PROMPT_PREFIX_MAX        = 32
+@const DOS_BUSY_LABEL_MAX           = DOS_PROMPT_PREFIX_MAX - 3     // 29 + " | " = 32
+@const DOS_BUSY_SPIN_INTERVAL_US    = 125000                        // 125 ms (~8 Hz)
+@const DOS_HIST_ENTRIES             = 16                            // power of 2
+@const DOS_HIST_MASK                = DOS_HIST_ENTRIES - 1
+@const DOS_HIST_SIZE                = DOS_HIST_ENTRIES * DOS_CMD_BUF_SIZE // 2,048 B
+
+// ----------------------------------------------------------------------------
+// UI Visual Defaults
+// ----------------------------------------------------------------------------
+@const DOS_SEP_FILL_CHAR            = 0x20                          // ASCII space (reverse video)
+@const DOS_SEP_CWD_COL              = 1                             // CWD starts at col 1
+@const DOS_SEP_TITLE_END_COL        = 78                            // Title ends at col 78 (incl.)
+@const DOS_SEP_GAP_COLS             = 2                             // Min spaces between CWD & title
+@const DOS_CURSOR_BLINK_FRAMES      = 30                            // 0.5 s @ 60 Hz
+
+// ----------------------------------------------------------------------------
+// Disk Partition Map & Resident Stack Headroom
+// ----------------------------------------------------------------------------
+@const DOS_MIN_STACK_SIZE           = 4096                          // 4 KB minimum OS stack headroom
+@const DOS_INSTALL_FS_SUPER_LBA     = 128                           // Install OAFS volume (64 KB)
+@const DOS_INSTALL_FS_MAX_SECTORS   = dos::USER_FS_SUPER_LBA - DOS_INSTALL_FS_SUPER_LBA
+
+// ----------------------------------------------------------------------------
+// Disk Lifecycle States (docs/DOS.md §7.2)
+// ----------------------------------------------------------------------------
+@const DOS_DISK_NONE                = 0     // No SD card seated (<no disk>)
+@const DOS_DISK_MOUNTED             = 1     // Valid OasisFS mounted (live CWD)
+@const DOS_DISK_UNFORMATTED         = 2     // Card ready, no OAFS (<unformatted>)
+@const DOS_DISK_ERROR               = 3     // Init/open I/O error (<disk error>)
+@const DOS_DISK_UNMOUNTED           = 4     // Swapped while DOS exe ran (<unmounted>)
+
+// ----------------------------------------------------------------------------
+// Command Line Tokenization Limits
+// ----------------------------------------------------------------------------
+@const DOS_MAX_ARGS                 = 8
+@const DOS_ARG_BUF_SIZE             = 128
+
+// ----------------------------------------------------------------------------
+// Transient TPA Scratch Addresses (used only when no DOS executable is running,
+// matching `InstScratch` at `dos::EXE_RAM_BASE` = 0x2001_0000):
+//   0x2001_0000 .. 0x2001_1BFF : `InstScratch` (format / reinstall)
+//   0x2001_4000 .. 0x2001_43FF : `dos_argv_buf` (8 x 128 B = 1,024 B)
+//   0x2001_4400 .. 0x2001_4603 : `dos_sector_io_buf` (516 B)
+// All reads of `dos_argv_buf` complete in `dos_argv_pack` before `dos_launch_exe`
+// loads any executable payload into `0x2001_0000+`.
+// ----------------------------------------------------------------------------
+@const DOS_TPA_ARGV_BUF             = dos::EXE_RAM_BASE + 0x4000
+@const DOS_TPA_IO_BUF               = dos::EXE_RAM_BASE + 0x4400
+
+// ----------------------------------------------------------------------------
+// Keyboard Modifier Masks
+// ----------------------------------------------------------------------------
+@const DOS_MOD_CTRL_MASK            = dev::KEY_MOD_LCTRL | dev::KEY_MOD_RCTRL
+@const DOS_MOD_ALT_GUI_MASK         = dev::KEY_MOD_LALT | dev::KEY_MOD_RALT | dev::KEY_MOD_LGUI | dev::KEY_MOD_RGUI
+@const DOS_MOD_NON_SHIFT_MASK       = DOS_MOD_CTRL_MASK | DOS_MOD_ALT_GUI_MASK

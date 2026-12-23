@@ -290,7 +290,11 @@ app @at bios::user_ram::start {
     @align 4
     @place oafs::code
     @align 4
+    @place oafs::extra
+    @align 4
     @place oafs_ut::code
+    @align 4
+    @place dos_util::core
     @align 4
     @place dos_util::code
     @align 4

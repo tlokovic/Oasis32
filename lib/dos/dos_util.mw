@@ -172,52 +172,12 @@ code @at ? {
     }
 
     // ========================================================================
-    // Public: dos_util_err_str(err_code) -> cstr
-    //
-    // Pure lookup returning a human-readable NUL-terminated error message
-    // (with trailing '\n') for BIOS / OAFS / Path / Glob error codes.
-    // ========================================================================
-    @fn dos_util_err_str(err_code: i32) -> *u8 {
-        if err_code == oafs::OAFS_ERR_NOT_FOUND {
-            return "Not found.\n";
-        }
-        if err_code == oafs::OAFS_ERR_EXISTS {
-            return "Already exists.\n";
-        }
-        if err_code == oafs::OAFS_ERR_NO_SPACE {
-            return "Disk full.\n";
-        }
-        if err_code == oafs::OAFS_ERR_NOT_EMPTY {
-            return "Directory not empty.\n";
-        }
-        if err_code == oafs::OAFS_ERR_CORRUPT {
-            return "Filesystem corrupt.\n";
-        }
-        if err_code == oafs::OAFS_ERR_READ_ONLY {
-            return "Volume is read-only.\n";
-        }
-        if err_code == bios::ERR_NO_DEVICE {
-            return "No disk inserted.\n";
-        }
-        if err_code == bios::ERR_IO {
-            return "Disk I/O error.\n";
-        }
-        if err_code == path::PATH_ERR_TOO_LONG {
-            return "Path or name too long.\n";
-        }
-        if err_code == glob::GLOB_ERR_TOO_MANY_WILDCARDS {
-            return "Too many wildcards (max 4).\n";
-        }
-        return "Invalid path or argument.\n";
-    }
-
-    // ========================================================================
     // Public: dos_util_print_err(err_code, puts_fn) -> puts_fn return
     //
-    // Looks up `err_code` via `dos_util_err_str` and prints it via `puts_fn`.
+    // Looks up `err_code` via `core::dos_util_err_str` and prints it via `puts_fn`.
     // ========================================================================
     @fn dos_util_print_err(err_code: i32, puts_fn: PutsFn) -> i32 {
-        return puts_fn(dos_util_err_str(err_code));
+        return puts_fn(core::dos_util_err_str(err_code));
     }
 
     // ========================================================================
@@ -539,6 +499,59 @@ code @at ? {
             i += 1;
         }
         return 1;
+    }
+}
+
+// ============================================================================
+// Resident-Safe Pure Core Scope (`core @at ?`)
+// ============================================================================
+// Placed by resident Oasis32 DOS (`mw_dos.mw`) without pulling in cold-tool
+// wrappers (`code @at ?`). Contains strictly pure, zero-BSS helpers:
+//   - `dos_util_err_str`
+//   - `dos_validate_img_header`
+//   - `dos_cmdq_pop_line`
+//   - `dos_cmdq_split_semi`
+//   - `dos_argv_pack`
+// ============================================================================
+core @at ? {
+    // ========================================================================
+    // Public: dos_util_err_str(err_code) -> cstr
+    //
+    // Pure lookup returning a human-readable NUL-terminated error message
+    // (with trailing '\n') for BIOS / OAFS / Path / Glob error codes.
+    // ========================================================================
+    @fn dos_util_err_str(err_code: i32) -> *u8 {
+        if err_code == oafs::OAFS_ERR_NOT_FOUND {
+            return "Not found.\n";
+        }
+        if err_code == oafs::OAFS_ERR_EXISTS {
+            return "Already exists.\n";
+        }
+        if err_code == oafs::OAFS_ERR_NO_SPACE {
+            return "Disk full.\n";
+        }
+        if err_code == oafs::OAFS_ERR_NOT_EMPTY {
+            return "Directory not empty.\n";
+        }
+        if err_code == oafs::OAFS_ERR_CORRUPT {
+            return "Filesystem corrupt.\n";
+        }
+        if err_code == oafs::OAFS_ERR_READ_ONLY {
+            return "Volume is read-only.\n";
+        }
+        if err_code == bios::ERR_NO_DEVICE {
+            return "No disk inserted.\n";
+        }
+        if err_code == bios::ERR_IO {
+            return "Disk I/O error.\n";
+        }
+        if err_code == path::PATH_ERR_TOO_LONG {
+            return "Path or name too long.\n";
+        }
+        if err_code == glob::GLOB_ERR_TOO_MANY_WILDCARDS {
+            return "Too many wildcards (max 4).\n";
+        }
+        return "Invalid path or argument.\n";
     }
 
     // ========================================================================
@@ -935,4 +948,9 @@ code @at ? {
     }
 }
 
+@use core::dos_util_err_str
+@use core::dos_validate_img_header
+@use core::dos_cmdq_pop_line
+@use core::dos_cmdq_split_semi
+@use core::dos_argv_pack
 @use code::*

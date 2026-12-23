@@ -58,69 +58,104 @@ add_custom_command(
 )
 add_custom_target(dos_audit_helpfiles DEPENDS "${_helpfiles_audit_stamp}")
 
+# Shared install volume contents (used by both `dos` and `mw_dos` bundles)
+set(_DOS_INSTALL_DIRS
+    /bin
+    /lib
+    /tmp
+    /dos
+    /dos/assets
+    /dos/helpfiles
+    /dos/bin
+)
+set(_DOS_INSTALL_FILES
+    "/dos/bin/cat|$<TARGET_FILE_DIR:cat-oasis32-exe>/cat.oasis32-exe"
+    "/dos/bin/cls|$<TARGET_FILE_DIR:cls-oasis32-exe>/cls.oasis32-exe"
+    "/dos/bin/cp|$<TARGET_FILE_DIR:cp-oasis32-exe>/cp.oasis32-exe"
+    "/dos/bin/df|$<TARGET_FILE_DIR:df-oasis32-exe>/df.oasis32-exe"
+    "/dos/bin/dl|$<TARGET_FILE_DIR:dl-oasis32-exe>/dl.oasis32-exe"
+    "/dos/bin/ed|$<TARGET_FILE_DIR:ed-oasis32-exe>/ed.oasis32-exe"
+    "/dos/bin/er|$<TARGET_FILE_DIR:er-oasis32-exe>/er.oasis32-exe"
+    "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
+    "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
+    "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
+    "/dos/bin/ls|$<TARGET_FILE_DIR:ls-oasis32-exe>/ls.oasis32-exe"
+    "/dos/bin/mkdir|$<TARGET_FILE_DIR:mkdir-oasis32-exe>/mkdir.oasis32-exe"
+    "/dos/bin/mv|$<TARGET_FILE_DIR:mv-oasis32-exe>/mv.oasis32-exe"
+    "/dos/bin/pack|$<TARGET_FILE_DIR:pack-oasis32-exe>/pack.oasis32-exe"
+    "/dos/bin/page|$<TARGET_FILE_DIR:page-oasis32-exe>/page.oasis32-exe"
+    "/dos/bin/rm|$<TARGET_FILE_DIR:rm-oasis32-exe>/rm.oasis32-exe"
+    "/dos/bin/rmdir|$<TARGET_FILE_DIR:rmdir-oasis32-exe>/rmdir.oasis32-exe"
+    "/dos/bin/serialstat|$<TARGET_FILE_DIR:serialstat-oasis32-exe>/serialstat.oasis32-exe"
+    "/dos/bin/serialterm|$<TARGET_FILE_DIR:serialterm-oasis32-exe>/serialterm.oasis32-exe"
+    "/dos/bin/touch|$<TARGET_FILE_DIR:touch-oasis32-exe>/touch.oasis32-exe"
+    "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
+    "/dos/bin/unpack|$<TARGET_FILE_DIR:unpack-oasis32-exe>/unpack.oasis32-exe"
+)
+set(_DOS_INSTALL_TEXT_FILES
+    "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
+)
+set(_DOS_INSTALL_GLOB_TEXT_FILES
+    "/dos/helpfiles|${OASIS32_ROOT}/docs/helpfiles/*.txt"
+)
+set(_DOS_INSTALL_DEPENDS
+    dos_audit_helpfiles
+    cat-oasis32-exe
+    cls-oasis32-exe
+    cp-oasis32-exe
+    df-oasis32-exe
+    dl-oasis32-exe
+    ed-oasis32-exe
+    er-oasis32-exe
+    font-oasis32-exe
+    fontedit-oasis32-exe
+    help-oasis32-exe
+    ls-oasis32-exe
+    mkdir-oasis32-exe
+    mv-oasis32-exe
+    pack-oasis32-exe
+    page-oasis32-exe
+    rm-oasis32-exe
+    rmdir-oasis32-exe
+    serialstat-oasis32-exe
+    serialterm-oasis32-exe
+    touch-oasis32-exe
+    ul-oasis32-exe
+    unpack-oasis32-exe
+)
+
 # Package resident kernel (LBA 0..127) + read-only OAFS install volume (LBA 128..65535)
 oasis32_add_install_bundle(
     TARGET dos
     SUPER_LBA 128
     MAX_END_LBA 65536
     LABEL "DOS_INSTALL"
-    DIRS
-        /bin
-        /lib
-        /tmp
-        /dos
-        /dos/assets
-        /dos/helpfiles
-        /dos/bin
-    FILES
-        "/dos/bin/cat|$<TARGET_FILE_DIR:cat-oasis32-exe>/cat.oasis32-exe"
-        "/dos/bin/cls|$<TARGET_FILE_DIR:cls-oasis32-exe>/cls.oasis32-exe"
-        "/dos/bin/cp|$<TARGET_FILE_DIR:cp-oasis32-exe>/cp.oasis32-exe"
-        "/dos/bin/df|$<TARGET_FILE_DIR:df-oasis32-exe>/df.oasis32-exe"
-        "/dos/bin/dl|$<TARGET_FILE_DIR:dl-oasis32-exe>/dl.oasis32-exe"
-        "/dos/bin/ed|$<TARGET_FILE_DIR:ed-oasis32-exe>/ed.oasis32-exe"
-        "/dos/bin/er|$<TARGET_FILE_DIR:er-oasis32-exe>/er.oasis32-exe"
-        "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
-        "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
-        "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
-        "/dos/bin/ls|$<TARGET_FILE_DIR:ls-oasis32-exe>/ls.oasis32-exe"
-        "/dos/bin/mkdir|$<TARGET_FILE_DIR:mkdir-oasis32-exe>/mkdir.oasis32-exe"
-        "/dos/bin/mv|$<TARGET_FILE_DIR:mv-oasis32-exe>/mv.oasis32-exe"
-        "/dos/bin/pack|$<TARGET_FILE_DIR:pack-oasis32-exe>/pack.oasis32-exe"
-        "/dos/bin/page|$<TARGET_FILE_DIR:page-oasis32-exe>/page.oasis32-exe"
-        "/dos/bin/rm|$<TARGET_FILE_DIR:rm-oasis32-exe>/rm.oasis32-exe"
-        "/dos/bin/rmdir|$<TARGET_FILE_DIR:rmdir-oasis32-exe>/rmdir.oasis32-exe"
-        "/dos/bin/serialstat|$<TARGET_FILE_DIR:serialstat-oasis32-exe>/serialstat.oasis32-exe"
-        "/dos/bin/serialterm|$<TARGET_FILE_DIR:serialterm-oasis32-exe>/serialterm.oasis32-exe"
-        "/dos/bin/touch|$<TARGET_FILE_DIR:touch-oasis32-exe>/touch.oasis32-exe"
-        "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
-        "/dos/bin/unpack|$<TARGET_FILE_DIR:unpack-oasis32-exe>/unpack.oasis32-exe"
-    TEXT_FILES
-        "/dos/assets/banner.txt|${CMAKE_CURRENT_SOURCE_DIR}/install/assets/banner.txt"
-    GLOB_TEXT_FILES
-        "/dos/helpfiles|${OASIS32_ROOT}/docs/helpfiles/*.txt"
-    DEPENDS
-        dos_audit_helpfiles
-        cat-oasis32-exe
-        cls-oasis32-exe
-        cp-oasis32-exe
-        df-oasis32-exe
-        dl-oasis32-exe
-        ed-oasis32-exe
-        er-oasis32-exe
-        font-oasis32-exe
-        fontedit-oasis32-exe
-        help-oasis32-exe
-        ls-oasis32-exe
-        mkdir-oasis32-exe
-        mv-oasis32-exe
-        pack-oasis32-exe
-        page-oasis32-exe
-        rm-oasis32-exe
-        rmdir-oasis32-exe
-        serialstat-oasis32-exe
-        serialterm-oasis32-exe
-        touch-oasis32-exe
-        ul-oasis32-exe
-        unpack-oasis32-exe
+    DIRS ${_DOS_INSTALL_DIRS}
+    FILES ${_DOS_INSTALL_FILES}
+    TEXT_FILES ${_DOS_INSTALL_TEXT_FILES}
+    GLOB_TEXT_FILES ${_DOS_INSTALL_GLOB_TEXT_FILES}
+    DEPENDS ${_DOS_INSTALL_DEPENDS}
 )
+
+# -----------------------------------------------------------------------------
+# Parallel Midway DOS Kernel (`mw_dos-oasis32-boot` + `mw_dos_bundle`)
+# -----------------------------------------------------------------------------
+if (OASIS32_HAS_MIDWAY)
+    oasis32_add_midway_boot(mw_dos
+        mw_dos.mw
+        KERNEL_ONLY
+        INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+
+    oasis32_add_install_bundle(
+        TARGET mw_dos
+        SUPER_LBA 128
+        MAX_END_LBA 65536
+        LABEL "DOS_INSTALL"
+        DIRS ${_DOS_INSTALL_DIRS}
+        FILES ${_DOS_INSTALL_FILES}
+        TEXT_FILES ${_DOS_INSTALL_TEXT_FILES}
+        GLOB_TEXT_FILES ${_DOS_INSTALL_GLOB_TEXT_FILES}
+        DEPENDS ${_DOS_INSTALL_DEPENDS}
+    )
+endif()
