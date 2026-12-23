@@ -13,3 +13,8 @@ target_link_libraries(fontedit-oasis32-exe PRIVATE
     oasis32_path
     oasis32_strings
 )
+
+oasis32_add_midway_executable(mw_fontedit
+    fontedit.mw
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/sample_text.txt"
+)

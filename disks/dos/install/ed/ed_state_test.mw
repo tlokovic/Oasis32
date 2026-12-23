@@ -1,0 +1,178 @@
+// ============================================================================
+// Oasis32 `ed` LRU View-State Cache (`ed_state.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `disks/dos/install/ed/ed_state_test.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+path @import "path/path.mw"
+th   @import "test_harness/src/test_harness.mw"
+es   @import "ed_state.mw"
+
+bss @at ? @align 4 {
+    ut_table {
+        @inst th::guarded_buf(@sizeof(es::EdStateTable))
+    }
+    @static long_path: [u8; path::PATH_BUF_SIZE + 4]
+    @static dyn_path:  [u8; 16]
+}
+
+code @at ? @align 4 {
+    // Formats "/fNN\0" (00..99) into `dst`
+    @fn _make_path(dst: *u8, n: u32) {
+        dst[0] = '/';
+        dst[1] = 'f';
+        dst[2] = trunc(u8, (n / 10) + '0');
+        dst[3] = trunc(u8, (n % 10) + '0');
+        dst[4] = 0;
+    }
+
+    @fn run() {
+        let raw: *u8 = bitcast(*u8, bss::ut_table::data);
+        let tbl: *es::EdStateTable = bitcast(*es::EdStateTable, raw);
+        let hdr_sz: u32 = offsetof(es::EdStateTable, entries);
+        let ent_sz: u32 = sizeof(es::EdStateEntry);
+        let tbl_sz: u32 = sizeof(es::EdStateTable);
+        let pos: es::EdStatePos;
+
+        th::test_canary_init(raw, tbl_sz);
+
+        // 1. init, serialized_size, validate on empty table
+        es::ed_state_init(tbl);
+        th::assert_eq_u32(tbl.magic, es::ED_STATE_MAGIC, "ed_state: init magic");
+        th::assert_eq_u32(tbl.version, es::ED_STATE_VERSION, "ed_state: init version");
+        th::assert_eq_u32(tbl.count, 0, "ed_state: init count");
+        th::assert_eq_u32(es::ed_state_serialized_size(tbl), hdr_sz, "ed_state: serialized_size empty");
+        th::assert_eq_i32(es::ed_state_validate(tbl, hdr_sz), bios::ERR_OK, "ed_state: validate empty");
+
+        // 2. validate negative / corruption cases
+        th::assert_eq_i32(es::ed_state_validate(null, hdr_sz), bios::ERR_INVALID_ARG, "ed_state: validate null");
+        th::assert_eq_i32(es::ed_state_validate(tbl, hdr_sz - 1), bios::ERR_INVALID_ARG, "ed_state: validate short hdr");
+        th::assert_eq_i32(es::ed_state_validate(tbl, hdr_sz + 4), bios::ERR_INVALID_ARG, "ed_state: validate extra bytes");
+
+        tbl.magic = 0x1234_5678;
+        th::assert_eq_i32(es::ed_state_validate(tbl, hdr_sz), bios::ERR_INVALID_ARG, "ed_state: validate bad magic");
+
+        es::ed_state_init(tbl);
+        tbl.version = 2;
+        th::assert_eq_i32(es::ed_state_validate(tbl, hdr_sz), bios::ERR_INVALID_ARG, "ed_state: validate bad version");
+
+        es::ed_state_init(tbl);
+        tbl.count = es::ED_STATE_MAX_ENTRIES + 1;
+        th::assert_eq_i32(
+            es::ed_state_validate(tbl, hdr_sz + (es::ED_STATE_MAX_ENTRIES + 1) * ent_sz),
+            bios::ERR_INVALID_ARG,
+            "ed_state: validate bad count",
+        );
+
+        es::ed_state_init(tbl);
+
+        // 3. get misses & invalid args
+        th::assert_eq_u32(es::ed_state_get(null, "/a.txt", &pos), 0, "ed_state: get null table");
+        th::assert_eq_u32(es::ed_state_get(tbl, null, &pos), 0, "ed_state: get null path");
+        th::assert_eq_u32(es::ed_state_get(tbl, "", &pos), 0, "ed_state: get empty path");
+        th::assert_eq_u32(es::ed_state_get(tbl, "/a.txt", &pos), 0, "ed_state: get miss");
+
+        // 4. put invalid args & basic MRU ordering
+        th::assert_eq_i32(es::ed_state_put(null, "/a.txt", 10, 0, 0), bios::ERR_INVALID_ARG, "ed_state: put null table");
+        th::assert_eq_i32(es::ed_state_put(tbl, null, 10, 0, 0), bios::ERR_INVALID_ARG, "ed_state: put null path");
+        th::assert_eq_i32(es::ed_state_put(tbl, "", 10, 0, 0), bios::ERR_INVALID_ARG, "ed_state: put empty path");
+
+        for let i: u32 = 0; i < path::PATH_BUF_SIZE; i += 1 {
+            bss::long_path[i] = 'x';
+        }
+        bss::long_path[path::PATH_BUF_SIZE] = 0;
+        th::assert_eq_i32(es::ed_state_put(tbl, &bss::long_path[0], 1, 2, 3), bios::ERR_INVALID_ARG, "ed_state: put path too long");
+
+        // Insert A, B, C -> [C, B, A]
+        th::assert_eq_i32(es::ed_state_put(tbl, "/a.txt", 111, 100, 4), bios::ERR_OK, "ed_state: put A");
+        th::assert_eq_i32(es::ed_state_put(tbl, "/dir/b.txt", 222, 200, 8), bios::ERR_OK, "ed_state: put B");
+        th::assert_eq_i32(es::ed_state_put(tbl, "/c", 333, 300, 12), bios::ERR_OK, "ed_state: put C");
+        th::assert_eq_u32(tbl.count, 3, "ed_state: count == 3");
+
+        let sz3: u32 = es::ed_state_serialized_size(tbl);
+        th::assert_eq_u32(sz3, hdr_sz + 3 * ent_sz, "ed_state: serialized_size 3");
+        th::assert_eq_i32(es::ed_state_validate(tbl, sz3), bios::ERR_OK, "ed_state: validate 3");
+
+        th::assert_eq_u32(es::ed_state_get(tbl, "/a.txt", &pos), 1, "ed_state: get A hit");
+        th::assert_eq_u32(pos.cur_pos, 111, "ed_state: get A cur");
+        th::assert_eq_u32(pos.top_pos, 100, "ed_state: get A top");
+        th::assert_eq_u32(pos.view_col, 4, "ed_state: get A vcol");
+
+        th::assert_eq_u32(es::ed_state_get(tbl, "/dir/b.txt", &pos), 1, "ed_state: get B hit");
+        th::assert_eq_u32(pos.cur_pos, 222, "ed_state: get B cur");
+        th::assert_eq_u32(pos.top_pos, 200, "ed_state: get B top");
+        th::assert_eq_u32(pos.view_col, 8, "ed_state: get B vcol");
+
+        // 5. Upsert promotes to MRU without duplicating
+        th::assert_eq_i32(es::ed_state_put(tbl, "/a.txt", 999, 900, 15), bios::ERR_OK, "ed_state: update A");
+        th::assert_eq_u32(tbl.count, 3, "ed_state: update keeps count 3");
+        th::assert_eq_u32(tbl.entries[0].cur_pos, 999, "ed_state: update promotes to MRU");
+
+        th::assert_eq_i32(es::ed_state_put(tbl, "/a.txt", 777, 700, 1), bios::ERR_OK, "ed_state: update MRU in place");
+        th::assert_eq_u32(tbl.count, 3, "ed_state: update MRU count");
+        th::assert_eq_u32(es::ed_state_get(tbl, "/a.txt", &pos), 1, "ed_state: update MRU hit");
+        th::assert_eq_u32(pos.cur_pos, 777, "ed_state: update MRU cur");
+        th::assert_eq_u32(pos.top_pos, 700, "ed_state: update MRU top");
+        th::assert_eq_u32(pos.view_col, 1, "ed_state: update MRU vcol");
+
+        // 6. Corrupt entry path validation
+        tbl.entries[0].path[0] = 0;
+        th::assert_eq_i32(es::ed_state_validate(tbl, sz3), bios::ERR_INVALID_ARG, "ed_state: validate empty entry path");
+
+        for let i: u32 = 0; i < path::PATH_BUF_SIZE; i += 1 {
+            tbl.entries[0].path[i] = 'z';
+        }
+        th::assert_eq_i32(es::ed_state_validate(tbl, sz3), bios::ERR_INVALID_ARG, "ed_state: validate missing NUL");
+
+        // 7. Exact-fit PATH_MAX (255-byte) path
+        es::ed_state_init(tbl);
+        bss::long_path[path::PATH_MAX] = 0;
+        th::assert_eq_i32(es::ed_state_put(tbl, &bss::long_path[0], 42, 40, 2), bios::ERR_OK, "ed_state: put PATH_MAX");
+        th::assert_eq_i32(es::ed_state_validate(tbl, hdr_sz + ent_sz), bios::ERR_OK, "ed_state: validate PATH_MAX");
+        th::assert_eq_u32(es::ed_state_get(tbl, &bss::long_path[0], &pos), 1, "ed_state: get PATH_MAX hit");
+        th::assert_eq_u32(pos.cur_pos, 42, "ed_state: get PATH_MAX cur");
+
+        // 8. Full-table (16 entries) LRU eviction & LRU-to-MRU promotion
+        es::ed_state_init(tbl);
+        for let i: u32 = 0; i < es::ED_STATE_MAX_ENTRIES; i += 1 {
+            _make_path(&bss::dyn_path[0], i);
+            th::assert_eq_i32(es::ed_state_put(tbl, &bss::dyn_path[0], i * 10, i, 3), bios::ERR_OK, "ed_state: fill 16 entries");
+        }
+        th::assert_eq_u32(tbl.count, es::ED_STATE_MAX_ENTRIES, "ed_state: full count 16");
+        th::assert_eq_u32(es::ed_state_serialized_size(tbl), tbl_sz, "ed_state: full serialized_size");
+        th::assert_eq_i32(es::ed_state_validate(tbl, tbl_sz), bios::ERR_OK, "ed_state: full validate");
+
+        // Insert 17th ("/f16") -> evicts "/f00"
+        _make_path(&bss::dyn_path[0], 16);
+        th::assert_eq_i32(es::ed_state_put(tbl, &bss::dyn_path[0], 160, 16, 7), bios::ERR_OK, "ed_state: put 17th evicts LRU");
+        th::assert_eq_u32(tbl.count, es::ED_STATE_MAX_ENTRIES, "ed_state: count stays 16");
+
+        _make_path(&bss::dyn_path[0], 0);
+        th::assert_eq_u32(es::ed_state_get(tbl, &bss::dyn_path[0], &pos), 0, "ed_state: f00 evicted");
+
+        // Promote "/f01" (now LRU) to MRU
+        _make_path(&bss::dyn_path[0], 1);
+        th::assert_eq_i32(es::ed_state_put(tbl, &bss::dyn_path[0], 1111, 1100, 5), bios::ERR_OK, "ed_state: promote LRU f01");
+
+        // Insert 18th ("/f17") -> evicts "/f02", keeps "/f01"
+        _make_path(&bss::dyn_path[0], 17);
+        th::assert_eq_i32(es::ed_state_put(tbl, &bss::dyn_path[0], 170, 17, 0), bios::ERR_OK, "ed_state: put 18th evicts f02");
+
+        _make_path(&bss::dyn_path[0], 2);
+        th::assert_eq_u32(es::ed_state_get(tbl, &bss::dyn_path[0], &pos), 0, "ed_state: f02 evicted");
+
+        _make_path(&bss::dyn_path[0], 1);
+        th::assert_eq_u32(es::ed_state_get(tbl, &bss::dyn_path[0], &pos), 1, "ed_state: promoted f01 kept");
+        th::assert_eq_u32(pos.cur_pos, 1111, "ed_state: promoted f01 cur");
+
+        th::test_canary_check(raw, tbl_sz, "ed_state: table canaries");
+        th::test_pass("Tier 1 (ed/ed_state): init, validate, get, put, LRU eviction, canaries");
+    }
+}
+
+@use code::run

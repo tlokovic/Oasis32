@@ -1,0 +1,371 @@
+// ============================================================================
+// Oasis32 `ed` UI State Machines & Formatters (`ed_ui.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `disks/dos/install/ed/ed_ui_test.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+keys @import "keycodes.mw"
+str  @import "strings/strings.mw"
+th   @import "test_harness/src/test_harness.mw"
+cfg  @import "ed_config.mw"
+eu   @import "ed_ui.mw"
+
+bss @at ? @align 4 {
+    @static ut_focus: eu::EdFocus
+    @static ut_cmd:   eu::EdCmd
+    @static ut_opts:  eu::EdCliOpts
+    ut_out80 {
+        @inst th::guarded_buf(eu::ED_UI_COLS)
+    }
+    ut_fmsg {
+        @inst th::guarded_buf(eu::ED_FIND_MSG_BUF_SIZE)
+    }
+    ut_hist {
+        @inst th::guarded_buf(@sizeof(eu::EdHist))
+    }
+    ut_swcmd {
+        @inst th::guarded_buf(eu::ED_SWITCH_CMD_BUF_CAP)
+    }
+}
+
+code @at ? @align 4 {
+    @fn _poison(buf: *u8, len: u32) {
+        for let i: u32 = 0; i < len; i += 1 {
+            buf[i] = 0xAA;
+        }
+    }
+
+    @fn run() {
+        let out80: *u8       = bitcast(*u8, bss::ut_out80::data);
+        let cmd: *eu::EdCmd  = &bss::ut_cmd;
+        let foc: *eu::EdFocus = &bss::ut_focus;
+        let ev_out: u32 = 0;
+
+        th::test_canary_init(out80, eu::ED_UI_COLS);
+
+        // 1. Focus-toggle detector (`ed_focus_feed`)
+        foc.state      = 0;
+        foc.pending_ev = 0;
+
+        if cfg::ED_MOD_FOCUS_TOGGLE == 0 {
+            th::assert_eq_u32(
+                eu::ed_focus_feed(foc, dev::KEY_EVENT_DOWN_BIT | cfg::ED_KEY_FOCUS_TOGGLE, &ev_out),
+                eu::ED_LCTRL_ACT_TOGGLE,
+                "ed_ui: focus tap dn",
+            );
+            th::assert_eq_u32(
+                eu::ed_focus_feed(foc, dev::KEY_EVENT_REPEAT_BIT | dev::KEY_EVENT_DOWN_BIT | cfg::ED_KEY_FOCUS_TOGGLE, &ev_out),
+                eu::ED_LCTRL_ACT_NONE,
+                "ed_ui: focus repeat",
+            );
+            th::assert_eq_u32(
+                eu::ed_focus_feed(foc, cfg::ED_KEY_FOCUS_TOGGLE, &ev_out),
+                eu::ED_LCTRL_ACT_NONE,
+                "ed_ui: focus up",
+            );
+            th::assert_eq_u32(
+                eu::ed_focus_feed(foc, dev::KEY_EVENT_DOWN_BIT | keys::KEY_D, &ev_out),
+                eu::ED_LCTRL_ACT_PASS,
+                "ed_ui: focus pass other",
+            );
+        }
+
+        // 2. 1-row command-bar editor (`ed_cmd_*`)
+        eu::ed_cmd_clear(cmd);
+        th::assert_eq_u32(eu::ed_cmd_insert(cmd, 'g'), 1, "ed_ui: cmd insert");
+        eu::ed_cmd_insert(cmd, '5');
+        cmd.cur = 1;
+        eu::ed_cmd_insert(cmd, 'l');
+        eu::ed_cmd_insert(cmd, ' ');
+        th::assert_eq_u32(eu::ed_cmd_backspace(cmd), 1, "ed_ui: cmd backspace");
+        th::assert_eq_u32(eu::ed_cmd_delete(cmd), 1, "ed_ui: cmd delete");
+        th::assert_eq_u32(cmd.len, 2, "ed_ui: cmd len 2");
+
+        th::assert_eq_u32(eu::ed_cmd_render(cmd, out80), 4, "ed_ui: cmd render col");
+        th::assert_eq_u32(zext(u32, out80[0]), '>', "ed_ui: cmd render >");
+        th::assert_eq_u32(zext(u32, out80[1]), ' ', "ed_ui: cmd render sp");
+        th::assert_eq_u32(zext(u32, out80[2]), 'g', "ed_ui: cmd render g");
+        th::assert_eq_u32(zext(u32, out80[3]), 'l', "ed_ui: cmd render l");
+        th::assert_eq_u32(zext(u32, out80[4]), ' ', "ed_ui: cmd render pad");
+        th::assert_eq_u32(zext(u32, out80[79]), ' ', "ed_ui: cmd render 79");
+
+        eu::ed_cmd_clear(cmd);
+        for let i: u32 = 0; i < eu::ED_CMD_MAX_LEN; i += 1 {
+            th::assert_eq_u32(eu::ed_cmd_insert(cmd, 'a'), 1, "ed_ui: cmd fill 77");
+        }
+        th::assert_eq_u32(eu::ed_cmd_insert(cmd, 'b'), 0, "ed_ui: cmd full reject");
+        th::assert_eq_u32(eu::ed_cmd_render(cmd, out80), 79, "ed_ui: cmd col 79");
+
+        // 3. Command parser (`ed_cmd_parse`) & `ed_fmt_find_msg`
+        let parsed: eu::EdCmdParsed;
+        th::assert_eq_u32(eu::ed_cmd_parse("   \t  ", &parsed), eu::ED_CMD_ID_EMPTY, "ed_ui: parse empty");
+        th::assert_eq_u32(eu::ed_cmd_parse("  s  ", &parsed), eu::ED_CMD_ID_SAVE, "ed_ui: parse s");
+        th::assert_eq_u32(eu::ed_cmd_parse(" rev ", &parsed), eu::ED_CMD_ID_REVERT, "ed_ui: parse rev");
+        th::assert_eq_u32(eu::ed_cmd_parse("rev x", &parsed), eu::ED_CMD_ID_BAD_ARG, "ed_ui: parse rev extra");
+
+        th::assert_eq_u32(eu::ed_cmd_parse(" ed   foo/bar.txt  ", &parsed), eu::ED_CMD_ID_EDIT, "ed_ui: parse ed");
+        th::assert_eq_u32(zext(u32, parsed.ptr[0]), 'f', "ed_ui: parse ed arg0");
+        th::assert_eq_u32(eu::ed_cmd_parse("ed   ", &parsed), eu::ED_CMD_ID_BAD_ARG, "ed_ui: parse ed empty");
+        th::assert_eq_u32(eu::ed_cmd_parse("q", &parsed), eu::ED_CMD_ID_UNKNOWN, "ed_ui: parse q unknown");
+        th::assert_eq_u32(eu::ed_cmd_parse("qq", &parsed), eu::ED_CMD_ID_UNKNOWN, "ed_ui: parse qq unknown");
+
+        th::assert_eq_u32(eu::ed_cmd_parse("  ls  ", &parsed), eu::ED_CMD_ID_LS, "ed_ui: parse ls bare");
+        th::assert_eq_u32(bitcast(u32, parsed.ptr), 0, "ed_ui: parse ls bare null");
+        th::assert_eq_u32(eu::ed_cmd_parse("ls  /dos/bin ", &parsed), eu::ED_CMD_ID_LS, "ed_ui: parse ls dir");
+        th::assert_eq_u32(zext(u32, parsed.ptr[0]), '/', "ed_ui: parse ls dir arg0");
+
+        th::assert_eq_u32(eu::ed_cmd_parse("dl", &parsed), eu::ED_CMD_ID_DEL_LINE, "ed_ui: parse dl");
+        th::assert_eq_u32(eu::ed_cmd_parse("c", &parsed), eu::ED_CMD_ID_COPY, "ed_ui: parse c");
+        th::assert_eq_u32(eu::ed_cmd_parse("x", &parsed), eu::ED_CMD_ID_CUT, "ed_ui: parse x");
+        th::assert_eq_u32(eu::ed_cmd_parse("v", &parsed), eu::ED_CMD_ID_PASTE, "ed_ui: parse v");
+
+        th::assert_eq_u32(eu::ed_cmd_parse("f hello world", &parsed), eu::ED_CMD_ID_FIND_CI, "ed_ui: parse f ci");
+        th::assert_eq_u32(zext(u32, parsed.ptr[0]), 'h', "ed_ui: parse f pat0");
+        th::assert_eq_u32(eu::ed_cmd_parse("F  lead", &parsed), eu::ED_CMD_ID_FIND_CS, "ed_ui: parse F cs");
+        th::assert_eq_u32(zext(u32, parsed.ptr[0]), ' ', "ed_ui: parse F lead sp");
+        th::assert_eq_u32(eu::ed_cmd_parse("f ", &parsed), eu::ED_CMD_ID_BAD_ARG, "ed_ui: parse f empty");
+
+        let fmsg: *u8 = bitcast(*u8, bss::ut_fmsg::data);
+        th::test_canary_init(fmsg, eu::ED_FIND_MSG_BUF_SIZE);
+        _poison(fmsg, eu::ED_FIND_MSG_BUF_SIZE);
+        eu::ed_fmt_find_msg(fmsg, 42, 0);
+        th::test_assert_streq(fmsg, "Found match 42 chars forward", "ed_ui: find_msg fwd");
+        _poison(fmsg, eu::ED_FIND_MSG_BUF_SIZE);
+        eu::ed_fmt_find_msg(fmsg, 7, 1);
+        th::test_assert_streq(fmsg, "Found match 7 chars backward", "ed_ui: find_msg bwd");
+        th::test_canary_check(fmsg, eu::ED_FIND_MSG_BUF_SIZE, "ed_ui: find_msg canaries");
+
+        th::assert_eq_u32(eu::ed_cmd_parse(" gl   55  ", &parsed), eu::ED_CMD_ID_GOTO_LINE, "ed_ui: parse gl 55");
+        th::assert_eq_u32(parsed.val, 55, "ed_ui: parse gl 55 val");
+        th::assert_eq_u32(eu::ed_cmd_parse("gl 0", &parsed), eu::ED_CMD_ID_BAD_ARG, "ed_ui: parse gl 0");
+        th::assert_eq_u32(eu::ed_cmd_parse("gl 12x", &parsed), eu::ED_CMD_ID_BAD_ARG, "ed_ui: parse gl bad");
+        th::assert_eq_u32(eu::ed_cmd_parse("s foo", &parsed), eu::ED_CMD_ID_BAD_ARG, "ed_ui: parse s extra");
+        th::assert_eq_u32(eu::ed_cmd_parse("xyz", &parsed), eu::ED_CMD_ID_UNKNOWN, "ed_ui: parse unknown");
+
+        // 4. Status-bar formatter (`ed_format_status`)
+        let long_fn: *u8 = "/very/long/directory/path/that/definitely/exceeds/the/left/status/bar/width/file.txt";
+
+        // 4A: Clean
+        _poison(out80, eu::ED_UI_COLS);
+        eu::ed_format_status(out80, "notes.txt", eu::ED_STATUS_CLEAN, 12, 34, null);
+        for let i: u32 = 0; i < eu::ED_UI_COLS; i += 1 {
+            if out80[i] == 0xAA { th::assert_eq_u32(0xAA, ' ', "ed_ui: status clean poison"); }
+            if out80[i] == '*'  { th::assert_eq_u32('*',  ' ', "ed_ui: status clean no *"); }
+        }
+
+        // 4B: Dirty
+        _poison(out80, eu::ED_UI_COLS);
+        eu::ed_format_status(out80, "notes.txt", eu::ED_STATUS_DIRTY, 12, 34, null);
+        let found_star: u32 = 0;
+        for let i: u32 = 0; i < eu::ED_UI_COLS; i += 1 {
+            if out80[i] == 0xAA { th::assert_eq_u32(0xAA, ' ', "ed_ui: status dirty poison"); }
+            if out80[i] == '*' { found_star = 1; }
+        }
+        th::assert_eq_u32(found_star, 1, "ed_ui: status dirty *");
+
+        // 4C: Long filename left-truncation
+        _poison(out80, eu::ED_UI_COLS);
+        eu::ed_format_status(out80, long_fn, eu::ED_STATUS_DIRTY, 1, 1, null);
+        th::assert_eq_u32(zext(u32, out80[1]), '.', "ed_ui: status trunc .[1]");
+        th::assert_eq_u32(zext(u32, out80[2]), '.', "ed_ui: status trunc .[2]");
+        th::assert_eq_u32(zext(u32, out80[3]), '.', "ed_ui: status trunc .[3]");
+        for let i: u32 = 0; i < eu::ED_UI_COLS; i += 1 {
+            if out80[i] == 0xAA { th::assert_eq_u32(0xAA, ' ', "ed_ui: status trunc poison"); }
+        }
+
+        // 4D: Transient feedback message
+        _poison(out80, eu::ED_UI_COLS);
+        eu::ed_format_status(out80, "notes.txt", eu::ED_STATUS_DIRTY, 1, 1, "Saved");
+        th::assert_eq_u32(zext(u32, out80[1]), 'S', "ed_ui: status msg S");
+        th::assert_eq_u32(zext(u32, out80[5]), 'd', "ed_ui: status msg d");
+        th::assert_eq_u32(zext(u32, out80[6]), ' ', "ed_ui: status msg pad");
+        for let i: u32 = 0; i < eu::ED_UI_COLS; i += 1 {
+            if out80[i] == 0xAA { th::assert_eq_u32(0xAA, ' ', "ed_ui: status msg poison"); }
+        }
+
+        // 4E: Read-only mode
+        _poison(out80, eu::ED_UI_COLS);
+        eu::ed_format_status(out80, "notes.txt", eu::ED_STATUS_READONLY, 1, 1, null);
+        th::assert_eq_u32(zext(u32, out80[11]), '[', "ed_ui: status ro [");
+        th::assert_eq_u32(zext(u32, out80[12]), 'R', "ed_ui: status ro R");
+        th::assert_eq_u32(zext(u32, out80[20]), ']', "ed_ui: status ro ]");
+        for let i: u32 = 0; i < eu::ED_UI_COLS; i += 1 {
+            if out80[i] == 0xAA { th::assert_eq_u32(0xAA, ' ', "ed_ui: status ro poison"); }
+        }
+
+        th::test_canary_check(out80, eu::ED_UI_COLS, "ed_ui: out80 canaries");
+
+        // 5. Command-bar history (`ed_hist_*`)
+        let hist_raw: *u8    = bitcast(*u8, bss::ut_hist::data);
+        let hist: *eu::EdHist = bitcast(*eu::EdHist, hist_raw);
+        let hist_sz: u32      = sizeof(eu::EdHist);
+        th::test_canary_init(hist_raw, hist_sz);
+
+        eu::ed_hist_init(hist);
+        eu::ed_cmd_clear(cmd);
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 0, "ed_ui: hist empty up");
+        th::assert_eq_u32(eu::ed_hist_down(hist, cmd), 0, "ed_ui: hist empty down");
+
+        th::assert_eq_u32(eu::ed_hist_push(hist, ""), 0, "ed_ui: hist skip empty");
+        th::assert_eq_u32(eu::ed_hist_push(hist, "   \t  "), 0, "ed_ui: hist skip ws");
+        th::assert_eq_u32(eu::ed_hist_push(hist, "gl 10"), 1, "ed_ui: hist push 1");
+        th::assert_eq_u32(eu::ed_hist_push(hist, "gl 10"), 0, "ed_ui: hist skip dup");
+        th::assert_eq_u32(eu::ed_hist_push(hist, "badcmd ???"), 1, "ed_ui: hist push bad");
+        th::assert_eq_u32(eu::ed_hist_push(hist, "gl 10"), 1, "ed_ui: hist push nondup");
+
+        // Seed live draft "f draft" with cur = 2
+        eu::ed_cmd_clear(cmd);
+        let draft_s: *u8 = "f draft";
+        for let i: u32 = 0; draft_s[i] != 0; i += 1 {
+            eu::ed_cmd_insert(cmd, draft_s[i]);
+        }
+        cmd.cur = 2;
+
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 1, "ed_ui: hist up 1");
+        th::test_assert_streq(&cmd.buf[0], "gl 10", "ed_ui: hist up 1 str");
+        th::assert_eq_u32(cmd.cur, 5, "ed_ui: hist up 1 cur");
+
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 1, "ed_ui: hist up 2");
+        th::test_assert_streq(&cmd.buf[0], "badcmd ???", "ed_ui: hist up 2 str");
+
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 1, "ed_ui: hist up 3");
+        th::test_assert_streq(&cmd.buf[0], "gl 10", "ed_ui: hist up 3 str");
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 0, "ed_ui: hist up clamp");
+
+        th::assert_eq_u32(eu::ed_hist_down(hist, cmd), 1, "ed_ui: hist down 1");
+        th::test_assert_streq(&cmd.buf[0], "badcmd ???", "ed_ui: hist down 1 str");
+        th::assert_eq_u32(eu::ed_hist_down(hist, cmd), 1, "ed_ui: hist down 2");
+        th::test_assert_streq(&cmd.buf[0], "gl 10", "ed_ui: hist down 2 str");
+        th::assert_eq_u32(eu::ed_hist_down(hist, cmd), 1, "ed_ui: hist down 3");
+        th::test_assert_streq(&cmd.buf[0], "f draft", "ed_ui: hist down 3 str");
+        th::assert_eq_u32(cmd.cur, 7, "ed_ui: hist down 3 cur");
+        th::assert_eq_u32(eu::ed_hist_down(hist, cmd), 0, "ed_ui: hist down clamp");
+
+        // Reset exits browsing
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 1, "ed_ui: hist reset up");
+        eu::ed_hist_reset(hist);
+        th::assert_eq_u32(eu::ed_hist_down(hist, cmd), 0, "ed_ui: hist reset down");
+
+        // Ring wrap-around: push 20 entries ("c00".."c19"), verify 16 survive ("c19".."c04")
+        eu::ed_hist_init(hist);
+        let tmp_c: [u8; 4];
+        for let i: u32 = 0; i < 20; i += 1 {
+            tmp_c[0] = 'c';
+            tmp_c[1] = trunc(u8, (i / 10) + '0');
+            tmp_c[2] = trunc(u8, (i % 10) + '0');
+            tmp_c[3] = 0;
+            th::assert_eq_u32(eu::ed_hist_push(hist, &tmp_c[0]), 1, "ed_ui: hist wrap push");
+        }
+        eu::ed_cmd_clear(cmd);
+        let exp: u32 = 19;
+        while exp >= 4 {
+            th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 1, "ed_ui: hist wrap up");
+            th::assert_eq_u32(zext(u32, cmd.buf[1]), (exp / 10) + '0', "ed_ui: hist wrap tens");
+            th::assert_eq_u32(zext(u32, cmd.buf[2]), (exp % 10) + '0', "ed_ui: hist wrap ones");
+            exp -= 1;
+        }
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 0, "ed_ui: hist wrap clamp");
+
+        // Overlong push clamps to ED_CMD_MAX_LEN (77)
+        th::assert_eq_u32(eu::ed_hist_push(hist, long_fn), 1, "ed_ui: hist long push");
+        th::assert_eq_u32(eu::ed_hist_up(hist, cmd), 1, "ed_ui: hist long up");
+        th::assert_eq_u32(cmd.len, eu::ED_CMD_MAX_LEN, "ed_ui: hist long len");
+        th::assert_eq_u32(cmd.cur, eu::ED_CMD_MAX_LEN, "ed_ui: hist long cur");
+        th::test_canary_check(hist_raw, hist_sz, "ed_ui: hist canaries");
+
+        // 6. CLI argument parser (`ed_parse_args`)
+        let opts: *eu::EdCliOpts = &bss::ut_opts;
+        let argv: [*u8; 5];
+
+        argv[0] = "ed";
+        argv[1] = "foo.txt";
+        th::assert_eq_i32(eu::ed_parse_args(2, &argv[0], opts), bios::ERR_OK, "ed_ui: pa plain rc");
+        th::test_assert_streq(opts.fname, "foo.txt", "ed_ui: pa plain fn");
+        th::assert_eq_u32(opts.readonly, 0, "ed_ui: pa plain ro");
+        th::assert_eq_u32(opts.gotoline, 0, "ed_ui: pa plain gl");
+
+        argv[1] = "--readonly"; argv[2] = "--gotoline"; argv[3] = "42"; argv[4] = "foo.txt";
+        th::assert_eq_i32(eu::ed_parse_args(5, &argv[0], opts), bios::ERR_OK, "ed_ui: pa ro+gl rc");
+        th::test_assert_streq(opts.fname, "foo.txt", "ed_ui: pa ro+gl fn");
+        th::assert_eq_u32(opts.readonly, 1, "ed_ui: pa ro+gl ro");
+        th::assert_eq_u32(opts.gotoline, 42, "ed_ui: pa ro+gl gl");
+
+        argv[1] = "--gotoline"; argv[2] = "4294967295"; argv[3] = "--readonly"; argv[4] = "foo.txt";
+        th::assert_eq_i32(eu::ed_parse_args(5, &argv[0], opts), bios::ERR_OK, "ed_ui: pa max rc");
+        th::assert_eq_u32(opts.readonly, 1, "ed_ui: pa max ro");
+        th::assert_eq_u32(opts.gotoline, 0xFFFF_FFFF, "ed_ui: pa max gl");
+
+        argv[1] = "foo.txt"; argv[2] = "--gotoline"; argv[3] = "7";
+        th::assert_eq_i32(eu::ed_parse_args(4, &argv[0], opts), bios::ERR_OK, "ed_ui: pa file-first rc");
+        th::assert_eq_u32(opts.gotoline, 7, "ed_ui: pa file-first gl");
+
+        th::assert_eq_i32(eu::ed_parse_args(1, &argv[0], opts), bios::ERR_OK, "ed_ui: pa no args");
+        th::assert_eq_u32(bitcast(u32, opts.fname), 0, "ed_ui: pa no args fname");
+
+        argv[1] = "--readonly";
+        th::assert_eq_i32(eu::ed_parse_args(2, &argv[0], opts), bios::ERR_OK, "ed_ui: pa ro only");
+        th::assert_eq_u32(bitcast(u32, opts.fname), 0, "ed_ui: pa ro only fname");
+        th::assert_eq_u32(opts.readonly, 1, "ed_ui: pa ro only ro");
+
+        argv[1] = "--gotoline";
+        th::assert_eq_i32(eu::ed_parse_args(2, &argv[0], opts), bios::ERR_INVALID_ARG, "ed_ui: pa gl missing");
+        argv[2] = "42";
+        th::assert_eq_i32(eu::ed_parse_args(3, &argv[0], opts), bios::ERR_INVALID_ARG, "ed_ui: pa gl no file");
+        argv[2] = "0"; argv[3] = "foo.txt";
+        th::assert_eq_i32(eu::ed_parse_args(4, &argv[0], opts), bios::ERR_INVALID_ARG, "ed_ui: pa gl 0");
+        argv[2] = "12x";
+        th::assert_eq_i32(eu::ed_parse_args(4, &argv[0], opts), bios::ERR_INVALID_ARG, "ed_ui: pa gl bad");
+        argv[2] = "4294967296";
+        th::assert_eq_i32(eu::ed_parse_args(4, &argv[0], opts), bios::ERR_INVALID_ARG, "ed_ui: pa gl overflow");
+        argv[1] = "foo.txt"; argv[2] = "bar.txt";
+        th::assert_eq_i32(eu::ed_parse_args(3, &argv[0], opts), bios::ERR_INVALID_ARG, "ed_ui: pa two files");
+
+        // 7. File-switch command formatter (`ed_format_switch_cmd`)
+        let swcmd: *u8 = bitcast(*u8, bss::ut_swcmd::data);
+        th::test_canary_init(swcmd, eu::ED_SWITCH_CMD_BUF_CAP);
+
+        th::assert_eq_i32(eu::ed_format_switch_cmd(swcmd, eu::ED_SWITCH_CMD_BUF_CAP, "/dir/notes.txt", 0), 20, "ed_ui: sw norm len");
+        th::test_assert_streq(swcmd, "ed \"/dir/notes.txt\"\n", "ed_ui: sw norm str");
+        th::assert_eq_i32(eu::ed_format_switch_cmd(swcmd, eu::ED_SWITCH_CMD_BUF_CAP, "/a\"b\\c", 1), 25, "ed_ui: sw ro len");
+        th::test_assert_streq(swcmd, "ed --readonly \"/a\\\"b\\\\c\"\n", "ed_ui: sw ro str");
+        th::assert_eq_i32(eu::ed_format_switch_cmd(swcmd, eu::ED_SWITCH_CMD_BUF_CAP, "", 0), bios::ERR_INVALID_ARG, "ed_ui: sw empty");
+        th::assert_eq_i32(eu::ed_format_switch_cmd(swcmd, 10, "/dir/notes.txt", 0), bios::ERR_INVALID_ARG, "ed_ui: sw cap ovf");
+        th::test_canary_check(swcmd, eu::ED_SWITCH_CMD_BUF_CAP, "ed_ui: sw canaries");
+
+        // 8. Modal `ls` row & bar formatters
+        eu::ed_ls_format_row(out80, "notes.txt", 0, 12345);
+        th::assert_eq_u32(zext(u32, out80[0]), ' ', "ed_ui: ls_row f col0");
+        th::assert_eq_u32(zext(u32, out80[1]), 'n', "ed_ui: ls_row f col1");
+        th::assert_eq_u32(zext(u32, out80[74]), '1', "ed_ui: ls_row f sz0");
+        th::assert_eq_u32(zext(u32, out80[78]), '5', "ed_ui: ls_row f sz4");
+        th::assert_eq_u32(zext(u32, out80[79]), ' ', "ed_ui: ls_row f col79");
+
+        eu::ed_ls_format_row(out80, "sub", 1, 999);
+        th::assert_eq_u32(zext(u32, out80[1]), 's', "ed_ui: ls_row d col1");
+        th::assert_eq_u32(zext(u32, out80[4]), '/', "ed_ui: ls_row d slash");
+        th::assert_eq_u32(zext(u32, out80[78]), ' ', "ed_ui: ls_row d col78");
+
+        eu::ed_ls_format_bar(out80, "/dir/notes.txt", null);
+        th::assert_eq_u32(zext(u32, out80[0]), ' ', "ed_ui: ls_bar p0");
+        th::assert_eq_u32(zext(u32, out80[1]), '/', "ed_ui: ls_bar p1");
+
+        eu::ed_ls_format_bar(out80, long_fn, null);
+        th::assert_eq_u32(zext(u32, out80[1]), '.', "ed_ui: ls_bar dot1");
+        th::assert_eq_u32(zext(u32, out80[3]), '.', "ed_ui: ls_bar dot3");
+
+        eu::ed_ls_format_bar(out80, "/dir/notes.txt", "Saved");
+        th::assert_eq_u32(zext(u32, out80[1]), 'S', "ed_ui: ls_bar msg1");
+        th::assert_eq_u32(zext(u32, out80[5]), 'd', "ed_ui: ls_bar msg5");
+
+        th::test_canary_check(out80, eu::ED_UI_COLS, "ed_ui: out80 canaries");
+        th::test_pass("Tier 1 (ed/ed_ui): focus, cmdbar, parser, status, hist, cli, ls");
+    }
+}
+
+@use code::run

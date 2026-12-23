@@ -1,0 +1,2035 @@
+// ============================================================================
+// Oasis32 DOS Utility — `ed` (Interactive Text Editor) (`ed.mw`)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/ed` (DOS executable).
+//
+// Usage:
+//   ed [--readonly] [--gotoline <line>] [path]
+//
+// Fullscreen 80x60 Layout:
+//   - Rows 0..57 : 58-row editable text viewport (non-wrapping, hscroll)
+//   - Row  58    : Reverse-video status bar (filename[*], Ln/Col, or transient
+//                  command feedback cleared on the next keypress)
+//   - Row  59    : 1-row command prompt (`> `)
+//
+// Canonical unified `memmap` layout (TPA = [dos::memmap::tpa::start, end)):
+//   app   (emitted into the DOS executable)
+//   bss   (zeroed by `entry` at startup; ~328 KB incl. 256 KB text + 64 KB undo)
+//   stack (top of TPA down, >= 8 KB asserted at assembly time)
+// ============================================================================
+
+bios     @import "bios.mw"
+bsys     @import "bios_syscalls.mw"
+dev      @import "devices.mw"
+dos      @import "dos.mw"
+dsys     @import "dos_syscalls.mw"
+keys     @import "keycodes.mw"
+oaex     @import "oaex.mw"
+
+oafs     @import "oafs/oafs.mw"
+path     @import "path/path.mw"
+str      @import "strings/strings.mw"
+gapbuf   @import "textbuf/gapbuf.mw"
+opring   @import "textbuf/opring.mw"
+textbuf  @import "textbuf/textbuf.mw"
+
+ed_cfg   @import "ed_config.mw"
+ed_state @import "ed_state.mw"
+edv      @import "ed_view.mw"
+ed_ui    @import "ed_ui.mw"
+
+@const ED_STATUS_ROW     = 58
+@const ED_CMD_ROW        = 59
+@const ED_FOCUS_EDIT     = 0
+@const ED_FOCUS_CMD      = 1
+@const ED_SEARCH_PAT_CAP = 80
+
+// Modal `ls` directory browser entry (56 bytes, 4-byte aligned).
+@struct EdLsEntry {
+    is_dir: u32,
+    size:   u32,
+    name:   [u8; oafs::OAFS_NAME_BUF_SIZE],
+}
+
+// ----------------------------------------------------------------------------
+// BSS Storage (zeroed on startup)
+// ----------------------------------------------------------------------------
+app_bss @at ? @align 4 {
+    ed_fname_ptr:      @fill 4, 0
+    ed_readonly:       @fill 4, 0
+    ed_gotoline:       @fill 4, 0
+    ed_cli_opts:       @fill @sizeof(ed_ui::EdCliOpts), 0
+    ed_dirty:          @fill 4, 0
+    ed_file_exists:    @fill 4, 0
+    ed_focus:          @fill 4, 0
+    ed_focus_state:    @fill @sizeof(ed_ui::EdFocus), 0
+    ed_status_msg:     @fill 4, 0
+    @align 4
+    ed_cmd:            @fill @sizeof(ed_ui::EdCmd), 0
+    @align 4
+    ed_hist:           @fill @sizeof(ed_ui::EdHist), 0
+    @align 4
+    ed_disk_ctx:       @fill @sizeof(oafs::OafsDisk), 0
+    @align 4
+    ed_parent_dir_ctx: @fill @sizeof(oafs::OafsFile), 0
+    @align 4
+    ed_tmp_file_ctx:   @fill @sizeof(oafs::OafsFile), 0
+    @align 4
+    ed_tbuf:           @fill @sizeof(textbuf::TextBuf), 0
+    @align 4
+    ed_view:           @fill @sizeof(edv::EdView), 0
+    @align 4
+    ed_cwd_buf:        @fill path::PATH_BUF_SIZE, 0
+    @align 4
+    ed_abs_path_buf:   @fill path::PATH_BUF_SIZE, 0
+    @align 4
+    ed_target_name:    @fill path::PATH_COMPONENT_BUF_SIZE, 0
+    @align 4
+    ed_io_buf:         @fill ed_cfg::ED_IO_BUF_SIZE, 0
+    @align 4
+    ed_text_mem:       @fill ed_cfg::ED_TEXT_CAP, 0
+    @align 4
+    ed_hist_mem:       @fill ed_cfg::ED_HIST_CAP, 0
+    @align 4
+    ed_search_len:     @fill 4, 0
+    ed_search_ci:      @fill 4, 0
+    ed_search_pat:     @fill ED_SEARCH_PAT_CAP, 0
+    @align 4
+    ed_find_msg_buf:   @fill ed_ui::ED_FIND_MSG_BUF_SIZE, 0
+    @align 4
+    ed_state_tbl:      @fill @sizeof(ed_state::EdStateTable), 0
+    @align 4
+    ed_ls_count:       @fill 4, 0
+    ed_ls_cur:         @fill 4, 0
+    ed_ls_top:         @fill 4, 0
+    ed_ls_msg:         @fill 4, 0
+    ed_ls_dir_buf:     @fill path::PATH_BUF_SIZE, 0
+    @align 4
+    ed_ls_entries:     @fill (ed_cfg::ED_LS_MAX_ENTRIES * @sizeof(EdLsEntry)), 0
+}
+
+// (String literals live inline in `main` via Midway Plus string interning.)
+
+// ----------------------------------------------------------------------------
+// Main Application Code
+// ----------------------------------------------------------------------------
+main @at ? @align 4 {
+    // --- Small BSS accessors / string helpers ---
+
+    @fn copy_cstr(dst: *u8, src: *u8) {
+        let i: u32 = 0;
+        loop {
+            let b: u8 = src[i];
+            dst[i] = b;
+            if b == 0 {
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    @fn set_status_msg(msg: *u8) {
+        let p: **u8 = bitcast(**u8, app_bss::ed_status_msg);
+        p[0] = msg;
+    }
+
+    @fn get_status_msg() -> *u8 {
+        let p: **u8 = bitcast(**u8, app_bss::ed_status_msg);
+        return p[0];
+    }
+
+    @fn get_readonly() -> u32 {
+        let p: *u32 = bitcast(*u32, app_bss::ed_readonly);
+        return p[0];
+    }
+
+    @fn get_dirty() -> u32 {
+        let p: *u32 = bitcast(*u32, app_bss::ed_dirty);
+        return p[0];
+    }
+
+    @fn set_dirty(v: u32) {
+        let p: *u32 = bitcast(*u32, app_bss::ed_dirty);
+        p[0] = v;
+    }
+
+    @fn set_file_exists(v: u32) {
+        let p: *u32 = bitcast(*u32, app_bss::ed_file_exists);
+        p[0] = v;
+    }
+
+    @fn get_focus() -> u32 {
+        let p: *u32 = bitcast(*u32, app_bss::ed_focus);
+        return p[0];
+    }
+
+    @fn set_focus(v: u32) {
+        let p: *u32 = bitcast(*u32, app_bss::ed_focus);
+        p[0] = v;
+    }
+
+    // Extract parent directory of absolute path `abs_path` into `dst`.
+    @fn ed_get_parent_dir(abs_path: *u8, dst: *u8) {
+        let last_slash: i32 = -1;
+        let i: u32 = 0;
+        loop {
+            let c: u8 = abs_path[i];
+            if c == 0 {
+                break;
+            }
+            if c == '/' {
+                last_slash = bitcast(i32, i);
+            }
+            i = i + 1;
+        }
+        if last_slash <= 0 {
+            dst[0] = '/';
+            dst[1] = 0;
+            return;
+        }
+        let n: u32 = bitcast(u32, last_slash);
+        let j: u32 = 0;
+        while j < n {
+            dst[j] = abs_path[j];
+            j = j + 1;
+        }
+        dst[n] = 0;
+    }
+
+    // Copy `src` to `dst` trimming leading/trailing spaces/tabs. Returns length.
+    @fn ed_copy_trim_ws(src: *u8, dst: *u8) -> u32 {
+        let s: *u8 = src;
+        while s[0] == ' ' || s[0] == '\t' {
+            s = s + 1;
+        }
+        let n: u32 = 0;
+        while s[n] != 0 {
+            dst[n] = s[n];
+            n = n + 1;
+        }
+        while n > 0 && (dst[n - 1] == ' ' || dst[n - 1] == '\t') {
+            n = n - 1;
+        }
+        dst[n] = 0;
+        return n;
+    }
+
+    // ========================================================================
+    // Rendering Helpers (direct TEXT_BUF / TEXT_ATTR writes)
+    // ========================================================================
+
+    @fn ed_render_viewport() {
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let text_buf: *u8 = &bios::memmap::vram::text_buf[0];
+        let text_attr: *u8 = &bios::memmap::vram::text_attr[0];
+
+        let ls: u32 = vw.top_pos;
+        let row: u32 = 0;
+        let has_more: u32 = 1;
+        let has_next: u32 = 0;
+
+        while row < edv::ED_VIEW_DEFAULT_ROWS {
+            let row_off: u32 = row * edv::ED_VIEW_DEFAULT_COLS;
+            let dst_c: *u8 = text_buf + row_off;
+            let dst_a: *u8 = text_attr + row_off;
+
+            if has_more != 0 {
+                let next_ls: i32 = edv::ed_view_render_row_sel(vw, ls, dst_c, dst_a, &has_next);
+                if next_ls < 0 {
+                    has_more = 0;
+                } else {
+                    ls = bitcast(u32, next_ls);
+                    has_more = has_next;
+                }
+            } else {
+                let col: u32 = 0;
+                while col < edv::ED_VIEW_DEFAULT_COLS {
+                    dst_c[col] = ' ';
+                    dst_a[col] = 0;
+                    col = col + 1;
+                }
+            }
+            row = row + 1;
+        }
+    }
+
+    @fn ed_render_status() {
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let fname: *u8 = bitcast(*u8, app_bss::ed_abs_path_buf);
+        let row_c: *u8 = &bios::memmap::vram::text_buf[ED_STATUS_ROW * dev::VIDEO_TEXT_COLS];
+        let row_a: *u8 = &bios::memmap::vram::text_attr[ED_STATUS_ROW * dev::VIDEO_TEXT_COLS];
+
+        let col1: u32 = 0;
+        let line1_i: i32 = edv::ed_pos_to_line_col(tb, vw.cur_pos, &col1);
+        let line1: u32 = 1;
+        if line1_i > 0 {
+            line1 = bitcast(u32, line1_i);
+        }
+
+        let status_mode: u32 = ed_ui::ED_STATUS_CLEAN;
+        if get_readonly() != 0 {
+            status_mode = ed_ui::ED_STATUS_READONLY;
+        } else if get_dirty() != 0 {
+            status_mode = ed_ui::ED_STATUS_DIRTY;
+        }
+
+        ed_ui::ed_format_status(
+            row_c,
+            fname,
+            status_mode,
+            line1,
+            col1,
+            get_status_msg(),
+        );
+
+        let i: u32 = 0;
+        while i < dev::VIDEO_TEXT_COLS {
+            row_a[i] = dev::TEXT_ATTR_REVERSE;
+            i = i + 1;
+        }
+    }
+
+    @fn ed_render_cmd() {
+        let cmd: *ed_ui::EdCmd = bitcast(*ed_ui::EdCmd, app_bss::ed_cmd);
+        let row_c: *u8 = &bios::memmap::vram::text_buf[ED_CMD_ROW * dev::VIDEO_TEXT_COLS];
+        let row_a: *u8 = &bios::memmap::vram::text_attr[ED_CMD_ROW * dev::VIDEO_TEXT_COLS];
+
+        let cursor_col: u32 = ed_ui::ed_cmd_render(cmd, row_c);
+        let i: u32 = 0;
+        while i < dev::VIDEO_TEXT_COLS {
+            row_a[i] = dev::TEXT_ATTR_NORMAL;
+            i = i + 1;
+        }
+
+        if get_focus() == ED_FOCUS_CMD {
+            bsys::text_set_cursor_pos(cursor_col, ED_CMD_ROW);
+            bsys::text_set_cursor_state(1, ed_cfg::ED_CURSOR_BLINK_FRAMES);
+        }
+    }
+
+    @fn ed_update_cursor() {
+        if get_focus() == ED_FOCUS_CMD {
+            let cmd: *ed_ui::EdCmd = bitcast(*ed_ui::EdCmd, app_bss::ed_cmd);
+            let row_c: *u8 = &bios::memmap::vram::text_buf[ED_CMD_ROW * dev::VIDEO_TEXT_COLS];
+            let col: u32 = ed_ui::ed_cmd_render(cmd, row_c);
+            bsys::text_set_cursor_pos(col, ED_CMD_ROW);
+            bsys::text_set_cursor_state(1, ed_cfg::ED_CURSOR_BLINK_FRAMES);
+            return;
+        }
+
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let srow: u32 = 0;
+        let scol: u32 = 0;
+        let vis: i32 = edv::ed_view_cursor_screen(vw, &srow, &scol);
+        if vis > 0 {
+            bsys::text_set_cursor_pos(scol, srow);
+            bsys::text_set_cursor_state(1, ed_cfg::ED_CURSOR_BLINK_FRAMES);
+        } else {
+            bsys::text_set_cursor_state(0, ed_cfg::ED_CURSOR_BLINK_FRAMES);
+        }
+    }
+
+    @fn ed_redraw_all() {
+        ed_render_viewport();
+        ed_render_status();
+        ed_render_cmd();
+        ed_update_cursor();
+    }
+
+    // ========================================================================
+    // Persistent State (`/tmp/ed_state`) & `/tmp` Directory Helper
+    // ========================================================================
+
+    // Open or create `/tmp` into `out_dir`. Returns ERR_OK or negative error.
+    @fn ed_open_or_create_tmp(out_dir: *oafs::OafsFile) -> i32 {
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::ed_disk_ctx);
+        let root: oafs::OafsFile;
+        let rc: i32 = oafs::oafs_file_open_root(disk, &root);
+        if rc < 0 {
+            return rc;
+        }
+        let info: oafs::OafsInfo;
+        rc = oafs::oafs_dir_open(&root, out_dir, "tmp", &info);
+        if rc == bios::ERR_OK {
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            return bios::ERR_OK;
+        }
+        if rc != oafs::OAFS_ERR_NOT_FOUND {
+            return rc;
+        }
+        return oafs::oafs_dir_create(&root, out_dir, "tmp", oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE);
+    }
+
+    @fn ed_state_load_file() {
+        let tbl: *ed_state::EdStateTable = bitcast(*ed_state::EdStateTable, app_bss::ed_state_tbl);
+        ed_state::ed_state_init(tbl);
+
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::ed_disk_ctx);
+        let root: oafs::OafsFile;
+        if oafs::oafs_file_open_root(disk, &root) < 0 {
+            return;
+        }
+        let tmp_dir: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        if oafs::oafs_dir_open(&root, &tmp_dir, "tmp", &info) < 0 {
+            return;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            return;
+        }
+        let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+        if oafs::oafs_dir_open(&tmp_dir, f, "ed_state", &info) < 0 {
+            return;
+        }
+        if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            return;
+        }
+        let fsize: u32 = 0;
+        if oafs::oafs_file_stat(f, &fsize, null) < 0 {
+            return;
+        }
+        if fsize == 0 || fsize > sizeof(ed_state::EdStateTable) {
+            return;
+        }
+        let n: i32 = oafs::oafs_file_read(f, bitcast(*u8, tbl), fsize);
+        if n < 0 || bitcast(u32, n) != fsize {
+            ed_state::ed_state_init(tbl);
+            return;
+        }
+        if ed_state::ed_state_validate(tbl, fsize) < 0 {
+            ed_state::ed_state_init(tbl);
+        }
+    }
+
+    @fn ed_state_save_cur() {
+        let abs_path: *u8 = bitcast(*u8, app_bss::ed_abs_path_buf);
+        if abs_path[0] == 0 {
+            return;
+        }
+        let tbl: *ed_state::EdStateTable = bitcast(*ed_state::EdStateTable, app_bss::ed_state_tbl);
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+
+        ed_state::ed_state_put(tbl, abs_path, vw.cur_pos, vw.top_pos, vw.view_col);
+
+        let tmp_dir: oafs::OafsFile;
+        if ed_open_or_create_tmp(&tmp_dir) < 0 {
+            return;
+        }
+        let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+        let info: oafs::OafsInfo;
+        let rc: i32 = oafs::oafs_dir_open(&tmp_dir, f, "ed_state", &info);
+        if rc == bios::ERR_OK {
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                return;
+            }
+            if oafs::oafs_file_truncate(f) < 0 {
+                return;
+            }
+        } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+            if oafs::oafs_dir_create(&tmp_dir, f, "ed_state", 0, oafs::OAFS_TYPE_BIN) < 0 {
+                return;
+            }
+        } else {
+            return;
+        }
+        let ser_size: u32 = ed_state::ed_state_serialized_size(tbl);
+        oafs::oafs_file_write(f, bitcast(*u8, tbl), ser_size);
+    }
+
+    // ========================================================================
+    // File Load / Save / Revert
+    // ========================================================================
+
+    // Load an already-opened file `f` into `ed_tbuf` (already initialized).
+    // Returns ERR_OK, -100 (too large), or negative OAFS error.
+    @fn ed_load_open_file(f: *oafs::OafsFile, file_size: u32) -> i32 {
+        if file_size > ed_cfg::ED_TEXT_CAP {
+            return -100;
+        }
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+        let pos: u32 = 0;
+
+        loop {
+            let n: i32 = oafs::oafs_file_read(f, io_buf, ed_cfg::ED_IO_BUF_SIZE);
+            if n < 0 {
+                return n;
+            }
+            if n == 0 {
+                break;
+            }
+            let un: u32 = bitcast(u32, n);
+            if pos + un > ed_cfg::ED_TEXT_CAP {
+                return -100;
+            }
+            if textbuf::tbuf_load_append(tb, io_buf, un) < 0 {
+                return -100;
+            }
+            pos = pos + un;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn ed_save_file() -> i32 {
+        if get_readonly() != 0 {
+            set_status_msg("Can't modify READONLY file");
+            return -1;
+        }
+        let pdir: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_parent_dir_ctx);
+        let name: *u8 = bitcast(*u8, app_bss::ed_target_name);
+        let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+        let info: oafs::OafsInfo;
+
+        let rc: i32 = oafs::oafs_dir_open(pdir, f, name, &info);
+        if rc == bios::ERR_OK {
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                set_status_msg("Save failed");
+                return -1;
+            }
+            if oafs::oafs_file_truncate(f) < 0 {
+                set_status_msg("Save failed");
+                return -1;
+            }
+        } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+            if oafs::oafs_dir_create(pdir, f, name, 0, oafs::OAFS_TYPE_TEXT) < 0 {
+                set_status_msg("Save failed");
+                return -1;
+            }
+        } else {
+            set_status_msg("Save failed");
+            return -1;
+        }
+
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let doc_len: u32 = textbuf::tbuf_len(tb);
+        let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+        let off: u32 = 0;
+
+        while off < doc_len {
+            let chunk: u32 = doc_len - off;
+            if chunk > ed_cfg::ED_IO_BUF_SIZE {
+                chunk = ed_cfg::ED_IO_BUF_SIZE;
+            }
+            textbuf::tbuf_read(tb, off, io_buf, chunk);
+            let w: i32 = oafs::oafs_file_write(f, io_buf, chunk);
+            if w < 0 || bitcast(u32, w) != chunk {
+                set_status_msg("Save failed");
+                return -1;
+            }
+            off = off + chunk;
+        }
+
+        set_file_exists(1);
+        set_dirty(0);
+        set_status_msg("Saved");
+        return 0;
+    }
+
+    @fn ed_revert_file() -> i32 {
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let pdir: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_parent_dir_ctx);
+        let name: *u8 = bitcast(*u8, app_bss::ed_target_name);
+        let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+        let info: oafs::OafsInfo;
+
+        let rc: i32 = oafs::oafs_dir_open(pdir, f, name, &info);
+        if rc == bios::ERR_OK {
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                set_status_msg("Revert failed");
+                return -1;
+            }
+            let fsize: u32 = 0;
+            if oafs::oafs_file_stat(f, &fsize, null) < 0 {
+                set_status_msg("Revert failed");
+                return -1;
+            }
+            if fsize > ed_cfg::ED_TEXT_CAP {
+                set_status_msg("File exceeds 256 KB buffer");
+                return -1;
+            }
+            textbuf::tbuf_init(
+                tb,
+                bitcast(*u8, app_bss::ed_text_mem),
+                ed_cfg::ED_TEXT_CAP,
+                bitcast(*u8, app_bss::ed_hist_mem),
+                ed_cfg::ED_HIST_CAP,
+            );
+            let lrc: i32 = ed_load_open_file(f, fsize);
+            if lrc == -100 {
+                set_status_msg("File exceeds 256 KB buffer");
+                return -1;
+            }
+            if lrc < 0 {
+                set_status_msg("Revert failed");
+                return -1;
+            }
+            set_file_exists(1);
+        } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+            textbuf::tbuf_init(
+                tb,
+                bitcast(*u8, app_bss::ed_text_mem),
+                ed_cfg::ED_TEXT_CAP,
+                bitcast(*u8, app_bss::ed_hist_mem),
+                ed_cfg::ED_HIST_CAP,
+            );
+            set_file_exists(0);
+        } else {
+            set_status_msg("Revert failed");
+            return -1;
+        }
+
+        edv::ed_view_init(vw, tb, edv::ED_VIEW_DEFAULT_ROWS, edv::ED_VIEW_DEFAULT_COLS);
+        set_dirty(0);
+        set_status_msg("Reverted");
+        return 0;
+    }
+
+    // ========================================================================
+    // Clipboard (`/tmp/clipboard`) — Copy, Cut, Paste
+    // ========================================================================
+
+    @fn ed_clipboard_copy(is_cut: u32) -> i32 {
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+
+        if is_cut != 0 && get_readonly() != 0 {
+            set_status_msg("Can't modify READONLY file");
+            return -1;
+        }
+
+        let sel_s: u32 = 0;
+        let sel_e: u32 = 0;
+        if edv::ed_view_sel_range(vw, &sel_s, &sel_e) == 0 {
+            set_status_msg("Nothing selected");
+            return -1;
+        }
+
+        let tmp_dir: oafs::OafsFile;
+        if ed_open_or_create_tmp(&tmp_dir) < 0 {
+            set_status_msg("Clipboard I/O error");
+            return -1;
+        }
+        let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+        let info: oafs::OafsInfo;
+        let rc: i32 = oafs::oafs_dir_open(&tmp_dir, f, "clipboard", &info);
+        if rc == bios::ERR_OK {
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                set_status_msg("Clipboard I/O error");
+                return -1;
+            }
+            if oafs::oafs_file_truncate(f) < 0 {
+                set_status_msg("Clipboard I/O error");
+                return -1;
+            }
+        } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+            if oafs::oafs_dir_create(&tmp_dir, f, "clipboard", 0, oafs::OAFS_TYPE_TEXT) < 0 {
+                set_status_msg("Clipboard I/O error");
+                return -1;
+            }
+        } else {
+            set_status_msg("Clipboard I/O error");
+            return -1;
+        }
+
+        let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+        let pos: u32 = sel_s;
+        while pos < sel_e {
+            let chunk: u32 = sel_e - pos;
+            if chunk > ed_cfg::ED_IO_BUF_SIZE {
+                chunk = ed_cfg::ED_IO_BUF_SIZE;
+            }
+            textbuf::tbuf_read(tb, pos, io_buf, chunk);
+            let w: i32 = oafs::oafs_file_write(f, io_buf, chunk);
+            if w < 0 || bitcast(u32, w) != chunk {
+                set_status_msg("Clipboard I/O error");
+                return -1;
+            }
+            pos = pos + chunk;
+        }
+
+        if is_cut != 0 {
+            textbuf::tbuf_checkpoint(tb, vw.cur_pos);
+            textbuf::tbuf_delete(tb, sel_s, sel_e - sel_s);
+            edv::ed_view_sel_clear(vw);
+            edv::ed_view_set_cursor(vw, sel_s);
+            edv::ed_view_ensure_visible(vw);
+            set_dirty(1);
+            set_status_msg("Cut");
+        } else {
+            set_status_msg("Copied");
+        }
+        return 0;
+    }
+
+    @fn ed_clipboard_paste() -> i32 {
+        if get_readonly() != 0 {
+            set_status_msg("Can't modify READONLY file");
+            return -1;
+        }
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::ed_disk_ctx);
+        let root: oafs::OafsFile;
+        if oafs::oafs_file_open_root(disk, &root) < 0 {
+            set_status_msg("Clipboard I/O error");
+            return -1;
+        }
+        let tmp_dir: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        let rc: i32 = oafs::oafs_dir_open(&root, &tmp_dir, "tmp", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            set_status_msg("Clipboard empty");
+            return -1;
+        }
+        if rc < 0 || (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            set_status_msg("Clipboard I/O error");
+            return -1;
+        }
+        let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+        rc = oafs::oafs_dir_open(&tmp_dir, f, "clipboard", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            set_status_msg("Clipboard empty");
+            return -1;
+        }
+        if rc < 0 || (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            set_status_msg("Clipboard I/O error");
+            return -1;
+        }
+        let clip_size: u32 = 0;
+        if oafs::oafs_file_stat(f, &clip_size, null) < 0 {
+            set_status_msg("Clipboard I/O error");
+            return -1;
+        }
+        if clip_size == 0 {
+            set_status_msg("Clipboard empty");
+            return -1;
+        }
+
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let sel_s: u32 = 0;
+        let sel_e: u32 = 0;
+        let has_sel: u32 = edv::ed_view_sel_range(vw, &sel_s, &sel_e);
+        let sel_len: u32 = 0;
+        if has_sel != 0 {
+            sel_len = sel_e - sel_s;
+        }
+
+        let cur_len: u32 = textbuf::tbuf_len(tb);
+        if cur_len - sel_len + clip_size > ed_cfg::ED_TEXT_CAP {
+            set_status_msg("Buffer full");
+            return -1;
+        }
+
+        textbuf::tbuf_checkpoint(tb, vw.cur_pos);
+        let ins_pos: u32 = vw.cur_pos;
+        if has_sel != 0 {
+            textbuf::tbuf_delete(tb, sel_s, sel_len);
+            edv::ed_view_sel_clear(vw);
+            ins_pos = sel_s;
+        }
+
+        let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+        loop {
+            let n: i32 = oafs::oafs_file_read(f, io_buf, ed_cfg::ED_IO_BUF_SIZE);
+            if n < 0 {
+                set_status_msg("Clipboard I/O error");
+                edv::ed_view_set_cursor(vw, ins_pos);
+                edv::ed_view_ensure_visible(vw);
+                set_dirty(1);
+                return -1;
+            }
+            if n == 0 {
+                break;
+            }
+            let un: u32 = bitcast(u32, n);
+            if textbuf::tbuf_insert(tb, ins_pos, io_buf, un) < 0 {
+                set_status_msg("Buffer full");
+                edv::ed_view_set_cursor(vw, ins_pos);
+                edv::ed_view_ensure_visible(vw);
+                set_dirty(1);
+                return -1;
+            }
+            ins_pos = ins_pos + un;
+        }
+
+        edv::ed_view_set_cursor(vw, ins_pos);
+        edv::ed_view_ensure_visible(vw);
+        set_dirty(1);
+        set_status_msg("Pasted");
+        return 0;
+    }
+
+    // ========================================================================
+    // Command Queue (`/tmp/cmdqueue`) & File Switching
+    // ========================================================================
+
+    @fn ed_enqueue_cmd(cmd_len: u32) -> i32 {
+        let tmp_dir: oafs::OafsFile;
+        if ed_open_or_create_tmp(&tmp_dir) < 0 {
+            return -1;
+        }
+        let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+        let info: oafs::OafsInfo;
+        let rc: i32 = oafs::oafs_dir_open(&tmp_dir, f, "cmdqueue", &info);
+        if rc == bios::ERR_OK {
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                return -1;
+            }
+            if oafs::oafs_file_seek(f, 0, oafs::OAFS_SEEK_END, null) < 0 {
+                return -1;
+            }
+        } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+            if oafs::oafs_dir_create(&tmp_dir, f, "cmdqueue", 0, oafs::OAFS_TYPE_TEXT) < 0 {
+                return -1;
+            }
+        } else {
+            return -1;
+        }
+        let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+        if oafs::oafs_file_write(f, io_buf, cmd_len) < 0 {
+            return -1;
+        }
+        return 0;
+    }
+
+    @fn ed_switch_file(arg_ptr: *u8) -> i32 {
+        let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+        let n: u32 = ed_copy_trim_ws(arg_ptr, io_buf);
+        if n == 0 {
+            set_status_msg("Invalid path");
+            return -1;
+        }
+        let abs_path: *u8 = bitcast(*u8, app_bss::ed_abs_path_buf);
+        let cwd_buf: *u8 = bitcast(*u8, app_bss::ed_cwd_buf);
+        ed_get_parent_dir(abs_path, cwd_buf);
+
+        if path::path_resolve(cwd_buf, io_buf, cwd_buf, path::PATH_BUF_SIZE) < 0 {
+            set_status_msg("Invalid path");
+            return -1;
+        }
+        let cmd_len: i32 = ed_ui::ed_format_switch_cmd(io_buf, ed_cfg::ED_IO_BUF_SIZE, cwd_buf, get_readonly());
+        if cmd_len < 0 {
+            set_status_msg("Path too long for command queue");
+            return -1;
+        }
+        if ed_enqueue_cmd(bitcast(u32, cmd_len)) < 0 {
+            set_status_msg("Failed to write /tmp/cmdqueue");
+            return -1;
+        }
+        ed_state_save_cur();
+        return 0;
+    }
+
+    // ========================================================================
+    // Search Helpers (`ed_select_match`, `ed_find_cmd`, `ed_find_next_prev`)
+    // ========================================================================
+
+    @fn ed_select_match(match_pos: u32, dist: u32, is_backward: u32) {
+        let msg_buf: *u8 = bitcast(*u8, app_bss::ed_find_msg_buf);
+        ed_ui::ed_fmt_find_msg(msg_buf, dist, is_backward);
+        set_status_msg(msg_buf);
+
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let slen: u32 = (bitcast(*u32, app_bss::ed_search_len))[0];
+        vw.sel_anchor = match_pos;
+        edv::ed_view_set_cursor(vw, match_pos + slen);
+        edv::ed_view_ensure_visible(vw);
+    }
+
+    @fn ed_find_cmd() {
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let pat: *u8 = bitcast(*u8, app_bss::ed_search_pat);
+        let slen: u32 = (bitcast(*u32, app_bss::ed_search_len))[0];
+        let ci: u32 = (bitcast(*u32, app_bss::ed_search_ci))[0];
+        let ref_pos: u32 = vw.cur_pos;
+
+        // 1. Try forward from cur_pos
+        let mpos_i: i32 = edv::ed_find_forward(tb, ref_pos, pat, slen, ci);
+        if mpos_i >= 0 {
+            let mpos: u32 = bitcast(u32, mpos_i);
+            ed_select_match(mpos, mpos - ref_pos, 0);
+            return;
+        }
+        // 2. Fallback: search backward from cur_pos - 1
+        if ref_pos > 0 {
+            mpos_i = edv::ed_find_backward(tb, ref_pos - 1, pat, slen, ci);
+            if mpos_i >= 0 {
+                let mpos: u32 = bitcast(u32, mpos_i);
+                ed_select_match(mpos, ref_pos - mpos, 1);
+                return;
+            }
+        }
+        set_status_msg("Pattern not found");
+    }
+
+    @fn ed_find_next_prev(direction: i32) {
+        let slen_p: *u32 = bitcast(*u32, app_bss::ed_search_len);
+        let slen: u32 = slen_p[0];
+        if slen == 0 {
+            set_status_msg("No search pattern");
+            return;
+        }
+        let sci_p: *u32 = bitcast(*u32, app_bss::ed_search_ci);
+        let pat: *u8 = bitcast(*u8, app_bss::ed_search_pat);
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+
+        // Anchor search at selection start if active, else cur_pos
+        let sel_s: u32 = 0;
+        let sel_e: u32 = 0;
+        let ref_pos: u32 = vw.cur_pos;
+        if edv::ed_view_sel_range(vw, &sel_s, &sel_e) != 0 {
+            ref_pos = sel_s;
+        }
+
+        let match_pos: i32 = -1;
+        if direction >= 0 {
+            let start: u32 = ref_pos + 1;
+            let doc_len: u32 = textbuf::tbuf_len(tb);
+            if start <= doc_len {
+                match_pos = edv::ed_find_forward(tb, start, pat, slen, sci_p[0]);
+            }
+        } else {
+            if ref_pos > 0 {
+                match_pos = edv::ed_find_backward(tb, ref_pos - 1, pat, slen, sci_p[0]);
+            }
+        }
+
+        if match_pos < 0 {
+            if direction >= 0 {
+                set_status_msg("No next match");
+            } else {
+                set_status_msg("No previous match");
+            }
+            return;
+        }
+
+        let mpos: u32 = bitcast(u32, match_pos);
+        if direction >= 0 {
+            ed_select_match(mpos, mpos - ref_pos, 0);
+        } else {
+            ed_select_match(mpos, ref_pos - mpos, 1);
+        }
+    }
+
+    // ========================================================================
+    // Modal Directory Browser (`ls` / `Ctrl+L` / bare `ed`)
+    // ========================================================================
+
+    // Walk `abs_dir` from root into `out_dir`. Returns ERR_OK, ERR_NOT_FOUND,
+    // ERR_INVALID_ARG (not a dir), or negative I/O error.
+    @fn ed_open_dir_by_path(abs_dir: *u8, out_dir: *oafs::OafsFile) -> i32 {
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::ed_disk_ctx);
+        let rc: i32 = oafs::oafs_file_open_root(disk, out_dir);
+        if rc < 0 {
+            return rc;
+        }
+        let p: *u8 = abs_dir;
+        if p[0] == '/' {
+            p = p + 1;
+        }
+        let local_comp: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        while p[0] != 0 {
+            let n: u32 = 0;
+            while p[n] != 0 && p[n] != '/' {
+                if n + 1 >= path::PATH_COMPONENT_BUF_SIZE {
+                    return bios::ERR_INVALID_ARG;
+                }
+                local_comp[n] = p[n];
+                n = n + 1;
+            }
+            local_comp[n] = 0;
+            p = p + n;
+            if p[0] == '/' {
+                p = p + 1;
+            }
+            if n == 0 {
+                continue;
+            }
+            let child: oafs::OafsFile;
+            let info: oafs::OafsInfo;
+            rc = oafs::oafs_dir_open(out_dir, &child, &local_comp[0], &info);
+            if rc < 0 {
+                return rc;
+            }
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            out_dir.disk = child.disk;
+            out_dir.cur_lba = child.cur_lba;
+            out_dir.cursor = child.cursor;
+            out_dir.head_lba = child.head_lba;
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn cmp_ascii(a: *u8, b: *u8) -> i32 {
+        let i: u32 = 0;
+        loop {
+            let ca: u8 = a[i];
+            let cb: u8 = b[i];
+            if ca != cb || ca == 0 {
+                return bitcast(i32, zext(u32, ca)) - bitcast(i32, zext(u32, cb));
+            }
+            i = i + 1;
+        }
+    }
+
+    // Insertion-sort `ed_ls_entries[start..count]` with dirs first, then ASCII name.
+    @fn ed_ls_sort(start: u32, count: u32) {
+        let entries: *EdLsEntry = bitcast(*EdLsEntry, app_bss::ed_ls_entries);
+        let i: u32 = start + 1;
+        while i < count {
+            let j: u32 = i;
+            while j > start {
+                let a: *EdLsEntry = entries + (j - 1);
+                let b: *EdLsEntry = entries + j;
+                let swap: u32 = 0;
+                if a.is_dir != b.is_dir {
+                    if b.is_dir != 0 {
+                        swap = 1;
+                    }
+                } else {
+                    if cmp_ascii(&a.name[0], &b.name[0]) > 0 {
+                        swap = 1;
+                    }
+                }
+                if swap == 0 {
+                    break;
+                }
+                let tmp_dir: u32 = a.is_dir;
+                let tmp_sz: u32 = a.size;
+                a.is_dir = b.is_dir;
+                a.size = b.size;
+                b.is_dir = tmp_dir;
+                b.size = tmp_sz;
+                let k: u32 = 0;
+                while k < oafs::OAFS_NAME_BUF_SIZE {
+                    let tb: u8 = a.name[k];
+                    a.name[k] = b.name[k];
+                    b.name[k] = tb;
+                    k = k + 1;
+                }
+                j = j - 1;
+            }
+            i = i + 1;
+        }
+    }
+
+    @fn ed_ls_load_dir() -> i32 {
+        let dir_path: *u8 = bitcast(*u8, app_bss::ed_ls_dir_buf);
+        let dir_ctx: oafs::OafsFile;
+        let rc: i32 = ed_open_dir_by_path(dir_path, &dir_ctx);
+        if rc < 0 {
+            return rc;
+        }
+
+        let entries: *EdLsEntry = bitcast(*EdLsEntry, app_bss::ed_ls_entries);
+        let count: u32 = 0;
+        let sort_start: u32 = 0;
+
+        if dir_path[0] == '/' && dir_path[1] != 0 {
+            entries[0].is_dir = 1;
+            entries[0].size = 0;
+            copy_cstr(&entries[0].name[0], "..");
+            count = 1;
+            sort_start = 1;
+        }
+
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::ed_disk_ctx);
+        let info: oafs::OafsInfo;
+        let name_buf: [u8; oafs::OAFS_NAME_BUF_SIZE];
+        let stat_file: oafs::OafsFile;
+
+        while count < ed_cfg::ED_LS_MAX_ENTRIES {
+            rc = oafs::oafs_dir_read(&dir_ctx, &name_buf[0], &info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                break;
+            }
+            if rc < 0 {
+                return rc;
+            }
+            let e: *EdLsEntry = entries + count;
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                e.is_dir = 1;
+                e.size = 0;
+            } else {
+                e.is_dir = 0;
+                let fsize: u32 = 0;
+                if oafs::oafs_file_open_lba(disk, &stat_file, info.head_lba) == bios::ERR_OK {
+                    oafs::oafs_file_stat(&stat_file, &fsize, null);
+                }
+                e.size = fsize;
+            }
+            copy_cstr(&e.name[0], &name_buf[0]);
+            count = count + 1;
+        }
+
+        if count > sort_start + 1 {
+            ed_ls_sort(sort_start, count);
+        }
+
+        let cnt_p: *u32 = bitcast(*u32, app_bss::ed_ls_count);
+        cnt_p[0] = count;
+        return bios::ERR_OK;
+    }
+
+    @fn ed_ls_render() {
+        let text_buf: *u8 = &bios::memmap::vram::text_buf[0];
+        let text_attr: *u8 = &bios::memmap::vram::text_attr[0];
+        let dir_path: *u8 = bitcast(*u8, app_bss::ed_ls_dir_buf);
+        let entries: *EdLsEntry = bitcast(*EdLsEntry, app_bss::ed_ls_entries);
+        let count: u32 = (bitcast(*u32, app_bss::ed_ls_count))[0];
+        let cur: u32 = (bitcast(*u32, app_bss::ed_ls_cur))[0];
+        let top: u32 = (bitcast(*u32, app_bss::ed_ls_top))[0];
+        let msg: *u8 = (bitcast(**u8, app_bss::ed_ls_msg))[0];
+
+        // Rows 0..57: directory entries
+        let row: u32 = 0;
+        while row < edv::ED_VIEW_DEFAULT_ROWS {
+            let row_off: u32 = row * dev::VIDEO_TEXT_COLS;
+            let dst_c: *u8 = text_buf + row_off;
+            let dst_a: *u8 = text_attr + row_off;
+            let idx: u32 = top + row;
+
+            if idx < count {
+                let e: *EdLsEntry = entries + idx;
+                ed_ui::ed_ls_format_row(dst_c, &e.name[0], e.is_dir, e.size);
+                let attr: u8 = dev::TEXT_ATTR_NORMAL;
+                if idx == cur {
+                    attr = dev::TEXT_ATTR_REVERSE;
+                }
+                let col: u32 = 0;
+                while col < dev::VIDEO_TEXT_COLS {
+                    dst_a[col] = attr;
+                    col = col + 1;
+                }
+            } else {
+                let col: u32 = 0;
+                while col < dev::VIDEO_TEXT_COLS {
+                    dst_c[col] = ' ';
+                    dst_a[col] = dev::TEXT_ATTR_NORMAL;
+                    col = col + 1;
+                }
+            }
+            row = row + 1;
+        }
+
+        // Row 58 (reverse-video): directory path or transient message
+        let status_off: u32 = ED_STATUS_ROW * dev::VIDEO_TEXT_COLS;
+        let status_c: *u8 = text_buf + status_off;
+        let status_a: *u8 = text_attr + status_off;
+        ed_ui::ed_ls_format_bar(status_c, dir_path, msg);
+        let col: u32 = 0;
+        while col < dev::VIDEO_TEXT_COLS {
+            status_a[col] = dev::TEXT_ATTR_REVERSE;
+            col = col + 1;
+        }
+
+        // Row 59 (normal): hint bar
+        let bot_off: u32 = ED_CMD_ROW * dev::VIDEO_TEXT_COLS;
+        let bot_c: *u8 = text_buf + bot_off;
+        let bot_a: *u8 = text_attr + bot_off;
+        let hint: *u8 = " Enter: open  Esc: back";
+        col = 0;
+        while col < dev::VIDEO_TEXT_COLS && hint[col] != 0 {
+            bot_c[col] = hint[col];
+            bot_a[col] = dev::TEXT_ATTR_NORMAL;
+            col = col + 1;
+        }
+        while col < dev::VIDEO_TEXT_COLS {
+            bot_c[col] = ' ';
+            bot_a[col] = dev::TEXT_ATTR_NORMAL;
+            col = col + 1;
+        }
+
+        bsys::text_set_cursor_state(0, ed_cfg::ED_CURSOR_BLINK_FRAMES);
+    }
+
+    @fn ed_ls_run() -> u32 {
+        let cur_p: *u32 = bitcast(*u32, app_bss::ed_ls_cur);
+        let top_p: *u32 = bitcast(*u32, app_bss::ed_ls_top);
+        let msg_p: **u8 = bitcast(**u8, app_bss::ed_ls_msg);
+        let cnt_p: *u32 = bitcast(*u32, app_bss::ed_ls_count);
+
+        cur_p[0] = 0;
+        top_p[0] = 0;
+        msg_p[0] = null;
+
+        let need_redraw: u32 = 1;
+        loop {
+            if need_redraw != 0 {
+                ed_ls_render();
+                need_redraw = 0;
+            }
+            let ev: u32 = bsys::keyboard_read();
+            if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 {
+                continue;
+            }
+            let kc: u32 = ev & dev::KEY_EVENT_CODE_MASK;
+            let had_msg: u32 = 0;
+            if msg_p[0] != null {
+                msg_p[0] = null;
+                had_msg = 1;
+            }
+
+            if kc == keys::KEY_ESC {
+                let fstate: *ed_ui::EdFocus = bitcast(*ed_ui::EdFocus, app_bss::ed_focus_state);
+                fstate.state = 0;
+                return 0;
+            }
+
+            let count: u32 = cnt_p[0];
+            let cur: u32 = cur_p[0];
+            let top: u32 = top_p[0];
+
+            if kc == keys::KEY_UP {
+                if cur > 0 {
+                    cur = cur - 1;
+                    if cur < top {
+                        top = cur;
+                    }
+                    cur_p[0] = cur;
+                    top_p[0] = top;
+                    need_redraw = 1;
+                } else if had_msg != 0 {
+                    need_redraw = 1;
+                }
+                continue;
+            }
+            if kc == keys::KEY_DOWN {
+                if cur + 1 < count {
+                    cur = cur + 1;
+                    if cur >= top + edv::ED_VIEW_DEFAULT_ROWS {
+                        top = cur - edv::ED_VIEW_DEFAULT_ROWS + 1;
+                    }
+                    cur_p[0] = cur;
+                    top_p[0] = top;
+                    need_redraw = 1;
+                } else if had_msg != 0 {
+                    need_redraw = 1;
+                }
+                continue;
+            }
+            if kc == keys::KEY_PAGEUP {
+                if cur > ed_cfg::ED_PAGE_STEP {
+                    cur = cur - ed_cfg::ED_PAGE_STEP;
+                } else {
+                    cur = 0;
+                }
+                if cur < top {
+                    top = cur;
+                }
+                cur_p[0] = cur;
+                top_p[0] = top;
+                need_redraw = 1;
+                continue;
+            }
+            if kc == keys::KEY_PAGEDOWN {
+                if count > 0 {
+                    cur = cur + ed_cfg::ED_PAGE_STEP;
+                    if cur >= count {
+                        cur = count - 1;
+                    }
+                    if cur >= top + edv::ED_VIEW_DEFAULT_ROWS {
+                        top = cur - edv::ED_VIEW_DEFAULT_ROWS + 1;
+                    }
+                    cur_p[0] = cur;
+                    top_p[0] = top;
+                    need_redraw = 1;
+                } else if had_msg != 0 {
+                    need_redraw = 1;
+                }
+                continue;
+            }
+            if kc == keys::KEY_HOME {
+                cur_p[0] = 0;
+                top_p[0] = 0;
+                need_redraw = 1;
+                continue;
+            }
+            if kc == keys::KEY_END {
+                if count > 0 {
+                    cur = count - 1;
+                    if cur >= edv::ED_VIEW_DEFAULT_ROWS {
+                        top = cur - edv::ED_VIEW_DEFAULT_ROWS + 1;
+                    } else {
+                        top = 0;
+                    }
+                    cur_p[0] = cur;
+                    top_p[0] = top;
+                    need_redraw = 1;
+                } else if had_msg != 0 {
+                    need_redraw = 1;
+                }
+                continue;
+            }
+            if kc == keys::KEY_ENTER {
+                if count == 0 {
+                    if had_msg != 0 {
+                        need_redraw = 1;
+                    }
+                    continue;
+                }
+                let entries: *EdLsEntry = bitcast(*EdLsEntry, app_bss::ed_ls_entries);
+                let e: *EdLsEntry = entries + cur;
+                let dir_buf: *u8 = bitcast(*u8, app_bss::ed_ls_dir_buf);
+                let resolved: *u8 = bitcast(*u8, app_bss::ed_cwd_buf);
+
+                if path::path_resolve(dir_buf, &e.name[0], resolved, path::PATH_BUF_SIZE) < 0 {
+                    msg_p[0] = "Invalid path";
+                    need_redraw = 1;
+                    continue;
+                }
+
+                if e.is_dir != 0 {
+                    copy_cstr(dir_buf, resolved);
+                    if ed_ls_load_dir() < 0 {
+                        msg_p[0] = "Disk I/O error";
+                    } else {
+                        cur_p[0] = 0;
+                        top_p[0] = 0;
+                    }
+                    need_redraw = 1;
+                    continue;
+                }
+
+                if get_dirty() != 0 {
+                    msg_p[0] = "Unsaved changes (Esc to return, then s or rev)";
+                    need_redraw = 1;
+                    continue;
+                }
+                let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+                let cmd_len: i32 = ed_ui::ed_format_switch_cmd(io_buf, ed_cfg::ED_IO_BUF_SIZE, resolved, get_readonly());
+                if cmd_len < 0 {
+                    msg_p[0] = "Path too long for command queue";
+                    need_redraw = 1;
+                    continue;
+                }
+                if ed_enqueue_cmd(bitcast(u32, cmd_len)) < 0 {
+                    msg_p[0] = "Failed to write /tmp/cmdqueue";
+                    need_redraw = 1;
+                    continue;
+                }
+                ed_state_save_cur();
+                return 1;
+            }
+
+            if had_msg != 0 {
+                need_redraw = 1;
+            }
+        }
+    }
+
+    @fn ed_open_ls_modal(arg_ptr: *u8) -> u32 {
+        let abs_path: *u8 = bitcast(*u8, app_bss::ed_abs_path_buf);
+        let ls_dir: *u8 = bitcast(*u8, app_bss::ed_ls_dir_buf);
+        ed_get_parent_dir(abs_path, ls_dir);
+
+        if arg_ptr != null {
+            let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
+            let n: u32 = ed_copy_trim_ws(arg_ptr, io_buf);
+            if n > 0 {
+                if path::path_resolve(ls_dir, io_buf, ls_dir, path::PATH_BUF_SIZE) < 0 {
+                    set_status_msg("Invalid path");
+                    return 0;
+                }
+            }
+        }
+
+        let rc: i32 = ed_ls_load_dir();
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            set_status_msg("Directory not found");
+            return 0;
+        }
+        if rc == bios::ERR_INVALID_ARG {
+            set_status_msg("Not a directory");
+            return 0;
+        }
+        if rc < 0 {
+            set_status_msg("Disk I/O error");
+            return 0;
+        }
+        return ed_ls_run();
+    }
+
+    // ========================================================================
+    // Edit-Mode & Command-Mode Key Handlers
+    // ========================================================================
+
+    @fn ed_insert_byte(ch: u8) {
+        if get_readonly() != 0 {
+            set_status_msg("Can't modify READONLY file");
+            return;
+        }
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+
+        let sel_s: u32 = 0;
+        let sel_e: u32 = 0;
+        let has_sel: u32 = edv::ed_view_sel_range(vw, &sel_s, &sel_e);
+
+        textbuf::tbuf_checkpoint(tb, vw.cur_pos);
+        let ins_pos: u32 = vw.cur_pos;
+        if has_sel != 0 {
+            textbuf::tbuf_delete(tb, sel_s, sel_e - sel_s);
+            edv::ed_view_sel_clear(vw);
+            ins_pos = sel_s;
+        }
+
+        let b: u8 = ch;
+        if textbuf::tbuf_insert(tb, ins_pos, &b, 1) < 0 {
+            set_status_msg("Buffer full");
+            edv::ed_view_set_cursor(vw, ins_pos);
+            edv::ed_view_ensure_visible(vw);
+            return;
+        }
+
+        edv::ed_view_set_cursor(vw, ins_pos + 1);
+        edv::ed_view_ensure_visible(vw);
+        set_dirty(1);
+    }
+
+    @fn ed_do_undo() {
+        if get_readonly() != 0 {
+            set_status_msg("Can't modify READONLY file");
+            return;
+        }
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let out_pos: u32 = 0;
+        if textbuf::tbuf_undo(tb, vw.cur_pos, &out_pos) == bios::ERR_OK {
+            edv::ed_view_sel_clear(vw);
+            edv::ed_view_set_cursor(vw, out_pos);
+            edv::ed_view_ensure_visible(vw);
+            set_dirty(1);
+        }
+    }
+
+    @fn ed_do_redo() {
+        if get_readonly() != 0 {
+            set_status_msg("Can't modify READONLY file");
+            return;
+        }
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let out_pos: u32 = 0;
+        if textbuf::tbuf_redo(tb, vw.cur_pos, &out_pos) == bios::ERR_OK {
+            edv::ed_view_sel_clear(vw);
+            edv::ed_view_set_cursor(vw, out_pos);
+            edv::ed_view_ensure_visible(vw);
+            set_dirty(1);
+        }
+    }
+
+    @fn ed_handle_edit_key(ev: u32) -> u32 {
+        if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 {
+            return 0;
+        }
+        let kc: u32 = ev & dev::KEY_EVENT_CODE_MASK;
+        let mods: u32 = (ev & dev::KEY_EVENT_MOD_MASK) >> dev::KEY_EVENT_MOD_SHIFT;
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+
+        if kc == ed_cfg::ED_KEY_QUIT_SHORTCUT {
+            if get_dirty() != 0 {
+                set_status_msg("File has unsaved changes (s to save, rev to revert)");
+                return 0;
+            }
+            ed_state_save_cur();
+            return 1;
+        }
+
+        if (mods & ed_cfg::ED_MOD_ALT_ACTION) != 0 {
+            if kc == ed_cfg::ED_KEY_UNDO {
+                ed_do_undo();
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_REDO {
+                ed_do_redo();
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_FIND_PREV {
+                ed_find_next_prev(-1);
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_FIND_NEXT {
+                ed_find_next_prev(1);
+                return 0;
+            }
+            return 0;
+        }
+
+        if (mods & ed_cfg::ED_MOD_CTRL_ACTION) != 0 {
+            let step: i32 = 1;
+            if (mods & ed_cfg::ED_MOD_SCROLL_FAST) != 0 {
+                step = ed_cfg::ED_SCROLL_FAST_STEP;
+            }
+            if kc == ed_cfg::ED_KEY_SCROLL_UP {
+                edv::ed_view_scroll_lines(vw, -step);
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_SCROLL_DOWN {
+                edv::ed_view_scroll_lines(vw, step);
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_SCROLL_LEFT {
+                edv::ed_view_scroll_cols(vw, -step);
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_SCROLL_RIGHT {
+                edv::ed_view_scroll_cols(vw, step);
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_SAVE {
+                ed_save_file();
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_COPY {
+                ed_clipboard_copy(0);
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_CUT {
+                ed_clipboard_copy(1);
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_PASTE {
+                ed_clipboard_paste();
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_UNDO_CTRL {
+                ed_do_undo();
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_REDO_CTRL {
+                ed_do_redo();
+                return 0;
+            }
+            if kc == ed_cfg::ED_KEY_LS {
+                return ed_open_ls_modal(null);
+            }
+            return 0;
+        }
+
+        let is_nav: u32 = 0;
+        if kc == keys::KEY_LEFT || kc == keys::KEY_RIGHT || kc == keys::KEY_UP || kc == keys::KEY_DOWN
+            || kc == keys::KEY_HOME || kc == keys::KEY_END
+            || kc == keys::KEY_PAGEUP || kc == keys::KEY_PAGEDOWN
+        {
+            is_nav = 1;
+        }
+        if is_nav != 0 {
+            if (mods & ed_cfg::ED_MOD_SELECT) != 0 {
+                edv::ed_view_sel_begin(vw);
+            } else {
+                edv::ed_view_sel_clear(vw);
+            }
+            if kc == keys::KEY_LEFT {
+                edv::ed_view_move_left(vw);
+            } else if kc == keys::KEY_RIGHT {
+                edv::ed_view_move_right(vw);
+            } else if kc == keys::KEY_UP {
+                edv::ed_view_move_lines(vw, -1);
+            } else if kc == keys::KEY_DOWN {
+                edv::ed_view_move_lines(vw, 1);
+            } else if kc == keys::KEY_HOME {
+                edv::ed_view_move_home(vw);
+            } else if kc == keys::KEY_END {
+                edv::ed_view_move_end(vw);
+            } else if kc == keys::KEY_PAGEUP {
+                edv::ed_view_move_lines(vw, -ed_cfg::ED_PAGE_STEP);
+            } else if kc == keys::KEY_PAGEDOWN {
+                edv::ed_view_move_lines(vw, ed_cfg::ED_PAGE_STEP);
+            }
+            edv::ed_view_ensure_visible(vw);
+            return 0;
+        }
+
+        if kc == keys::KEY_ENTER {
+            ed_insert_byte('\n');
+            return 0;
+        }
+        if kc == keys::KEY_TAB {
+            ed_insert_byte('\t');
+            return 0;
+        }
+
+        if kc == keys::KEY_BACKSPACE || kc == keys::KEY_DELETE {
+            if get_readonly() != 0 {
+                set_status_msg("Can't modify READONLY file");
+                return 0;
+            }
+            let sel_s: u32 = 0;
+            let sel_e: u32 = 0;
+            if edv::ed_view_sel_range(vw, &sel_s, &sel_e) != 0 {
+                textbuf::tbuf_checkpoint(tb, vw.cur_pos);
+                textbuf::tbuf_delete(tb, sel_s, sel_e - sel_s);
+                edv::ed_view_sel_clear(vw);
+                edv::ed_view_set_cursor(vw, sel_s);
+                edv::ed_view_ensure_visible(vw);
+                set_dirty(1);
+                return 0;
+            }
+            if kc == keys::KEY_BACKSPACE {
+                if vw.cur_pos > 0 {
+                    let del_pos: u32 = vw.cur_pos - 1;
+                    textbuf::tbuf_checkpoint(tb, vw.cur_pos);
+                    textbuf::tbuf_delete(tb, del_pos, 1);
+                    edv::ed_view_set_cursor(vw, del_pos);
+                    edv::ed_view_ensure_visible(vw);
+                    set_dirty(1);
+                }
+            } else {
+                let doc_len: u32 = textbuf::tbuf_len(tb);
+                if vw.cur_pos < doc_len {
+                    textbuf::tbuf_checkpoint(tb, vw.cur_pos);
+                    textbuf::tbuf_delete(tb, vw.cur_pos, 1);
+                    edv::ed_view_set_cursor(vw, vw.cur_pos);
+                    edv::ed_view_ensure_visible(vw);
+                    set_dirty(1);
+                }
+            }
+            return 0;
+        }
+
+        let ascii: i32 = bsys::keyboard_keycode_to_ascii(kc, mods);
+        if ascii > 0 {
+            ed_insert_byte(trunc(u8, bitcast(u32, ascii)));
+        }
+        return 0;
+    }
+
+    @fn ed_exec_cmd(cmd_str: *u8) -> u32 {
+        let parsed: ed_ui::EdCmdParsed;
+        ed_ui::ed_cmd_parse(cmd_str, &parsed);
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+
+        let kind: u32 = parsed.id;
+        if kind == ed_ui::ED_CMD_ID_EMPTY {
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_UNKNOWN {
+            set_status_msg("Unknown command");
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_BAD_ARG {
+            set_status_msg("Invalid argument");
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_SAVE {
+            ed_save_file();
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_REVERT {
+            ed_revert_file();
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_GOTO_LINE {
+            let pos_i: i32 = edv::ed_line_offset(tb, parsed.val);
+            if pos_i >= 0 {
+                edv::ed_view_sel_clear(vw);
+                edv::ed_view_set_cursor(vw, bitcast(u32, pos_i));
+                edv::ed_view_ensure_visible(vw);
+            }
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_DEL_LINE {
+            if get_readonly() != 0 {
+                set_status_msg("Can't modify READONLY file");
+                return 0;
+            }
+            let del_len: u32 = 0;
+            let del_start_i: i32 = edv::ed_line_delete_range(tb, vw.cur_pos, &del_len);
+            if del_start_i >= 0 && del_len > 0 {
+                let del_start: u32 = bitcast(u32, del_start_i);
+                textbuf::tbuf_checkpoint(tb, vw.cur_pos);
+                textbuf::tbuf_delete(tb, del_start, del_len);
+                edv::ed_view_sel_clear(vw);
+                edv::ed_view_set_cursor(vw, del_start);
+                edv::ed_view_ensure_visible(vw);
+                set_dirty(1);
+            }
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_COPY {
+            ed_clipboard_copy(0);
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_CUT {
+            ed_clipboard_copy(1);
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_PASTE {
+            ed_clipboard_paste();
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_EDIT {
+            if get_dirty() != 0 {
+                set_status_msg("File has unsaved changes (s to save, rev to revert)");
+                return 0;
+            }
+            if ed_switch_file(parsed.ptr) == 0 {
+                return 1;
+            }
+            return 0;
+        }
+        if kind == ed_ui::ED_CMD_ID_LS {
+            return ed_open_ls_modal(parsed.ptr);
+        }
+        if kind == ed_ui::ED_CMD_ID_FIND_CI || kind == ed_ui::ED_CMD_ID_FIND_CS {
+            let pat_src: *u8 = parsed.ptr;
+            let pat_dst: *u8 = bitcast(*u8, app_bss::ed_search_pat);
+            let plen: u32 = 0;
+            while pat_src[plen] != 0 && plen + 1 < ED_SEARCH_PAT_CAP {
+                pat_dst[plen] = pat_src[plen];
+                plen = plen + 1;
+            }
+            pat_dst[plen] = 0;
+            (bitcast(*u32, app_bss::ed_search_len))[0] = plen;
+            let ci: u32 = 0;
+            if kind == ed_ui::ED_CMD_ID_FIND_CI {
+                ci = 1;
+            }
+            (bitcast(*u32, app_bss::ed_search_ci))[0] = ci;
+            ed_find_cmd();
+            return 0;
+        }
+        return 0;
+    }
+
+    @fn ed_handle_cmd_key(ev: u32) -> u32 {
+        if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 {
+            return 0;
+        }
+        let kc: u32 = ev & dev::KEY_EVENT_CODE_MASK;
+        let mods: u32 = (ev & dev::KEY_EVENT_MOD_MASK) >> dev::KEY_EVENT_MOD_SHIFT;
+        let cmd: *ed_ui::EdCmd = bitcast(*ed_ui::EdCmd, app_bss::ed_cmd);
+        let hist: *ed_ui::EdHist = bitcast(*ed_ui::EdHist, app_bss::ed_hist);
+
+        if kc == keys::KEY_ESC {
+            ed_ui::ed_cmd_clear(cmd);
+            ed_ui::ed_hist_reset(hist);
+            set_focus(ED_FOCUS_EDIT);
+            return 0;
+        }
+        if kc == keys::KEY_ENTER {
+            let local_cmd: [u8; ed_ui::ED_CMD_MAX_LEN + 1];
+            copy_cstr(&local_cmd[0], &cmd.buf[0]);
+            if local_cmd[0] != 0 {
+                ed_ui::ed_hist_push(hist, &local_cmd[0]);
+            }
+            ed_ui::ed_cmd_clear(cmd);
+            ed_ui::ed_hist_reset(hist);
+            if ed_cfg::ED_CMD_ENTER_RETURNS_FOCUS != 0 {
+                set_focus(ED_FOCUS_EDIT);
+            }
+            return ed_exec_cmd(&local_cmd[0]);
+        }
+        if kc == keys::KEY_UP {
+            ed_ui::ed_hist_up(hist, cmd);
+            return 0;
+        }
+        if kc == keys::KEY_DOWN {
+            ed_ui::ed_hist_down(hist, cmd);
+            return 0;
+        }
+        if kc == keys::KEY_LEFT {
+            if cmd.cur > 0 {
+                cmd.cur = cmd.cur - 1;
+            }
+            return 0;
+        }
+        if kc == keys::KEY_RIGHT {
+            if cmd.cur < cmd.len {
+                cmd.cur = cmd.cur + 1;
+            }
+            return 0;
+        }
+        if kc == keys::KEY_HOME {
+            cmd.cur = 0;
+            return 0;
+        }
+        if kc == keys::KEY_END {
+            cmd.cur = cmd.len;
+            return 0;
+        }
+        if kc == keys::KEY_BACKSPACE {
+            ed_ui::ed_cmd_backspace(cmd);
+            return 0;
+        }
+        if kc == keys::KEY_DELETE {
+            ed_ui::ed_cmd_delete(cmd);
+            return 0;
+        }
+        let ascii: i32 = bsys::keyboard_keycode_to_ascii(kc, mods);
+        if ascii > 0 {
+            ed_ui::ed_cmd_insert(cmd, trunc(u8, bitcast(u32, ascii)));
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // Entry Point (`entry`)
+    // ========================================================================
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        // Zero BSS (word loop; requires trailing `@align 4` in `bss`)
+        let bss_p: *u32 = bitcast(*u32, memmap::bss::start);
+        let bss_end: *u32 = bitcast(*u32, memmap::bss::end);
+        while bss_p < bss_end {
+            bss_p[0] = 0;
+            bss_p = bss_p + 1;
+        }
+
+        // 1. Parse CLI arguments
+        let opts: *ed_ui::EdCliOpts = bitcast(*ed_ui::EdCliOpts, app_bss::ed_cli_opts);
+        if ed_ui::ed_parse_args(argc, argv, opts) < 0 {
+            dsys::console_puts("usage: ed [--readonly] [--gotoline <line>] [path]\n");
+            return bios::ERR_INVALID_ARG;
+        }
+        (bitcast(**u8, app_bss::ed_fname_ptr))[0] = opts.fname;
+        (bitcast(*u32, app_bss::ed_readonly))[0] = opts.readonly;
+        (bitcast(*u32, app_bss::ed_gotoline))[0] = opts.gotoline;
+
+        // 2. Get CWD and open user OasisFS volume
+        let cwd_buf: *u8 = bitcast(*u8, app_bss::ed_cwd_buf);
+        if dsys::get_cwd(cwd_buf, path::PATH_BUF_SIZE) < 0 {
+            dsys::console_puts("ed: no disk mounted\n");
+            return bios::ERR_NO_DEVICE;
+        }
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::ed_disk_ctx);
+        if oafs::oafs_disk_open(disk, dos::USER_FS_SUPER_LBA) < 0 {
+            dsys::console_puts("ed: failed to open volume\n");
+            return bios::ERR_IO;
+        }
+
+        // 3. No [path] given -> open modal directory browser on CWD
+        let start_in_ls: u32 = 0;
+        let ls_dir: *u8 = bitcast(*u8, app_bss::ed_ls_dir_buf);
+        let abs_path: *u8 = bitcast(*u8, app_bss::ed_abs_path_buf);
+
+        if opts.fname == null {
+            copy_cstr(ls_dir, cwd_buf);
+            start_in_ls = 1;
+        } else {
+            if path::path_resolve(cwd_buf, opts.fname, abs_path, path::PATH_BUF_SIZE) < 0 {
+                dsys::console_puts("ed: invalid path\n");
+                return bios::ERR_INVALID_ARG;
+            }
+            if abs_path[0] == '/' && abs_path[1] == 0 {
+                copy_cstr(ls_dir, abs_path);
+                abs_path[0] = 0;
+                start_in_ls = 1;
+            } else {
+                let parent_path: [u8; path::PATH_BUF_SIZE];
+                ed_get_parent_dir(abs_path, &parent_path[0]);
+
+                let pdir: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_parent_dir_ctx);
+                let prc: i32 = ed_open_dir_by_path(&parent_path[0], pdir);
+                if prc == oafs::OAFS_ERR_NOT_FOUND || prc == bios::ERR_INVALID_ARG {
+                    dsys::console_puts("ed: parent directory not found\n");
+                    return prc;
+                }
+                if prc < 0 {
+                    dsys::console_puts("ed: disk I/O error\n");
+                    return prc;
+                }
+
+                let last_s: u32 = 0;
+                let idx: u32 = 0;
+                while abs_path[idx] != 0 {
+                    if abs_path[idx] == '/' {
+                        last_s = idx;
+                    }
+                    idx = idx + 1;
+                }
+                let tname: *u8 = bitcast(*u8, app_bss::ed_target_name);
+                copy_cstr(tname, abs_path + last_s + 1);
+
+                let f: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::ed_tmp_file_ctx);
+                let info: oafs::OafsInfo;
+                let frc: i32 = oafs::oafs_dir_open(pdir, f, tname, &info);
+                if frc == bios::ERR_OK {
+                    if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                        copy_cstr(ls_dir, abs_path);
+                        abs_path[0] = 0;
+                        start_in_ls = 1;
+                    } else {
+                        let fsize: u32 = 0;
+                        if oafs::oafs_file_stat(f, &fsize, null) < 0 {
+                            dsys::console_puts("ed: disk I/O error\n");
+                            return bios::ERR_IO;
+                        }
+                        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+                        textbuf::tbuf_init(
+                            tb,
+                            bitcast(*u8, app_bss::ed_text_mem),
+                            ed_cfg::ED_TEXT_CAP,
+                            bitcast(*u8, app_bss::ed_hist_mem),
+                            ed_cfg::ED_HIST_CAP,
+                        );
+                        let lrc: i32 = ed_load_open_file(f, fsize);
+                        if lrc == -100 {
+                            dsys::console_puts("ed: file exceeds 256 KB buffer\n");
+                            return oafs::OAFS_ERR_NO_SPACE;
+                        }
+                        if lrc < 0 {
+                            dsys::console_puts("ed: disk I/O error\n");
+                            return lrc;
+                        }
+                        set_file_exists(1);
+                    }
+                } else if frc == oafs::OAFS_ERR_NOT_FOUND {
+                    if get_readonly() != 0 {
+                        dsys::console_puts("ed: file not found\n");
+                        return oafs::OAFS_ERR_NOT_FOUND;
+                    }
+                    let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+                    textbuf::tbuf_init(
+                        tb,
+                        bitcast(*u8, app_bss::ed_text_mem),
+                        ed_cfg::ED_TEXT_CAP,
+                        bitcast(*u8, app_bss::ed_hist_mem),
+                        ed_cfg::ED_HIST_CAP,
+                    );
+                    set_file_exists(0);
+                } else {
+                    dsys::console_puts("ed: disk I/O error\n");
+                    return frc;
+                }
+            }
+        }
+
+        // Load persistent state table (non-fatal if absent)
+        ed_state_load_file();
+
+        // 4. Direct modal directory browser path
+        if start_in_ls != 0 {
+            let lrc: i32 = ed_ls_load_dir();
+            if lrc < 0 {
+                dsys::console_puts("ed: disk I/O error\n");
+                return lrc;
+            }
+            dsys::set_gui_enabled(0);
+            bsys::text_clear();
+            bsys::keyboard_flush();
+            ed_ls_run();
+            bsys::text_set_cursor_state(0, 0);
+            bsys::text_clear();
+            dsys::set_gui_enabled(1);
+            return bios::ERR_OK;
+        }
+
+        // 5. Initialize viewport, command bar, history, and restore cursor/gotoline
+        let tb: *textbuf::TextBuf = bitcast(*textbuf::TextBuf, app_bss::ed_tbuf);
+        let vw: *edv::EdView = bitcast(*edv::EdView, app_bss::ed_view);
+        edv::ed_view_init(vw, tb, edv::ED_VIEW_DEFAULT_ROWS, edv::ED_VIEW_DEFAULT_COLS);
+
+        let gotoline: u32 = (bitcast(*u32, app_bss::ed_gotoline))[0];
+        if gotoline != 0 {
+            let pos_i: i32 = edv::ed_line_offset(tb, gotoline);
+            if pos_i >= 0 {
+                edv::ed_view_set_cursor(vw, bitcast(u32, pos_i));
+                edv::ed_view_ensure_visible(vw);
+            }
+        } else {
+            let tbl: *ed_state::EdStateTable = bitcast(*ed_state::EdStateTable, app_bss::ed_state_tbl);
+            let spos: ed_state::EdStatePos;
+            if ed_state::ed_state_get(tbl, abs_path, &spos) != 0 {
+                edv::ed_view_restore(vw, spos.cur_pos, spos.top_pos, spos.view_col);
+            }
+        }
+
+        let cmd: *ed_ui::EdCmd = bitcast(*ed_ui::EdCmd, app_bss::ed_cmd);
+        let hist: *ed_ui::EdHist = bitcast(*ed_ui::EdHist, app_bss::ed_hist);
+        ed_ui::ed_cmd_clear(cmd);
+        ed_ui::ed_hist_init(hist);
+        set_focus(ED_FOCUS_EDIT);
+
+        // 6. Take over fullscreen 80x60 text console
+        dsys::set_gui_enabled(0);
+        bsys::text_clear();
+        bsys::keyboard_flush();
+
+        // 7. Main Event Loop
+        let fstate: *ed_ui::EdFocus = bitcast(*ed_ui::EdFocus, app_bss::ed_focus_state);
+        loop {
+            ed_redraw_all();
+            let ev: u32 = bsys::keyboard_read();
+
+            if (ev & dev::KEY_EVENT_DOWN_BIT) != 0 {
+                set_status_msg(null);
+            }
+
+            let out_ev: u32 = 0;
+            let action: u32 = ed_ui::ed_focus_feed(fstate, ev, &out_ev);
+            if action == ed_ui::ED_LCTRL_ACT_NONE {
+                continue;
+            }
+            if action == ed_ui::ED_LCTRL_ACT_TOGGLE || action == ed_ui::ED_LCTRL_ACT_TOGGLE_AND_EV {
+                if get_focus() == ED_FOCUS_EDIT {
+                    ed_ui::ed_cmd_clear(cmd);
+                    ed_ui::ed_hist_reset(hist);
+                    set_focus(ED_FOCUS_CMD);
+                }
+                if action == ed_ui::ED_LCTRL_ACT_TOGGLE {
+                    continue;
+                }
+            }
+
+            let quit: u32 = 0;
+            if get_focus() == ED_FOCUS_EDIT {
+                quit = ed_handle_edit_key(out_ev);
+            } else {
+                quit = ed_handle_cmd_key(out_ev);
+            }
+            if quit != 0 {
+                break;
+            }
+        }
+
+        // 8. Restore DOS split-pane GUI
+        bsys::text_set_cursor_state(0, 0);
+        bsys::text_clear();
+        dsys::set_gui_enabled(1);
+        return bios::ERR_OK;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Unified Memory Map & OAEX Executable Envelope
+// ----------------------------------------------------------------------------
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place edv::code
+        @place ed_ui::code
+        @place ed_state::code
+        @place textbuf::code
+        @place gapbuf::code
+        @place opring::code
+        @place oafs::code
+        @place path::code
+        @place str::code
+        @place bsys::code
+        @place dsys::code
+        @align 4
+    }
+    bss @align 4 {
+        @place app_bss
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+
+@assert memmap::stack::size >= 4 * 1024, "ed requires at least 4 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_ed.oasis32-exe" exe

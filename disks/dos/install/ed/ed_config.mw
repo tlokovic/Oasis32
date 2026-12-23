@@ -1,0 +1,59 @@
+// ============================================================================
+// Oasis32 `ed` Text Editor — Centralized Keybindings & Config (`ed_config.mw`)
+// ============================================================================
+// Single source of truth for compile-time keybindings, modifier masks, RAM
+// budgets, and behavior knobs.
+//
+// Mirrors `disks/dos/install/ed/ed_config.h`. Pure Midway Core module.
+// ============================================================================
+
+dev  @import "devices.mw"
+keys @import "keycodes.mw"
+
+// --- Command-Bar Focus Key ---
+// Default: Caps Lock (non-modifier immediate press; BIOS ignores CapsLock).
+@const ED_KEY_FOCUS_TOGGLE        = keys::KEY_CAPSLOCK
+@const ED_MOD_FOCUS_TOGGLE        = 0
+
+// Immediate quit shortcut from edit viewport (KEY_NONE to disable);
+// in the command bar, KEY_ESC exits back to the edit viewport.
+@const ED_KEY_QUIT_SHORTCUT       = keys::KEY_ESC
+
+// --- Edit-Window Modifier Chords ---
+@const ED_MOD_SELECT              = dev::KEY_MOD_LSHIFT | dev::KEY_MOD_RSHIFT
+
+// Manual viewport scroll (without moving logical cursor)
+@const ED_MOD_SCROLL              = dev::KEY_MOD_LCTRL | dev::KEY_MOD_RCTRL
+@const ED_MOD_SCROLL_FAST         = dev::KEY_MOD_LSHIFT | dev::KEY_MOD_RSHIFT
+@const ED_KEY_SCROLL_UP           = keys::KEY_UP
+@const ED_KEY_SCROLL_DOWN         = keys::KEY_DOWN
+@const ED_KEY_SCROLL_LEFT         = keys::KEY_LEFT
+@const ED_KEY_SCROLL_RIGHT        = keys::KEY_RIGHT
+@const ED_SCROLL_FAST_STEP        = 8
+
+// Edit-window Ctrl chords (inactive in command bar)
+@const ED_MOD_CTRL_ACTION         = dev::KEY_MOD_LCTRL | dev::KEY_MOD_RCTRL
+@const ED_KEY_SAVE                = keys::KEY_S
+@const ED_KEY_COPY                = keys::KEY_C
+@const ED_KEY_CUT                 = keys::KEY_X
+@const ED_KEY_PASTE               = keys::KEY_V
+@const ED_KEY_UNDO_CTRL           = keys::KEY_Z
+@const ED_KEY_REDO_CTRL           = keys::KEY_Y
+@const ED_KEY_LS                  = keys::KEY_L
+
+// Undo / Redo & Search Match Navigation
+@const ED_MOD_ALT_ACTION          = dev::KEY_MOD_LALT | dev::KEY_MOD_RALT
+@const ED_KEY_UNDO                = keys::KEY_LEFT
+@const ED_KEY_REDO                = keys::KEY_RIGHT
+@const ED_KEY_FIND_PREV           = keys::KEY_UP
+@const ED_KEY_FIND_NEXT           = keys::KEY_DOWN
+
+// --- RAM Budget & Behavior Knobs ---
+@const ED_TEXT_CAP                = 262144      // 256 KB text slab
+@const ED_HIST_CAP                = 65536       //  64 KB undo/redo ring
+@const ED_IO_BUF_SIZE             = 512         // File / clipboard chunk buffer
+@const ED_PAGE_STEP               = 29          // Half of 58-row viewport
+@const ED_CMD_HIST_ENTRIES        = 16          // Command history depth (power of 2)
+@const ED_LS_MAX_ENTRIES          = 128         // Modal `ls` browser entry cap
+@const ED_CURSOR_BLINK_FRAMES     = 20
+@const ED_CMD_ENTER_RETURNS_FOCUS = 1

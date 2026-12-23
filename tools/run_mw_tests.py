@@ -139,6 +139,30 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("lib/strings/strings.mw", "disks/dos/install/er/er_parse.mw"),
         include_dirs=("disks/dos/install/er",),
     ),
+    SuiteSpec(
+        name="ed_state",
+        test_file="disks/dos/install/ed/ed_state_test.mw",
+        deps=("disks/dos/install/ed/ed_state.mw",),
+        include_dirs=("disks/dos/install/ed",),
+    ),
+    SuiteSpec(
+        name="ed_view",
+        test_file="disks/dos/install/ed/ed_view_test.mw",
+        deps=(
+            "lib/textbuf/gapbuf.mw",
+            "lib/textbuf/opring.mw",
+            "lib/textbuf/textbuf.mw",
+            "disks/dos/install/ed/ed_view.mw",
+        ),
+        include_dirs=("disks/dos/install/ed",),
+        max_steps=3_000_000,
+    ),
+    SuiteSpec(
+        name="ed_ui",
+        test_file="disks/dos/install/ed/ed_ui_test.mw",
+        deps=("lib/strings/strings.mw", "disks/dos/install/ed/ed_ui.mw"),
+        include_dirs=("disks/dos/install/ed",),
+    ),
 )
 
 

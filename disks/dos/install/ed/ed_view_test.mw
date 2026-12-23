@@ -1,0 +1,331 @@
+// ============================================================================
+// Oasis32 `ed` Viewport & Line-Navigation (`ed_view.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`mw_test_suite-oasis32-boot`).
+//
+// Mirrors all test cases from `disks/dos/install/ed/ed_view_test.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+tbuf @import "textbuf/textbuf.mw"
+th   @import "test_harness/src/test_harness.mw"
+ev   @import "ed_view.mw"
+
+@const ED_UT_TEXT_CAP = 256
+@const ED_UT_HIST_CAP = 128
+@const ED_UT_OUT_CAP  = 16
+
+bss @at ? @align 4 {
+    @static ut_tbuf:     tbuf::TextBuf
+    @static ut_view:     ev::EdView
+    @static ut_text_mem: [u8; ED_UT_TEXT_CAP]
+    @static ut_hist_mem: [u8; ED_UT_HIST_CAP]
+    ut_out {
+        @inst th::guarded_buf(ED_UT_OUT_CAP)
+    }
+    ut_attr {
+        @inst th::guarded_buf(ED_UT_OUT_CAP)
+    }
+}
+
+code @at ? @align 4 {
+    @fn run() {
+        let tb: *tbuf::TextBuf = &bss::ut_tbuf;
+        let vw: *ev::EdView    = &bss::ut_view;
+        let out: *u8           = bitcast(*u8, bss::ut_out::data);
+        let attr: *u8          = bitcast(*u8, bss::ut_attr::data);
+
+        th::test_canary_init(out, ED_UT_OUT_CAP);
+        th::test_canary_init(attr, ED_UT_OUT_CAP);
+
+        th::assert_eq_i32(
+            tbuf::tbuf_init(tb, &bss::ut_text_mem[0], ED_UT_TEXT_CAP, &bss::ut_hist_mem[0], ED_UT_HIST_CAP),
+            bios::ERR_OK,
+            "ed_view: tbuf_init",
+        );
+
+        // 1. ed_view_init validation & initial state
+        th::assert_eq_i32(ev::ed_view_init(null, tb, 58, 80), bios::ERR_INVALID_ARG, "ed_view: init null view");
+        th::assert_eq_i32(ev::ed_view_init(vw, null, 58, 80), bios::ERR_INVALID_ARG, "ed_view: init null tbuf");
+        th::assert_eq_i32(ev::ed_view_init(vw, tb, 0, 80), bios::ERR_INVALID_ARG, "ed_view: init zero rows");
+        th::assert_eq_i32(ev::ed_view_init(vw, tb, 58, 0), bios::ERR_INVALID_ARG, "ed_view: init zero cols");
+        th::assert_eq_i32(ev::ed_view_init(vw, tb, 3, 5), bios::ERR_OK, "ed_view: init ok");
+        th::assert_eq_u32(bitcast(u32, vw.tb), bitcast(u32, tb), "ed_view: init tbuf");
+        th::assert_eq_u32(vw.rows, 3, "ed_view: init rows");
+        th::assert_eq_u32(vw.cols, 5, "ed_view: init cols");
+        th::assert_eq_u32(vw.cur_pos, 0, "ed_view: init cur==0");
+        th::assert_eq_u32(vw.top_pos, 0, "ed_view: init top==0");
+        th::assert_eq_u32(vw.view_col, 0, "ed_view: init vcol==0");
+        th::assert_eq_u32(vw.desired_col, 0, "ed_view: init dcol==0");
+        th::assert_eq_u32(vw.sel_anchor, ev::ED_SEL_NONE, "ed_view: init sel==NONE");
+
+        // 2. Empty document edge cases
+        let has_nl: u32 = 0;
+        let del_len: u32 = 0;
+        let srow: u32 = 0;
+        let scol: u32 = 0;
+
+        th::assert_eq_i32(ev::ed_line_start(tb, 0), 0, "ed_view: empty line_start");
+        th::assert_eq_i32(ev::ed_line_start(tb, 1), bios::ERR_INVALID_ARG, "ed_view: empty line_start oob");
+        th::assert_eq_i32(ev::ed_line_end(tb, 0, &has_nl), 0, "ed_view: empty line_end");
+        th::assert_eq_u32(has_nl, 0, "ed_view: empty line_end has_nl");
+        th::assert_eq_i32(ev::ed_line_delete_range(tb, 0, &del_len), 0, "ed_view: empty del start");
+        th::assert_eq_u32(del_len, 0, "ed_view: empty del len");
+
+        th::assert_eq_i32(ev::ed_view_move_left(vw), bios::ERR_OK, "ed_view: empty move_left");
+        th::assert_eq_i32(ev::ed_view_move_right(vw), bios::ERR_OK, "ed_view: empty move_right");
+        th::assert_eq_u32(vw.cur_pos, 0, "ed_view: empty cur_pos");
+
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 1, "ed_view: empty cursor vis");
+        th::assert_eq_u32(srow, 0, "ed_view: empty cursor row");
+        th::assert_eq_u32(scol, 0, "ed_view: empty cursor col");
+
+        th::assert_eq_i32(ev::ed_view_render_row(tb, 0, 0, 8, out, &has_nl), 0, "ed_view: empty render next");
+        th::assert_eq_u32(has_nl, 0, "ed_view: empty render has_next");
+        th::assert_eq_u32(zext(u32, out[0]), ' ', "ed_view: empty render b0");
+        th::assert_eq_u32(zext(u32, out[7]), ' ', "ed_view: empty render b7");
+
+        // 3. Multi-line doc with trailing '\n' + gap in middle of "charlie"
+        th::assert_eq_i32(tbuf::tbuf_load_append(tb, "alpha\nb\ncharlie\n", 16), bios::ERR_OK, "ed_view: load doc1");
+        th::assert_eq_i32(tbuf::tbuf_insert_byte(tb, 11, 'X'), bios::ERR_OK, "ed_view: gap ins");
+        th::assert_eq_i32(tbuf::tbuf_delete(tb, 11, 1), bios::ERR_OK, "ed_view: gap del");
+
+        th::assert_eq_i32(ev::ed_line_start(tb, 3), 0, "ed_view: d1 ls0");
+        th::assert_eq_i32(ev::ed_line_start(tb, 5), 0, "ed_view: d1 ls0 on nl");
+        th::assert_eq_i32(ev::ed_line_start(tb, 12), 8, "ed_view: d1 ls2");
+        th::assert_eq_i32(ev::ed_line_end(tb, 8, &has_nl), 15, "ed_view: d1 le2");
+        th::assert_eq_u32(has_nl, 1, "ed_view: d1 le2 has_nl");
+        th::assert_eq_i32(ev::ed_line_start(tb, 16), 16, "ed_view: d1 ls3 trailing");
+        th::assert_eq_i32(ev::ed_line_end(tb, 16, &has_nl), 16, "ed_view: d1 le3 trailing");
+        th::assert_eq_u32(has_nl, 0, "ed_view: d1 le3 has_nl");
+
+        th::assert_eq_i32(ev::ed_line_delete_range(tb, 10, &del_len), 8, "ed_view: d1 del2 start");
+        th::assert_eq_u32(del_len, 8, "ed_view: d1 del2 len");
+        th::assert_eq_i32(ev::ed_line_delete_range(tb, 16, &del_len), 16, "ed_view: d1 del3 start");
+        th::assert_eq_u32(del_len, 0, "ed_view: d1 del3 len");
+
+        // 4. Cursor movement & desired_col preservation
+        th::assert_eq_i32(ev::ed_view_set_cursor(vw, 4), bios::ERR_OK, "ed_view: set_cursor 4");
+        th::assert_eq_u32(vw.desired_col, 4, "ed_view: desired_col 4");
+
+        th::assert_eq_i32(ev::ed_view_move_lines(vw, 1), bios::ERR_OK, "ed_view: move_lines +1");
+        th::assert_eq_u32(vw.cur_pos, 7, "ed_view: dn1 cur_pos");
+        th::assert_eq_u32(vw.desired_col, 4, "ed_view: dn1 desired_col");
+
+        ev::ed_view_move_lines(vw, 1);
+        th::assert_eq_u32(vw.cur_pos, 12, "ed_view: dn2 cur_pos");
+        ev::ed_view_move_lines(vw, 1);
+        th::assert_eq_u32(vw.cur_pos, 16, "ed_view: dn3 cur_pos");
+        ev::ed_view_move_lines(vw, 5);
+        th::assert_eq_u32(vw.cur_pos, 16, "ed_view: dn4 clamp");
+        ev::ed_view_move_lines(vw, -100);
+        th::assert_eq_u32(vw.cur_pos, 4, "ed_view: up100 clamp");
+
+        ev::ed_view_move_end(vw);
+        th::assert_eq_u32(vw.cur_pos, 5, "ed_view: move_end");
+        ev::ed_view_move_right(vw);
+        th::assert_eq_u32(vw.cur_pos, 6, "ed_view: right across nl");
+        th::assert_eq_u32(vw.desired_col, 0, "ed_view: right dc");
+        ev::ed_view_move_left(vw);
+        th::assert_eq_u32(vw.cur_pos, 5, "ed_view: left across nl");
+        th::assert_eq_u32(vw.desired_col, 5, "ed_view: left dc");
+        ev::ed_view_move_home(vw);
+        th::assert_eq_u32(vw.cur_pos, 0, "ed_view: move_home");
+
+        // 5. Viewport scrolling, cursor_screen & ensure_visible
+        tbuf::tbuf_init(tb, &bss::ut_text_mem[0], ED_UT_TEXT_CAP, &bss::ut_hist_mem[0], ED_UT_HIST_CAP);
+        tbuf::tbuf_load_append(tb, "0123456789\nL1\nL2\nL3\nL4\nL5", 25);
+        ev::ed_view_init(vw, tb, 3, 5);
+
+        th::assert_eq_i32(ev::ed_line_delete_range(tb, 24, &del_len), 23, "ed_view: d2 del last start");
+        th::assert_eq_u32(del_len, 2, "ed_view: d2 del last len");
+
+        ev::ed_view_scroll_lines(vw, 2);
+        th::assert_eq_u32(vw.top_pos, 14, "ed_view: scroll_lines +2");
+        th::assert_eq_u32(vw.cur_pos, 0, "ed_view: scroll keeps cur_pos");
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 0, "ed_view: cursor off-screen above");
+
+        ev::ed_view_scroll_lines(vw, 100);
+        th::assert_eq_u32(vw.top_pos, 23, "ed_view: scroll_lines clamp max");
+        ev::ed_view_scroll_lines(vw, -100);
+        th::assert_eq_u32(vw.top_pos, 0, "ed_view: scroll_lines clamp min");
+
+        ev::ed_view_scroll_cols(vw, 6);
+        th::assert_eq_u32(vw.view_col, 6, "ed_view: scroll_cols +6");
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 0, "ed_view: cursor off-screen left");
+        ev::ed_view_scroll_cols(vw, -20);
+        th::assert_eq_u32(vw.view_col, 0, "ed_view: scroll_cols clamp 0");
+
+        ev::ed_view_set_cursor(vw, 7);
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 0, "ed_view: cs right of view");
+        ev::ed_view_ensure_visible(vw);
+        th::assert_eq_u32(vw.view_col, 3, "ed_view: ensure_visible vcol 3");
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 1, "ed_view: ensure_visible vis");
+        th::assert_eq_u32(srow, 0, "ed_view: ensure_visible row 0");
+        th::assert_eq_u32(scol, 4, "ed_view: ensure_visible col 4");
+
+        ev::ed_view_set_cursor(vw, 1);
+        ev::ed_view_ensure_visible(vw);
+        th::assert_eq_u32(vw.view_col, 1, "ed_view: ensure_visible vcol 1");
+
+        ev::ed_view_set_cursor(vw, 24);
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 0, "ed_view: cs below view");
+        ev::ed_view_ensure_visible(vw);
+        th::assert_eq_u32(vw.top_pos, 17, "ed_view: ensure_visible top L3");
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 1, "ed_view: ensure_visible L5 vis");
+        th::assert_eq_u32(srow, 2, "ed_view: ensure_visible L5 row 2");
+        th::assert_eq_u32(scol, 0, "ed_view: ensure_visible L5 col 0");
+
+        ev::ed_view_set_cursor(vw, 0);
+        ev::ed_view_ensure_visible(vw);
+        th::assert_eq_u32(vw.top_pos, 0, "ed_view: ensure_vis scroll up");
+
+        vw.top_pos = 3;
+        ev::ed_view_set_cursor(vw, 12);
+        ev::ed_view_ensure_visible(vw);
+        th::assert_eq_u32(vw.top_pos, 0, "ed_view: sanitize mid-line top");
+
+        vw.top_pos = 999;
+        ev::ed_view_set_cursor(vw, 12);
+        ev::ed_view_ensure_visible(vw);
+        th::assert_eq_u32(vw.top_pos, 11, "ed_view: ensure_visible sanitize top");
+
+        // 6. ed_view_render_row: glyph mapping, hscroll, out==null
+        tbuf::tbuf_init(tb, &bss::ut_text_mem[0], ED_UT_TEXT_CAP, &bss::ut_hist_mem[0], ED_UT_HIST_CAP);
+        tbuf::tbuf_load_append(tb, "A\tB\r\x01\x7F\nNext", 11);
+        tbuf::tbuf_insert_byte(tb, 3, 'Z');
+        tbuf::tbuf_delete(tb, 3, 1);
+
+        th::assert_eq_i32(ev::ed_view_render_row(tb, 0, 0, 8, out, &has_nl), 7, "ed_view: render next");
+        th::assert_eq_u32(has_nl, 1, "ed_view: render has_next");
+        th::assert_eq_u32(zext(u32, out[0]), 'A', "ed_view: render g0");
+        th::assert_eq_u32(zext(u32, out[1]), ev::ED_GLYPH_TAB, "ed_view: render g1 TAB");
+        th::assert_eq_u32(zext(u32, out[2]), 'B', "ed_view: render g2");
+        th::assert_eq_u32(zext(u32, out[3]), ev::ED_GLYPH_CR, "ed_view: render g3 CR");
+        th::assert_eq_u32(zext(u32, out[4]), ev::ED_GLYPH_NONPRINT, "ed_view: render g4 0x01");
+        th::assert_eq_u32(zext(u32, out[5]), ev::ED_GLYPH_NONPRINT, "ed_view: render g5 0x7F");
+        th::assert_eq_u32(zext(u32, out[6]), ' ', "ed_view: render g6 pad");
+        th::assert_eq_u32(zext(u32, out[7]), ' ', "ed_view: render g7 pad");
+
+        ev::ed_view_render_row(tb, 0, 2, 4, out, &has_nl);
+        th::assert_eq_u32(zext(u32, out[0]), 'B', "ed_view: render hs2 b0");
+        th::assert_eq_u32(zext(u32, out[1]), ev::ED_GLYPH_CR, "ed_view: render hs2 b1");
+        th::assert_eq_u32(zext(u32, out[3]), ev::ED_GLYPH_NONPRINT, "ed_view: render hs2 b3");
+
+        ev::ed_view_render_row(tb, 0, 50, 4, out, &has_nl);
+        th::assert_eq_u32(zext(u32, out[0]), ' ', "ed_view: render past EOL");
+
+        th::assert_eq_i32(ev::ed_view_render_row(tb, 7, 0, 8, null, &has_nl), 11, "ed_view: render null next");
+        th::assert_eq_u32(has_nl, 0, "ed_view: render null has_next");
+
+        // 7. ed_line_offset & ed_pos_to_line_col
+        tbuf::tbuf_init(tb, &bss::ut_text_mem[0], ED_UT_TEXT_CAP, &bss::ut_hist_mem[0], ED_UT_HIST_CAP);
+        tbuf::tbuf_load_append(tb, "alpha\nb\ncharlie\n", 16);
+        tbuf::tbuf_insert_byte(tb, 7, '!');
+        tbuf::tbuf_delete(tb, 7, 1);
+
+        th::assert_eq_i32(ev::ed_line_offset(tb, 1), 0, "ed_view: line_offset 1");
+        th::assert_eq_i32(ev::ed_line_offset(tb, 2), 6, "ed_view: line_offset 2");
+        th::assert_eq_i32(ev::ed_line_offset(tb, 3), 8, "ed_view: line_offset 3");
+        th::assert_eq_i32(ev::ed_line_offset(tb, 4), 16, "ed_view: line_offset 4");
+        th::assert_eq_i32(ev::ed_line_offset(tb, 99), 16, "ed_view: line_offset clamp 99");
+
+        let col1b: u32 = 0;
+        th::assert_eq_i32(ev::ed_pos_to_line_col(tb, 0, &col1b), 1, "ed_view: pos_to_lc 0 line");
+        th::assert_eq_u32(col1b, 1, "ed_view: pos_to_lc 0 col");
+        th::assert_eq_i32(ev::ed_pos_to_line_col(tb, 11, &col1b), 3, "ed_view: pos_to_lc 11 line");
+        th::assert_eq_u32(col1b, 4, "ed_view: pos_to_lc 11 col");
+        th::assert_eq_i32(ev::ed_pos_to_line_col(tb, 16, &col1b), 4, "ed_view: pos_to_lc 16 line");
+        th::assert_eq_u32(col1b, 1, "ed_view: pos_to_lc 16 col");
+        th::assert_eq_i32(ev::ed_pos_to_line_col(tb, 17, &col1b), bios::ERR_INVALID_ARG, "ed_view: pos_to_lc oob");
+
+        // 8. Selection helpers & ed_view_render_row_sel
+        ev::ed_view_init(vw, tb, 4, 8);
+        let sel_s: u32 = 0;
+        let sel_e: u32 = 0;
+        th::assert_eq_u32(ev::ed_view_sel_range(vw, &sel_s, &sel_e), 0, "ed_view: sel none");
+
+        ev::ed_view_set_cursor(vw, 2);
+        ev::ed_view_sel_begin(vw);
+        th::assert_eq_u32(ev::ed_view_sel_range(vw, &sel_s, &sel_e), 0, "ed_view: sel zero-width");
+
+        ev::ed_view_set_cursor(vw, 7);
+        th::assert_eq_u32(ev::ed_view_sel_range(vw, &sel_s, &sel_e), 1, "ed_view: sel fwd has");
+        th::assert_eq_u32(sel_s, 2, "ed_view: sel fwd start");
+        th::assert_eq_u32(sel_e, 7, "ed_view: sel fwd end");
+
+        th::assert_eq_i32(ev::ed_view_render_row_sel(vw, 0, out, attr, &has_nl), 6, "ed_view: sel r0 next");
+        th::assert_eq_u32(has_nl, 1, "ed_view: sel r0 has_next");
+        th::assert_eq_u32(zext(u32, out[0]), 'a', "ed_view: sel glyph[0]");
+        th::assert_eq_u32(zext(u32, out[4]), 'a', "ed_view: sel glyph[4]");
+        th::assert_eq_u32(zext(u32, out[5]), ' ', "ed_view: sel glyph[5]");
+        th::assert_eq_u32(zext(u32, attr[1]), dev::TEXT_ATTR_NORMAL, "ed_view: sel attr[1]=0");
+        th::assert_eq_u32(zext(u32, attr[2]), dev::TEXT_ATTR_REVERSE, "ed_view: sel attr[2]=1");
+        th::assert_eq_u32(zext(u32, attr[5]), dev::TEXT_ATTR_REVERSE, "ed_view: sel attr[5]=1 (nl)");
+        th::assert_eq_u32(zext(u32, attr[6]), dev::TEXT_ATTR_NORMAL, "ed_view: sel attr[6]=0");
+
+        ev::ed_view_sel_clear(vw);
+        ev::ed_view_set_cursor(vw, 7);
+        ev::ed_view_sel_begin(vw);
+        ev::ed_view_set_cursor(vw, 1);
+        th::assert_eq_u32(ev::ed_view_sel_range(vw, &sel_s, &sel_e), 1, "ed_view: sel bwd has");
+        th::assert_eq_u32(sel_s, 1, "ed_view: sel bwd start");
+        th::assert_eq_u32(sel_e, 7, "ed_view: sel bwd end");
+
+        vw.view_col = 2;
+        th::assert_eq_i32(ev::ed_view_render_row_sel(vw, 0, out, attr, &has_nl), 6, "ed_view: sel hscroll next");
+        th::assert_eq_u32(has_nl, 1, "ed_view: sel hscroll has");
+        th::assert_eq_u32(zext(u32, out[0]), 'p', "ed_view: sel hscroll g0");
+        th::assert_eq_u32(zext(u32, out[2]), 'a', "ed_view: sel hscroll g2");
+        th::assert_eq_u32(zext(u32, attr[0]), dev::TEXT_ATTR_REVERSE, "ed_view: sel hscroll a0");
+        th::assert_eq_u32(zext(u32, attr[3]), dev::TEXT_ATTR_REVERSE, "ed_view: sel hscroll a3");
+        th::assert_eq_u32(zext(u32, attr[4]), dev::TEXT_ATTR_NORMAL, "ed_view: sel hscroll a4");
+        vw.view_col = 0;
+
+        ev::ed_view_sel_clear(vw);
+        ev::ed_view_render_row_sel(vw, 0, out, attr, &has_nl);
+        th::assert_eq_u32(zext(u32, attr[2]), dev::TEXT_ATTR_NORMAL, "ed_view: sel clear attr");
+
+        // 9. ed_find_forward & ed_find_backward
+        th::assert_eq_i32(ev::ed_find_forward(tb, 0, "HARL", 4, 1), 9, "ed_view: find_fwd CI");
+        th::assert_eq_i32(ev::ed_find_forward(tb, 0, "HARL", 4, 0), bios::ERR_EMPTY, "ed_view: find_fwd CS miss");
+        th::assert_eq_i32(ev::ed_find_forward(tb, 0, "b\nch", 4, 0), 6, "ed_view: find_fwd cross-gap");
+        th::assert_eq_i32(ev::ed_find_backward(tb, 15, "A", 1, 1), 10, "ed_view: find_bwd 10");
+        th::assert_eq_i32(ev::ed_find_backward(tb, 9, "A", 1, 1), 4, "ed_view: find_bwd 4");
+        th::assert_eq_i32(ev::ed_find_backward(tb, 3, "A", 1, 1), 0, "ed_view: find_bwd 0");
+        th::assert_eq_i32(ev::ed_find_backward(tb, 15, "b\nch", 4, 0), 6, "ed_view: find_bwd cross-gap");
+        th::assert_eq_i32(ev::ed_find_forward(tb, 0, "A", 0, 1), bios::ERR_INVALID_ARG, "ed_view: find_fwd len=0");
+        th::assert_eq_i32(ev::ed_find_backward(tb, 15, "HARL", 4, 0), bios::ERR_EMPTY, "ed_view: find_bwd miss");
+        th::assert_eq_i32(ev::ed_find_backward(tb, 15, "A", 0, 1), bios::ERR_INVALID_ARG, "ed_view: find_bwd invalid");
+
+        // 10. ed_view_restore
+        th::assert_eq_i32(ev::ed_view_restore(null, 0, 0, 0), bios::ERR_INVALID_ARG, "ed_view: restore null");
+        ev::ed_view_set_cursor(vw, 2);
+        ev::ed_view_sel_begin(vw);
+        th::assert_eq_i32(ev::ed_view_restore(vw, 11, 7, 2), bios::ERR_OK, "ed_view: restore ok");
+        th::assert_eq_u32(vw.cur_pos, 11, "ed_view: restore cur");
+        th::assert_eq_u32(vw.top_pos, 6, "ed_view: restore top snap");
+        th::assert_eq_u32(vw.view_col, 2, "ed_view: restore vcol");
+        th::assert_eq_u32(vw.desired_col, 3, "ed_view: restore dcol");
+        th::assert_eq_u32(vw.sel_anchor, ev::ED_SEL_NONE, "ed_view: restore sel clear");
+
+        th::assert_eq_i32(ev::ed_view_restore(vw, 999, 888, 50), bios::ERR_OK, "ed_view: restore clamp ok");
+        th::assert_eq_u32(vw.cur_pos, 16, "ed_view: restore clamp cur");
+        th::assert_eq_i32(ev::ed_view_cursor_screen(vw, &srow, &scol), 1, "ed_view: restore clamp vis");
+
+        tbuf::tbuf_init(tb, &bss::ut_text_mem[0], ED_UT_TEXT_CAP, &bss::ut_hist_mem[0], ED_UT_HIST_CAP);
+        th::assert_eq_i32(ev::ed_view_restore(vw, 100, 50, 10), bios::ERR_OK, "ed_view: restore empty ok");
+        th::assert_eq_u32(vw.cur_pos, 0, "ed_view: restore empty cur");
+        th::assert_eq_u32(vw.top_pos, 0, "ed_view: restore empty top");
+        th::assert_eq_u32(vw.view_col, 0, "ed_view: restore empty vcol");
+
+        th::test_canary_check(attr, ED_UT_OUT_CAP, "ed_view: attr buffer canaries");
+        th::test_canary_check(out, ED_UT_OUT_CAP, "ed_view: out buffer canaries");
+        th::test_pass("Tier 1 (ed/ed_view): lines, nav, scroll, render, canaries");
+    }
+}
+
+@use code::run

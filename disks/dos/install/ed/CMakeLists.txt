@@ -11,3 +11,8 @@ target_link_libraries(ed-oasis32-exe PRIVATE
     oasis32_path
     oasis32_strings
 )
+
+oasis32_add_midway_executable(mw_ed
+    ed.mw
+    INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}"
+)

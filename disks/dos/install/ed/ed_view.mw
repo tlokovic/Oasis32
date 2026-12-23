@@ -1,0 +1,846 @@
+// ============================================================================
+// Oasis32 `ed` Text Editor — Pure Viewport & Line-Navigation Core (`ed_view.mw`)
+// ============================================================================
+// Hardware-free `@at ?` Midway Plus module (zero BIOS, DOS, OAFS, or VRAM
+// dependencies; zero `.bss` state). Built strictly on top of `lib/textbuf`.
+//
+// Mirrors `disks/dos/install/ed/ed_view.h` and `ed_view.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+dev  @import "devices.mw"
+tbuf @import "textbuf/textbuf.mw"
+
+// Default fullscreen geometry (80x60 text mode: 58 edit rows + status + cmd)
+@const ED_VIEW_DEFAULT_ROWS = 58
+@const ED_VIEW_DEFAULT_COLS = 80
+
+// Single-cell special-character glyphs (CP437)
+@const ED_GLYPH_TAB         = 0x1A      // CP437 right arrow (26)
+@const ED_GLYPH_CR          = 0x19      // CP437 down arrow (25)
+@const ED_GLYPH_NONPRINT    = '?'       // Other non-printable bytes
+
+// Sentinel for inactive selection anchor
+@const ED_SEL_NONE          = 0xFFFF_FFFF
+
+// Viewport & cursor control struct (32 bytes, 4-byte aligned)
+@struct EdView {
+    tb:          *tbuf::TextBuf,    // backing text buffer
+    top_pos:     u32,               // byte offset of top visible line start
+    view_col:    u32,               // horizontal scroll offset (0..)
+    cur_pos:     u32,               // logical byte offset of cursor
+    desired_col: u32,               // preferred column for vertical moves
+    rows:        u32,               // viewport height in rows (> 0)
+    cols:        u32,               // viewport width in cols (> 0)
+    sel_anchor:  u32,               // selection anchor or ED_SEL_NONE
+}
+@assert @sizeof(EdView) == 32, "EdView must be 32 bytes"
+
+code @at ? @align 4 {
+    @fn _fold_ascii_lower(c: u8) -> u8 {
+        if c >= 'A' && c <= 'Z' {
+            return c + 32;
+        }
+        return c;
+    }
+
+    @fn ed_view_init(view: *EdView, tb: *tbuf::TextBuf, rows: u32, cols: u32) -> i32 {
+        if view == null || tb == null || rows == 0 || cols == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        view.tb          = tb;
+        view.top_pos     = 0;
+        view.view_col    = 0;
+        view.cur_pos     = 0;
+        view.desired_col = 0;
+        view.rows        = rows;
+        view.cols        = cols;
+        view.sel_anchor  = ED_SEL_NONE;
+        return bios::ERR_OK;
+    }
+
+    // Returns logical byte offset of start of line containing `pos`, or < 0.
+    @fn ed_line_start(tb: *tbuf::TextBuf, pos: u32) -> i32 {
+        let doc_len: u32 = tbuf::tbuf_len(tb);
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+        let p: u32 = pos;
+        while p > 0 {
+            p -= 1;
+            let b: i32 = tbuf::tbuf_byte_at(tb, p);
+            if b < 0 {
+                return b;
+            }
+            if b == '\n' {
+                return bitcast(i32, p + 1);
+            }
+        }
+        return 0;
+    }
+
+    // Scans forward from `pos` to next '\n' or EOF. Returns `line_end` or < 0.
+    // Sets `*out_has_nl` to 1 if '\n' found, 0 at EOF (when non-null).
+    @fn ed_line_end(tb: *tbuf::TextBuf, pos: u32, out_has_nl: *u32) -> i32 {
+        if out_has_nl != null {
+            *out_has_nl = 0;
+        }
+        let doc_len: u32 = tbuf::tbuf_len(tb);
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let p: u32 = pos;
+        while p < doc_len {
+            let chunk_ptr: *u8 = null;
+            let n: i32 = tbuf::tbuf_peek_chunk(tb, p, &chunk_ptr);
+            if n < 0 {
+                return n;
+            }
+            if n == 0 {
+                break;
+            }
+            let nu: u32 = bitcast(u32, n);
+            for let i: u32 = 0; i < nu; i += 1 {
+                if chunk_ptr[i] == '\n' {
+                    if out_has_nl != null {
+                        *out_has_nl = 1;
+                    }
+                    return bitcast(i32, p + i);
+                }
+            }
+            p += nu;
+        }
+        return bitcast(i32, doc_len);
+    }
+
+    // Computes byte range [start, start + len) covering the entire logical line
+    // containing `pos`, including its terminating '\n' if present.
+    @fn ed_line_delete_range(tb: *tbuf::TextBuf, pos: u32, out_len: *u32) -> i32 {
+        if out_len != null {
+            *out_len = 0;
+        }
+        let ls_i: i32 = ed_line_start(tb, pos);
+        if ls_i < 0 {
+            return ls_i;
+        }
+        let ls: u32 = bitcast(u32, ls_i);
+        let has_nl: u32 = 0;
+        let le_i: i32 = ed_line_end(tb, ls, &has_nl);
+        if le_i < 0 {
+            return le_i;
+        }
+        if out_len != null {
+            *out_len = (bitcast(u32, le_i) - ls) + has_nl;
+        }
+        return ls_i;
+    }
+
+    // Returns byte offset of 1-based logical line `line_1based` (clamped).
+    @fn ed_line_offset(tb: *tbuf::TextBuf, line_1based: u32) -> i32 {
+        if line_1based <= 1 {
+            return 0;
+        }
+        let need: u32 = line_1based - 1;
+        let pos: u32 = 0;
+        let line_start: u32 = 0;
+
+        loop {
+            let chunk_ptr: *u8 = null;
+            let n: i32 = tbuf::tbuf_peek_chunk(tb, pos, &chunk_ptr);
+            if n < 0 {
+                return n;
+            }
+            if n == 0 {
+                return bitcast(i32, line_start);
+            }
+            let nu: u32 = bitcast(u32, n);
+            for let i: u32 = 0; i < nu; i += 1 {
+                if chunk_ptr[i] == '\n' {
+                    line_start = pos + i + 1;
+                    need -= 1;
+                    if need == 0 {
+                        return bitcast(i32, line_start);
+                    }
+                }
+            }
+            pos += nu;
+        }
+    }
+
+    // Computes 1-based (line, col) for byte offset `pos`. Returns `line_1based`
+    // or < 0, and writes `col_1based` to `*out_col` if non-null.
+    @fn ed_pos_to_line_col(tb: *tbuf::TextBuf, pos: u32, out_col: *u32) -> i32 {
+        if out_col != null {
+            *out_col = 0;
+        }
+        let doc_len: u32 = tbuf::tbuf_len(tb);
+        if pos > doc_len {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let scan: u32 = 0;
+        let line_1b: u32 = 1;
+        let last_ls: u32 = 0;
+
+        while scan < pos {
+            let chunk_ptr: *u8 = null;
+            let n: i32 = tbuf::tbuf_peek_chunk(tb, scan, &chunk_ptr);
+            if n < 0 {
+                return n;
+            }
+            if n == 0 {
+                break;
+            }
+            let nu: u32 = bitcast(u32, n);
+            let rem: u32 = pos - scan;
+            if nu > rem {
+                nu = rem;
+            }
+            for let i: u32 = 0; i < nu; i += 1 {
+                if chunk_ptr[i] == '\n' {
+                    line_1b += 1;
+                    last_ls = scan + i + 1;
+                }
+            }
+            scan += nu;
+        }
+
+        if out_col != null {
+            *out_col = (pos - last_ls) + 1;
+        }
+        return bitcast(i32, line_1b);
+    }
+
+    // Internal: steps `line_start` by signed `delta` logical lines (clamped).
+    @fn _ed_step_lines(tb: *tbuf::TextBuf, line_start: u32, delta: i32) -> i32 {
+        let cur: u32 = line_start;
+        if delta == 0 {
+            return bitcast(i32, cur);
+        }
+        if delta > 0 {
+            let steps: u32 = bitcast(u32, delta);
+            while steps > 0 {
+                let has_nl: u32 = 0;
+                let le_i: i32 = ed_line_end(tb, cur, &has_nl);
+                if le_i < 0 {
+                    return le_i;
+                }
+                if has_nl == 0 {
+                    break;
+                }
+                cur = bitcast(u32, le_i) + 1;
+                steps -= 1;
+            }
+            return bitcast(i32, cur);
+        }
+
+        // delta < 0: use unsigned magnitude (safe even for INT32_MIN)
+        let steps: u32 = 0 - bitcast(u32, delta);
+        while steps > 0 && cur > 0 {
+            let ls_i: i32 = ed_line_start(tb, cur - 1);
+            if ls_i < 0 {
+                return ls_i;
+            }
+            cur = bitcast(u32, ls_i);
+            steps -= 1;
+        }
+        return bitcast(i32, cur);
+    }
+
+    @fn ed_view_set_cursor(view: *EdView, pos: u32) -> i32 {
+        let doc_len: u32 = tbuf::tbuf_len(view.tb);
+        let p: u32 = pos;
+        if p > doc_len {
+            p = doc_len;
+        }
+        let ls_i: i32 = ed_line_start(view.tb, p);
+        if ls_i < 0 {
+            return ls_i;
+        }
+        view.cur_pos     = p;
+        view.desired_col = p - bitcast(u32, ls_i);
+        return bios::ERR_OK;
+    }
+
+    @fn ed_view_ensure_visible(view: *EdView) -> i32 {
+        let tb: *tbuf::TextBuf = view.tb;
+        let doc_len: u32 = tbuf::tbuf_len(tb);
+
+        if view.cur_pos > doc_len {
+            view.cur_pos = doc_len;
+        }
+        let top: u32 = view.top_pos;
+        if top > doc_len {
+            top = doc_len;
+        }
+        let top_i: i32 = ed_line_start(tb, top);
+        if top_i < 0 {
+            return top_i;
+        }
+        top = bitcast(u32, top_i);
+        view.top_pos = top;
+
+        let cur_ls_i: i32 = ed_line_start(tb, view.cur_pos);
+        if cur_ls_i < 0 {
+            return cur_ls_i;
+        }
+        let cur_ls: u32  = bitcast(u32, cur_ls_i);
+        let cur_col: u32 = view.cur_pos - cur_ls;
+
+        // Horizontal clamp: view_col <= cur_col < view_col + cols
+        if cur_col < view.view_col {
+            view.view_col = cur_col;
+        } else if cur_col - view.view_col >= view.cols {
+            view.view_col = (cur_col - view.cols) + 1;
+        }
+
+        // Vertical clamp
+        if cur_ls < top {
+            view.top_pos = cur_ls;
+            return bios::ERR_OK;
+        }
+
+        let scan: u32 = top;
+        let rem_rows: u32 = view.rows;
+        loop {
+            if scan == cur_ls {
+                return bios::ERR_OK;
+            }
+            rem_rows -= 1;
+            if rem_rows == 0 {
+                break;
+            }
+            let has_nl: u32 = 0;
+            let le_i: i32 = ed_line_end(tb, scan, &has_nl);
+            if le_i < 0 {
+                return le_i;
+            }
+            if has_nl == 0 {
+                break;
+            }
+            scan = bitcast(u32, le_i) + 1;
+        }
+
+        // Place cur_ls on the bottom visible row
+        let back: i32 = 0 - bitcast(i32, view.rows - 1);
+        let new_top_i: i32 = _ed_step_lines(tb, cur_ls, back);
+        if new_top_i < 0 {
+            return new_top_i;
+        }
+        view.top_pos = bitcast(u32, new_top_i);
+        return bios::ERR_OK;
+    }
+
+    @fn ed_view_restore(
+        view:     *EdView,
+        cur_pos:  u32,
+        top_pos:  u32,
+        view_col: u32,
+    ) -> i32 {
+        if view == null || view.tb == null {
+            return bios::ERR_INVALID_ARG;
+        }
+        let doc_len: u32 = tbuf::tbuf_len(view.tb);
+        let clamped: bool = false;
+        let cp: u32 = cur_pos;
+        let tp: u32 = top_pos;
+        if cp > doc_len {
+            cp = doc_len;
+            clamped = true;
+        }
+        if tp > doc_len {
+            tp = doc_len;
+            clamped = true;
+        }
+        let top_i: i32 = ed_line_start(view.tb, tp);
+        if top_i < 0 {
+            return top_i;
+        }
+        view.top_pos    = bitcast(u32, top_i);
+        view.view_col   = view_col;
+        view.sel_anchor = ED_SEL_NONE;
+
+        let rc: i32 = ed_view_set_cursor(view, cp);
+        if rc < 0 {
+            return rc;
+        }
+        if clamped {
+            return ed_view_ensure_visible(view);
+        }
+        return bios::ERR_OK;
+    }
+
+    @fn ed_view_move_left(view: *EdView) -> i32 {
+        if view.cur_pos == 0 {
+            view.desired_col = 0;
+            return bios::ERR_OK;
+        }
+        return ed_view_set_cursor(view, view.cur_pos - 1);
+    }
+
+    @fn ed_view_move_right(view: *EdView) -> i32 {
+        let next: u32 = view.cur_pos + 1;
+        if next == 0 {
+            next = view.cur_pos;
+        }
+        return ed_view_set_cursor(view, next);
+    }
+
+    @fn ed_view_move_home(view: *EdView) -> i32 {
+        let ls_i: i32 = ed_line_start(view.tb, view.cur_pos);
+        if ls_i < 0 {
+            return ls_i;
+        }
+        view.cur_pos     = bitcast(u32, ls_i);
+        view.desired_col = 0;
+        return bios::ERR_OK;
+    }
+
+    @fn ed_view_move_end(view: *EdView) -> i32 {
+        let le_i: i32 = ed_line_end(view.tb, view.cur_pos, null);
+        if le_i < 0 {
+            return le_i;
+        }
+        return ed_view_set_cursor(view, bitcast(u32, le_i));
+    }
+
+    @fn ed_view_move_lines(view: *EdView, delta: i32) -> i32 {
+        let cur_ls_i: i32 = ed_line_start(view.tb, view.cur_pos);
+        if cur_ls_i < 0 {
+            return cur_ls_i;
+        }
+        let tgt_ls_i: i32 = _ed_step_lines(view.tb, bitcast(u32, cur_ls_i), delta);
+        if tgt_ls_i < 0 {
+            return tgt_ls_i;
+        }
+        let tgt_ls: u32 = bitcast(u32, tgt_ls_i);
+        let tgt_le_i: i32 = ed_line_end(view.tb, tgt_ls, null);
+        if tgt_le_i < 0 {
+            return tgt_le_i;
+        }
+        let tgt_len: u32 = bitcast(u32, tgt_le_i) - tgt_ls;
+        let col: u32 = view.desired_col;
+        if col > tgt_len {
+            col = tgt_len;
+        }
+        view.cur_pos = tgt_ls + col;
+        return bios::ERR_OK;
+    }
+
+    @fn ed_view_scroll_lines(view: *EdView, delta: i32) -> i32 {
+        let new_top_i: i32 = _ed_step_lines(view.tb, view.top_pos, delta);
+        if new_top_i < 0 {
+            return new_top_i;
+        }
+        view.top_pos = bitcast(u32, new_top_i);
+        return bios::ERR_OK;
+    }
+
+    @fn ed_view_scroll_cols(view: *EdView, delta: i32) -> i32 {
+        let cur: u32 = view.view_col;
+        if delta >= 0 {
+            let next: u32 = cur + bitcast(u32, delta);
+            if next < cur {
+                next = 0xFFFF_FFFF;
+            }
+            view.view_col = next;
+        } else {
+            let mag: u32 = 0 - bitcast(u32, delta);
+            if cur <= mag {
+                view.view_col = 0;
+            } else {
+                view.view_col = cur - mag;
+            }
+        }
+        return bios::ERR_OK;
+    }
+
+    // Computes cursor screen coordinates (row, col). Returns 1 if visible,
+    // 0 if scrolled off-screen, or < 0 on error.
+    @fn ed_view_cursor_screen(
+        view:    *EdView,
+        out_row: *u32,
+        out_col: *u32,
+    ) -> i32 {
+        if out_row != null {
+            *out_row = 0;
+        }
+        if out_col != null {
+            *out_col = 0;
+        }
+        let cur_ls_i: i32 = ed_line_start(view.tb, view.cur_pos);
+        if cur_ls_i < 0 {
+            return cur_ls_i;
+        }
+        let cur_ls: u32 = bitcast(u32, cur_ls_i);
+        if cur_ls < view.top_pos {
+            return 0;
+        }
+        let cur_col: u32 = view.cur_pos - cur_ls;
+        if cur_col < view.view_col {
+            return 0;
+        }
+        let scol: u32 = cur_col - view.view_col;
+        if scol >= view.cols {
+            return 0;
+        }
+
+        let scan: u32 = view.top_pos;
+        let row: u32 = 0;
+        loop {
+            if scan == cur_ls {
+                if out_row != null {
+                    *out_row = row;
+                }
+                if out_col != null {
+                    *out_col = scol;
+                }
+                return 1;
+            }
+            row += 1;
+            if row >= view.rows {
+                return 0;
+            }
+            let has_nl: u32 = 0;
+            let le_i: i32 = ed_line_end(view.tb, scan, &has_nl);
+            if le_i < 0 {
+                return le_i;
+            }
+            if has_nl == 0 {
+                return 0;
+            }
+            scan = bitcast(u32, le_i) + 1;
+        }
+    }
+
+    // Renders one logical line into `out[0..cols-1]` (or dry-runs if `out == null`).
+    // Returns `next_line_start` (>= 0) or < 0, and sets `*out_has_next` (0/1).
+    @fn ed_view_render_row(
+        tb:           *tbuf::TextBuf,
+        line_start:   u32,
+        view_col:     u32,
+        cols:         u32,
+        out:          *u8,
+        out_has_next: *u32,
+    ) -> i32 {
+        if out_has_next != null {
+            *out_has_next = 0;
+        }
+        let has_nl: u32 = 0;
+        let le_i: i32 = ed_line_end(tb, line_start, &has_nl);
+        if le_i < 0 {
+            return le_i;
+        }
+        let line_end: u32 = bitcast(u32, le_i);
+
+        if out != null {
+            let line_len: u32 = line_end - line_start;
+            let vis_pos: u32 = line_start;
+            let vis_len: u32 = 0;
+            if view_col < line_len {
+                vis_pos = line_start + view_col;
+                vis_len = line_len - view_col;
+                if vis_len > cols {
+                    vis_len = cols;
+                }
+            }
+
+            let dst_idx: u32 = 0;
+            let rem: u32 = vis_len;
+            while rem > 0 {
+                let chunk_ptr: *u8 = null;
+                let n: i32 = tbuf::tbuf_peek_chunk(tb, vis_pos, &chunk_ptr);
+                if n < 0 {
+                    return n;
+                }
+                if n == 0 {
+                    break;
+                }
+                let nu: u32 = bitcast(u32, n);
+                if nu > rem {
+                    nu = rem;
+                }
+                for let i: u32 = 0; i < nu; i += 1 {
+                    let b: u8 = chunk_ptr[i];
+                    if b < 0x20 {
+                        if b == '\t' {
+                            b = ED_GLYPH_TAB;
+                        } else if b == '\r' {
+                            b = ED_GLYPH_CR;
+                        } else {
+                            b = ED_GLYPH_NONPRINT;
+                        }
+                    } else if b > 0x7E {
+                        b = ED_GLYPH_NONPRINT;
+                    }
+                    out[dst_idx] = b;
+                    dst_idx += 1;
+                }
+                vis_pos += nu;
+                rem -= nu;
+            }
+
+            while dst_idx < cols {
+                out[dst_idx] = ' ';
+                dst_idx += 1;
+            }
+        }
+
+        if out_has_next != null {
+            *out_has_next = has_nl;
+        }
+        return bitcast(i32, line_end + has_nl);
+    }
+
+    @fn ed_view_sel_clear(view: *EdView) {
+        view.sel_anchor = ED_SEL_NONE;
+    }
+
+    @fn ed_view_sel_begin(view: *EdView) {
+        if view.sel_anchor == ED_SEL_NONE {
+            view.sel_anchor = view.cur_pos;
+        }
+    }
+
+    @fn ed_view_sel_range(view: *EdView, out_start: *u32, out_end: *u32) -> u32 {
+        if out_start != null {
+            *out_start = 0;
+        }
+        if out_end != null {
+            *out_end = 0;
+        }
+        let anc: u32 = view.sel_anchor;
+        let cur: u32 = view.cur_pos;
+        if anc == ED_SEL_NONE || anc == cur {
+            return 0;
+        }
+        if anc < cur {
+            if out_start != null { *out_start = anc; }
+            if out_end != null   { *out_end   = cur; }
+        } else {
+            if out_start != null { *out_start = cur; }
+            if out_end != null   { *out_end   = anc; }
+        }
+        return 1;
+    }
+
+    @fn ed_view_render_row_sel(
+        view:         *EdView,
+        line_start:   u32,
+        out_chars:    *u8,
+        out_attr:     *u8,
+        out_has_next: *u32,
+    ) -> i32 {
+        let has_next: u32 = 0;
+        let next_i: i32 = ed_view_render_row(
+            view.tb,
+            line_start,
+            view.view_col,
+            view.cols,
+            out_chars,
+            &has_next,
+        );
+        if next_i < 0 {
+            if out_has_next != null {
+                *out_has_next = 0;
+            }
+            return next_i;
+        }
+        let next_line: u32 = bitcast(u32, next_i);
+
+        if out_attr != null {
+            let sel_start: u32 = 0;
+            let sel_end: u32   = 0;
+            let has_sel: u32 = ed_view_sel_range(view, &sel_start, &sel_end);
+            let cols: u32 = view.cols;
+            if has_sel == 0 {
+                for let c: u32 = 0; c < cols; c += 1 {
+                    out_attr[c] = dev::TEXT_ATTR_NORMAL;
+                }
+            } else {
+                let bpos: u32 = line_start + view.view_col;
+                for let c: u32 = 0; c < cols; c += 1 {
+                    let attr: u8 = dev::TEXT_ATTR_NORMAL;
+                    if bpos < next_line && bpos >= sel_start && bpos < sel_end {
+                        attr = dev::TEXT_ATTR_REVERSE;
+                    }
+                    out_attr[c] = attr;
+                    bpos += 1;
+                }
+            }
+        }
+
+        if out_has_next != null {
+            *out_has_next = has_next;
+        }
+        return next_i;
+    }
+
+    @fn _ed_match_at(
+        tb:      *tbuf::TextBuf,
+        pos:     u32,
+        pat:     *u8,
+        pat_len: u32,
+        ci:      u32,
+    ) -> i32 {
+        let p: u32 = pos;
+        let pat_idx: u32 = 0;
+        let rem: u32 = pat_len;
+        while rem > 0 {
+            let chunk_ptr: *u8 = null;
+            let n: i32 = tbuf::tbuf_peek_chunk(tb, p, &chunk_ptr);
+            if n < 0 {
+                return n;
+            }
+            if n == 0 {
+                return 0;
+            }
+            let nu: u32 = bitcast(u32, n);
+            if nu > rem {
+                nu = rem;
+            }
+            for let i: u32 = 0; i < nu; i += 1 {
+                let a: u8 = chunk_ptr[i];
+                let b: u8 = pat[pat_idx + i];
+                if a != b {
+                    if ci == 0 {
+                        return 0;
+                    }
+                    if _fold_ascii_lower(a) != _fold_ascii_lower(b) {
+                        return 0;
+                    }
+                }
+            }
+            p += nu;
+            pat_idx += nu;
+            rem -= nu;
+        }
+        return 1;
+    }
+
+    @fn ed_find_forward(
+        tb:        *tbuf::TextBuf,
+        start_pos: u32,
+        pat:       *u8,
+        pat_len:   u32,
+        ci:        u32,
+    ) -> i32 {
+        if pat == null || pat_len == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        let doc_len: u32 = tbuf::tbuf_len(tb);
+        if doc_len < pat_len {
+            return bios::ERR_EMPTY;
+        }
+        let last_start: u32 = doc_len - pat_len;
+        let pos: u32 = start_pos;
+        if pos > last_start {
+            return bios::ERR_EMPTY;
+        }
+
+        let first: u8 = pat[0];
+        if ci != 0 {
+            first = _fold_ascii_lower(first);
+        }
+
+        while pos <= last_start {
+            let chunk_ptr: *u8 = null;
+            let n: i32 = tbuf::tbuf_peek_chunk(tb, pos, &chunk_ptr);
+            if n < 0 {
+                return n;
+            }
+            if n == 0 {
+                return bios::ERR_EMPTY;
+            }
+            let nu: u32 = bitcast(u32, n);
+            let max_scan: u32 = (last_start - pos) + 1;
+            if nu > max_scan {
+                nu = max_scan;
+            }
+
+            let found_cand: bool = false;
+            for let i: u32 = 0; i < nu; i += 1 {
+                let c: u8 = chunk_ptr[i];
+                if ci != 0 {
+                    c = _fold_ascii_lower(c);
+                }
+                if c == first {
+                    let cand: u32 = pos + i;
+                    if pat_len == 1 {
+                        return bitcast(i32, cand);
+                    }
+                    let m: i32 = _ed_match_at(tb, cand, pat, pat_len, ci);
+                    if m < 0 {
+                        return m;
+                    }
+                    if m != 0 {
+                        return bitcast(i32, cand);
+                    }
+                    pos = cand + 1;
+                    found_cand = true;
+                    break;
+                }
+            }
+            if !found_cand {
+                pos += nu;
+            }
+        }
+        return bios::ERR_EMPTY;
+    }
+
+    @fn ed_find_backward(
+        tb:      *tbuf::TextBuf,
+        max_pos: u32,
+        pat:     *u8,
+        pat_len: u32,
+        ci:      u32,
+    ) -> i32 {
+        if pat == null || pat_len == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        let doc_len: u32 = tbuf::tbuf_len(tb);
+        if doc_len < pat_len {
+            return bios::ERR_EMPTY;
+        }
+        let pos: u32 = max_pos;
+        let last_start: u32 = doc_len - pat_len;
+        if pos > last_start {
+            pos = last_start;
+        }
+
+        let first: u8 = pat[0];
+        if ci != 0 {
+            first = _fold_ascii_lower(first);
+        }
+
+        loop {
+            let b_i: i32 = tbuf::tbuf_byte_at(tb, pos);
+            if b_i < 0 {
+                return b_i;
+            }
+            let c: u8 = trunc(u8, bitcast(u32, b_i));
+            if ci != 0 {
+                c = _fold_ascii_lower(c);
+            }
+            if c == first {
+                if pat_len == 1 {
+                    return bitcast(i32, pos);
+                }
+                let m: i32 = _ed_match_at(tb, pos, pat, pat_len, ci);
+                if m < 0 {
+                    return m;
+                }
+                if m != 0 {
+                    return bitcast(i32, pos);
+                }
+            }
+            if pos == 0 {
+                return bios::ERR_EMPTY;
+            }
+            pos -= 1;
+        }
+    }
+}
+
+@use code::*

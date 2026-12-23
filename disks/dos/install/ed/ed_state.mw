@@ -1,0 +1,220 @@
+// ============================================================================
+// Oasis32 `ed` Text Editor — Pure LRU View-State Cache (`ed_state.mw`)
+// ============================================================================
+// Hardware-free `@at ?` Midway Plus module (zero BIOS, DOS, OAFS, or VRAM
+// dependencies; zero `.bss` state). Manages the in-memory / on-disk fixed-
+// format LRU table for `/tmp/ed_state`.
+//
+// Mirrors `disks/dos/install/ed/ed_state.h` and `ed_state.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+path @import "path/path.mw"
+
+@const ED_STATE_MAGIC       = 0x5453_4445   // ASCII "EDST" little-endian
+@const ED_STATE_VERSION     = 1
+@const ED_STATE_MAX_ENTRIES = 16
+
+@struct EdStateEntry {
+    cur_pos:  u32,                      // logical byte offset of cursor
+    top_pos:  u32,                      // byte offset of top visible line
+    view_col: u32,                      // horizontal scroll offset
+    path:     [u8; path::PATH_BUF_SIZE], // NUL-terminated canonical path
+}
+@assert @sizeof(EdStateEntry) == 268, "EdStateEntry must be 268 bytes"
+
+@struct EdStateTable {
+    magic:    u32,                      // must be ED_STATE_MAGIC ("EDST")
+    version:  u32,                      // format version (ED_STATE_VERSION)
+    count:    u32,                      // active entries (0..ED_STATE_MAX_ENTRIES)
+    reserved: u32,                      // must be 0
+    entries:  [EdStateEntry; ED_STATE_MAX_ENTRIES],
+}
+@assert @sizeof(EdStateTable) == 16 + ED_STATE_MAX_ENTRIES * 268, "EdStateTable must be 4304 bytes"
+
+// Output struct for `ed_state_get`
+@struct EdStatePos {
+    cur_pos:  u32,
+    top_pos:  u32,
+    view_col: u32,
+}
+
+code @at ? @align 4 {
+    @fn _path_eq(a: *u8, b: *u8) -> bool {
+        let i: u32 = 0;
+        loop {
+            let ca: u8 = a[i];
+            let cb: u8 = b[i];
+            if ca != cb {
+                return false;
+            }
+            if ca == 0 {
+                return true;
+            }
+            i += 1;
+        }
+    }
+
+    @fn ed_state_init(table: *EdStateTable) {
+        if table == null {
+            return;
+        }
+        table.magic    = ED_STATE_MAGIC;
+        table.version  = ED_STATE_VERSION;
+        table.count    = 0;
+        table.reserved = 0;
+    }
+
+    @fn ed_state_serialized_size(table: *EdStateTable) -> u32 {
+        if table == null {
+            return 0;
+        }
+        let cnt: u32 = table.count;
+        if cnt > ED_STATE_MAX_ENTRIES {
+            cnt = ED_STATE_MAX_ENTRIES;
+        }
+        return offsetof(EdStateTable, entries) + cnt * sizeof(EdStateEntry);
+    }
+
+    @fn ed_state_validate(table: *EdStateTable, bytes_read: u32) -> i32 {
+        let hdr_sz: u32 = offsetof(EdStateTable, entries);
+        if table == null || bytes_read < hdr_sz {
+            return bios::ERR_INVALID_ARG;
+        }
+        if table.magic != ED_STATE_MAGIC || table.version != ED_STATE_VERSION {
+            return bios::ERR_INVALID_ARG;
+        }
+        let cnt: u32 = table.count;
+        if cnt > ED_STATE_MAX_ENTRIES {
+            return bios::ERR_INVALID_ARG;
+        }
+        if bytes_read != hdr_sz + cnt * sizeof(EdStateEntry) {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Validate each entry's path: non-empty and NUL-terminated in PATH_BUF_SIZE
+        for let i: u32 = 0; i < cnt; i += 1 {
+            if table.entries[i].path[0] == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            let found_nul: bool = false;
+            for let j: u32 = 1; j < path::PATH_BUF_SIZE; j += 1 {
+                if table.entries[i].path[j] == 0 {
+                    found_nul = true;
+                    break;
+                }
+            }
+            if !found_nul {
+                return bios::ERR_INVALID_ARG;
+            }
+        }
+        return bios::ERR_OK;
+    }
+
+    // Looks up `path_cstr` in `table`. Returns 1 on hit (populating `out_pos`
+    // if non-null), or 0 on miss (zeroing `out_pos` if non-null).
+    @fn ed_state_get(
+        table:     *EdStateTable,
+        path_cstr: *u8,
+        out_pos:   *EdStatePos,
+    ) -> u32 {
+        if out_pos != null {
+            out_pos.cur_pos  = 0;
+            out_pos.top_pos  = 0;
+            out_pos.view_col = 0;
+        }
+        if table == null || path_cstr == null || path_cstr[0] == 0 {
+            return 0;
+        }
+        let cnt: u32 = table.count;
+        if cnt > ED_STATE_MAX_ENTRIES {
+            cnt = ED_STATE_MAX_ENTRIES;
+        }
+        for let i: u32 = 0; i < cnt; i += 1 {
+            if _path_eq(&table.entries[i].path[0], path_cstr) {
+                if out_pos != null {
+                    out_pos.cur_pos  = table.entries[i].cur_pos;
+                    out_pos.top_pos  = table.entries[i].top_pos;
+                    out_pos.view_col = table.entries[i].view_col;
+                }
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    // Inserts or updates `path_cstr` as MRU (index 0), shifting older entries
+    // down and evicting the LRU entry when full.
+    @fn ed_state_put(
+        table:     *EdStateTable,
+        path_cstr: *u8,
+        cur_pos:   u32,
+        top_pos:   u32,
+        view_col:  u32,
+    ) -> i32 {
+        if table == null || path_cstr == null || path_cstr[0] == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Validate path length <= PATH_MAX (255) before mutating table
+        let plen: u32 = 0;
+        while plen < path::PATH_BUF_SIZE {
+            if path_cstr[plen] == 0 {
+                break;
+            }
+            plen += 1;
+        }
+        if plen >= path::PATH_BUF_SIZE {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let cnt: u32 = table.count;
+        if cnt > ED_STATE_MAX_ENTRIES {
+            cnt = ED_STATE_MAX_ENTRIES;
+        }
+
+        // Search for existing entry
+        let dst_idx: u32 = cnt;
+        let found: bool = false;
+        for let i: u32 = 0; i < cnt; i += 1 {
+            if _path_eq(&table.entries[i].path[0], path_cstr) {
+                dst_idx = i;
+                found = true;
+                break;
+            }
+        }
+
+        if !found {
+            if cnt < ED_STATE_MAX_ENTRIES {
+                dst_idx = cnt;
+                table.count = cnt + 1;
+            } else {
+                dst_idx = ED_STATE_MAX_ENTRIES - 1;
+            }
+        }
+
+        // Shift entries [0..dst_idx-1] down to [1..dst_idx]
+        while dst_idx > 0 {
+            let dst_w: *u32 = bitcast(*u32, &table.entries[dst_idx]);
+            let src_w: *u32 = bitcast(*u32, &table.entries[dst_idx - 1]);
+            for let w: u32 = 0; w < sizeof(EdStateEntry) / 4; w += 1 {
+                dst_w[w] = src_w[w];
+            }
+            dst_idx -= 1;
+        }
+
+        // Write new/updated entry into entries[0]
+        table.entries[0].cur_pos  = cur_pos;
+        table.entries[0].top_pos  = top_pos;
+        table.entries[0].view_col = view_col;
+        for let i: u32 = 0; i < plen; i += 1 {
+            table.entries[0].path[i] = path_cstr[i];
+        }
+        for let i: u32 = plen; i < path::PATH_BUF_SIZE; i += 1 {
+            table.entries[0].path[i] = 0;
+        }
+        return bios::ERR_OK;
+    }
+}
+
+@use code::*

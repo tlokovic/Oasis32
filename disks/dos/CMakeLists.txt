@@ -149,10 +149,10 @@ if (OASIS32_HAS_MIDWAY)
         "/dos/bin/cp|${CMAKE_CURRENT_BINARY_DIR}/install/cp/mw_cp.oasis32-exe"
         "/dos/bin/df|${CMAKE_CURRENT_BINARY_DIR}/install/df/mw_df.oasis32-exe"
         "/dos/bin/dl|${CMAKE_CURRENT_BINARY_DIR}/install/dl/mw_dl.oasis32-exe"
-        "/dos/bin/ed|$<TARGET_FILE_DIR:ed-oasis32-exe>/ed.oasis32-exe"
+        "/dos/bin/ed|${CMAKE_CURRENT_BINARY_DIR}/install/ed/mw_ed.oasis32-exe"
         "/dos/bin/er|${CMAKE_CURRENT_BINARY_DIR}/install/er/mw_er.oasis32-exe"
         "/dos/bin/font|${CMAKE_CURRENT_BINARY_DIR}/install/font/mw_font.oasis32-exe"
-        "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
+        "/dos/bin/fontedit|${CMAKE_CURRENT_BINARY_DIR}/install/fontedit/mw_fontedit.oasis32-exe"
         "/dos/bin/help|${CMAKE_CURRENT_BINARY_DIR}/install/help/mw_help.oasis32-exe"
         "/dos/bin/ls|${CMAKE_CURRENT_BINARY_DIR}/install/ls/mw_ls.oasis32-exe"
         "/dos/bin/mkdir|${CMAKE_CURRENT_BINARY_DIR}/install/mkdir/mw_mkdir.oasis32-exe"
@@ -173,10 +173,10 @@ if (OASIS32_HAS_MIDWAY)
         mw_cp-oasis32-exe
         mw_df-oasis32-exe
         mw_dl-oasis32-exe
-        ed-oasis32-exe
+        mw_ed-oasis32-exe
         mw_er-oasis32-exe
         mw_font-oasis32-exe
-        fontedit-oasis32-exe
+        mw_fontedit-oasis32-exe
         mw_help-oasis32-exe
         mw_ls-oasis32-exe
         mw_mkdir-oasis32-exe
