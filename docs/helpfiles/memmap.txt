@@ -275,9 +275,9 @@ Programs that also use `lib/heap` (`help heap-api`) and `lib/stack`
   heap  @at ..(dos::memmap::tpa::end - STACK_BUDGET) @align 4 {}
   stack @at ..dos::memmap::tpa::end {}
 
-Startup zeroes `[memmap::bss::start, memmap::bss::end)` (word loop; requires
-the trailing `@align 4` in `bss`) and, if opted in, calls
-`stk::set_bounds(memmap::stack::start, memmap::stack::end)` and
+If needed, the program should zero `[memmap::bss::start, memmap::bss::end)` on
+startup with a word loop (requiring the trailing `@align 4` in `bss`) and, if
+opted in, call `stk::set_bounds(memmap::stack::start, memmap::stack::end)` and
 `heap::init(memmap::heap::start, memmap::heap::end)`. Because only
 `memmap::app` is displaced into `exe`, `bss`, `heap`, and `stack` emit zero
 bytes while still enforcing compile-time overflow checks.
