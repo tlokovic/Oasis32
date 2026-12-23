@@ -53,7 +53,7 @@ du   @import "dos/dos_util.mw"
 @const OAFS_BLK_OFF_BYTES_USED  = @offsetof(oafs::OafsBlkHdr, bytes_used)
 @const OAFS_BLK_OFF_DATA        = oafs::OAFS_BLOCK_HEADER_SIZE
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     @static dos_saved_os_sp: u32
     @align 4
@@ -319,13 +319,13 @@ tramp @at DOS_TRAMP_BASE {
 @assert tramp::end <= DOS_TRAMP_SECTOR_BUF, "VRAM trampoline overlaps DOS_TRAMP_SECTOR_BUF"
 
 // Storage image of `tramp` inside resident DOS (`@place launch::tramp_img`)
-tramp_img @at ? {
+tramp_img @at ? @align 4 {
     @align 4
     @displace tramp
     @align 4
 }
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal: dos_fence_i()
     //   Synchronizes instruction fetch after writing code to User SRAM.

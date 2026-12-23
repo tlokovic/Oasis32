@@ -37,7 +37,7 @@
 @const STATE_OFF_S3 = 12
 @const STATE_SIZE   = 16
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // seed(st: *RandState, seed32: u32)
     //

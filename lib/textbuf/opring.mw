@@ -93,7 +93,7 @@ bios @import "bios.mw"
 
 @assert @sizeof(OpRing) == 24, "OpRing must be 24 bytes"
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal Modular Offset Helpers (precondition: off < cap, delta <= cap)
     // ========================================================================

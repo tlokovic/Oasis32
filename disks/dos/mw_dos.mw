@@ -37,7 +37,7 @@ lch  @import "launch.mw"
 cmd  @import "cmd.mw"
 sys  @import "syscall.mw"
 
-main_bss @at ? {
+main_bss @at ? @align 4 {
     @align 4
     @static dos_cmd_submit_buf: [u8; defs::DOS_CMD_BUF_SIZE]
 }
@@ -128,50 +128,30 @@ main @at ? {
 // ============================================================================
 app @at bios::user_ram::start {
     @place main
-    @align 4
     @place bsys::code
-    @align 4
     @place str::code
-    @align 4
     @place path::code
-    @align 4
     @place oafs::code
-    @align 4
     @place du::core
-    @align 4
     @place con::code
-    @align 4
     @place pr::code
-    @align 4
     @place ui::code
-    @align 4
     @place dsk::code
-    @align 4
     @place lch::code
-    @align 4
     @place lch::tramp_img
-    @align 4
     @place cmd::code
-    @align 4
     @place sys::code
     @align 4
 }
 
 // Virtual BSS region immediately following emitted payload (zeroed at startup)
 ram_bss @at app::end {
-    @align 4
     @place main_bss
-    @align 4
     @place con::bss
-    @align 4
     @place pr::bss
-    @align 4
     @place ui::bss
-    @align 4
     @place dsk::bss
-    @align 4
     @place lch::bss
-    @align 4
     @place sys::bss
     @align 4
 }

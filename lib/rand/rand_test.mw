@@ -20,7 +20,7 @@
 th   @import "test_harness/src/test_harness.mw"
 rand @import "rand/rand.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     rng_test_st1 {
         @inst th::guarded_buf(rand::STATE_SIZE)
     }
@@ -29,7 +29,7 @@ bss @at ? {
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     @fn run() {
         let st1_raw: *u8 = bitcast(*u8, bss::rng_test_st1::data);
         let st2_raw: *u8 = bitcast(*u8, bss::rng_test_st2::data);

@@ -239,77 +239,41 @@ main @at ? {
 // Emitted boot payload (code + rodata)
 app @at bios::user_ram::start {
     @place main
-    @align 4
     @place th::code
-    @align 4
     @place sink::code
-    @align 4
     @place sd_csd::code
-    @align 4
     @place sd_csd_test::code
-    @align 4
     @place rand::code
-    @align 4
     @place rand_test::code
-    @align 4
     @place strings::code
-    @align 4
     @place strings_test::code
-    @align 4
     @place path::code
-    @align 4
     @place path_test::code
-    @align 4
     @place font::code
-    @align 4
     @place font_test::code
-    @align 4
     @place pack::code
-    @align 4
     @place pack_test::code
-    @align 4
     @place draw::code
-    @align 4
     @place draw_test::code
-    @align 4
     @place gapbuf::code
-    @align 4
     @place gapbuf_test::code
-    @align 4
     @place opring::code
-    @align 4
     @place opring_test::code
-    @align 4
     @place textbuf::code
-    @align 4
     @place tbuf_test::code
-    @align 4
     @place glob_match::code
-    @align 4
     @place glob_test::code
-    @align 4
     @place oafs::code
-    @align 4
     @place oafs::extra
-    @align 4
     @place oafs_ut::code
-    @align 4
     @place dos_util::core
-    @align 4
     @place dos_util::code
-    @align 4
     @place dos_util_ut::code
-    @align 4
     @place glob_walk::code
-    @align 4
     @place oafs_sd_test::code
-    @align 4
     @place glob_sd_test::code
-    @align 4
     @place dos_tools_b::code
-    @align 4
     @place dos_tools_m::code
-    @align 4
     @place dos_tools_test::code
     @align 4
 }
@@ -318,37 +282,21 @@ app @at bios::user_ram::start {
 ram_bss @at app::end..bios::user_ram::end {
     @align 4
     lba0_sector: @fill dev::DISK_SECTOR_SIZE, 0
-    @align 4
     @place th::bss
-    @align 4
     @place sd_csd_test::bss
-    @align 4
     @place rand_test::bss
-    @align 4
     @place strings_test::bss
-    @align 4
     @place path_test::bss
-    @align 4
     @place font_test::bss
-    @align 4
     @place pack_test::bss
-    @align 4
     @place draw_test::bss
-    @align 4
     @place gapbuf_test::bss
-    @align 4
     @place opring_test::bss
-    @align 4
     @place tbuf_test::bss
-    @align 4
     @place oafs_ut::bss
-    @align 4
     @place dos_util_ut::bss
-    @align 4
     @place oafs_sd_test::bss
-    @align 4
     @place glob_sd_test::bss
-    @align 4
     @place dos_tools_test::bss
     @align 4
 }

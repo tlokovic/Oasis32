@@ -38,7 +38,7 @@ opring @import "textbuf/opring.mw"
 
 @assert @sizeof(TextBuf) == 40, "TextBuf must be 40 bytes"
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal Helper: _tbuf_do_push_fixed(r, op, pos, val)
     //

@@ -20,7 +20,7 @@ pins @import "hw/oasis32_pins.mw"
 @use regs::*
 @use pins::*
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // leds_init(): Configure GP26 (Red), GP27 (Green), GP28 (Blue) as SIO outputs
     // ------------------------------------------------------------------------

@@ -16,7 +16,7 @@
 th   @import "test_harness/src/test_harness.mw"
 glob @import "glob/glob_match.mw"
 
-code @at ? {
+code @at ? @align 4 {
     // High-bit byte vectors (0x80..0xFF) to verify unsigned byte comparisons
     @static str_gt_pat_hi: [u8; 4] = [0x80, '*', 0xFF, 0x00]
     @static str_gt_hi_ok:  [u8; 4] = [0x80, 0xAA, 0xFF, 0x00]

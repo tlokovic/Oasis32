@@ -27,7 +27,7 @@ tb   @import "textbuf/textbuf.mw"
 @const TB_TEXT_CAP = 128
 @const TB_HIST_CAP = 256
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     tb_ctx: @fill tb::TBUF_SIZE, 0
 
@@ -42,7 +42,7 @@ bss @at ? {
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     @fn assert_ptr_null(p: *u8, label: *u8) {
         if p != null {
             th::test_fail(label, ptr_to_u32(p), 0);

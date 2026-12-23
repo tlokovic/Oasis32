@@ -37,7 +37,7 @@ boot_entry @at ? {
 }
 
 // Minimum viable RP2350 RISC-V IMAGE_DEF (rp2350-datasheet.pdf Table 504)
-picobin_block @at ? {
+picobin_block @at ? @align 4 {
     picobin_image_def:
         @u32 PICOBIN_MARKER_START
         @u32 PICOBIN_IMAGE_TYPE_RISCV
@@ -46,7 +46,7 @@ picobin_block @at ? {
         @u32 PICOBIN_MARKER_END
 }
 
-code @at ? {
+code @at ? @align 4 {
     bios_boot_init: {
         // 1. Bring up 12 MHz XOSC -> 126.000 MHz PLL_SYS (clk_sys, clk_peri, clk_hstx)
         call    clocks::clocks_init_126mhz

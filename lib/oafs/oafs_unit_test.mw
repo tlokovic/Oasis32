@@ -15,13 +15,13 @@
 th   @import "test_harness/src/test_harness.mw"
 oafs @import "oafs/oafs.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     oafs_ut_entry {
         @inst th::guarded_buf(oafs::OAFS_ENTRY_SIZE)
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     @fn run() {
         let entry_raw: *u8 = bitcast(*u8, bss::oafs_ut_entry::data);
         let entry: *oafs::OafsEntry = bitcast(*oafs::OafsEntry, entry_raw);

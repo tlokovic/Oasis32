@@ -32,7 +32,7 @@ opr  @import "textbuf/opring.mw"
 @const OR_TEST_CAP = 48
 @const OR_BIG_CAP  = 300
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     or_ctx: @fill opr::OPRING_SIZE, 0
     or_slab {
@@ -46,7 +46,7 @@ bss @at ? {
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     @fn run() {
         let r: *opr::OpRing = bitcast(*opr::OpRing, bss::or_ctx);
         let slab: *u8 = bitcast(*u8, bss::or_slab::data);

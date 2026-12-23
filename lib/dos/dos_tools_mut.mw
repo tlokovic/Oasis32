@@ -31,7 +31,7 @@ dos_util   @import "dos/dos_util.mw"
 @const CP_ERR_IS_DIR  = -100
 @const CP_ERR_NOT_DIR = -101
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal Helper: _rm_delete_tree(disk, dir_handle, depth, yield_fn)
     //                  -> bios::ERR_OK or < 0

@@ -147,31 +147,22 @@ def _generate_wrapper(suite: SuiteSpec, oasis_root: Path) -> str:
     lines.append("        la a0, suite::run")
     lines.append("        la a1, th::test_init_sink")
     lines.append("        j  sink::host_run")
-    lines.append("    @align 4")
     lines.append("    @place th::code")
-    lines.append("    @align 4")
     lines.append("    @place sink::code")
     extra_by_dep: dict[str, list[str]] = {}
     for dep_rel, scope_name in suite.dep_extra_code:
         extra_by_dep.setdefault(dep_rel, []).append(scope_name)
     for dep_rel, alias, _ in dep_aliases:
         for scope_name in extra_by_dep.get(dep_rel, ()):
-            lines.append("    @align 4")
             lines.append(f"    @place {alias}::{scope_name}")
-        lines.append("    @align 4")
         lines.append(f"    @place {alias}::code")
-    lines.append("    @align 4")
     lines.append("    @place suite::code")
-    lines.append("    @align 4")
     lines.append("    @place th::bss")
-    lines.append("    @align 4")
     lines.append("    @place sink::bss")
     for _, alias, has_dep_bss in dep_aliases:
         if has_dep_bss:
-            lines.append("    @align 4")
             lines.append(f"    @place {alias}::bss")
     if suite.has_bss:
-        lines.append("    @align 4")
         lines.append("    @place suite::bss")
     lines.append("    @align 4")
     lines.append("}")

@@ -21,13 +21,13 @@
 th     @import "test_harness/src/test_harness.mw"
 sd_csd @import "sd_csd.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     ut_buf {
         @inst th::guarded_buf(20)
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     run:
         addi    sp, sp, -16
         sw      ra, 12(sp)

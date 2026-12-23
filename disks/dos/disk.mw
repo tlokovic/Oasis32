@@ -29,7 +29,7 @@ path @import "path/path.mw"
 str  @import "strings/strings.mw"
 du   @import "dos/dos_util.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     @static dos_oafs_disk:      oafs::OafsDisk
     @align 4
@@ -44,7 +44,7 @@ bss @at ? {
     @static dos_fs_leaf_buf:    [u8; path::PATH_COMPONENT_BUF_SIZE]
 }
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Public: dos_cwd_reset_root()
     //   Sets `dos_cwd_buf` to "/".

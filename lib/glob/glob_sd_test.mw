@@ -25,7 +25,7 @@ gw   @import "glob/glob_walk.mw"
 @const GLOB_TEST_SUPER_LBA = 2048
 @const GLOB_TEST_SECTORS   = 128
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     @static g_disk:    oafs::OafsDisk
     @static g_root:    oafs::OafsFile
@@ -39,7 +39,7 @@ bss @at ? {
     g_out { @inst th::guarded_buf(path::PATH_BUF_SIZE) }
 }
 
-code @at ? {
+code @at ? @align 4 {
     @fn assert_nez_u32(val: u32, label: *u8) {
         if val == 0 {
             th::test_fail(label, 0, 1);

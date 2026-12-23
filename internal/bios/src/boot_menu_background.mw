@@ -9,7 +9,7 @@
 // by `internal/bios/src/main.mw`).
 // ============================================================================
 
-rodata @at ? {
+rodata @at ? @align 4 {
     @align 4
     bios_boot_menu_bg_fb:
         @incbin "boot_menu_background.bin"

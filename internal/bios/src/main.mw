@@ -59,7 +59,7 @@ bootloader @import "bootloader.mw"
 @const BOOT_SPLASH_BORDER_RIGHT   = 0xF8        // LSB-left x = 635..639 (bits 3..7)
 @const BOOT_SPLASH_MSG_CLEAR_COLS = 78 - BOOT_SPLASH_MSG_COL
 
-code @at ? {
+code @at ? @align 4 {
     @fn bios_main() {
         // 1. Startup screen: display embedded 640x480 boot menu background with
         //    5 px white border, record start time, play startup tune, and overlap

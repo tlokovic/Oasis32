@@ -19,13 +19,13 @@ bios @import "bios.mw"
 th   @import "test_harness/src/test_harness.mw"
 str  @import "strings/strings.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     stest_buf {
         @inst th::guarded_buf(64)
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     // Non-ASCII / special-byte test vectors
     @static str_s_bounds:  [u8; 7]  = [0x40, 0x5B, 0x60, 0x7B, 0x80, 0xFF, 0x00]
     @static str_s_exp_cde: [u8; 11] = [

@@ -18,7 +18,7 @@
 th   @import "test_harness/src/test_harness.mw"
 pack @import "pack/pack.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     pack_ut_hdr {
         @inst th::guarded_buf(pack::PACK_HEADER_SIZE)
     }
@@ -30,7 +30,7 @@ bss @at ? {
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     @fn run() {
         // --------------------------------------------------------------------
         // 1. pack_crc32_update (empty, standard vector "123456789", incremental)

@@ -16,13 +16,13 @@
 
 @const HOST_OUT_BUF_MAX = 4092
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     out_buf_ptr: @fill 4, 0
     host_frame:  @fill 56, 0         // 14 words: ra, sp, s0..s11
 }
 
-code @at ? {
+code @at ? @align 4 {
     // host_run(a0 = suite_fn, a1 = init_sink_fn) — entered via tail jump `j`
     host_run:
         la      t0, bss::out_buf_ptr

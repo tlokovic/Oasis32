@@ -48,7 +48,7 @@ str  @import "strings/strings.mw"
     name_buf:  [u8; oafs::OAFS_NAME_BUF_SIZE],
 }
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal: dos_argv_ptr(idx) -> &tpa_argv_buf[idx * 128]
     // ========================================================================

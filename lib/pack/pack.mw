@@ -93,7 +93,7 @@
 @assert @sizeof(PackHeader) == 32, "PackHeader must be 32 bytes"
 @assert @sizeof(PackEntry)  == 12, "PackEntry must be 12 bytes"
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // pack_crc32_update(crc: u32, buf: *u8, len: u32) -> u32
     //

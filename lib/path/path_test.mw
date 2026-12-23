@@ -18,7 +18,7 @@ th   @import "test_harness/src/test_harness.mw"
 str  @import "strings/strings.mw"
 path @import "path/path.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     ptest_comp_buf {
         @inst th::guarded_buf(64)
     }
@@ -33,7 +33,7 @@ bss @at ? {
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     // Non-printable / high-byte invalid path test vectors
     @static str_p_ctrl01: [u8; 2] = [0x01, 0x00]
     @static str_p_ctrl1f: [u8; 2] = [0x1F, 0x00]

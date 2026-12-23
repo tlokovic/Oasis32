@@ -16,7 +16,7 @@ cfg  @import "bios_config.mw"
 @use regs::*
 @use cfg::*
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // timer_init(): Start 1 MHz (1 us) tick generator for TIMER0
     // ------------------------------------------------------------------------

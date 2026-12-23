@@ -24,7 +24,7 @@ cfg  @import "bios_config.mw"
 @use pins::*
 @use cfg::*
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // piezo_init(): Configure GP22 (PWM3 A) at 1 MHz tick, initially silent
     // ------------------------------------------------------------------------

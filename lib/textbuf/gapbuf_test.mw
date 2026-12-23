@@ -23,7 +23,7 @@ gb   @import "textbuf/gapbuf.mw"
 @const GB_TEST_CAP   = 64
 @const GB_FUZZ_ITERS = 250
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     gb_ctx:     @fill gb::GAPBUF_SIZE, 0
     gb_tmp_src: @fill 16, 0
@@ -39,7 +39,7 @@ bss @at ? {
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     @fn assert_ptr_null(p: *u8, label: *u8) {
         if p != null {
             th::test_fail(label, ptr_to_u32(p), 0);

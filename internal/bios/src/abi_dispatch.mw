@@ -42,7 +42,7 @@ text  @import "text.mw"
 // ============================================================================
 // 1. Vectored mtvec Table (256-byte aligned, uncompressed 4-byte entries)
 // ============================================================================
-mtvec_sec @at ? {
+mtvec_sec @at ? @align 256 {
     @norvc {
         mtvec_table:
             j   code::trap_sync_entry       // +0x00: Synchronous exceptions (ecall, faults)
@@ -63,7 +63,7 @@ mtvec_sec @at ? {
 // ============================================================================
 // 2. Synchronous Trap Entry & Resident BIOS ecall Dispatcher
 // ============================================================================
-code @at ? {
+code @at ? @align 4 {
     trap_sync_entry:
         csrr    t0, mcause
         li      t1, MCAUSE_ECALL_M

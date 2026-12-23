@@ -19,7 +19,7 @@ defs @import "dos_defs.mw"
 con  @import "console.mw"
 str  @import "strings/strings.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     @static dos_prompt_prefix_ptr:     *u8
     @static dos_prompt_prefix_len:     u32
@@ -46,7 +46,7 @@ bss @at ? {
     @static dos_hist_buf:              [u8; defs::DOS_HIST_SIZE]
 }
 
-code @at ? {
+code @at ? @align 4 {
     @static str_busy_spinner: [u8; 4] = ['|', '/', '-', 0x5C]
 
     // ========================================================================

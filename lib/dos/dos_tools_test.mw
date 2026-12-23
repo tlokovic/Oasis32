@@ -46,7 +46,7 @@ dt_mut   @import "dos/dos_tools_mut.mw"
 // ----------------------------------------------------------------------------
 // BSS State (4 guarded buffers + disk, capture len, argv, line scratch)
 // ----------------------------------------------------------------------------
-bss @at ? {
+bss @at ? @align 4 {
     t3_cap_buf  { @inst th::guarded_buf(T3_CAP_BUF_SIZE) }
     t3_cwd      { @inst th::guarded_buf(path::PATH_BUF_SIZE) }
     t3_line_buf { @inst th::guarded_buf(T3_LINE_BUF_SIZE) }
@@ -63,7 +63,7 @@ bss @at ? {
 // ----------------------------------------------------------------------------
 // Test Suite Code & Embedded Unified `.script` Files
 // ----------------------------------------------------------------------------
-code @at ? {
+code @at ? @align 4 {
     @static t3_tool_ops: du::DosToolOps = du::DosToolOps {
         puts:     t3_capture_puts,
         yield:    t3_noop_yield,

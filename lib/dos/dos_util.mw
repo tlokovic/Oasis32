@@ -105,7 +105,7 @@ glob @import "glob/glob_match.mw"
 }
 @assert @sizeof(DosArgvOut) == 8, "DosArgvOut must be 8 bytes"
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Resident DOS Syscall Wrappers (`@asm_fn`)
     // ========================================================================
@@ -513,7 +513,7 @@ code @at ? {
 //   - `dos_cmdq_split_semi`
 //   - `dos_argv_pack`
 // ============================================================================
-core @at ? {
+core @at ? @align 4 {
     // ========================================================================
     // Public: dos_util_err_str(err_code) -> cstr
     //

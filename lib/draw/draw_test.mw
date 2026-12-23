@@ -13,7 +13,7 @@
 th   @import "test_harness/src/test_harness.mw"
 draw @import "draw/draw.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     @static draw_test_ctx: draw::DrawCtx
 
@@ -25,7 +25,7 @@ bss @at ? {
     }
 }
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // Helper: draw_test_clear_fb()
     //   Zeroes `bss::fb::data` (38,400 B = 9,600 words).

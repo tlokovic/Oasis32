@@ -220,7 +220,7 @@ dev  @import "devices.mw"
 // ----------------------------------------------------------------------------
 // Library Code
 // ----------------------------------------------------------------------------
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // 0. BIOS Disk ecall Wrappers
     // ========================================================================
@@ -1667,7 +1667,7 @@ code @at ? {
 // can omit unused mutator/stat helpers while tools and tests `@place` both
 // `oafs::code` and `oafs::extra`.
 // ============================================================================
-extra @at ? {
+extra @at ? @align 4 {
     @fn oafs_disk_set_label(disk: *OafsDisk, label_cstr: *u8) -> i32 {
         if code::_oafs_ptr_bad4(ptr_to_u32(disk)) {
             return bios::ERR_INVALID_ARG;

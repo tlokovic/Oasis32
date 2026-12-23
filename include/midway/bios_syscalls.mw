@@ -10,7 +10,7 @@
 
 bios @import "bios.mw"
 
-code @at ? {
+code @at ? @align 4 {
     // --- 0x00-0x0F: System Control ---
     @asm_fn sys_version() -> u32 {
         li      a7, bios::SYS_VERSION

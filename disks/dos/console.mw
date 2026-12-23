@@ -29,7 +29,7 @@ defs @import "dos_defs.mw"
 str  @import "strings/strings.mw"
 du   @import "dos/dos_util.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     @static dos_ui_enabled:    u32
     @static dos_enter_enabled: u32
@@ -40,7 +40,7 @@ bss @at ? {
     @static dec_buf:           [u8; 16]
 }
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal: dos_console_clear_slot(slot: 0..199)
     //   Zero-fills one 80-byte row in `dos_sb_buf` (20 words).

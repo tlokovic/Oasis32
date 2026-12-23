@@ -98,7 +98,7 @@
 // ----------------------------------------------------------------------------
 // Harness BSS State (place in RAM / BSS)
 // ----------------------------------------------------------------------------
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     sink_puts_fn:      @fill 4, 0
     sink_set_led_fn:   @fill 4, 0
@@ -110,7 +110,7 @@ bss @at ? {
 // ----------------------------------------------------------------------------
 // Harness Runtime Code & Read-Only Strings
 // ----------------------------------------------------------------------------
-code @at ? {
+code @at ? @align 4 {
     // test_init_sink(a0 = puts_fn, a1 = set_led_fn, a2 = fail_exit_fn)
     @asm_fn test_init_sink(puts_fn: *void, set_led_fn: *void, fail_exit_fn: *void) {
         la      t0, bss::sink_puts_fn

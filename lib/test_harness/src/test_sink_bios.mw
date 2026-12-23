@@ -10,7 +10,7 @@
 bios @import "bios.mw"
 dev  @import "devices.mw"
 
-code @at ? {
+code @at ? @align 4 {
     puts:
         addi    sp, sp, -16
         sw      ra, 12(sp)

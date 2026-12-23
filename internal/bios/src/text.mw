@@ -41,7 +41,7 @@ ram  @import "bios_ram.mw"
 @use dev::*
 @use ram::*
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // text_clear() -> a0 = ERR_OK (0)
     //   Zero-fills TEXT_BUF (4,800 B) and TEXT_ATTR (4,800 B) and resets cursor

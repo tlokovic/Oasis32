@@ -19,7 +19,7 @@
 bios @import "bios.mw"
 @use bios::*
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // font_load_default(): Copy default CP437 8x8 Flash font into vram::font_ram
     // ------------------------------------------------------------------------

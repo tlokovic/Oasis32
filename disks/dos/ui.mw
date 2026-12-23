@@ -18,14 +18,14 @@ con  @import "console.mw"
 pr   @import "prompt.mw"
 str  @import "strings/strings.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     @align 4
     @static dos_sep_title_ptr: *u8
     @static dos_sep_cwd_ptr:   *u8
     @static dos_sep_fill_char: u32
 }
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Public: dos_ui_render_sep()
     //   Renders row 57 in reverse video (`TEXT_ATTR_REVERSE`) filled with

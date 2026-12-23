@@ -38,7 +38,7 @@ bios @import "bios.mw"
 
 @assert @sizeof(GapBuf) == GAPBUF_SIZE, "GapBuf must be 16 bytes"
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal Helper: _gapbuf_move_gap(gb, target_pos)
     //

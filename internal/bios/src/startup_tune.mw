@@ -15,7 +15,7 @@ dev  @import "devices.mw"
 @use bios::*
 @use dev::*
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // play_note(a0 = freq_hz, a1 = duration_ms):
     //   Blocking note player. Plays `freq_hz` (or silence if 0) for `duration_ms`

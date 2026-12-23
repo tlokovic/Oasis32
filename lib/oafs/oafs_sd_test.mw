@@ -29,7 +29,7 @@ oafs @import "oafs/oafs.mw"
 @const OAFS_TEST_VOL2_LBA  = 2064
 @const OAFS_TEST_TAG_BASE  = 0xCAFE_0000
 
-bss @at ? {
+bss @at ? @align 4 {
     disk_a          { @inst th::guarded_buf(oafs::OAFS_DISK_SIZE) }
     disk_b          { @inst th::guarded_buf(oafs::OAFS_DISK_SIZE) }
 
@@ -51,7 +51,7 @@ bss @at ? {
     label_buf       { @inst th::guarded_buf(oafs::OAFS_LABEL_BUF_SIZE) }
 }
 
-code @at ? {
+code @at ? @align 4 {
     // Non-ASCII / control-char test vectors
     @static str_lbl_bad_ctrl:  [u8; 5] = [0x01, 'B', 'A', 'D', 0]
     @static str_lbl_bad_hi:    [u8; 5] = [0x80, 'B', 'A', 'D', 0]

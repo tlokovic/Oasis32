@@ -80,7 +80,7 @@ font @import "font.mw"
     slt     x0, x0, x1
 }
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Core 0 Entry: video_init()
     //   1. Zero-fills public FRAMEBUF (vram::framebuf, 38,400 bytes), loads

@@ -15,7 +15,7 @@ cfg  @import "bios_config.mw"
 @use regs::*
 @use cfg::*
 
-code @at ? {
+code @at ? @align 4 {
     @asm_fn clocks_init_126mhz() {
         // 1. Enable 12 MHz XOSC and wait for STABLE (bit 31)
         li      t0, XOSC_BASE

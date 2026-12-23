@@ -29,7 +29,7 @@ glob @import "glob/glob_match.mw"
 th   @import "test_harness/src/test_harness.mw"
 du   @import "dos/dos_util.mw"
 
-bss @at ? {
+bss @at ? @align 4 {
     dos_ut_hdr {
         @inst th::guarded_buf(oa32::BOOT_HEADER_SIZE)
     }
@@ -51,7 +51,7 @@ bss @at ? {
     dos_ut_long_arg:  @fill 256, 0
 }
 
-code @at ? {
+code @at ? @align 4 {
     // Non-NUL-terminated byte vectors for `dos_cmdq_pop_line`
     @static raw_cq_ws_only: [u8; 9]  = [' ', ' ', 0x0A, 0x09, 0x0D, 0x0A, ' ', ' ', ' ']
     @static raw_cq_multi:   [u8; 18] = [

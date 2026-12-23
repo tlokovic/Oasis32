@@ -27,7 +27,7 @@ bios @import "bios.mw"
 @const STR_ERR_TRAILING_ESC   = -18
 @const STR_ERR_BAD_ESCAPE     = -19
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // str_len(s) -> len (u32, 0 if s == null)
     // ========================================================================

@@ -40,7 +40,7 @@ sd_csd @import "sd_csd.mw"
 @const SD_WRITE_BUSY_TIMEOUT_US = 500000        // 500 ms flash program timeout
 @const SD_FLAG_SDHC             = 1 << 2        // Private: 1 = SDHC/SDXC, 0 = SDSC
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Low-Level PL022 SPI0 & CS/CD Helpers
     // ========================================================================

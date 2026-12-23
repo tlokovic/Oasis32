@@ -35,7 +35,7 @@ dos_util   @import "dos/dos_util.mw"
 @const CAT_PASS_VALIDATE  = 0
 @const CAT_PASS_EMIT      = 1
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal Helper: _ls_print_long_entry(name, flags, file, puts_fn) -> i32
     //

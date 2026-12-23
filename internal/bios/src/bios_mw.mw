@@ -49,56 +49,34 @@ flash @at BIOS_FLASH_BASE {
         // 1. Reset entry at 0x10000000
         @place boot::boot_entry
         // 2. PICOBIN IMAGE_DEF block (guaranteed inside first 4 KB)
-        @align 4
         @place boot::picobin_block
         // 3. Vectored mtvec trap table (256-byte aligned, inside first 4 KB)
-        @align BIOS_MTVEC_ALIGN
         @place abi::mtvec_sec
     }
     // Verify boot metadata and trap vector fit in the first 4 KB window
     @assert boot_window::size <= BIOS_BOOT_WINDOW_SIZE, "boot_window exceeds 4 KB Boot ROM scan window"
 
     // 4. Remaining BIOS modules (code + colocated module rodata in XIP Flash)
-    @align 4
-    modules {
+    modules @align 4 {
         @place boot::code
-        @align 4
         @place bsys::code
-        @align 4
         @place clocks::code
-        @align 4
         @place sys::code
-        @align 4
         @place timer::code
-        @align 4
         @place leds::code
-        @align 4
         @place piezo::code
-        @align 4
         @place uart0::code
-        @align 4
         @place input::code
-        @align 4
         @place sd::code
-        @align 4
         @place sd_csd::code
-        @align 4
         @place font::code
-        @align 4
         @place video::code
-        @align 4
         @place text_drv::code
-        @align 4
         @place abi::code
-        @align 4
         @place tune::code
-        @align 4
         @place oaxf::code
-        @align 4
         @place bootloader::code
-        @align 4
         @place main::code
-        @align 4
         @place bg::rodata
         @align 4
     }

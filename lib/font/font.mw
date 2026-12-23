@@ -28,7 +28,7 @@ devices @import "devices.mw"
 @const FONT_DATA_SIZE           = devices::VIDEO_FONT_GLYPHS * devices::VIDEO_FONT_GLYPH_HEIGHT  // 2048
 @const FONT_FILE_SIZE           = FONT_HEADER_SIZE + FONT_DATA_SIZE                               // 2056
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // font_validate_buf(buf: *u8, len: u32) -> i32
     //

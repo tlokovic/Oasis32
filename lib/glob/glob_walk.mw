@@ -62,7 +62,7 @@ glob_match @import "glob/glob_match.mw"
 @assert @sizeof(GlobCtx)       == glob_match::GLOB_CTX_SIZE,   "GlobCtx must be 592 bytes"
 @assert @sizeof(GlobMatchInfo) == 12,                          "GlobMatchInfo must be 12 bytes"
 
-code @at ? {
+code @at ? @align 4 {
     // ========================================================================
     // Internal Helpers
     // ========================================================================

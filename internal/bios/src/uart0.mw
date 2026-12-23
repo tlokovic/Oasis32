@@ -26,7 +26,7 @@ ram  @import "bios_ram.mw"
 @use cfg::*
 @use ram::*
 
-code @at ? {
+code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // uart0_init: Configure GP0/GP1 and PL011 UART0 for host serial (8N1, FIFOs)
     // ------------------------------------------------------------------------
