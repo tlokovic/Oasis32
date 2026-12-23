@@ -8,3 +8,7 @@ target_link_libraries(ul-oasis32-exe PRIVATE
     oasis32_path
     oasis32_strings
 )
+
+oasis32_add_midway_executable(mw_ul
+    ul.mw
+)

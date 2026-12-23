@@ -1,0 +1,181 @@
+// ============================================================================
+// Oasis32 DOS Utility — `font` (Custom Font Loader / Resetter)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/font` (DOS executable).
+// Coexists with `font.S`. Strictly uses public BIOS + DOS + OAFS + Font ABIs.
+//
+// Usage:
+//   font <file>     Validate a `.font` v1 file and load it into FONT_RAM.
+//   font --reset    Restore the default BIOS CP437 font into FONT_RAM.
+//
+// Reference: docs/helpfiles/font.txt, docs/helpfiles/font-format.txt
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
+oaex @import "oaex.mw"
+font @import "font/font.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+
+main @at ? @align 4 {
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        if argc != 2 {
+            dsys::console_puts("Usage: font <file> | --reset\n");
+            return 1;
+        }
+
+        let arg: *u8 = argv[1];
+        if str::str_eq(arg, "--reset") != 0 {
+            bsys::video_reset_font();
+            dsys::console_puts("Restored BIOS default font.\n");
+            return 0;
+        }
+
+        let cwd_buf: [u8; path::PATH_BUF_SIZE];
+        if dsys::get_cwd(&cwd_buf[0], path::PATH_BUF_SIZE) < 0 {
+            dsys::console_puts("font: no disk mounted\n");
+            return 1;
+        }
+
+        let abs_path: [u8; path::PATH_BUF_SIZE];
+        if path::path_resolve(&cwd_buf[0], arg, &abs_path[0], path::PATH_BUF_SIZE) < 0 {
+            dsys::console_puts("font: invalid path\n");
+            return 1;
+        }
+
+        let disk: oafs::OafsDisk;
+        if oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA) < 0 {
+            dsys::console_puts("font: failed to open volume\n");
+            return 1;
+        }
+
+        let dir: oafs::OafsFile;
+        if oafs::oafs_file_open_root(&disk, &dir) < 0 {
+            dsys::console_puts("font: disk I/O error\n");
+            return 1;
+        }
+
+        // Walk resolved absolute path from root directory
+        let cursor: *u8 = &abs_path[0];
+        let comp: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        let file: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+
+        loop {
+            let next: *u8 = null;
+            let comp_len: u32 = 0;
+            let rc: i32 = path::path_next_component(
+                cursor,
+                &comp[0],
+                path::PATH_COMPONENT_BUF_SIZE,
+                &next,
+                &comp_len,
+            );
+            if rc < 0 {
+                dsys::console_puts("font: invalid path\n");
+                return 1;
+            }
+            if comp_len == 0 {
+                dsys::console_puts("font: path is a directory\n");
+                return 1;
+            }
+
+            // Enforce ".font" filename extension on final component (>= 1 char before ".font")
+            if next == null {
+                if comp_len < 6 || str::str_eq(&comp[comp_len - 5], ".font") == 0 {
+                    dsys::console_puts("font: filename must end with .font\n");
+                    return 1;
+                }
+            }
+
+            rc = oafs::oafs_dir_open(&dir, &file, &comp[0], &info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                dsys::console_puts("font: file not found\n");
+                return 1;
+            }
+            if rc < 0 {
+                dsys::console_puts("font: disk I/O error\n");
+                return 1;
+            }
+
+            if next == null {
+                break;
+            }
+
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                dsys::console_puts("font: file not found\n");
+                return 1;
+            }
+            dir.disk     = file.disk;
+            dir.cur_lba  = file.cur_lba;
+            dir.cursor   = file.cursor;
+            dir.head_lba = file.head_lba;
+            cursor = next;
+        }
+
+        if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            dsys::console_puts("font: path is a directory\n");
+            return 1;
+        }
+
+        // Stat file and verify exact 2,056-byte .font size before reading
+        let fsize: u32 = 0;
+        if oafs::oafs_file_stat(&file, &fsize, null) < 0 {
+            dsys::console_puts("font: disk I/O error\n");
+            return 1;
+        }
+        if fsize != font::FONT_FILE_SIZE {
+            dsys::console_puts("font: invalid .font file\n");
+            return 1;
+        }
+
+        // Word-aligned buffer so copying payload (+8) into FONT_RAM uses 32-bit words
+        let font_words: [u32; font::FONT_FILE_SIZE / 4];
+        let font_bytes: *u8 = bitcast(*u8, &font_words[0]);
+        if oafs::oafs_file_read(&file, font_bytes, font::FONT_FILE_SIZE) != font::FONT_FILE_SIZE {
+            dsys::console_puts("font: disk I/O error\n");
+            return 1;
+        }
+
+        if font::font_validate_buf(font_bytes, font::FONT_FILE_SIZE) != 0 {
+            dsys::console_puts("font: invalid .font file\n");
+            return 1;
+        }
+
+        // Tear-free word copy of 2,048-byte glyph table into FONT_RAM
+        bsys::video_wait_vsync();
+        let src: *u32 = &font_words[font::FONT_HEADER_OFF_DATA / 4];
+        let dst: *u32 = bitcast(*u32, &bios::memmap::vram::font_ram[0]);
+        for let i: u32 = 0; i < font::FONT_DATA_SIZE / 4; i += 1 {
+            dst[i] = src[i];
+        }
+
+        dsys::console_puts("Font loaded.\n");
+        return 0;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place bsys::code
+        @place dsys::code
+        @place str::code
+        @place path::code
+        @place font::code
+        @place oafs::code
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "font: need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_font.oasis32-exe" exe

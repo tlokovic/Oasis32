@@ -1,0 +1,315 @@
+// ============================================================================
+// Oasis32 DOS Utility — `dl` (Download File from Host over Serial OAXF)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/dl` (DOS executable).
+// Coexists with `dl.S`. Strictly uses public BIOS + DOS + OAFS + OAXF ABIs.
+//
+// Usage:
+//   dl <path>
+//
+// Validates destination path/parent upfront, polls `oaxf_recv_try_begin` and
+// `dos::RESPONSE_TRY_READ` (allowing "cancel" before transfer starts), checks
+// free disk space against `total_size`, and writes received chunks to OasisFS.
+//
+// Reference: docs/helpfiles/dl.txt, docs/helpfiles/oaxf-api.txt
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
+oaex @import "oaex.mw"
+oafs @import "oafs/oafs.mw"
+oaxf @import "oaxf/oaxf.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+
+@const RESP_BUF_SIZE = 128
+
+main @at ? @align 4 {
+    @fn print_u32(val: u32) {
+        let dec_buf: [u8; 16];
+        str::str_u32_to_dec(val, &dec_buf[0], 16);
+        dsys::console_puts(&dec_buf[0]);
+    }
+
+    @fn print_err(err: i32) {
+        match err {
+            oafs::OAFS_ERR_NOT_FOUND => { dsys::console_puts("Not found.\n"); }
+            oafs::OAFS_ERR_NO_SPACE  => { dsys::console_puts("Disk full.\n"); }
+            oafs::OAFS_ERR_CORRUPT   => { dsys::console_puts("Filesystem corrupt.\n"); }
+            oafs::OAFS_ERR_READ_ONLY => { dsys::console_puts("Volume is read-only.\n"); }
+            bios::ERR_NO_DEVICE      => { dsys::console_puts("No disk inserted.\n"); }
+            bios::ERR_IO             => { dsys::console_puts("Disk I/O error.\n"); }
+            path::PATH_ERR_TOO_LONG  => { dsys::console_puts("Path or name too long.\n"); }
+            _                        => { dsys::console_puts("Invalid path or argument.\n"); }
+        }
+    }
+
+    @fn print_oaxf_err(err: i32) {
+        match err {
+            oaxf::OAXF_ERR_TIMEOUT   => { dsys::console_puts("Serial transfer timed out.\n"); }
+            oaxf::OAXF_ERR_CANCELLED => { dsys::console_puts("Serial transfer cancelled by host.\n"); }
+            oaxf::OAXF_ERR_RETRIES   => { dsys::console_puts("Serial transfer failed (too many retries).\n"); }
+            oaxf::OAXF_ERR_PROTOCOL  => { dsys::console_puts("Serial transfer protocol error.\n"); }
+            _                        => { print_err(err); }
+        }
+    }
+
+    // Walks a normalized absolute path from root, opening the parent directory
+    // into `out_dir` and copying the final component into `out_name`.
+    // Rejects `"/"` with `bios::ERR_INVALID_ARG`.
+    @fn walk_to_parent(
+        disk:     *oafs::OafsDisk,
+        abs_path: *u8,
+        out_dir:  *oafs::OafsFile,
+        out_name: *u8,
+    ) -> i32 {
+        let rc: i32 = oafs::oafs_file_open_root(disk, out_dir);
+        if rc < 0 {
+            return rc;
+        }
+
+        let cursor: *u8 = abs_path;
+        let tmp: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        loop {
+            let next: *u8 = null;
+            let comp_len: u32 = 0;
+            rc = path::path_next_component(
+                cursor,
+                out_name,
+                path::PATH_COMPONENT_BUF_SIZE,
+                &next,
+                &comp_len,
+            );
+            if rc < 0 {
+                return rc;
+            }
+            if comp_len == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+            if next == null {
+                return bios::ERR_OK;
+            }
+
+            rc = oafs::oafs_dir_open(out_dir, &tmp, out_name, &info);
+            if rc < 0 {
+                return rc;
+            }
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                return oafs::OAFS_ERR_NOT_FOUND;
+            }
+            out_dir.disk     = tmp.disk;
+            out_dir.cur_lba  = tmp.cur_lba;
+            out_dir.cursor   = tmp.cursor;
+            out_dir.head_lba = tmp.head_lba;
+            cursor = next;
+        }
+    }
+
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        if argc != 2 {
+            dsys::console_puts("Usage: dl <path>\n");
+            return 1;
+        }
+
+        let cwd_buf: [u8; path::PATH_BUF_SIZE];
+        let path_buf: [u8; path::PATH_BUF_SIZE];
+        let rc: i32 = dsys::get_cwd(&cwd_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+        rc = path::path_resolve(&cwd_buf[0], argv[1], &path_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+
+        let disk: oafs::OafsDisk;
+        rc = oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+
+        let dir: oafs::OafsFile;
+        let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        rc = walk_to_parent(&disk, &path_buf[0], &dir, &name_buf[0]);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+
+        // Check whether destination already exists
+        let existed: bool = false;
+        let existing_blocks: u32 = 0;
+        let file: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+        rc = oafs::oafs_dir_open(&dir, &file, &name_buf[0], &info);
+        if rc != oafs::OAFS_ERR_NOT_FOUND {
+            if rc < 0 {
+                print_err(rc);
+                return 1;
+            }
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                dsys::console_puts("Is a directory.\n");
+                return 1;
+            }
+            existed = true;
+            rc = oafs::oafs_file_stat(&file, null, &existing_blocks);
+            if rc < 0 {
+                print_err(rc);
+                return 1;
+            }
+            dsys::console_puts("Note: '");
+            dsys::console_puts(&path_buf[0]);
+            dsys::console_puts("' exists and will be overwritten.\n");
+        }
+
+        // Drain stale UART0 RX bytes before prompting
+        while bsys::serial_try_read() >= 0 {
+        }
+
+        dsys::console_puts("Ready to receive '");
+        dsys::console_puts(&path_buf[0]);
+        dsys::console_puts("' from serial OAXF...\nStart transmitting now, or enter 'cancel' to cancel.\n");
+
+        // Enable cooperative cancel prompt while waiting for Start Packet
+        dsys::response_set_enabled(1, "dl> ");
+
+        let sess: oaxf::OaxfSession;
+        let total_size: u32 = 0;
+        let resp_buf: [u8; RESP_BUF_SIZE];
+
+        loop {
+            rc = oaxf::oaxf_recv_try_begin(&sess, &total_size);
+            if rc == 0 {
+                break;
+            }
+            if rc != bios::ERR_EMPTY {
+                dsys::response_set_enabled(0, null);
+                print_oaxf_err(rc);
+                return 1;
+            }
+
+            let rlen: i32 = dsys::response_try_read(&resp_buf[0], RESP_BUF_SIZE);
+            if rlen >= 0 {
+                str::str_tolower(&resp_buf[0]);
+                if str::str_eq(&resp_buf[0], "cancel") != 0 {
+                    dsys::response_set_enabled(0, null);
+                    dsys::console_puts("Download cancelled.\n");
+                    return 0;
+                }
+            }
+        }
+
+        dsys::response_set_enabled(0, null);
+
+        // Pre-check disk space (overflow-safe for all u32 total_size)
+        let blocks_needed: u32 = 1;
+        if total_size != 0 {
+            blocks_needed = ((total_size - 1) / oafs::OAFS_BLOCK_DATA_SIZE) + 1;
+        }
+
+        let space: oafs::OafsSpaceStats;
+        rc = oafs::oafs_disk_stat_space(&disk, &space);
+        if rc < 0 {
+            oaxf::oaxf_recv_cancel(&sess);
+            print_err(rc);
+            return 1;
+        }
+        let available: u32 = space.total_free + existing_blocks;
+        if blocks_needed > available {
+            oaxf::oaxf_recv_cancel(&sess);
+            dsys::console_puts("Disk full (need ");
+            print_u32(blocks_needed);
+            dsys::console_puts(" blocks, ");
+            print_u32(available);
+            dsys::console_puts(" available).\n");
+            return 1;
+        }
+
+        dsys::console_puts("Receiving ");
+        print_u32(total_size);
+        dsys::console_puts(" bytes...\n");
+
+        if existed {
+            rc = oafs::oafs_file_seek(&file, 0, oafs::OAFS_SEEK_SET, null);
+            if rc < 0 {
+                oaxf::oaxf_recv_cancel(&sess);
+                print_err(rc);
+                return 1;
+            }
+            rc = oafs::oafs_file_truncate(&file);
+            if rc < 0 {
+                oaxf::oaxf_recv_cancel(&sess);
+                print_err(rc);
+                return 1;
+            }
+        } else {
+            rc = oafs::oafs_dir_create(&dir, &file, &name_buf[0], 0, oafs::OAFS_TYPE_NONE);
+            if rc < 0 {
+                oaxf::oaxf_recv_cancel(&sess);
+                print_err(rc);
+                return 1;
+            }
+        }
+
+        let io_buf: [u8; oaxf::OAXF_MAX_CHUNK];
+        loop {
+            let chunk_len: i32 = oaxf::oaxf_recv_chunk(&sess, &io_buf[0], oaxf::OAXF_MAX_CHUNK);
+            if chunk_len == 0 {
+                break;
+            }
+            if chunk_len < 0 {
+                if !existed {
+                    oafs::oafs_dir_delete(&dir, &name_buf[0]);
+                }
+                print_oaxf_err(chunk_len);
+                return 1;
+            }
+
+            rc = oafs::oafs_file_write(&file, &io_buf[0], bitcast(u32, chunk_len));
+            if rc < 0 {
+                oaxf::oaxf_recv_cancel(&sess);
+                if !existed {
+                    oafs::oafs_dir_delete(&dir, &name_buf[0]);
+                }
+                print_err(rc);
+                return 1;
+            }
+            dsys::sys_yield();
+        }
+
+        dsys::console_puts("Received ");
+        print_u32(total_size);
+        dsys::console_puts(" bytes (");
+        print_u32(oaxf::oaxf_session_retries(&sess));
+        dsys::console_puts(" retries).\n");
+        return 0;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place bsys::code
+        @place dsys::code
+        @place str::code
+        @place path::code
+        @place oafs::code
+        @place oafs::extra
+        @place oaxf::code
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "dl: need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_dl.oasis32-exe" exe

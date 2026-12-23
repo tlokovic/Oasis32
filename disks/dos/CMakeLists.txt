@@ -148,23 +148,23 @@ if (OASIS32_HAS_MIDWAY)
         "/dos/bin/cls|${CMAKE_CURRENT_BINARY_DIR}/install/cls/mw_cls.oasis32-exe"
         "/dos/bin/cp|${CMAKE_CURRENT_BINARY_DIR}/install/cp/mw_cp.oasis32-exe"
         "/dos/bin/df|${CMAKE_CURRENT_BINARY_DIR}/install/df/mw_df.oasis32-exe"
-        "/dos/bin/dl|$<TARGET_FILE_DIR:dl-oasis32-exe>/dl.oasis32-exe"
+        "/dos/bin/dl|${CMAKE_CURRENT_BINARY_DIR}/install/dl/mw_dl.oasis32-exe"
         "/dos/bin/ed|$<TARGET_FILE_DIR:ed-oasis32-exe>/ed.oasis32-exe"
         "/dos/bin/er|$<TARGET_FILE_DIR:er-oasis32-exe>/er.oasis32-exe"
-        "/dos/bin/font|$<TARGET_FILE_DIR:font-oasis32-exe>/font.oasis32-exe"
+        "/dos/bin/font|${CMAKE_CURRENT_BINARY_DIR}/install/font/mw_font.oasis32-exe"
         "/dos/bin/fontedit|$<TARGET_FILE_DIR:fontedit-oasis32-exe>/fontedit.oasis32-exe"
-        "/dos/bin/help|$<TARGET_FILE_DIR:help-oasis32-exe>/help.oasis32-exe"
+        "/dos/bin/help|${CMAKE_CURRENT_BINARY_DIR}/install/help/mw_help.oasis32-exe"
         "/dos/bin/ls|${CMAKE_CURRENT_BINARY_DIR}/install/ls/mw_ls.oasis32-exe"
         "/dos/bin/mkdir|${CMAKE_CURRENT_BINARY_DIR}/install/mkdir/mw_mkdir.oasis32-exe"
         "/dos/bin/mv|${CMAKE_CURRENT_BINARY_DIR}/install/mv/mw_mv.oasis32-exe"
-        "/dos/bin/pack|$<TARGET_FILE_DIR:pack-oasis32-exe>/pack.oasis32-exe"
+        "/dos/bin/pack|${CMAKE_CURRENT_BINARY_DIR}/install/pack/mw_pack.oasis32-exe"
         "/dos/bin/rm|${CMAKE_CURRENT_BINARY_DIR}/install/rm/mw_rm.oasis32-exe"
         "/dos/bin/rmdir|${CMAKE_CURRENT_BINARY_DIR}/install/rmdir/mw_rmdir.oasis32-exe"
         "/dos/bin/serialstat|${CMAKE_CURRENT_BINARY_DIR}/install/serialstat/mw_serialstat.oasis32-exe"
         "/dos/bin/serialterm|$<TARGET_FILE_DIR:serialterm-oasis32-exe>/serialterm.oasis32-exe"
         "/dos/bin/touch|${CMAKE_CURRENT_BINARY_DIR}/install/touch/mw_touch.oasis32-exe"
-        "/dos/bin/ul|$<TARGET_FILE_DIR:ul-oasis32-exe>/ul.oasis32-exe"
-        "/dos/bin/unpack|$<TARGET_FILE_DIR:unpack-oasis32-exe>/unpack.oasis32-exe"
+        "/dos/bin/ul|${CMAKE_CURRENT_BINARY_DIR}/install/ul/mw_ul.oasis32-exe"
+        "/dos/bin/unpack|${CMAKE_CURRENT_BINARY_DIR}/install/unpack/mw_unpack.oasis32-exe"
     )
     set(_MW_DOS_INSTALL_DEPENDS
         dos_audit_helpfiles
@@ -172,23 +172,23 @@ if (OASIS32_HAS_MIDWAY)
         mw_cls-oasis32-exe
         mw_cp-oasis32-exe
         mw_df-oasis32-exe
-        dl-oasis32-exe
+        mw_dl-oasis32-exe
         ed-oasis32-exe
         er-oasis32-exe
-        font-oasis32-exe
+        mw_font-oasis32-exe
         fontedit-oasis32-exe
-        help-oasis32-exe
+        mw_help-oasis32-exe
         mw_ls-oasis32-exe
         mw_mkdir-oasis32-exe
         mw_mv-oasis32-exe
-        pack-oasis32-exe
+        mw_pack-oasis32-exe
         mw_rm-oasis32-exe
         mw_rmdir-oasis32-exe
         mw_serialstat-oasis32-exe
         serialterm-oasis32-exe
         mw_touch-oasis32-exe
-        ul-oasis32-exe
-        unpack-oasis32-exe
+        mw_ul-oasis32-exe
+        mw_unpack-oasis32-exe
     )
 
     oasis32_add_midway_boot(mw_dos

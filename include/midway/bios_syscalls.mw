@@ -55,7 +55,7 @@ code @at ? @align 4 {
         ret
     }
 
-    @asm_fn serial_get_stats(buf: *u32) -> i32 {
+    @asm_fn serial_get_stats(buf: *bios::SerialStats) -> i32 {
         li      a7, bios::SERIAL_GET_STATS
         ecall
         ret

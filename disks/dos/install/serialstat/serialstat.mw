@@ -30,7 +30,7 @@ main @at ? @align 4 {
     @fn entry(argc: u32, argv: **u8) -> i32 {
         if argc == 1 {
             let stats: bios::SerialStats;
-            if bsys::serial_get_stats(bitcast(*u32, &stats)) < 0 {
+            if bsys::serial_get_stats(&stats) < 0 {
                 dsys::console_puts("BIOS does not support serial health counters.\n");
                 return 1;
             }

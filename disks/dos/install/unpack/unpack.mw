@@ -1,0 +1,603 @@
+// ============================================================================
+// Oasis32 DOS Utility — `unpack` (Extract `.pack` or Self-Extracting Archive)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/unpack` (DOS executable).
+// Coexists with `unpack.S`. Strictly uses public BIOS + DOS + library ABIs.
+//
+// Normal mode (file_size == 32 + OAEX payload_size):
+//   unpack [-f | -l] <archive.pack> [<dest_dir>]
+//
+// Self-extracting mode (file_size > 32 + OAEX payload_size):
+//   unpack [-f | -l] [<dest_dir>]
+//
+// Reference: docs/helpfiles/unpack.txt, docs/helpfiles/pack-format.txt
+// ============================================================================
+
+bios       @import "bios.mw"
+dev        @import "devices.mw"
+dos        @import "dos.mw"
+dsys       @import "dos_syscalls.mw"
+oaex       @import "oaex.mw"
+oafs       @import "oafs/oafs.mw"
+pack       @import "pack/pack.mw"
+path       @import "path/path.mw"
+str        @import "strings/strings.mw"
+glob_match @import "glob/glob_match.mw"
+du         @import "dos/dos_util.mw"
+
+app_bss @at ? @align 4 {
+    @static disk:           oafs::OafsDisk
+    @static arc_file:       oafs::OafsFile
+    @static out_file:       oafs::OafsFile
+    @static tmp_file:       oafs::OafsFile
+    @static tmp_dir:        oafs::OafsFile
+    @static hdr:            pack::PackHeader
+    @static ent_hdr:        pack::PackEntry
+    @static cwd_buf:        [u8; path::PATH_BUF_SIZE]
+    @static arc_abs:        [u8; path::PATH_BUF_SIZE]
+    @static dest_abs:       [u8; path::PATH_BUF_SIZE]
+    @static rel_buf:        [u8; path::PATH_BUF_SIZE]
+    @static target_abs:     [u8; path::PATH_BUF_SIZE]
+    @static tmp_leaf:       [u8; oafs::OAFS_NAME_BUF_SIZE]
+    @static io_buf:         [u8; dev::DISK_SECTOR_SIZE]
+    @static resp_buf:       [u8; 32]
+    @static is_sfx:         u32
+    @static flag_force:     u32
+    @static flag_list:      u32
+    @static archive_off:    u32
+    @static file_size:      u32
+    @static from_root_hint: u32
+    @static create_dest:    u32
+}
+
+main @at ? @align 4 {
+    @fn _usage() -> i32 {
+        if app_bss::is_sfx != 0 {
+            dsys::console_puts("Usage: unpack [-f | -l] [<dest_dir>]\n");
+        } else {
+            dsys::console_puts("Usage: unpack [-f | -l] <archive.pack> [<dest_dir>]\n");
+        }
+        return 1;
+    }
+
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        // Zero BSS ([memmap::bss::start, memmap::bss::end))
+        let bss_p: *u32 = bitcast(*u32, memmap::bss::start);
+        let bss_end: *u32 = bitcast(*u32, memmap::bss::end);
+        while bss_p < bss_end {
+            *bss_p = 0;
+            bss_p = bss_p + 1;
+        }
+
+        // 1. Query DOS CWD and open user OasisFS volume
+        let rc: i32 = dsys::get_cwd(&app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+        rc = oafs::oafs_disk_open(&app_bss::disk, dos::USER_FS_SUPER_LBA);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+
+        // 2. Inspect argv[0] to detect normal vs. self-extracting mode
+        str::str_copy(&app_bss::arc_abs[0], argv[0], path::PATH_BUF_SIZE);
+        rc = du::dos_util_open_path(&app_bss::disk, &app_bss::arc_abs[0], &app_bss::arc_file, null);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+        let self_size: u32 = 0;
+        rc = oafs::oafs_file_stat(&app_bss::arc_file, &self_size, null);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+
+        let exe_hdr: [u32; oaex::HEADER_SIZE / 4];
+        if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &exe_hdr[0]), oaex::HEADER_SIZE) != oaex::HEADER_SIZE {
+            dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+            return 1;
+        }
+        // OAEX payload_size is at +0x0C (word index 3)
+        let exe_end: u32 = exe_hdr[3] + oaex::HEADER_SIZE;
+        if self_size > exe_end {
+            app_bss::is_sfx = 1;
+            app_bss::archive_off = exe_end;
+            app_bss::file_size = self_size;
+        }
+
+        // 3. Parse leading flags (-f or -l, mutually exclusive)
+        let arg_idx: u32 = 1;
+        while arg_idx < argc {
+            let arg: *u8 = argv[arg_idx];
+            if arg[0] != '-' {
+                break;
+            }
+            if str::str_eq(arg, "-f") != 0 {
+                if app_bss::flag_list != 0 {
+                    return _usage();
+                }
+                app_bss::flag_force = 1;
+                arg_idx += 1;
+            } else if str::str_eq(arg, "-l") != 0 {
+                if app_bss::flag_force != 0 {
+                    return _usage();
+                }
+                app_bss::flag_list = 1;
+                arg_idx += 1;
+            } else {
+                return _usage();
+            }
+        }
+
+        let pos_cnt: u32 = argc - arg_idx;
+        let dest_arg: *u8 = null;
+
+        if app_bss::is_sfx != 0 {
+            if pos_cnt > 1 {
+                return _usage();
+            }
+            if pos_cnt == 1 {
+                dest_arg = argv[arg_idx];
+            }
+        } else {
+            if pos_cnt < 1 || pos_cnt > 2 {
+                return _usage();
+            }
+            let arc_arg: *u8 = argv[arg_idx];
+            if pos_cnt == 2 {
+                dest_arg = argv[arg_idx + 1];
+            }
+            rc = path::path_resolve(&app_bss::cwd_buf[0], arc_arg, &app_bss::arc_abs[0], path::PATH_BUF_SIZE);
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+            let arc_info: oafs::OafsInfo;
+            rc = du::dos_util_open_path(&app_bss::disk, &app_bss::arc_abs[0], &app_bss::arc_file, &arc_info);
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+            if (arc_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                dsys::console_puts("Error: Archive path is a directory.\n");
+                return 1;
+            }
+            rc = oafs::oafs_file_stat(&app_bss::arc_file, &app_bss::file_size, null);
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+        }
+
+        // 4. Seek to archive_off, validate 32-byte "OAPK" header & payload CRC
+        rc = oafs::oafs_file_seek(&app_bss::arc_file, bitcast(i32, app_bss::archive_off), oafs::OAFS_SEEK_SET, null);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+        if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::hdr), pack::PACK_HEADER_SIZE) != pack::PACK_HEADER_SIZE {
+            dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+            return 1;
+        }
+        let avail_bytes: u32 = app_bss::file_size - app_bss::archive_off;
+        if pack::pack_header_validate(&app_bss::hdr, avail_bytes) != 0 {
+            dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+            return 1;
+        }
+
+        // Verify IEEE 802.3 CRC-32 over stored_size payload bytes
+        let rem: u32 = app_bss::hdr.stored_size;
+        let crc: u32 = 0xFFFF_FFFF;
+        while rem > 0 {
+            let want: u32 = dev::DISK_SECTOR_SIZE;
+            if want > rem {
+                want = rem;
+            }
+            let got: i32 = oafs::oafs_file_read(&app_bss::arc_file, &app_bss::io_buf[0], want);
+            if got <= 0 {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            let got_u: u32 = bitcast(u32, got);
+            rem -= got_u;
+            crc = pack::pack_crc32_update(crc, &app_bss::io_buf[0], got_u);
+            dsys::sys_yield();
+        }
+        if ~crc != app_bss::hdr.payload_crc32 {
+            dsys::console_puts("Error: Archive CRC-32 mismatch.\n");
+            return 1;
+        }
+
+        let arc_flags: u32 = zext(u32, app_bss::hdr.flags);
+
+        // 5. Resolve destination directory (explicit > unpack_at_root > PWD)
+        if dest_arg != null {
+            rc = path::path_resolve(&app_bss::cwd_buf[0], dest_arg, &app_bss::dest_abs[0], path::PATH_BUF_SIZE);
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+        } else if (arc_flags & pack::PACK_FLAG_UNPACK_AT_ROOT) != 0 {
+            app_bss::from_root_hint = 1;
+            str::str_copy(&app_bss::dest_abs[0], "/", path::PATH_BUF_SIZE);
+        } else {
+            str::str_copy(&app_bss::dest_abs[0], &app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
+        }
+
+        // Check destination existence unless in -l mode
+        if app_bss::flag_list == 0 {
+            let dinfo: oafs::OafsInfo;
+            rc = du::dos_util_open_path(&app_bss::disk, &app_bss::dest_abs[0], &app_bss::tmp_file, &dinfo);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                // Nonexistent dest_dir is allowed iff its parent exists
+                rc = du::dos_util_walk_to_parent(
+                    &app_bss::disk,
+                    &app_bss::dest_abs[0],
+                    &app_bss::tmp_dir,
+                    &app_bss::tmp_leaf[0],
+                );
+                if rc < 0 {
+                    du::dos_util_print_err(rc, du::dos_util_console_puts);
+                    return 1;
+                }
+                app_bss::create_dest = 1;
+            } else if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            } else if (dinfo.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                dsys::console_puts("Error: Destination exists and is not a directory.\n");
+                return 1;
+            }
+        }
+
+        // 6. Pre-flight scan pass: validate all entries & print listing
+        if app_bss::flag_list != 0 && (arc_flags & pack::PACK_FLAG_UNPACK_AT_ROOT) != 0 {
+            dsys::console_puts("Archive flag: unpack_at_root (default '/')\n");
+        }
+
+        rc = oafs::oafs_file_seek(
+            &app_bss::arc_file,
+            bitcast(i32, app_bss::archive_off + pack::PACK_HEADER_SIZE),
+            oafs::OAFS_SEEK_SET,
+            null,
+        );
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+
+        let scan_rem: u32 = app_bss::hdr.uncomp_size;
+        let entry_cnt: u32 = app_bss::hdr.entry_count;
+
+        for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
+            if scan_rem < pack::PACK_ENTRY_HDR_SIZE {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), pack::PACK_ENTRY_HDR_SIZE) != pack::PACK_ENTRY_HDR_SIZE {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            scan_rem -= pack::PACK_ENTRY_HDR_SIZE;
+
+            if pack::pack_entry_decode(&app_bss::ent_hdr) != 0 {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            let etype: u32 = zext(u32, app_bss::ent_hdr.entry_type);
+            let plen: u32 = zext(u32, app_bss::ent_hdr.path_len);
+            let dsize: u32 = app_bss::ent_hdr.data_size;
+
+            if scan_rem < plen {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            if oafs::oafs_file_read(&app_bss::arc_file, &app_bss::rel_buf[0], plen) != bitcast(i32, plen) {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            scan_rem -= plen;
+            app_bss::rel_buf[plen] = 0;
+
+            if pack::pack_validate_rel_path(&app_bss::rel_buf[0], plen) != 0 {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+
+            if scan_rem < dsize {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            if dsize > 0 {
+                if oafs::oafs_file_seek(&app_bss::arc_file, bitcast(i32, dsize), oafs::OAFS_SEEK_CUR, null) < 0 {
+                    dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                    return 1;
+                }
+                scan_rem -= dsize;
+            }
+
+            if app_bss::flag_list != 0 {
+                dsys::console_puts("  ");
+                dsys::console_puts(&app_bss::rel_buf[0]);
+                if etype == pack::PACK_ENTRY_TYPE_DIR {
+                    dsys::console_puts("/\n");
+                } else {
+                    dsys::console_puts(" (");
+                    du::dos_util_print_u32(dsize, du::dos_util_console_puts);
+                    dsys::console_puts(" B)\n");
+                }
+            } else {
+                rc = path::path_resolve(&app_bss::dest_abs[0], &app_bss::rel_buf[0], &app_bss::target_abs[0], path::PATH_BUF_SIZE);
+                if rc < 0 {
+                    du::dos_util_print_err(rc, du::dos_util_console_puts);
+                    return 1;
+                }
+                if str::str_eq(&app_bss::target_abs[0], &app_bss::arc_abs[0]) != 0 {
+                    dsys::console_puts("Error: Archive cannot overwrite itself.\n");
+                    return 1;
+                }
+
+                let overwrite: bool = false;
+                if app_bss::create_dest == 0 {
+                    let einfo: oafs::OafsInfo;
+                    rc = du::dos_util_open_path(&app_bss::disk, &app_bss::target_abs[0], &app_bss::tmp_file, &einfo);
+                    if rc != oafs::OAFS_ERR_NOT_FOUND {
+                        if rc < 0 {
+                            du::dos_util_print_err(rc, du::dos_util_console_puts);
+                            return 1;
+                        }
+                        let is_dir: bool = (einfo.flags & oafs::OAFS_FLAG_DIR) != 0;
+                        if etype == pack::PACK_ENTRY_TYPE_DIR {
+                            if !is_dir {
+                                dsys::console_puts("Error: File/directory type conflict at destination.\n");
+                                return 1;
+                            }
+                        } else {
+                            if is_dir {
+                                dsys::console_puts("Error: File/directory type conflict at destination.\n");
+                                return 1;
+                            }
+                            overwrite = true;
+                        }
+                    }
+                }
+
+                if app_bss::flag_force == 0 {
+                    dsys::console_puts("  ");
+                    dsys::console_puts(&app_bss::target_abs[0]);
+                    if etype == pack::PACK_ENTRY_TYPE_DIR {
+                        dsys::console_puts("/\n");
+                    } else if overwrite {
+                        dsys::console_puts(" [OVERWRITE]\n");
+                    } else {
+                        dsys::console_puts("\n");
+                    }
+                }
+            }
+
+            dsys::sys_yield();
+        }
+
+        if scan_rem != 0 {
+            dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+            return 1;
+        }
+        if entry_cnt == 0 && app_bss::flag_force == 0 {
+            dsys::console_puts("(empty archive)\n");
+        }
+        if app_bss::flag_list != 0 {
+            return 0;
+        }
+
+        // 7. Interactive confirmation prompt unless -f
+        if app_bss::flag_force == 0 {
+            if app_bss::from_root_hint != 0 {
+                dsys::console_puts("WARNING: Unpacking into root directory!\n");
+            }
+            dsys::response_set_enabled(1, "Extract? (y/n): ");
+            let rlen: i32 = dsys::response_read(&app_bss::resp_buf[0], 32);
+            dsys::response_set_enabled(0, null);
+
+            let confirmed: bool = rlen >= 0 && (
+                str::str_eq(&app_bss::resp_buf[0], "y") != 0
+                || str::str_eq(&app_bss::resp_buf[0], "Y") != 0
+                || str::str_eq(&app_bss::resp_buf[0], "yes") != 0
+                || str::str_eq(&app_bss::resp_buf[0], "YES") != 0
+            );
+            if !confirmed {
+                dsys::console_puts("Aborted.\n");
+                return 0;
+            }
+        }
+
+        // 8. Extraction pass
+        if app_bss::create_dest != 0 {
+            rc = du::dos_util_walk_to_parent(
+                &app_bss::disk,
+                &app_bss::dest_abs[0],
+                &app_bss::tmp_dir,
+                &app_bss::tmp_leaf[0],
+            );
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+            rc = oafs::oafs_dir_create(
+                &app_bss::tmp_dir,
+                null,
+                &app_bss::tmp_leaf[0],
+                oafs::OAFS_FLAG_DIR,
+                oafs::OAFS_TYPE_NONE,
+            );
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+        }
+
+        rc = oafs::oafs_file_seek(
+            &app_bss::arc_file,
+            bitcast(i32, app_bss::archive_off + pack::PACK_HEADER_SIZE),
+            oafs::OAFS_SEEK_SET,
+            null,
+        );
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+
+        for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
+            if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), pack::PACK_ENTRY_HDR_SIZE) != pack::PACK_ENTRY_HDR_SIZE {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            if pack::pack_entry_decode(&app_bss::ent_hdr) != 0 {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            let etype: u32 = zext(u32, app_bss::ent_hdr.entry_type);
+            let plen: u32 = zext(u32, app_bss::ent_hdr.path_len);
+            let ftype: u32 = app_bss::ent_hdr.file_type;
+            let dsize: u32 = app_bss::ent_hdr.data_size;
+
+            if oafs::oafs_file_read(&app_bss::arc_file, &app_bss::rel_buf[0], plen) != bitcast(i32, plen) {
+                dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                return 1;
+            }
+            app_bss::rel_buf[plen] = 0;
+
+            rc = path::path_resolve(&app_bss::dest_abs[0], &app_bss::rel_buf[0], &app_bss::target_abs[0], path::PATH_BUF_SIZE);
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+            rc = du::dos_util_walk_to_parent(
+                &app_bss::disk,
+                &app_bss::target_abs[0],
+                &app_bss::tmp_dir,
+                &app_bss::tmp_leaf[0],
+            );
+            if rc < 0 {
+                du::dos_util_print_err(rc, du::dos_util_console_puts);
+                return 1;
+            }
+
+            if etype == pack::PACK_ENTRY_TYPE_DIR {
+                let cinfo: oafs::OafsInfo;
+                rc = oafs::oafs_dir_open(&app_bss::tmp_dir, &app_bss::tmp_file, &app_bss::tmp_leaf[0], &cinfo);
+                if rc == oafs::OAFS_ERR_NOT_FOUND {
+                    rc = oafs::oafs_dir_create(
+                        &app_bss::tmp_dir,
+                        null,
+                        &app_bss::tmp_leaf[0],
+                        oafs::OAFS_FLAG_DIR,
+                        oafs::OAFS_TYPE_NONE,
+                    );
+                    if rc < 0 {
+                        du::dos_util_print_err(rc, du::dos_util_console_puts);
+                        return 1;
+                    }
+                } else if rc < 0 {
+                    du::dos_util_print_err(rc, du::dos_util_console_puts);
+                    return 1;
+                } else if (cinfo.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    dsys::console_puts("Error: File/directory type conflict at destination.\n");
+                    return 1;
+                }
+            } else {
+                let cinfo: oafs::OafsInfo;
+                rc = oafs::oafs_dir_open(&app_bss::tmp_dir, &app_bss::out_file, &app_bss::tmp_leaf[0], &cinfo);
+                if rc == oafs::OAFS_ERR_NOT_FOUND {
+                    rc = oafs::oafs_dir_create(
+                        &app_bss::tmp_dir,
+                        &app_bss::out_file,
+                        &app_bss::tmp_leaf[0],
+                        0,
+                        ftype,
+                    );
+                    if rc < 0 {
+                        du::dos_util_print_err(rc, du::dos_util_console_puts);
+                        return 1;
+                    }
+                } else if rc < 0 {
+                    du::dos_util_print_err(rc, du::dos_util_console_puts);
+                    return 1;
+                } else {
+                    if (cinfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                        dsys::console_puts("Error: File/directory type conflict at destination.\n");
+                        return 1;
+                    }
+                    rc = oafs::oafs_file_truncate(&app_bss::out_file);
+                    if rc < 0 {
+                        du::dos_util_print_err(rc, du::dos_util_console_puts);
+                        return 1;
+                    }
+                    rc = oafs::oafs_dir_set_type(&app_bss::tmp_dir, &app_bss::tmp_leaf[0], ftype);
+                    if rc < 0 {
+                        du::dos_util_print_err(rc, du::dos_util_console_puts);
+                        return 1;
+                    }
+                }
+
+                let drem: u32 = dsize;
+                while drem > 0 {
+                    let want: u32 = dev::DISK_SECTOR_SIZE;
+                    if want > drem {
+                        want = drem;
+                    }
+                    let got: i32 = oafs::oafs_file_read(&app_bss::arc_file, &app_bss::io_buf[0], want);
+                    if got <= 0 {
+                        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+                        return 1;
+                    }
+                    let got_u: u32 = bitcast(u32, got);
+                    drem -= got_u;
+                    rc = oafs::oafs_file_write(&app_bss::out_file, &app_bss::io_buf[0], got_u);
+                    if rc < 0 {
+                        du::dos_util_print_err(rc, du::dos_util_console_puts);
+                        return 1;
+                    }
+                    dsys::sys_yield();
+                }
+            }
+
+            dsys::sys_yield();
+        }
+
+        dsys::console_puts("Extracted ");
+        du::dos_util_print_u32(entry_cnt, du::dos_util_console_puts);
+        dsys::console_puts(" entries.\n");
+        return 0;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place dsys::code
+        @place str::code
+        @place path::code
+        @place glob_match::code
+        @place pack::code
+        @place oafs::code
+        @place oafs::extra
+        @place du::core
+        @place du::code
+        @align 4
+    }
+    bss @align 4 {
+        @place app_bss
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 32 * 1024, "unpack: need >= 32 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_unpack.oasis32-exe" exe

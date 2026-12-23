@@ -1,0 +1,206 @@
+// ============================================================================
+// Oasis32 DOS Utility — `ul` (Upload File to Host over Serial OAXF)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/ul` (DOS executable).
+// Coexists with `ul.S`. Strictly uses public BIOS + DOS + OAFS + OAXF ABIs.
+//
+// Usage:
+//   ul <path>
+//
+// Opens a regular file from the mounted OasisFS user volume and transmits it
+// to the host over serial using OAXF v1 (`tools/oaxf_recv.py` on the host).
+//
+// Reference: docs/helpfiles/ul.txt, docs/helpfiles/oaxf-api.txt
+// ============================================================================
+
+bios @import "bios.mw"
+dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
+oaex @import "oaex.mw"
+oafs @import "oafs/oafs.mw"
+oaxf @import "oaxf/oaxf.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+
+main @at ? @align 4 {
+    @fn print_u32(val: u32) {
+        let dec_buf: [u8; 16];
+        str::str_u32_to_dec(val, &dec_buf[0], 16);
+        dsys::console_puts(&dec_buf[0]);
+    }
+
+    @fn print_err(err: i32) {
+        match err {
+            oafs::OAFS_ERR_NOT_FOUND => { dsys::console_puts("Not found.\n"); }
+            oafs::OAFS_ERR_CORRUPT   => { dsys::console_puts("Filesystem corrupt.\n"); }
+            bios::ERR_NO_DEVICE      => { dsys::console_puts("No disk inserted.\n"); }
+            bios::ERR_IO             => { dsys::console_puts("Disk I/O error.\n"); }
+            path::PATH_ERR_TOO_LONG  => { dsys::console_puts("Path or name too long.\n"); }
+            _                        => { dsys::console_puts("Invalid path or argument.\n"); }
+        }
+    }
+
+    @fn print_oaxf_err(err: i32) {
+        match err {
+            oaxf::OAXF_ERR_TIMEOUT   => { dsys::console_puts("Serial transfer timed out.\n"); }
+            oaxf::OAXF_ERR_CANCELLED => { dsys::console_puts("Serial transfer cancelled by host.\n"); }
+            oaxf::OAXF_ERR_RETRIES   => { dsys::console_puts("Serial transfer failed (too many retries).\n"); }
+            oaxf::OAXF_ERR_PROTOCOL  => { dsys::console_puts("Serial transfer protocol error.\n"); }
+            _                        => { print_err(err); }
+        }
+    }
+
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        if argc != 2 {
+            dsys::console_puts("Usage: ul <path>\n");
+            return 1;
+        }
+
+        let cwd_buf: [u8; path::PATH_BUF_SIZE];
+        let path_buf: [u8; path::PATH_BUF_SIZE];
+        let rc: i32 = dsys::get_cwd(&cwd_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+        rc = path::path_resolve(&cwd_buf[0], argv[1], &path_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+
+        let disk: oafs::OafsDisk;
+        rc = oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+
+        let dir: oafs::OafsFile;
+        rc = oafs::oafs_file_open_root(&disk, &dir);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+
+        // Walk `path_buf` from root directory
+        let cursor: *u8 = &path_buf[0];
+        let comp: [u8; path::PATH_COMPONENT_BUF_SIZE];
+        let file: oafs::OafsFile;
+        let info: oafs::OafsInfo;
+
+        loop {
+            let next: *u8 = null;
+            let comp_len: u32 = 0;
+            rc = path::path_next_component(
+                cursor,
+                &comp[0],
+                path::PATH_COMPONENT_BUF_SIZE,
+                &next,
+                &comp_len,
+            );
+            if rc < 0 {
+                print_err(rc);
+                return 1;
+            }
+            if comp_len == 0 {
+                dsys::console_puts("Is a directory.\n");
+                return 1;
+            }
+
+            rc = oafs::oafs_dir_open(&dir, &file, &comp[0], &info);
+            if rc < 0 {
+                print_err(rc);
+                return 1;
+            }
+            if next == null {
+                break;
+            }
+            if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                print_err(oafs::OAFS_ERR_NOT_FOUND);
+                return 1;
+            }
+            dir.disk     = file.disk;
+            dir.cur_lba  = file.cur_lba;
+            dir.cursor   = file.cursor;
+            dir.head_lba = file.head_lba;
+            cursor = next;
+        }
+
+        if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+            dsys::console_puts("Is a directory.\n");
+            return 1;
+        }
+
+        let total_size: u32 = 0;
+        rc = oafs::oafs_file_stat(&file, &total_size, null);
+        if rc < 0 {
+            print_err(rc);
+            return 1;
+        }
+
+        dsys::console_puts("Sending ");
+        print_u32(total_size);
+        dsys::console_puts(" bytes over serial OAXF...\n");
+
+        let sess: oaxf::OaxfSession;
+        rc = oaxf::oaxf_send_begin(&sess, total_size);
+        if rc < 0 {
+            print_oaxf_err(rc);
+            return 1;
+        }
+
+        let io_buf: [u8; oaxf::OAXF_MAX_CHUNK];
+        let rem: u32 = total_size;
+        while rem > 0 {
+            let want: u32 = oaxf::OAXF_MAX_CHUNK;
+            if want > rem {
+                want = rem;
+            }
+            let got: i32 = oafs::oafs_file_read(&file, &io_buf[0], want);
+            if got <= 0 {
+                if got == 0 {
+                    print_err(bios::ERR_IO);
+                } else {
+                    print_err(got);
+                }
+                return 1;
+            }
+            let got_u: u32 = bitcast(u32, got);
+            rc = oaxf::oaxf_send_chunk(&sess, &io_buf[0], got_u);
+            if rc < 0 {
+                print_oaxf_err(rc);
+                return 1;
+            }
+            rem -= got_u;
+            dsys::sys_yield();
+        }
+
+        dsys::console_puts("Sent ");
+        print_u32(total_size);
+        dsys::console_puts(" bytes (");
+        print_u32(oaxf::oaxf_session_retries(&sess));
+        dsys::console_puts(" retries).\n");
+        return 0;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place dsys::code
+        @place str::code
+        @place path::code
+        @place oafs::code
+        @place oaxf::code
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "ul: need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_ul.oasis32-exe" exe

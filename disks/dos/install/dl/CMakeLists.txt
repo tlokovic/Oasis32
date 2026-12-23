@@ -8,3 +8,7 @@ target_link_libraries(dl-oasis32-exe PRIVATE
     oasis32_path
     oasis32_strings
 )
+
+oasis32_add_midway_executable(mw_dl
+    dl.mw
+)
