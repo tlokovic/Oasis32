@@ -138,11 +138,20 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
-Optional DOS RAM reserves to pull from if 64 KB `DOS_RAM` slack gets tight again (currently **18,544 B / 28.3%** slack above the 4 KB minimum stack).
+Optional Oasis32-side DOS RAM reserves to pull from for the 64 KB `DOS_RAM` window (`0x2000_0000..0x2001_0000`, 4,096 B minimum stack). Under Midway Plus `--opt size`, `mw_dos` currently uses **61,128 B** (`40,388 B` payload + `20,740 B` BSS = **+4,408 B** stack headroom / **+312 B** slack above minimum stack; compiler-side `--opt size` codegen wins are tracked in `midway/TASKS.md` `POLISH`).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
-- [ ] **Share transient `.bss` scratch buffers in DOS (~768 B reclaimable)**
-  - `launch_io_buf` (512 B) + `launch_path_buf` (256 B) and `cmd_io_buf` (516 B) + `cmd_path_buf` (256 B) are never live simultaneously.
-- [ ] **Revisit DOS scrollback buffer size (`dos_sb_buf`)**
-  - Total DOS `.bss` is ~23.5 KB (`dos_sb_buf` alone is 16,000 B = 200 × 80 rows).
+- [x] **Share transient `.bss` scratch buffers in DOS (~1,332 B reclaimed in `mw_dos`, plus 1,540 B moved to transient TPA scratch)**
+  - Done in the Midway DOS port: `cmd.mw` shares `launch.mw`'s path/file buffers; `dos_cmd_split_buf`, `dos_resync_cwd_buf`, `cmd_resp_buf`, and `cmd_label_buf` moved to local stack; `dos_argv_buf` (1,024 B) and `dos_sector_io_buf` (516 B) moved to transient TPA scratch (`0x2001_4000+`, matching `InstScratch`).
+- [ ] **Strip `_oafs_log` debug logging from production `oafs::code` (~2,500 B reclaimable)**
+  - `lib/oafs/oafs.mw` currently compiles 32 `_oafs_log(...)` call sites + 794 B of log strings + 340 B of log helpers into `oafs::code` even though resident DOS never enables logging (legacy `gas` had `oasis32_oafs` vs. `oasis32_oafs_log`).
+- [ ] **Move `format`, `reinstall` (and optionally `unformat`) out of resident DOS into the install partition (~4,400–5,600 B reclaimable)**
+  - Run them directly from the LBA 128 install volume (paired with a disk-swap pause convention for formatting/cloning other SD cards).
+  - Moving `format` + `reinstall` reclaims ~3,440 B of `cmd.mw` code/strings plus ~972 B of `oafs::code` (`oafs_disk_format`, `oafs_disk_get_info`, `oafs_dir_read`, `oafs_file_open_lba` -> `oafs::extra`) = **~4,400 B**; also moving `unformat` reclaims another **~1,100–1,200 B**.
+- [ ] **Split `include/midway/bios_syscalls.mw` into per-subsystem scopes (~400 B reclaimable)**
+  - `bsys::code` is 528 B (40 wrappers), of which resident DOS calls 12 (~100 B).
+- [ ] **Revisit DOS scrollback buffer size (`dos_sb_buf`: 16,000 B = 200 × 80 rows)**
+  - 150 rows saves 4,000 B; 128 rows saves 5,760 B; 100 rows saves 8,000 B.
+- [ ] **Revisit DOS history buffer (`dos_hist_buf`: 2,048 B = 16 × 128 B)**
+  - Reducing to 8 entries saves 1,024 B.
