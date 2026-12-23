@@ -44,6 +44,7 @@ set(_OASIS32_MW_ABI_FILES
     "${OASIS32_ROOT}/include/midway/bios_syscalls.mw"
     "${OASIS32_ROOT}/include/midway/devices.mw"
     "${OASIS32_ROOT}/include/midway/dos.mw"
+    "${OASIS32_ROOT}/include/midway/dos_syscalls.mw"
     "${OASIS32_ROOT}/include/midway/keycodes.mw"
     "${OASIS32_ROOT}/include/midway/oa32.mw"
     "${OASIS32_ROOT}/include/midway/oaex.mw"

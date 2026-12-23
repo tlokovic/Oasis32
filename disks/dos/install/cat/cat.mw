@@ -1,0 +1,48 @@
+// ============================================================================
+// Oasis32 DOS Utility — `cat` (Concatenate Files to Console or File)
+// ============================================================================
+// Thin `/dos/bin/cat` wrapper around `dos_tool_cat` (`lib/dos/dos_tools_basic.mw`).
+// Coexists with `cat.S`. Strictly uses public BIOS + DOS ABIs.
+//
+// Reference: docs/helpfiles/cat.txt
+// ============================================================================
+
+dos        @import "dos.mw"
+oaex       @import "oaex.mw"
+str        @import "strings/strings.mw"
+path       @import "path/path.mw"
+oafs       @import "oafs/oafs.mw"
+glob_match @import "glob/glob_match.mw"
+glob_walk  @import "glob/glob_walk.mw"
+du         @import "dos/dos_util.mw"
+tools      @import "dos/dos_tools_basic.mw"
+
+main @at ? @align 4 {
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        return du::dos_util_run_tool(argc, argv, tools::dos_tool_cat);
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place str::code
+        @place path::code
+        @place oafs::code
+        @place oafs::extra
+        @place glob_match::code
+        @place glob_walk::code
+        @place du::core
+        @place du::code
+        @place tools::code
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 32 * 1024, "cat: need >= 32 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_cat.oasis32-exe" exe

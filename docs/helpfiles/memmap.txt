@@ -236,6 +236,53 @@ they respect User SRAM bounds and the boot header format
 (`help boot-format`).
 
 
+5. MIDWAY UNIFIED `memmap` LAYOUT PATTERN
+-----------------------------------------
+
+Midway programs replace linker scripts with a single virtual `memmap` scope
+that acts as both the memory-map diagram and the single source of truth for
+emitted bytes and compile-time bounds checks.
+
+Public `memmap` scopes are provided by the ABI modules and expose only the
+memory regions callers are allowed to use:
+  - `bios::memmap::user_ram` (0x2000_0000..0x2007_2000) and `bios::memmap::vram`
+  - `dos::memmap::tpa`       (0x2001_0000..bios::memmap::user_ram::end)
+
+A hosted DOS executable lays out its entire TPA window in one scope:
+
+  memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+      app {
+          @place main
+          // ...other code/rodata scopes...
+          @align 4
+      }
+      bss @align 4 {              // optional; omit if no static BSS
+          @place app_bss
+          @align 4
+      }
+      stack @at ..dos::memmap::tpa::end {}
+  }
+  @assert memmap::stack::size >= 16 * 1024, "Need >= 16 KB stack headroom"
+
+  exe @at 0 {
+      @inst oaex::exe_file(memmap::app, main::entry)
+  }
+  @output "mytool.oasis32-exe" exe
+
+Programs that also use `lib/heap` (`help heap-api`) and `lib/stack`
+(`help stack-api`) split the remaining space into `heap` and `stack`:
+
+  heap  @at ..(dos::memmap::tpa::end - STACK_BUDGET) @align 4 {}
+  stack @at ..dos::memmap::tpa::end {}
+
+Startup zeroes `[memmap::bss::start, memmap::bss::end)` (word loop; requires
+the trailing `@align 4` in `bss`) and, if opted in, calls
+`stk::set_bounds(memmap::stack::start, memmap::stack::end)` and
+`heap::init(memmap::heap::start, memmap::heap::end)`. Because only
+`memmap::app` is displaced into `exe`, `bss`, `heap`, and `stack` emit zero
+bytes while still enforcing compile-time overflow checks.
+
+
 SEE ALSO
 --------
   `help arch`
@@ -243,3 +290,5 @@ SEE ALSO
   `help video`
   `help dos-abi`
   `help bios`
+  `help stack-api`
+  `help heap-api`

@@ -1,0 +1,77 @@
+// ============================================================================
+// Oasis32 DOS Utility — `serialstat` (Serial Port Health Counter Inspector)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/serialstat` (DOS executable).
+// Coexists with `serialstat.S`. Strictly uses public BIOS + DOS ABIs.
+//
+// Usage:
+//   serialstat            Display BIOS serial RX/TX & boot OAXF retry counts.
+//   serialstat --reset    Reset all BIOS serial health counters to zero.
+//
+// Reference: docs/helpfiles/serialstat.txt, docs/helpfiles/bios-serial.txt
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
+oaex @import "oaex.mw"
+str  @import "strings/strings.mw"
+
+main @at ? @align 4 {
+    @fn print_row(label: *u8, value: u32) {
+        let dec_buf: [u8; 16];
+        dsys::console_puts(label);
+        str::str_u32_to_dec(value, &dec_buf[0], 16);
+        dsys::console_puts(&dec_buf[0]);
+        dsys::console_puts("\n");
+    }
+
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        if argc == 1 {
+            let stats: bios::SerialStats;
+            if bsys::serial_get_stats(bitcast(*u32, &stats)) < 0 {
+                dsys::console_puts("BIOS does not support serial health counters.\n");
+                return 1;
+            }
+            dsys::console_puts("Serial Health Counters (since boot / last reset):\n");
+            print_row("  RX Bytes:          ", stats.rx_bytes);
+            print_row("  TX Bytes:          ", stats.tx_bytes);
+            print_row("  RX Overrun (OE):   ", stats.rx_overrun);
+            print_row("  RX Framing (FE):   ", stats.rx_framing);
+            print_row("  RX Break   (BE):   ", stats.rx_break);
+            print_row("  Boot OAXF Retries: ", stats.boot_retries);
+            return 0;
+        }
+
+        if argc == 2 && str::str_eq(argv[1], "--reset") != 0 {
+            if bsys::serial_reset_stats() < 0 {
+                dsys::console_puts("BIOS does not support serial health counters.\n");
+                return 1;
+            }
+            dsys::console_puts("Serial health counters reset.\n");
+            return 0;
+        }
+
+        dsys::console_puts("Usage: serialstat [--reset]\n");
+        return 1;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place bsys::code
+        @place dsys::code
+        @place str::code
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "serialstat: need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_serialstat.oasis32-exe" exe

@@ -1,0 +1,101 @@
+// ============================================================================
+// Oasis32 DOS Utility — `df` (Disk Free Space & Volume Label)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/df` (DOS executable).
+// Coexists with `df.S`. Strictly uses public BIOS + DOS + OAFS ABIs.
+//
+// Usage:
+//   df
+//
+// Reference: docs/helpfiles/df.txt
+// ============================================================================
+
+dos        @import "dos.mw"
+dsys       @import "dos_syscalls.mw"
+oaex       @import "oaex.mw"
+oafs       @import "oafs/oafs.mw"
+path       @import "path/path.mw"
+str        @import "strings/strings.mw"
+glob_match @import "glob/glob_match.mw"
+du         @import "dos/dos_util.mw"
+
+main @at ? @align 4 {
+    // Prints `<label><blocks> blocks (<blocks/2> KB)\n`.
+    @fn print_stat_row(label: *u8, blocks: u32) {
+        dsys::console_puts(label);
+        du::dos_util_print_u32(blocks, du::dos_util_console_puts);
+        dsys::console_puts(" blocks (");
+        du::dos_util_print_u32(blocks >> 1, du::dos_util_console_puts);
+        dsys::console_puts(" KB)\n");
+    }
+
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        if argc != 1 {
+            dsys::console_puts("Usage: df\n");
+            return 1;
+        }
+
+        let disk: oafs::OafsDisk;
+        let label_buf: [u8; oafs::OAFS_LABEL_BUF_SIZE];
+        let info: oafs::OafsDiskInfo;
+        let space: oafs::OafsSpaceStats;
+
+        let rc: i32 = oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+
+        rc = oafs::oafs_disk_get_info(&disk, &label_buf[0], &info);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+        let data_blocks: u32 = info.sector_count - 1;
+
+        rc = oafs::oafs_disk_stat_space(&disk, &space);
+        if rc < 0 {
+            du::dos_util_print_err(rc, du::dos_util_console_puts);
+            return 1;
+        }
+        let total_free: u32 = space.total_free;
+
+        // Label line
+        dsys::console_puts("Volume label: ");
+        if label_buf[0] != 0 {
+            dsys::console_puts(&label_buf[0]);
+        } else {
+            dsys::console_puts("(none)");
+        }
+        du::dos_util_putc('\n', du::dos_util_console_puts);
+
+        // Total / Used / Free rows
+        print_stat_row("Total: ", data_blocks);
+        print_stat_row("Used:  ", data_blocks - total_free);
+        print_stat_row("Free:  ", total_free);
+        return 0;
+    }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place dsys::code
+        @place str::code
+        @place path::code
+        @place glob_match::code
+        @place oafs::code
+        @place oafs::extra
+        @place du::core
+        @place du::code
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "df: need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "mw_df.oasis32-exe" exe

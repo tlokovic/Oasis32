@@ -1,45 +1,43 @@
 // ============================================================================
-// Oasis32 DOS Utility — `cls` (Midway Core Vertical-Slice Port)
+// Oasis32 DOS Utility — `cls` (Clear Console Screen & Scrollback)
 // ============================================================================
-// Coexists with `cls.S`. Strictly uses public DOS ABI (`dos.mw`, `oaex.mw`).
+// Packaged in the DOS install volume as `/dos/bin/cls` (DOS executable).
+// Coexists with `cls.S`. Strictly uses public DOS ABI (`dos.mw`,
+// `dos_syscalls.mw`, `oaex.mw`).
+//
+// Usage:
+//   cls
+//
+// Reference: docs/helpfiles/cls.txt, docs/helpfiles/dos-abi.txt
+// ============================================================================
 
 dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
 oaex @import "oaex.mw"
 
-main @at ? {
-    entry:
-        addi sp, sp, -16
-        sw ra, 12(sp)
-
-        li t0, 1
-        bne a0, t0, usage
-
-        li a7, dos::CONSOLE_CLEAR
-        ecall
-        li a0, 0
-        j done
-
-    usage:
-        la a0, str_usage
-        li a7, dos::CONSOLE_PUTS
-        ecall
-        li a0, 1
-
-    done:
-        lw ra, 12(sp)
-        addi sp, sp, 16
-        ret
-
-    str_usage:
-        @text "Usage: cls\n\0"
+main @at ? @align 4 {
+    @fn entry(argc: u32, argv: **u8) -> i32 {
+        if argc != 1 {
+            dsys::console_puts("Usage: cls\n");
+            return 1;
+        }
+        dsys::console_clear();
+        return 0;
+    }
 }
 
-app @at dos::memmap::tpa::start {
-    @place main
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place dsys::code
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
 }
+@assert memmap::stack::size >= 16 * 1024, "cls: need >= 16 KB stack"
 
 exe @at 0 {
-    @inst oaex::exe_file(app, main::entry)
+    @inst oaex::exe_file(memmap::app, main::entry)
 }
 
 @output "mw_cls.oasis32-exe" exe
