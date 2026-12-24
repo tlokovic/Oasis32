@@ -30,17 +30,17 @@ oafs @import "oafs/oafs.mw"
 @const OAFS_TEST_TAG_BASE  = 0xCAFE_0000
 
 bss @at ? @align 4 {
-    disk_a          { @inst th::guarded_buf(oafs::OAFS_DISK_SIZE) }
-    disk_b          { @inst th::guarded_buf(oafs::OAFS_DISK_SIZE) }
+    disk_a          { @inst th::guarded_buf(@sizeof(oafs::OafsDisk)) }
+    disk_b          { @inst th::guarded_buf(@sizeof(oafs::OafsDisk)) }
 
-    root_file       { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
-    file_a          { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
-    file_b          { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
-    sub_file        { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    root_file       { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
+    file_a          { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
+    file_b          { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
+    sub_file        { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
 
-    ptest_dir_file  { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
-    ptest_leaf_file { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
-    ptest_tmp_file  { @inst th::guarded_buf(oafs::OAFS_FILE_SIZE) }
+    ptest_dir_file  { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
+    ptest_leaf_file { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
+    ptest_tmp_file  { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
     ptest_comp_buf  { @inst th::guarded_buf(64) }
     ptest_buf_a     { @inst th::guarded_buf(320) }
     ptest_buf_b     { @inst th::guarded_buf(320) }
@@ -91,15 +91,15 @@ code @at ? @align 4 {
     // Canary Init & Check Helpers (all 16 guarded BSS buffers)
     // ------------------------------------------------------------------------
     @fn init_all_canaries() {
-        th::test_canary_init(bitcast(*u8, bss::disk_a::data),          oafs::OAFS_DISK_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::disk_b::data),          oafs::OAFS_DISK_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::root_file::data),       oafs::OAFS_FILE_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::file_a::data),          oafs::OAFS_FILE_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::file_b::data),          oafs::OAFS_FILE_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::sub_file::data),        oafs::OAFS_FILE_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::ptest_dir_file::data),  oafs::OAFS_FILE_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::ptest_leaf_file::data), oafs::OAFS_FILE_SIZE);
-        th::test_canary_init(bitcast(*u8, bss::ptest_tmp_file::data),  oafs::OAFS_FILE_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::disk_a::data),          sizeof(oafs::OafsDisk));
+        th::test_canary_init(bitcast(*u8, bss::disk_b::data),          sizeof(oafs::OafsDisk));
+        th::test_canary_init(bitcast(*u8, bss::root_file::data),       sizeof(oafs::OafsFile));
+        th::test_canary_init(bitcast(*u8, bss::file_a::data),          sizeof(oafs::OafsFile));
+        th::test_canary_init(bitcast(*u8, bss::file_b::data),          sizeof(oafs::OafsFile));
+        th::test_canary_init(bitcast(*u8, bss::sub_file::data),        sizeof(oafs::OafsFile));
+        th::test_canary_init(bitcast(*u8, bss::ptest_dir_file::data),  sizeof(oafs::OafsFile));
+        th::test_canary_init(bitcast(*u8, bss::ptest_leaf_file::data), sizeof(oafs::OafsFile));
+        th::test_canary_init(bitcast(*u8, bss::ptest_tmp_file::data),  sizeof(oafs::OafsFile));
         th::test_canary_init(bitcast(*u8, bss::ptest_comp_buf::data),  64);
         th::test_canary_init(bitcast(*u8, bss::ptest_buf_a::data),     320);
         th::test_canary_init(bitcast(*u8, bss::ptest_buf_b::data),     320);
@@ -110,15 +110,15 @@ code @at ? @align 4 {
     }
 
     @fn check_all_canaries() {
-        th::test_canary_check(bitcast(*u8, bss::disk_a::data),          oafs::OAFS_DISK_SIZE,      "canary: disk_a");
-        th::test_canary_check(bitcast(*u8, bss::disk_b::data),          oafs::OAFS_DISK_SIZE,      "canary: disk_b");
-        th::test_canary_check(bitcast(*u8, bss::root_file::data),       oafs::OAFS_FILE_SIZE,      "canary: root_file");
-        th::test_canary_check(bitcast(*u8, bss::file_a::data),          oafs::OAFS_FILE_SIZE,      "canary: file_a");
-        th::test_canary_check(bitcast(*u8, bss::file_b::data),          oafs::OAFS_FILE_SIZE,      "canary: file_b");
-        th::test_canary_check(bitcast(*u8, bss::sub_file::data),        oafs::OAFS_FILE_SIZE,      "canary: sub_file");
-        th::test_canary_check(bitcast(*u8, bss::ptest_dir_file::data),  oafs::OAFS_FILE_SIZE,      "canary: ptest_dir_file");
-        th::test_canary_check(bitcast(*u8, bss::ptest_leaf_file::data), oafs::OAFS_FILE_SIZE,      "canary: ptest_leaf_file");
-        th::test_canary_check(bitcast(*u8, bss::ptest_tmp_file::data),  oafs::OAFS_FILE_SIZE,      "canary: ptest_tmp_file");
+        th::test_canary_check(bitcast(*u8, bss::disk_a::data),          sizeof(oafs::OafsDisk),      "canary: disk_a");
+        th::test_canary_check(bitcast(*u8, bss::disk_b::data),          sizeof(oafs::OafsDisk),      "canary: disk_b");
+        th::test_canary_check(bitcast(*u8, bss::root_file::data),       sizeof(oafs::OafsFile),      "canary: root_file");
+        th::test_canary_check(bitcast(*u8, bss::file_a::data),          sizeof(oafs::OafsFile),      "canary: file_a");
+        th::test_canary_check(bitcast(*u8, bss::file_b::data),          sizeof(oafs::OafsFile),      "canary: file_b");
+        th::test_canary_check(bitcast(*u8, bss::sub_file::data),        sizeof(oafs::OafsFile),      "canary: sub_file");
+        th::test_canary_check(bitcast(*u8, bss::ptest_dir_file::data),  sizeof(oafs::OafsFile),      "canary: ptest_dir_file");
+        th::test_canary_check(bitcast(*u8, bss::ptest_leaf_file::data), sizeof(oafs::OafsFile),      "canary: ptest_leaf_file");
+        th::test_canary_check(bitcast(*u8, bss::ptest_tmp_file::data),  sizeof(oafs::OafsFile),      "canary: ptest_tmp_file");
         th::test_canary_check(bitcast(*u8, bss::ptest_comp_buf::data),  64,                        "canary: ptest_comp_buf");
         th::test_canary_check(bitcast(*u8, bss::ptest_buf_a::data),     320,                       "canary: ptest_buf_a");
         th::test_canary_check(bitcast(*u8, bss::ptest_buf_b::data),     320,                       "canary: ptest_buf_b");
@@ -210,7 +210,7 @@ code @at ? @align 4 {
         th::assert_eq_u32(sp.free_list,  0,        "P1.2 stat_space free_list");
 
         // 1.3 Persistence across fresh context (`disk_b`)
-        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::test_memzero(bitcast(*u8, disk_b), sizeof(oafs::OafsDisk));
         th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P1.3 open disk_b");
         th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
         th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, label_buf, &info), bios::ERR_OK, "P1.3 disk_b get_info rc");
@@ -231,7 +231,7 @@ code @at ? @align 4 {
         th::test_assert_streq(label_buf, "OAFS_TEST_VOL", "P1.4 label unchanged");
 
         th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, "RENAMED_VOL"), bios::ERR_OK, "P1.4 set_label RENAMED_VOL");
-        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::test_memzero(bitcast(*u8, disk_b), sizeof(oafs::OafsDisk));
         th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P1.4 reopen disk_b");
         th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
         th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, label_buf, null), bios::ERR_OK, "P1.4 disk_b get_info rc");
@@ -240,7 +240,7 @@ code @at ? @align 4 {
         // Exact 31-char label
         let lbl31: *u8 = "0123456789012345678901234567890";
         th::assert_eq_i32(oafs::oafs_disk_set_label(disk_a, lbl31), bios::ERR_OK, "P1.4 set 31-char label");
-        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::test_memzero(bitcast(*u8, disk_b), sizeof(oafs::OafsDisk));
         th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P1.4 reopen 31-char label");
         th::test_memzero(label_buf, oafs::OAFS_LABEL_BUF_SIZE);
         th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, label_buf, null), bios::ERR_OK, "P1.4 info 31-char label");
@@ -991,7 +991,7 @@ code @at ? @align 4 {
         th::assert_eq_i32(oafs::oafs_disk_get_info(disk_a, null, &dinfo), bios::ERR_OK, "P9.4 get_info rc");
         th::assert_eq_u32(dinfo.flags, oafs::OAFS_SUPER_FLAG_READONLY, "P9.4 flags == READONLY");
 
-        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::test_memzero(bitcast(*u8, disk_b), sizeof(oafs::OafsDisk));
         th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P9.4 reopen vol1");
         th::assert_eq_i32(oafs::oafs_disk_get_info(disk_b, null, &dinfo), bios::ERR_OK, "P9.4 reopen get_info rc");
         th::assert_eq_u32(dinfo.flags, oafs::OAFS_SUPER_FLAG_READONLY, "P9.4 reopen flags == RO");
@@ -1020,7 +1020,7 @@ code @at ? @align 4 {
         scratch_w[0] = 0;
         th::assert_eq_i32(_sd_raw_write(OAFS_TEST_ROOT_LBA, scratch), bios::ERR_OK, "P9.5 raw write prev=0");
 
-        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::test_memzero(bitcast(*u8, disk_b), sizeof(oafs::OafsDisk));
         th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P9.5 reopen for prev=0");
         th::assert_eq_i32(oafs::oafs_file_open_root(disk_b, root_file), oafs::OAFS_ERR_CORRUPT, "P9.5 open_root prev=0 corrupt");
 
@@ -1029,7 +1029,7 @@ code @at ? @align 4 {
         scratch_w[3] = 497;
         th::assert_eq_i32(_sd_raw_write(OAFS_TEST_ROOT_LBA, scratch), bios::ERR_OK, "P9.5 raw write corrupt root");
 
-        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::test_memzero(bitcast(*u8, disk_b), sizeof(oafs::OafsDisk));
         th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), bios::ERR_OK, "P9.5 reopen for corrupt blk");
         th::assert_eq_i32(oafs::oafs_file_open_root(disk_b, root_file), oafs::OAFS_ERR_CORRUPT, "P9.5 open_root corrupt blk");
 
@@ -1038,7 +1038,7 @@ code @at ? @align 4 {
         scratch_w[4] = 0;
         th::assert_eq_i32(_sd_raw_write(OAFS_TEST_SUPER_LBA, scratch), bios::ERR_OK, "P9.5 raw write corrupt sb");
 
-        th::test_memzero(bitcast(*u8, disk_b), oafs::OAFS_DISK_SIZE);
+        th::test_memzero(bitcast(*u8, disk_b), sizeof(oafs::OafsDisk));
         th::assert_eq_i32(oafs::oafs_disk_open(disk_b, OAFS_TEST_SUPER_LBA), oafs::OAFS_ERR_NOT_OAFS, "P9.5 open corrupt sb");
 
         th::test_pass("Tier 2 / Phase 9: Multi-volume, switching, bounds & read-only");

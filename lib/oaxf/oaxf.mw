@@ -39,11 +39,10 @@
 bios @import "bios.mw"
 
 // ----------------------------------------------------------------------------
-// Public Session Context Size & Protocol Limits
+// Protocol Limits
 //   496 B max payload + 4 B header + 2 B CRC-16 = 502 B max wire packet
 //   (fits within a 512 B USB-serial RX buffer and matches OAFS_BLOCK_DATA_SIZE).
 // ----------------------------------------------------------------------------
-@const OAXF_SESSION_SIZE         = 16
 @const OAXF_MAX_CHUNK            = 496
 
 // ----------------------------------------------------------------------------
@@ -59,8 +58,6 @@ bios @import "bios.mw"
 // ----------------------------------------------------------------------------
 @const OAXF_MAGIC                = 0x4658_414F  // "OAXF" (little-endian)
 @const OAXF_VERSION              = 1
-@const OAXF_START_SIZE           = 12
-@const OAXF_DATA_HDR_SIZE        = 4
 @const OAXF_CRC_SIZE             = 2
 
 @const OAXF_CTRL_READY           = 0x06         // ACK
@@ -77,29 +74,8 @@ bios @import "bios.mw"
 @const OAXF_DRAIN_IDLE_US        = 50000        // 50 ms idle drain before RETRY/CANCEL
 
 // ----------------------------------------------------------------------------
-// Wire Packet Field Offsets
+// Session Direction & State Enumerations
 // ----------------------------------------------------------------------------
-// Start Packet (12 bytes)
-@const OAXF_START_OFF_MAGIC      = 0x00
-@const OAXF_START_OFF_TOTAL_SIZE = 0x04
-@const OAXF_START_OFF_FLAGS      = 0x08
-@const OAXF_START_OFF_CRC16      = 0x0A
-
-// Data Packet Header (4 bytes + payload + 2-byte CRC-16)
-@const OAXF_DATA_OFF_SEQ         = 0x00
-@const OAXF_DATA_OFF_LEN         = 0x02
-@const OAXF_DATA_OFF_PAYLOAD     = 0x04
-
-// ----------------------------------------------------------------------------
-// Private `OaxfSession` Runtime Context Offsets & Enumerations (16 bytes)
-// ----------------------------------------------------------------------------
-@const OAXF_SESS_OFF_TOTAL_SIZE  = 0x00
-@const OAXF_SESS_OFF_REMAINING   = 0x04
-@const OAXF_SESS_OFF_SEQ         = 0x08
-@const OAXF_SESS_OFF_DIR         = 0x0A
-@const OAXF_SESS_OFF_STATE       = 0x0B
-@const OAXF_SESS_OFF_RETRIES     = 0x0C
-
 @const OAXF_DIR_RECV             = 0
 @const OAXF_DIR_SEND             = 1
 
@@ -112,29 +88,29 @@ bios @import "bios.mw"
 // Session Context & Wire Packet Struct Layouts (little-endian)
 // ----------------------------------------------------------------------------
 @struct OaxfSession {
-    total_size: u32,    // +0x00: exact payload length in bytes
-    remaining:  u32,    // +0x04: remaining payload bytes to transfer
-    seq:        u16,    // +0x08: next packet sequence number (wraps mod 65536)
-    dir:        u8,     // +0x0A: OAXF_DIR_RECV (0) or OAXF_DIR_SEND (1)
-    state:      u8,     // +0x0B: OAXF_STATE_* (0..3)
-    retries:    u32,    // +0x0C: cumulative packet retries across session
+    total_size: u32,    // exact payload length in bytes
+    remaining:  u32,    // remaining payload bytes to transfer
+    seq:        u16,    // next packet sequence number (wraps mod 65536)
+    dir:        u8,     // OAXF_DIR_RECV or OAXF_DIR_SEND
+    state:      u8,     // OAXF_STATE_*
+    retries:    u32,    // cumulative packet retries across session
 }
 
 @struct OaxfStartPkt {
-    magic:      u32,    // +0x00: OAXF_MAGIC ("OAXF", 0x4658414F)
-    total_size: u32,    // +0x04: exact payload length in bytes
-    flags:      u16,    // +0x08: reserved (must be 0 in v1)
-    crc16:      u16,    // +0x0A: CRC-16/CCITT-FALSE over bytes [0x00..0x09]
+    magic:      u32,    // must be OAXF_MAGIC ("OAXF")
+    total_size: u32,    // exact payload length in bytes
+    flags:      u16,    // reserved (must be 0 in v1)
+    crc16:      u16,    // CRC-16/CCITT-FALSE over preceding fields
 }
 
 @struct OaxfDataHdr {
-    seq:        u16,    // +0x00: packet sequence number
-    len:        u16,    // +0x02: payload length (1..OAXF_MAX_CHUNK)
+    seq:        u16,    // packet sequence number
+    len:        u16,    // payload length (1..OAXF_MAX_CHUNK)
 }
 
-@assert @sizeof(OaxfSession)  == OAXF_SESSION_SIZE,  "OaxfSession must be 16 bytes"
-@assert @sizeof(OaxfStartPkt) == OAXF_START_SIZE,    "OaxfStartPkt must be 12 bytes"
-@assert @sizeof(OaxfDataHdr)  == OAXF_DATA_HDR_SIZE, "OaxfDataHdr must be 4 bytes"
+@assert @sizeof(OaxfSession)  == 16, "OaxfSession must be 16 bytes"
+@assert @sizeof(OaxfStartPkt) == 12, "OaxfStartPkt must be 12 bytes"
+@assert @sizeof(OaxfDataHdr)  == 4,  "OaxfDataHdr must be 4 bytes"
 
 code @at ? {
     // ========================================================================
@@ -347,7 +323,7 @@ code @at ? {
             let valid: bool = true;
             if _oaxf_rx_buf_timeout(
                 pkt_bytes + 1,
-                OAXF_START_SIZE - 1,
+                sizeof(OaxfStartPkt) - 1,
                 OAXF_BYTE_TIMEOUT_US,
             ) < 0 {
                 valid = false;
@@ -362,7 +338,7 @@ code @at ? {
                 let calc_crc: u32 = _oaxf_crc16_update(
                     OAXF_CRC16_INIT,
                     pkt_bytes,
-                    OAXF_START_OFF_CRC16,
+                    offsetof(OaxfStartPkt, crc16),
                 );
                 if calc_crc != zext(u32, pkt.crc16) {
                     valid = false;
@@ -471,7 +447,7 @@ code @at ? {
             // Read 4-byte header (`seq`, `len`)
             if _oaxf_rx_buf_timeout(
                 hdr_bytes,
-                OAXF_DATA_HDR_SIZE,
+                sizeof(OaxfDataHdr),
                 OAXF_BYTE_TIMEOUT_US,
             ) < 0 {
                 bad_pkt = true;
@@ -525,7 +501,7 @@ code @at ? {
                 let crc: u32 = _oaxf_crc16_update(
                     OAXF_CRC16_INIT,
                     hdr_bytes,
-                    OAXF_DATA_HDR_SIZE,
+                    sizeof(OaxfDataHdr),
                 );
                 crc = _oaxf_crc16_update(crc, dst_buf, pkt_len);
                 if crc != zext(u32, rx_crc) {
@@ -610,7 +586,7 @@ code @at ? {
         let crc: u32 = _oaxf_crc16_update(
             OAXF_CRC16_INIT,
             pkt_bytes,
-            OAXF_START_OFF_CRC16,
+            offsetof(OaxfStartPkt, crc16),
         );
         pkt.crc16 = trunc(u16, crc);
 
@@ -621,7 +597,7 @@ code @at ? {
 
         let retry_count: u32 = 0;
         loop {
-            _oaxf_tx_buf(pkt_bytes, OAXF_START_SIZE);
+            _oaxf_tx_buf(pkt_bytes, sizeof(OaxfStartPkt));
 
             let ctrl: i32 = _oaxf_rx_byte_timeout(OAXF_CTRL_TIMEOUT_US);
             if ctrl < 0 {
@@ -692,7 +668,7 @@ code @at ? {
         let crc: u32 = _oaxf_crc16_update(
             OAXF_CRC16_INIT,
             hdr_bytes,
-            OAXF_DATA_HDR_SIZE,
+            sizeof(OaxfDataHdr),
         );
         crc = _oaxf_crc16_update(crc, src_buf, len);
         let crc16: u16 = trunc(u16, crc);
@@ -701,7 +677,7 @@ code @at ? {
         let retry_count: u32 = 0;
         loop {
             // Transmit header (4 B), payload (`len` B), and CRC-16 (2 B)
-            _oaxf_tx_buf(hdr_bytes, OAXF_DATA_HDR_SIZE);
+            _oaxf_tx_buf(hdr_bytes, sizeof(OaxfDataHdr));
             _oaxf_tx_buf(src_buf, len);
             _oaxf_tx_buf(crc_bytes, OAXF_CRC_SIZE);
 

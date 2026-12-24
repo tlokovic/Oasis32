@@ -30,13 +30,6 @@
 
 @assert @sizeof(RandState) == 16, "RandState must be 16 bytes"
 
-// Layout constants retained for raw Midway Core assembly callers.
-@const STATE_OFF_S0 = 0
-@const STATE_OFF_S1 = 4
-@const STATE_OFF_S2 = 8
-@const STATE_OFF_S3 = 12
-@const STATE_SIZE   = 16
-
 code @at ? @align 4 {
     // ------------------------------------------------------------------------
     // seed(st: *RandState, seed32: u32)

@@ -39,17 +39,6 @@ bios @import "bios.mw"
 @const TBUF_ERR_NO_SPACE           = -16
 
 // ----------------------------------------------------------------------------
-// Control Struct Layout (`OpRing`, 24 bytes, 4-byte aligned)
-// ----------------------------------------------------------------------------
-@const OPRING_SIZE                 = 24
-@const OPRING_OFF_BASE             = 0x00   // *u8: pointer to ring slab
-@const OPRING_OFF_CAP              = 0x04   // u32: ring capacity (bytes)
-@const OPRING_OFF_S0_FAR           = 0x08   // u32: Side 0 far offset
-@const OPRING_OFF_S0_LEN           = 0x0C   // u32: Side 0 byte length
-@const OPRING_OFF_S1_NEAR          = 0x10   // u32: Side 1 near offset
-@const OPRING_OFF_S1_LEN           = 0x14   // u32: Side 1 byte length
-
-// ----------------------------------------------------------------------------
 // Deque Sides
 // ----------------------------------------------------------------------------
 @const OPRING_SIDE_UNDO            = 0      // grows clockwise at s0_near
@@ -76,12 +65,12 @@ bios @import "bios.mw"
 // Data Structures
 // ----------------------------------------------------------------------------
 @struct OpRing {
-    base:    *u8,               // +0x00: pointer to caller-owned ring slab
-    cap:     u32,               // +0x04: ring capacity in bytes
-    s0_far:  u32,               // +0x08: Side 0 (Undo) far offset
-    s0_len:  u32,               // +0x0C: Side 0 (Undo) byte length
-    s1_near: u32,               // +0x10: Side 1 (Redo) near offset
-    s1_len:  u32,               // +0x14: Side 1 (Redo) byte length
+    base:    *u8,               // pointer to caller-owned ring slab
+    cap:     u32,               // ring capacity in bytes
+    s0_far:  u32,               // Side 0 (Undo) far offset
+    s0_len:  u32,               // Side 0 (Undo) byte length
+    s1_near: u32,               // Side 1 (Redo) near offset
+    s1_len:  u32,               // Side 1 (Redo) byte length
 }
 
 @struct OpRec {

@@ -53,7 +53,7 @@ bss @at ? @align 4 {
     t3_tok_buf  { @inst th::guarded_buf(T3_LINE_BUF_SIZE) }
 
     @align 4
-    t3_disk:     @fill oafs::OAFS_DISK_SIZE, 0
+    t3_disk:     @fill @sizeof(oafs::OafsDisk), 0
     t3_cap_len:  @fill 4, 0
     t3_argv:     @fill T3_MAX_ARGS * 4, 0
     t3_act_line: @fill T3_LINE_BUF_SIZE, 0

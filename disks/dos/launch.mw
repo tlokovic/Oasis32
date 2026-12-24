@@ -48,11 +48,6 @@ du   @import "dos/dos_util.mw"
 @const DOS_TRAMP_STACK_TOP      = bios::memmap::vram::end           // 0x2008_0000
 @const DOS_CRC32_POLY           = 0xEDB8_8320
 
-// OasisFS chained block header offsets (from OafsBlkHdr)
-@const OAFS_BLK_OFF_NEXT_LBA    = @offsetof(oafs::OafsBlkHdr, next_lba)
-@const OAFS_BLK_OFF_BYTES_USED  = @offsetof(oafs::OafsBlkHdr, bytes_used)
-@const OAFS_BLK_OFF_DATA        = oafs::OAFS_BLOCK_HEADER_SIZE
-
 bss @at ? @align 4 {
     @align 4
     @static dos_saved_os_sp: u32
@@ -107,14 +102,14 @@ tramp @at DOS_TRAMP_BASE {
         bltz    a0, err_sd
 
         li      t0, DOS_TRAMP_SECTOR_BUF
-        lw      t1, OAFS_BLK_OFF_NEXT_LBA(t0)
-        lw      t2, OAFS_BLK_OFF_BYTES_USED(t0)
+        lw      t1, @offsetof(oafs::OafsBlkHdr, next_lba)(t0)
+        lw      t2, @offsetof(oafs::OafsBlkHdr, bytes_used)(t0)
         bltu    t2, s7, err_chain
         sub     t2, t2, s7                  // avail = bytes_used - skip
         bleu    t2, s6, copy_ready
         c.mv    t2, s6                      // to_copy = min(avail, remaining)
     copy_ready:
-        addi    t3, t0, OAFS_BLK_OFF_DATA
+        addi    t3, t0, @sizeof(oafs::OafsBlkHdr)
         c.add   t3, s7                      // src = buf + 16 + skip
         c.mv    t4, s5                      // dst
         c.mv    t5, t2                      // count

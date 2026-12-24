@@ -29,7 +29,7 @@ tb   @import "textbuf/textbuf.mw"
 
 bss @at ? @align 4 {
     @align 4
-    tb_ctx: @fill tb::TBUF_SIZE, 0
+    tb_ctx: @fill @sizeof(tb::TextBuf), 0
 
     tb_text_slab {
         @inst th::guarded_buf(TB_TEXT_CAP)

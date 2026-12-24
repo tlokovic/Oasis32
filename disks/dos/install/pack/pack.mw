@@ -125,7 +125,7 @@ main @at ? @align 4 {
                 ) != 0 {
                     return bios::ERR_INVALID_ARG;
                 }
-                rc = _pack_emit_bytes(bitcast(*u8, &app_bss::ent_hdr), pack::PACK_ENTRY_HDR_SIZE);
+                rc = _pack_emit_bytes(bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry));
                 if rc < 0 {
                     return rc;
                 }
@@ -160,7 +160,7 @@ main @at ? @align 4 {
                 ) != 0 {
                     return bios::ERR_INVALID_ARG;
                 }
-                rc = _pack_emit_bytes(bitcast(*u8, &app_bss::ent_hdr), pack::PACK_ENTRY_HDR_SIZE);
+                rc = _pack_emit_bytes(bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry));
                 if rc < 0 {
                     return rc;
                 }
@@ -340,7 +340,7 @@ main @at ? @align 4 {
         }
 
         // 4. Write 32-byte zero placeholder header at archive_off
-        rc = oafs::oafs_file_write(&app_bss::out_file, bitcast(*u8, &app_bss::hdr), pack::PACK_HEADER_SIZE);
+        rc = oafs::oafs_file_write(&app_bss::out_file, bitcast(*u8, &app_bss::hdr), sizeof(pack::PackHeader));
         if rc < 0 {
             du::dos_util_print_err(rc, du::dos_util_console_puts);
             return 1;
@@ -372,7 +372,7 @@ main @at ? @align 4 {
             du::dos_util_print_err(rc, du::dos_util_console_puts);
             return 1;
         }
-        rc = oafs::oafs_file_write(&app_bss::out_file, bitcast(*u8, &app_bss::hdr), pack::PACK_HEADER_SIZE);
+        rc = oafs::oafs_file_write(&app_bss::out_file, bitcast(*u8, &app_bss::hdr), sizeof(pack::PackHeader));
         if rc < 0 {
             du::dos_util_print_err(rc, du::dos_util_console_puts);
             return 1;

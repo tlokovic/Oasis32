@@ -34,7 +34,7 @@ opr  @import "textbuf/opring.mw"
 
 bss @at ? @align 4 {
     @align 4
-    or_ctx: @fill opr::OPRING_SIZE, 0
+    or_ctx: @fill @sizeof(opr::OpRing), 0
     or_slab {
         @inst th::guarded_buf(OR_TEST_CAP)
     }

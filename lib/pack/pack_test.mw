@@ -20,10 +20,10 @@ pack @import "pack/pack.mw"
 
 bss @at ? @align 4 {
     pack_ut_hdr {
-        @inst th::guarded_buf(pack::PACK_HEADER_SIZE)
+        @inst th::guarded_buf(@sizeof(pack::PackHeader))
     }
     pack_ut_ent {
-        @inst th::guarded_buf(pack::PACK_ENTRY_HDR_SIZE)
+        @inst th::guarded_buf(@sizeof(pack::PackEntry))
     }
     pack_ut_path {
         @inst th::guarded_buf(256)
@@ -53,7 +53,7 @@ code @at ? @align 4 {
         // --------------------------------------------------------------------
         let hdr_raw: *u8 = bitcast(*u8, bss::pack_ut_hdr::data);
         let hdr: *pack::PackHeader = bitcast(*pack::PackHeader, hdr_raw);
-        th::test_canary_init(hdr_raw, pack::PACK_HEADER_SIZE);
+        th::test_canary_init(hdr_raw, sizeof(pack::PackHeader));
 
         // 2.1 Empty archive round-trip
         th::assert_eq_u32(
@@ -62,7 +62,7 @@ code @at ? @align 4 {
             "pack: hdr enc empty",
         );
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader)),
             pack::PACK_OK,
             "pack: hdr val empty rc",
         );
@@ -86,7 +86,7 @@ code @at ? @align 4 {
             "pack: hdr enc root",
         );
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1024),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 1024),
             pack::PACK_OK,
             "pack: hdr val root rc",
         );
@@ -110,7 +110,7 @@ code @at ? @align 4 {
         // 2.4 Validate: bit-flip in unpack_at_root flag caught by header_crc32
         hdr.flags ^= pack::PACK_FLAG_UNPACK_AT_ROOT;
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1024),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 1024),
             pack::PACK_ERR_BAD_HDR_CRC,
             "pack: hdr val flip flag crc",
         );
@@ -119,7 +119,7 @@ code @at ? @align 4 {
         // 2.5 Validate: corrupted header_crc32
         hdr.header_crc32 ^= 1;
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1024),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 1024),
             pack::PACK_ERR_BAD_HDR_CRC,
             "pack: hdr val bad hcrc",
         );
@@ -127,17 +127,17 @@ code @at ? @align 4 {
 
         // 2.6 Validate: size mismatches (avail < 32, truncated, trailing)
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE - 1),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) - 1),
             pack::PACK_ERR_BAD_SIZE,
             "pack: hdr val avail < 32",
         );
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1023),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 1023),
             pack::PACK_ERR_BAD_SIZE,
             "pack: hdr val truncated",
         );
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 1025),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 1025),
             pack::PACK_ERR_BAD_SIZE,
             "pack: hdr val trailing",
         );
@@ -145,7 +145,7 @@ code @at ? @align 4 {
         // 2.7 Validate: uncomp_size != stored_size for method == 0
         pack::pack_header_encode(hdr, 0, 100, 200, 0, 1);
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 100),
             pack::PACK_ERR_BAD_SIZE,
             "pack: hdr val uncomp != stored",
         );
@@ -153,7 +153,7 @@ code @at ? @align 4 {
         // 2.8 Validate: bad magic, version, method, flags, reserved
         hdr.magic = 0;
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 100),
             pack::PACK_ERR_BAD_MAGIC,
             "pack: hdr val bad magic",
         );
@@ -161,7 +161,7 @@ code @at ? @align 4 {
         hdr.magic = pack::PACK_HEADER_MAGIC;
         hdr.version = 2;
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 100),
             pack::PACK_ERR_BAD_VERSION,
             "pack: hdr val bad version",
         );
@@ -169,7 +169,7 @@ code @at ? @align 4 {
         hdr.version = pack::PACK_FORMAT_VERSION;
         hdr.method = 1;
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 100),
             pack::PACK_ERR_BAD_METHOD,
             "pack: hdr val bad method",
         );
@@ -177,7 +177,7 @@ code @at ? @align 4 {
         hdr.method = 0;
         hdr.flags = 0x0002;
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 100),
             pack::PACK_ERR_BAD_FLAGS,
             "pack: hdr val bad flags",
         );
@@ -185,19 +185,19 @@ code @at ? @align 4 {
         hdr.flags = 0;
         hdr.reserved = 1;
         th::assert_eq_u32(
-            pack::pack_header_validate(hdr, pack::PACK_HEADER_SIZE + 100),
+            pack::pack_header_validate(hdr, sizeof(pack::PackHeader) + 100),
             pack::PACK_ERR_BAD_FLAGS,
             "pack: hdr val nonzero rsv",
         );
 
-        th::test_canary_check(hdr_raw, pack::PACK_HEADER_SIZE, "pack: hdr canary");
+        th::test_canary_check(hdr_raw, sizeof(pack::PackHeader), "pack: hdr canary");
 
         // --------------------------------------------------------------------
         // 3. pack_entry_encode & pack_entry_decode
         // --------------------------------------------------------------------
         let ent_raw: *u8 = bitcast(*u8, bss::pack_ut_ent::data);
         let ent: *pack::PackEntry = bitcast(*pack::PackEntry, ent_raw);
-        th::test_canary_init(ent_raw, pack::PACK_ENTRY_HDR_SIZE);
+        th::test_canary_init(ent_raw, sizeof(pack::PackEntry));
 
         // 3.1 File entry round-trip
         th::assert_eq_u32(
@@ -288,7 +288,7 @@ code @at ? @align 4 {
             "pack: ent dec dir nonzero sz",
         );
 
-        th::test_canary_check(ent_raw, pack::PACK_ENTRY_HDR_SIZE, "pack: ent canary");
+        th::test_canary_check(ent_raw, sizeof(pack::PackEntry), "pack: ent canary");
 
         // --------------------------------------------------------------------
         // 4. pack_validate_rel_path

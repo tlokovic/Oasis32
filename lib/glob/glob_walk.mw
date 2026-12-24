@@ -35,32 +35,32 @@ glob_match @import "glob/glob_match.mw"
 // Public & Opaque Context Structures
 // ----------------------------------------------------------------------------
 @struct GlobFrame {
-    head_lba: u32,                      // +0x00: directory head block LBA
-    cursor:   u32,                      // +0x04: saved directory byte cursor
-    pat_off:  u32,                      // +0x08: offset of wildcard segment in pat_buf
-    out_len:  u32,                      // +0x0C: mat_buf prefix length before this frame
+    head_lba: u32,                      // directory head block LBA
+    cursor:   u32,                      // saved directory byte cursor
+    pat_off:  u32,                      // offset of wildcard segment in pat_buf
+    out_len:  u32,                      // mat_buf prefix length before this frame
 }
 
 @struct GlobCtx {
-    disk:     *oafs::OafsDisk,                              // +0x000: OAFS volume context
-    depth:    u32,                                          // +0x004: active frame stack depth (0..4)
-    flags:    u32,                                          // +0x008: GLOB_STATE_*
-    reserved: u32,                                          // +0x00C: 0
-    frames:   [GlobFrame; glob_match::GLOB_MAX_WILDCARDS],  // +0x010: 4 * 16 B = 64 B
-    pat_buf:  [u8; path::PATH_BUF_SIZE],                    // +0x050: 256 B resolved pattern
-    mat_buf:  [u8; path::PATH_BUF_SIZE],                    // +0x150: 256 B materialized path
+    disk:     *oafs::OafsDisk,                              // OAFS volume context
+    depth:    u32,                                          // active frame stack depth (0..4)
+    flags:    u32,                                          // GLOB_STATE_*
+    reserved: u32,                                          // alignment padding
+    frames:   [GlobFrame; glob_match::GLOB_MAX_WILDCARDS],  // wildcard stack frames
+    pat_buf:  [u8; path::PATH_BUF_SIZE],                    // resolved pattern
+    mat_buf:  [u8; path::PATH_BUF_SIZE],                    // materialized path
 }
 
 // Nullable out-parameter struct for `glob_next` metadata (replaces a1..a3)
 @struct GlobMatchInfo {
-    flags:     u32,                     // +0x00: OAFS_FLAG_*
-    file_type: u32,                     // +0x04: advisory FourCC (OAFS_TYPE_*)
-    head_lba:  u32,                     // +0x08: head block LBA of matched entry
+    flags:     u32,                     // OAFS_FLAG_*
+    file_type: u32,                     // advisory FourCC (OAFS_TYPE_*)
+    head_lba:  u32,                     // head block LBA of matched entry
 }
 
-@assert @sizeof(GlobFrame)     == glob_match::GLOB_FRAME_SIZE, "GlobFrame must be 16 bytes"
-@assert @sizeof(GlobCtx)       == glob_match::GLOB_CTX_SIZE,   "GlobCtx must be 592 bytes"
-@assert @sizeof(GlobMatchInfo) == 12,                          "GlobMatchInfo must be 12 bytes"
+@assert @sizeof(GlobFrame)     == 16,  "GlobFrame must be 16 bytes"
+@assert @sizeof(GlobCtx)       == 592, "GlobCtx must be 592 bytes"
+@assert @sizeof(GlobMatchInfo) == 12,  "GlobMatchInfo must be 12 bytes"
 
 code @at ? @align 4 {
     // ========================================================================

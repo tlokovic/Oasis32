@@ -45,9 +45,6 @@
 
 @assert @sizeof(StackState) == 12, "StackState must be 12 bytes"
 
-@const ST_OFF_START = @offsetof(StackState, start)
-@const ST_OFF_END   = @offsetof(StackState, end)
-
 bss @at ? @align 4 {
     @static state: StackState
 }
@@ -158,8 +155,8 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn soft_check() -> u32 {
         la      t0, bss::state
-        lw      t1, ST_OFF_START(t0)        // t1 = start
-        lw      t2, ST_OFF_END(t0)          // t2 = end
+        lw      t1, @offsetof(StackState, start)(t0)        // t1 = start
+        lw      t2, @offsetof(StackState, end)(t0)          // t2 = end
         or      t3, t1, t2
         beqz    t3, ok                      // unregistered -> OK
         addi    t3, t1, 4                   // t3 = start + 4 (past canary)
@@ -190,8 +187,8 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn check() {
         la      t0, bss::state
-        lw      t1, ST_OFF_START(t0)        // t1 = start
-        lw      t2, ST_OFF_END(t0)          // t2 = end
+        lw      t1, @offsetof(StackState, start)(t0)        // t1 = start
+        lw      t2, @offsetof(StackState, end)(t0)          // t2 = end
         or      t3, t1, t2
         beqz    t3, ok                      // unregistered -> no-op
         addi    t3, t1, 4                   // t3 = start + 4 (past canary)
@@ -221,7 +218,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn used() -> u32 {
         la      t0, bss::state
-        lw      t2, ST_OFF_END(t0)
+        lw      t2, @offsetof(StackState, end)(t0)
         beqz    t2, ret_zero
         bgeu    sp, t2, ret_zero
         sub     a0, t2, sp
@@ -239,7 +236,7 @@ code @at ? @align 4 {
     // ------------------------------------------------------------------------
     @asm_fn avail() -> u32 {
         la      t0, bss::state
-        lw      t1, ST_OFF_START(t0)
+        lw      t1, @offsetof(StackState, start)(t0)
         beqz    t1, ret_zero
         addi    t1, t1, 4
         bleu    sp, t1, ret_zero

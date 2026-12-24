@@ -22,10 +22,10 @@ rand @import "rand/rand.mw"
 
 bss @at ? @align 4 {
     rng_test_st1 {
-        @inst th::guarded_buf(rand::STATE_SIZE)
+        @inst th::guarded_buf(@sizeof(rand::RandState))
     }
     rng_test_st2 {
-        @inst th::guarded_buf(rand::STATE_SIZE)
+        @inst th::guarded_buf(@sizeof(rand::RandState))
     }
 }
 
@@ -37,8 +37,8 @@ code @at ? @align 4 {
         let st2: *rand::RandState = bitcast(*rand::RandState, st2_raw);
 
         // Initialize buffer canaries
-        th::test_canary_init(st1_raw, rand::STATE_SIZE);
-        th::test_canary_init(st2_raw, rand::STATE_SIZE);
+        th::test_canary_init(st1_raw, sizeof(rand::RandState));
+        th::test_canary_init(st2_raw, sizeof(rand::RandState));
 
         // --------------------------------------------------------------------
         // 1. Exact SplitMix32 + xoshiro128++ vectors for seed = 0x00000000
@@ -147,8 +147,8 @@ code @at ? @align 4 {
         // --------------------------------------------------------------------
         // 8. Verify buffer canaries
         // --------------------------------------------------------------------
-        th::test_canary_check(st1_raw, rand::STATE_SIZE, "rng_canary_st1");
-        th::test_canary_check(st2_raw, rand::STATE_SIZE, "rng_canary_st2");
+        th::test_canary_check(st1_raw, sizeof(rand::RandState), "rng_canary_st1");
+        th::test_canary_check(st2_raw, sizeof(rand::RandState), "rng_canary_st2");
 
         th::test_pass("Tier 1: oasis32_rand unit tests");
     }

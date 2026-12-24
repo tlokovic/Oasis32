@@ -37,7 +37,6 @@ stk @import "stack/stack.mw"
 @const ERR_CORRUPT     = 5      // free-list overlap/corruption detected
 
 @const HEADER_SIZE     = 4
-@const MIN_BLOCK_SIZE  = 8
 @const ALLOC_BIT       = 1
 @const SIZE_MASK       = 0xFFFF_FFFC
 
@@ -92,10 +91,10 @@ code @at ? @align 4 {
     // init(start: u32, end: u32)
     //
     // Initializes the heap over the half-open 4-byte-aligned region
-    // `[start, end)` containing at least `MIN_BLOCK_SIZE` (8) bytes.
+    // `[start, end)` containing at least `sizeof(FreeBlock)` (8) bytes.
     // ------------------------------------------------------------------------
     @fn init(start: u32, end: u32) {
-        if start == 0 || (start & 3) != 0 || (end & 3) != 0 || end <= start || (end - start) < MIN_BLOCK_SIZE {
+        if start == 0 || (start & 3) != 0 || (end & 3) != 0 || end <= start || (end - start) < sizeof(FreeBlock) {
             _fault(ERR_BAD_INIT);
             return;
         }
@@ -134,7 +133,7 @@ code @at ? @align 4 {
             let blk_size: u32 = cur.hdr & SIZE_MASK;
             if blk_size >= need {
                 let rem: u32 = blk_size - need;
-                if rem >= MIN_BLOCK_SIZE {
+                if rem >= sizeof(FreeBlock) {
                     // Split tail into a new free block
                     let rem_blk: *FreeBlock = u32_to_ptr(*FreeBlock, ptr_to_u32(cur) + need);
                     rem_blk.hdr = rem;
@@ -212,7 +211,7 @@ code @at ? @align 4 {
         let hdr: u32 = blk.hdr;
         let blk_size: u32 = hdr & SIZE_MASK;
 
-        if (hdr & 2) != 0 || blk_size < MIN_BLOCK_SIZE || blk_size > (h_end - blk_addr) {
+        if (hdr & 2) != 0 || blk_size < sizeof(FreeBlock) || blk_size > (h_end - blk_addr) {
             _fault(ERR_BAD_FREE);
             return;
         }

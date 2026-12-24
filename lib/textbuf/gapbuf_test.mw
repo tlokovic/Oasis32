@@ -25,7 +25,7 @@ gb   @import "textbuf/gapbuf.mw"
 
 bss @at ? @align 4 {
     @align 4
-    gb_ctx:     @fill gb::GAPBUF_SIZE, 0
+    gb_ctx:     @fill @sizeof(gb::GapBuf), 0
     gb_tmp_src: @fill 16, 0
 
     gb_slab {

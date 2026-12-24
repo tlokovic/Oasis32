@@ -178,7 +178,7 @@ main @at ? @align 4 {
             du::dos_util_print_err(rc, du::dos_util_console_puts);
             return 1;
         }
-        if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::hdr), pack::PACK_HEADER_SIZE) != pack::PACK_HEADER_SIZE {
+        if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::hdr), sizeof(pack::PackHeader)) != sizeof(pack::PackHeader) {
             dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
             return 1;
         }
@@ -260,7 +260,7 @@ main @at ? @align 4 {
 
         rc = oafs::oafs_file_seek(
             &app_bss::arc_file,
-            bitcast(i32, app_bss::archive_off + pack::PACK_HEADER_SIZE),
+            bitcast(i32, app_bss::archive_off + sizeof(pack::PackHeader)),
             oafs::OAFS_SEEK_SET,
             null,
         );
@@ -273,15 +273,15 @@ main @at ? @align 4 {
         let entry_cnt: u32 = app_bss::hdr.entry_count;
 
         for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
-            if scan_rem < pack::PACK_ENTRY_HDR_SIZE {
+            if scan_rem < sizeof(pack::PackEntry) {
                 dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
                 return 1;
             }
-            if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), pack::PACK_ENTRY_HDR_SIZE) != pack::PACK_ENTRY_HDR_SIZE {
+            if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry)) != sizeof(pack::PackEntry) {
                 dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
                 return 1;
             }
-            scan_rem -= pack::PACK_ENTRY_HDR_SIZE;
+            scan_rem -= sizeof(pack::PackEntry);
 
             if pack::pack_entry_decode(&app_bss::ent_hdr) != 0 {
                 dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
@@ -440,7 +440,7 @@ main @at ? @align 4 {
 
         rc = oafs::oafs_file_seek(
             &app_bss::arc_file,
-            bitcast(i32, app_bss::archive_off + pack::PACK_HEADER_SIZE),
+            bitcast(i32, app_bss::archive_off + sizeof(pack::PackHeader)),
             oafs::OAFS_SEEK_SET,
             null,
         );
@@ -450,7 +450,7 @@ main @at ? @align 4 {
         }
 
         for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
-            if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), pack::PACK_ENTRY_HDR_SIZE) != pack::PACK_ENTRY_HDR_SIZE {
+            if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry)) != sizeof(pack::PackEntry) {
                 dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
                 return 1;
             }

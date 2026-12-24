@@ -19,21 +19,20 @@ gapbuf @import "textbuf/gapbuf.mw"
 opring @import "textbuf/opring.mw"
 
 // ----------------------------------------------------------------------------
-// Status / Error Codes & Control Struct Size
+// Status / Error Codes
 // ----------------------------------------------------------------------------
 // Return status for `tbuf_undo` / `tbuf_redo` when no complete batch exists.
 @const TBUF_UNDO_EMPTY   = 1
 @const TBUF_ERR_NO_SPACE = gapbuf::TBUF_ERR_NO_SPACE
-@const TBUF_SIZE         = 40
 
 // ----------------------------------------------------------------------------
 // Control Struct Layout (`TextBuf`, 40 bytes, 4-byte aligned)
-//   Embedding `GapBuf` at offset 0 followed by `OpRing` at offset 0x10 keeps
-//   the entire text buffer self-contained with zero heap allocation.
+//   Embedding `GapBuf` followed by `OpRing` keeps the entire text buffer
+//   self-contained with zero heap allocation.
 // ----------------------------------------------------------------------------
 @struct TextBuf {
-    gb:   gapbuf::GapBuf,       // +0x00: Layer 1 gap buffer (16 bytes)
-    ring: opring::OpRing,       // +0x10: Layer 2a split-ring history (24 bytes)
+    gb:   gapbuf::GapBuf,       // Layer 1 gap buffer (16 bytes)
+    ring: opring::OpRing,       // Layer 2a split-ring history (24 bytes)
 }
 
 @assert @sizeof(TextBuf) == 40, "TextBuf must be 40 bytes"

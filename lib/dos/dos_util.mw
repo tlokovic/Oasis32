@@ -68,14 +68,6 @@ glob @import "glob/glob_match.mw"
 @const DOS_CMDQ_SPLIT_TOO_LONG  = -1    // Output exceeds out_cap bytes
 
 // ----------------------------------------------------------------------------
-// Host Callbacks Table Geometry (`DosToolOps`, mirrors `dos_tools.h`)
-// ----------------------------------------------------------------------------
-@const DOS_TOOL_OPS_OFF_PUTS     = 0
-@const DOS_TOOL_OPS_OFF_YIELD    = 4
-@const DOS_TOOL_OPS_OFF_SET_BUSY = 8
-@const DOS_TOOL_OPS_SIZE         = 12
-
-// ----------------------------------------------------------------------------
 // Function-Pointer Type Aliases & Public Structs
 // ----------------------------------------------------------------------------
 @type PutsFn    = fn(*u8) -> i32
@@ -87,7 +79,7 @@ glob @import "glob/glob_match.mw"
     yield:    YieldFn,
     set_busy: SetBusyFn,
 }
-@assert @sizeof(DosToolOps) == DOS_TOOL_OPS_SIZE, "DosToolOps must be 12 bytes"
+@assert @sizeof(DosToolOps) == 12, "DosToolOps must be 12 bytes"
 
 @type ToolImplFn = fn(*oafs::OafsDisk, *u8, u32, **u8, *DosToolOps) -> i32
 

@@ -43,23 +43,14 @@ ram  @import "bios_ram.mw"
 @const BOOT_OAXF_ERR_RETRIES    = -2
 @const BOOT_OAXF_ERR_TOO_LARGE  = -3
 
-@const BOAXF_OFF_TOTAL_SIZE     = 0x00
-@const BOAXF_OFF_REMAINING      = 0x04
-@const BOAXF_OFF_EXPECTED_SEQ   = 0x08
-@const BOAXF_OFF_NEED_READY     = 0x0C
-
 // ============================================================================
 // Streaming OAXF v1 Receiver Session Layout (16 bytes, 4-byte aligned)
-//   0x00 : total_size   (u32)
-//   0x04 : remaining    (u32)
-//   0x08 : expected_seq (u32, low 16 bits used)
-//   0x0C : need_ready   (u32, 1 = transmit READY before next packet / EOF)
 // ============================================================================
 @struct BootOaxfState {
     total_size:   u32,
     remaining:    u32,
-    expected_seq: u32,
-    need_ready:   u32,
+    expected_seq: u32,          // low 16 bits used
+    need_ready:   u32,          // 1 = transmit READY before next packet / EOF
 }
 
 code @at ? @align 4 {

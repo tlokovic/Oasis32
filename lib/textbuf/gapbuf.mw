@@ -20,23 +20,22 @@
 bios @import "bios.mw"
 
 // ----------------------------------------------------------------------------
-// Control Struct Size & Library-Specific Error Codes
+// Library-Specific Error Codes
 // (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
 // ----------------------------------------------------------------------------
-@const GAPBUF_SIZE       = 16
 @const TBUF_ERR_NO_SPACE = -16
 
 // ----------------------------------------------------------------------------
 // Control Struct Layout (`GapBuf`, 16 bytes, 4-byte aligned)
 // ----------------------------------------------------------------------------
 @struct GapBuf {
-    base:      *u8,             // +0x00: pointer to caller-owned byte slab
-    cap:       u32,             // +0x04: slab capacity (bytes)
-    gap_start: u32,             // +0x08: offset of gap start
-    gap_end:   u32,             // +0x0C: offset of gap end
+    base:      *u8,             // pointer to caller-owned byte slab
+    cap:       u32,             // slab capacity (bytes)
+    gap_start: u32,             // offset of gap start
+    gap_end:   u32,             // offset of gap end
 }
 
-@assert @sizeof(GapBuf) == GAPBUF_SIZE, "GapBuf must be 16 bytes"
+@assert @sizeof(GapBuf) == 16, "GapBuf must be 16 bytes"
 
 code @at ? @align 4 {
     // ========================================================================

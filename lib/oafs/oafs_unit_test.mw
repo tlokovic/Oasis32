@@ -17,7 +17,7 @@ oafs @import "oafs/oafs.mw"
 
 bss @at ? @align 4 {
     oafs_ut_entry {
-        @inst th::guarded_buf(oafs::OAFS_ENTRY_SIZE)
+        @inst th::guarded_buf(@sizeof(oafs::OafsEntry))
     }
 }
 
@@ -26,10 +26,10 @@ code @at ? @align 4 {
         let entry_raw: *u8 = bitcast(*u8, bss::oafs_ut_entry::data);
         let entry: *oafs::OafsEntry = bitcast(*oafs::OafsEntry, entry_raw);
 
-        th::test_canary_init(entry_raw, oafs::OAFS_ENTRY_SIZE);
+        th::test_canary_init(entry_raw, sizeof(oafs::OafsEntry));
 
         // 1.1 — Tombstone: all-zero 64-byte slot -> 0
-        th::test_memzero(entry_raw, oafs::OAFS_ENTRY_SIZE);
+        th::test_memzero(entry_raw, sizeof(oafs::OafsEntry));
         th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 0, "oafs_unit: tomb_zero");
 
         // 1.2 — Tombstone: USED == 0 with dirty flag bits & non-NUL name[47] -> 0
@@ -43,7 +43,7 @@ code @at ? @align 4 {
         th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 0, "oafs_unit: tomb_dir");
 
         // 1.4 — Valid active regular file (USED only, non-zero head_lba, NUL name)
-        th::test_memzero(entry_raw, oafs::OAFS_ENTRY_SIZE);
+        th::test_memzero(entry_raw, sizeof(oafs::OafsEntry));
         entry.flags = oafs::OAFS_FLAG_USED;
         entry.head_lba = 10;
         entry.name[0] = 'a';
@@ -62,7 +62,7 @@ code @at ? @align 4 {
         th::assert_eq_i32(oafs::_oafs_validate_dir_entry(entry), 1, "oafs_unit: valid_maxname");
 
         // 1.7 — Corrupt: reserved flag bit 2 (0x04) -> OAFS_ERR_CORRUPT
-        th::test_memzero(entry_raw, oafs::OAFS_ENTRY_SIZE);
+        th::test_memzero(entry_raw, sizeof(oafs::OafsEntry));
         entry.head_lba = 10;
         entry.name[0] = 'a';
         entry.flags = oafs::OAFS_FLAG_USED | 0x04;
@@ -107,7 +107,7 @@ code @at ? @align 4 {
         );
 
         // Verify buffer canaries remained intact
-        th::test_canary_check(entry_raw, oafs::OAFS_ENTRY_SIZE, "oafs_unit: canary");
+        th::test_canary_check(entry_raw, sizeof(oafs::OafsEntry), "oafs_unit: canary");
 
         th::test_pass("Tier 1 (oasis32_oafs): _oafs_validate_dir_entry");
     }

@@ -14,12 +14,10 @@
 // ============================================================================
 
 // ----------------------------------------------------------------------------
-// Bounded Wildcard Depth & Opaque Context Geometry
+// Bounded Wildcard Depth
 // ----------------------------------------------------------------------------
 @const GLOB_WILDCARD_CHAR = 0x2A        // '*'
 @const GLOB_MAX_WILDCARDS = 4           // max wildcard segments per pattern
-@const GLOB_FRAME_SIZE    = 16          // head_lba, cursor, pat_off, out_len
-@const GLOB_CTX_SIZE      = 592         // 16-byte aligned (0x250 B)
 
 // ----------------------------------------------------------------------------
 // Glob-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)

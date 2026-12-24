@@ -90,33 +90,33 @@ sys  @import "sys.mw"
 
 // internal_memmap::dpram::hid_state (0x50100200, 512 B) layout
 @struct HidState {
-    parser_st:    u8,           // +0x00: CH9350 parser state (ST_SYNC1..ST_PAYLOAD)
-    parser_cmd:   u8,           // +0x01: current frame command byte
-    parser_len:   u8,           // +0x02: expected payload length
-    parser_idx:   u8,           // +0x03: payload byte index
-    payload:      [u8; 8],      // +0x04..0x0B: frame payload staging buffer
-    kbd_mods:     u8,           // +0x0C: live modifier bitmask
-    kbd_count:    u8,           // +0x0D: live held key count (0..6)
-    kbd_keys:     [u8; 6],      // +0x0E..0x13: live held keycodes
-    mouse_btns:   u8,           // +0x14: live mouse button mask
-    pad_15:       u8,           // +0x15
-    mouse_x:      u16,          // +0x16: screen-space X (0..639)
-    mouse_y:      u16,          // +0x18: screen-space Y (0..479)
-    pad_1a:       u16,          // +0x1A
-    kbd_head:     u8,           // +0x1C: keyboard ring head (0..31)
-    kbd_tail:     u8,           // +0x1D: keyboard ring tail (0..31)
-    mpos_head:    u8,           // +0x1E: mouse position ring head (0..15)
-    mpos_tail:    u8,           // +0x1F: mouse position ring tail (0..15)
-    mbtn_head:    u8,           // +0x20: mouse button ring head (0..15)
-    mbtn_tail:    u8,           // +0x21: mouse button ring tail (0..15)
-    rpt_key:      u8,           // +0x22: active repeating keycode (0 = none)
-    reset_armed:  u8,           // +0x23: 1 = F1+F2+F3 held, reboot on release
-    rpt_delay_ms: u16,          // +0x24: initial repeat delay (ms)
-    rpt_rate_ms:  u16,          // +0x26: repeat interval (ms)
-    pad_28:       [u8; 24],     // +0x28..0x3F
-    kbd_ring:     [u32; 32],    // +0x040..0x0BF (32 x 4 B = 128 B)
-    mpos_ring:    [MousePosEntry; 16], // +0x0C0..0x13F (16 x 8 B = 128 B)
-    mbtn_ring:    [MouseBtnEntry; 16], // +0x140..0x1BF (16 x 8 B = 128 B)
+    parser_st:    u8,           // CH9350 parser state (ST_SYNC1..ST_PAYLOAD)
+    parser_cmd:   u8,           // current frame command byte
+    parser_len:   u8,           // expected payload length
+    parser_idx:   u8,           // payload byte index
+    payload:      [u8; 8],      // frame payload staging buffer
+    kbd_mods:     u8,           // live modifier bitmask
+    kbd_count:    u8,           // live held key count (0..6)
+    kbd_keys:     [u8; 6],      // live held keycodes
+    mouse_btns:   u8,           // live mouse button mask
+    pad_15:       u8,
+    mouse_x:      u16,          // screen-space X (0..639)
+    mouse_y:      u16,          // screen-space Y (0..479)
+    pad_1a:       u16,
+    kbd_head:     u8,           // keyboard ring head (0..31)
+    kbd_tail:     u8,           // keyboard ring tail (0..31)
+    mpos_head:    u8,           // mouse position ring head (0..15)
+    mpos_tail:    u8,           // mouse position ring tail (0..15)
+    mbtn_head:    u8,           // mouse button ring head (0..15)
+    mbtn_tail:    u8,           // mouse button ring tail (0..15)
+    rpt_key:      u8,           // active repeating keycode (0 = none)
+    reset_armed:  u8,           // 1 = F1+F2+F3 held, reboot on release
+    rpt_delay_ms: u16,          // initial repeat delay (ms)
+    rpt_rate_ms:  u16,          // repeat interval (ms)
+    pad_28:       [u8; 24],
+    kbd_ring:     [u32; 32],    // 32 x 4 B = 128 B
+    mpos_ring:    [MousePosEntry; 16], // 16 x 8 B = 128 B
+    mbtn_ring:    [MouseBtnEntry; 16], // 16 x 8 B = 128 B
 }
 
 @assert @sizeof(HidState) == 0x1C0, "HidState layout size mismatch"

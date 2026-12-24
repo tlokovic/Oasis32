@@ -49,17 +49,17 @@ font @import "font.mw"
 // (base = internal_memmap::scratch9::cmd_list = 0x200810A0, 352 bytes available;
 // accessed via @offsetof(Core1State, ...) off s5).
 @struct Core1State {
-    vblank_off:   [u32; 6],   // +0x00: 6 words (24 B)
-    vblank_on:    [u32; 6],   // +0x18: 6 words (24 B)
-    vactive_pre:  [u32; 7],   // +0x30: 7 words (28 B)
-    behind_list:  [u8; 20],   // +0x4C: enabled BEHIND_TEXT=1 slot offs + 0xFF
-    front_list:   [u8; 20],   // +0x60: enabled BEHIND_TEXT=0 slot offs + 0xFF
-    cursor_row:   i32,        // +0x74: active text row (0..59) or -1
-    cursor_col:   u32,        // +0x78: active text col (0..79)
-    cursor_phase: u32,        // +0x7C: blink phase (0=on, 1=off)
-    cursor_cnt:   u32,        // +0x80: blink frame counter
-    cursor_bg:    u8,         // +0x84: saved pre-text bg byte at cursor (+3B pad)
-    video_ctrl:   u32,        // +0x88: VBLANK-latched VIDEO_CTRL flags
+    vblank_off:   [u32; 6],   // 6 words (24 B)
+    vblank_on:    [u32; 6],   // 6 words (24 B)
+    vactive_pre:  [u32; 7],   // 7 words (28 B)
+    behind_list:  [u8; 20],   // enabled BEHIND_TEXT=1 slot offs + 0xFF
+    front_list:   [u8; 20],   // enabled BEHIND_TEXT=0 slot offs + 0xFF
+    cursor_row:   i32,        // active text row (0..59) or -1
+    cursor_col:   u32,        // active text col (0..79)
+    cursor_phase: u32,        // blink phase (0=on, 1=off)
+    cursor_cnt:   u32,        // blink frame counter
+    cursor_bg:    u8,         // saved pre-text bg byte at cursor
+    video_ctrl:   u32,        // VBLANK-latched VIDEO_CTRL flags
 }
 
 @assert @offsetof(Core1State, vblank_on) == 24,   "Core1State vblank_on layout mismatch"

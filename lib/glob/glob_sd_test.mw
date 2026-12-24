@@ -35,7 +35,7 @@ bss @at ? @align 4 {
     @static g_tmp:     oafs::OafsFile
     @static g_tmp2:    oafs::OafsFile
 
-    g_ctx { @inst th::guarded_buf(gm::GLOB_CTX_SIZE) }
+    g_ctx { @inst th::guarded_buf(@sizeof(gw::GlobCtx)) }
     g_out { @inst th::guarded_buf(path::PATH_BUF_SIZE) }
 }
 
@@ -47,12 +47,12 @@ code @at ? @align 4 {
     }
 
     @fn init_canaries() {
-        th::test_canary_init(bitcast(*u8, bss::g_ctx::data), gm::GLOB_CTX_SIZE);
+        th::test_canary_init(bitcast(*u8, bss::g_ctx::data), sizeof(gw::GlobCtx));
         th::test_canary_init(bitcast(*u8, bss::g_out::data), path::PATH_BUF_SIZE);
     }
 
     @fn check_canaries() {
-        th::test_canary_check(bitcast(*u8, bss::g_ctx::data), gm::GLOB_CTX_SIZE, "glob g_ctx canary");
+        th::test_canary_check(bitcast(*u8, bss::g_ctx::data), sizeof(gw::GlobCtx), "glob g_ctx canary");
         th::test_canary_check(bitcast(*u8, bss::g_out::data), path::PATH_BUF_SIZE, "glob g_out canary");
     }
 

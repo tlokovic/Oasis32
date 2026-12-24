@@ -18,37 +18,16 @@
 // --- Archive Header Constants (32 bytes, little-endian) ---
 @const PACK_HEADER_MAGIC        = 0x4B50_414F   // ASCII "OAPK" little-endian
 @const PACK_FORMAT_VERSION      = 1
-@const PACK_HEADER_SIZE         = 32
-@const PACK_HEADER_CRC_LEN      = 28            // Bytes [+0x00..+0x1B]
+@const PACK_HEADER_CRC_LEN      = 28            // Bytes covered by header CRC-32
 
 @const PACK_METHOD_STORED       = 0             // Uncompressed record stream
 
 @const PACK_FLAG_UNPACK_AT_ROOT = 0x0001        // Hint: extract at "/" vs PWD
 @const PACK_FLAGS_KNOWN_MASK    = 0x0001
 
-@const PACK_HEADER_OFF_MAGIC       = 0x00       // uint32_t: "OAPK"
-@const PACK_HEADER_OFF_VERSION     = 0x04       // uint8_t:  1
-@const PACK_HEADER_OFF_METHOD      = 0x05       // uint8_t:  0 = stored
-@const PACK_HEADER_OFF_FLAGS       = 0x06       // uint16_t: PACK_FLAG_*
-@const PACK_HEADER_OFF_STORED_SZ   = 0x08       // uint32_t: stored payload B
-@const PACK_HEADER_OFF_UNCOMP_SZ   = 0x0C       // uint32_t: uncomp stream B
-@const PACK_HEADER_OFF_PAYLOAD_CRC = 0x10       // uint32_t: IEEE 802.3 CRC-32
-@const PACK_HEADER_OFF_ENTRY_CNT   = 0x14       // uint32_t: total entries
-@const PACK_HEADER_OFF_RESERVED    = 0x18       // uint8[4]: must be 0
-@const PACK_HEADER_OFF_HDR_CRC     = 0x1C       // uint32_t: CRC-32 [+00..+1B]
-@const PACK_HEADER_OFF_PAYLOAD     = 0x20       // start of payload stream
-
-// --- Uncompressed Entry Record Header Constants (12 bytes, little-endian) ---
-@const PACK_ENTRY_HDR_SIZE      = 12
+// --- Uncompressed Entry Record Type Constants ---
 @const PACK_ENTRY_TYPE_FILE     = 0
 @const PACK_ENTRY_TYPE_DIR      = 1
-
-@const PACK_ENTRY_OFF_TYPE      = 0x00          // uint8_t:  0=file, 1=dir
-@const PACK_ENTRY_OFF_FLAGS     = 0x01          // uint8_t:  reserved (0)
-@const PACK_ENTRY_OFF_PATH_LEN  = 0x02          // uint16_t: 1..255
-@const PACK_ENTRY_OFF_FILE_TYPE = 0x04          // uint32_t: OAFS FourCC
-@const PACK_ENTRY_OFF_DATA_SIZE = 0x08          // uint32_t: file bytes (0 dir)
-@const PACK_ENTRY_OFF_PATH      = 0x0C          // uint8[path_len]: rel path
 
 // --- Path Limits ---
 @const PACK_PATH_MAX_LEN        = 255           // Matches PATH_MAX_LEN
@@ -70,24 +49,24 @@
 
 // --- On-Disk Struct Layouts (little-endian, natural alignment) ---
 @struct PackHeader {
-    magic:         u32,         // +0x00: "OAPK" (0x4B50414F)
-    version:       u8,          // +0x04: 1
-    method:        u8,          // +0x05: 0 = stored
-    flags:         u16,         // +0x06: PACK_FLAG_*
-    stored_size:   u32,         // +0x08: stored payload bytes
-    uncomp_size:   u32,         // +0x0C: uncompressed stream bytes
-    payload_crc32: u32,         // +0x10: IEEE 802.3 CRC-32 of payload
-    entry_count:   u32,         // +0x14: total entries
-    reserved:      u32,         // +0x18: must be 0
-    header_crc32:  u32,         // +0x1C: IEEE 802.3 CRC-32 of [+0x00..+0x1B]
+    magic:         u32,         // must be PACK_HEADER_MAGIC ("OAPK")
+    version:       u8,          // format version (PACK_FORMAT_VERSION)
+    method:        u8,          // compression method (PACK_METHOD_*)
+    flags:         u16,         // PACK_FLAG_*
+    stored_size:   u32,         // stored payload bytes
+    uncomp_size:   u32,         // uncompressed stream bytes
+    payload_crc32: u32,         // IEEE 802.3 CRC-32 of payload
+    entry_count:   u32,         // total entries
+    reserved:      u32,         // must be 0
+    header_crc32:  u32,         // IEEE 802.3 CRC-32 of preceding fields
 }
 
 @struct PackEntry {
-    entry_type:    u8,          // +0x00: 0 = file, 1 = dir
-    flags:         u8,          // +0x01: reserved (must be 0)
-    path_len:      u16,         // +0x02: 1..255
-    file_type:     u32,         // +0x04: OAFS FourCC (0 for dir)
-    data_size:     u32,         // +0x08: file bytes (0 for dir)
+    entry_type:    u8,          // PACK_ENTRY_TYPE_FILE or PACK_ENTRY_TYPE_DIR
+    flags:         u8,          // reserved (must be 0)
+    path_len:      u16,         // relative path length (1..255)
+    file_type:     u32,         // OAFS FourCC (0 for dir)
+    data_size:     u32,         // file bytes (0 for dir)
 }
 
 @assert @sizeof(PackHeader) == 32, "PackHeader must be 32 bytes"
@@ -202,10 +181,10 @@ code @at ? @align 4 {
 
         // 6. Exact extent: avail_bytes >= 32, stored_size == avail_bytes - 32,
         //    and for method == 0: uncomp_size == stored_size
-        if avail_bytes < PACK_HEADER_SIZE {
+        if avail_bytes < sizeof(PackHeader) {
             return PACK_ERR_BAD_SIZE;
         }
-        if hdr.stored_size != avail_bytes - PACK_HEADER_SIZE {
+        if hdr.stored_size != avail_bytes - sizeof(PackHeader) {
             return PACK_ERR_BAD_SIZE;
         }
         if hdr.uncomp_size != hdr.stored_size {
