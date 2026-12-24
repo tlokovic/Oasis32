@@ -20,6 +20,7 @@ project(itty_oasis32 LANGUAGES C ASM)
 
 # Oasis32 shared ABI target & bare-metal build helpers
 include("${OASIS32_DIR}/cmake/oasis32.cmake")
+include("${OASIS32_DIR}/cmake/midway.cmake")
 
 if (NOT Python3_EXECUTABLE)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -114,6 +115,14 @@ oasis32_add_dos_executable(ittyc
 target_link_libraries(ittyc-oasis32-exe PRIVATE
     itty_core
     oasis32_oafs
+)
+
+# Coexisting Midway targets (Wave 2: mw_itty_vm_stub, mw_ittyc)
+oasis32_add_midway_executable(mw_itty_vm_stub
+    vm_stub/itty_vm_stub.mw
+)
+oasis32_add_midway_executable(mw_ittyc
+    ittyc/ittyc.mw
 )
 
 # Test PIC `.imod` fixture embedded into `ittytest`
