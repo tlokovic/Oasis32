@@ -178,6 +178,16 @@ target_link_libraries(ittytest-oasis32-exe PRIVATE
     oasis32_glob
 )
 
+# Coexisting Midway test runner (Wave 4: embeds mw_test_imod.imod via @incbin)
+oasis32_add_midway_executable(mw_ittytest
+    ittytest/ittytest.mw
+    INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/mw_test_imod.imod"
+)
+if (TARGET mw_ittytest-oasis32-exe)
+    add_dependencies(mw_ittytest-oasis32-exe mw_test_imod-imod)
+endif()
+
 # -----------------------------------------------------------------------------
 # Self-extracting DOS installer (`itty_installer-oasis32-exe`)
 # -----------------------------------------------------------------------------
@@ -284,3 +294,96 @@ add_custom_target(send_itty_installer-oasis32-exe
     USES_TERMINAL
     VERBATIM
 )
+
+# -----------------------------------------------------------------------------
+# Coexisting Midway Self-Extracting DOS Installer (`mw_itty_installer-oasis32-exe`)
+# -----------------------------------------------------------------------------
+if (OASIS32_HAS_MIDWAY)
+    set(OASIS32_MW_UNPACK_EXE
+        "${OASIS32_DIR}/build/disks/dos/install/unpack/mw_unpack.oasis32-exe"
+        CACHE FILEPATH
+        "Path to Oasis32 mw_unpack.oasis32-exe for Midway self-extracting installer"
+    )
+
+    set(_mw_itty_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_installer_stage")
+    set(_mw_itty_pack_out  "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_install_files.oasis32-pack")
+    set(_mw_itty_sfx_out   "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_installer.oasis32-exe")
+    set(_mw_itty_stage_py  "${CMAKE_CURRENT_BINARY_DIR}/stage_mw_itty_installer.py")
+
+    file(WRITE "${_mw_itty_stage_py}"
+"import os, shutil, sys\n"
+"stage, ittyc_exe, vm_stub_exe, ittytest_exe, build_dir, tests_dir_a, tests_dir_b, help_dir_a, help_dir_b = sys.argv[1:10]\n"
+"imods = sys.argv[10:]\n"
+"if os.path.exists(stage):\n"
+"    shutil.rmtree(stage)\n"
+"for sub in ('bin', 'lib/itty', 'lib/itty/tests', 'lib/helpfiles'):\n"
+"    os.makedirs(os.path.join(stage, sub), exist_ok=True)\n"
+"def copy_lf(src, dst):\n"
+"    with open(src, 'rb') as f:\n"
+"        data = f.read().replace(b'\\r\\n', b'\\n')\n"
+"    with open(dst, 'wb') as f:\n"
+"        f.write(data)\n"
+"shutil.copyfile(ittyc_exe, os.path.join(stage, 'bin', 'ittyc'))\n"
+"shutil.copyfile(vm_stub_exe, os.path.join(stage, 'lib', 'itty', 'vm_stub.bin'))\n"
+"for m in imods:\n"
+"    dst_name = m[3:] if m.startswith('mw_') else m\n"
+"    shutil.copyfile(os.path.join(build_dir, m), os.path.join(stage, 'lib', 'itty', dst_name))\n"
+"shutil.copyfile(ittytest_exe, os.path.join(stage, 'lib', 'itty', 'ittytest'))\n"
+"for tdir in (tests_dir_a, tests_dir_b):\n"
+"    if os.path.isdir(tdir):\n"
+"        for name in sorted(os.listdir(tdir)):\n"
+"            if name.endswith('.ittytest'):\n"
+"                copy_lf(os.path.join(tdir, name), os.path.join(stage, 'lib', 'itty', 'tests', name))\n"
+"for hdir in (help_dir_a, help_dir_b):\n"
+"    for name in sorted(os.listdir(hdir)):\n"
+"        if name.endswith('.txt'):\n"
+"            copy_lf(os.path.join(hdir, name), os.path.join(stage, 'lib', 'helpfiles', name))\n"
+    )
+
+    add_custom_command(
+        OUTPUT "${_mw_itty_pack_out}" "${_mw_itty_sfx_out}"
+        COMMAND ${Python3_EXECUTABLE} "${_mw_itty_stage_py}"
+            "${_mw_itty_stage_dir}"
+            "${CMAKE_CURRENT_BINARY_DIR}/mw_ittyc.oasis32-exe"
+            "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_vm_stub.oasis32-exe"
+            "${CMAKE_CURRENT_BINARY_DIR}/mw_ittytest.oasis32-exe"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "${CMAKE_CURRENT_LIST_DIR}/../ittytests"
+            "${CMAKE_CURRENT_LIST_DIR}/ittytests"
+            "${CMAKE_CURRENT_LIST_DIR}/../helpfiles"
+            "${CMAKE_CURRENT_LIST_DIR}/helpfiles"
+            mw_time.imod mw_file.imod mw_dos.imod mw_video.imod mw_input.imod mw_misc.imod mw_draw.imod mw_rand.imod
+        COMMAND ${Python3_EXECUTABLE} "${OASIS32_DIR}/tools/oasis32_pack.py"
+            -r "${_mw_itty_stage_dir}" "${_mw_itty_pack_out}"
+        COMMAND ${Python3_EXECUTABLE} -c
+            "import sys; open(sys.argv[3],'wb').write(open(sys.argv[1],'rb').read()+open(sys.argv[2],'rb').read())"
+            "${OASIS32_MW_UNPACK_EXE}" "${_mw_itty_pack_out}" "${_mw_itty_sfx_out}"
+        DEPENDS
+            mw_ittyc-oasis32-exe
+            mw_itty_vm_stub-oasis32-exe
+            mw_ittytest-oasis32-exe
+            ${MW_ITTY_IMOD_TARGETS}
+            "${_mw_itty_stage_py}"
+            "${OASIS32_MW_UNPACK_EXE}"
+            "${OASIS32_DIR}/tools/oasis32_pack.py"
+            "${OASIS32_DIR}/tools/pack_core.py"
+            ${ITTY_PORTABLE_TESTS}
+            ${ITTY_OASIS32_TESTS}
+            ${ITTY_PORTABLE_HELPFILES}
+            ${ITTY_OASIS32_HELPFILES}
+        COMMENT "Packing mw_itty_install_files.oasis32-pack and building self-extracting mw_itty_installer.oasis32-exe"
+        VERBATIM
+    )
+
+    add_custom_target(mw_itty_installer-oasis32-exe ALL
+        DEPENDS "${_mw_itty_sfx_out}"
+    )
+
+    add_custom_target(send_mw_itty_installer-oasis32-exe
+        DEPENDS mw_itty_installer-oasis32-exe
+        COMMAND ${Python3_EXECUTABLE} "${OASIS32_DIR}/tools/oaxf_send.py" "${_mw_itty_sfx_out}"
+        COMMENT "Sending mw_itty_installer.oasis32-exe to Oasis32 over serial"
+        USES_TERMINAL
+        VERBATIM
+    )
+endif()

@@ -33,6 +33,7 @@ class SuiteSpec:
     oasis_deps: tuple[str, ...] = ()     # Paths relative to Oasis32/lib
     itty_deps: tuple[str, ...] = ()      # Paths relative to itty/oasis32
     itty_bss_only: tuple[str, ...] = ()  # itty/oasis32 modules whose `bss` only is placed
+    pre_imods: tuple[str, ...] = ()      # PIC `.imod` `.mw` files to assemble into tmp_dir first
     has_bss: bool = True
     max_steps: int = 2_000_000
 
@@ -97,6 +98,22 @@ SUITES: tuple[SuiteSpec, ...] = (
         ),
         itty_bss_only=("ittytest/itty_compile_test.mw",),
         max_steps=60_000_000,
+    ),
+    SuiteSpec(
+        name="itty_imod",
+        test_file="ittytest/itty_imod_test.mw",
+        entry="test_itty_imod_unit",
+        oasis_deps=("strings/strings.mw",),
+        itty_deps=(
+            "core/src/itty_err.mw",
+            "core/src/itty_arith.mw",
+            "core/src/itty_gc.mw",
+            "core/src/itty_map.mw",
+            "core/src/itty_imod.mw",
+            "core/src/itty_stdlib.mw",
+            "core/src/itty_vm.mw",
+        ),
+        pre_imods=("ittytest/test_imod.mw",),
     ),
 )
 
@@ -184,11 +201,22 @@ def run_suite(
 
     with tempfile.TemporaryDirectory(prefix=f"mw_itty_{suite.name}_") as tmp:
         tmp_dir = Path(tmp)
-        entry_path = tmp_dir / f"{suite.name}_host.mw"
-        entry_path.write_bytes(wrapper_src.encode("cp437"))
-
         try:
-            compiler = PlusCompiler(search_dirs=search_dirs, opt_mode=opt_mode)
+            for imod_rel in suite.pre_imods:
+                imod_src = (itty_oasis_root / imod_rel).resolve()
+                icomp = PlusCompiler(search_dirs=search_dirs, opt_mode=opt_mode)
+                icore_src = icomp.compile_to_core(imod_src)
+                icore_path = tmp_dir / f"{imod_src.stem}.core.mw"
+                icore_path.write_bytes(icore_src.encode("cp437"))
+                iasm = Assembler(search_dirs=[tmp_dir, *search_dirs], out_dir=tmp_dir)
+                iouts, _ = iasm.assemble(icore_path)
+                for out_path, data in iouts.items():
+                    out_path.write_bytes(data)
+
+            entry_path = tmp_dir / f"{suite.name}_host.mw"
+            entry_path.write_bytes(wrapper_src.encode("cp437"))
+
+            compiler = PlusCompiler(search_dirs=[tmp_dir, *search_dirs], opt_mode=opt_mode)
             core_src = compiler.compile_to_core(entry_path)
 
             core_path = tmp_dir / f"{suite.name}_host.core.mw"
