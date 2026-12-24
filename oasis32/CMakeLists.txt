@@ -99,6 +99,27 @@ set(ITTY_IMOD_TARGETS
     rand-imod
 )
 
+# Coexisting Midway PIC `.imod` native extension modules (Wave 3)
+itty_add_midway_imod(time  bindings/itty_mod_time.mw)
+itty_add_midway_imod(file  bindings/itty_mod_file.mw)
+itty_add_midway_imod(dos   bindings/itty_mod_dos.mw)
+itty_add_midway_imod(video bindings/itty_mod_video.mw)
+itty_add_midway_imod(input bindings/itty_mod_input.mw)
+itty_add_midway_imod(misc  bindings/itty_mod_misc.mw)
+itty_add_midway_imod(draw  bindings/itty_mod_draw.mw)
+itty_add_midway_imod(rand  bindings/itty_mod_rand.mw)
+
+set(MW_ITTY_IMOD_TARGETS
+    mw_time-imod
+    mw_file-imod
+    mw_dos-imod
+    mw_video-imod
+    mw_input-imod
+    mw_misc-imod
+    mw_draw-imod
+    mw_rand-imod
+)
+
 # Pre-linked OAEX runtime stub installed at `/lib/itty/vm_stub.bin`
 oasis32_add_dos_executable(itty_vm_stub
     vm_stub/itty_vm_stub.S
@@ -128,6 +149,9 @@ oasis32_add_midway_executable(mw_ittyc
 # Test PIC `.imod` fixture embedded into `ittytest`
 itty_add_imod(test_imod
     SOURCES ittytest/test_imod.S
+)
+itty_add_midway_imod(test_imod
+    ittytest/test_imod.mw
 )
 
 set_source_files_properties(ittytest/itty_imod_test.S PROPERTIES

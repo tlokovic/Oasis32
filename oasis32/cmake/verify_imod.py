@@ -108,8 +108,11 @@ def check_imod(imod_path: str) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--raw":
+        check_imod(sys.argv[2])
+        return
     if len(sys.argv) != 3:
-        fail("usage: verify_imod.py <module.elf> <module.imod>")
+        fail("usage: verify_imod.py <module.elf> <module.imod> | --raw <module.imod>")
     check_elf(sys.argv[1])
     check_imod(sys.argv[2])
 
