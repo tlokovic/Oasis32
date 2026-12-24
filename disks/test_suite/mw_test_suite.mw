@@ -54,6 +54,12 @@ ed_view      @import "ed_view.mw"
 ed_view_ut   @import "ed_view_test.mw"
 ed_ui        @import "ed_ui.mw"
 ed_ui_ut     @import "ed_ui_test.mw"
+sfr          @import "sprite_fb_repulsion.mw"
+sfr_ut       @import "sprite_fb_repulsion_test.mw"
+ball_phys    @import "ball_physics.mw"
+ball_phys_ut @import "ball_physics_test.mw"
+gfp_fmt      @import "gfp_format.mw"
+gfp_fmt_ut   @import "gfp_format_test.mw"
 
 // Tier-2 / Tier-3 destructive SD & DOS integration modules & suites (LBA-0 safety-gated)
 glob_walk      @import "glob/glob_walk.mw"
@@ -128,6 +134,9 @@ main @at ? {
         call    ed_state_ut::run
         call    ed_view_ut::run
         call    ed_ui_ut::run
+        call    sfr_ut::run
+        call    ball_phys_ut::run
+        call    gfp_fmt_ut::run
 
         // --------------------------------------------------------------------
         // Tier 2 / 3: Hardware & DOS integration tests (LBA-0 safety-gated)
@@ -299,6 +308,12 @@ app @at bios::memmap::user_ram::start {
     @place ed_view_ut::code
     @place ed_ui::code
     @place ed_ui_ut::code
+    @place sfr::code
+    @place sfr_ut::code
+    @place ball_phys::code
+    @place ball_phys_ut::code
+    @place gfp_fmt::code
+    @place gfp_fmt_ut::code
     @place glob_walk::code
     @place oafs_sd_test::code
     @place glob_sd_test::code
@@ -333,6 +348,9 @@ ram_bss @at app::end..bios::memmap::user_ram::end {
     @place ed_state_ut::bss
     @place ed_view_ut::bss
     @place ed_ui_ut::bss
+    @place sfr_ut::bss
+    @place ball_phys_ut::bss
+    @place gfp_fmt_ut::bss
     @place oafs_sd_test::bss
     @place glob_sd_test::bss
     @place dos_tools_test::bss

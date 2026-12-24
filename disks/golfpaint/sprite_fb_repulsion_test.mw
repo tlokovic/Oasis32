@@ -1,0 +1,151 @@
+// ============================================================================
+// Sprite-vs-Framebuffer Repulsion — Tier 1 RAM Unit Tests
+// ============================================================================
+// Pure RAM-only Midway Plus unit tests (zero SD I/O), shared verbatim between
+// host `tools/run_mw_tests.py` (`rv32_sim.py`) and `disks/test_suite/mw_test_suite.mw`.
+// ============================================================================
+
+sfr @import "sprite_fb_repulsion.mw"
+th  @import "test_harness/src/test_harness.mw"
+
+@const SFR_TEST_W       = 32
+@const SFR_TEST_H       = 32
+@const SFR_TEST_STRIDE  = 4
+@const SFR_TEST_FB_SIZE = 128
+
+bss @at ? @align 16 {
+    fb_buf { @inst th::guarded_buf(SFR_TEST_FB_SIZE) }
+}
+
+code @at ? @align 4 {
+    @align 2
+    mask_empty_16x16:
+        @fill 32, 0
+    mask_solid_16x16:
+        @fill 32, 0xFF
+    // Centered 4x4 square at px=6..9, py=6..9 (bits 6..9 = 0x03C0, area = 16)
+    mask_sym_4x4:
+        @u16 0, 0, 0, 0, 0, 0
+        @u16 0x03C0, 0x03C0, 0x03C0, 0x03C0
+        @u16 0, 0, 0, 0, 0, 0
+    @align 4
+
+    @fn _clear_fb() {
+        th::test_memzero(bitcast(*u8, bss::fb_buf::data), SFR_TEST_FB_SIZE);
+    }
+
+    @fn _set_pixel(x: i32, y: i32) {
+        let fb: *u8 = bitcast(*u8, bss::fb_buf::data);
+        let idx: u32 = bitcast(u32, (y << 2) + (x >> 3));
+        let bit: u8 = trunc(u8, bitcast(u32, 1) << bitcast(u32, x & 7));
+        fb[idx] = fb[idx] | bit;
+    }
+
+    @fn _check_sfr(
+        mask: *u16,
+        sx: i32,
+        sy: i32,
+        exp_cnt: u32,
+        exp_rx: i32,
+        exp_ry: i32,
+        lbl: *u8
+    ) {
+        let v: sfr::RepulsionVec;
+        let cnt: u32 = sfr::sprite_fb_repulsion(
+            mask, bitcast(*u8, bss::fb_buf::data), SFR_TEST_W, SFR_TEST_H, sx, sy, &v
+        );
+        if cnt != exp_cnt {
+            th::test_fail(lbl, cnt, exp_cnt);
+        }
+        if v.rx != exp_rx {
+            th::test_fail(lbl, bitcast(u32, v.rx), bitcast(u32, exp_rx));
+        }
+        if v.ry != exp_ry {
+            th::test_fail(lbl, bitcast(u32, v.ry), bitcast(u32, exp_ry));
+        }
+    }
+
+    @fn run() {
+        let fb: *u8 = bitcast(*u8, bss::fb_buf::data);
+        let m_solid: *u16 = bitcast(*u16, mask_solid_16x16);
+        let m_empty: *u16 = bitcast(*u16, mask_empty_16x16);
+        let m_sym4: *u16 = bitcast(*u16, mask_sym_4x4);
+
+        th::test_canary_init(fb, SFR_TEST_FB_SIZE);
+
+        // 1. Empty buffer (in-bounds) & empty mask (even when OOB) -> (0, 0, 0)
+        _clear_fb();
+        _check_sfr(m_solid, 8, 8, 0, 0, 0, "sfr empty");
+        _check_sfr(m_empty, -10, -10, 0, 0, 0, "sfr empty_mask");
+
+        // 2. Single-pixel overlap at all 4 corners across all bit_off in 0..7
+        for let bit_off: i32 = 0; bit_off < 8; bit_off += 1 {
+            let sx: i32 = 8 + bit_off;
+
+            _clear_fb();
+            _set_pixel(sx, 8);
+            _check_sfr(m_solid, sx, 8, 1, 15, 15, "sfr corner(0,0)");
+
+            _clear_fb();
+            _set_pixel(sx + 15, 8);
+            _check_sfr(m_solid, sx, 8, 1, -15, 15, "sfr corner(15,0)");
+
+            _clear_fb();
+            _set_pixel(sx, 23);
+            _check_sfr(m_solid, sx, 8, 1, 15, -15, "sfr corner(0,15)");
+
+            _clear_fb();
+            _set_pixel(sx + 15, 23);
+            _check_sfr(m_solid, sx, 8, 1, -15, -15, "sfr corner(15,15)");
+        }
+
+        // 3. Symmetric horizontal floor (y = 23) -> (16, 0, -240)
+        _clear_fb();
+        let row23: *u32 = bitcast(*u32, fb + (23 * SFR_TEST_STRIDE));
+        *row23 = 0xFFFF_FFFF;
+        _check_sfr(m_solid, 8, 8, 16, 0, -240, "sfr floor");
+
+        // 4. Symmetric vertical walls (left x=8, right x=23) -> (16, +-240, 0)
+        _clear_fb();
+        for let y: i32 = 8; y < 24; y += 1 {
+            _set_pixel(8, y);
+        }
+        _check_sfr(m_solid, 8, 8, 16, 240, 0, "sfr lwall");
+
+        _clear_fb();
+        for let y: i32 = 8; y < 24; y += 1 {
+            _set_pixel(23, y);
+        }
+        _check_sfr(m_solid, 8, 8, 16, -240, 0, "sfr rwall");
+
+        // 5. 45-degree diagonal slope in lower-right quadrant -> (8, -64, -64)
+        _clear_fb();
+        for let i: i32 = 0; i < 8; i += 1 {
+            _set_pixel(16 + i, 23 - i);
+        }
+        _check_sfr(m_solid, 8, 8, 8, -64, -64, "sfr diag45");
+
+        // 6. OOB overhang boundaries (empty buffer)
+        _clear_fb();
+        _check_sfr(m_solid, -1, 8, 16, 240, 0, "sfr oob_l");
+        _check_sfr(m_solid, -8, 8, 128, 1024, 0, "sfr oob_hl");
+        _check_sfr(m_solid, 16, 8, 0, 0, 0, "sfr oob_r0");
+        _check_sfr(m_solid, 17, 8, 16, -240, 0, "sfr oob_r1");
+        _check_sfr(m_solid, 8, -1, 16, 0, 240, "sfr oob_t");
+        _check_sfr(m_solid, 8, 16, 0, 0, 0, "sfr oob_b0");
+        _check_sfr(m_solid, 8, 17, 16, 0, -240, "sfr oob_b1");
+
+        // 7. Fully OOB & fully submerged symmetric sprites -> rx == 0, ry == 0
+        _check_sfr(m_solid, -20, -20, 256, 0, 0, "sfr full_oob");
+
+        for let i: u32 = 0; i < SFR_TEST_FB_SIZE; i += 1 {
+            fb[i] = 0xFF;
+        }
+        _check_sfr(m_sym4, 5, 7, 16, 0, 0, "sfr submerged");
+
+        th::test_canary_check(fb, SFR_TEST_FB_SIZE, "sfr canary");
+        th::test_pass("Tier 1 (golfpaint): sprite_fb_repulsion");
+    }
+}
+
+@use code::run

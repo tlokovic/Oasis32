@@ -1,0 +1,176 @@
+// ============================================================================
+// GolfPaint .gfp v1 Format Codec — Tier 1 RAM Unit Tests (`gfp_format_test.mw`)
+// ============================================================================
+// Pure RAM-only Midway Plus unit tests (zero SD I/O), shared verbatim between
+// host `tools/run_mw_tests.py` (`rv32_sim.py`) and `disks/test_suite/mw_test_suite.mw`.
+// ============================================================================
+
+bios @import "bios.mw"
+gfp  @import "gfp_format.mw"
+th   @import "test_harness/src/test_harness.mw"
+
+bss @at ? @align 16 {
+    hdr_buf      { @inst th::guarded_buf(@sizeof(gfp::GfpHeader)) }
+    meta_in_buf  { @inst th::guarded_buf(@sizeof(gfp::GfpMeta)) }
+    meta_out_buf { @inst th::guarded_buf(@sizeof(gfp::GfpMeta)) }
+}
+
+code @at ? @align 4 {
+    @fn _check_i32(got: i32, exp: i32, lbl: *u8) {
+        if got != exp {
+            th::test_fail(lbl, bitcast(u32, got), bitcast(u32, exp));
+        }
+    }
+
+    @fn _check_u32(got: u32, exp: u32, lbl: *u8) {
+        if got != exp {
+            th::test_fail(lbl, got, exp);
+        }
+    }
+
+    @fn run() {
+        let hdr: *gfp::GfpHeader = bitcast(*gfp::GfpHeader, bss::hdr_buf::data);
+        let meta_in: *gfp::GfpMeta = bitcast(*gfp::GfpMeta, bss::meta_in_buf::data);
+        let meta_out: *gfp::GfpMeta = bitcast(*gfp::GfpMeta, bss::meta_out_buf::data);
+
+        th::test_canary_init(bitcast(*u8, hdr), sizeof(gfp::GfpHeader));
+        th::test_canary_init(bitcast(*u8, meta_in), sizeof(gfp::GfpMeta));
+        th::test_canary_init(bitcast(*u8, meta_out), sizeof(gfp::GfpMeta));
+
+        // 1. gfp_meta_init defaults + NULL safety
+        gfp::gfp_meta_init(null);
+        gfp::gfp_meta_init(meta_in);
+        _check_u32(meta_in.width, gfp::GFP_STD_WIDTH, "gfp init: width");
+        _check_u32(meta_in.height, gfp::GFP_STD_HEIGHT, "gfp init: height");
+        _check_i32(meta_in.tee_x, -1, "gfp init: tee_x");
+        _check_i32(meta_in.pin_y, -1, "gfp init: pin_y");
+        _check_u32(meta_in.par, 0, "gfp init: par");
+        _check_u32(meta_in.best, 0, "gfp init: best");
+
+        // 2. Round-trip encode -> decode (default unset tee/pin)
+        _check_i32(gfp::gfp_hdr_encode(meta_in, hdr), bios::ERR_OK, "gfp enc: default");
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE, meta_out),
+            gfp::GFP_STD_PAYLOAD_SIZE,
+            "gfp dec: default"
+        );
+
+        // 3. Round-trip populated course (tee, pin, par, best)
+        meta_in.tee_x = 100;
+        meta_in.tee_y = 400;
+        meta_in.pin_x = 550;
+        meta_in.pin_y = 120;
+        meta_in.par = 3;
+        meta_in.best = 2;
+
+        _check_i32(gfp::gfp_hdr_encode(meta_in, hdr), bios::ERR_OK, "gfp enc: populated");
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE, meta_out),
+            gfp::GFP_STD_PAYLOAD_SIZE,
+            "gfp dec: populated"
+        );
+        _check_i32(meta_out.tee_x, 100, "gfp rt: tee_x");
+        _check_i32(meta_out.tee_y, 400, "gfp rt: tee_y");
+        _check_i32(meta_out.pin_x, 550, "gfp rt: pin_x");
+        _check_i32(meta_out.pin_y, 120, "gfp rt: pin_y");
+        _check_u32(meta_out.par, 3, "gfp rt: par");
+        _check_u32(meta_out.best, 2, "gfp rt: best");
+
+        // 4. Non-multiple-of-8 width & single-negative-coord undefined
+        //    w=13 -> row_bytes=2, h=5 -> payload=10, file_size=50
+        meta_in.width = 13;
+        meta_in.height = 5;
+        meta_in.tee_x = -1;
+        meta_in.tee_y = 999;
+        meta_in.pin_x = 999;
+        meta_in.pin_y = -5;
+
+        _check_i32(gfp::gfp_hdr_encode(meta_in, hdr), bios::ERR_OK, "gfp enc: odd dims");
+        _check_i32(gfp::gfp_hdr_decode(hdr, 50, meta_out), 10, "gfp dec: odd dims");
+
+        // 5. Validation rejections (NULL, size, magic, version, dims, coords, ovf)
+        _check_i32(gfp::gfp_hdr_encode(null, hdr), bios::ERR_INVALID_ARG, "gfp null: encode");
+        _check_i32(gfp::gfp_hdr_decode(hdr, 50, null), bios::ERR_INVALID_ARG, "gfp null: decode");
+
+        // Reset valid 640x480 header
+        gfp::gfp_meta_init(meta_in);
+        gfp::gfp_hdr_encode(meta_in, hdr);
+
+        // Too small (< 40) & size mismatch
+        _check_i32(gfp::gfp_hdr_decode(hdr, 39, meta_out), gfp::GFP_ERR_SIZE, "gfp err: small");
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE - 1, meta_out),
+            gfp::GFP_ERR_SIZE,
+            "gfp err: size mismatch"
+        );
+
+        // Bad magic ("OIMG")
+        hdr.magic = 0x474D_494F;
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE, meta_out),
+            gfp::GFP_ERR_MAGIC,
+            "gfp err: magic"
+        );
+        hdr.magic = gfp::GFP_MAGIC;
+
+        // Bad version (2)
+        hdr.version = 2;
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE, meta_out),
+            gfp::GFP_ERR_VERSION,
+            "gfp err: version"
+        );
+        hdr.version = gfp::GFP_VERSION;
+
+        // Zero width
+        hdr.width = 0;
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE, meta_out),
+            gfp::GFP_ERR_DIMS,
+            "gfp err: zero dims"
+        );
+
+        // Overflowing row_bytes * height
+        hdr.width = 0x0010_0000;
+        hdr.height = 0x0001_0000;
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_HEADER_SIZE, meta_out),
+            gfp::GFP_ERR_SIZE,
+            "gfp err: overflow"
+        );
+
+        // Restore 640x480 and test OOB tee (640, 0) & OOB pin (0, 480)
+        hdr.width = gfp::GFP_STD_WIDTH;
+        hdr.height = gfp::GFP_STD_HEIGHT;
+        hdr.tee_x = gfp::GFP_STD_WIDTH;
+        hdr.tee_y = 0;
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE, meta_out),
+            gfp::GFP_ERR_COORDS,
+            "gfp err: oob tee"
+        );
+
+        hdr.tee_x = -1;
+        hdr.pin_x = 0;
+        hdr.pin_y = gfp::GFP_STD_HEIGHT;
+        _check_i32(
+            gfp::gfp_hdr_decode(hdr, gfp::GFP_STD_FILE_SIZE, meta_out),
+            gfp::GFP_ERR_COORDS,
+            "gfp err: oob pin"
+        );
+
+        // Verify encode also rejects OOB pin
+        meta_in.pin_x = 0;
+        meta_in.pin_y = gfp::GFP_STD_HEIGHT;
+        _check_i32(gfp::gfp_hdr_encode(meta_in, hdr), gfp::GFP_ERR_COORDS, "gfp enc: oob pin");
+
+        // Verify canaries
+        th::test_canary_check(bitcast(*u8, hdr), sizeof(gfp::GfpHeader), "gfp canary");
+        th::test_canary_check(bitcast(*u8, meta_in), sizeof(gfp::GfpMeta), "gfp canary");
+        th::test_canary_check(bitcast(*u8, meta_out), sizeof(gfp::GfpMeta), "gfp canary");
+
+        th::test_pass("Tier 1 (gfp-format) unit tests");
+    }
+}
+
+@use code::run

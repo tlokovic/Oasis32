@@ -163,6 +163,29 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("lib/strings/strings.mw", "disks/dos/install/ed/ed_ui.mw"),
         include_dirs=("disks/dos/install/ed",),
     ),
+    SuiteSpec(
+        name="gfp_format",
+        test_file="disks/golfpaint/gfp_format_test.mw",
+        deps=("disks/golfpaint/gfp_format.mw",),
+        include_dirs=("disks/golfpaint",),
+    ),
+    SuiteSpec(
+        name="sprite_fb_repulsion",
+        test_file="disks/golfpaint/sprite_fb_repulsion_test.mw",
+        deps=("disks/golfpaint/sprite_fb_repulsion.mw",),
+        include_dirs=("disks/golfpaint",),
+    ),
+    SuiteSpec(
+        name="ball_physics",
+        test_file="disks/golfpaint/ball_physics_test.mw",
+        deps=(
+            "lib/draw/draw.mw",
+            "disks/golfpaint/sprite_fb_repulsion.mw",
+            "disks/golfpaint/ball_physics.mw",
+        ),
+        include_dirs=("disks/golfpaint",),
+        max_steps=5_000_000,
+    ),
 )
 
 

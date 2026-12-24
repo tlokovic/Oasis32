@@ -83,6 +83,7 @@ oasis32_add_midway_boot(mw_test_suite
         "${CMAKE_SOURCE_DIR}/internal/bios/src"
         "${CMAKE_SOURCE_DIR}/disks/dos/install/er"
         "${CMAKE_SOURCE_DIR}/disks/dos/install/ed"
+        "${CMAKE_SOURCE_DIR}/disks/golfpaint"
 )
 
 if (OASIS32_HAS_MIDWAY)

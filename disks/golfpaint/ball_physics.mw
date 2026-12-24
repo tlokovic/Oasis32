@@ -1,0 +1,458 @@
+// ============================================================================
+// Oasis32 GolfPaint — Phase 2 Substepped Ball Physics (`ball_physics.mw`)
+// ============================================================================
+// Pure RV32IMAC Midway Plus module with zero BIOS/DOS/video dependencies and
+// zero `.data`/`.bss`. Uses `sprite_fb_repulsion` and `draw::draw_isqrt`.
+//
+// Fixed-point conventions:
+//   - Position (fx, fy): Q21.11 signed (2048 = 1 px), representing ball center.
+//     Integer center cx = (fx + 1024) >> 11; sprite top-left sx = cx - 8.
+//   - Velocity (vx, vy): Q24.8 signed (256 = 1 px/frame = 60 px/s).
+//     With BALL_N_SUB = 8 substeps/frame, each substep advances `fx += vx`
+//     with zero shift and zero low-speed truncation (8 * 256 = 2048).
+//   - Unit normal (nx, ny): Q1.8 signed (-256..+256, 256 = 1.0).
+//
+// Reference: disks/golfpaint/README.md §5
+// ============================================================================
+
+draw @import "draw/draw.mw"
+sfr  @import "sprite_fb_repulsion.mw"
+
+// ----------------------------------------------------------------------------
+// Fixed-Point & Substepping Constants
+// ----------------------------------------------------------------------------
+@const BALL_HOTSPOT         = 8         // 16x16 sensor mask hotspot: sx = cx - 8
+@const BALL_N_SUB           = 8         // substeps per 60 Hz frame
+@const BALL_POS_SHIFT       = 11        // Q21.11: 2048 = 1 px
+@const BALL_POS_HALF        = 1024      // 0.5 px rounding bias
+@const BALL_VEL_SHIFT       = 8         // Q24.8: 256 = 1 px/frame
+
+// ----------------------------------------------------------------------------
+// Tunable Physics Parameters
+// ----------------------------------------------------------------------------
+@const BALL_G_SUB           = 4         // 32 Q24.8/frame = 0.125 px/frame^2 (~450 px/s^2)
+@const BALL_V_MAX           = 4096      // 16 px/frame = 2 px/substep (960 px/s)
+@const BALL_V_MAX_SQ        = 16777216  // 4096 * 4096
+@const BALL_HIT_SCALE       = 16        // v = (target - ball) * 16 (256 px -> V_MAX)
+
+@const BALL_RESTITUTION_Q8  = 102       // e ~= 0.4 bounce restitution
+@const BALL_V_BOUNCE_MIN    = 192       // 0.75 px/frame minimum bounce speed
+@const BALL_IMPACT_TANG_Q8  = 230       // ~= 0.90 tangential retention on bounce
+@const BALL_ROLL_DRAG_Q8    = 248       // ~= 0.969 per-frame rolling drag
+
+@const BALL_V_STOP          = 48        // ~0.19 px/frame sleep velocity threshold
+@const BALL_V_STOP_SQ       = 2304      // 48 * 48
+@const BALL_MU_S_Q8         = 64        // 0.25 static friction cone (~14 deg)
+@const BALL_SLEEP_FRAMES    = 12        // consecutive frames before sleep
+@const BALL_V_STILL_SQ      = 16384     // 128 * 128 (0.5 px/frame) crevice cap
+@const BALL_STILL_RADIUS    = 1         // 3x3 pixel anchor box (|dx|,|dy| <= 1)
+@const BALL_STILL_FRAMES    = 24        // 0.4 s in 3x3 box -> crevice sleep
+@const BALL_MAX_DEPEN_STEPS = 8         // max Bresenham depenetration steps
+
+// ----------------------------------------------------------------------------
+// Data Structures
+// ----------------------------------------------------------------------------
+@struct BallState {
+    fx:        i32,                     // Q21.11 center X
+    fy:        i32,                     // Q21.11 center Y
+    vx:        i32,                     // Q24.8 velocity X
+    vy:        i32,                     // Q24.8 velocity Y
+    grounded:  i32,                     // 0=air, 1=grounded
+    sleeping:  i32,                     // 0=awake, 1=sleeping
+    sleep_cnt: i32,                     // consecutive settle frames
+    last_nx:   i32,                     // Q1.8 surface normal X
+    last_ny:   i32,                     // Q1.8 surface normal Y
+    anchor_x:  i32,                     // integer px sleep anchor X
+    anchor_y:  i32,                     // integer px sleep anchor Y
+    still_cnt: i32,                     // frames inside 3x3 anchor box
+}
+
+@struct BallCfg {
+    mask_ball:      *u16,               // hard contact 16x16 mask
+    mask_ground:    *u16,               // 1-px grounded 16x16 mask
+    mask_feeler:    *u16,               // smoothed normal 16x16 mask
+    restitution_q8: i32,                // Q0.8 bounce restitution
+    v_bounce_min:   i32,                // Q24.8 min bounce speed
+    impact_tang_q8: i32,                // Q0.8 tangential retention
+    roll_drag_q8:   i32,                // Q0.8 per-frame rolling drag
+}
+
+@struct Vec2i {
+    x: i32,
+    y: i32,
+}
+
+@assert @sizeof(BallState) == 48
+@assert @sizeof(BallCfg)   == 28
+@assert @sizeof(Vec2i)     == 8
+
+code @at ? @align 4 {
+    // ------------------------------------------------------------------------
+    // Internal: Radially clamp (vx, vy) to BALL_V_MAX using `draw_isqrt`.
+    // ------------------------------------------------------------------------
+    @fn _ball_clamp_vel(vel: *Vec2i) {
+        let vx: i32 = vel.x;
+        let vy: i32 = vel.y;
+        let v2: u32 = bitcast(u32, vx * vx + vy * vy);
+        if v2 <= BALL_V_MAX_SQ {
+            return;
+        }
+        let mag: i32 = bitcast(i32, draw::draw_isqrt(v2));
+        vel.x = (vx * BALL_V_MAX) / mag;
+        vel.y = (vy * BALL_V_MAX) / mag;
+    }
+
+    // ------------------------------------------------------------------------
+    // Internal: Convert non-zero repulsion vector (rx, ry) into rounded Q1.8
+    // unit normal (-256..+256).
+    // ------------------------------------------------------------------------
+    @fn _ball_normalize_q8(rx: i32, ry: i32, out_n: *Vec2i) {
+        let mag2: u32 = bitcast(u32, rx * rx + ry * ry);
+        let mag: i32 = bitcast(i32, draw::draw_isqrt(mag2));
+        let half: i32 = bitcast(i32, bitcast(u32, mag) >> 1);
+
+        let nx_num: i32 = rx << 8;
+        if nx_num < 0 {
+            nx_num -= half;
+        } else {
+            nx_num += half;
+        }
+        out_n.x = nx_num / mag;
+
+        let ny_num: i32 = ry << 8;
+        if ny_num < 0 {
+            ny_num -= half;
+        } else {
+            ny_num += half;
+        }
+        out_n.y = ny_num / mag;
+    }
+
+    // ------------------------------------------------------------------------
+    // Public: ball_init(state, cx, cy)
+    //   Places the ball at integer center (cx, cy) with zero velocity, awake.
+    // ------------------------------------------------------------------------
+    @fn ball_init(st: *BallState, cx: i32, cy: i32) {
+        st.fx = cx << BALL_POS_SHIFT;
+        st.fy = cy << BALL_POS_SHIFT;
+        st.vx = 0;
+        st.vy = 0;
+        st.grounded = 0;
+        st.sleeping = 0;
+        st.sleep_cnt = 0;
+        st.last_nx = 0;
+        st.last_ny = 0;
+        st.anchor_x = cx;
+        st.anchor_y = cy;
+        st.still_cnt = 0;
+    }
+
+    // ------------------------------------------------------------------------
+    // Public: ball_hit(state, target_x, target_y) -> hit_speed (0..BALL_V_MAX)
+    //   Imparts velocity v = (target - ball_center) * BALL_HIT_SCALE, radially
+    //   clamped to BALL_V_MAX, wakes the ball, and returns `isqrt(vx^2 + vy^2)`.
+    // ------------------------------------------------------------------------
+    @fn ball_hit(st: *BallState, target_x: i32, target_y: i32) -> u32 {
+        let cx: i32 = (st.fx + BALL_POS_HALF) >> BALL_POS_SHIFT;
+        let cy: i32 = (st.fy + BALL_POS_HALF) >> BALL_POS_SHIFT;
+
+        let vel: Vec2i;
+        vel.x = (target_x - cx) << 4;
+        vel.y = (target_y - cy) << 4;
+        _ball_clamp_vel(&vel);
+
+        st.vx = vel.x;
+        st.vy = vel.y;
+        st.sleeping = 0;
+        st.sleep_cnt = 0;
+        st.still_cnt = 0;
+
+        let v2: u32 = bitcast(u32, vel.x * vel.x + vel.y * vel.y);
+        return draw::draw_isqrt(v2);
+    }
+
+    // ------------------------------------------------------------------------
+    // Public: ball_depenetrate(ball_mask, fb, w, h, pos, rx, ry) -> cleared
+    //   Walks `pos` (in/out sprite top-left sx, sy) along the fixed initial
+    //   push ray (rx, ry) via integer Bresenham stepping until
+    //   `sprite_fb_repulsion` returns 0 or BALL_MAX_DEPEN_STEPS is reached.
+    //   Returns 1 if cleared, 0 if stuck/cap reached.
+    // ------------------------------------------------------------------------
+    @fn ball_depenetrate(
+        ball_mask: *u16,
+        fb: *u8,
+        w: i32,
+        h: i32,
+        pos: *Vec2i,
+        rx: i32,
+        ry: i32
+    ) -> u32 {
+        if (rx | ry) == 0 {
+            return 0;
+        }
+
+        let sx: i32 = pos.x;
+        let sy: i32 = pos.y;
+
+        let dx: i32 = rx;
+        let step_x: i32 = 1;
+        if dx < 0 {
+            dx = -dx;
+            step_x = -1;
+        }
+
+        let dy: i32 = ry;
+        let step_y: i32 = 1;
+        if dy < 0 {
+            dy = -dy;
+            step_y = -1;
+        }
+
+        let err: i32 = dx - dy;
+        let steps: i32 = BALL_MAX_DEPEN_STEPS;
+        while steps > 0 {
+            let e2: i32 = err << 1;
+            if e2 > -dy {
+                err -= dy;
+                sx += step_x;
+            }
+            if e2 < dx {
+                err += dx;
+                sy += step_y;
+            }
+            if sfr::sprite_fb_repulsion(ball_mask, fb, w, h, sx, sy, null) == 0 {
+                pos.x = sx;
+                pos.y = sy;
+                return 1;
+            }
+            steps -= 1;
+        }
+
+        pos.x = sx;
+        pos.y = sy;
+        return 0;
+    }
+
+    // ------------------------------------------------------------------------
+    // Public: ball_step_frame(state, cfg, fb, w, h) -> max_bounce_impact
+    //   Advances ball physics by one 60 Hz frame (`BALL_N_SUB` substeps).
+    // ------------------------------------------------------------------------
+    @fn ball_step_frame(
+        st: *BallState,
+        cfg: *BallCfg,
+        fb: *u8,
+        w: i32,
+        h: i32
+    ) -> i32 {
+        let max_impact: i32 = 0;
+        let fx: i32 = st.fx;
+        let fy: i32 = st.fy;
+        let vx: i32 = st.vx;
+        let vy: i32 = st.vy;
+
+        let sx: i32 = ((fx + BALL_POS_HALF) >> BALL_POS_SHIFT) - BALL_HOTSPOT;
+        let sy: i32 = ((fy + BALL_POS_HALF) >> BALL_POS_SHIFT) - BALL_HOTSPOT;
+
+        // 1. If sleeping, check wake-on-erase via mask_ground
+        if st.sleeping != 0 {
+            if sfr::sprite_fb_repulsion(cfg.mask_ground, fb, w, h, sx, sy, null) != 0 {
+                return 0;
+            }
+            st.sleeping = 0;
+            st.sleep_cnt = 0;
+            st.still_cnt = 0;
+            st.grounded = 0;
+        }
+
+        let grounded: i32 = 0;
+        let rep: sfr::RepulsionVec;
+        let feel: sfr::RepulsionVec;
+        let norm: Vec2i;
+        let vel: Vec2i;
+        let pos: Vec2i;
+
+        for let sub_i: i32 = 0; sub_i < BALL_N_SUB; sub_i += 1 {
+            let prev_fx: i32 = fx;
+            let prev_fy: i32 = fy;
+
+            // Gravity + radial velocity clamp
+            vel.x = vx;
+            vel.y = vy + BALL_G_SUB;
+            _ball_clamp_vel(&vel);
+            vx = vel.x;
+            vy = vel.y;
+
+            // Integrate position (Q21.11 += Q24.8, exact for N_SUB=8)
+            fx += vx;
+            fy += vy;
+
+            sx = ((fx + BALL_POS_HALF) >> BALL_POS_SHIFT) - BALL_HOTSPOT;
+            sy = ((fy + BALL_POS_HALF) >> BALL_POS_SHIFT) - BALL_HOTSPOT;
+
+            // 2. Hard contact check (mask_ball)
+            if sfr::sprite_fb_repulsion(cfg.mask_ball, fb, w, h, sx, sy, &rep) != 0 {
+                let old_sx: i32 = sx;
+                let old_sy: i32 = sy;
+                pos.x = sx;
+                pos.y = sy;
+                let cleared: u32 = ball_depenetrate(cfg.mask_ball, fb, w, h, &pos, rep.rx, rep.ry);
+                if cleared == 0 {
+                    // Surrounded or step cap exceeded -> revert & zero velocity
+                    fx = prev_fx;
+                    fy = prev_fy;
+                    vx = 0;
+                    vy = 0;
+                    sx = ((fx + BALL_POS_HALF) >> BALL_POS_SHIFT) - BALL_HOTSPOT;
+                    sy = ((fy + BALL_POS_HALF) >> BALL_POS_SHIFT) - BALL_HOTSPOT;
+                } else {
+                    // Shift (fx, fy) by integer displacement preserving sub-pixel fractions
+                    fx += (pos.x - old_sx) << BALL_POS_SHIFT;
+                    fy += (pos.y - old_sy) << BALL_POS_SHIFT;
+                    sx = pos.x;
+                    sy = pos.y;
+
+                    // Query mask_feeler at cleared position for smoothed normal
+                    let nr_x: i32 = rep.rx;
+                    let nr_y: i32 = rep.ry;
+                    if sfr::sprite_fb_repulsion(cfg.mask_feeler, fb, w, h, sx, sy, &feel) != 0 {
+                        if (feel.rx | feel.ry) != 0 {
+                            nr_x = feel.rx;
+                            nr_y = feel.ry;
+                        }
+                    }
+
+                    _ball_normalize_q8(nr_x, nr_y, &norm);
+                    st.last_nx = norm.x;
+                    st.last_ny = norm.y;
+
+                    // Compute inward normal velocity v_n = (vx*nx + vy*ny) >> 8
+                    let v_n: i32 = (vx * norm.x + vy * norm.y) >> 8;
+                    if v_n < 0 {
+                        let vnx: i32 = (v_n * norm.x) >> 8;
+                        let vny: i32 = (v_n * norm.y) >> 8;
+                        let vtx: i32 = vx - vnx;
+                        let vty: i32 = vy - vny;
+
+                        let impact: i32 = -v_n;
+                        if impact > cfg.v_bounce_min {
+                            if impact > max_impact {
+                                max_impact = impact;
+                            }
+                            let v_n_ref: i32 = (impact * cfg.restitution_q8) >> 8;
+                            let vtx_d: i32 = (vtx * cfg.impact_tang_q8) / 256;
+                            let vty_d: i32 = (vty * cfg.impact_tang_q8) / 256;
+                            vx = vtx_d + ((v_n_ref * norm.x) >> 8);
+                            vy = vty_d + ((v_n_ref * norm.y) >> 8);
+                        } else {
+                            vx = vtx;
+                            vy = vty;
+                        }
+                    }
+                }
+            }
+
+            // 3. Grounded check (mask_ground, 1 px halo)
+            if sfr::sprite_fb_repulsion(cfg.mask_ground, fb, w, h, sx, sy, &rep) != 0 {
+                grounded = 1;
+                let nr_x: i32 = rep.rx;
+                let nr_y: i32 = rep.ry;
+                if sfr::sprite_fb_repulsion(cfg.mask_feeler, fb, w, h, sx, sy, &feel) != 0 {
+                    if (feel.rx | feel.ry) != 0 {
+                        nr_x = feel.rx;
+                        nr_y = feel.ry;
+                    }
+                }
+                if (nr_x | nr_y) != 0 {
+                    _ball_normalize_q8(nr_x, nr_y, &norm);
+                    st.last_nx = norm.x;
+                    st.last_ny = norm.y;
+
+                    let v_n: i32 = (vx * norm.x + vy * norm.y) >> 8;
+                    if v_n < 0 {
+                        if -v_n > cfg.v_bounce_min {
+                            // Fast approach -> let next substep reach mask_ball to bounce
+                            grounded = 0;
+                        } else {
+                            vx -= (v_n * norm.x) >> 8;
+                            vy -= (v_n * norm.y) >> 8;
+                        }
+                    }
+                }
+            } else {
+                grounded = 0;
+            }
+        }
+
+        // 4. Per-frame rolling drag & dual sleep hysteresis
+        st.grounded = grounded;
+        if grounded != 0 {
+            vx = (vx * cfg.roll_drag_q8) / 256;
+            vy = (vy * cfg.roll_drag_q8) / 256;
+        }
+
+        let v2: u32 = bitcast(u32, vx * vx + vy * vy);
+        let enter_sleep: bool = false;
+
+        // 4a. Fast flat-floor / gentle-slope sleep (static friction cone)
+        if grounded != 0 && v2 < BALL_V_STOP_SQ && st.last_ny < 0 {
+            let abs_nx: i32 = st.last_nx;
+            if abs_nx < 0 {
+                abs_nx = -abs_nx;
+            }
+            let neg_ny: i32 = -st.last_ny;
+            if (abs_nx << 8) < (neg_ny * BALL_MU_S_Q8) {
+                st.sleep_cnt += 1;
+                if st.sleep_cnt >= BALL_SLEEP_FRAMES {
+                    enter_sleep = true;
+                }
+            } else {
+                st.sleep_cnt = 0;
+            }
+        } else {
+            st.sleep_cnt = 0;
+        }
+
+        // 4b. Displacement-windowed sleep (crevice / micro-hop settle)
+        if !enter_sleep {
+            let cx: i32 = (fx + BALL_POS_HALF) >> BALL_POS_SHIFT;
+            let cy: i32 = (fy + BALL_POS_HALF) >> BALL_POS_SHIFT;
+
+            let dx_a: i32 = cx - st.anchor_x;
+            if dx_a < 0 {
+                dx_a = -dx_a;
+            }
+            let dy_a: i32 = cy - st.anchor_y;
+            if dy_a < 0 {
+                dy_a = -dy_a;
+            }
+
+            if v2 < BALL_V_STILL_SQ && dx_a <= BALL_STILL_RADIUS && dy_a <= BALL_STILL_RADIUS {
+                st.still_cnt += 1;
+                if st.still_cnt >= BALL_STILL_FRAMES && grounded != 0 {
+                    enter_sleep = true;
+                }
+            } else {
+                st.anchor_x = cx;
+                st.anchor_y = cy;
+                st.still_cnt = 0;
+            }
+        }
+
+        if enter_sleep {
+            vx = 0;
+            vy = 0;
+            st.sleeping = 1;
+        }
+
+        st.fx = fx;
+        st.fy = fy;
+        st.vx = vx;
+        st.vy = vy;
+        return max_impact;
+    }
+}
+
+@use code::ball_init
+@use code::ball_hit
+@use code::ball_depenetrate
+@use code::ball_step_frame

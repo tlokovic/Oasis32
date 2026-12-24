@@ -1,0 +1,203 @@
+// ============================================================================
+// Oasis32 GolfPaint — Pure .gfp v1 Header Codec (`gfp_format.mw`)
+// ============================================================================
+// Pure RV32IMAC Midway Plus functions with zero BIOS/DOS dependencies and zero
+// `.data`/`.bss`. All struct/buffer pointers must be 4-byte aligned.
+//
+// Reference: docs/helpfiles/gfp-format.txt
+// ============================================================================
+
+bios @import "bios.mw"
+
+// ----------------------------------------------------------------------------
+// On-Disk Header Constants (40 bytes = 0x28)
+// ----------------------------------------------------------------------------
+@const GFP_MAGIC            = 0x5046_474F   // "OGFP" little-endian
+@const GFP_VERSION          = 1
+@const GFP_HEADER_SIZE      = 40
+@const GFP_STD_WIDTH        = 640
+@const GFP_STD_HEIGHT       = 480
+@const GFP_STD_PAYLOAD_SIZE = 38400         // 80 * 480
+@const GFP_STD_FILE_SIZE    = 38440         // 40 + 38,400
+
+// ----------------------------------------------------------------------------
+// Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
+// ----------------------------------------------------------------------------
+@const GFP_ERR_SIZE         = -16           // bad file_size or overflow
+@const GFP_ERR_MAGIC        = -17           // magic != "OGFP"
+@const GFP_ERR_VERSION      = -18           // version != 1
+@const GFP_ERR_DIMS         = -19           // width == 0 or height == 0
+@const GFP_ERR_COORDS       = -20           // tee or pin out of bounds
+
+// ----------------------------------------------------------------------------
+// Binary Header & In-Memory Metadata Structs
+// ----------------------------------------------------------------------------
+@struct GfpHeader {
+    magic:   u32,                           // "OGFP" (GFP_MAGIC)
+    version: u32,                           // format version (GFP_VERSION)
+    width:   u32,                           // image width in pixels (> 0)
+    height:  u32,                           // image height in pixels (> 0)
+    tee_x:   i32,                           // 0..width-1, or < 0 if undefined
+    tee_y:   i32,                           // 0..height-1, or < 0 if undefined
+    pin_x:   i32,                           // 0..width-1, or < 0 if undefined
+    pin_y:   i32,                           // 0..height-1, or < 0 if undefined
+    par:     u32,                           // 0 = TBD
+    best:    u32,                           // 0 = not yet completed
+}
+
+@struct GfpMeta {
+    width:   u32,
+    height:  u32,
+    tee_x:   i32,
+    tee_y:   i32,
+    pin_x:   i32,
+    pin_y:   i32,
+    par:     u32,
+    best:    u32,
+}
+
+@assert @sizeof(GfpHeader) == GFP_HEADER_SIZE
+@assert @sizeof(GfpMeta)   == 32
+
+code @at ? @align 4 {
+    // ------------------------------------------------------------------------
+    // gfp_meta_init(meta)
+    //   Initializes `GfpMeta` to a blank 640x480 course (tee/pin=-1, par/best=0).
+    // ------------------------------------------------------------------------
+    @fn gfp_meta_init(meta: *GfpMeta) {
+        if meta == null {
+            return;
+        }
+        meta.width = GFP_STD_WIDTH;
+        meta.height = GFP_STD_HEIGHT;
+        meta.tee_x = -1;
+        meta.tee_y = -1;
+        meta.pin_x = -1;
+        meta.pin_y = -1;
+        meta.par = 0;
+        meta.best = 0;
+    }
+
+    // ------------------------------------------------------------------------
+    // gfp_hdr_encode(meta, dst) -> bios::ERR_OK or < 0
+    //   Validates `meta` and writes a 40-byte `.gfp` v1 header to `dst`.
+    // ------------------------------------------------------------------------
+    @fn gfp_hdr_encode(meta: *GfpMeta, dst: *GfpHeader) -> i32 {
+        if meta == null || dst == null {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let w: u32 = meta.width;
+        let h: u32 = meta.height;
+        if w == 0 || h == 0 {
+            return GFP_ERR_DIMS;
+        }
+
+        // Validate tee: either < 0 (undefined) or in [0, w) x [0, h)
+        let tx: i32 = meta.tee_x;
+        let ty: i32 = meta.tee_y;
+        if tx >= 0 && ty >= 0 {
+            if bitcast(u32, tx) >= w || bitcast(u32, ty) >= h {
+                return GFP_ERR_COORDS;
+            }
+        }
+
+        // Validate pin: either < 0 (undefined) or in [0, w) x [0, h)
+        let px: i32 = meta.pin_x;
+        let py: i32 = meta.pin_y;
+        if px >= 0 && py >= 0 {
+            if bitcast(u32, px) >= w || bitcast(u32, py) >= h {
+                return GFP_ERR_COORDS;
+            }
+        }
+
+        dst.magic = GFP_MAGIC;
+        dst.version = GFP_VERSION;
+        dst.width = w;
+        dst.height = h;
+        dst.tee_x = tx;
+        dst.tee_y = ty;
+        dst.pin_x = px;
+        dst.pin_y = py;
+        dst.par = meta.par;
+        dst.best = meta.best;
+        return bios::ERR_OK;
+    }
+
+    // ------------------------------------------------------------------------
+    // gfp_hdr_decode(src, file_size, out_meta) -> payload_size (>= 0) or < 0
+    //   Validates all `.gfp` v1 header rules against `file_size`. On error,
+    //   `out_meta` is left untouched.
+    // ------------------------------------------------------------------------
+    @fn gfp_hdr_decode(src: *GfpHeader, file_size: u32, out_meta: *GfpMeta) -> i32 {
+        if src == null || out_meta == null {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        // Rule 1: file_size >= 40
+        if file_size < GFP_HEADER_SIZE {
+            return GFP_ERR_SIZE;
+        }
+
+        // Rule 2: magic == "OGFP"
+        if src.magic != GFP_MAGIC {
+            return GFP_ERR_MAGIC;
+        }
+
+        // Rule 3: version == 1
+        if src.version != GFP_VERSION {
+            return GFP_ERR_VERSION;
+        }
+
+        // Rule 4: width > 0 && height > 0
+        let w: u32 = src.width;
+        let h: u32 = src.height;
+        if w == 0 || h == 0 {
+            return GFP_ERR_DIMS;
+        }
+
+        // Rule 5: overflow-safe row_bytes = ((w - 1) >> 3) + 1;
+        //         payload_size = row_bytes * h; file_size == 40 + payload_size
+        let row_bytes: u32 = ((w - 1) >> 3) + 1;
+        if row_bytes > (0xFFFF_FFFF / h) {
+            return GFP_ERR_SIZE;
+        }
+        let payload_size: u32 = row_bytes * h;
+        let total_size: u32 = payload_size + GFP_HEADER_SIZE;
+        if total_size < payload_size || total_size != file_size {
+            return GFP_ERR_SIZE;
+        }
+
+        // Rule 6: tee undefined (< 0) or in [0, w) x [0, h)
+        let tx: i32 = src.tee_x;
+        let ty: i32 = src.tee_y;
+        if tx >= 0 && ty >= 0 {
+            if bitcast(u32, tx) >= w || bitcast(u32, ty) >= h {
+                return GFP_ERR_COORDS;
+            }
+        }
+
+        // Rule 7: pin undefined (< 0) or in [0, w) x [0, h)
+        let px: i32 = src.pin_x;
+        let py: i32 = src.pin_y;
+        if px >= 0 && py >= 0 {
+            if bitcast(u32, px) >= w || bitcast(u32, py) >= h {
+                return GFP_ERR_COORDS;
+            }
+        }
+
+        out_meta.width = w;
+        out_meta.height = h;
+        out_meta.tee_x = tx;
+        out_meta.tee_y = ty;
+        out_meta.pin_x = px;
+        out_meta.pin_y = py;
+        out_meta.par = src.par;
+        out_meta.best = src.best;
+        return bitcast(i32, payload_size);
+    }
+}
+
+@use code::gfp_meta_init
+@use code::gfp_hdr_encode
+@use code::gfp_hdr_decode

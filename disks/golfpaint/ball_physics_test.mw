@@ -1,0 +1,279 @@
+// ============================================================================
+// Phase 2 Ball Physics — Tier 1 RAM Unit Tests (`ball_physics_test.mw`)
+// ============================================================================
+// Pure RAM-only Midway Plus unit tests (zero SD I/O), shared verbatim between
+// host `tools/run_mw_tests.py` (`rv32_sim.py`) and `disks/test_suite/mw_test_suite.mw`.
+// ============================================================================
+
+bp  @import "ball_physics.mw"
+sfr @import "sprite_fb_repulsion.mw"
+th  @import "test_harness/src/test_harness.mw"
+
+@const BP_TEST_W       = 64
+@const BP_TEST_H       = 64
+@const BP_TEST_STRIDE  = 8
+@const BP_TEST_FB_SIZE = 512
+
+bss @at ? @align 16 {
+    fb_buf    { @inst th::guarded_buf(BP_TEST_FB_SIZE) }
+    state_buf { @inst th::guarded_buf(@sizeof(bp::BallState)) }
+}
+
+code @at ? @align 4 {
+    // Test Sensor Masks (Brush 4 = 10x10, Brush 5 = 12x12, Brush 7 = 16x16)
+    @align 2
+    bp_mask_ball:
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits "....########...."
+        @bits "....########...."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "....########...."
+        @bits "....########...."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+    bp_mask_ground:
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits "....########...."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "....########...."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+
+    bp_mask_feeler:
+        @bits ".....######....."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits ".##############."
+        @bits ".##############."
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits ".##############."
+        @bits ".##############."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits ".....######....."
+    @align 4
+
+    @fn _check_i32(got: i32, exp: i32, lbl: *u8) {
+        if got != exp {
+            th::test_fail(lbl, bitcast(u32, got), bitcast(u32, exp));
+        }
+    }
+
+    @fn _check_u32(got: u32, exp: u32, lbl: *u8) {
+        if got != exp {
+            th::test_fail(lbl, got, exp);
+        }
+    }
+
+    @fn _clear_fb() {
+        th::test_memzero(bitcast(*u8, bss::fb_buf::data), BP_TEST_FB_SIZE);
+    }
+
+    @fn _set_pixel(x: i32, y: i32) {
+        if bitcast(u32, x) >= BP_TEST_W || bitcast(u32, y) >= BP_TEST_H {
+            return;
+        }
+        let fb: *u8 = bitcast(*u8, bss::fb_buf::data);
+        let idx: u32 = bitcast(u32, (y << 3) + (x >> 3));
+        let bit: u8 = trunc(u8, bitcast(u32, 1) << bitcast(u32, x & 7));
+        fb[idx] = fb[idx] | bit;
+    }
+
+    @fn _draw_floor(y: i32) {
+        let row: *u32 = bitcast(*u32, bitcast(*u8, bss::fb_buf::data) + (y << 3));
+        row[0] = 0xFFFF_FFFF;
+        row[1] = 0xFFFF_FFFF;
+    }
+
+    @fn run() {
+        let fb: *u8 = bitcast(*u8, bss::fb_buf::data);
+        let st: *bp::BallState = bitcast(*bp::BallState, bss::state_buf::data);
+
+        th::test_canary_init(fb, BP_TEST_FB_SIZE);
+        th::test_canary_init(bitcast(*u8, st), sizeof(bp::BallState));
+
+        let cfg: bp::BallCfg;
+        cfg.mask_ball = bitcast(*u16, bp_mask_ball);
+        cfg.mask_ground = bitcast(*u16, bp_mask_ground);
+        cfg.mask_feeler = bitcast(*u16, bp_mask_feeler);
+        cfg.restitution_q8 = bp::BALL_RESTITUTION_Q8;
+        cfg.v_bounce_min = bp::BALL_V_BOUNCE_MIN;
+        cfg.impact_tang_q8 = bp::BALL_IMPACT_TANG_Q8;
+        cfg.roll_drag_q8 = bp::BALL_ROLL_DRAG_Q8;
+
+        // 1. ball_init & ball_hit (proportional + radial V_MAX clamp)
+        bp::ball_init(st, 32, 20);
+        _check_i32(st.fx, 32 << bp::BALL_POS_SHIFT, "bp init: fx");
+        _check_i32(st.fy, 20 << bp::BALL_POS_SHIFT, "bp init: fy");
+        _check_i32(st.vx, 0, "bp init: vx");
+
+        // Small hit: target (42, 20) -> dx = 10 -> vx = 160, vy = 0
+        bp::ball_hit(st, 42, 20);
+        _check_i32(st.vx, 160, "bp hit: vx");
+        _check_i32(st.vy, 0, "bp hit: vy");
+
+        // Huge diagonal hit -> radially clamped to <= V_MAX_SQ
+        bp::ball_hit(st, 500, 500);
+        let v2: u32 = bitcast(u32, st.vx * st.vx + st.vy * st.vy);
+        if v2 > bp::BALL_V_MAX_SQ {
+            th::test_fail("bp hit: radial clamp", v2, bp::BALL_V_MAX_SQ);
+        }
+        if st.vx <= 2000 {
+            th::test_fail("bp hit: dir", bitcast(u32, st.vx), 2000);
+        }
+
+        // 2. ball_depenetrate: floor overlap & zero vector
+        _clear_fb();
+        _draw_floor(48);
+
+        let rep: sfr::RepulsionVec;
+        let pre: u32 = sfr::sprite_fb_repulsion(
+            cfg.mask_ball, fb, BP_TEST_W, BP_TEST_H, 24, 37, &rep
+        );
+        if pre == 0 {
+            th::test_fail("bp depen: pre overlap", 0, 1);
+        }
+
+        let pos: bp::Vec2i;
+        pos.x = 24;
+        pos.y = 37;
+        let clr: u32 = bp::ball_depenetrate(
+            cfg.mask_ball, fb, BP_TEST_W, BP_TEST_H, &pos, rep.rx, rep.ry
+        );
+        _check_u32(clr, 1, "bp depen: cleared");
+        _check_i32(pos.x, 24, "bp depen: sx");
+        _check_i32(pos.y, 35, "bp depen: sy");
+
+        // Zero push vector -> cleared == 0
+        pos.x = 24;
+        pos.y = 37;
+        let clr0: u32 = bp::ball_depenetrate(
+            cfg.mask_ball, fb, BP_TEST_W, BP_TEST_H, &pos, 0, 0
+        );
+        _check_u32(clr0, 0, "bp depen: zero vec");
+
+        // 3. Free-fall bounce and guaranteed sleep on flat floor (y = 56)
+        _clear_fb();
+        _draw_floor(56);
+        bp::ball_init(st, 32, 20);
+
+        let saw_bounce: u32 = 0;
+        let settled: bool = false;
+        for let f: u32 = 0; f < 300; f += 1 {
+            bp::ball_step_frame(st, &cfg, fb, BP_TEST_W, BP_TEST_H);
+            if st.vy < 0 {
+                saw_bounce = 1;
+            }
+            if st.sleeping != 0 {
+                settled = true;
+                break;
+            }
+        }
+        if !settled {
+            th::test_fail("bp fall: did not sleep", 300, 1);
+        }
+        _check_u32(saw_bounce, 1, "bp fall: did not bounce");
+        _check_i32(st.grounded, 1, "bp sleep: grounded");
+        _check_i32(st.vx, 0, "bp sleep: vx");
+        _check_i32(st.vy, 0, "bp sleep: vy");
+        let rest_cy: i32 = (st.fy + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT;
+        _check_i32(rest_cy, 51, "bp sleep: cy");
+
+        // 4. Wake-on-erase: clear floor under sleeping ball -> wakes and falls
+        _clear_fb();
+        bp::ball_step_frame(st, &cfg, fb, BP_TEST_W, BP_TEST_H);
+        _check_i32(st.sleeping, 0, "bp wake: sleeping");
+        if st.vy <= 0 {
+            th::test_fail("bp wake: vy", bitcast(u32, st.vy), 1);
+        }
+
+        // 5. Anti-tunneling at V_MAX against a 1 px vertical wall at x = 40
+        _clear_fb();
+        for let y: i32 = 0; y < BP_TEST_H; y += 1 {
+            _set_pixel(40, y);
+        }
+        bp::ball_init(st, 20, 30);
+        bp::ball_hit(st, 600, 30);
+        for let f: u32 = 0; f < 2; f += 1 {
+            bp::ball_step_frame(st, &cfg, fb, BP_TEST_W, BP_TEST_H);
+        }
+        let tun_cx: i32 = (st.fx + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT;
+        if tun_cx >= 40 {
+            th::test_fail("bp tunnel: cx >= wall", bitcast(u32, tun_cx), 40);
+        }
+        if st.vx >= 0 {
+            th::test_fail("bp tunnel: vx >= 0", bitcast(u32, st.vx), 0xFFFF_FFFF);
+        }
+
+        // 6. 45-degree ramp rolling (moves down-right, does not sleep on ramp)
+        _clear_fb();
+        for let i: i32 = 0; i < 44; i += 1 {
+            _set_pixel(8 + i, 16 + i);
+            _set_pixel(8 + i, 17 + i);
+        }
+        bp::ball_init(st, 16, 16);
+        for let f: u32 = 0; f < 30; f += 1 {
+            bp::ball_step_frame(st, &cfg, fb, BP_TEST_W, BP_TEST_H);
+        }
+        let ramp_cx: i32 = (st.fx + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT;
+        if ramp_cx <= 24 {
+            th::test_fail("bp ramp: did not roll", bitcast(u32, ramp_cx), 24);
+        }
+        _check_i32(st.sleeping, 0, "bp ramp: false sleep");
+
+        // 7. Asymmetric V-crevice: drops in and reliably sleeps via 3x3 anchor
+        _clear_fb();
+        for let y_off: i32 = 0; y_off < 33; y_off += 1 {
+            let y: i32 = 52 - y_off;
+            let lx: i32 = 32 - (y_off >> 1);
+            _set_pixel(lx, y);
+            _set_pixel(lx - 1, y);
+            let rx: i32 = 32 + y_off;
+            _set_pixel(rx, y);
+            _set_pixel(rx + 1, y);
+        }
+        bp::ball_init(st, 34, 16);
+        let crev_settled: bool = false;
+        for let f: u32 = 0; f < 300; f += 1 {
+            bp::ball_step_frame(st, &cfg, fb, BP_TEST_W, BP_TEST_H);
+            if st.sleeping != 0 {
+                crev_settled = true;
+                break;
+            }
+        }
+        if !crev_settled {
+            th::test_fail("bp vcrev: did not sleep", 300, 1);
+        }
+
+        th::test_canary_check(fb, BP_TEST_FB_SIZE, "bp canary: fb");
+        th::test_canary_check(bitcast(*u8, st), sizeof(bp::BallState), "bp canary: state");
+
+        th::test_pass("Tier 1 (golfpaint): ball_physics");
+    }
+}
+
+@use code::run

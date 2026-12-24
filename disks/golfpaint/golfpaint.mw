@@ -1,0 +1,1746 @@
+// ============================================================================
+// Oasis32 Disk Demo — GolfPaint (`golfpaint.mw`)
+// ============================================================================
+// Interactive 1bpp terrain painter + substepped 2D ball physics sandbox,
+// written in Midway Plus using strictly public Oasis32 BIOS/DOS ABIs
+// (`include/midway/`), `lib/draw`, `lib/oafs`, `lib/path`, `lib/strings`,
+// `sprite_fb_repulsion.mw`, `ball_physics.mw`, and `gfp_format.mw`.
+//
+// Reference: disks/golfpaint/README.md
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+dos  @import "dos.mw"
+dsys @import "dos_syscalls.mw"
+key  @import "keycodes.mw"
+oaex @import "oaex.mw"
+
+draw @import "draw/draw.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+str  @import "strings/strings.mw"
+
+sfr  @import "sprite_fb_repulsion.mw"
+bp   @import "ball_physics.mw"
+gfp  @import "gfp_format.mw"
+
+// ----------------------------------------------------------------------------
+// Constants & Tunables
+// ----------------------------------------------------------------------------
+@const BRUSH_COUNT             = 8
+@const BRUSH_DEFAULT           = 5              // 12x12 circle
+@const BRUSH_HOTSPOT           = 8              // sx = cur_x - 8, sy = cur_y - 8
+
+@const PAT_CROSSHAIR           = 8              // 16x16 crosshair cursor
+@const PAT_TEE                 = 9              // 16x16 Tee sign
+@const PAT_PIN                 = 10             // 16x16 Pin flag
+@const SPRITE_PAT_TOTAL        = 11             // 8 brushes + crosshair + tee + pin
+@const PAT_BALL                = 11             // 16x16 ball (distinct px & mask)
+
+@const CLOUD_GLYPH_0           = 0xF2
+@const CLOUD_GLYPH_COUNT       = 4
+@const CLOUD_COUNT             = 4
+@const CLOUD_FP_SHIFT          = bp::BALL_VEL_SHIFT
+@const CLOUD_FP_ONE            = 1 << CLOUD_FP_SHIFT
+@const CLOUD_FP_HALF           = 1 << (CLOUD_FP_SHIFT - 1)
+
+@const CLOUD_SPAWN_MIN_X       = -100
+@const CLOUD_SPAWN_MAX_X       = 640
+@const CLOUD_RESPAWN_MIN_X     = -640
+@const CLOUD_RESPAWN_MAX_X     = -1
+@const CLOUD_SPAWN_MIN_Y       = 0
+@const CLOUD_SPAWN_MAX_Y       = 480
+@const CLOUD_WIDTH_MIN         = 50
+@const CLOUD_WIDTH_MAX         = 200
+@const CLOUD_HEIGHT_MIN        = 50
+@const CLOUD_HEIGHT_MAX        = 200
+@const CLOUD_VX_MIN_FP         = 1 * CLOUD_FP_ONE
+@const CLOUD_VX_MAX_FP         = 4 * CLOUD_FP_ONE
+@const CLOUD_VY_MIN_FP         = -3 * CLOUD_FP_ONE
+@const CLOUD_VY_MAX_FP         = 3 * CLOUD_FP_ONE
+
+@const TEE_BALL_SPAWN_DY       = 18
+@const STATUS_TIMEOUT_FRAMES   = 90             // 1.5 s at 60 Hz
+
+@const BIP_DURATION_US         = 20 * 1000
+@const BIP_HIT_FREQ_MIN        = 300
+@const BIP_HIT_FREQ_MAX        = 1100
+@const BIP_BOUNCE_FREQ_MIN     = 220
+@const BIP_BOUNCE_FREQ_MAX     = 880
+
+@const TOOL_PENCIL             = 0
+@const TOOL_ERASER             = 1
+
+@const MODE_PLAY               = 0
+@const MODE_EDIT               = 1
+@const MODE_TEST               = 2
+
+@const TITLE_ROW               = 2
+@const STROKES_ROW             = 58
+@const HELP_HINT_COL           = 68
+@const HELP_HINT_ROW           = 58
+@const STATUS_COL              = 2
+@const STATUS_ROW              = 59
+@const HELP_TEXT_COL           = 2
+@const HELP_TEXT_ROW           = 2
+
+@const VIDEO_CTRL_NORMAL       = dev::VIDEO_CTRL_LATCH_OAM_BIT
+@const VIDEO_CTRL_HELP_ONLY    = (dev::VIDEO_CTRL_LATCH_OAM_BIT | dev::VIDEO_CTRL_DISABLE_BITMAP_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT)
+
+// ----------------------------------------------------------------------------
+// Structs
+// ----------------------------------------------------------------------------
+@struct CloudVertex {
+    x:  i32,                                    // Q24.8 X
+    y:  i32,                                    // Q24.8 Y
+    vx: i32,                                    // Q24.8 VX
+    vy: i32,                                    // Q24.8 VY
+}
+
+@struct CloudTri {
+    v: [CloudVertex; 3],
+}
+
+@struct TuneNote {
+    freq_hz: u16,
+    dur_ms:  u16,
+}
+
+@struct AppState {
+    frame_has_guide:     u32,
+    has_last_draw:       u32,
+    strokes_count:       u32,
+    bip_active:          u32,
+    bip_start_us:        u32,
+    bip_dur_us:          u32,
+    tune_ptr:            *TuneNote,
+    game_mode:           u32,
+    play_won:            u32,
+    pending_best_save:   u32,
+    status_timer_frames: u32,
+    course_file_exists:  u32,
+    course_dirty:        u32,
+    rng_state:           u32,
+    course_meta:         gfp::GfpMeta,
+    gfp_hdr_buf:         gfp::GfpHeader,
+    disk_ctx:            oafs::OafsDisk,
+    parent_dir_ctx:      oafs::OafsFile,
+    tmp_file_ctx:        oafs::OafsFile,
+    cwd_buf:             [u8; path::PATH_BUF_SIZE],
+    abs_path_buf:        [u8; path::PATH_BUF_SIZE],
+    target_name_buf:     [u8; path::PATH_COMPONENT_BUF_SIZE],
+    kbd_state_buf:       [u8; dev::KEY_STATE_BUF_SIZE],
+    ball_state:          bp::BallState,
+    clouds:              [CloudTri; CLOUD_COUNT],
+    backing_fb:          [u8; draw::DRAW_FB_SIZE],
+}
+
+// ----------------------------------------------------------------------------
+// BSS State
+// ----------------------------------------------------------------------------
+gp_bss @at ? @align 16 {
+    @static app_state: AppState
+}
+
+// ----------------------------------------------------------------------------
+// Main Program Code & Read-Only Assets
+// ----------------------------------------------------------------------------
+main @at ? @align 4 {
+    // ------------------------------------------------------------------------
+    // Entry trampoline: zero BSS and call main_entry(argc, argv)
+    // ------------------------------------------------------------------------
+    @asm_fn _start(argc: u32, argv: **u8) -> i32 {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      a0,  8(sp)
+        sw      a1,  4(sp)
+
+        la      t0, memmap::bss::start
+        la      t1, memmap::bss::end
+    Lbss_z:
+        bgeu    t0, t1, Lbss_d
+        sw      zero, 0(t0)
+        addi    t0, t0, 4
+        j       Lbss_z
+    Lbss_d:
+        lw      a0,  8(sp)
+        lw      a1,  4(sp)
+        call    main_entry
+
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // BIOS_KEYBOARD_STATE wrapper returning both count (return) & mods (out_mods)
+    // ------------------------------------------------------------------------
+    @asm_fn kbd_state_with_mods(buf: *u8, out_mods: *u32) -> i32 {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0,  8(sp)
+        mv      s0, a1
+        li      a7, bios::KEYBOARD_STATE
+        ecall
+        beqz    s0, Lkswm_done
+        sw      a1, 0(s0)
+    Lkswm_done:
+        lw      s0,  8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // Fast 4x-unrolled blit: backing_fb -> VIDEO_FRAMEBUF_BASE (38,400 B)
+    // ------------------------------------------------------------------------
+    @asm_fn blit_backing_fb(src: *u8) {
+        li      t1, bios::memmap::vram::framebuf
+        li      t2, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
+    Lblit_lp:
+        lw      t3,  0(a0)
+        lw      t4,  4(a0)
+        lw      t5,  8(a0)
+        lw      t6, 12(a0)
+        sw      t3,  0(t1)
+        sw      t4,  4(t1)
+        sw      t5,  8(t1)
+        sw      t6, 12(t1)
+        addi    a0, a0, 16
+        addi    t1, t1, 16
+        bltu    t1, t2, Lblit_lp
+        ret
+    }
+
+    // ------------------------------------------------------------------------
+    // Non-Blocking Piezo Audio Bip & Multi-Note Sequencer
+    // ------------------------------------------------------------------------
+    @fn bip_stop() {
+        let g: *AppState = &gp_bss::app_state;
+        g.tune_ptr = null;
+        if g.bip_active != 0 {
+            g.bip_active = 0;
+            bsys::audio_tone(dev::AUDIO_FREQ_OFF);
+        }
+    }
+
+    @fn bip_start(freq_hz: u32) {
+        let g: *AppState = &gp_bss::app_state;
+        g.tune_ptr = null;
+        g.bip_dur_us = BIP_DURATION_US;
+        bsys::audio_tone(freq_hz);
+        g.bip_start_us = bsys::time_us();
+        g.bip_active = 1;
+    }
+
+    @fn tune_start(notes: *TuneNote) {
+        let g: *AppState = &gp_bss::app_state;
+        g.tune_ptr = notes;
+        let dur_ms: u32 = zext(u32, notes.dur_ms);
+        if dur_ms == 0 {
+            bip_stop();
+            return;
+        }
+        g.bip_dur_us = dur_ms * 1000;
+        bsys::audio_tone(zext(u32, notes.freq_hz));
+        g.bip_start_us = bsys::time_us();
+        g.bip_active = 1;
+    }
+
+    @fn bip_poll() {
+        let g: *AppState = &gp_bss::app_state;
+        if g.bip_active == 0 {
+            return;
+        }
+        let now: u32 = bsys::time_us();
+        if (now - g.bip_start_us) < g.bip_dur_us {
+            return;
+        }
+        if g.tune_ptr != null {
+            tune_start(g.tune_ptr + 1);
+        } else {
+            bip_stop();
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Framebuffer / Sprite / Font Initialization & Drawing Helpers
+    // ------------------------------------------------------------------------
+    @fn clear_live_fb() {
+        let p: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
+        let words: u32 = draw::DRAW_FB_SIZE / 4;
+        for let i: u32 = 0; i < words; i += 1 {
+            p[i] = 0;
+        }
+    }
+
+    @fn clear_all_oam() {
+        let p: *u32 = bitcast(*u32, &bios::memmap::vram::sprite_oam[0]);
+        let words: u32 = (dev::SPRITE_OAM_COUNT * dev::SPRITE_OAM_STRIDE) / 4;
+        for let i: u32 = 0; i < words; i += 1 {
+            p[i] = 0;
+        }
+    }
+
+    @fn clear_backing_with_border() {
+        let g: *AppState = &gp_bss::app_state;
+        let fb32: *u32 = bitcast(*u32, &g.backing_fb[0]);
+        let words: u32 = draw::DRAW_FB_SIZE / 4;
+        for let i: u32 = 0; i < words; i += 1 {
+            fb32[i] = 0;
+        }
+        // Top 2 rows (y = 0..1 -> 40 words)
+        for let i: u32 = 0; i < 40; i += 1 {
+            fb32[i] = 0xFFFF_FFFF;
+        }
+        // Middle rows (y = 2..477): left 2 px (0x03) and right 2 px (0xC0)
+        for let y: u32 = 2; y < dev::VIDEO_HEIGHT - 2; y += 1 {
+            let row: u32 = y * draw::DRAW_STRIDE_BYTES;
+            g.backing_fb[row] = 0x03;
+            g.backing_fb[row + draw::DRAW_STRIDE_BYTES - 1] = 0xC0;
+        }
+        // Bottom 2 rows (y = 478..479 -> 40 words)
+        let bot: u32 = (dev::VIDEO_HEIGHT - 2) * draw::DRAW_STRIDE_WORDS;
+        for let i: u32 = 0; i < 40; i += 1 {
+            fb32[bot + i] = 0xFFFF_FFFF;
+        }
+    }
+
+    @fn init_brush_patterns() {
+        let src: *u32 = bitcast(*u32, brush_bitmaps);
+        let pats: *bios::SpritePat = &bios::memmap::vram::sprite_pat[0];
+        for let p: u32 = 0; p < SPRITE_PAT_TOTAL; p += 1 {
+            let dst_px: *u32 = bitcast(*u32, &pats[p].pixels[0]);
+            let dst_mk: *u32 = bitcast(*u32, &pats[p].mask[0]);
+            for let w: u32 = 0; w < 8; w += 1 {
+                let v: u32 = src[p * 8 + w];
+                dst_px[w] = v;
+                dst_mk[w] = v;
+            }
+        }
+        // PAT_BALL: distinct pixel (outline) and mask (solid) planes
+        let b_px: *u32 = bitcast(*u32, ball_sprite_px);
+        let b_mk: *u32 = bitcast(*u32, ball_sprite_mask);
+        let dst_px: *u32 = bitcast(*u32, &pats[PAT_BALL].pixels[0]);
+        let dst_mk: *u32 = bitcast(*u32, &pats[PAT_BALL].mask[0]);
+        for let w: u32 = 0; w < 8; w += 1 {
+            dst_px[w] = b_px[w];
+            dst_mk[w] = b_mk[w];
+        }
+    }
+
+    @fn init_cloud_glyphs() {
+        let src: *u32 = bitcast(*u32, cloud_pat_0);
+        let dst: *u32 = bitcast(
+            *u32,
+            &bios::memmap::vram::font_ram[CLOUD_GLYPH_0 * dev::VIDEO_FONT_GLYPH_HEIGHT]
+        );
+        let words: u32 = (CLOUD_GLYPH_COUNT * dev::VIDEO_FONT_GLYPH_HEIGHT) / 4;
+        for let i: u32 = 0; i < words; i += 1 {
+            dst[i] = src[i];
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // PRNG & Cloud Triangle Simulation (PLAY mode only)
+    // ------------------------------------------------------------------------
+    @fn rng_next() -> u32 {
+        let g: *AppState = &gp_bss::app_state;
+        let x: u32 = g.rng_state;
+        if x == 0 {
+            x = 0x6D2B_79F5;
+        }
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        g.rng_state = x;
+        return x;
+    }
+
+    @fn rng_range(lo: i32, hi: i32) -> i32 {
+        if lo >= hi {
+            return lo;
+        }
+        let span: u32 = bitcast(u32, hi - lo) + 1;
+        return lo + bitcast(i32, rng_next() % span);
+    }
+
+    @fn cloud_spawn(c: *CloudTri, is_respawn: u32) {
+        let v0x: i32 = 0;
+        if is_respawn != 0 {
+            v0x = rng_range(CLOUD_RESPAWN_MIN_X * CLOUD_FP_ONE, CLOUD_RESPAWN_MAX_X * CLOUD_FP_ONE);
+        } else {
+            v0x = rng_range(CLOUD_SPAWN_MIN_X * CLOUD_FP_ONE, CLOUD_SPAWN_MAX_X * CLOUD_FP_ONE);
+        }
+        let v0y: i32 = rng_range(CLOUD_SPAWN_MIN_Y * CLOUD_FP_ONE, CLOUD_SPAWN_MAX_Y * CLOUD_FP_ONE);
+        c.v[0].x = v0x;
+        c.v[0].y = v0y;
+
+        for let i: u32 = 1; i < 3; i += 1 {
+            let w: i32 = rng_range(CLOUD_WIDTH_MIN * CLOUD_FP_ONE, CLOUD_WIDTH_MAX * CLOUD_FP_ONE);
+            c.v[i].x = rng_range(v0x - w, v0x);
+            let h: i32 = rng_range(CLOUD_HEIGHT_MIN * CLOUD_FP_ONE, CLOUD_HEIGHT_MAX * CLOUD_FP_ONE);
+            let hh: i32 = bitcast(i32, bitcast(u32, h) >> 1);
+            c.v[i].y = rng_range(v0y - hh, v0y + hh);
+        }
+
+        for let i: u32 = 0; i < 3; i += 1 {
+            c.v[i].vx = rng_range(CLOUD_VX_MIN_FP, CLOUD_VX_MAX_FP);
+            c.v[i].vy = rng_range(CLOUD_VY_MIN_FP, CLOUD_VY_MAX_FP);
+        }
+    }
+
+    @fn clouds_init() {
+        let g: *AppState = &gp_bss::app_state;
+        let seed: u32 = g.rng_state ^ bsys::time_us();
+        if seed == 0 {
+            seed = 0x6D2B_79F5;
+        }
+        g.rng_state = seed;
+        for let i: u32 = 0; i < CLOUD_COUNT; i += 1 {
+            cloud_spawn(&g.clouds[i], 0);
+        }
+    }
+
+    @fn clouds_step() {
+        let g: *AppState = &gp_bss::app_state;
+        let limit_x: i32 = dev::VIDEO_WIDTH * CLOUD_FP_ONE;
+        for let i: u32 = 0; i < CLOUD_COUNT; i += 1 {
+            let c: *CloudTri = &g.clouds[i];
+            for let j: u32 = 0; j < 3; j += 1 {
+                c.v[j].x += c.v[j].vx;
+                c.v[j].y += c.v[j].vy;
+            }
+            if c.v[0].x >= limit_x && c.v[1].x >= limit_x && c.v[2].x >= limit_x {
+                cloud_spawn(c, 1);
+            }
+        }
+    }
+
+    @fn clouds_draw() {
+        let g: *AppState = &gp_bss::app_state;
+        let ctx: draw::DrawCtx;
+        ctx.fb_base = &bios::memmap::vram::framebuf[0];
+        ctx.font_base = &bios::memmap::vram::font_ram[0];
+        ctx.blend = draw::DRAW_BLEND_OR;
+
+        for let i: u32 = 0; i < CLOUD_COUNT; i += 1 {
+            let c: *CloudTri = &g.clouds[i];
+            let x0: i32 = (c.v[0].x + CLOUD_FP_HALF) >> CLOUD_FP_SHIFT;
+            let y0: i32 = (c.v[0].y + CLOUD_FP_HALF) >> CLOUD_FP_SHIFT;
+            let x1: i32 = (c.v[1].x + CLOUD_FP_HALF) >> CLOUD_FP_SHIFT;
+            let y1: i32 = (c.v[1].y + CLOUD_FP_HALF) >> CLOUD_FP_SHIFT;
+            let x2: i32 = (c.v[2].x + CLOUD_FP_HALF) >> CLOUD_FP_SHIFT;
+            let y2: i32 = (c.v[2].y + CLOUD_FP_HALF) >> CLOUD_FP_SHIFT;
+            draw::draw_trifill(&ctx, x0, y0, x1, y1, x2, y2, CLOUD_GLYPH_0 + i);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Mode, Course, Status & HUD Helpers
+    // ------------------------------------------------------------------------
+    @fn is_course_playable() -> bool {
+        let m: *gfp::GfpMeta = &gp_bss::app_state.course_meta;
+        return m.tee_x >= 0 && m.tee_y >= 0 && m.pin_x >= 0 && m.pin_y >= 0;
+    }
+
+    @fn can_aim_hit() -> bool {
+        let g: *AppState = &gp_bss::app_state;
+        if g.game_mode == MODE_EDIT {
+            return false;
+        }
+        if g.game_mode == MODE_TEST {
+            return true;
+        }
+        return is_course_playable() && g.play_won == 0 && g.ball_state.sleeping != 0;
+    }
+
+    @fn str_append(dst: *u8, src: *u8) -> *u8 {
+        let d: *u8 = dst;
+        let s: *u8 = src;
+        while *s != 0 {
+            *d = *s;
+            d += 1;
+            s += 1;
+        }
+        return d;
+    }
+
+    @fn fmt_opt_u32(val: u32, dst: *u8) -> *u8 {
+        if val == 0 {
+            *dst = '?';
+            return dst + 1;
+        }
+        let n: i32 = str::str_u32_to_dec(val, dst, 12);
+        return dst + bitcast(u32, n);
+    }
+
+    @fn draw_mode_hud() {
+        let g: *AppState = &gp_bss::app_state;
+        let buf: [u8; 80];
+        bsys::text_clear();
+
+        if g.game_mode == MODE_TEST {
+            bsys::text_set_cursor_pos(28, TITLE_ROW);
+            bsys::text_puts("Oasis32 GolfPaint [TEST]");
+            bsys::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
+            bsys::text_puts("F1 for help");
+            return;
+        }
+
+        if g.game_mode == MODE_PLAY {
+            if !is_course_playable() {
+                bsys::text_set_cursor_pos(19, 28);
+                bsys::text_puts("Course needs Tee and Pin (press M to edit)");
+            } else if g.play_won != 0 {
+                bsys::text_set_cursor_pos(33, 28);
+                bsys::text_puts("`r` to restart");
+            }
+            let p: *u8 = str_append(&buf[0], "Par: ");
+            p = fmt_opt_u32(g.course_meta.par, p);
+            p = str_append(p, "  Strokes: ");
+            let sn: i32 = str::str_u32_to_dec(g.strokes_count, p, 12);
+            p += bitcast(u32, sn);
+            p = str_append(p, "  Best: ");
+            p = fmt_opt_u32(g.course_meta.best, p);
+            *p = 0;
+            let len: u32 = bitcast(u32, p - &buf[0]);
+            bsys::text_set_cursor_pos((dev::VIDEO_TEXT_COLS - len) >> 1, STROKES_ROW);
+            bsys::text_puts(&buf[0]);
+            return;
+        }
+
+        // MODE_EDIT
+        bsys::text_set_cursor_pos(28, TITLE_ROW);
+        bsys::text_puts("Oasis32 GolfPaint [EDIT]");
+        if g.course_dirty != 0 {
+            bsys::text_set_cursor_pos(54, TITLE_ROW);
+            bsys::text_puts("[Modified]");
+        }
+        let p: *u8 = str_append(&buf[0], "Par: ");
+        p = fmt_opt_u32(g.course_meta.par, p);
+        p = str_append(p, "  Best: ");
+        p = fmt_opt_u32(g.course_meta.best, p);
+        *p = 0;
+        let len: u32 = bitcast(u32, p - &buf[0]);
+        bsys::text_set_cursor_pos((dev::VIDEO_TEXT_COLS - len) >> 1, STROKES_ROW);
+        bsys::text_puts(&buf[0]);
+
+        bsys::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
+        bsys::text_puts("F1 for help");
+    }
+
+    @fn clear_status_row() {
+        let off: u32 = STATUS_ROW * dev::VIDEO_TEXT_COLS;
+        let tbuf: *u8 = &bios::memmap::vram::text_buf[off];
+        let abuf: *u8 = &bios::memmap::vram::text_attr[off];
+        for let i: u32 = 0; i < dev::VIDEO_TEXT_COLS; i += 1 {
+            tbuf[i] = 0;
+            abuf[i] = 0;
+        }
+    }
+
+    @fn show_status_msg(msg: *u8) {
+        let g: *AppState = &gp_bss::app_state;
+        clear_status_row();
+        bsys::text_set_cursor_pos(STATUS_COL, STATUS_ROW);
+        bsys::text_puts(msg);
+        g.status_timer_frames = STATUS_TIMEOUT_FRAMES;
+    }
+
+    @fn mark_course_edited() {
+        let g: *AppState = &gp_bss::app_state;
+        let had_best: u32 = g.course_meta.best;
+        g.course_meta.best = 0;
+        let was_dirty: u32 = g.course_dirty;
+        g.course_dirty = 1;
+        if was_dirty == 0 || had_best != 0 {
+            draw_mode_hud();
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Persistence: save_gfp_file & prompt_save_on_exit
+    // ------------------------------------------------------------------------
+    @fn save_gfp_file() -> i32 {
+        let g: *AppState = &gp_bss::app_state;
+        bip_stop();
+        g.pending_best_save = 0;
+
+        bsys::text_set_cursor_pos(36, 28);
+        bsys::text_set_attr(dev::TEXT_ATTR_REVERSE);
+        bsys::text_puts(" SAVING ");
+        bsys::text_set_attr(dev::TEXT_ATTR_NORMAL);
+
+        let rc: i32 = gfp::gfp_hdr_encode(&g.course_meta, &g.gfp_hdr_buf);
+        if rc >= 0 {
+            let info: oafs::OafsInfo;
+            rc = oafs::oafs_dir_open(&g.parent_dir_ctx, &g.tmp_file_ctx, &g.target_name_buf[0], &info);
+            if rc == oafs::OAFS_ERR_NOT_FOUND {
+                rc = oafs::oafs_dir_create(&g.parent_dir_ctx, &g.tmp_file_ctx, &g.target_name_buf[0], 0, 0);
+            } else if rc >= 0 {
+                if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                    rc = bios::ERR_INVALID_ARG;
+                } else {
+                    rc = oafs::oafs_file_truncate(&g.tmp_file_ctx);
+                }
+            }
+            if rc >= 0 {
+                let w1: i32 = oafs::oafs_file_write(&g.tmp_file_ctx, bitcast(*u8, &g.gfp_hdr_buf), gfp::GFP_HEADER_SIZE);
+                if w1 != gfp::GFP_HEADER_SIZE {
+                    rc = bios::ERR_IO;
+                } else {
+                    let w2: i32 = oafs::oafs_file_write(&g.tmp_file_ctx, &g.backing_fb[0], gfp::GFP_STD_PAYLOAD_SIZE);
+                    if w2 != gfp::GFP_STD_PAYLOAD_SIZE {
+                        rc = bios::ERR_IO;
+                    } else {
+                        rc = bios::ERR_OK;
+                    }
+                }
+            }
+        }
+
+        draw_mode_hud();
+        return rc;
+    }
+
+    @fn prompt_save_on_exit() -> bool {
+        let g: *AppState = &gp_bss::app_state;
+        clear_status_row();
+        bsys::text_set_cursor_pos(STATUS_COL, STATUS_ROW);
+        bsys::text_set_attr(dev::TEXT_ATTR_REVERSE);
+        bsys::text_puts(" Unsaved changes! Save? (y/n, Esc=cancel) ");
+        bsys::text_set_attr(dev::TEXT_ATTR_NORMAL);
+
+        loop {
+            let ev: u32 = bsys::keyboard_read();
+            if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+                continue;
+            }
+            let code: u32 = ev & dev::KEY_EVENT_CODE_MASK;
+            if code == key::KEY_Y {
+                if save_gfp_file() == bios::ERR_OK {
+                    g.course_dirty = 0;
+                    g.course_file_exists = 1;
+                    return true;
+                }
+                show_status_msg("Save error!");
+                return false;
+            }
+            if code == key::KEY_N {
+                return true;
+            }
+            if code == key::KEY_ESC {
+                clear_status_row();
+                return false;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Mode Transitions & Pin Goal Check
+    // ------------------------------------------------------------------------
+    @fn enter_mode(new_mode: u32) {
+        let g: *AppState = &gp_bss::app_state;
+        bip_stop();
+        if g.pending_best_save != 0 {
+            g.pending_best_save = 0;
+            save_gfp_file();
+        }
+        g.game_mode = new_mode;
+        g.strokes_count = 0;
+        g.play_won = 0;
+        g.status_timer_frames = 0;
+        g.has_last_draw = 0;
+        g.frame_has_guide = 0;
+
+        if new_mode == MODE_PLAY {
+            clouds_init();
+            if is_course_playable() {
+                let sy: i32 = g.course_meta.tee_y - TEE_BALL_SPAWN_DY;
+                if sy < 0 {
+                    sy = 8;
+                }
+                bp::ball_init(&g.ball_state, g.course_meta.tee_x, sy);
+            }
+        } else if new_mode == MODE_TEST {
+            if g.course_meta.tee_x >= 0 && g.course_meta.tee_y >= 0 {
+                let sy: i32 = g.course_meta.tee_y - TEE_BALL_SPAWN_DY;
+                if sy < 0 {
+                    sy = 8;
+                }
+                bp::ball_init(&g.ball_state, g.course_meta.tee_x, sy);
+            } else {
+                bp::ball_init(&g.ball_state, dev::VIDEO_WIDTH / 2, dev::VIDEO_HEIGHT / 2);
+            }
+        }
+        draw_mode_hud();
+    }
+
+    @fn check_pin_goal() {
+        let g: *AppState = &gp_bss::app_state;
+        let bx: i32 = (g.ball_state.fx + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT;
+        let by: i32 = (g.ball_state.fy + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT;
+        let dx: i32 = bx - g.course_meta.pin_x;
+        if dx < 0 {
+            dx = -dx;
+        }
+        if dx > 8 {
+            return;
+        }
+        if by < (g.course_meta.pin_y - 16) || by > (g.course_meta.pin_y + 4) {
+            return;
+        }
+
+        // Pin contacted!
+        g.play_won = 1;
+        g.ball_state.vx = 0;
+        g.ball_state.vy = 0;
+        g.ball_state.sleeping = 1;
+
+        if g.strokes_count > 0 {
+            if g.course_meta.best == 0 || g.strokes_count < g.course_meta.best {
+                g.course_meta.best = g.strokes_count;
+                if g.course_file_exists != 0 && g.course_dirty == 0 {
+                    g.pending_best_save = 1;
+                }
+            }
+        }
+
+        draw_mode_hud();
+        tune_start(bitcast(*TuneNote, victory_tune));
+    }
+
+    // ------------------------------------------------------------------------
+    // Help Screen
+    // ------------------------------------------------------------------------
+    @fn draw_multiline_at(start_col: u32, start_row: u32, s: *u8) {
+        let row: u32 = start_row;
+        let p: *u8 = s;
+        bsys::text_set_cursor_pos(start_col, row);
+        while *p != 0 {
+            let ch: u8 = *p;
+            p += 1;
+            if ch == '\n' {
+                row += 1;
+                bsys::text_set_cursor_pos(start_col, row);
+            } else {
+                bsys::text_putc(zext(u32, ch));
+            }
+        }
+    }
+
+    @fn show_help_screen() {
+        let ctrl: *bios::VideoCtrl = &bios::memmap::vram::ctrl;
+        ctrl.flags = VIDEO_CTRL_HELP_ONLY;
+        bsys::text_clear();
+        draw_multiline_at(HELP_TEXT_COL, HELP_TEXT_ROW, bitcast(*u8, str_help_screen));
+
+        loop {
+            let ev: u32 = bsys::keyboard_read();
+            if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+                continue;
+            }
+            if (ev & dev::KEY_EVENT_CODE_MASK) == key::KEY_ESC {
+                break;
+            }
+        }
+
+        bsys::text_clear();
+        ctrl.flags = VIDEO_CTRL_NORMAL;
+        draw_mode_hud();
+        bsys::mouse_pos_flush();
+        bsys::mouse_button_flush();
+        bsys::keyboard_flush();
+    }
+
+    // ------------------------------------------------------------------------
+    // Hardware Sprite OAM Updaters (0=Cursor, 1=Ball, 2=Tee, 3=Pin)
+    // ------------------------------------------------------------------------
+    @fn set_sprite_oam(slot: u32, sx: i32, sy: i32, pat: u8, flags: u8) {
+        let oam: *bios::SpriteOam = &bios::memmap::vram::sprite_oam[0];
+        oam[slot].x = trunc(i16, sx);
+        oam[slot].y = trunc(i16, sy);
+        oam[slot].pat = pat;
+        oam[slot].flags = flags;
+    }
+
+    @fn hide_sprite_oam(slot: u32) {
+        let oam: *bios::SpriteOam = &bios::memmap::vram::sprite_oam[0];
+        oam[slot].x = 0;
+        oam[slot].y = 0;
+        oam[slot].pat = 0;
+        oam[slot].flags = 0;
+    }
+
+    @fn update_cursor_sprite(cur_x: i32, cur_y: i32, brush_idx: u32) {
+        let g: *AppState = &gp_bss::app_state;
+        let pat: u8 = PAT_CROSSHAIR;
+        if g.game_mode == MODE_EDIT {
+            pat = trunc(u8, brush_idx);
+        }
+        set_sprite_oam(
+            0,
+            cur_x - BRUSH_HOTSPOT,
+            cur_y - BRUSH_HOTSPOT,
+            pat,
+            dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_XOR
+        );
+    }
+
+    @fn update_ball_sprite() {
+        let st: *bp::BallState = &gp_bss::app_state.ball_state;
+        let sx: i32 = ((st.fx + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT) - bp::BALL_HOTSPOT;
+        let sy: i32 = ((st.fy + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT) - bp::BALL_HOTSPOT;
+        set_sprite_oam(1, sx, sy, PAT_BALL, dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_OPAQUE);
+    }
+
+    @fn update_course_sprites() {
+        let m: *gfp::GfpMeta = &gp_bss::app_state.course_meta;
+        if m.tee_x >= 0 && m.tee_y >= 0 {
+            set_sprite_oam(2, m.tee_x - 8, m.tee_y - 15, PAT_TEE, dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_XOR);
+        } else {
+            hide_sprite_oam(2);
+        }
+        if m.pin_x >= 0 && m.pin_y >= 0 {
+            set_sprite_oam(3, m.pin_x - 8, m.pin_y - 15, PAT_PIN, dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_XOR);
+        } else {
+            hide_sprite_oam(3);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Brush Stamping & Bresenham Line Stroke onto `backing_fb`
+    // ------------------------------------------------------------------------
+    @fn stamp_brush(cx: i32, cy: i32, brush_idx: u32, tool_mode: u32) {
+        let g: *AppState = &gp_bss::app_state;
+        let x0: i32 = cx - BRUSH_HOTSPOT;
+        let y0: i32 = cy - BRUSH_HOTSPOT;
+        let pat: *u16 = bitcast(*u16, brush_bitmaps) + (brush_idx * 16);
+
+        let rshift: u32 = 0;
+        let clip_mask: u32 = 0xFFFF;
+        let byte_idx: u32 = 0;
+        let bit_off: u32 = 0;
+
+        if x0 < 0 {
+            rshift = bitcast(u32, -x0);
+        } else {
+            if x0 > (dev::VIDEO_WIDTH - dev::SPRITE_WIDTH) {
+                let keep: u32 = bitcast(u32, dev::VIDEO_WIDTH - x0);
+                clip_mask = (bitcast(u32, 1) << keep) - 1;
+            }
+            byte_idx = bitcast(u32, x0) >> 3;
+            bit_off = bitcast(u32, x0) & 7;
+        }
+
+        for let row: i32 = 0; row < dev::SPRITE_HEIGHT; row += 1 {
+            let y: i32 = y0 + row;
+            if bitcast(u32, y) >= dev::VIDEO_HEIGHT {
+                continue;
+            }
+            let bits: u32 = zext(u32, pat[bitcast(u32, row)]);
+            if bits == 0 {
+                continue;
+            }
+            bits = (bits >> rshift) & clip_mask;
+            if bits == 0 {
+                continue;
+            }
+            bits <<= bit_off;
+
+            let dst: *u8 = &g.backing_fb[bitcast(u32, y) * draw::DRAW_STRIDE_BYTES + byte_idx];
+            let b0: u8 = trunc(u8, bits & 0xFF);
+            let b1: u8 = trunc(u8, (bits >> 8) & 0xFF);
+            let b2: u8 = trunc(u8, (bits >> 16) & 0xFF);
+
+            if tool_mode == TOOL_PENCIL {
+                if b0 != 0 { dst[0] = dst[0] | b0; }
+                if b1 != 0 { dst[1] = dst[1] | b1; }
+                if b2 != 0 { dst[2] = dst[2] | b2; }
+            } else {
+                if b0 != 0 { dst[0] = dst[0] & ~b0; }
+                if b1 != 0 { dst[1] = dst[1] & ~b1; }
+                if b2 != 0 { dst[2] = dst[2] & ~b2; }
+            }
+        }
+    }
+
+    @fn draw_brush_line(x0: i32, y0: i32, x1: i32, y1: i32, brush_idx: u32, tool_mode: u32) {
+        let x: i32 = x0;
+        let y: i32 = y0;
+        let dx: i32 = x1 - x0;
+        let sx: i32 = 1;
+        if dx < 0 {
+            dx = -dx;
+            sx = -1;
+        }
+        let dy: i32 = y1 - y0;
+        let sy: i32 = 1;
+        if dy < 0 {
+            dy = -dy;
+            sy = -1;
+        }
+        dy = -dy;
+        let err: i32 = dx + dy;
+
+        loop {
+            stamp_brush(x, y, brush_idx, tool_mode);
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2: i32 = err << 1;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Main Entry Point (CLI Validation, File Load, 60 Hz Interactive Loop)
+    // ------------------------------------------------------------------------
+    @fn main_entry(argc: u32, argv: **u8) -> i32 {
+        let g: *AppState = &gp_bss::app_state;
+
+        // 1. Validate CLI: `golfpaint <file.gfp>`
+        if argc != 2 {
+            dsys::console_puts("Usage: golfpaint <file.gfp>\n");
+            return 1;
+        }
+        if dsys::get_cwd(&g.cwd_buf[0], path::PATH_BUF_SIZE) < 0 {
+            dsys::console_puts("golfpaint: no disk mounted\n");
+            return 1;
+        }
+        if path::path_resolve(&g.cwd_buf[0], argv[1], &g.abs_path_buf[0], path::PATH_BUF_SIZE) < 0 {
+            dsys::console_puts("golfpaint: invalid path\n");
+            return 1;
+        }
+        if oafs::oafs_disk_open(&g.disk_ctx, dos::USER_FS_SUPER_LBA) < 0 {
+            dsys::console_puts("golfpaint: failed to open volume\n");
+            return 1;
+        }
+        if oafs::oafs_file_open_root(&g.disk_ctx, &g.parent_dir_ctx) < 0 {
+            dsys::console_puts("golfpaint: disk I/O error\n");
+            return 1;
+        }
+
+        // Walk to parent directory and isolate final filename
+        let cursor: *u8 = &g.abs_path_buf[0];
+        loop {
+            let next_cur: *u8 = null;
+            let comp_len: u32 = 0;
+            let prc: i32 = path::path_next_component(
+                cursor, &g.target_name_buf[0], path::PATH_COMPONENT_BUF_SIZE, &next_cur, &comp_len
+            );
+            if prc == bios::ERR_EMPTY || comp_len == 0 {
+                dsys::console_puts("golfpaint: path is a directory\n");
+                return 1;
+            }
+            if prc < 0 {
+                dsys::console_puts("golfpaint: invalid path\n");
+                return 1;
+            }
+            if next_cur == null {
+                break;
+            }
+            cursor = next_cur;
+            let dinfo: oafs::OafsInfo;
+            if oafs::oafs_dir_open(&g.parent_dir_ctx, &g.tmp_file_ctx, &g.target_name_buf[0], &dinfo) < 0
+                || (dinfo.flags & oafs::OAFS_FLAG_DIR) == 0
+            {
+                dsys::console_puts("golfpaint: parent directory not found\n");
+                return 1;
+            }
+            g.parent_dir_ctx.disk = g.tmp_file_ctx.disk;
+            g.parent_dir_ctx.cur_lba = g.tmp_file_ctx.cur_lba;
+            g.parent_dir_ctx.cursor = g.tmp_file_ctx.cursor;
+            g.parent_dir_ctx.head_lba = g.tmp_file_ctx.head_lba;
+        }
+
+        // Enforce ".gfp" extension (at least 1 char before ".gfp")
+        let nlen: u32 = str::str_len(&g.target_name_buf[0]);
+        if nlen < 5 || str::str_eq(&g.target_name_buf[nlen - 4], ".gfp") == 0 {
+            dsys::console_puts("golfpaint: filename must end with .gfp\n");
+            return 1;
+        }
+
+        // Probe target file: load if exists (PLAY), else blank with border (EDIT)
+        let finfo: oafs::OafsInfo;
+        let orc: i32 = oafs::oafs_dir_open(&g.parent_dir_ctx, &g.tmp_file_ctx, &g.target_name_buf[0], &finfo);
+        if orc == oafs::OAFS_ERR_NOT_FOUND {
+            gfp::gfp_meta_init(&g.course_meta);
+            clear_backing_with_border();
+            g.course_file_exists = 0;
+            g.game_mode = MODE_EDIT;
+        } else if orc < 0 {
+            dsys::console_puts("golfpaint: disk I/O error\n");
+            return 1;
+        } else {
+            if (finfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                dsys::console_puts("golfpaint: path is a directory\n");
+                return 1;
+            }
+            let fsz: u32 = 0;
+            if oafs::oafs_file_stat(&g.tmp_file_ctx, &fsz, null) < 0 {
+                dsys::console_puts("golfpaint: disk I/O error\n");
+                return 1;
+            }
+            if fsz != gfp::GFP_STD_FILE_SIZE {
+                dsys::console_puts("golfpaint: invalid .gfp file\n");
+                return 1;
+            }
+            if oafs::oafs_file_read(&g.tmp_file_ctx, bitcast(*u8, &g.gfp_hdr_buf), gfp::GFP_HEADER_SIZE) != gfp::GFP_HEADER_SIZE {
+                dsys::console_puts("golfpaint: disk I/O error\n");
+                return 1;
+            }
+            if gfp::gfp_hdr_decode(&g.gfp_hdr_buf, gfp::GFP_STD_FILE_SIZE, &g.course_meta) != gfp::GFP_STD_PAYLOAD_SIZE
+                || g.course_meta.width != gfp::GFP_STD_WIDTH
+                || g.course_meta.height != gfp::GFP_STD_HEIGHT
+            {
+                dsys::console_puts("golfpaint: invalid .gfp file\n");
+                return 1;
+            }
+            if oafs::oafs_file_read(&g.tmp_file_ctx, &g.backing_fb[0], gfp::GFP_STD_PAYLOAD_SIZE) != gfp::GFP_STD_PAYLOAD_SIZE {
+                dsys::console_puts("golfpaint: disk I/O error\n");
+                return 1;
+            }
+            g.course_file_exists = 1;
+            g.game_mode = MODE_PLAY;
+        }
+
+        // 2. Enter full-screen video UI
+        dsys::set_gui_enabled(0);
+        clear_live_fb();
+        clear_all_oam();
+
+        let ctrl: *bios::VideoCtrl = &bios::memmap::vram::ctrl;
+        ctrl.flags = VIDEO_CTRL_NORMAL;
+
+        init_brush_patterns();
+        init_cloud_glyphs();
+        bsys::text_clear();
+        bsys::text_set_cursor_state(0, 0);
+
+        bsys::keyboard_flush();
+        bsys::mouse_pos_flush();
+        bsys::mouse_button_flush();
+
+        let cur_x: i32 = 0;
+        let cur_y: i32 = 0;
+        bsys::mouse_state(&cur_x, &cur_y);
+
+        let brush_idx: u32 = BRUSH_DEFAULT;
+        let tool_mode: u32 = TOOL_PENCIL;
+        let left_down: bool = false;
+        let last_draw_x: i32 = cur_x;
+        let last_draw_y: i32 = cur_y;
+
+        let ball_cfg: bp::BallCfg;
+        ball_cfg.mask_ball = bitcast(*u16, ball_mask_hard);
+        ball_cfg.mask_ground = bitcast(*u16, ball_mask_ground);
+        ball_cfg.mask_feeler = bitcast(*u16, ball_mask_feeler);
+        ball_cfg.restitution_q8 = bp::BALL_RESTITUTION_Q8;
+        ball_cfg.v_bounce_min = bp::BALL_V_BOUNCE_MIN;
+        ball_cfg.impact_tang_q8 = bp::BALL_IMPACT_TANG_Q8;
+        ball_cfg.roll_drag_q8 = bp::BALL_ROLL_DRAG_Q8;
+
+        let ctx_xor: draw::DrawCtx;
+        ctx_xor.fb_base = &bios::memmap::vram::framebuf[0];
+        ctx_xor.font_base = &bios::memmap::vram::font_ram[0];
+        ctx_xor.blend = draw::DRAW_BLEND_XOR;
+
+        enter_mode(g.game_mode);
+        update_cursor_sprite(cur_x, cur_y, brush_idx);
+        update_course_sprites();
+
+        // 3. Main 60 Hz interactive loop
+        let running: bool = true;
+        while running {
+            // 3a. Drain keyboard events
+            let skip_mouse: bool = false;
+            loop {
+                let ev_i: i32 = bsys::keyboard_try_read();
+                if ev_i < 0 {
+                    break;
+                }
+                let ev: u32 = bitcast(u32, ev_i);
+                if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+                    continue;
+                }
+                let kc: u32 = ev & dev::KEY_EVENT_CODE_MASK;
+
+                if kc == key::KEY_ESC {
+                    if g.game_mode == MODE_EDIT && g.course_dirty != 0 {
+                        bip_stop();
+                        if prompt_save_on_exit() {
+                            running = false;
+                            break;
+                        }
+                    } else {
+                        running = false;
+                        break;
+                    }
+                } else if kc == key::KEY_S {
+                    bip_stop();
+                    if save_gfp_file() == bios::ERR_OK {
+                        g.course_dirty = 0;
+                        g.course_file_exists = 1;
+                        draw_mode_hud();
+                        show_status_msg("Saved");
+                    } else {
+                        show_status_msg("Save error!");
+                    }
+                } else if kc == key::KEY_M {
+                    let next_m: u32 = g.game_mode + 1;
+                    if next_m >= 3 {
+                        next_m = MODE_PLAY;
+                    }
+                    left_down = false;
+                    enter_mode(next_m);
+                } else if kc == key::KEY_BACKSPACE {
+                    if g.game_mode == MODE_EDIT {
+                        clear_backing_with_border();
+                        mark_course_edited();
+                        draw_mode_hud();
+                        g.has_last_draw = 0;
+                    }
+                } else if kc == key::KEY_F1 {
+                    bip_stop();
+                    show_help_screen();
+                    bsys::mouse_state(&cur_x, &cur_y);
+                    left_down = false;
+                    skip_mouse = true;
+                    break;
+                } else if kc == key::KEY_D {
+                    if g.game_mode == MODE_TEST {
+                        bp::ball_init(&g.ball_state, cur_x, cur_y);
+                    }
+                } else if kc == key::KEY_R {
+                    if g.game_mode != MODE_EDIT {
+                        enter_mode(g.game_mode);
+                    }
+                } else if kc == key::KEY_T {
+                    if g.game_mode == MODE_EDIT {
+                        g.course_meta.tee_x = cur_x;
+                        g.course_meta.tee_y = cur_y;
+                        mark_course_edited();
+                    }
+                } else if kc == key::KEY_P {
+                    if g.game_mode == MODE_EDIT {
+                        g.course_meta.pin_x = cur_x;
+                        g.course_meta.pin_y = cur_y;
+                        mark_course_edited();
+                    }
+                } else if kc == key::KEY_EQUAL || kc == key::KEY_KP_PLUS {
+                    if g.game_mode == MODE_EDIT && g.course_meta.par < 99 {
+                        g.course_meta.par += 1;
+                        g.course_dirty = 1;
+                        draw_mode_hud();
+                    }
+                } else if kc == key::KEY_MINUS || kc == key::KEY_KP_MINUS {
+                    if g.game_mode == MODE_EDIT && g.course_meta.par > 0 {
+                        g.course_meta.par -= 1;
+                        g.course_dirty = 1;
+                        draw_mode_hud();
+                    }
+                }
+            }
+
+            if !running {
+                break;
+            }
+
+            // 3b. Drain mouse position & scroll-wheel events
+            if !skip_mouse {
+                let mpos: bsys::MousePos;
+                while bsys::mouse_pos_try_read(&mpos) >= 0 {
+                    cur_x = mpos.x;
+                    cur_y = mpos.y;
+                    if mpos.dwheel != 0 && g.game_mode == MODE_EDIT {
+                        let nb: i32 = bitcast(i32, brush_idx) + mpos.dwheel;
+                        if nb < 0 {
+                            nb = 0;
+                        }
+                        if nb >= BRUSH_COUNT {
+                            nb = BRUSH_COUNT - 1;
+                        }
+                        brush_idx = bitcast(u32, nb);
+                    }
+                    if left_down {
+                        draw_brush_line(last_draw_x, last_draw_y, cur_x, cur_y, brush_idx, tool_mode);
+                        mark_course_edited();
+                        last_draw_x = cur_x;
+                        last_draw_y = cur_y;
+                    }
+                }
+
+                // 3c. Drain mouse button events
+                loop {
+                    let bx: i32 = 0;
+                    let by: i32 = 0;
+                    let bev_i: i32 = bsys::mouse_button_try_read_xy(&bx, &by);
+                    if bev_i < 0 {
+                        break;
+                    }
+                    cur_x = bx;
+                    cur_y = by;
+                    let bev: u32 = bitcast(u32, bev_i);
+                    let btn: u32 = bev & dev::MOUSE_EVENT_BTN_MASK;
+                    let is_down: bool = (bev & dev::MOUSE_EVENT_DOWN_BIT) != 0;
+
+                    if g.game_mode != MODE_EDIT {
+                        if (btn & dev::MOUSE_BTN_LEFT) != 0 && is_down && can_aim_hit() {
+                            let spd: u32 = bp::ball_hit(&g.ball_state, cur_x, cur_y);
+                            if spd != 0 {
+                                let freq: u32 = BIP_HIT_FREQ_MIN
+                                    + (spd * (BIP_HIT_FREQ_MAX - BIP_HIT_FREQ_MIN)) / bp::BALL_V_MAX;
+                                bip_start(freq);
+                            }
+                            if g.game_mode == MODE_PLAY {
+                                g.strokes_count += 1;
+                                draw_mode_hud();
+                            }
+                        }
+                    } else {
+                        let start_stroke: bool = false;
+                        if (btn & dev::MOUSE_BTN_LEFT) != 0 {
+                            if is_down {
+                                tool_mode = TOOL_PENCIL;
+                                start_stroke = true;
+                            } else if tool_mode == TOOL_PENCIL {
+                                left_down = false;
+                            }
+                        } else if (btn & dev::MOUSE_BTN_RIGHT) != 0 {
+                            if is_down {
+                                tool_mode = TOOL_ERASER;
+                                start_stroke = true;
+                            } else if tool_mode == TOOL_ERASER {
+                                left_down = false;
+                            }
+                        }
+
+                        if start_stroke {
+                            left_down = true;
+                            let mods: u32 = 0;
+                            let shift_line: bool = false;
+                            if g.has_last_draw != 0 {
+                                kbd_state_with_mods(&g.kbd_state_buf[0], &mods);
+                                if (mods & dev::KEY_MOD_LSHIFT) != 0 {
+                                    shift_line = true;
+                                }
+                            }
+                            if shift_line {
+                                draw_brush_line(last_draw_x, last_draw_y, cur_x, cur_y, brush_idx, tool_mode);
+                                mark_course_edited();
+                                last_draw_x = cur_x;
+                                last_draw_y = cur_y;
+                            } else {
+                                g.has_last_draw = 1;
+                                last_draw_x = cur_x;
+                                last_draw_y = cur_y;
+                                stamp_brush(cur_x, cur_y, brush_idx, tool_mode);
+                                mark_course_edited();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Pre-VSYNC compute: audio poll, clouds (PLAY), ball physics (PLAY/TEST)
+            bip_poll();
+            if g.game_mode == MODE_PLAY {
+                clouds_step();
+            }
+
+            let show_ball: bool = false;
+            if g.game_mode == MODE_TEST {
+                show_ball = true;
+            } else if g.game_mode == MODE_PLAY && is_course_playable() {
+                show_ball = true;
+            }
+
+            if show_ball {
+                if g.game_mode == MODE_TEST || g.play_won == 0 {
+                    let impact: i32 = bp::ball_step_frame(
+                        &g.ball_state, &ball_cfg, &g.backing_fb[0], dev::VIDEO_WIDTH, dev::VIDEO_HEIGHT
+                    );
+                    if impact > 0 {
+                        let span: u32 = bp::BALL_V_MAX - bp::BALL_V_BOUNCE_MIN;
+                        let over: u32 = bitcast(u32, impact - bp::BALL_V_BOUNCE_MIN);
+                        if over > span {
+                            over = span;
+                        }
+                        let freq: u32 = BIP_BOUNCE_FREQ_MIN
+                            + (over * (BIP_BOUNCE_FREQ_MAX - BIP_BOUNCE_FREQ_MIN)) / span;
+                        bip_start(freq);
+                    }
+                    if g.game_mode == MODE_PLAY {
+                        check_pin_goal();
+                    }
+                }
+                update_ball_sprite();
+            } else {
+                hide_sprite_oam(1);
+            }
+
+            // Check Shift straight-line guide & held T/P dragging in EDIT mode
+            g.frame_has_guide = 0;
+            if g.game_mode == MODE_EDIT {
+                let mods: u32 = 0;
+                let kcnt: i32 = kbd_state_with_mods(&g.kbd_state_buf[0], &mods);
+                if !left_down && g.has_last_draw != 0 && (mods & dev::KEY_MOD_LSHIFT) != 0 {
+                    g.frame_has_guide = 1;
+                }
+                let moved: bool = false;
+                for let ki: i32 = 0; ki < kcnt; ki += 1 {
+                    let k: u32 = zext(u32, g.kbd_state_buf[bitcast(u32, ki)]);
+                    if k == key::KEY_T {
+                        if g.course_meta.tee_x != cur_x || g.course_meta.tee_y != cur_y {
+                            g.course_meta.tee_x = cur_x;
+                            g.course_meta.tee_y = cur_y;
+                            moved = true;
+                        }
+                    } else if k == key::KEY_P {
+                        if g.course_meta.pin_x != cur_x || g.course_meta.pin_y != cur_y {
+                            g.course_meta.pin_x = cur_x;
+                            g.course_meta.pin_y = cur_y;
+                            moved = true;
+                        }
+                    }
+                }
+                if moved {
+                    mark_course_edited();
+                }
+            }
+
+            update_cursor_sprite(cur_x, cur_y, brush_idx);
+            update_course_sprites();
+
+            // 5. Pace to 60 Hz VSYNC & present
+            bsys::video_wait_vsync();
+            blit_backing_fb(&g.backing_fb[0]);
+
+            if g.game_mode == MODE_PLAY {
+                clouds_draw();
+            }
+
+            // 6. Transient Shift guide (EDIT) or aim line (PLAY/TEST)
+            if g.frame_has_guide != 0 {
+                draw::draw_line(&ctx_xor, last_draw_x, last_draw_y, cur_x, cur_y, 1, draw::DRAW_GLYPH_DITHER50);
+            } else if can_aim_hit() {
+                let bx: i32 = (g.ball_state.fx + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT;
+                let by: i32 = (g.ball_state.fy + bp::BALL_POS_HALF) >> bp::BALL_POS_SHIFT;
+                draw::draw_line(&ctx_xor, bx, by, cur_x, cur_y, 1, draw::DRAW_GLYPH_WHITE);
+            }
+
+            // 7. Auto-clear status timer, poll audio & flush deferred Best save
+            if g.status_timer_frames > 0 {
+                g.status_timer_frames -= 1;
+                if g.status_timer_frames == 0 {
+                    clear_status_row();
+                }
+            }
+            bip_poll();
+            if g.pending_best_save != 0 && g.bip_active == 0 {
+                g.pending_best_save = 0;
+                save_gfp_file();
+            }
+        }
+
+        // 4. Clean exit back to DOS
+        bip_stop();
+        if g.pending_best_save != 0 {
+            g.pending_best_save = 0;
+            save_gfp_file();
+        }
+        clear_live_fb();
+        clear_all_oam();
+        bsys::keyboard_flush();
+        bsys::mouse_pos_flush();
+        bsys::mouse_button_flush();
+        return 0;
+    }
+
+    // ========================================================================
+    // Read-Only Assets: Victory Tune, Help Screen, Brushes & Cloud Glyphs
+    // ========================================================================
+    @align 4
+    victory_tune:
+        @u16 523, 100                           // C5
+        @u16 659, 100                           // E5
+        @u16 784, 100                           // G5
+        @u16 1047, 220                          // C6
+        @u16 0, 0
+
+    str_help_screen:
+        @text "Oasis32 GolfPaint  (Usage: golfpaint <file.gfp>)\n"
+        @text "\n"
+        @text "Global Keys:\n"
+        @text "  M: Cycle mode (PLAY -> EDIT -> TEST)\n"
+        @text "  S: Save .gfp course file\n"
+        @text "  F1: This help screen\n"
+        @text "  ESC: Quit to DOS (prompts to save if dirty in EDIT)\n\n"
+        @text "PLAY Mode:\n"
+        @text "  Left click (when dotted aim line shown): Hit ball (+1 Stroke)\n"
+        @text "  R: Restart from Tee at any time\n\n"
+        @text "EDIT Mode:\n"
+        @text "  Left click/drag: Paint terrain     Right click/drag: Erase\n"
+        @text "  LShift + click: Straight line from last draw/erase point\n"
+        @text "  Scroll wheel: Change brush size (2x2..16x16)\n"
+        @text "  Hold T / P: Drag Tee / Pin to cursor  + / -: Adjust Par\n"
+        @text "  Backspace: Clear course to 2 px border\n\n"
+        @text "TEST Mode:\n"
+        @text "  Aim & hit anytime (even mid-flight), plus D to drop at cursor\n"
+        @text "  (does not track Strokes or update Best)\n\n"
+        @text "(ESC to leave this help screen)\0"
+
+    @align 4
+    brush_bitmaps:
+        // Brush 0: 2x2 circle
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits ".......##......."
+        @bits ".......##......."
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 1: 4x4 circle
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits ".......##......."
+        @bits "......####......"
+        @bits "......####......"
+        @bits ".......##......."
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 2: 6x6 circle
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits ".....######....."
+        @bits ".....######....."
+        @bits ".....######....."
+        @bits ".....######....."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 3: 8x8 circle
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits ".....######....."
+        @bits "....########...."
+        @bits "....########...."
+        @bits "....########...."
+        @bits "....########...."
+        @bits ".....######....."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 4: 10x10 circle
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits "....########...."
+        @bits "....########...."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "....########...."
+        @bits "....########...."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 5 (default): 12x12 circle
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits "....########...."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "....########...."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+
+        // Brush 6: 14x14 circle
+        @bits "................"
+        @bits ".....######....."
+        @bits "....########...."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits ".##############."
+        @bits ".##############."
+        @bits ".##############."
+        @bits ".##############."
+        @bits ".##############."
+        @bits ".##############."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits "....########...."
+        @bits ".....######....."
+        @bits "................"
+
+        // Brush 7: 16x16 circle
+        @bits ".....######....."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits ".##############."
+        @bits ".##############."
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits ".##############."
+        @bits ".##############."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits ".....######....."
+
+        // Pattern 8 (PAT_CROSSHAIR)
+        @bits "................"
+        @bits "........#......."
+        @bits "........#......."
+        @bits "........#......."
+        @bits "........#......."
+        @bits "........#......."
+        @bits "................"
+        @bits "................"
+        @bits "..#####...#####."
+        @bits "................"
+        @bits "................"
+        @bits "........#......."
+        @bits "........#......."
+        @bits "........#......."
+        @bits "........#......."
+        @bits "........#......."
+
+        // Pattern 9 (PAT_TEE)
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "....########...."
+        @bits "....#......#...."
+        @bits "....#......#...."
+        @bits "....#......#...."
+        @bits "....########...."
+        @bits ".......##......."
+        @bits ".......##......."
+        @bits ".......##......."
+        @bits ".......##......."
+        @bits ".......##......."
+        @bits ".......##......."
+        @bits ".......##......."
+        @bits ".....######....."
+
+        // Pattern 10 (PAT_PIN)
+        @bits ".......#........"
+        @bits ".......##......."
+        @bits ".......####....."
+        @bits ".......######..."
+        @bits ".......########."
+        @bits ".......######..."
+        @bits ".......####....."
+        @bits ".......##......."
+        @bits ".......#........"
+        @bits ".......#........"
+        @bits ".......#........"
+        @bits ".......#........"
+        @bits ".......#........"
+        @bits ".......#........"
+        @bits ".......#........"
+        @bits ".....#####......"
+
+    @align 4
+    ball_sprite_px:
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits "....########...."
+        @bits "....##....##...."
+        @bits "...##......##..."
+        @bits "...##......##..."
+        @bits "...##......##..."
+        @bits "...##......##..."
+        @bits "....##....##...."
+        @bits "....########...."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+    ball_sprite_mask:
+    ball_mask_hard:
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits "....########...."
+        @bits "....########...."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "....########...."
+        @bits "....########...."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+    ball_mask_ground:
+        @bits "................"
+        @bits "................"
+        @bits "......####......"
+        @bits "....########...."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits "...##########..."
+        @bits "....########...."
+        @bits "......####......"
+        @bits "................"
+        @bits "................"
+
+    ball_mask_feeler:
+        @bits ".....######....."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits ".##############."
+        @bits ".##############."
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits ".##############."
+        @bits ".##############."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits ".....######....."
+
+    @align 4
+    cloud_pat_0:
+        @bits "#...#..."
+        @bits "........"
+        @bits "..#...#."
+        @bits "........"
+        @bits "#...#..."
+        @bits "........"
+        @bits "..#...#."
+        @bits "........"
+
+        @bits "..#...#."
+        @bits "........"
+        @bits "#...#..."
+        @bits "........"
+        @bits "..#...#."
+        @bits "........"
+        @bits "#...#..."
+        @bits "........"
+
+        @bits "........"
+        @bits ".#...#.."
+        @bits "........"
+        @bits "...#...#"
+        @bits "........"
+        @bits ".#...#.."
+        @bits "........"
+        @bits "...#...#"
+
+        @bits "........"
+        @bits "...#...#"
+        @bits "........"
+        @bits ".#...#.."
+        @bits "........"
+        @bits "...#...#"
+        @bits "........"
+        @bits ".#...#.."
+    @align 4
+}
+
+// ----------------------------------------------------------------------------
+// Canonical Unified `memmap` Layout
+// ----------------------------------------------------------------------------
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+    app {
+        @place main
+        @place bsys::code
+        @place dsys::code
+        @place str::code
+        @place path::code
+        @place oafs::code
+        @place draw::code
+        @place sfr::code
+        @place bp::code
+        @place gfp::code
+        @align 4
+    }
+    bss @align 16 {
+        @place gp_bss
+        @align 4
+    }
+    stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "Need >= 16 KB stack"
+
+exe @at 0 {
+    @inst oaex::exe_file(memmap::app, main::_start)
+}
+@output "mw_golfpaint.oasis32-exe" exe
