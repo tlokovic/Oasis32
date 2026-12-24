@@ -1,0 +1,1272 @@
+/*
+ * ============================================================================
+ * Itty Compiler — Scratch Allocator, Symbol Table, Stdlib Names & ITBC Writer
+ * ============================================================================
+ */
+
+hdr_itty_comp @import "../include/itty_comp.mw"
+@use hdr_itty_comp::*
+
+code @at ? @align 4 {
+
+    /* ----------------------------------------------------------------------------
+     * comp_scratch_alloc(a0 = comp, a1 = size_bytes) -> a0 = ptr (4B-aligned) or 0
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_scratch_alloc:
+        lw      t0, COMP_OFF_SCRATCH_CUR(a0)
+        addi    t0, t0, 3
+        andi    t0, t0, -4
+        lw      t1, COMP_OFF_SCRATCH_END(a0)
+        sub     t2, t1, t0
+        bltu    t2, a1, Lcsa_oom
+        add     t3, t0, a1
+        sw      t3, COMP_OFF_SCRATCH_CUR(a0)
+        mv      a0, t0
+        ret
+    Lcsa_oom:
+        li      a0, 0
+        ret
+
+
+    /* ----------------------------------------------------------------------------
+     * comp_intern_sym(a0 = comp, a1 = bytes_ptr, a2 = len)
+     *   -> (a0 = sym_id, a1 = ITTY_ERR_OK | ITTY_ERR_RESOURCE)
+     *   Interns a byte slice into the compiler's 64-bucket hash table.
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_intern_sym:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        sw      s0, 24(sp)
+        sw      s1, 20(sp)
+        sw      s2, 16(sp)
+        sw      s3, 12(sp)
+        sw      s4,  8(sp)
+
+        mv      s0, a0                  /* comp */
+        mv      s1, a1                  /* bytes_ptr */
+        mv      s2, a2                  /* len */
+
+        /* FNV-1a-like simple hash: h = h * 31 + b */
+        li      t0, 0
+        mv      t1, s1
+        add     t2, s1, s2
+    Lsym_hash:
+        bgeu    t1, t2, Lsym_hash_done
+        lbu     t3, 0(t1)
+        slli    t4, t0, 5
+        sub     t0, t4, t0
+        add     t0, t0, t3
+        addi    t1, t1, 1
+        j       Lsym_hash
+    Lsym_hash_done:
+        andi    s3, t0, (COMP_SYM_BUCKETS - 1)  /* bucket idx */
+
+        /* Search bucket chain */
+        lw      t0, COMP_OFF_SYM_BUCKETS(s0)
+        slli    t1, s3, 1
+        add     t0, t0, t1
+        lhu     s4, 0(t0)               /* cur sym_id */
+        lw      t5, COMP_OFF_SYMS(s0)
+
+    Lsym_search:
+        li      t1, COMP_NONE
+        beq     s4, t1, Lsym_insert
+        slli    t1, s4, 3               /* * SYM_SIZE (8) */
+        add     t1, t5, t1              /* &syms[s4] */
+        lhu     t2, SYM_OFF_LEN(t1)
+        bne     t2, s2, Lsym_next
+
+        /* Compare len bytes */
+        lw      t3, SYM_OFF_PTR(t1)
+        mv      t4, s1
+        add     t6, s1, s2
+    Lsym_cmp:
+        bgeu    t4, t6, Lsym_found
+        lbu     a0, 0(t3)
+        lbu     a1, 0(t4)
+        bne     a0, a1, Lsym_next
+        addi    t3, t3, 1
+        addi    t4, t4, 1
+        j       Lsym_cmp
+
+    Lsym_found:
+        mv      a0, s4
+        li      a1, ITTY_ERR_OK
+        j       Lsym_ret
+
+    Lsym_next:
+        lhu     s4, SYM_OFF_NEXT(t1)
+        j       Lsym_search
+
+    Lsym_insert:
+        lw      s4, COMP_OFF_NUM_SYMS(s0)
+        li      t0, COMP_MAX_SYMS
+        bgeu    s4, t0, Lsym_oom
+
+        /* Copy bytes (+ NUL) into scratch pool */
+        mv      a0, s0
+        addi    a1, s2, 1
+        call    comp_scratch_alloc
+        beqz    a0, Lsym_oom
+
+        mv      t0, a0                  /* dst */
+        mv      t1, s1                  /* src */
+        add     t2, s1, s2
+    Lsym_cpy:
+        bgeu    t1, t2, Lsym_cpy_done
+        lbu     t3, 0(t1)
+        sb      t3, 0(t0)
+        addi    t0, t0, 1
+        addi    t1, t1, 1
+        j       Lsym_cpy
+    Lsym_cpy_done:
+        sb      zero, 0(t0)
+
+        /* Populate syms[s4] and prepend to bucket s3 */
+        lw      t0, COMP_OFF_SYM_BUCKETS(s0)
+        slli    t1, s3, 1
+        add     t0, t0, t1
+        lhu     t2, 0(t0)               /* old head */
+
+        lw      t3, COMP_OFF_SYMS(s0)
+        slli    t4, s4, 3
+        add     t3, t3, t4
+        sh      t2, SYM_OFF_NEXT(t3)
+        sh      s2, SYM_OFF_LEN(t3)
+        sw      a0, SYM_OFF_PTR(t3)
+
+        sh      s4, 0(t0)               /* new head = s4 */
+        addi    t4, s4, 1
+        sw      t4, COMP_OFF_NUM_SYMS(s0)
+
+        mv      a0, s4
+        li      a1, ITTY_ERR_OK
+        j       Lsym_ret
+
+    Lsym_oom:
+        li      a0, 0
+        li      a1, ITTY_ERR_RESOURCE
+    Lsym_ret:
+        lw      s4,  8(sp)
+        lw      s3, 12(sp)
+        lw      s2, 16(sp)
+        lw      s1, 20(sp)
+        lw      s0, 24(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+
+
+    /* ----------------------------------------------------------------------------
+     * comp_add_cint(a0 = comp, a1 = tagged_fixnum)
+     *   -> (a0 = cint_idx, a1 = ITTY_ERR_OK | ITTY_ERR_RESOURCE)
+     *   Deduplicates and appends a tagged fixnum to `comp->cints`. Leaf function.
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_add_cint:
+        lw      t0, COMP_OFF_NUM_CINTS(a0)
+        lw      t1, COMP_OFF_CINTS(a0)
+        li      t2, 0
+        mv      t3, t1
+    Lcac_scan:
+        bgeu    t2, t0, Lcac_append
+        lw      t4, 0(t3)
+        beq     t4, a1, Lcac_found
+        addi    t2, t2, 1
+        addi    t3, t3, 4
+        j       Lcac_scan
+    Lcac_found:
+        mv      a0, t2
+        li      a1, ITTY_ERR_OK
+        ret
+    Lcac_append:
+        li      t4, COMP_MAX_CINTS
+        bgeu    t0, t4, Lcac_oom
+        sw      a1, 0(t3)
+        addi    t4, t0, 1
+        sw      t4, COMP_OFF_NUM_CINTS(a0)
+        mv      a0, t0
+        li      a1, ITTY_ERR_OK
+        ret
+    Lcac_oom:
+        li      a0, 0
+        li      a1, ITTY_ERR_RESOURCE
+        ret
+
+
+    /* ----------------------------------------------------------------------------
+     * comp_patch_const_int(a0 = comp, a1 = bc_ptr, a2 = raw_i32_val)
+     *   -> a0 = ITTY_ERR_OK | ITTY_ERR_RESOURCE
+     *   Patches a 3-byte placeholder slot with either [OP_CONST_I8, s8, OP_NOP]
+     *   (when -128 <= val <= 127) or [OP_CONST_INT, idx_lo, idx_hi].
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_patch_const_int:
+        li      t0, -128
+        blt     a2, t0, Lpci_pool
+        li      t0, 127
+        bgt     a2, t0, Lpci_pool
+
+        li      t0, OP_CONST_I8
+        sb      t0, 0(a1)
+        sb      a2, 1(a1)
+        sb      zero, 2(a1)             /* OP_NOP */
+        li      a0, ITTY_ERR_OK
+        ret
+
+    Lpci_pool:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0,  8(sp)
+        mv      s0, a1                  /* bc_ptr */
+        slli    a1, a2, 1               /* tagged fixnum */
+        call    comp_add_cint
+        bnez    a1, Lpci_err
+        li      t0, OP_CONST_INT
+        sb      t0, 0(s0)
+        sb      a0, 1(s0)               /* u16 lo */
+        srli    t1, a0, 8
+        sb      t1, 2(s0)               /* u16 hi */
+        li      a0, ITTY_ERR_OK
+        j       Lpci_ret
+    Lpci_err:
+        mv      a0, a1
+    Lpci_ret:
+        lw      s0,  8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+
+    /* ----------------------------------------------------------------------------
+     * comp_lookup_const_tbl(a0 = tbl_ptr, a1 = name_ptr, a2 = name_len)
+     *   -> (a0 = 1 if found else 0, a1 = raw_i32_val)
+     *   Searches a packed constant table of `{ u8 len, char[len], u8 val_le[4] }`
+     *   entries terminated by a 0 length byte. Pure leaf function.
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_lookup_const_tbl:
+    Lct_loop:
+        lbu     t0, 0(a0)               /* entry len */
+        beqz    t0, Lct_miss
+        addi    a0, a0, 1               /* entry name bytes */
+        bne     t0, a2, Lct_skip
+
+        mv      t1, a0
+        mv      t2, a1
+        add     t3, a1, a2
+    Lct_cmp:
+        bgeu    t2, t3, Lct_hit
+        lbu     t4, 0(t1)
+        lbu     t5, 0(t2)
+        bne     t4, t5, Lct_skip
+        addi    t1, t1, 1
+        addi    t2, t2, 1
+        j       Lct_cmp
+
+    Lct_hit:
+        add     t1, a0, t0              /* ptr to 4-byte LE value */
+        lbu     a1, 0(t1)
+        lbu     t2, 1(t1); slli t2, t2, 8;  or a1, a1, t2
+        lbu     t2, 2(t1); slli t2, t2, 16; or a1, a1, t2
+        lbu     t2, 3(t1); slli t2, t2, 24; or a1, a1, t2
+        li      a0, 1
+        ret
+
+    Lct_skip:
+        add     a0, a0, t0
+        addi    a0, a0, 4
+        j       Lct_loop
+
+    Lct_miss:
+        li      a0, 0
+        li      a1, 0
+        ret
+
+
+    /* ----------------------------------------------------------------------------
+     * comp_lookup_builtin_mod(a0 = ptr, a1 = len) -> a0 = IMP_KIND_* (0 if user)
+     *   Matches single-word built-in module names against `_tbl_mod_names`.
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_lookup_builtin_mod:
+        la      t0, _tbl_mod_names
+        li      t1, 1                   /* IMP_KIND_STD = 1 */
+    Llbm_loop:
+        lbu     t2, 0(t0)
+        beqz    t2, Llbm_none
+        addi    t0, t0, 1
+        bne     t2, a1, Llbm_skip
+        mv      t3, t0
+        mv      t4, a0
+        add     t5, a0, a1
+    Llbm_cmp:
+        bgeu    t4, t5, Llbm_hit
+        lbu     a2, 0(t3)
+        lbu     a3, 0(t4)
+        bne     a2, a3, Llbm_skip
+        addi    t3, t3, 1
+        addi    t4, t4, 1
+        j       Llbm_cmp
+    Llbm_hit:
+        mv      a0, t1
+        ret
+    Llbm_skip:
+        add     t0, t0, t2
+        addi    t1, t1, 1
+        j       Llbm_loop
+    Llbm_none:
+        li      a0, IMP_KIND_USER
+        ret
+
+
+    /* ----------------------------------------------------------------------------
+     * comp_lookup_stdlib(a0 = imp_kind, a1 = ptr, a2 = len)
+     *   -> (a0 = STDLIB_SYM_BUILTIN (0) | STDLIB_SYM_INT (1) | -1, a1 = id_or_val)
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_lookup_stdlib:
+        li      t0, IMP_KIND_STD
+        beq     a0, t0, Lls_std
+        li      t0, IMP_KIND_OPFUNCS
+        beq     a0, t0, Lls_opfuncs
+        li      t0, IMP_KIND_TIME
+        beq     a0, t0, Lls_time
+        li      t0, IMP_KIND_FILE
+        beq     a0, t0, Lls_file
+        li      t0, IMP_KIND_DOS
+        beq     a0, t0, Lls_dos
+        li      t0, IMP_KIND_VIDEO
+        beq     a0, t0, Lls_gfx
+        li      t0, IMP_KIND_INPUT
+        beq     a0, t0, Lls_input
+        li      t0, IMP_KIND_KEYCODES
+        beq     a0, t0, Lls_keycodes
+        li      t0, IMP_KIND_CP437
+        beq     a0, t0, Lls_cp437
+        li      t0, IMP_KIND_AUDIO
+        beq     a0, t0, Lls_audio
+        li      t0, IMP_KIND_LED
+        beq     a0, t0, Lls_led
+        li      t0, IMP_KIND_SYS
+        beq     a0, t0, Lls_sys
+        li      t0, IMP_KIND_SERIAL
+        beq     a0, t0, Lls_serial
+        li      t0, IMP_KIND_DRAW
+        beq     a0, t0, Lls_draw
+        li      t0, IMP_KIND_RAND
+        beq     a0, t0, Lls_rand
+        j       Lls_not_found
+    Lls_std:
+        la      t0, _tbl_std_names
+        li      t1, ITTY_BI_ARGV
+        li      t2, ITTY_BI_EQ
+        j       Lls_loop
+    Lls_opfuncs:
+        la      t0, _tbl_opfuncs_names
+        li      t1, ITTY_BI_EQ
+        li      t2, ITTY_BI_COUNT
+        j       Lls_loop
+    Lls_time:
+        la      t0, _tbl_time_names
+        li      t1, ((ITTY_MOD_TIME << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_TIME << ITTY_EXT_MOD_SHIFT) | 5)
+        j       Lls_loop
+    Lls_file:
+        /* First check compile-time integer constants */
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      a1,  8(sp)
+        sw      a2,  4(sp)
+        la      a0, _tbl_file_consts
+        call    comp_lookup_const_tbl
+        beqz    a0, Lls_file_fn
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        li      a0, STDLIB_SYM_INT
+        ret
+    Lls_file_fn:
+        lw      a2,  4(sp)
+        lw      a1,  8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        la      t0, _tbl_file_names
+        li      t1, ((ITTY_MOD_FILE << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_FILE << ITTY_EXT_MOD_SHIFT) | 20)
+        j       Lls_loop
+    Lls_dos:
+        la      t0, _tbl_dos_names
+        li      t1, ((ITTY_MOD_DOS << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_DOS << ITTY_EXT_MOD_SHIFT) | 8)
+        j       Lls_loop
+    Lls_gfx:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      a1,  8(sp)
+        sw      a2,  4(sp)
+        la      a0, _tbl_gfx_consts
+        call    comp_lookup_const_tbl
+        beqz    a0, Lls_gfx_fn
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        li      a0, STDLIB_SYM_INT
+        ret
+    Lls_gfx_fn:
+        lw      a2,  4(sp)
+        lw      a1,  8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        la      t0, _tbl_gfx_names
+        li      t1, ((ITTY_MOD_VIDEO << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_VIDEO << ITTY_EXT_MOD_SHIFT) | 37)
+        j       Lls_loop
+
+    Lls_input:
+        la      t4, _tbl_input_consts
+        la      t5, _tbl_input_names
+        li      t1, ((ITTY_MOD_INPUT << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_INPUT << ITTY_EXT_MOD_SHIFT) | 17)
+        j       Lls_const_and_fn
+    Lls_keycodes:
+        la      a0, _tbl_keycodes_consts
+        j       Lls_const_only
+    Lls_cp437:
+        la      a0, _tbl_cp437_consts
+        j       Lls_const_only
+    Lls_audio:
+        la      t0, _tbl_audio_names
+        li      t1, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 2)
+        j       Lls_loop
+    Lls_led:
+        la      t4, _tbl_led_consts
+        la      t5, _tbl_led_names
+        li      t1, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 2)
+        li      t2, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 4)
+        j       Lls_const_and_fn
+    Lls_sys:
+        la      t0, _tbl_sys_names
+        li      t1, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 4)
+        li      t2, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 10)
+        j       Lls_loop
+    Lls_rand:
+        la      t0, _tbl_rand_names
+        li      t1, ((ITTY_MOD_RAND << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_RAND << ITTY_EXT_MOD_SHIFT) | 8)
+        j       Lls_loop
+    Lls_serial:
+        la      t4, _tbl_serial_consts
+        la      t5, _tbl_serial_names
+        li      t1, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 10)
+        li      t2, ((ITTY_MOD_MISC << ITTY_EXT_MOD_SHIFT) | 19)
+        j       Lls_const_and_fn
+    Lls_draw:
+        la      t4, _tbl_draw_consts
+        la      t5, _tbl_draw_names
+        li      t1, ((ITTY_MOD_DRAW << ITTY_EXT_MOD_SHIFT) | 0)
+        li      t2, ((ITTY_MOD_DRAW << ITTY_EXT_MOD_SHIFT) | 5)
+        /* fall through to .Lls_const_and_fn */
+
+    Lls_const_and_fn:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        sw      a1, 24(sp)
+        sw      a2, 20(sp)
+        sw      t5, 16(sp)
+        sw      t1, 12(sp)
+        sw      t2,  8(sp)
+        mv      a0, t4
+        call    comp_lookup_const_tbl
+        bnez    a0, Lls_caf_hit
+        lw      t2,  8(sp)
+        lw      t1, 12(sp)
+        lw      t0, 16(sp)
+        lw      a2, 20(sp)
+        lw      a1, 24(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        j       Lls_loop
+    Lls_caf_hit:
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        li      a0, STDLIB_SYM_INT
+        ret
+
+    Lls_const_only:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        call    comp_lookup_const_tbl
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        beqz    a0, Lls_not_found
+        li      a0, STDLIB_SYM_INT
+        ret
+
+    Lls_loop:
+        bgeu    t1, t2, Lls_not_found
+        lbu     t3, 0(t0)               /* entry length */
+        addi    t0, t0, 1               /* entry bytes */
+        bne     t3, a2, Lls_skip
+
+        /* Compare len bytes */
+        mv      t4, t0
+        mv      t5, a1
+        add     t6, a1, a2
+    Lls_cmp:
+        bgeu    t5, t6, Lls_hit
+        lbu     a3, 0(t4)
+        lbu     a4, 0(t5)
+        bne     a3, a4, Lls_skip
+        addi    t4, t4, 1
+        addi    t5, t5, 1
+        j       Lls_cmp
+
+    Lls_hit:
+        li      a0, STDLIB_SYM_BUILTIN
+        mv      a1, t1
+        ret
+
+    Lls_skip:
+        add     t0, t0, t3
+        addi    t1, t1, 1
+        j       Lls_loop
+
+    Lls_not_found:
+        li      a0, -1
+        li      a1, 0
+        ret
+
+    /* Packed length-prefixed name tables matching ITTY_BI_* order in itty_bc.h */
+    _tbl_mod_names:
+        @u8 3; @text "std"           /* IMP_KIND_STD = 1 */
+        @u8 7; @text "opfuncs"       /* IMP_KIND_OPFUNCS = 2 */
+        @u8 4; @text "time"          /* IMP_KIND_TIME = 3 */
+        @u8 4; @text "file"          /* IMP_KIND_FILE = 4 */
+        @u8 3; @text "dos"           /* IMP_KIND_DOS = 5 */
+        @u8 5; @text "video"         /* IMP_KIND_VIDEO = 6 */
+        @u8 5; @text "input"         /* IMP_KIND_INPUT = 7 */
+        @u8 8; @text "keycodes"      /* IMP_KIND_KEYCODES = 8 */
+        @u8 5; @text "cp437"         /* IMP_KIND_CP437 = 9 */
+        @u8 5; @text "audio"         /* IMP_KIND_AUDIO = 10 */
+        @u8 3; @text "led"           /* IMP_KIND_LED = 11 */
+        @u8 3; @text "sys"           /* IMP_KIND_SYS = 12 */
+        @u8 6; @text "serial"        /* IMP_KIND_SERIAL = 13 */
+        @u8 4; @text "draw"          /* IMP_KIND_DRAW = 14 */
+        @u8 4; @text "rand"          /* IMP_KIND_RAND = 15 */
+        @u8 0
+
+    _tbl_std_names:
+        @u8 4; @text "argv"
+        @u8 4; @text "exit"
+        @u8 5; @text "print"
+        @u8 6; @text "isnull"
+        @u8 6; @text "isbool"
+        @u8 5; @text "isint"
+        @u8 5; @text "isstr"
+        @u8 5; @text "isvec"
+        @u8 5; @text "ismap"
+        @u8 5; @text "isfun"
+        @u8 6; @text "muldiv"
+        @u8 4; @text "band"
+        @u8 3; @text "bor"
+        @u8 4; @text "bxor"
+        @u8 4; @text "bnot"
+        @u8 3; @text "shl"
+        @u8 5; @text "shr_s"
+        @u8 5; @text "shr_u"
+        @u8 3; @text "str"
+        @u8 4; @text "slen"
+        @u8 5; @text "spush"
+        @u8 4; @text "spop"
+        @u8 4; @text "scat"
+        @u8 3; @text "fmt"
+        @u8 3; @text "vec"
+        @u8 4; @text "vlen"
+        @u8 5; @text "vpush"
+        @u8 4; @text "vpop"
+        @u8 3; @text "map"
+        @u8 4; @text "mlen"
+        @u8 4; @text "mhas"
+        @u8 7; @text "mgetdef"
+        @u8 4; @text "mdel"
+        @u8 5; @text "mkeys"
+        @u8 4; @text "fail"
+        @u8 8; @text "sreserve"
+        @u8 6; @text "sclear"
+        @u8 8; @text "vreserve"
+        @u8 6; @text "vclear"
+
+    _tbl_opfuncs_names:
+        @u8 2; @text "eq"
+        @u8 2; @text "ne"
+        @u8 3; @text "and"
+        @u8 2; @text "or"
+        @u8 3; @text "not"
+        @u8 3; @text "add"
+        @u8 3; @text "sub"
+        @u8 3; @text "mul"
+        @u8 3; @text "div"
+        @u8 3; @text "mod"
+        @u8 3; @text "neg"
+        @u8 2; @text "lt"
+        @u8 2; @text "le"
+        @u8 2; @text "gt"
+        @u8 2; @text "ge"
+        @u8 4; @text "sget"
+        @u8 4; @text "sset"
+        @u8 4; @text "vget"
+        @u8 4; @text "vset"
+        @u8 4; @text "mget"
+        @u8 4; @text "mset"
+
+    _tbl_time_names:
+        @u8 2; @text "ms"
+        @u8 2; @text "us"
+        @u8 7; @text "elapsed"
+        @u8 8; @text "sleep_ms"
+        @u8 8; @text "sleep_us"
+
+    _tbl_file_names:
+        @u8 7;  @text "err_str"
+        @u8 4;  @text "open"
+        @u8 6;  @text "create"
+        @u8 5;  @text "close"
+        @u8 9;  @text "read_into"
+        @u8 5;  @text "write"
+        @u8 4;  @text "seek"
+        @u8 4;  @text "tell"
+        @u8 8;  @text "truncate"
+        @u8 8;  @text "read_all"
+        @u8 13; @text "read_all_into"
+        @u8 9;  @text "write_all"
+        @u8 10; @text "append_all"
+        @u8 4;  @text "stat"
+        @u8 7;  @text "listdir"
+        @u8 5;  @text "mkdir"
+        @u8 6;  @text "remove"
+        @u8 4;  @text "move"
+        @u8 6;  @text "getcwd"
+        @u8 5;  @text "chdir"
+
+    _tbl_file_consts:
+        @u8 8;  @text "SEEK_SET";      @u32 0
+        @u8 8;  @text "SEEK_CUR";      @u32 1
+        @u8 8;  @text "SEEK_END";      @u32 2
+        @u8 2;  @text "OK";            @u32 0
+        @u8 6;  @text "ERR_IO";        @i32 -1
+        @u8 13; @text "ERR_NOT_FOUND"; @i32 -2
+        @u8 10; @text "ERR_EXISTS";    @i32 -3
+        @u8 10; @text "ERR_IS_DIR";    @i32 -4
+        @u8 11; @text "ERR_NOT_DIR";   @i32 -5
+        @u8 13; @text "ERR_NOT_EMPTY"; @i32 -6
+        @u8 12; @text "ERR_NO_SPACE";  @i32 -7
+        @u8 13; @text "ERR_READ_ONLY"; @i32 -8
+        @u8 13; @text "ERR_NO_DEVICE"; @i32 -9
+        @u8 12; @text "ERR_TOO_MANY";  @i32 -10
+        @u8 8;  @text "ERR_BUSY";      @i32 -11
+        @u8 10; @text "ERR_BAD_FD";    @i32 -12
+        @u8 11; @text "ERR_INVALID";   @i32 -13
+        @u8 0
+
+    _tbl_dos_names:
+        @u8 5;  @text "yield"
+        @u8 15; @text "set_gui_enabled"
+        @u8 14; @text "is_gui_enabled"
+        @u8 13; @text "console_clear"
+        @u8 15; @text "set_busy_prompt"
+        @u8 20; @text "response_set_enabled"
+        @u8 13; @text "response_read"
+        @u8 17; @text "response_try_read"
+
+    _tbl_gfx_names:
+        @u8 11; @text "frame_count"
+        @u8 10; @text "wait_vsync"
+        @u8 8;  @text "get_ctrl"
+        @u8 8;  @text "set_ctrl"
+        @u8 8;  @text "fb_clear"
+        @u8 14; @text "fb_write_range"
+        @u8 13; @text "fb_read_range"
+        @u8 13; @text "fb_write_rect"
+        @u8 12; @text "fb_read_rect"
+        @u8 16; @text "text_write_range"
+        @u8 15; @text "text_read_range"
+        @u8 15; @text "text_write_rect"
+        @u8 14; @text "text_read_rect"
+        @u8 16; @text "attr_write_range"
+        @u8 15; @text "attr_read_range"
+        @u8 15; @text "attr_write_rect"
+        @u8 14; @text "attr_read_rect"
+        @u8 10; @text "font_write"
+        @u8 9;  @text "font_read"
+        @u8 10; @text "font_reset"
+        @u8 10; @text "text_clear"
+        @u8 9;  @text "text_putc"
+        @u8 9;  @text "text_puts"
+        @u8 15; @text "text_set_cursor"
+        @u8 15; @text "text_cursor_col"
+        @u8 15; @text "text_cursor_row"
+        @u8 21; @text "text_set_cursor_state"
+        @u8 14; @text "text_scroll_up"
+        @u8 16; @text "text_scroll_down"
+        @u8 13; @text "text_set_attr"
+        @u8 13; @text "text_get_attr"
+        @u8 10; @text "sprite_set"
+        @u8 11; @text "sprite_move"
+        @u8 14; @text "sprite_disable"
+        @u8 18; @text "sprite_disable_all"
+        @u8 16; @text "sprite_pat_write"
+        @u8 15; @text "sprite_pat_read"
+
+    _tbl_gfx_consts:
+        @u8 5;  @text "WIDTH";                       @u32 640
+        @u8 6;  @text "HEIGHT";                      @u32 480
+        @u8 9;  @text "FB_STRIDE";                   @u32 80
+        @u8 7;  @text "FB_SIZE";                     @u32 38400
+        @u8 9;  @text "TEXT_COLS";                   @u32 80
+        @u8 9;  @text "TEXT_ROWS";                   @u32 60
+        @u8 9;  @text "TEXT_SIZE";                   @u32 4800
+        @u8 11; @text "FONT_GLYPHS";                 @u32 256
+        @u8 9;  @text "FONT_SIZE";                   @u32 2048
+        @u8 12; @text "SPRITE_SLOTS";                @u32 16
+        @u8 15; @text "SPRITE_PATTERNS";             @u32 111
+        @u8 15; @text "SPRITE_PAT_SIZE";             @u32 64
+        @u8 11; @text "ATTR_NORMAL";                 @u32 0
+        @u8 12; @text "ATTR_REVERSE";                @u32 1
+        @u8 13; @text "SPRITE_ENABLE";               @u32 1
+        @u8 12; @text "SPRITE_HFLIP";                @u32 2
+        @u8 12; @text "SPRITE_VFLIP";                @u32 4
+        @u8 18; @text "SPRITE_BEHIND_TEXT";          @u32 8
+        @u8 19; @text "SPRITE_BLEND_OPAQUE";         @u32 0
+        @u8 15; @text "SPRITE_BLEND_OR";             @u32 16
+        @u8 16; @text "SPRITE_BLEND_XOR";            @u32 32
+        @u8 14; @text "CTRL_LATCH_OAM";              @u32 1
+        @u8 19; @text "CTRL_DISABLE_BITMAP";         @u32 2
+        @u8 27; @text "CTRL_DISABLE_SPRITES_BEHIND"; @u32 4
+        @u8 17; @text "CTRL_DISABLE_TEXT";           @u32 8
+        @u8 26; @text "CTRL_DISABLE_SPRITES_FRONT";  @u32 16
+        @u8 0
+
+    _tbl_input_names:
+        @u8 8;  @text "key_read"
+        @u8 12; @text "key_try_read"
+        @u8 9;  @text "key_flush"
+        @u8 9;  @text "key_state"
+        @u8 12; @text "key_to_ascii"
+        @u8 14; @text "key_set_repeat"
+        @u8 16; @text "key_repeat_delay"
+        @u8 15; @text "key_repeat_rate"
+        @u8 14; @text "mouse_pos_read"
+        @u8 18; @text "mouse_pos_try_read"
+        @u8 15; @text "mouse_pos_drain"
+        @u8 15; @text "mouse_pos_flush"
+        @u8 14; @text "mouse_btn_read"
+        @u8 18; @text "mouse_btn_try_read"
+        @u8 15; @text "mouse_btn_flush"
+        @u8 11; @text "mouse_state"
+        @u8 13; @text "mouse_set_pos"
+
+    _tbl_input_consts:
+        @u8 9;  @text "MOD_LCTRL";        @u32 0x01
+        @u8 10; @text "MOD_LSHIFT";       @u32 0x02
+        @u8 8;  @text "MOD_LALT";         @u32 0x04
+        @u8 8;  @text "MOD_LGUI";         @u32 0x08
+        @u8 9;  @text "MOD_RCTRL";        @u32 0x10
+        @u8 10; @text "MOD_RSHIFT";       @u32 0x20
+        @u8 8;  @text "MOD_RALT";         @u32 0x40
+        @u8 8;  @text "MOD_RGUI";         @u32 0x80
+        @u8 14; @text "MOUSE_BTN_LEFT";   @u32 1
+        @u8 15; @text "MOUSE_BTN_RIGHT";  @u32 2
+        @u8 16; @text "MOUSE_BTN_MIDDLE"; @u32 4
+        @u8 15; @text "MOUSE_BTN_SIDE1";  @u32 8
+        @u8 15; @text "MOUSE_BTN_SIDE2";  @u32 16
+        @u8 0
+
+    _tbl_keycodes_consts:
+        @u8 4;  @text "NONE";        @u32 0x00
+        @u8 1;  @text "A";           @u32 0x04
+        @u8 1;  @text "B";           @u32 0x05
+        @u8 1;  @text "C";           @u32 0x06
+        @u8 1;  @text "D";           @u32 0x07
+        @u8 1;  @text "E";           @u32 0x08
+        @u8 1;  @text "F";           @u32 0x09
+        @u8 1;  @text "G";           @u32 0x0A
+        @u8 1;  @text "H";           @u32 0x0B
+        @u8 1;  @text "I";           @u32 0x0C
+        @u8 1;  @text "J";           @u32 0x0D
+        @u8 1;  @text "K";           @u32 0x0E
+        @u8 1;  @text "L";           @u32 0x0F
+        @u8 1;  @text "M";           @u32 0x10
+        @u8 1;  @text "N";           @u32 0x11
+        @u8 1;  @text "O";           @u32 0x12
+        @u8 1;  @text "P";           @u32 0x13
+        @u8 1;  @text "Q";           @u32 0x14
+        @u8 1;  @text "R";           @u32 0x15
+        @u8 1;  @text "S";           @u32 0x16
+        @u8 1;  @text "T";           @u32 0x17
+        @u8 1;  @text "U";           @u32 0x18
+        @u8 1;  @text "V";           @u32 0x19
+        @u8 1;  @text "W";           @u32 0x1A
+        @u8 1;  @text "X";           @u32 0x1B
+        @u8 1;  @text "Y";           @u32 0x1C
+        @u8 1;  @text "Z";           @u32 0x1D
+        @u8 2;  @text "D1";          @u32 0x1E
+        @u8 2;  @text "D2";          @u32 0x1F
+        @u8 2;  @text "D3";          @u32 0x20
+        @u8 2;  @text "D4";          @u32 0x21
+        @u8 2;  @text "D5";          @u32 0x22
+        @u8 2;  @text "D6";          @u32 0x23
+        @u8 2;  @text "D7";          @u32 0x24
+        @u8 2;  @text "D8";          @u32 0x25
+        @u8 2;  @text "D9";          @u32 0x26
+        @u8 2;  @text "D0";          @u32 0x27
+        @u8 5;  @text "ENTER";       @u32 0x28
+        @u8 3;  @text "ESC";         @u32 0x29
+        @u8 9;  @text "BACKSPACE";   @u32 0x2A
+        @u8 3;  @text "TAB";         @u32 0x2B
+        @u8 5;  @text "SPACE";       @u32 0x2C
+        @u8 5;  @text "MINUS";       @u32 0x2D
+        @u8 5;  @text "EQUAL";       @u32 0x2E
+        @u8 8;  @text "LBRACKET";    @u32 0x2F
+        @u8 8;  @text "RBRACKET";    @u32 0x30
+        @u8 9;  @text "BACKSLASH";   @u32 0x31
+        @u8 10; @text "NONUS_HASH";  @u32 0x32
+        @u8 9;  @text "SEMICOLON";   @u32 0x33
+        @u8 10; @text "APOSTROPHE";  @u32 0x34
+        @u8 5;  @text "GRAVE";       @u32 0x35
+        @u8 5;  @text "COMMA";       @u32 0x36
+        @u8 3;  @text "DOT";         @u32 0x37
+        @u8 5;  @text "SLASH";       @u32 0x38
+        @u8 8;  @text "CAPSLOCK";    @u32 0x39
+        @u8 2;  @text "F1";          @u32 0x3A
+        @u8 2;  @text "F2";          @u32 0x3B
+        @u8 2;  @text "F3";          @u32 0x3C
+        @u8 2;  @text "F4";          @u32 0x3D
+        @u8 2;  @text "F5";          @u32 0x3E
+        @u8 2;  @text "F6";          @u32 0x3F
+        @u8 2;  @text "F7";          @u32 0x40
+        @u8 2;  @text "F8";          @u32 0x41
+        @u8 2;  @text "F9";          @u32 0x42
+        @u8 3;  @text "F10";         @u32 0x43
+        @u8 3;  @text "F11";         @u32 0x44
+        @u8 3;  @text "F12";         @u32 0x45
+        @u8 11; @text "PRINTSCREEN"; @u32 0x46
+        @u8 10; @text "SCROLLLOCK";  @u32 0x47
+        @u8 5;  @text "PAUSE";       @u32 0x48
+        @u8 6;  @text "INSERT";      @u32 0x49
+        @u8 4;  @text "HOME";        @u32 0x4A
+        @u8 6;  @text "PAGEUP";      @u32 0x4B
+        @u8 6;  @text "DELETE";      @u32 0x4C
+        @u8 3;  @text "END";         @u32 0x4D
+        @u8 8;  @text "PAGEDOWN";    @u32 0x4E
+        @u8 5;  @text "RIGHT";       @u32 0x4F
+        @u8 4;  @text "LEFT";        @u32 0x50
+        @u8 4;  @text "DOWN";        @u32 0x51
+        @u8 2;  @text "UP";          @u32 0x52
+        @u8 7;  @text "NUMLOCK";     @u32 0x53
+        @u8 9;  @text "KP_DIVIDE";   @u32 0x54
+        @u8 11; @text "KP_MULTIPLY"; @u32 0x55
+        @u8 8;  @text "KP_MINUS";    @u32 0x56
+        @u8 7;  @text "KP_PLUS";     @u32 0x57
+        @u8 8;  @text "KP_ENTER";    @u32 0x58
+        @u8 4;  @text "KP_1";        @u32 0x59
+        @u8 4;  @text "KP_2";        @u32 0x5A
+        @u8 4;  @text "KP_3";        @u32 0x5B
+        @u8 4;  @text "KP_4";        @u32 0x5C
+        @u8 4;  @text "KP_5";        @u32 0x5D
+        @u8 4;  @text "KP_6";        @u32 0x5E
+        @u8 4;  @text "KP_7";        @u32 0x5F
+        @u8 4;  @text "KP_8";        @u32 0x60
+        @u8 4;  @text "KP_9";        @u32 0x61
+        @u8 4;  @text "KP_0";        @u32 0x62
+        @u8 6;  @text "KP_DOT";      @u32 0x63
+        @u8 5;  @text "LCTRL";       @u32 0xE0
+        @u8 6;  @text "LSHIFT";      @u32 0xE1
+        @u8 4;  @text "LALT";        @u32 0xE2
+        @u8 4;  @text "LGUI";        @u32 0xE3
+        @u8 5;  @text "RCTRL";       @u32 0xE4
+        @u8 6;  @text "RSHIFT";      @u32 0xE5
+        @u8 4;  @text "RALT";        @u32 0xE6
+        @u8 4;  @text "RGUI";        @u32 0xE7
+        @u8 0
+
+    _tbl_cp437_consts:
+        @u8 6;  @text "SMILEY";       @u32 0x01
+        @u8 10; @text "SMILEY_INV";   @u32 0x02
+        @u8 5;  @text "HEART";        @u32 0x03
+        @u8 7;  @text "DIAMOND";      @u32 0x04
+        @u8 4;  @text "CLUB";         @u32 0x05
+        @u8 5;  @text "SPADE";        @u32 0x06
+        @u8 6;  @text "BULLET";       @u32 0x07
+        @u8 4;  @text "NOTE";         @u32 0x0D
+        @u8 5;  @text "NOTES";        @u32 0x0E
+        @u8 9;  @text "TRI_RIGHT";    @u32 0x10
+        @u8 8;  @text "TRI_LEFT";     @u32 0x11
+        @u8 8;  @text "ARROW_UP";     @u32 0x18
+        @u8 10; @text "ARROW_DOWN";   @u32 0x19
+        @u8 11; @text "ARROW_RIGHT";  @u32 0x1A
+        @u8 10; @text "ARROW_LEFT";   @u32 0x1B
+        @u8 6;  @text "TRI_UP";       @u32 0x1E
+        @u8 8;  @text "TRI_DOWN";     @u32 0x1F
+        @u8 5;  @text "HOUSE";        @u32 0x7F
+        @u8 4;  @text "CENT";         @u32 0x9B
+        @u8 5;  @text "POUND";        @u32 0x9C
+        @u8 3;  @text "YEN";          @u32 0x9D
+        @u8 4;  @text "HALF";         @u32 0xAB
+        @u8 7;  @text "QUARTER";      @u32 0xAC
+        @u8 5;  @text "LAQUO";        @u32 0xAE
+        @u8 5;  @text "RAQUO";        @u32 0xAF
+        @u8 11; @text "SHADE_LIGHT";  @u32 0xB0
+        @u8 9;  @text "SHADE_MED";    @u32 0xB1
+        @u8 10; @text "SHADE_DARK";   @u32 0xB2
+        @u8 5;  @text "BOX_V";        @u32 0xB3
+        @u8 10; @text "BOX_T_LEFT";   @u32 0xB4
+        @u8 11; @text "DBOX_T_LEFT";  @u32 0xB9
+        @u8 6;  @text "DBOX_V";       @u32 0xBA
+        @u8 7;  @text "DBOX_TR";      @u32 0xBB
+        @u8 7;  @text "DBOX_BR";      @u32 0xBC
+        @u8 6;  @text "BOX_TR";       @u32 0xBF
+        @u8 6;  @text "BOX_BL";       @u32 0xC0
+        @u8 8;  @text "BOX_T_UP";     @u32 0xC1
+        @u8 10; @text "BOX_T_DOWN";   @u32 0xC2
+        @u8 11; @text "BOX_T_RIGHT";  @u32 0xC3
+        @u8 5;  @text "BOX_H";        @u32 0xC4
+        @u8 9;  @text "BOX_CROSS";    @u32 0xC5
+        @u8 7;  @text "DBOX_BL";      @u32 0xC8
+        @u8 7;  @text "DBOX_TL";      @u32 0xC9
+        @u8 9;  @text "DBOX_T_UP";    @u32 0xCA
+        @u8 11; @text "DBOX_T_DOWN";  @u32 0xCB
+        @u8 12; @text "DBOX_T_RIGHT"; @u32 0xCC
+        @u8 6;  @text "DBOX_H";       @u32 0xCD
+        @u8 10; @text "DBOX_CROSS";   @u32 0xCE
+        @u8 6;  @text "BOX_BR";       @u32 0xD9
+        @u8 6;  @text "BOX_TL";       @u32 0xDA
+        @u8 10; @text "BLOCK_FULL";   @u32 0xDB
+        @u8 11; @text "BLOCK_LOWER";  @u32 0xDC
+        @u8 10; @text "BLOCK_LEFT";   @u32 0xDD
+        @u8 11; @text "BLOCK_RIGHT";  @u32 0xDE
+        @u8 11; @text "BLOCK_UPPER";  @u32 0xDF
+        @u8 5;  @text "ALPHA";        @u32 0xE0
+        @u8 4;  @text "BETA";         @u32 0xE1
+        @u8 2;  @text "PI";           @u32 0xE3
+        @u8 5;  @text "SIGMA";        @u32 0xE4
+        @u8 2;  @text "MU";           @u32 0xE6
+        @u8 9;  @text "PLUSMINUS";    @u32 0xF1
+        @u8 2;  @text "GE";           @u32 0xF2
+        @u8 2;  @text "LE";           @u32 0xF3
+        @u8 6;  @text "DIVIDE";       @u32 0xF6
+        @u8 6;  @text "DEGREE";       @u32 0xF8
+        @u8 6;  @text "MIDDOT";       @u32 0xFA
+        @u8 4;  @text "SQRT";         @u32 0xFB
+        @u8 7;  @text "SQUARED";      @u32 0xFD
+        @u8 6;  @text "SQUARE";       @u32 0xFE
+        @u8 4;  @text "NBSP";         @u32 0xFF
+        @u8 0
+
+    _tbl_audio_names:
+        @u8 4;  @text "tone"
+        @u8 4;  @text "stop"
+
+    _tbl_led_names:
+        @u8 5;  @text "write"
+        @u8 4;  @text "read"
+
+    _tbl_led_consts:
+        @u8 3;  @text "RED";          @u32 0
+        @u8 5;  @text "GREEN";        @u32 1
+        @u8 4;  @text "BLUE";         @u32 2
+        @u8 0
+
+    _tbl_sys_names:
+        @u8 12; @text "bios_version"
+        @u8 11; @text "dos_version"
+        @u8 7;  @text "restart"
+        @u8 2;  @text "gc"
+        @u8 9;  @text "heap_free"
+        @u8 9;  @text "heap_used"
+
+    _tbl_serial_names:
+        @u8 9;  @text "read_byte"
+        @u8 13; @text "try_read_byte"
+        @u8 10; @text "write_byte"
+        @u8 14; @text "try_write_byte"
+        @u8 13; @text "try_read_into"
+        @u8 5;  @text "write"
+        @u8 9;  @text "try_write"
+        @u8 9;  @text "get_stats"
+        @u8 11; @text "reset_stats"
+
+    _tbl_serial_consts:
+        @u8 4;  @text "BAUD";         @u32 921600
+        @u8 0
+
+    _tbl_draw_names:
+        @u8 5;  @text "pixel"
+        @u8 9;  @text "get_pixel"
+        @u8 4;  @text "line"
+        @u8 8;  @text "rectfill"
+        @u8 7;  @text "trifill"
+
+    _tbl_draw_consts:
+        @u8 9;  @text "COORD_MIN";    @i32 -16384
+        @u8 9;  @text "COORD_MAX";    @u32 16383
+        @u8 9;  @text "PAT_BLACK";    @u32 0x00
+        @u8 9;  @text "PAT_WHITE";    @u32 0xDB
+        @u8 12; @text "PAT_DITHER25"; @u32 0xB0
+        @u8 12; @text "PAT_DITHER50"; @u32 0xB1
+        @u8 12; @text "PAT_DITHER75"; @u32 0xB2
+        @u8 0
+
+    _tbl_rand_names:
+        @u8 3;  @text "new"
+        @u8 7;  @text "entropy"
+        @u8 4;  @text "next"
+        @u8 11; @text "next_signed"
+        @u8 5;  @text "range"
+        @u8 4;  @text "bool"
+        @u8 4;  @text "pick"
+        @u8 7;  @text "shuffle"
+
+
+    /* ----------------------------------------------------------------------------
+     * comp_serialize_itbc(a0 = comp) -> (a0 = total_size, a1 = ERR_OK | ERR_RESOURCE)
+     *   Packs the final self-contained "ITBC" blob into `comp->out_buf`.
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    comp_serialize_itbc:
+        addi    sp, sp, -48
+        sw      ra, 44(sp)
+        sw      s0, 40(sp)
+        sw      s1, 36(sp)
+        sw      s2, 32(sp)
+        sw      s3, 28(sp)
+        sw      s4, 24(sp)
+        sw      s5, 20(sp)
+        sw      s6, 16(sp)
+        sw      s7, 12(sp)
+
+        mv      s0, a0                  /* comp */
+        lw      s1, COMP_OFF_OUT_BUF(s0)
+
+        /* Compute section offsets */
+        li      s2, ITBC_HDR_SIZE                       /* mods_off (0x38) */
+        lw      t0, COMP_OFF_NUM_POST(s0)
+        slli    t0, t0, 4                               /* * ITBC_MOD_SIZE (16) */
+        add     s3, s2, t0                              /* fns_off */
+
+        lw      t0, COMP_OFF_NUM_FNS(s0)
+        slli    t0, t0, 3
+        add     s4, s3, t0                              /* cints_off */
+
+        lw      t0, COMP_OFF_NUM_CINTS(s0)
+        slli    t0, t0, 2                               /* * 4 */
+        add     s5, s4, t0                              /* cstrs_off */
+
+        lw      t0, COMP_OFF_NUM_CSTRS(s0)
+        slli    t0, t0, 3
+        add     s6, s5, t0                              /* str_data_off */
+
+        lw      t0, COMP_OFF_STR_DATA_LEN(s0)
+        add     t1, s6, t0
+        addi    t1, t1, 3
+        andi    s7, t1, -4                              /* code_off (4B-aligned) */
+
+        lw      t0, COMP_OFF_CODE_LEN(s0)
+        add     t1, s7, t0                              /* lines_off (byte stream) */
+        lw      t3, COMP_OFF_LINE_LEN(s0)
+        add     t4, t1, t3                              /* ext_mods_off (raw byte end) */
+        lw      t5, COMP_OFF_NUM_EXT_MODS(s0)
+        add     t6, t4, t5
+        addi    t6, t6, 3
+        andi    t6, t6, -4                              /* total_size (4B-aligned) */
+
+        lw      t2, COMP_OFF_OUT_CAP(s0)
+        bgtu    t6, t2, Lser_oom
+
+        /* Write 64-byte ITBC header */
+        li      t0, ITBC_MAGIC
+        sw      t0, ITBC_HDR_OFF_MAGIC(s1)
+        sw      t6, ITBC_HDR_OFF_TOTAL_SIZE(s1)
+        lw      t0, COMP_OFF_NUM_POST(s0)
+        sw      t0, ITBC_HDR_OFF_NUM_MODS(s1)
+        lw      t0, COMP_OFF_NUM_FNS(s0)
+        sw      t0, ITBC_HDR_OFF_NUM_FNS(s1)
+        lw      t0, COMP_OFF_NUM_CINTS(s0)
+        sw      t0, ITBC_HDR_OFF_NUM_CINTS(s1)
+        lw      t0, COMP_OFF_NUM_CSTRS(s0)
+        sw      t0, ITBC_HDR_OFF_NUM_CSTRS(s1)
+        sw      s2, ITBC_HDR_OFF_MODS_OFF(s1)
+        sw      s3, ITBC_HDR_OFF_FNS_OFF(s1)
+        sw      s4, ITBC_HDR_OFF_CINTS_OFF(s1)
+        sw      s5, ITBC_HDR_OFF_CSTRS_OFF(s1)
+        sw      s7, ITBC_HDR_OFF_CODE_OFF(s1)
+        lw      t0, COMP_OFF_CODE_LEN(s0)
+        sw      t0, ITBC_HDR_OFF_CODE_LEN(s1)
+        sw      t1, ITBC_HDR_OFF_LINES_OFF(s1)
+        sw      t3, ITBC_HDR_OFF_LINES_LEN(s1)
+        sw      t5, ITBC_HDR_OFF_NUM_EXT_MODS(s1)
+        beqz    t5, Lser_no_ext
+        sw      t4, ITBC_HDR_OFF_EXT_MODS_OFF(s1)
+        /* Copy ext_mod_ids[0..num_ext_mods-1] at out_buf + ext_mods_off */
+        add     t0, s1, t4                              /* dst */
+        addi    t2, s0, COMP_OFF_EXT_MODS               /* src */
+        add     t6, t0, t5                              /* dst_end */
+    Lser_ext_cpy:
+        lbu     a0, 0(t2)
+        sb      a0, 0(t0)
+        addi    t2, t2, 1
+        addi    t0, t0, 1
+        bltu    t0, t6, Lser_ext_cpy
+        j       Lser_ext_done
+    Lser_no_ext:
+        sw      zero, ITBC_HDR_OFF_EXT_MODS_OFF(s1)
+    Lser_ext_done:
+
+        /* 1. Emit ModMeta[] (16 B each) in DFS post-order */
+        add     t2, s1, s2              /* dst */
+        lw      t3, COMP_OFF_POST_ORDER(s0)
+        lw      t4, COMP_OFF_NUM_POST(s0)
+        lw      t5, COMP_OFF_MODS(s0)
+        li      t6, 0
+    Lser_mods:
+        bgeu    t6, t4, Lser_fns
+        slli    a0, t6, 1
+        add     a0, t3, a0
+        lhu     a0, 0(a0)               /* mod_idx */
+        li      a1, CMOD_SIZE
+        mul     a0, a0, a1
+        add     a0, t5, a0              /* &mods[mod_idx] */
+        lw      a1, CMOD_OFF_ENTRY_IP(a0)
+        lw      a2, CMOD_OFF_CODE_END_IP(a0)
+        lhu     a3, CMOD_OFF_VAR_COUNT(a0)
+        lw      a4, CMOD_OFF_PATH_STR_OFF(a0)
+        add     a4, a4, s6              /* relocate path_off relative to blob_base */
+        sw      a1, ITBC_MOD_OFF_ENTRY_IP(t2)
+        sw      a2, ITBC_MOD_OFF_CODE_END_IP(t2)
+        sw      a3, ITBC_MOD_OFF_VAR_COUNT(t2)
+        sw      a4, ITBC_MOD_OFF_PATH_OFF(t2)
+        addi    t2, t2, ITBC_MOD_SIZE
+        addi    t6, t6, 1
+        j       Lser_mods
+
+        /* 2. Copy FnMeta[] */
+    Lser_fns:
+        add     t2, s1, s3
+        lw      t3, COMP_OFF_FNS(s0)
+        lw      t4, COMP_OFF_NUM_FNS(s0)
+        slli    t4, t4, 3
+        add     t5, t3, t4
+    Lser_fn_loop:
+        bgeu    t3, t5, Lser_cints
+        lw      a0, 0(t3)
+        sw      a0, 0(t2)
+        addi    t3, t3, 4
+        addi    t2, t2, 4
+        j       Lser_fn_loop
+
+        /* 3. Copy const_ints[] */
+    Lser_cints:
+        add     t2, s1, s4
+        lw      t3, COMP_OFF_CINTS(s0)
+        lw      t4, COMP_OFF_NUM_CINTS(s0)
+        slli    t4, t4, 2
+        add     t5, t3, t4
+    Lser_ci_loop:
+        bgeu    t3, t5, Lser_cstrs
+        lw      a0, 0(t3)
+        sw      a0, 0(t2)
+        addi    t3, t3, 4
+        addi    t2, t2, 4
+        j       Lser_ci_loop
+
+        /* 4. Copy StrMeta[] (relocating data_off by +str_data_off s6) */
+    Lser_cstrs:
+        add     t2, s1, s5
+        lw      t3, COMP_OFF_CSTRS(s0)
+        lw      t4, COMP_OFF_NUM_CSTRS(s0)
+        slli    t4, t4, 3
+        add     t5, t3, t4
+    Lser_cs_loop:
+        bgeu    t3, t5, Lser_sdata
+        lw      a0, ITBC_STR_OFF_DATA_OFF(t3)
+        add     a0, a0, s6
+        lw      a1, ITBC_STR_OFF_LEN(t3)
+        sw      a0, ITBC_STR_OFF_DATA_OFF(t2)
+        sw      a1, ITBC_STR_OFF_LEN(t2)
+        addi    t3, t3, ITBC_STR_SIZE
+        addi    t2, t2, ITBC_STR_SIZE
+        j       Lser_cs_loop
+
+        /* 5. Copy raw string bytes */
+    Lser_sdata:
+        add     t2, s1, s6
+        lw      t3, COMP_OFF_STR_DATA(s0)
+        lw      t4, COMP_OFF_STR_DATA_LEN(s0)
+        add     t5, t3, t4
+    Lser_sd_loop:
+        bgeu    t3, t5, Lser_code
+        lbu     a0, 0(t3)
+        sb      a0, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        j       Lser_sd_loop
+
+        /* 6. Copy bytecode */
+    Lser_code:
+        add     t2, s1, s7
+        lw      t3, COMP_OFF_CODE_BUF(s0)
+        lw      t4, COMP_OFF_CODE_LEN(s0)
+        add     t5, t3, t4
+    Lser_cd_loop:
+        bgeu    t3, t5, Lser_lines
+        lbu     a0, 0(t3)
+        sb      a0, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        j       Lser_cd_loop
+
+        /* 7. Copy delta line table immediately after bytecode */
+    Lser_lines:
+        lw      t3, COMP_OFF_LINE_BUF(s0)
+        lw      t4, COMP_OFF_LINE_LEN(s0)
+        add     t5, t3, t4
+    Lser_ln_loop:
+        bgeu    t3, t5, Lser_ok
+        lbu     a0, 0(t3)
+        sb      a0, 0(t2)
+        addi    t3, t3, 1
+        addi    t2, t2, 1
+        j       Lser_ln_loop
+
+    Lser_ok:
+        lw      a0, ITBC_HDR_OFF_TOTAL_SIZE(s1)
+        li      a1, ITTY_ERR_OK
+        j       Lser_ret
+
+    Lser_oom:
+        li      a0, 0
+        li      a1, ITTY_ERR_RESOURCE
+
+    Lser_ret:
+        lw      s7, 12(sp)
+        lw      s6, 16(sp)
+        lw      s5, 20(sp)
+        lw      s4, 24(sp)
+        lw      s3, 28(sp)
+        lw      s2, 32(sp)
+        lw      s1, 36(sp)
+        lw      s0, 40(sp)
+        lw      ra, 44(sp)
+        addi    sp, sp, 48
+        ret
+}
+
+@use code::comp_scratch_alloc
+@use code::comp_intern_sym
+@use code::comp_add_cint
+@use code::comp_patch_const_int
+@use code::comp_lookup_const_tbl
+@use code::comp_lookup_builtin_mod
+@use code::comp_lookup_stdlib
+@use code::comp_serialize_itbc

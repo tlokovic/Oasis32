@@ -1,0 +1,376 @@
+// ============================================================================
+// Itty Compiler & VM — Bytecode Blob ("ITBC"), Opcodes, Builtins & Lexer ABI
+// ============================================================================
+// Reference: oasis32/README.md §5–§6, README.md §Grammar & §Standard Library
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// Self-Contained Position-Independent Bytecode Image Header ("ITBC", 64 B)
+// All offsets are byte offsets relative to `blob_base`.
+// ----------------------------------------------------------------------------
+@const ITBC_MAGIC                  = 0x43425449  // ASCII "ITBC" little-endian
+@const ITBC_HDR_OFF_MAGIC          = 0x00
+@const ITBC_HDR_OFF_TOTAL_SIZE     = 0x04        // 4-byte aligned total bytes
+@const ITBC_HDR_OFF_NUM_MODS       = 0x08
+@const ITBC_HDR_OFF_NUM_FNS        = 0x0C
+@const ITBC_HDR_OFF_NUM_CINTS      = 0x10
+@const ITBC_HDR_OFF_NUM_CSTRS      = 0x14
+@const ITBC_HDR_OFF_MODS_OFF       = 0x18        // -> ModMeta[num_mods]
+@const ITBC_HDR_OFF_FNS_OFF        = 0x1C        // -> FnMeta[num_fns]
+@const ITBC_HDR_OFF_CINTS_OFF      = 0x20        // -> uint32_t[num_cints]
+@const ITBC_HDR_OFF_CSTRS_OFF      = 0x24        // -> StrMeta[num_cstrs]
+@const ITBC_HDR_OFF_CODE_OFF       = 0x28        // -> byte-stream bytecode
+@const ITBC_HDR_OFF_CODE_LEN       = 0x2C
+@const ITBC_HDR_OFF_LINES_OFF      = 0x30        // -> delta line table bytes
+@const ITBC_HDR_OFF_LINES_LEN      = 0x34
+@const ITBC_HDR_OFF_NUM_EXT_MODS   = 0x38        // count of imported .imod IDs
+@const ITBC_HDR_OFF_EXT_MODS_OFF   = 0x3C        // -> u8 ext_mod_ids[num_ext_mods]
+@const ITBC_HDR_SIZE               = 0x40        // 64 B (16-byte aligned)
+
+// ----------------------------------------------------------------------------
+// Position-Independent Native Extension Module Header ("IMOD", 20 B + fn_offs)
+// Bundled consecutively at align16(itbc_base + itbc_total_size).
+// ----------------------------------------------------------------------------
+@const IMOD_MAGIC                  = 0x444F4D49  // ASCII "IMOD" little-endian
+@const IMOD_HDR_OFF_MAGIC          = 0x00        // u32: IMOD_MAGIC
+@const IMOD_HDR_OFF_MOD_ID         = 0x04        // u16: extension module ID (1..255)
+@const IMOD_HDR_OFF_FN_COUNT       = 0x06        // u16: exported function count
+@const IMOD_HDR_OFF_TOTAL_SIZE     = 0x08        // u32: 16-byte aligned total size
+@const IMOD_HDR_OFF_INIT_OFF       = 0x0C        // u32: init(vm, state) off from base, or 0
+@const IMOD_HDR_OFF_STATE_SIZE     = 0x10        // u32: pre-heap zeroed state bytes, or 0
+@const IMOD_HDR_OFF_FN_OFFS        = 0x14        // u32[fn_count]: offsets from mod_base
+@const IMOD_HDR_SIZE               = 0x14        // 20 B fixed prefix
+
+// Native Extension Module IDs (mod_id = 0 reserved for core std/opfuncs)
+@const ITTY_MOD_CORE               = 0
+@const ITTY_MOD_TIME               = 1           // /lib/itty/time.imod
+@const ITTY_MOD_FILE               = 2           // /lib/itty/file.imod
+@const ITTY_MOD_DOS                = 3           // /lib/itty/dos.imod
+@const ITTY_MOD_VIDEO              = 4           // /lib/itty/video.imod
+@const ITTY_MOD_INPUT              = 5           // /lib/itty/input.imod
+@const ITTY_MOD_MISC               = 6           // /lib/itty/misc.imod (audio/led/sys/serial)
+@const ITTY_MOD_DRAW               = 7           // /lib/itty/draw.imod
+@const ITTY_MOD_RAND               = 8           // /lib/itty/rand.imod
+
+// ModMeta (16 B each, 4-byte aligned)
+@const ITBC_MOD_OFF_ENTRY_IP       = 0x00        // start byte offset in code
+@const ITBC_MOD_OFF_CODE_END_IP    = 0x04        // end byte offset in code
+@const ITBC_MOD_OFF_VAR_COUNT      = 0x08        // module-scope var slots
+@const ITBC_MOD_OFF_PATH_OFF       = 0x0C        // NUL-term path offset from blob_base
+@const ITBC_MOD_SIZE               = 0x10
+
+// FnMeta (8 B each, 4-byte aligned)
+@const ITBC_FN_OFF_ENTRY_IP        = 0x00        // byte offset into code
+@const ITBC_FN_OFF_PARAM_COUNT     = 0x04        // u16
+@const ITBC_FN_OFF_VAR_COUNT       = 0x06        // u16
+@const ITBC_FN_SIZE                = 0x08
+
+// StrMeta (8 B each, 4-byte aligned)
+@const ITBC_STR_OFF_DATA_OFF       = 0x00        // byte offset from blob_base
+@const ITBC_STR_OFF_LEN            = 0x04        // raw byte length
+@const ITBC_STR_SIZE               = 0x08
+
+// ----------------------------------------------------------------------------
+// Compact Byte-Stream Bytecode Opcodes (1..3 bytes per instruction)
+// ----------------------------------------------------------------------------
+@const OP_NOP                      = 0x00        // 1B: no-op
+@const OP_POP                      = 0x01        // 1B: discard vstack top
+@const OP_POP_ENV                  = 0x02        // 1B: cur_env = cur_env.parent
+@const OP_RET                      = 0x03        // 1B: return vstack top
+@const OP_RET_NULL                 = 0x04        // 1B: return ITTY_VAL_NULL
+@const OP_HALT_MOD                 = 0x05        // 1B: end of module top-level
+
+@const OP_CONST_I8                 = 0x06        // 2B: s8 -> push (s8 << 1)
+@const OP_CONST_INT                = 0x07        // 3B: u16 -> push cints[u16]
+@const OP_CONST_STR                = 0x08        // 3B: u16 -> fresh Str cstrs[u16]
+@const OP_CONST_BUILTIN            = 0x09        // 2B: u8 -> push VAL_BUILTIN(u8)
+@const OP_MAKE_CLOSURE             = 0x0A        // 3B: u16 -> Closure(env, fn_id)
+
+@const OP_INIT_LOCAL               = 0x0B        // 2B: u8 -> cur_env.slot[u8]=pop
+@const OP_GET_LOCAL                = 0x0C        // 2B: u8 -> push cur_env.slot[u8]
+@const OP_SET_LOCAL                = 0x0D        // 2B: u8 -> cur_env.slot[u8]=pop
+@const OP_GET_UPVAL                = 0x0E        // 3B: d8, s8
+@const OP_SET_UPVAL                = 0x0F        // 3B: d8, s8
+@const OP_GET_MOD                  = 0x10        // 3B: m8, s8
+
+@const OP_PUSH_ENV                 = 0x11        // 2B: u8 -> push Env(u8 slots)
+@const OP_JMP                      = 0x12        // 3B: s16 -> ip += s16
+@const OP_JMP_IF_FALSE             = 0x13        // 3B: s16 -> pop cond; if 0 jmp
+@const OP_CALL                     = 0x14        // 2B: u8 -> call with argc=u8
+@const OP_UNOP                     = 0x15        // 2B: u8 bi_id -> 1-arg op
+@const OP_BINOP                    = 0x16        // 2B: u8 bi_id -> 2-arg op
+@const OP_INDEX_GET                = 0x17        // 1B: pop key, obj -> push obj[key]
+@const OP_INDEX_SET                = 0x18        // 1B: pop val, key, obj -> obj[key]=val
+@const OP_GET_FIELD                = 0x19        // 3B: u16 cstr_idx -> pop map, push map[field]
+@const OP_SET_FIELD                = 0x1A        // 3B: u16 cstr_idx -> pop val, map -> map[field]=val
+@const OP_CONST_FALSE              = 0x1B        // 1B: push ITTY_VAL_FALSE
+@const OP_CONST_TRUE               = 0x1C        // 1B: push ITTY_VAL_TRUE
+@const OP_CONST_NULL               = 0x1D        // 1B: push ITTY_VAL_NULL
+@const OP_POP_ENVS                 = 0x1E        // 2B: u8 n -> pop cur_env n times
+@const OP_FOR_RANGE_INIT           = 0x1F        // 3B: s16 exit -> check [cur,end,step]
+@const OP_FOR_RANGE_STEP           = 0x20        // 3B: s16 top -> advance [cur,end,step]
+@const OP_FOR_ITER_NEXT            = 0x21        // 4B: u8 two_vars, s16 exit -> next item
+@const OP_FOR_GEN_CHECK            = 0x22        // 3B: s16 exit -> exit if gen returned null
+@const OP_RESET_ENV                = 0x23        // 1B: reset cur_env slots to VAL_UNINIT
+@const OP_ALLOC_ENV                = 0x24        // 2B: u8 n -> alloc Env(cur_env,n), push vstack
+@const OP_ENTER_ENV                = 0x25        // 1B: activate parked Env on vstack & reset slots
+@const OP_JMP_IF_TRUE              = 0x26        // 3B: s16 -> pop cond; if true jmp
+@const OP_CONST_EXT                = 0x27        // 3B: u8 mod_id, u8 fn_idx -> push VAL_BUILTIN((mod_id<<8)|fn_idx)
+
+// Compile-time only 3-byte placeholders (patched in-place during Phase 2)
+@const OP_UNRES_GET                = 0xFE        // 3B: placeholder for id read
+@const OP_UNRES_SET                = 0xFF        // 3B: placeholder for id assign
+
+// ----------------------------------------------------------------------------
+// Standard Library Builtin IDs (encoded in VAL_BUILTIN: (id << 8) | 0x15)
+// ----------------------------------------------------------------------------
+// std module (0..38)
+@const ITTY_BI_ARGV                = 0
+@const ITTY_BI_EXIT                = 1
+@const ITTY_BI_PRINT               = 2
+@const ITTY_BI_ISNULL              = 3
+@const ITTY_BI_ISBOOL              = 4
+@const ITTY_BI_ISINT               = 5
+@const ITTY_BI_ISSTR               = 6
+@const ITTY_BI_ISVEC               = 7
+@const ITTY_BI_ISMAP               = 8
+@const ITTY_BI_ISFUN               = 9
+@const ITTY_BI_MULDIV              = 10
+@const ITTY_BI_BAND                = 11
+@const ITTY_BI_BOR                 = 12
+@const ITTY_BI_BXOR                = 13
+@const ITTY_BI_BNOT                = 14
+@const ITTY_BI_SHL                 = 15
+@const ITTY_BI_SHR_S               = 16
+@const ITTY_BI_SHR_U               = 17
+@const ITTY_BI_STR                 = 18
+@const ITTY_BI_SLEN                = 19
+@const ITTY_BI_SPUSH               = 20
+@const ITTY_BI_SPOP                = 21
+@const ITTY_BI_SCAT                = 22
+@const ITTY_BI_FMT                 = 23
+@const ITTY_BI_VEC                 = 24
+@const ITTY_BI_VLEN                = 25
+@const ITTY_BI_VPUSH               = 26
+@const ITTY_BI_VPOP                = 27
+@const ITTY_BI_MAP                 = 28
+@const ITTY_BI_MLEN                = 29
+@const ITTY_BI_MHAS                = 30
+@const ITTY_BI_MGETDEF             = 31
+@const ITTY_BI_MDEL                = 32
+@const ITTY_BI_MKEYS               = 33
+@const ITTY_BI_FAIL                = 34
+@const ITTY_BI_SRESERVE            = 35
+@const ITTY_BI_SCLEAR              = 36
+@const ITTY_BI_VRESERVE            = 37
+@const ITTY_BI_VCLEAR              = 38
+// opfuncs module (39..59)
+@const ITTY_BI_EQ                  = 39
+@const ITTY_BI_NE                  = 40
+@const ITTY_BI_AND                 = 41
+@const ITTY_BI_OR                  = 42
+@const ITTY_BI_NOT                 = 43
+@const ITTY_BI_ADD                 = 44
+@const ITTY_BI_SUB                 = 45
+@const ITTY_BI_MUL                 = 46
+@const ITTY_BI_DIV                 = 47
+@const ITTY_BI_MOD                 = 48
+@const ITTY_BI_NEG                 = 49
+@const ITTY_BI_LT                  = 50
+@const ITTY_BI_LE                  = 51
+@const ITTY_BI_GT                  = 52
+@const ITTY_BI_GE                  = 53
+@const ITTY_BI_SGET                = 54
+@const ITTY_BI_SSET                = 55
+@const ITTY_BI_VGET                = 56
+@const ITTY_BI_VSET                = 57
+@const ITTY_BI_MGET                = 58
+@const ITTY_BI_MSET                = 59
+@const ITTY_BI_COUNT               = 60
+
+// External / binding module builtin IDs (dispatched via host_ops->call_ext)
+@const ITTY_BI_EXT_BASE            = 60
+// time module (60..64)
+@const ITTY_BI_TIME_MS             = 60
+@const ITTY_BI_TIME_US             = 61
+@const ITTY_BI_TIME_ELAPSED        = 62
+@const ITTY_BI_TIME_SLEEP_MS       = 63
+@const ITTY_BI_TIME_SLEEP_US       = 64
+// file module (65..84)
+@const ITTY_BI_FILE_ERR_STR        = 65
+@const ITTY_BI_FILE_OPEN           = 66
+@const ITTY_BI_FILE_CREATE         = 67
+@const ITTY_BI_FILE_CLOSE          = 68
+@const ITTY_BI_FILE_READ_INTO      = 69
+@const ITTY_BI_FILE_WRITE          = 70
+@const ITTY_BI_FILE_SEEK           = 71
+@const ITTY_BI_FILE_TELL           = 72
+@const ITTY_BI_FILE_TRUNCATE       = 73
+@const ITTY_BI_FILE_READ_ALL       = 74
+@const ITTY_BI_FILE_READ_ALL_INTO  = 75
+@const ITTY_BI_FILE_WRITE_ALL      = 76
+@const ITTY_BI_FILE_APPEND_ALL     = 77
+@const ITTY_BI_FILE_STAT           = 78
+@const ITTY_BI_FILE_LISTDIR        = 79
+@const ITTY_BI_FILE_MKDIR          = 80
+@const ITTY_BI_FILE_REMOVE         = 81
+@const ITTY_BI_FILE_MOVE           = 82
+@const ITTY_BI_FILE_GETCWD         = 83
+@const ITTY_BI_FILE_CHDIR          = 84
+// oasis32-dos module (85..92)
+@const ITTY_BI_DOS_YIELD           = 85
+@const ITTY_BI_DOS_SET_GUI_ENABLED = 86
+@const ITTY_BI_DOS_IS_GUI_ENABLED  = 87
+@const ITTY_BI_DOS_CONSOLE_CLEAR   = 88
+@const ITTY_BI_DOS_SET_BUSY_PROMPT = 89
+@const ITTY_BI_DOS_RESP_SET_EN     = 90
+@const ITTY_BI_DOS_RESP_READ       = 91
+@const ITTY_BI_DOS_RESP_TRY_READ   = 92
+// gfx module (93..129)
+@const ITTY_BI_GFX_FRAME_COUNT     = 93
+@const ITTY_BI_GFX_WAIT_VSYNC      = 94
+@const ITTY_BI_GFX_GET_CTRL        = 95
+@const ITTY_BI_GFX_SET_CTRL        = 96
+@const ITTY_BI_GFX_FB_CLEAR        = 97
+@const ITTY_BI_GFX_FB_WRITE_RANGE  = 98
+@const ITTY_BI_GFX_FB_READ_RANGE   = 99
+@const ITTY_BI_GFX_FB_WRITE_RECT   = 100
+@const ITTY_BI_GFX_FB_READ_RECT    = 101
+@const ITTY_BI_GFX_TEXT_WRITE_RNG  = 102
+@const ITTY_BI_GFX_TEXT_READ_RNG   = 103
+@const ITTY_BI_GFX_TEXT_WRITE_RECT = 104
+@const ITTY_BI_GFX_TEXT_READ_RECT  = 105
+@const ITTY_BI_GFX_ATTR_WRITE_RNG  = 106
+@const ITTY_BI_GFX_ATTR_READ_RNG   = 107
+@const ITTY_BI_GFX_ATTR_WRITE_RECT = 108
+@const ITTY_BI_GFX_ATTR_READ_RECT  = 109
+@const ITTY_BI_GFX_FONT_WRITE      = 110
+@const ITTY_BI_GFX_FONT_READ       = 111
+@const ITTY_BI_GFX_FONT_RESET      = 112
+@const ITTY_BI_GFX_TEXT_CLEAR      = 113
+@const ITTY_BI_GFX_TEXT_PUTC       = 114
+@const ITTY_BI_GFX_TEXT_PUTS       = 115
+@const ITTY_BI_GFX_TEXT_SET_CUR    = 116
+@const ITTY_BI_GFX_TEXT_CUR_COL    = 117
+@const ITTY_BI_GFX_TEXT_CUR_ROW    = 118
+@const ITTY_BI_GFX_TEXT_CUR_STATE  = 119
+@const ITTY_BI_GFX_TEXT_SCROLL_UP  = 120
+@const ITTY_BI_GFX_TEXT_SCROLL_DN  = 121
+@const ITTY_BI_GFX_TEXT_SET_ATTR   = 122
+@const ITTY_BI_GFX_TEXT_GET_ATTR   = 123
+@const ITTY_BI_GFX_SPRITE_SET      = 124
+@const ITTY_BI_GFX_SPRITE_MOVE     = 125
+@const ITTY_BI_GFX_SPRITE_DISABLE  = 126
+@const ITTY_BI_GFX_SPRITE_DIS_ALL  = 127
+@const ITTY_BI_GFX_SPRITE_PAT_WR   = 128
+@const ITTY_BI_GFX_SPRITE_PAT_RD   = 129
+// input module (130..146)
+@const ITTY_BI_INP_KEY_READ        = 130
+@const ITTY_BI_INP_KEY_TRY_READ    = 131
+@const ITTY_BI_INP_KEY_FLUSH       = 132
+@const ITTY_BI_INP_KEY_STATE       = 133
+@const ITTY_BI_INP_KEY_TO_ASCII    = 134
+@const ITTY_BI_INP_KEY_SET_REPEAT  = 135
+@const ITTY_BI_INP_KEY_REP_DELAY   = 136
+@const ITTY_BI_INP_KEY_REP_RATE    = 137
+@const ITTY_BI_INP_MPOS_READ       = 138
+@const ITTY_BI_INP_MPOS_TRY_READ   = 139
+@const ITTY_BI_INP_MPOS_DRAIN      = 140
+@const ITTY_BI_INP_MPOS_FLUSH      = 141
+@const ITTY_BI_INP_MBTN_READ       = 142
+@const ITTY_BI_INP_MBTN_TRY_READ   = 143
+@const ITTY_BI_INP_MBTN_FLUSH      = 144
+@const ITTY_BI_INP_MOUSE_STATE     = 145
+@const ITTY_BI_INP_MOUSE_SET_POS   = 146
+// audio module (147..148)
+@const ITTY_BI_AUDIO_TONE          = 147
+@const ITTY_BI_AUDIO_STOP          = 148
+// led module (149..150)
+@const ITTY_BI_LED_WRITE           = 149
+@const ITTY_BI_LED_READ            = 150
+// sys module (151..156)
+@const ITTY_BI_SYS_BIOS_VER        = 151
+@const ITTY_BI_SYS_DOS_VER         = 152
+@const ITTY_BI_SYS_RESTART         = 153
+@const ITTY_BI_SYS_GC              = 154
+@const ITTY_BI_SYS_HEAP_FREE       = 155
+@const ITTY_BI_SYS_HEAP_USED       = 156
+// serial module (157..165)
+@const ITTY_BI_SER_READ_BYTE       = 157
+@const ITTY_BI_SER_TRY_READ_BYTE   = 158
+@const ITTY_BI_SER_WRITE_BYTE      = 159
+@const ITTY_BI_SER_TRY_WRITE_BYTE  = 160
+@const ITTY_BI_SER_TRY_READ_INTO   = 161
+@const ITTY_BI_SER_WRITE           = 162
+@const ITTY_BI_SER_TRY_WRITE       = 163
+@const ITTY_BI_SER_GET_STATS       = 164
+@const ITTY_BI_SER_RESET_STATS     = 165
+@const ITTY_BI_EXT_END             = 166
+
+// ----------------------------------------------------------------------------
+// Lexer Token Kinds
+// ----------------------------------------------------------------------------
+@const TOK_EOF                     = 0
+@const TOK_ID                      = 1
+@const TOK_INT                     = 2
+@const TOK_STR                     = 3
+@const TOK_LPAREN                  = 4           // (
+@const TOK_RPAREN                  = 5           // )
+@const TOK_LCURLY                  = 6           // {
+@const TOK_RCURLY                  = 7           // }
+@const TOK_COMMA                   = 8           // ,
+@const TOK_SEMI                    = 9           // ;
+@const TOK_EQUAL                   = 10          // =
+@const TOK_KW_IMP                  = 11          // imp
+@const TOK_KW_FUN                  = 12          // fun
+@const TOK_KW_VAR                  = 13          // var
+@const TOK_KW_RET                  = 14          // ret
+@const TOK_KW_IF                   = 15          // if
+@const TOK_KW_ELSE                 = 16          // else
+@const TOK_KW_WHILE                = 17          // while
+@const TOK_PLUS                    = 18          // +
+@const TOK_MINUS                   = 19          // -
+@const TOK_STAR                    = 20          // *
+@const TOK_SLASH                   = 21          // /
+@const TOK_PERCENT                 = 22          // %
+@const TOK_BANG                    = 23          // !
+@const TOK_EQEQ                    = 24          // ==
+@const TOK_NEQ                     = 25          // !=
+@const TOK_LT                      = 26          // <
+@const TOK_LE                      = 27          // <=
+@const TOK_GT                      = 28          // >
+@const TOK_GE                      = 29          // >=
+@const TOK_ANDAND                  = 30          // &&
+@const TOK_OROR                    = 31          // ||
+@const TOK_LBRACK                  = 32          // [
+@const TOK_RBRACK                  = 33          // ]
+@const TOK_DOT                     = 34          // .
+@const TOK_KW_TRUE                 = 35          // true
+@const TOK_KW_FALSE                = 36          // false
+@const TOK_KW_NULL                 = 37          // null
+@const TOK_KW_BREAK                = 38          // break
+@const TOK_KW_CONTINUE             = 39          // continue
+@const TOK_KW_FOR                  = 40          // for
+@const TOK_KW_IN                   = 41          // in
+@const TOK_KW_BY                   = 42          // by
+@const TOK_DOTDOT                  = 43          // ..
+@const TOK_KW_ASSERT               = 44          // assert
+
+// ----------------------------------------------------------------------------
+// Lexer Context (`itty_lex_ctx`, 32 bytes) & Token (`itty_tok`, 24 bytes)
+// ----------------------------------------------------------------------------
+@const ITTY_LEX_OFF_SRC_PTR        = 0x00
+@const ITTY_LEX_OFF_SRC_END        = 0x04
+@const ITTY_LEX_OFF_CUR_PTR        = 0x08
+@const ITTY_LEX_OFF_LINE           = 0x0C
+@const ITTY_LEX_OFF_COL            = 0x10
+@const ITTY_LEX_OFF_STR_BUF        = 0x14
+@const ITTY_LEX_OFF_STR_CAP        = 0x18
+@const ITTY_LEX_CTX_SIZE           = 0x20
+
+@const ITTY_TOK_OFF_KIND           = 0x00        // TOK_*
+@const ITTY_TOK_OFF_VAL            = 0x04        // ptr (ID/STR) or tagged fixnum (INT)
+@const ITTY_TOK_OFF_LEN            = 0x08        // byte length (ID/STR)
+@const ITTY_TOK_OFF_LINE           = 0x0C        // 1-based start line
+@const ITTY_TOK_OFF_COL            = 0x10        // 1-based start col
+@const ITTY_TOK_SIZE               = 0x18

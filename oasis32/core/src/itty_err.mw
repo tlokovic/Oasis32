@@ -1,0 +1,52 @@
+/*
+ * ============================================================================
+ * Itty Core — Symbolic Error Name Lookup (`itty_err.S`)
+ * ============================================================================
+ * itty_err_name(a0 = err_code) -> a0 = NUL-terminated "ERR_*" cstr (or 0)
+ * ============================================================================
+ */
+
+hdr_itty_val @import "../include/itty_val.mw"
+@use hdr_itty_val::*
+
+code @at ? @align 4 {
+
+        @align 4
+    itty_err_name:
+        li      t0, 1
+        blt     a0, t0, Lien_none
+        li      t0, 9
+        bgt     a0, t0, Lien_none
+        la      t1, _itty_err_names
+        addi    a0, a0, -1
+        slli    a0, a0, 2
+        add     t1, t1, a0
+        lw      a0, 0(t1)
+        ret
+    Lien_none:
+        li      a0, 0
+        ret
+
+    _str_el_1:  @text "ERR_LOAD\0"
+    _str_el_2:  @text "ERR_LEX\0"
+    _str_el_3:  @text "ERR_SYNTAX\0"
+    _str_el_4:  @text "ERR_NAME\0"
+    _str_el_5:  @text "ERR_TYPE\0"
+    _str_el_6:  @text "ERR_CALL\0"
+    _str_el_7:  @text "ERR_DOMAIN\0"
+    _str_el_8:  @text "ERR_RESOURCE\0"
+    _str_el_9:  @text "ERR_FAIL\0"
+    @align 4
+    _itty_err_names:
+        @u32   _str_el_1
+        @u32   _str_el_2
+        @u32   _str_el_3
+        @u32   _str_el_4
+        @u32   _str_el_5
+        @u32   _str_el_6
+        @u32   _str_el_7
+        @u32   _str_el_8
+        @u32   _str_el_9
+}
+
+@use code::itty_err_name
