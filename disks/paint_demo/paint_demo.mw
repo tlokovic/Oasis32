@@ -1,0 +1,35 @@
+// ============================================================================
+// Oasis32 Disk Demo — Simple Paint Program (`paint_demo.mw`, boot image)
+// ============================================================================
+// Standalone boot image wrapper around `paint_core.mw`. Reboots on ESC.
+// Coexists with `paint_demo.S`.
+// ============================================================================
+
+bios  @import "bios.mw"
+bsys  @import "bios_syscalls.mw"
+oa32  @import "oa32.mw"
+paint @import "paint_core.mw"
+
+main @at ? @align 4 {
+    @fn _start() {
+        paint::paint_run();
+        bsys::sys_reboot();
+    }
+}
+
+memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
+    app {
+        @place main
+        @place paint::code
+        @place bsys::code
+        @align 4
+    }
+    stack @at ..bios::memmap::user_ram::end {}
+}
+@assert memmap::stack::size >= 4 * 1024, "Need >= 4 KB stack"
+
+boot @at 0 {
+    @inst oa32::boot_file(memmap::app, main::_start)
+}
+
+@output "mw_paint_demo.oasis32-boot" boot

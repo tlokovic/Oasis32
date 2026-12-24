@@ -1,0 +1,60 @@
+// ============================================================================
+// Oasis32 Disk — Video RAM Fuzz / Stress Test (`churn_vram.mw`)
+// ============================================================================
+// Standalone boot image payload that continuously floods every byte of
+// Public Video RAM (FRAMEBUF, FONT_RAM, TEXT_BUF, TEXT_ATTR, VIDEO_CTRL,
+// SPRITE_OAM, and SPRITE_PAT) with pseudorandom 32-bit words from Marsaglia's
+// xorshift32 PRNG, empirically stress-testing Core 1 Video Coprocessor
+// resilience to arbitrary/malformed VRAM contents.
+//
+// Coexists with `churn_vram.S`. Strictly uses public BIOS ABI.
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+oa32 @import "oa32.mw"
+
+main @at ? @align 4 {
+    // Tight register-resident xorshift32 VRAM flood loop (never returns).
+    @asm_fn churn_loop(seed: u32) {
+        mv      s0, a0
+        li      s1, bios::memmap::vram::start
+        li      s2, bios::memmap::vram::end
+    Lpass:
+        mv      t0, s1
+    Lfill_word:
+        // Marsaglia xorshift32: x ^= x << 13; x ^= x >> 17; x ^= x << 5
+        slli    t1, s0, 13
+        xor     s0, s0, t1
+        srli    t1, s0, 17
+        xor     s0, s0, t1
+        slli    t1, s0, 5
+        xor     s0, s0, t1
+
+        sw      s0, 0(t0)
+        addi    t0, t0, 4
+        bltu    t0, s2, Lfill_word
+        j       Lpass
+    }
+
+    @fn _start() {
+        let seed: u32 = bsys::time_us() | 1;
+        churn_loop(seed);
+    }
+}
+
+memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
+    app {
+        @place main
+        @place bsys::code
+        @align 4
+    }
+    stack @at ..bios::memmap::user_ram::end {}
+}
+@assert memmap::stack::size >= 4 * 1024, "Need >= 4 KB stack"
+
+boot @at 0 {
+    @inst oa32::boot_file(memmap::app, main::_start)
+}
+
+@output "mw_churn_vram.oasis32-boot" boot

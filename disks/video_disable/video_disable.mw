@@ -1,0 +1,234 @@
+// ============================================================================
+// Oasis32 Disk — Per-Layer Video Disable Test (`video_disable.mw`)
+// ============================================================================
+// Interactive test disk for VIDEO_CTRL_FLAGS_OFF per-layer disable bits:
+//   - Layer 1 (Bitmap):       Outer screen border + central 256x160 checkerboard
+//   - Layer 2 (Low Sprites):  4 opaque bordered boxes behind the text layer
+//   - Layer 3 (Text+Cursor):  Menu with live [ON ]/[OFF] status, overlapping
+//                             sample text banner, and blinking hardware cursor
+//   - Layer 4 (High Sprites): 4 opaque diamonds floating above text & bitmap
+//
+// Controls:
+//   1   - Toggle VIDEO_CTRL_DISABLE_BITMAP_BIT
+//   2   - Toggle VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT
+//   3   - Toggle VIDEO_CTRL_DISABLE_TEXT_BIT
+//   4   - Toggle VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT
+//   ESC - Quit (BIOS_SYS_REBOOT)
+//
+// Coexists with `video_disable.S`. Strictly uses public BIOS ABI.
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+key  @import "keycodes.mw"
+oa32 @import "oa32.mw"
+
+main @at ? @align 4 {
+    // ------------------------------------------------------------------------
+    // draw_bitmap_layer(): 1 px outer border (0,0)-(639,479) + 256x160 checkerboard
+    // ------------------------------------------------------------------------
+    @fn draw_bitmap_layer() {
+        let fb8: *u8 = &bios::memmap::vram::framebuf[0];
+        let fb32: *u32 = bitcast(*u32, fb8);
+
+        // Top border (y = 0) and bottom border (y = 479): 20 words of 0xFFFFFFFF
+        let bot_w: u32 = (dev::VIDEO_HEIGHT - 1) * dev::VIDEO_STRIDE_WORDS;
+        for let i: u32 = 0; i < dev::VIDEO_STRIDE_WORDS; i += 1 {
+            fb32[i] = 0xFFFF_FFFF;
+            fb32[bot_w + i] = 0xFFFF_FFFF;
+        }
+
+        // Left (x = 0, bit 0) and right (x = 639, bit 7 of byte 79) borders
+        for let y: u32 = 1; y < dev::VIDEO_HEIGHT - 1; y += 1 {
+            let row: u32 = y * dev::VIDEO_STRIDE_BYTES;
+            fb8[row] = 0x01;
+            fb8[row + (dev::VIDEO_STRIDE_BYTES - 1)] = 0x80;
+        }
+
+        // Central 256x160 checkerboard: y = 200..359, x = 192..447 (words 6..13)
+        for let y: u32 = 200; y < 360; y += 1 {
+            let pat: u32 = 0x0F0F_0F0F;
+            if ((y >> 2) & 1) != 0 {
+                pat = 0xF0F0_F0F0;
+            }
+            let row_w: u32 = y * dev::VIDEO_STRIDE_WORDS + 6;
+            for let i: u32 = 0; i < 8; i += 1 {
+                fb32[row_w + i] = pat;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // init_sprite_layers(): Copy Pattern 0 (low) & Pattern 1 (high) into
+    //   SPRITE_PAT and configure 4 low + 4 high sprites in SPRITE_OAM.
+    // ------------------------------------------------------------------------
+    @fn init_sprite_layers() {
+        let pat_src: *u32 = bitcast(*u32, sprite_patterns);
+        let pat_dst: *u32 = bitcast(*u32, &bios::memmap::vram::sprite_pat[0]);
+        for let i: u32 = 0; i < 32; i += 1 {
+            pat_dst[i] = pat_src[i];
+        }
+
+        let oam_src: *u32 = bitcast(*u32, sprite_oam_init);
+        let oam_dst: *u32 = bitcast(*u32, &bios::memmap::vram::sprite_oam[0]);
+        for let i: u32 = 0; i < 16; i += 1 {
+            oam_dst[i] = oam_src[i];
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // draw_text_layer(): Print title, controls menu, overlapping Layer 3
+    //   banner, and enable blinking hardware cursor.
+    // ------------------------------------------------------------------------
+    @fn draw_text_layer() {
+        bsys::text_clear();
+
+        // Reverse-video title bar at (2, 2)
+        bsys::text_set_attr(dev::TEXT_ATTR_REVERSE);
+        bsys::text_set_cursor_pos(2, 2);
+        bsys::text_puts(" Oasis32 Per-Layer Video Disable Test ");
+
+        // Normal attribute for menu items
+        bsys::text_set_attr(dev::TEXT_ATTR_NORMAL);
+
+        bsys::text_set_cursor_pos(2, 4);
+        bsys::text_puts("1: disable bitmap");
+        bsys::text_set_cursor_pos(2, 5);
+        bsys::text_puts("2: disable low sprites");
+        bsys::text_set_cursor_pos(2, 6);
+        bsys::text_puts("3: disable text");
+        bsys::text_set_cursor_pos(2, 7);
+        bsys::text_puts("4: disable high sprites");
+        bsys::text_set_cursor_pos(2, 8);
+        bsys::text_puts("ESC: quit");
+
+        // Overlapping Layer 3 sample banner across central bitmap & sprites
+        bsys::text_set_cursor_pos(25, 34);
+        bsys::text_puts("=== LAYER 3: TEXT OVERLAY ===");
+
+        // Enable blinking hardware cursor at (2, 10) (30 frames = 0.5 s half-period)
+        bsys::text_set_cursor_pos(2, 10);
+        bsys::text_set_cursor_state(1, 30);
+    }
+
+    // ------------------------------------------------------------------------
+    // draw_tag(row, disabled): Helper to print [ON ] / [OFF] at col 27.
+    // ------------------------------------------------------------------------
+    @fn draw_tag(row: u32, disabled: u32) {
+        bsys::text_set_cursor_pos(27, row);
+        if disabled != 0 {
+            bsys::text_puts("[OFF]");
+        } else {
+            bsys::text_puts("[ON ]");
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // update_status_tags(flags): Redraw [ON ]/[OFF] indicators on rows 4..7,
+    //   then park blinking cursor back at (2, 10).
+    // ------------------------------------------------------------------------
+    @fn update_status_tags(flags: u32) {
+        draw_tag(4, flags & dev::VIDEO_CTRL_DISABLE_BITMAP_BIT);
+        draw_tag(5, flags & dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT);
+        draw_tag(6, flags & dev::VIDEO_CTRL_DISABLE_TEXT_BIT);
+        draw_tag(7, flags & dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT);
+        bsys::text_set_cursor_pos(2, 10);
+    }
+
+    // ------------------------------------------------------------------------
+    // _start(): Entry point & interactive keyboard loop.
+    // ------------------------------------------------------------------------
+    @fn _start() {
+        draw_bitmap_layer();
+        init_sprite_layers();
+        draw_text_layer();
+
+        let ctrl: *bios::VideoCtrl = &bios::memmap::vram::ctrl;
+        let flags: u32 = dev::VIDEO_CTRL_LATCH_OAM_BIT;
+        ctrl.flags = flags;
+        update_status_tags(flags);
+
+        loop {
+            let ev: u32 = bsys::keyboard_read();
+            if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+                continue;
+            }
+            let code: u32 = ev & dev::KEY_EVENT_CODE_MASK;
+            if code == key::KEY_1 {
+                flags ^= dev::VIDEO_CTRL_DISABLE_BITMAP_BIT;
+            } else if code == key::KEY_2 {
+                flags ^= dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT;
+            } else if code == key::KEY_3 {
+                flags ^= dev::VIDEO_CTRL_DISABLE_TEXT_BIT;
+            } else if code == key::KEY_4 {
+                flags ^= dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT;
+            } else if code == key::KEY_ESC {
+                bsys::sys_reboot();
+            } else {
+                continue;
+            }
+            ctrl.flags = flags;
+            update_status_tags(flags);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Read-Only Data: Sprite Patterns & OAM Table
+    // ------------------------------------------------------------------------
+    @align 4
+    sprite_patterns:
+        // Pattern 0 (Low / Behind-Text Sprite): 16x16 opaque white square w/ 2 px black border
+        // Pixel plane (16 x u16)
+        @u16 0x0000, 0x0000, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC
+        @u16 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x0000, 0x0000
+        // Mask plane (16 x u16)
+        @u16 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF
+        @u16 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF
+
+        // Pattern 1 (High / In-Front Sprite): 16x16 opaque white diamond w/ 1 px black outline
+        // Pixel plane (16 x u16)
+        @u16 0x0000, 0x0180, 0x03C0, 0x07E0, 0x0FF0, 0x1FF8, 0x3FFC, 0x7FFE
+        @u16 0x7FFE, 0x3FFC, 0x1FF8, 0x0FF0, 0x07E0, 0x03C0, 0x0180, 0x0000
+        // Mask plane (16 x u16)
+        @u16 0x0180, 0x03C0, 0x07E0, 0x0FF0, 0x1FF8, 0x3FFC, 0x7FFE, 0xFFFF
+        @u16 0xFFFF, 0x7FFE, 0x3FFC, 0x1FF8, 0x0FF0, 0x07E0, 0x03C0, 0x0180
+
+    @align 4
+    sprite_oam_init:
+        // Slots 0..3: High / In-Front Sprites (Pattern 1, BEHIND_TEXT = 0)
+        @u16 280, 268
+        @u8  1, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_OPAQUE), 0, 0
+        @u16 360, 268
+        @u8  1, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_OPAQUE), 0, 0
+        @u16 224, 312
+        @u8  1, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_OPAQUE), 0, 0
+        @u16 464, 268
+        @u8  1, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_OPAQUE), 0, 0
+
+        // Slots 4..7: Low / Behind-Text Sprites (Pattern 0, BEHIND_TEXT = 1)
+        @u16 160, 268
+        @u8  0, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_FLAG_BEHIND_TEXT | dev::SPRITE_BLEND_OPAQUE), 0, 0
+        @u16 240, 268
+        @u8  0, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_FLAG_BEHIND_TEXT | dev::SPRITE_BLEND_OPAQUE), 0, 0
+        @u16 320, 224
+        @u8  0, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_FLAG_BEHIND_TEXT | dev::SPRITE_BLEND_OPAQUE), 0, 0
+        @u16 400, 312
+        @u8  0, (dev::SPRITE_FLAG_ENABLE | dev::SPRITE_FLAG_BEHIND_TEXT | dev::SPRITE_BLEND_OPAQUE), 0, 0
+}
+
+memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
+    app {
+        @place main
+        @place bsys::code
+        @align 4
+    }
+    stack @at ..bios::memmap::user_ram::end {}
+}
+@assert memmap::stack::size >= 4 * 1024, "Need >= 4 KB stack"
+
+boot @at 0 {
+    @inst oa32::boot_file(memmap::app, main::_start)
+}
+
+@output "mw_video_disable.oasis32-boot" boot

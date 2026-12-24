@@ -324,6 +324,29 @@ code @at ? @align 4 {
         ret
     }
 
+    // TEXT_GET_CURSOR_POS returns a0=col (0..79), a1=row (0..59)
+    @asm_fn text_get_cursor_pos(out_col: *u32, out_row: *u32) {
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        sw      s1, 4(sp)
+        mv      s0, a0
+        mv      s1, a1
+        li      a7, bios::TEXT_GET_CURSOR_POS
+        ecall
+        beqz    s0, skip_col
+        sw      a0, 0(s0)
+    skip_col:
+        beqz    s1, done
+        sw      a1, 0(s1)
+    done:
+        lw      s1, 4(sp)
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+    }
+
     @asm_fn text_set_cursor_state(visible: u32, glyph: u32) -> i32 {
         li      a7, bios::TEXT_SET_CURSOR_STATE
         ecall

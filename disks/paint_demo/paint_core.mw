@@ -1,0 +1,521 @@
+// ============================================================================
+// Oasis32 Disk Demo — Simple Paint Program Core (`paint_core.mw`)
+// ============================================================================
+// Shared Midway Plus `@at ?` module used by both:
+//   - `paint_demo.mw` (`mw_paint_demo.oasis32-boot`, standalone boot image)
+//   - `paint.mw`      (`mw_paint.oasis32-exe`, DOS executable)
+//
+// Strictly uses public BIOS ABI (`bios.mw`, `bios_syscalls.mw`, `devices.mw`,
+// `keycodes.mw`).
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+key  @import "keycodes.mw"
+
+@const BRUSH_COUNT          = 8
+@const BRUSH_DEFAULT        = 3                 // Middle-sized 7x7 brush
+@const BRUSH_HOTSPOT        = 7                 // Center of 16x16 sprite
+
+@const TOOL_PENCIL          = 0
+@const TOOL_ERASER          = 1
+
+@const TITLE_COL            = 31                // Centered "Oasis32 Paint demo"
+@const TITLE_ROW            = 2
+@const LABEL_COL            = 2
+@const LABEL_ROW            = 58
+@const HELP_HINT_COL        = 68
+@const HELP_HINT_ROW        = 58
+@const HELP_TEXT_COL        = 2
+@const HELP_TEXT_ROW        = 2
+
+@const VIDEO_CTRL_NORMAL    = dev::VIDEO_CTRL_LATCH_OAM_BIT
+@const VIDEO_CTRL_HELP_ONLY = (dev::VIDEO_CTRL_LATCH_OAM_BIT | dev::VIDEO_CTRL_DISABLE_BITMAP_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT)
+
+code @at ? @align 4 {
+    @fn clear_fb() {
+        let fb32: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
+        let words: u32 = dev::VIDEO_HEIGHT * dev::VIDEO_STRIDE_WORDS;
+        for let i: u32 = 0; i < words; i += 1 {
+            fb32[i] = 0;
+        }
+    }
+
+    @fn clear_oam() {
+        let oam32: *u32 = bitcast(*u32, &bios::memmap::vram::sprite_oam[0]);
+        let words: u32 = (dev::SPRITE_OAM_COUNT * dev::SPRITE_OAM_STRIDE) / 4;
+        for let i: u32 = 0; i < words; i += 1 {
+            oam32[i] = 0;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // init_brush_patterns(): Copy 8 brush bitmaps into both pixel & mask planes
+    //   of SPRITE_PAT[0..7].
+    // ------------------------------------------------------------------------
+    @fn init_brush_patterns() {
+        let src: *u32 = bitcast(*u32, brush_bitmaps);
+        let pats: *bios::SpritePat = &bios::memmap::vram::sprite_pat[0];
+        for let p: u32 = 0; p < BRUSH_COUNT; p += 1 {
+            let dst_px: *u32 = bitcast(*u32, &pats[p].pixels[0]);
+            let dst_mk: *u32 = bitcast(*u32, &pats[p].mask[0]);
+            for let w: u32 = 0; w < 8; w += 1 {
+                let v: u32 = src[p * 8 + w];
+                dst_px[w] = v;
+                dst_mk[w] = v;
+            }
+        }
+    }
+
+    @fn draw_tool_label(tool_mode: u32) {
+        bsys::text_set_cursor_pos(LABEL_COL, LABEL_ROW);
+        if tool_mode == TOOL_PENCIL {
+            bsys::text_puts("Pencil");
+        } else {
+            bsys::text_puts("Eraser");
+        }
+    }
+
+    @fn draw_normal_overlay(tool_mode: u32) {
+        bsys::text_set_cursor_pos(TITLE_COL, TITLE_ROW);
+        bsys::text_puts("Oasis32 Paint demo");
+        bsys::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
+        bsys::text_puts("F1 for help");
+        draw_tool_label(tool_mode);
+    }
+
+    @fn draw_multiline_at(start_col: u32, start_row: u32, s: *u8) {
+        let row: u32 = start_row;
+        let p: *u8 = s;
+        bsys::text_set_cursor_pos(start_col, row);
+        while *p != 0 {
+            let ch: u8 = *p;
+            p += 1;
+            if ch == '\n' {
+                row += 1;
+                bsys::text_set_cursor_pos(start_col, row);
+            } else {
+                bsys::text_putc(zext(u32, ch));
+            }
+        }
+    }
+
+    @fn show_help_screen(tool_mode: u32) {
+        let ctrl: *bios::VideoCtrl = &bios::memmap::vram::ctrl;
+        ctrl.flags = VIDEO_CTRL_HELP_ONLY;
+        bsys::text_clear();
+        draw_multiline_at(HELP_TEXT_COL, HELP_TEXT_ROW, bitcast(*u8, str_help_screen));
+
+        loop {
+            let ev: u32 = bsys::keyboard_read();
+            if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+                continue;
+            }
+            if (ev & dev::KEY_EVENT_CODE_MASK) == key::KEY_ESC {
+                break;
+            }
+        }
+
+        bsys::text_clear();
+        ctrl.flags = VIDEO_CTRL_NORMAL;
+        draw_normal_overlay(tool_mode);
+        bsys::mouse_pos_flush();
+        bsys::mouse_button_flush();
+        bsys::keyboard_flush();
+    }
+
+    @fn update_cursor_sprite(cur_x: i32, cur_y: i32, brush_idx: u32) {
+        let oam: *bios::SpriteOam = &bios::memmap::vram::sprite_oam[0];
+        oam[0].x = trunc(i16, cur_x - BRUSH_HOTSPOT);
+        oam[0].y = trunc(i16, cur_y - BRUSH_HOTSPOT);
+        oam[0].pat = trunc(u8, brush_idx);
+        oam[0].flags = dev::SPRITE_FLAG_ENABLE | dev::SPRITE_BLEND_XOR;
+    }
+
+    // ------------------------------------------------------------------------
+    // stamp_brush(cx, cy, brush_idx, tool_mode):
+    //   Stamps 16x16 brush pattern centered at (cx, cy) onto FRAMEBUF, clipped
+    //   cleanly to [0..639] x [0..479].
+    // ------------------------------------------------------------------------
+    @fn stamp_brush(cx: i32, cy: i32, brush_idx: u32, tool_mode: u32) {
+        let x0: i32 = cx - BRUSH_HOTSPOT;
+        let y0: i32 = cy - BRUSH_HOTSPOT;
+        let pat_rows: *u16 = bitcast(*u16, &bios::memmap::vram::sprite_pat[brush_idx].pixels[0]);
+
+        let rshift: u32 = 0;
+        let clip_mask: u32 = 0xFFFF;
+        let byte_idx: u32 = 0;
+        let bit_off: u32 = 0;
+
+        if x0 < 0 {
+            rshift = bitcast(u32, -x0);
+        } else {
+            if x0 > (dev::VIDEO_WIDTH - dev::SPRITE_WIDTH) {
+                let keep: u32 = bitcast(u32, dev::VIDEO_WIDTH - x0);
+                let one: u32 = 1;
+                clip_mask = (one << keep) - 1;
+            }
+            let ux0: u32 = bitcast(u32, x0);
+            byte_idx = ux0 >> 3;
+            bit_off = ux0 & 7;
+        }
+
+        let fb: *u8 = &bios::memmap::vram::framebuf[0];
+        for let r: u32 = 0; r < dev::SPRITE_HEIGHT; r += 1 {
+            let y: i32 = y0 + bitcast(i32, r);
+            let uy: u32 = bitcast(u32, y);
+            if uy >= dev::VIDEO_HEIGHT {
+                continue;
+            }
+            let bits: u32 = zext(u32, pat_rows[r]);
+            if bits == 0 {
+                continue;
+            }
+            bits = (bits >> rshift) & clip_mask;
+            if bits == 0 {
+                continue;
+            }
+            bits <<= bit_off;
+
+            let dst: *u8 = fb + (uy * dev::VIDEO_STRIDE_BYTES + byte_idx);
+            let b0: u8 = trunc(u8, bits & 0xFF);
+            let b1: u8 = trunc(u8, (bits >> 8) & 0xFF);
+            let b2: u8 = trunc(u8, (bits >> 16) & 0xFF);
+
+            if tool_mode == TOOL_PENCIL {
+                if b0 != 0 { dst[0] |= b0; }
+                if b1 != 0 { dst[1] |= b1; }
+                if b2 != 0 { dst[2] |= b2; }
+            } else {
+                if b0 != 0 { dst[0] &= ~b0; }
+                if b1 != 0 { dst[1] &= ~b1; }
+                if b2 != 0 { dst[2] &= ~b2; }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // draw_brush_line(x0, y0, x1, y1, brush_idx, tool_mode):
+    //   Bresenham stroke interpolation between consecutive mouse positions.
+    // ------------------------------------------------------------------------
+    @fn draw_brush_line(x0: i32, y0: i32, x1: i32, y1: i32, brush_idx: u32, tool_mode: u32) {
+        let x: i32 = x0;
+        let y: i32 = y0;
+        let dx: i32 = x1 - x0;
+        let sx: i32 = 1;
+        if dx < 0 {
+            dx = -dx;
+            sx = -1;
+        }
+        let dy: i32 = y1 - y0;
+        let sy: i32 = 1;
+        if dy < 0 {
+            dy = -dy;
+            sy = -1;
+        }
+        dy = -dy;
+        let err: i32 = dx + dy;
+
+        loop {
+            stamp_brush(x, y, brush_idx, tool_mode);
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2: i32 = err << 1;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // paint_run(): Runs the interactive paint loop until ESC is pressed.
+    // ------------------------------------------------------------------------
+    @fn paint_run() {
+        clear_fb();
+        clear_oam();
+
+        let ctrl: *bios::VideoCtrl = &bios::memmap::vram::ctrl;
+        ctrl.flags = VIDEO_CTRL_NORMAL;
+
+        init_brush_patterns();
+
+        bsys::text_clear();
+        bsys::text_set_cursor_state(0, 0);
+
+        bsys::keyboard_flush();
+        bsys::mouse_pos_flush();
+        bsys::mouse_button_flush();
+
+        let cur_x: i32 = 0;
+        let cur_y: i32 = 0;
+        bsys::mouse_state(&cur_x, &cur_y);
+
+        let brush_idx: u32 = BRUSH_DEFAULT;
+        let tool_mode: u32 = TOOL_PENCIL;
+        let left_down: u32 = 0;
+        let last_draw_x: i32 = cur_x;
+        let last_draw_y: i32 = cur_y;
+
+        draw_normal_overlay(tool_mode);
+        update_cursor_sprite(cur_x, cur_y, brush_idx);
+
+        loop {
+            let skip_mouse: bool = false;
+
+            // 1. Drain keyboard events
+            loop {
+                let ev: i32 = bsys::keyboard_try_read();
+                if ev < 0 {
+                    break;
+                }
+                let uev: u32 = bitcast(u32, ev);
+                if (uev & dev::KEY_EVENT_DOWN_BIT) == 0 || (uev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+                    continue;
+                }
+                let code: u32 = uev & dev::KEY_EVENT_CODE_MASK;
+                if code == key::KEY_ESC {
+                    return;
+                } else if code == key::KEY_BACKSPACE {
+                    clear_fb();
+                } else if code == key::KEY_F1 {
+                    show_help_screen(tool_mode);
+                    bsys::mouse_state(&cur_x, &cur_y);
+                    left_down = 0;
+                    last_draw_x = cur_x;
+                    last_draw_y = cur_y;
+                    skip_mouse = true;
+                    break;
+                }
+            }
+
+            if !skip_mouse {
+                // 2. Drain mouse position & scroll-wheel events
+                let pos: bsys::MousePos;
+                while bsys::mouse_pos_try_read(&pos) >= 0 {
+                    cur_x = pos.x;
+                    cur_y = pos.y;
+
+                    if pos.dwheel != 0 {
+                        let nb: i32 = bitcast(i32, brush_idx) + pos.dwheel;
+                        if nb < 0 {
+                            nb = 0;
+                        } else if nb > (BRUSH_COUNT - 1) {
+                            nb = BRUSH_COUNT - 1;
+                        }
+                        brush_idx = bitcast(u32, nb);
+                    }
+
+                    if left_down != 0 {
+                        draw_brush_line(last_draw_x, last_draw_y, cur_x, cur_y, brush_idx, tool_mode);
+                        last_draw_x = cur_x;
+                        last_draw_y = cur_y;
+                    }
+                }
+
+                // 3. Drain mouse button transition events
+                let bx: i32 = 0;
+                let by: i32 = 0;
+                loop {
+                    let bev: i32 = bsys::mouse_button_try_read_xy(&bx, &by);
+                    if bev < 0 {
+                        break;
+                    }
+                    cur_x = bx;
+                    cur_y = by;
+                    let ubev: u32 = bitcast(u32, bev);
+                    let btn: u32 = ubev & dev::MOUSE_EVENT_BTN_MASK;
+                    let down: u32 = ubev & dev::MOUSE_EVENT_DOWN_BIT;
+
+                    if (btn & dev::MOUSE_BTN_RIGHT) != 0 {
+                        if down != 0 {
+                            tool_mode ^= 1;
+                            draw_tool_label(tool_mode);
+                        }
+                    } else if (btn & dev::MOUSE_BTN_LEFT) != 0 {
+                        if down != 0 {
+                            left_down = 1;
+                            last_draw_x = cur_x;
+                            last_draw_y = cur_y;
+                            stamp_brush(cur_x, cur_y, brush_idx, tool_mode);
+                        } else {
+                            left_down = 0;
+                        }
+                    }
+                }
+            }
+
+            // 4. Update Sprite 0 cursor and pace to 60 Hz VSYNC
+            update_cursor_sprite(cur_x, cur_y, brush_idx);
+            bsys::video_wait_vsync();
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Read-Only Data: Help Screen & 8 Centered Circular 16x16 Brush Bitmaps
+    // ------------------------------------------------------------------------
+    str_help_screen:
+        @text "Oasis32 Paint demo\n\n\n"
+        @text "Left click: Draw with current tool\n\n"
+        @text "Right click: Toggle tool (Pencil/Eraser)\n\n"
+        @text "Scroll up: Increase brush size\n\n"
+        @text "Scroll down: Decrease brush size\n\n"
+        @text "Backspace: Clear drawing\n\n"
+        @text "F1: This help screen\n\n"
+        @text "ESC: Quit\n\n\n\n"
+        @text "(ESC to leave this help screen)\0"
+
+    @align 4
+    brush_bitmaps:
+        // Brush 0: 1x1 pixel centered at (7, 7)
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits ".......#........"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 1: 3x3 circle centered at (7, 7)
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits ".......#........"
+        @bits "......###......."
+        @bits ".......#........"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 2: 5x5 circle centered at (7, 7)
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......###......."
+        @bits ".....#####......"
+        @bits ".....#####......"
+        @bits ".....#####......"
+        @bits "......###......."
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 3 (default): 7x7 circle centered at (7, 7)
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "......###......."
+        @bits ".....#####......"
+        @bits "....#######....."
+        @bits "....#######....."
+        @bits "....#######....."
+        @bits ".....#####......"
+        @bits "......###......."
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 4: 9x9 circle centered at (7, 7)
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits ".....#####......"
+        @bits "....#######....."
+        @bits "...#########...."
+        @bits "...#########...."
+        @bits "...#########...."
+        @bits "...#########...."
+        @bits "...#########...."
+        @bits "....#######....."
+        @bits ".....#####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 5: 11x11 circle centered at (7, 7)
+        @bits "................"
+        @bits "................"
+        @bits ".....#####......"
+        @bits "....#######....."
+        @bits "...#########...."
+        @bits "..###########..."
+        @bits "..###########..."
+        @bits "..###########..."
+        @bits "..###########..."
+        @bits "..###########..."
+        @bits "...#########...."
+        @bits "....#######....."
+        @bits ".....#####......"
+        @bits "................"
+        @bits "................"
+        @bits "................"
+
+        // Brush 6: 13x13 circle centered at (7, 7)
+        @bits "................"
+        @bits ".....#####......"
+        @bits "...#########...."
+        @bits "..###########..."
+        @bits "..###########..."
+        @bits ".#############.."
+        @bits ".#############.."
+        @bits ".#############.."
+        @bits ".#############.."
+        @bits ".#############.."
+        @bits "..###########..."
+        @bits "..###########..."
+        @bits "...#########...."
+        @bits ".....#####......"
+        @bits "................"
+        @bits "................"
+
+        // Brush 7: 16x16 circle filling the entire sprite
+        @bits ".....######....."
+        @bits "...##########..."
+        @bits "..############.."
+        @bits ".##############."
+        @bits ".##############."
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits "################"
+        @bits ".##############."
+        @bits ".##############."
+        @bits "..############.."
+        @bits "...##########..."
+        @bits ".....######....."
+}
+
+@use code::*

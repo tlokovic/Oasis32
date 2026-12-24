@@ -1,0 +1,192 @@
+// ============================================================================
+// Oasis32 Random Drawing Demo (`drawrand.mw`, boot image)
+// ============================================================================
+// Exercises `lib/draw` and `lib/rand` by continuously drawing random pixels,
+// lines, filled rectangles, and filled triangles with screen-aligned CP437
+// glyph patterns and off-screen clipping.
+//
+// Controls:
+//   - ESC : reboot system (`BIOS_SYS_REBOOT`)
+//   - v   : toggle VSYNC wait on/off (default: on)
+//   - s   : toggle slow/fast speed (default: fast)
+//
+// Coexists with `drawrand.S`. Strictly uses public BIOS/lib ABIs.
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+key  @import "keycodes.mw"
+oa32 @import "oa32.mw"
+
+draw @import "draw/draw.mw"
+rand @import "rand/rand.mw"
+
+@const DRAWRAND_SLOW_DELAY_US = 250000
+
+@const SHAPE_X_MIN            = -100
+@const SHAPE_X_MAX            = 740
+@const SHAPE_Y_MIN            = -100
+@const SHAPE_Y_MAX            = 580
+
+@const PIXEL_X_MIN            = -10
+@const PIXEL_X_MAX            = 650
+@const PIXEL_Y_MIN            = -10
+@const PIXEL_Y_MAX            = 490
+
+@const LINE_W_MIN             = 1
+@const LINE_W_MAX             = 20
+
+@const NUM_PATTERNS           = 7
+
+main @at ? @align 4 {
+    @fn pick_pattern(rng: *rand::RandState) -> u32 {
+        let idx: u32 = bitcast(u32, rand::range(rng, 0, NUM_PATTERNS));
+        let tbl: *u8 = bitcast(*u8, pat_table);
+        return zext(u32, tbl[idx]);
+    }
+
+    @fn poll_keys(vsync_on: *u32, slow_mode: *u32) {
+        loop {
+            let ev: i32 = bsys::keyboard_try_read();
+            if ev < 0 {
+                return;
+            }
+            let uev: u32 = bitcast(u32, ev);
+            if (uev & dev::KEY_EVENT_DOWN_BIT) == 0 || (uev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+                continue;
+            }
+            let code: u32 = uev & dev::KEY_EVENT_CODE_MASK;
+            if code == key::KEY_ESC {
+                bsys::sys_reboot();
+            } else if code == key::KEY_V {
+                *vsync_on ^= 1;
+            } else if code == key::KEY_S {
+                *slow_mode ^= 1;
+            }
+        }
+    }
+
+    @fn _start() {
+        // 1. Clear 640x480 framebuffer & 80x60 text overlay, hide cursor
+        let fb32: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
+        let words: u32 = draw::DRAW_FB_SIZE / 4;
+        for let i: u32 = 0; i < words; i += 1 {
+            fb32[i] = 0;
+        }
+
+        bsys::text_clear();
+        bsys::text_set_cursor_state(0, 0);
+
+        // 2. Print centered header (row 1) and footer (row 58)
+        bsys::text_set_cursor_pos(30, 1);
+        bsys::text_puts("Random drawing test");
+        bsys::text_set_cursor_pos(13, 58);
+        bsys::text_puts("ESC to quit, `v` to toggle VSYNC, `s` to toggle speed");
+
+        // 3. Initialize DrawCtx and seed PRNG from monotonic microsecond clock
+        let ctx: draw::DrawCtx;
+        ctx.fb_base = &bios::memmap::vram::framebuf[0];
+        ctx.font_base = &bios::memmap::vram::font_ram[0];
+        ctx.blend = draw::DRAW_BLEND_OPAQUE;
+
+        let rng: rand::RandState;
+        rand::seed(&rng, bsys::time_us());
+
+        bsys::keyboard_flush();
+
+        let vsync_on: u32 = 1;
+        let slow_mode: u32 = 0;
+
+        // 4. Main render loop
+        loop {
+            poll_keys(&vsync_on, &slow_mode);
+
+            if slow_mode != 0 {
+                let start_us: u32 = bsys::time_us();
+                loop {
+                    poll_keys(&vsync_on, &slow_mode);
+                    if slow_mode == 0 {
+                        break;
+                    }
+                    if (bsys::time_us() - start_us) >= DRAWRAND_SLOW_DELAY_US {
+                        break;
+                    }
+                }
+            }
+
+            if vsync_on != 0 {
+                bsys::video_wait_vsync();
+            }
+
+            let shape: i32 = rand::range(&rng, 0, 4);
+            if shape == 0 {
+                let x: i32 = rand::range(&rng, PIXEL_X_MIN, PIXEL_X_MAX);
+                let y: i32 = rand::range(&rng, PIXEL_Y_MIN, PIXEL_Y_MAX);
+                let on: u32 = bitcast(u32, rand::range(&rng, 0, 2));
+                draw::draw_pixel(&ctx, x, y, on);
+            } else if shape == 1 {
+                let x1: i32 = rand::range(&rng, SHAPE_X_MIN, SHAPE_X_MAX);
+                let y1: i32 = rand::range(&rng, SHAPE_Y_MIN, SHAPE_Y_MAX);
+                let x2: i32 = rand::range(&rng, SHAPE_X_MIN, SHAPE_X_MAX);
+                let y2: i32 = rand::range(&rng, SHAPE_Y_MIN, SHAPE_Y_MAX);
+                let w: i32 = rand::range(&rng, LINE_W_MIN, LINE_W_MAX);
+                let glyph: u32 = pick_pattern(&rng);
+                draw::draw_line(&ctx, x1, y1, x2, y2, w, glyph);
+            } else if shape == 2 {
+                let x1: i32 = rand::range(&rng, SHAPE_X_MIN, SHAPE_X_MAX);
+                let y1: i32 = rand::range(&rng, SHAPE_Y_MIN, SHAPE_Y_MAX);
+                let x2: i32 = rand::range(&rng, SHAPE_X_MIN, SHAPE_X_MAX);
+                let y2: i32 = rand::range(&rng, SHAPE_Y_MIN, SHAPE_Y_MAX);
+                if x1 > x2 {
+                    let t: i32 = x1;
+                    x1 = x2;
+                    x2 = t;
+                }
+                if y1 > y2 {
+                    let t: i32 = y1;
+                    y1 = y2;
+                    y2 = t;
+                }
+                let glyph: u32 = pick_pattern(&rng);
+                draw::draw_rectfill(&ctx, x1, y1, (x2 - x1) + 1, (y2 - y1) + 1, glyph);
+            } else {
+                let x1: i32 = rand::range(&rng, SHAPE_X_MIN, SHAPE_X_MAX);
+                let y1: i32 = rand::range(&rng, SHAPE_Y_MIN, SHAPE_Y_MAX);
+                let x2: i32 = rand::range(&rng, SHAPE_X_MIN, SHAPE_X_MAX);
+                let y2: i32 = rand::range(&rng, SHAPE_Y_MIN, SHAPE_Y_MAX);
+                let x3: i32 = rand::range(&rng, SHAPE_X_MIN, SHAPE_X_MAX);
+                let y3: i32 = rand::range(&rng, SHAPE_Y_MIN, SHAPE_Y_MAX);
+                let glyph: u32 = pick_pattern(&rng);
+                draw::draw_trifill(&ctx, x1, y1, x2, y2, x3, y3, glyph);
+            }
+        }
+    }
+
+    pat_table:
+        @u8 draw::DRAW_GLYPH_BLACK
+        @u8 draw::DRAW_GLYPH_WHITE
+        @u8 draw::DRAW_GLYPH_DITHER25
+        @u8 draw::DRAW_GLYPH_DITHER50
+        @u8 draw::DRAW_GLYPH_DITHER75
+        @u8 0x01                        // SMILEY
+        @u8 0x07                        // BULLET
+}
+
+memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
+    app {
+        @place main
+        @place bsys::code
+        @place draw::code
+        @place rand::code
+        @align 4
+    }
+    stack @at ..bios::memmap::user_ram::end {}
+}
+@assert memmap::stack::size >= 8 * 1024, "Need >= 8 KB stack"
+
+boot @at 0 {
+    @inst oa32::boot_file(memmap::app, main::_start)
+}
+
+@output "mw_drawrand.oasis32-boot" boot

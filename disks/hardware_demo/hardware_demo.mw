@@ -1,0 +1,843 @@
+// ============================================================================
+// Oasis32 Hardware Demo — Standalone Bootable Diagnostic Disk (`hardware_demo.mw`)
+// ============================================================================
+// Exercises all Oasis32 hardware peripherals concurrently strictly through the
+// public Oasis32 BIOS ABI (`bios.mw`, `bios_syscalls.mw`, `devices.mw`,
+// `keycodes.mw`, `oa32.mw`), with ZERO direct hardware register access.
+//
+// Self-Detecting SD Card Safety:
+//   Embeds a 12-byte magic signature ("OA32HWDEMO01") at fixed LBA 0 offset
+//   0x24 (BOOT_HEADER_SIZE + 4). Whenever an SD card is initialized (at boot
+//   or after a hot-swap), hardware_demo reads LBA 0 and checks this signature:
+//     - Match:     READ/WRITE mode (rotating write/read/verify on LBA 1024..1039)
+//     - No match:  READ-ONLY mode  (read-only verification on LBA 1024..1039)
+//
+// Coexists with `hardware_demo.S`.
+// ============================================================================
+
+bios @import "bios.mw"
+bsys @import "bios_syscalls.mw"
+dev  @import "devices.mw"
+key  @import "keycodes.mw"
+oa32 @import "oa32.mw"
+
+@const DEMO_LED_INTERVAL_US     = 1000000
+@const DEMO_PIEZO_PERIOD_US     = 10000000      // 100 ms @ 1 kHz every 10 s
+@const DEMO_PIEZO_DURATION_US   = 100000
+@const DEMO_PIEZO_FREQ_HZ       = 1000
+@const DEMO_VIDEO_STEP_US       = 16667         // ~60 px/s
+@const DEMO_TEXT_STEP_US        = 125000        // 8 cells/s
+@const DEMO_ATTR_INTERVAL_US    = 5000000       // Toggle all 80x60 TEXT_ATTR every 5 s
+
+@const DEMO_BOX_SIZE_PX         = 32
+@const DEMO_BOX_MIN_X           = 1
+@const DEMO_BOX_MAX_X           = dev::VIDEO_WIDTH - 1 - DEMO_BOX_SIZE_PX
+@const DEMO_BOX_MIN_Y           = 1
+@const DEMO_BOX_MAX_Y           = dev::VIDEO_HEIGHT - 1 - DEMO_BOX_SIZE_PX
+
+@const DEMO_TEXT_LEN            = 7             // "Oasis32"
+@const DEMO_TEXT_MIN_COL        = 1
+@const DEMO_TEXT_MAX_COL        = dev::VIDEO_TEXT_COLS - 1 - DEMO_TEXT_LEN
+@const DEMO_TEXT_MIN_ROW        = 1
+@const DEMO_TEXT_MAX_ROW        = dev::VIDEO_TEXT_ROWS - 2
+
+@const DEMO_SPR_COUNT           = dev::SPRITE_OAM_COUNT
+@const DEMO_SPR_START_Y         = 232
+@const DEMO_SPR_MIN_Y           = 4
+@const DEMO_SPR_MAX_Y           = 460
+
+@const DEMO_SD_INTERVAL_US      = 1000000       // 1 s SD test cadence
+@const DEMO_SD_LBA_BASE         = 1024          // Rotating test ring
+@const DEMO_SD_LBA_COUNT        = 16
+@const DEMO_MAGIC_LBA0_OFF      = 0x24          // BOOT_HEADER_SIZE (32) + 4
+@const DEMO_MAGIC_LEN           = 12            // "OA32HWDEMO01"
+
+@struct SdState {
+    present:  u32,
+    ready:    u32,
+    writable: u32,
+    next_us:  u32,
+    lba:      u32,
+    iter:     u32,
+    wr_buf:   [u8; dev::DISK_SECTOR_SIZE],
+    rd_buf:   [u8; dev::DISK_SECTOR_SIZE],
+}
+
+main @at ? @align 4 {
+    // ------------------------------------------------------------------------
+    // Entry Point + Fixed-Offset Self-Identification Signature
+    //   Uncompressed 4-byte `j` at offset +0x00 puts `demo_disk_magic` at
+    //   exact offset +0x04 in User SRAM (= offset 0x24 in LBA 0).
+    // ------------------------------------------------------------------------
+    _start:
+        j       hardware_demo_main
+    demo_disk_magic:
+        @text   "OA32HWDEMO01"
+
+    // ------------------------------------------------------------------------
+    // Serial Console Formatting Helpers
+    // ------------------------------------------------------------------------
+    @fn demo_putc(ch: u32) {
+        bsys::serial_write(ch);
+    }
+
+    @fn demo_puts(s: *u8) {
+        let p: *u8 = s;
+        while *p != 0 {
+            bsys::serial_write(zext(u32, *p));
+            p += 1;
+        }
+    }
+
+    @fn demo_print_u8_dec(v: u32) {
+        let rem: u32 = v & 0xFF;
+        let printed: u32 = 0;
+        let h: u32 = rem / 100;
+        if h != 0 {
+            demo_putc(h + '0');
+            rem = rem % 100;
+            printed = 1;
+        }
+        let t: u32 = rem / 10;
+        if t != 0 || printed != 0 {
+            demo_putc(t + '0');
+            rem = rem % 10;
+        }
+        demo_putc(rem + '0');
+    }
+
+    @fn demo_print_hex_nibble(n: u32) {
+        if n < 10 {
+            demo_putc(n + '0');
+        } else {
+            demo_putc(n + ('A' - 10));
+        }
+    }
+
+    @fn demo_print_u8_hex(v: u32) {
+        demo_print_hex_nibble((v >> 4) & 0x0F);
+        demo_print_hex_nibble(v & 0x0F);
+    }
+
+    @fn demo_print_u8_bin(v: u32) {
+        for let i: i32 = 7; i >= 0; i -= 1 {
+            let bit: u32 = (v >> bitcast(u32, i)) & 1;
+            demo_putc(bit + '0');
+        }
+    }
+
+    @fn demo_print_u32_dec(v: u32) {
+        let buf: [u8; 12];
+        let n: u32 = 0;
+        let x: u32 = v;
+        loop {
+            buf[n] = trunc(u8, (x % 10) + '0');
+            x = x / 10;
+            n += 1;
+            if x == 0 {
+                break;
+            }
+        }
+        while n > 0 {
+            n -= 1;
+            demo_putc(zext(u32, buf[n]));
+        }
+    }
+
+    @fn demo_print_i32_dec(v: i32) {
+        let x: u32 = bitcast(u32, v);
+        if v < 0 {
+            demo_putc('-');
+            x = 0 - x;
+        }
+        demo_print_u32_dec(x);
+    }
+
+    // ------------------------------------------------------------------------
+    // Framebuffer Grid, Border & 32x32 XOR Box
+    // ------------------------------------------------------------------------
+    @fn demo_fb_draw_grid_and_border() {
+        let fb32: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
+        let idx: u32 = 0;
+        for let y: u32 = 0; y < dev::VIDEO_HEIGHT; y += 1 {
+            let word: u32 = 0x0000_0001;
+            if (y & 31) == 0 || y == (dev::VIDEO_HEIGHT - 1) {
+                word = 0xFFFF_FFFF;
+            }
+            for let w: u32 = 0; w < dev::VIDEO_STRIDE_WORDS; w += 1 {
+                let v: u32 = word;
+                if w == (dev::VIDEO_STRIDE_WORDS - 1) {
+                    v |= 0x8000_0000;
+                }
+                fb32[idx] = v;
+                idx += 1;
+            }
+        }
+    }
+
+    @fn demo_fb_xor_box(x: i32, y: i32) {
+        let ux: u32 = bitcast(u32, x);
+        let uy: u32 = bitcast(u32, y);
+        let word_idx: u32 = ux >> 5;
+        let bit_shift: u32 = ux & 31;
+        let all_ones: u32 = 0xFFFF_FFFF;
+        let mask_lo: u32 = all_ones << bit_shift;
+        let mask_hi: u32 = 0;
+        if bit_shift != 0 {
+            mask_hi = all_ones >> (32 - bit_shift);
+        }
+
+        let fb32: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
+        let row_w: u32 = uy * dev::VIDEO_STRIDE_WORDS + word_idx;
+        for let r: u32 = 0; r < DEMO_BOX_SIZE_PX; r += 1 {
+            fb32[row_w] ^= mask_lo;
+            if mask_hi != 0 {
+                fb32[row_w + 1] ^= mask_hi;
+            }
+            row_w += dev::VIDEO_STRIDE_WORDS;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Text Overlay Helpers
+    // ------------------------------------------------------------------------
+    @fn demo_text_write(col: i32, row: i32, s: *u8) {
+        let off: u32 = bitcast(u32, row) * dev::VIDEO_TEXT_COLS + bitcast(u32, col);
+        let dst: *u8 = &bios::memmap::vram::text_buf[off];
+        let p: *u8 = s;
+        while *p != 0 {
+            *dst = *p;
+            dst += 1;
+            p += 1;
+        }
+    }
+
+    @fn demo_text_clear(col: i32, row: i32, count: u32) {
+        let off: u32 = bitcast(u32, row) * dev::VIDEO_TEXT_COLS + bitcast(u32, col);
+        let dst: *u8 = &bios::memmap::vram::text_buf[off];
+        for let i: u32 = 0; i < count; i += 1 {
+            dst[i] = 0xB0;                      // CP437 light shade
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Hardware Sprites (16 Harmonic 'R' Sprites)
+    // ------------------------------------------------------------------------
+    @fn demo_sprites_init(dy: *i8) {
+        let src: *u32 = bitcast(*u32, demo_spr_pat_r);
+        let dst: *u32 = bitcast(*u32, &bios::memmap::vram::sprite_pat[0]);
+        for let i: u32 = 0; i < (dev::SPRITE_PAT_STRIDE / 4); i += 1 {
+            dst[i] = src[i];
+        }
+
+        let oam: *bios::SpriteOam = &bios::memmap::vram::sprite_oam[0];
+        let x: i32 = 12;
+        let speed_idx: u32 = 0;
+        let mode_idx: u32 = 0;
+        for let i: u32 = 0; i < DEMO_SPR_COUNT; i += 1 {
+            oam[i].x = trunc(i16, x);
+            oam[i].y = DEMO_SPR_START_Y;
+            oam[i].pat = 0;
+
+            let flags: u32 = dev::SPRITE_FLAG_ENABLE;
+            let blend: u32 = mode_idx;
+            if blend >= 3 {
+                blend -= 3;
+                flags |= dev::SPRITE_FLAG_BEHIND_TEXT;
+            }
+            flags |= blend << dev::SPRITE_BLEND_SHIFT;
+            oam[i].flags = trunc(u8, flags);
+            oam[i].reserved = 0;
+
+            mode_idx += 1;
+            if mode_idx >= 6 {
+                mode_idx = 0;
+            }
+
+            let one: i32 = 1;
+            let vel: i32 = one << speed_idx;
+            if (i & 1) != 0 {
+                vel = -vel;
+            }
+            dy[i] = trunc(i8, vel);
+
+            speed_idx += 1;
+            if speed_idx >= 3 {
+                speed_idx = 0;
+            }
+            x += 40;
+        }
+    }
+
+    @fn demo_sprites_step(dy: *i8) {
+        let oam: *bios::SpriteOam = &bios::memmap::vram::sprite_oam[0];
+        for let i: u32 = 0; i < DEMO_SPR_COUNT; i += 1 {
+            let y: i32 = sext(i32, oam[i].y);
+            let v: i32 = sext(i32, dy[i]);
+            y += v;
+            if y <= DEMO_SPR_MIN_Y {
+                y = DEMO_SPR_MIN_Y;
+                v = -v;
+            } else if y >= DEMO_SPR_MAX_Y {
+                y = DEMO_SPR_MAX_Y;
+                v = -v;
+            }
+            oam[i].y = trunc(i16, y);
+            dy[i] = trunc(i8, v);
+        }
+    }
+
+    @fn demo_sprites_set_flip(state: u32) {
+        let flip_bits: u8 = 0;
+        if (state & 1) != 0 {
+            flip_bits |= dev::SPRITE_FLAG_VFLIP;
+        }
+        if (state & 2) != 0 {
+            flip_bits |= dev::SPRITE_FLAG_HFLIP;
+        }
+        let clear_mask: u8 = 0xFF & ~(dev::SPRITE_FLAG_HFLIP | dev::SPRITE_FLAG_VFLIP);
+        let oam: *bios::SpriteOam = &bios::memmap::vram::sprite_oam[0];
+        for let i: u32 = 0; i < DEMO_SPR_COUNT; i += 1 {
+            oam[i].flags = (oam[i].flags & clear_mask) | flip_bits;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Input Event Serial Loggers & Interactive Text Console Handler
+    // ------------------------------------------------------------------------
+    @fn demo_log_kbd_event(ev: u32) {
+        demo_puts("[KBD] ");
+        if (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
+            demo_puts("RP");
+        } else if (ev & dev::KEY_EVENT_DOWN_BIT) != 0 {
+            demo_puts("DN");
+        } else {
+            demo_puts("UP");
+        }
+        demo_puts(" code=0x");
+        demo_print_u8_hex(ev & dev::KEY_EVENT_CODE_MASK);
+        demo_puts(" mod=0x");
+        demo_print_u8_hex((ev >> dev::KEY_EVENT_MOD_SHIFT) & 0xFF);
+        demo_puts("\r\n");
+    }
+
+    @fn demo_handle_kbd_text(ev: u32) {
+        if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 {
+            return;
+        }
+        let code: u32 = ev & dev::KEY_EVENT_CODE_MASK;
+        let mods: u32 = (ev >> dev::KEY_EVENT_MOD_SHIFT) & 0xFF;
+
+        if code == key::KEY_ESC {
+            bsys::sys_reboot();
+        } else if code == key::KEY_ENTER || code == key::KEY_KP_ENTER {
+            bsys::text_putc('\n');
+        } else if code == key::KEY_BACKSPACE {
+            bsys::text_putc('\b');
+        } else if code == key::KEY_RIGHT {
+            let col: u32 = 0;
+            let row: u32 = 0;
+            bsys::text_get_cursor_pos(&col, &row);
+            col += 1;
+            if col >= dev::VIDEO_TEXT_COLS {
+                col = 0;
+                row += 1;
+                if row >= dev::VIDEO_TEXT_ROWS {
+                    bsys::text_scroll_up(1);
+                    row = dev::VIDEO_TEXT_ROWS - 1;
+                }
+            }
+            bsys::text_set_cursor_pos(col, row);
+        } else if code == key::KEY_LEFT {
+            let col: u32 = 0;
+            let row: u32 = 0;
+            bsys::text_get_cursor_pos(&col, &row);
+            if col > 0 {
+                col -= 1;
+            } else {
+                col = dev::VIDEO_TEXT_COLS - 1;
+                if row > 0 {
+                    row -= 1;
+                } else {
+                    bsys::text_scroll_down(1);
+                    row = 0;
+                }
+            }
+            bsys::text_set_cursor_pos(col, row);
+        } else if code == key::KEY_DOWN {
+            let col: u32 = 0;
+            let row: u32 = 0;
+            bsys::text_get_cursor_pos(&col, &row);
+            row += 1;
+            if row >= dev::VIDEO_TEXT_ROWS {
+                bsys::text_scroll_up(1);
+                row = dev::VIDEO_TEXT_ROWS - 1;
+            }
+            bsys::text_set_cursor_pos(col, row);
+        } else if code == key::KEY_UP {
+            let col: u32 = 0;
+            let row: u32 = 0;
+            bsys::text_get_cursor_pos(&col, &row);
+            if row > 0 {
+                row -= 1;
+            } else {
+                bsys::text_scroll_down(1);
+                row = 0;
+            }
+            bsys::text_set_cursor_pos(col, row);
+        } else {
+            let ch: i32 = bsys::keyboard_keycode_to_ascii(code, mods);
+            if ch > 0 {
+                bsys::text_putc(bitcast(u32, ch));
+            }
+        }
+    }
+
+    @fn demo_log_mouse_pos(pos: *bsys::MousePos) {
+        demo_puts("[MOUSE] pos=(");
+        demo_print_i32_dec(pos.x);
+        demo_putc(',');
+        demo_print_i32_dec(pos.y);
+        demo_puts(") d=(");
+        demo_print_i32_dec(pos.dx);
+        demo_putc(',');
+        demo_print_i32_dec(pos.dy);
+        demo_puts(") w=");
+        demo_print_i32_dec(pos.dwheel);
+        demo_puts("\r\n");
+    }
+
+    @fn demo_log_mouse_btn(ev: u32, x: i32, y: i32) {
+        demo_puts("[MOUSE] BTN ");
+        if (ev & dev::MOUSE_EVENT_DOWN_BIT) != 0 {
+            demo_puts("DN");
+        } else {
+            demo_puts("UP");
+        }
+        demo_puts(" btn=0x");
+        demo_print_u8_hex(ev & dev::MOUSE_EVENT_BTN_MASK);
+        demo_puts(" mask=0x");
+        demo_print_u8_hex((ev >> dev::MOUSE_EVENT_STATE_SHIFT) & 0xFF);
+        demo_puts(" at (");
+        demo_print_i32_dec(x);
+        demo_putc(',');
+        demo_print_i32_dec(y);
+        demo_puts(")\r\n");
+    }
+
+    // ------------------------------------------------------------------------
+    // SD Card Hot-Plug Detection & Rotating 512-B Read/Write/Verify
+    // ------------------------------------------------------------------------
+    @fn demo_sd_poll(sd: *SdState, now_us: u32) {
+        let st: u32 = bsys::disk_status();
+        if (st & dev::DISK_STATUS_PRESENT) == 0 {
+            if sd.present != 0 {
+                sd.present = 0;
+                sd.ready = 0;
+                sd.writable = 0;
+                demo_puts("[SD] Card removed\r\n");
+            }
+            return;
+        }
+
+        if sd.present == 0 {
+            sd.present = 1;
+            sd.ready = 0;
+            demo_puts("[SD] Card detected, initializing...\r\n");
+            if bsys::disk_init() < 0 {
+                demo_puts("[SD] Init FAILED\r\n");
+                return;
+            }
+            sd.ready = 1;
+            sd.lba = DEMO_SD_LBA_BASE;
+            sd.iter = 0;
+            sd.next_us = bsys::time_us() + DEMO_SD_INTERVAL_US;
+
+            demo_puts("[SD] Ready: ");
+            let sectors: u32 = 0;
+            if bsys::disk_capacity(&sectors) >= 0 {
+                demo_print_u32_dec(sectors);
+                demo_puts(" blocks (");
+                demo_print_u32_dec(sectors >> 11);
+                demo_puts(" MiB)\r\n");
+            } else {
+                demo_puts("\r\n");
+            }
+
+            // Probe LBA 0 for our embedded "OA32HWDEMO01" signature at +0x24
+            sd.writable = 0;
+            if bsys::disk_read(0, &sd.rd_buf[0]) >= 0 {
+                let magic: *u8 = bitcast(*u8, demo_disk_magic);
+                let matched: bool = true;
+                for let i: u32 = 0; i < DEMO_MAGIC_LEN; i += 1 {
+                    if sd.rd_buf[DEMO_MAGIC_LBA0_OFF + i] != magic[i] {
+                        matched = false;
+                        break;
+                    }
+                }
+                if matched {
+                    sd.writable = 1;
+                    demo_puts("[SD] Mode: READ/WRITE (hardware_demo disk detected)\r\n");
+                    return;
+                }
+            }
+            demo_puts("[SD] Mode: READ-ONLY (foreign disk)\r\n");
+            return;
+        }
+
+        if sd.ready == 0 {
+            return;
+        }
+        if bitcast(i32, now_us - sd.next_us) < 0 {
+            return;
+        }
+
+        let lba: u32 = sd.lba;
+        let iter: u32 = sd.iter;
+
+        if sd.writable != 0 {
+            let key_xor: u32 = lba ^ iter;
+            for let i: u32 = 0; i < dev::DISK_SECTOR_SIZE; i += 1 {
+                sd.wr_buf[i] = trunc(u8, i ^ key_xor);
+            }
+
+            let t_start: u32 = bsys::time_us();
+            if bsys::disk_write(lba, &sd.wr_buf[0]) < 0 {
+                demo_puts("[SD] WRITE FAIL\r\n");
+            } else {
+                let write_ms: u32 = (bsys::time_us() - t_start) / 1000;
+                if bsys::disk_read(lba, &sd.rd_buf[0]) < 0 {
+                    demo_puts("[SD] READ FAIL\r\n");
+                } else {
+                    let pass: bool = true;
+                    for let i: u32 = 0; i < dev::DISK_SECTOR_SIZE; i += 1 {
+                        if sd.wr_buf[i] != sd.rd_buf[i] {
+                            pass = false;
+                            break;
+                        }
+                    }
+                    demo_puts("[SD] LBA=");
+                    demo_print_u32_dec(lba);
+                    demo_puts(" iter=");
+                    demo_print_u32_dec(iter);
+                    demo_puts(" write=");
+                    demo_print_u32_dec(write_ms);
+                    if pass {
+                        demo_puts("ms PASS\r\n");
+                    } else {
+                        demo_puts("ms FAIL (mismatch)\r\n");
+                    }
+                }
+            }
+        } else {
+            if bsys::disk_read(lba, &sd.rd_buf[0]) < 0 {
+                demo_puts("[SD] READ FAIL\r\n");
+            } else {
+                demo_puts("[SD] RO LBA=");
+                demo_print_u32_dec(lba);
+                demo_puts(" iter=");
+                demo_print_u32_dec(iter);
+                demo_puts(" READ OK\r\n");
+            }
+        }
+
+        lba += 1;
+        if lba >= (DEMO_SD_LBA_BASE + DEMO_SD_LBA_COUNT) {
+            lba = DEMO_SD_LBA_BASE;
+        }
+        sd.lba = lba;
+        sd.iter = iter + 1;
+        sd.next_us = bsys::time_us() + DEMO_SD_INTERVAL_US;
+    }
+
+    // ------------------------------------------------------------------------
+    // Main Cooperative Demo Loop
+    // ------------------------------------------------------------------------
+    @fn hardware_demo_main() {
+        // 1. Print startup splash with live BIOS_SYS_VERSION (vMAJ.MIN.PAT)
+        demo_puts("\r\n========================================\r\n  Oasis32 System ROM (BIOS) v");
+        let ver: u32 = bsys::sys_version();
+        demo_print_u8_dec((ver >> 16) & 0xFF);
+        demo_putc('.');
+        demo_print_u8_dec((ver >> 8) & 0xFF);
+        demo_putc('.');
+        demo_print_u8_dec(ver & 0xFF);
+        demo_puts("\r\n  Hardware Demo (Serial + TIMER0 + LEDs + Piezo + DVI/Text/16 Sprites + KBD/Mouse + SD)\r\n========================================\r\nReady. LEDs 1/s, DVI/Sprites, KBD/Mouse, SD 1/s -> serial; type to echo:\r\n");
+
+        // 2. Draw static 1 px border + 20x15 grid and initial 32x32 XOR box
+        demo_fb_draw_grid_and_border();
+        let box_x: i32 = 16;
+        let box_y: i32 = 16;
+        let box_dx: i32 = 1;
+        let box_dy: i32 = 1;
+        demo_fb_xor_box(box_x, box_y);
+
+        // 3. Tile 256-glyph CP437 table in 16x16 blocks across 80x60 TEXT_BUF
+        let tbuf: *u8 = &bios::memmap::vram::text_buf[0];
+        let toff: u32 = 0;
+        for let row: u32 = 0; row < dev::VIDEO_TEXT_ROWS; row += 1 {
+            let row_hi: u32 = (row & 15) << 4;
+            for let col: u32 = 0; col < dev::VIDEO_TEXT_COLS; col += 1 {
+                tbuf[toff] = trunc(u8, row_hi | (col & 15));
+                toff += 1;
+            }
+        }
+
+        // Clear all 80x60 TEXT_ATTR cells to normal polarity (0x00)
+        let attr32: *u32 = bitcast(*u32, &bios::memmap::vram::text_attr[0]);
+        let attr_words: u32 = (dev::VIDEO_TEXT_COLS * dev::VIDEO_TEXT_ROWS) / 4;
+        for let i: u32 = 0; i < attr_words; i += 1 {
+            attr32[i] = 0;
+        }
+
+        // Place initial "Oasis32" overlay at top-right corner (72, 1)
+        let text_col: i32 = DEMO_TEXT_MAX_COL;
+        let text_row: i32 = DEMO_TEXT_MIN_ROW;
+        let text_dcol: i32 = -1;
+        let text_drow: i32 = 1;
+        demo_text_write(text_col, text_row, "Oasis32");
+
+        // Enable blinking hardware cursor at (0, 0), 30-frame half-period
+        bsys::text_set_cursor_pos(0, 0);
+        bsys::text_set_cursor_state(1, 30);
+
+        // Initialize 16x16 'R' pattern and 16 harmonic bouncing sprites
+        let spr_dy: [i8; DEMO_SPR_COUNT];
+        demo_sprites_init(&spr_dy[0]);
+        let spr_flip: u32 = 0;
+
+        // 4. Snapshot initial timestamp and arm timers
+        let now: u32 = bsys::time_us();
+
+        let active_led: u32 = dev::LED_RED;
+        bsys::led_write(active_led, 1);
+        let next_led_us: u32 = now + DEMO_LED_INTERVAL_US;
+
+        // Match legacy hardware_demo.S: silent at t=0, then 100 ms @ 1 kHz every 10 s
+        let piezo_active: u32 = 1;
+        let piezo_stop_us: u32 = now + DEMO_PIEZO_DURATION_US;
+        let next_piezo_us: u32 = now + DEMO_PIEZO_PERIOD_US;
+
+        let next_video_us: u32 = now + DEMO_VIDEO_STEP_US;
+        let next_text_us: u32 = now + DEMO_TEXT_STEP_US;
+        let attr_state: u32 = 0;
+        let next_attr_us: u32 = now + DEMO_ATTR_INTERVAL_US;
+
+        let sd: SdState;
+        sd.present = 0;
+        sd.ready = 0;
+        sd.writable = 0;
+        sd.lba = DEMO_SD_LBA_BASE;
+        sd.iter = 0;
+        sd.next_us = now + DEMO_SD_INTERVAL_US;
+
+        // 5. Main cooperative loop
+        loop {
+            // 5a. Non-blocking serial echo
+            let rx: i32 = bsys::serial_try_read();
+            if rx >= 0 {
+                let b: u32 = bitcast(u32, rx);
+                demo_puts("Serial character received: dec=");
+                demo_print_u8_dec(b);
+                demo_puts(" hex=0x");
+                demo_print_u8_hex(b);
+                demo_puts(" bin=0b");
+                demo_print_u8_bin(b);
+                demo_puts("\r\n");
+            }
+
+            // 5b. Non-blocking keyboard & mouse polling
+            loop {
+                let kev: i32 = bsys::keyboard_try_read();
+                if kev < 0 {
+                    break;
+                }
+                let ukev: u32 = bitcast(u32, kev);
+                demo_log_kbd_event(ukev);
+                demo_handle_kbd_text(ukev);
+            }
+
+            let mpos: bsys::MousePos;
+            while bsys::mouse_pos_try_read(&mpos) >= 0 {
+                demo_log_mouse_pos(&mpos);
+            }
+
+            let mbx: i32 = 0;
+            let mby: i32 = 0;
+            loop {
+                let mbev: i32 = bsys::mouse_button_try_read_xy(&mbx, &mby);
+                if mbev < 0 {
+                    break;
+                }
+                demo_log_mouse_btn(bitcast(u32, mbev), mbx, mby);
+            }
+
+            // Snapshot timestamp once per iteration
+            now = bsys::time_us();
+
+            // 5c. 1-second LED cycle + sprite flip cycle
+            if bitcast(i32, now - next_led_us) >= 0 {
+                bsys::led_write(active_led, 0);
+                active_led += 1;
+                if active_led >= dev::LED_COUNT {
+                    active_led = dev::LED_RED;
+                }
+                bsys::led_write(active_led, 1);
+
+                spr_flip = (spr_flip + 1) & 3;
+                demo_sprites_set_flip(spr_flip);
+
+                next_led_us += DEMO_LED_INTERVAL_US;
+            }
+
+            // 5d. Piezo 100 ms @ 1 kHz every 10 s
+            if piezo_active != 0 {
+                if bitcast(i32, now - piezo_stop_us) >= 0 {
+                    bsys::audio_tone(dev::AUDIO_FREQ_OFF);
+                    piezo_active = 0;
+                }
+            } else {
+                if bitcast(i32, now - next_piezo_us) >= 0 {
+                    bsys::audio_tone(DEMO_PIEZO_FREQ_HZ);
+                    piezo_active = 1;
+                    piezo_stop_us = now + DEMO_PIEZO_DURATION_US;
+                    next_piezo_us += DEMO_PIEZO_PERIOD_US;
+                }
+            }
+
+            // 5e. ~60 Hz bouncing 32x32 XOR box + 16 bouncing sprites
+            if bitcast(i32, now - next_video_us) >= 0 {
+                demo_fb_xor_box(box_x, box_y);
+
+                if box_dx > 0 {
+                    if box_x >= DEMO_BOX_MAX_X {
+                        box_dx = -box_dx;
+                    }
+                } else {
+                    if box_x <= DEMO_BOX_MIN_X {
+                        box_dx = -box_dx;
+                    }
+                }
+                box_x += box_dx;
+
+                if box_dy > 0 {
+                    if box_y >= DEMO_BOX_MAX_Y {
+                        box_dy = -box_dy;
+                    }
+                } else {
+                    if box_y <= DEMO_BOX_MIN_Y {
+                        box_dy = -box_dy;
+                    }
+                }
+                box_y += box_dy;
+
+                demo_fb_xor_box(box_x, box_y);
+                demo_sprites_step(&spr_dy[0]);
+                next_video_us += DEMO_VIDEO_STEP_US;
+            }
+
+            // 5f. 8 Hz bouncing "Oasis32" text overlay
+            if bitcast(i32, now - next_text_us) >= 0 {
+                demo_text_clear(text_col, text_row, DEMO_TEXT_LEN);
+
+                if text_dcol > 0 {
+                    if text_col >= DEMO_TEXT_MAX_COL {
+                        text_dcol = -text_dcol;
+                    }
+                } else {
+                    if text_col <= DEMO_TEXT_MIN_COL {
+                        text_dcol = -text_dcol;
+                    }
+                }
+                text_col += text_dcol;
+
+                if text_drow > 0 {
+                    if text_row >= DEMO_TEXT_MAX_ROW {
+                        text_drow = -text_drow;
+                    }
+                } else {
+                    if text_row <= DEMO_TEXT_MIN_ROW {
+                        text_drow = -text_drow;
+                    }
+                }
+                text_row += text_drow;
+
+                demo_text_write(text_col, text_row, "Oasis32");
+                next_text_us += DEMO_TEXT_STEP_US;
+            }
+
+            // 5g. 5-second full-screen TEXT_ATTR normal/reverse toggle
+            if bitcast(i32, now - next_attr_us) >= 0 {
+                attr_state ^= 1;
+                let fill: u32 = 0;
+                if attr_state != 0 {
+                    fill = 0x0101_0101;
+                }
+                for let i: u32 = 0; i < attr_words; i += 1 {
+                    attr32[i] = fill;
+                }
+                next_attr_us += DEMO_ATTR_INTERVAL_US;
+            }
+
+            // 5h. SD card hot-plug & 1/s rotating sector test
+            demo_sd_poll(&sd, now);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Read-Only Data: 16x16 Asymmetric 'R' Sprite Pattern (64 B)
+    // ------------------------------------------------------------------------
+    @align 4
+    demo_spr_pat_r:
+        // Pixel plane (16 x u16): '#' = white outline
+        @bits ".############..."
+        @bits ".#..........##.."
+        @bits ".#...........##."
+        @bits ".#...#####....#."
+        @bits ".#...#...#....#."
+        @bits ".#...#...#....#."
+        @bits ".#...#####....#."
+        @bits ".#...........##."
+        @bits ".#..........##.."
+        @bits ".#...####...#..."
+        @bits ".#...#..##...#.."
+        @bits ".#...#...##...#."
+        @bits ".#...#....##...#"
+        @bits ".#...#.....##..#"
+        @bits ".#...#......##.#"
+        @bits ".#####.......###"
+        // Mask plane (16 x u16): '#' + 'o' = opaque outline & black interior
+        @bits ".############..."
+        @bits ".#############.."
+        @bits ".##############."
+        @bits ".##############."
+        @bits ".#####...######."
+        @bits ".#####...######."
+        @bits ".##############."
+        @bits ".##############."
+        @bits ".#############.."
+        @bits ".############..."
+        @bits ".#####..######.."
+        @bits ".#####...######."
+        @bits ".#####....######"
+        @bits ".#####.....#####"
+        @bits ".#####......####"
+        @bits ".#####.......###"
+}
+
+memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
+    app {
+        @place main
+        @place bsys::code
+        @align 4
+    }
+    stack @at ..bios::memmap::user_ram::end {}
+}
+@assert (main::demo_disk_magic - memmap::app::start) == 4, "OA32HWDEMO01 magic must sit at payload +0x04 (LBA 0 + 0x24)"
+@assert memmap::stack::size >= 8 * 1024, "Need >= 8 KB stack"
+
+boot @at 0 {
+    @inst oa32::boot_file(memmap::app, main::_start)
+}
+
+@output "mw_hardware_demo.oasis32-boot" boot
