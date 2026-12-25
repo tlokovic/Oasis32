@@ -18,6 +18,46 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
+## REORGANIZE_REPO_AROUND_MIDWAY: Reorganize Oasis32 Around Midway
+
+Reorganize the Oasis32 repository into a Midway-idiomatic layout while keeping
+the legacy `gas`/`ld` build temporarily intact alongside Midway until retirement.
+
+- [ ] **Remove `send_` CMake targets and teach `oasis_term` to resolve CMake target outputs:**
+  - Remove `send_*` CMake targets and teach `oasis_term` how to determine the output file of a normal CMake build rule so it can transmit the output directly. (This cleanup will simplify the upcoming CMake reorganization.)
+- [ ] **Midway-idiomatic Oasis32 repository layout (moving both `gas`/`ld` `.h`/`.S` and Midway `.mw` versions together; to be staged and refined):**
+  - Reorganize Oasis32 around subsystem `public/` vs. `private/` boundaries
+    (enforced strictly by `-I`, with `/lib/` on Oasis32 packaged from
+    `bios/public/`, `dos/public/`, and `lib/` excluding `*_test.mw`):
+    - `bios/public/` — BIOS client modules (merging `bios_syscalls.mw` opt-in
+      `@at ?` wrappers into `bios.mw`, plus `devices.mw`, `keycodes.mw`, `oa32.mw`),
+    - `bios/private/` — BIOS implementation organized by subject matter
+      (`bios.mw` top-level Flash layout + absorbed `bios_flash.mw`, `ram.mw`
+      whole-chip `scratch8`/`scratch9`/`dpram` map with typed driver `@static`s,
+      `hw/`, `core/` with `clocks.mw` dissolving `bios_config.mw`, `drivers/`,
+      `boot/`),
+    - `dos/public/` — DOS client modules (`dos.mw` absorbing `dos_syscalls.mw`,
+      `oaex.mw`, `dos_util.mw`),
+    - `dos/private/` — resident DOS kernel implementation (`mw_dos.mw`,
+      `dos_defs.mw`, `console.mw`, `prompt.mw`, `ui.mw`, `disk.mw`,
+      `launch.mw`, `cmd.mw`, `syscall.mw`),
+    - `dos/tools/` — `/dos/bin/*` utilities packaged in the DOS install bundle,
+    - `lib/<name>/` — general libraries (one flat subdir per library, no
+      `public/`/`private/` split inside `lib/<name>/`, entry `<name>.mw`),
+    - `boot_images/<name>/` — non-DOS boot images (`hardware_demo`, `test_suite`, etc.),
+    - `apps/<name>/` — standalone DOS executables not packaged with DOS,
+    - `docs/helpfiles/` — centralized helpfiles (for GitHub browsing & `audit_helpfiles.py`).
+  - Keep unit tests (`*_test.mw`) immediately adjacent to the source files
+    they test (excluded from `/lib/` packaging).
+- [ ] **Retire `gas`/`ld` toolchain (once soaked; independent of Stage 3):**
+  - After BIOS, DOS, tools, `test_suite`, and `itty` have soaked on hardware,
+    remove legacy `.S`/`.ld.S` sources and `gas`/`ld` CMake build plumbing.
+  - Evaluate merging `bios.mw` + `bios_syscalls.mw` and `dos.mw` +
+    `dos_syscalls.mw` (so clients import a single public ABI module per layer
+    with opt-in `@at ?` syscall wrappers).
+
+---
+
 ## FEATURES: Feature & Tooling TODOs
 
 Short-term feature and tooling additions:
