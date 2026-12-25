@@ -120,6 +120,20 @@ Optional OAFS enhancement to support exact `make`-style build dirty-checking on 
 
 ---
 
+## SELF_HOST_DOS: Native On-Device DOS Bundler & Installer (Future)
+
+Enable modifying, rebuilding, and reinstalling Oasis32 DOS entirely on Oasis32 hardware (once native `mwa`/`mwc` are running) without host tools or compiler post-processing hooks.
+
+### Design
+- **Kernel & tools:** Compiled directly on Oasis32 with `mwc` (`dos_main.mw` -> 64 KB-ceiling kernel `.boot`, `dos/tools/*/*.mw` -> `/dos/bin/*`).
+- **On-device bundler/installer tool (e.g. `mkdos`):** Uses `lib/oafs` (position-agnostic volume formatting/population) and `BIOS_DISK_WRITE` to:
+  1. Write the compiled kernel `.boot` image to LBA `0..127`.
+  2. Format and populate LBA `128..65535` as a read-only OAFS install volume from a staging directory (`/dos/{bin,lib,helpfiles,assets}`), or emit a standalone `dos.boot` bundle file for cloning/uploading.
+  3. Support updating either the current disk in place (leaving the user volume at LBA `65536+` untouched, followed by `reboot`) or a swapped-in target SD card.
+- **BIOS boundary:** BIOS remains host-flashed (`.bin` can be rebuilt natively via `mwc` and uploaded over serial to a host for `.uf2` conversion + `BOOTSEL` flashing); Midway `@output` stays strictly raw-bytes-out with no external encoder hooks.
+
+---
+
 ## CLEANUPS: Drift, Hygiene & Minor Polish
 
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
