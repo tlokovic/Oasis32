@@ -28,10 +28,21 @@ Follow-up cleanups after the Midway-idiomatic repository layout reorganization
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
   - Evaluate merging `bios_syscalls.mw` into `bios/public/bios.mw` and `dos_syscalls.mw` into `dos/public/dos.mw`.
   - Absorb `bios_flash.mw` into `bios/private/bios_main.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
+- [ ] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`cmake/bin_to_uf2.py` or Midway UF2 output):**
+  - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`).
+  - Spec (`rp2350-datasheet.pdf` §5.5.2–§5.5.3, Table 469, pp. 365–366; Appendix D.2.1 RP2350-E10, pp. 1351–1352; standard Microsoft 512-byte UF2 block layout):
+    - 512-byte little-endian blocks: `magicStart0 = 0x0A324655`, `magicStart1 = 0x9E5D5157`, `magicEnd = 0x0AB16F30`.
+    - Payload blocks: `flags = 0x00002000` (`UF2_FLAG_FAMILY_ID_PRESENT`, with `UF2_FLAG_NOT_MAIN_FLASH = 0`), `targetAddr = 0x10000000 + blockNo * 256` (256-byte aligned in `0x10000000..0x12000000`), `payloadSize = 256` (zero-pad final partial block), `familyID = 0xE48BFF5A` (`rp2350_riscv`).
+    - Prepend 1 RP2350-E10 `--abs-block` compatibility block for A2 silicon with partition tables: `familyID = 0xE48BFF57` (`absolute`), `blockNo = 0`, `numBlocks = 2`, `payloadSize = 256`, targeting end of Flash, tagged with `UF2_EXTENSION_RP2_IGNORE_BLOCK` (`0x9957E304`) so RP2350 A3+ ignores it.
+  - Verify output byte-for-byte against `picotool uf2 convert ... --family rp2350-riscv --platform rp2350 --abs-block` on `bios.bin`, plus unit tests.
 - [ ] **Retire `gas`/`ld` toolchain (once soaked; independent of Stage 3):**
   - After BIOS, DOS, tools, `test_suite`, and `itty` have soaked on hardware,
     remove legacy `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`,
     `.S`/`.ld.S` sources, and `gas`/`ld` CMake build plumbing.
+- [ ] **Optional: Replace CMake + Ninja with a pure-Python `build.py` (post-`gas`/`ld` & `picotool` retirement):**
+  - Once `gas`/`ld` and `picotool` are gone, the only non-Midway host steps across `Oasis32` and `itty/oasis32` are `bmp_to_fb.py`, `audit_helpfiles.py`, `pack_boot_bundle.py`, `verify_imod.py`, `oasis32_pack.py` (installer staging), and `run_mw_tests.py`.
+  - Add mtime dirty-checking (`--if-stale` or dependency-graph check) to `mw_plus.py` and replace CMake/Ninja with a ~100–150 line stdlib Python `build.py` (supporting parallel builds and `--list-targets --json` for `oasis_term.py`, eliminating File API JSON parsing and the `Configure` step).
+  - Reduces total host build prerequisites to Python 3 stdlib only (plus `pyserial` for serial).
 
 ---
 
