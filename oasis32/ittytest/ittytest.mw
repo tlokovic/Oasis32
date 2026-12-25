@@ -15,7 +15,7 @@ path_lib   @import "path/path.mw"
 oafs_lib   @import "oafs/oafs.mw"
 glob_m     @import "glob/glob_match.mw"
 glob_w     @import "glob/glob_walk.mw"
-th         @import "test_harness/src/test_harness.mw"
+th         @import "test_harness/test_harness.mw"
 
 shim       @import "../core/src/itty_abi_shim.mw"
 m_err      @import "../core/src/itty_err.mw"

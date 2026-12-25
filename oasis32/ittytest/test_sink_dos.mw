@@ -15,7 +15,7 @@
 
 bios @import "bios.mw"
 dos  @import "dos.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 
 bss @at ? @align 4 {
     _dos_sink_jmpbuf:

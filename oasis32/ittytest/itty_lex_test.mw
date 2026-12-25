@@ -8,7 +8,7 @@ hdr_itty_val @import "../core/include/itty_val.mw"
 @use hdr_itty_val::*
 hdr_itty_bc @import "../core/include/itty_bc.mw"
 @use hdr_itty_bc::*
-th @import "test_harness/src/test_harness.mw"
+th @import "test_harness/test_harness.mw"
 @use th::test_pass
 @use th::test_fail
 @use th::test_canary_init

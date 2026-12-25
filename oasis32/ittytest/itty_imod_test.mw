@@ -14,7 +14,7 @@
 hdr_vm @import "../core/include/itty_vm.mw"
 @use hdr_vm::*
 
-th     @import "test_harness/src/test_harness.mw"
+th     @import "test_harness/test_harness.mw"
 m_imod @import "../core/src/itty_imod.mw"
 m_vm   @import "../core/src/itty_vm.mw"
 

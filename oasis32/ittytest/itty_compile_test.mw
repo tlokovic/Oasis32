@@ -6,7 +6,7 @@
 
 hdr_itty_comp @import "../core/include/itty_comp.mw"
 @use hdr_itty_comp::*
-th @import "test_harness/src/test_harness.mw"
+th @import "test_harness/test_harness.mw"
 @use th::test_pass
 @use th::test_fail
 @use th::test_canary_init
