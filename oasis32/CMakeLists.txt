@@ -249,7 +249,7 @@ file(WRITE "${_itty_stage_py}"
 )
 
 add_custom_command(
-    OUTPUT "${_itty_pack_out}" "${_itty_sfx_out}"
+    OUTPUT "${_itty_sfx_out}" "${_itty_pack_out}"
     COMMAND ${Python3_EXECUTABLE} "${_itty_stage_py}"
         "${_itty_stage_dir}"
         "$<TARGET_FILE_DIR:ittyc-oasis32-exe>/ittyc.oasis32-exe"
@@ -285,14 +285,6 @@ add_custom_command(
 
 add_custom_target(itty_installer-oasis32-exe ALL
     DEPENDS "${_itty_sfx_out}"
-)
-
-add_custom_target(send_itty_installer-oasis32-exe
-    DEPENDS itty_installer-oasis32-exe
-    COMMAND ${Python3_EXECUTABLE} "${OASIS32_DIR}/tools/oaxf_send.py" "${_itty_sfx_out}"
-    COMMENT "Sending itty_installer.oasis32-exe to Oasis32 over serial"
-    USES_TERMINAL
-    VERBATIM
 )
 
 # -----------------------------------------------------------------------------
@@ -341,7 +333,7 @@ if (OASIS32_HAS_MIDWAY)
     )
 
     add_custom_command(
-        OUTPUT "${_mw_itty_pack_out}" "${_mw_itty_sfx_out}"
+        OUTPUT "${_mw_itty_sfx_out}" "${_mw_itty_pack_out}"
         COMMAND ${Python3_EXECUTABLE} "${_mw_itty_stage_py}"
             "${_mw_itty_stage_dir}"
             "${CMAKE_CURRENT_BINARY_DIR}/mw_ittyc.oasis32-exe"
@@ -377,13 +369,5 @@ if (OASIS32_HAS_MIDWAY)
 
     add_custom_target(mw_itty_installer-oasis32-exe ALL
         DEPENDS "${_mw_itty_sfx_out}"
-    )
-
-    add_custom_target(send_mw_itty_installer-oasis32-exe
-        DEPENDS mw_itty_installer-oasis32-exe
-        COMMAND ${Python3_EXECUTABLE} "${OASIS32_DIR}/tools/oaxf_send.py" "${_mw_itty_sfx_out}"
-        COMMENT "Sending mw_itty_installer.oasis32-exe to Oasis32 over serial"
-        USES_TERMINAL
-        VERBATIM
     )
 endif()
