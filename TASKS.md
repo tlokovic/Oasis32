@@ -28,30 +28,14 @@ the legacy `gas`/`ld` build temporarily intact alongside Midway until retirement
   - Teach `tools/cmake_targets.py` to resolve sendable `.oasis32-boot` / `.oasis32-exe` outputs (excluding `*_kernel.oasis32-boot`) via CMake File API `codemodel-v2` inspection (generated `sources` for `UTILITY` targets; `<build_dir>/<paths.build>/<base>.<ext>` convention for legacy `gas`/`ld` `EXECUTABLE` targets, yielding to any `UTILITY` bundle claiming the same output path).
   - Update `tools/oasis_term.py` Build Targets panel to two groups — `Build & Send (N)` (builds target, then sends resolved output directly via `SerialWorker.request_send_file`, building anyway and logging a notice if disconnected/busy) and `All Targets (N)` (build only).
   - Update `tools/test_oasis_term.py` and host docs (`docs/Building.md`, `docs/OasisTerm.md`, `README.md`).
-- [ ] **Midway-idiomatic Oasis32 repository layout (moving both `gas`/`ld` `.h`/`.S` and Midway `.mw` versions together; to be staged and refined):**
-  - Reorganize Oasis32 around subsystem `public/` vs. `private/` boundaries
-    (enforced strictly by `-I`, with `/lib/` on Oasis32 packaged from
-    `bios/public/`, `dos/public/`, and `lib/` excluding `*_test.mw`):
-    - `bios/public/` — BIOS client modules (merging `bios_syscalls.mw` opt-in
-      `@at ?` wrappers into `bios.mw`, plus `devices.mw`, `keycodes.mw`, `oa32.mw`),
-    - `bios/private/` — BIOS implementation organized by subject matter
-      (`bios.mw` top-level Flash layout + absorbed `bios_flash.mw`, `ram.mw`
-      whole-chip `scratch8`/`scratch9`/`dpram` map with typed driver `@static`s,
-      `hw/`, `core/` with `clocks.mw` dissolving `bios_config.mw`, `drivers/`,
-      `boot/`),
-    - `dos/public/` — DOS client modules (`dos.mw` absorbing `dos_syscalls.mw`,
-      `oaex.mw`, `dos_util.mw`),
-    - `dos/private/` — resident DOS kernel implementation (`mw_dos.mw`,
-      `dos_defs.mw`, `console.mw`, `prompt.mw`, `ui.mw`, `disk.mw`,
-      `launch.mw`, `cmd.mw`, `syscall.mw`),
-    - `dos/tools/` — `/dos/bin/*` utilities packaged in the DOS install bundle,
-    - `lib/<name>/` — general libraries (one flat subdir per library, no
-      `public/`/`private/` split inside `lib/<name>/`, entry `<name>.mw`),
-    - `boot_images/<name>/` — non-DOS boot images (`hardware_demo`, `test_suite`, etc.),
-    - `apps/<name>/` — standalone DOS executables not packaged with DOS,
-    - `docs/helpfiles/` — centralized helpfiles (for GitHub browsing & `audit_helpfiles.py`).
-  - Keep unit tests (`*_test.mw`) immediately adjacent to the source files
-    they test (excluded from `/lib/` packaging).
+- [x] **Midway-idiomatic Oasis32 repository layout (with legacy `gas`/`ld` coexisting under `_legacy_*` targets and `legacy*` subdirs):**
+  - Reorganized around `bios/{public,private,legacy,legacy_public}`, `dos/{public,private,tools,legacy,legacy_lib,legacy_tools}`, `lib/<name>/` (OS-agnostic libraries with adjacent `*_test.mw`), `boot_images/`, `apps/`, and `docs/internal/`.
+  - Renamed Midway CMake targets to unprefixed default names (`bios`, `dos_bundle-oasis32-boot`, `dos_kernel_only-oasis32-boot`, `paint-oasis32-boot`, `test_suite-oasis32-boot`, `host_tests`, etc.) and prefixed all `gas`/`ld` targets with `_legacy_` across both `Oasis32` and `../itty/oasis32`.
+- [ ] **Package `/lib/` into the DOS install volume (for on-device Midway development):**
+  - Package `bios/public/`, `dos/public/`, and `lib/` (excluding `*_test.mw`) into `/lib/` in `dos.oasis32-boot`.
+- [ ] **Optional BIOS/DOS Midway module consolidations:**
+  - Evaluate merging `bios_syscalls.mw` into `bios/public/bios.mw` and `dos_syscalls.mw` into `dos/public/dos.mw`.
+  - Absorb `bios_flash.mw` into `bios/private/bios.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
 - [ ] **Retire `gas`/`ld` toolchain (once soaked; independent of Stage 3):**
   - After BIOS, DOS, tools, `test_suite`, and `itty` have soaked on hardware,
     remove legacy `.S`/`.ld.S` sources and `gas`/`ld` CMake build plumbing.

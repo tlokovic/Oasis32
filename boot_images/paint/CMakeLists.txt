@@ -3,5 +3,5 @@ oasis32_add_disk_executable(_legacy_paint
 )
 
 oasis32_add_midway_boot(paint
-    paint_demo.mw
+    paint.mw
 )

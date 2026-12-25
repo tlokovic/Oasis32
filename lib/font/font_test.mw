@@ -12,7 +12,7 @@
 // ============================================================================
 
 bios @import "bios.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 font @import "font/font.mw"
 
 @const FONT_TEST_BUF_SIZE = font::FONT_FILE_SIZE + 4

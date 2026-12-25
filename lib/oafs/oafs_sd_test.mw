@@ -18,7 +18,7 @@
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 str  @import "strings/strings.mw"
 path @import "path/path.mw"
 oafs @import "oafs/oafs.mw"

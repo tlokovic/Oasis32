@@ -78,7 +78,7 @@ target_link_libraries(_legacy_test_suite-oasis32-boot PRIVATE
 # Midway Test Suite (`test_suite-oasis32-boot`) & Host Runner (`host_tests`)
 # -----------------------------------------------------------------------------
 oasis32_add_midway_boot(test_suite
-    mw_test_suite.mw
+    test_suite.mw
     INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/bios/private"
         "${CMAKE_SOURCE_DIR}/dos/private"

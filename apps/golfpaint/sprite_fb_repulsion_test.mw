@@ -6,7 +6,7 @@
 // ============================================================================
 
 sfr @import "sprite_fb_repulsion.mw"
-th  @import "test_harness/src/test_harness.mw"
+th  @import "test_harness/test_harness.mw"
 
 @const SFR_TEST_W       = 32
 @const SFR_TEST_H       = 32

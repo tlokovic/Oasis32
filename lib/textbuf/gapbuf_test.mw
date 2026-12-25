@@ -17,7 +17,7 @@
 // ============================================================================
 
 bios @import "bios.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 gb   @import "textbuf/gapbuf.mw"
 
 @const GB_TEST_CAP   = 64

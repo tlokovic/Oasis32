@@ -20,7 +20,7 @@ add_custom_command(
     VERBATIM
 )
 
-oasis32_add_midway_bios(bios private/bios_mw.mw
+oasis32_add_midway_bios(bios private/bios_main.mw
     INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${_boot_menu_bg_bin}"
 )

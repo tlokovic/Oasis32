@@ -198,8 +198,8 @@ SUITES: tuple[SuiteSpec, ...] = (
 def _generate_wrapper(suite: SuiteSpec, oasis_root: Path) -> str:
     """Generate a temporary Midway entry wrapper for running `suite` in rv32_sim."""
     lines = [
-        'th    @import "test_harness/src/test_harness.mw"',
-        'sink  @import "test_harness/src/test_sink_host.mw"',
+        'th    @import "test_harness/test_harness.mw"',
+        'sink  @import "test_harness/test_sink_host.mw"',
     ]
 
     dep_aliases: list[tuple[str, str, bool]] = []

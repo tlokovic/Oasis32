@@ -11,7 +11,7 @@
 bios @import "bios.mw"
 dev  @import "devices.mw"
 tbuf @import "textbuf/textbuf.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 ev   @import "ed_view.mw"
 
 @const ED_UT_TEXT_CAP = 256

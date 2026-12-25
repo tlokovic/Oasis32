@@ -56,22 +56,19 @@ The easiest way to get the compiler, CMake, Ninja, and `picotool` is to install 
 
 ## Project Structure
 
-Everything outside `internal/` is the public programmer-facing side of Oasis32; everything inside `internal/` is "behind the curtain" (RP2350 hardware details and the Flash-resident BIOS implementation). The CMake helpers in `cmake/` enforce this boundary so disk and DOS targets—including out-of-tree repositories—build strictly against the public ABI:
+The repository is organized around subsystem `public/` vs. `private/` boundaries (enforced by `-I` include paths). Legacy `gas`/`ld` implementations coexist under `bios/legacy*`, `dos/legacy*`, and `lib/*/src` until retired:
 
 ```text
 Oasis32/
+├── apps/                   # Standalone DOS-hosted applications (golfpaint)
+├── bios/                   # Flash-resident BIOS (public/ ABI, private/ impl, legacy/)
+├── boot_images/            # Standalone bootable images (demos, test_suite)
 ├── cmake/                  # Host-side CMake build helpers & Python image/packaging utilities
-├── docs/                   # Public user documentation (ASCII helpfiles/ manual, host build guide, roadmaps)
-├── include/                # Public ABI contract shared by the BIOS and disks
-│   ├── abi/                #   Memory map, ecall IDs, device constants, keycodes, boot header
-│   └── ld/                 #   Shared linker script template
-├── disks/                  # Bootable disk images and DOS programs, including Oasis32 DOS
-├── lib/                    # Reusable user-space RISC-V static libraries & DOS ABI
-├── tools/                  # Host-side desktop serial console (`oasis_term.py`), OAXF CLI tools & tests
+├── docs/                   # Public ASCII helpfiles/, host guides, and internal/ hardware docs
+├── dos/                    # Oasis32 DOS (public/ ABI, private/ kernel, tools/, legacy*/)
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
-└── internal/               # Behind the curtain: RP2350 hardware & BIOS internals
-    ├── docs/               #   Hardware, boot, execution model, video & memory architecture
-    └── bios/               #   Flash-resident BIOS (assets/, include/, ld/, src/)
+├── lib/                    # OS-agnostic reusable RISC-V libraries & test harness
+└── tools/                  # Host-side desktop serial console (`oasis_term.py`), OAXF tools & tests
 ```
 
 ## Documentation
@@ -99,7 +96,7 @@ Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that
 * **[dos/](dos/):** Oasis32 DOS — resident shell, `OasisFS` file manager, `dl`/`ul` OAXF serial file transfer, `ed` fullscreen text editor, `serialterm` serial terminal, `fontedit` 8×8 font editor, on-system `help` manual, and launcher for both DOS-hosted programs and standalone bootable disk images.
 * **[boot_images/test_suite](boot_images/test_suite):** Unified on-device test suite (Tier 1 hermetic RAM-only unit tests for `strings`, `path`, `glob`, `font`, `textbuf`, and `ed` UI/viewport libraries; Tier 2 disk, filesystem, and hardware integration tests).
 * **[boot_images/hello_world](boot_images/hello_world):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
-* **[boot_images/paint_demo](boot_images/paint_demo):** An interactive paint boot image demonstrating keyboard, mouse, sprites, and bitmap graphics.
+* **[boot_images/paint](boot_images/paint):** An interactive paint boot image demonstrating keyboard, mouse, sprites, and bitmap graphics.
 * **[boot_images/hardware_demo](boot_images/hardware_demo):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
 * **[boot_images/video_disable](boot_images/video_disable):** An interactive demonstration of per-layer video disabling.
 * **[boot_images/churn_vram](boot_images/churn_vram):** **⚠️ WARNING — PHOTOSENSITIVITY / RAPID FLICKERING PATTERN ⚠️:** Continually writes pseudorandom values to every byte of Video RAM as a fuzz test to confirm that the video coprocessor is resilient to arbitrary/malformed data. Expected behavior is rapid white noise and intense, unpleasant flickering with no hanging or video signal loss.

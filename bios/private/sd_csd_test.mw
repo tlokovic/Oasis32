@@ -18,7 +18,7 @@
 //   - Pre- and post-buffer 16-byte canaries + ILP32 callee-saved ABI check
 // ============================================================================
 
-th     @import "test_harness/src/test_harness.mw"
+th     @import "test_harness/test_harness.mw"
 sd_csd @import "sd_csd.mw"
 
 bss @at ? @align 4 {

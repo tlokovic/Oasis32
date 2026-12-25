@@ -10,7 +10,7 @@
 // and `s0`-`s11` preservation).
 // ============================================================================
 
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 draw @import "draw/draw.mw"
 
 bss @at ? @align 4 {

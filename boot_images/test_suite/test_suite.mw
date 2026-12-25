@@ -12,8 +12,8 @@
 bios        @import "bios.mw"
 dev         @import "devices.mw"
 oa32        @import "oa32.mw"
-th          @import "test_harness/src/test_harness.mw"
-sink        @import "test_harness/src/test_sink_bios.mw"
+th          @import "test_harness/test_harness.mw"
+sink        @import "test_harness/test_sink_bios.mw"
 
 // Tier-1 pure logic modules & suites
 sd_csd       @import "sd_csd.mw"

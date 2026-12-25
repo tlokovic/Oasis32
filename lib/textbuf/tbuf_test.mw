@@ -21,7 +21,7 @@
 // ============================================================================
 
 bios @import "bios.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 tb   @import "textbuf/textbuf.mw"
 
 @const TB_TEXT_CAP = 128

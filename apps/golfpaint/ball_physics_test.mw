@@ -7,7 +7,7 @@
 
 bp  @import "ball_physics.mw"
 sfr @import "sprite_fb_repulsion.mw"
-th  @import "test_harness/src/test_harness.mw"
+th  @import "test_harness/test_harness.mw"
 
 @const BP_TEST_W       = 64
 @const BP_TEST_H       = 64

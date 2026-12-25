@@ -20,7 +20,7 @@
 //   7. clear_bounds() restores unregistered no-op state
 // ============================================================================
 
-th  @import "test_harness/src/test_harness.mw"
+th  @import "test_harness/test_harness.mw"
 stk @import "stack/stack.mw"
 
 bss @at ? @align 4 {

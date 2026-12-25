@@ -13,7 +13,7 @@
 //      backtracking
 // ============================================================================
 
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 glob @import "glob/glob_match.mw"
 
 code @at ? @align 4 {

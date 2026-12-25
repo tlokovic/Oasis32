@@ -7,7 +7,7 @@
 
 bios @import "bios.mw"
 gfp  @import "gfp_format.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 
 bss @at ? @align 16 {
     hdr_buf      { @inst th::guarded_buf(@sizeof(gfp::GfpHeader)) }

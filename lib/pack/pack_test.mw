@@ -15,7 +15,7 @@
 //      NULL, empty, leading/trailing '/', "//", ".", "..", embedded NUL)
 // ============================================================================
 
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 pack @import "pack/pack.mw"
 
 bss @at ? @align 4 {

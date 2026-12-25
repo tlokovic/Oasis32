@@ -12,7 +12,7 @@ bios @import "bios.mw"
 dev  @import "devices.mw"
 keys @import "keycodes.mw"
 str  @import "strings/strings.mw"
-th   @import "test_harness/src/test_harness.mw"
+th   @import "test_harness/test_harness.mw"
 cfg  @import "ed_config.mw"
 eu   @import "ed_ui.mw"
 
