@@ -851,4 +851,4 @@ imod @at 0 @align 4 {
     @align 16
 }
 
-@output "mw_input.imod" imod
+@output "input.imod" imod

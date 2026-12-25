@@ -372,4 +372,4 @@ imod @at 0 @align 4 {
     @align 16
 }
 
-@output "mw_dos.imod" imod
+@output "dos.imod" imod

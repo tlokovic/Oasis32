@@ -299,4 +299,4 @@ imod @at 0 @align 4 {
     @align 16
 }
 
-@output "mw_time.imod" imod
+@output "time.imod" imod

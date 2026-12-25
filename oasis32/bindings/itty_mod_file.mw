@@ -2012,4 +2012,4 @@ imod @at 0 @align 4 {
     @align 16
 }
 
-@output "mw_file.imod" imod
+@output "file.imod" imod

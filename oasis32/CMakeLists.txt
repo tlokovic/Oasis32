@@ -32,8 +32,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/imod.cmake")
 # Pull in Oasis32 public user-space libraries on demand (without building BIOS/disks)
 add_subdirectory("${OASIS32_DIR}/lib" oasis32_lib EXCLUDE_FROM_ALL)
 
-# Pure RAM-testable Itty core library (zero BIOS/DOS/OAFS dependencies)
-add_library(itty_core STATIC
+# Legacy pure RAM-testable Itty core library (zero BIOS/DOS/OAFS dependencies)
+add_library(_legacy_itty_core STATIC
     core/src/itty_gc.S
     core/src/itty_map.S
     core/src/itty_arith.S
@@ -46,47 +46,68 @@ add_library(itty_core STATIC
     core/src/itty_stdlib.S
     core/src/itty_err.S
 )
-target_include_directories(itty_core PUBLIC
+target_include_directories(_legacy_itty_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/core/include"
 )
-target_link_libraries(itty_core PUBLIC
-    oasis32_path
-    oasis32_strings
+target_link_libraries(_legacy_itty_core PUBLIC
+    _legacy_oasis32_path
+    _legacy_oasis32_strings
 )
-target_compile_options(itty_core PRIVATE
+target_compile_options(_legacy_itty_core PRIVATE
     -march=rv32imac_zifencei
     -mabi=ilp32
     -g
 )
 
-# PIC `.imod` native extension modules installed under `/lib/itty/`
-itty_add_imod(time
+# Legacy gas/ld PIC `.imod` native extension modules
+itty_add_imod(_legacy_time
     SOURCES bindings/itty_mod_time.S
 )
-itty_add_imod(file
+itty_add_imod(_legacy_file
     SOURCES bindings/itty_mod_file.S
-    LIBS    oasis32_oafs oasis32_path oasis32_strings
+    LIBS    _legacy_oasis32_oafs _legacy_oasis32_path _legacy_oasis32_strings
 )
-itty_add_imod(dos
+itty_add_imod(_legacy_dos
     SOURCES bindings/itty_mod_dos.S
 )
-itty_add_imod(video
+itty_add_imod(_legacy_video
     SOURCES bindings/itty_mod_video.S
 )
-itty_add_imod(input
+itty_add_imod(_legacy_input
     SOURCES bindings/itty_mod_input.S
 )
-itty_add_imod(misc
+itty_add_imod(_legacy_misc
     SOURCES bindings/itty_mod_misc.S
 )
-itty_add_imod(draw
+itty_add_imod(_legacy_draw
     SOURCES bindings/itty_mod_draw.S
-    LIBS    oasis32_draw
+    LIBS    _legacy_oasis32_draw
 )
-itty_add_imod(rand
+itty_add_imod(_legacy_rand
     SOURCES bindings/itty_mod_rand.S
-    LIBS    oasis32_rand
+    LIBS    _legacy_oasis32_rand
 )
+
+set(_LEGACY_ITTY_IMOD_TARGETS
+    _legacy_time-imod
+    _legacy_file-imod
+    _legacy_dos-imod
+    _legacy_video-imod
+    _legacy_input-imod
+    _legacy_misc-imod
+    _legacy_draw-imod
+    _legacy_rand-imod
+)
+
+# Midway PIC `.imod` native extension modules installed under `/lib/itty/`
+itty_add_midway_imod(time  bindings/itty_mod_time.mw)
+itty_add_midway_imod(file  bindings/itty_mod_file.mw)
+itty_add_midway_imod(dos   bindings/itty_mod_dos.mw)
+itty_add_midway_imod(video bindings/itty_mod_video.mw)
+itty_add_midway_imod(input bindings/itty_mod_input.mw)
+itty_add_midway_imod(misc  bindings/itty_mod_misc.mw)
+itty_add_midway_imod(draw  bindings/itty_mod_draw.mw)
+itty_add_midway_imod(rand  bindings/itty_mod_rand.mw)
 
 set(ITTY_IMOD_TARGETS
     time-imod
@@ -99,55 +120,33 @@ set(ITTY_IMOD_TARGETS
     rand-imod
 )
 
-# Coexisting Midway PIC `.imod` native extension modules (Wave 3)
-itty_add_midway_imod(time  bindings/itty_mod_time.mw)
-itty_add_midway_imod(file  bindings/itty_mod_file.mw)
-itty_add_midway_imod(dos   bindings/itty_mod_dos.mw)
-itty_add_midway_imod(video bindings/itty_mod_video.mw)
-itty_add_midway_imod(input bindings/itty_mod_input.mw)
-itty_add_midway_imod(misc  bindings/itty_mod_misc.mw)
-itty_add_midway_imod(draw  bindings/itty_mod_draw.mw)
-itty_add_midway_imod(rand  bindings/itty_mod_rand.mw)
-
-set(MW_ITTY_IMOD_TARGETS
-    mw_time-imod
-    mw_file-imod
-    mw_dos-imod
-    mw_video-imod
-    mw_input-imod
-    mw_misc-imod
-    mw_draw-imod
-    mw_rand-imod
-)
-
-# Pre-linked OAEX runtime stub installed at `/lib/itty/vm_stub.bin`
-oasis32_add_dos_executable(itty_vm_stub
+# Legacy gas/ld OAEX runtime stub & compiler
+oasis32_add_dos_executable(_legacy_itty_vm_stub
     vm_stub/itty_vm_stub.S
 )
-target_link_libraries(itty_vm_stub-oasis32-exe PRIVATE
-    itty_core
-    oasis32_oafs
+target_link_libraries(_legacy_itty_vm_stub-oasis32-exe PRIVATE
+    _legacy_itty_core
+    _legacy_oasis32_oafs
 )
 
-# Standalone DOS compiler executable (`ittyc.oasis32-exe`)
-oasis32_add_dos_executable(ittyc
+oasis32_add_dos_executable(_legacy_ittyc
     ittyc/ittyc.S
 )
-target_link_libraries(ittyc-oasis32-exe PRIVATE
-    itty_core
-    oasis32_oafs
+target_link_libraries(_legacy_ittyc-oasis32-exe PRIVATE
+    _legacy_itty_core
+    _legacy_oasis32_oafs
 )
 
-# Coexisting Midway targets (Wave 2: mw_itty_vm_stub, mw_ittyc)
-oasis32_add_midway_executable(mw_itty_vm_stub
+# Midway OAEX runtime stub & compiler
+oasis32_add_midway_executable(itty_vm_stub
     vm_stub/itty_vm_stub.mw
 )
-oasis32_add_midway_executable(mw_ittyc
+oasis32_add_midway_executable(ittyc
     ittyc/ittyc.mw
 )
 
 # Test PIC `.imod` fixture embedded into `ittytest`
-itty_add_imod(test_imod
+itty_add_imod(_legacy_test_imod
     SOURCES ittytest/test_imod.S
 )
 itty_add_midway_imod(test_imod
@@ -156,10 +155,10 @@ itty_add_midway_imod(test_imod
 
 set_source_files_properties(ittytest/itty_imod_test.S PROPERTIES
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_BINARY_DIR}"
-    OBJECT_DEPENDS  "${CMAKE_CURRENT_BINARY_DIR}/test_imod.imod"
+    OBJECT_DEPENDS  "${CMAKE_CURRENT_BINARY_DIR}/_legacy_test_imod.imod"
 )
 
-oasis32_add_dos_executable(ittytest
+oasis32_add_dos_executable(_legacy_ittytest
     ittytest/ittytest.S
     ittytest/test_sink_dos.S
     ittytest/itty_arith_test.S
@@ -170,31 +169,31 @@ oasis32_add_dos_executable(ittytest
     ittytest/itty_imod_test.S
     ittytest/itty_conformance.S
 )
-add_dependencies(ittytest-oasis32-exe test_imod-imod)
-target_link_libraries(ittytest-oasis32-exe PRIVATE
-    itty_core
-    oasis32_test_harness
-    oasis32_oafs
-    oasis32_glob
+add_dependencies(_legacy_ittytest-oasis32-exe _legacy_test_imod-imod)
+target_link_libraries(_legacy_ittytest-oasis32-exe PRIVATE
+    _legacy_itty_core
+    _legacy_oasis32_test_harness
+    _legacy_oasis32_oafs
+    _legacy_oasis32_glob
 )
 
-# Coexisting Midway test runner (Wave 4: embeds mw_test_imod.imod via @incbin)
-oasis32_add_midway_executable(mw_ittytest
+# Midway test runner (embeds test_imod.imod via @incbin)
+oasis32_add_midway_executable(ittytest
     ittytest/ittytest.mw
     INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/mw_test_imod.imod"
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/test_imod.imod"
 )
-if (TARGET mw_ittytest-oasis32-exe)
-    add_dependencies(mw_ittytest-oasis32-exe mw_test_imod-imod)
+if (TARGET ittytest-oasis32-exe)
+    add_dependencies(ittytest-oasis32-exe test_imod-imod)
 endif()
 
 # -----------------------------------------------------------------------------
-# Self-extracting DOS installer (`itty_installer-oasis32-exe`)
+# Legacy Self-Extracting DOS Installer (`_legacy_itty_installer-oasis32-exe`)
 # -----------------------------------------------------------------------------
-set(OASIS32_UNPACK_EXE
-    "${OASIS32_DIR}/build/disks/dos/install/unpack/unpack.oasis32-exe"
+set(OASIS32_LEGACY_UNPACK_EXE
+    "${OASIS32_DIR}/build/disks/dos/install/unpack/_legacy_unpack.oasis32-exe"
     CACHE FILEPATH
-    "Path to Oasis32 unpack.oasis32-exe for self-extracting installer"
+    "Path to Oasis32 _legacy_unpack.oasis32-exe for legacy self-extracting installer"
 )
 
 if (NOT Python3_EXECUTABLE)
@@ -214,12 +213,96 @@ file(GLOB ITTY_OASIS32_TESTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_LIST_DIR}/ittytests/*.ittytest"
 )
 
-set(_itty_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/itty_installer_stage")
-set(_itty_pack_out  "${CMAKE_CURRENT_BINARY_DIR}/itty_install_files.oasis32-pack")
-set(_itty_sfx_out   "${CMAKE_CURRENT_BINARY_DIR}/itty_installer.oasis32-exe")
-set(_itty_stage_py  "${CMAKE_CURRENT_BINARY_DIR}/stage_itty_installer.py")
+set(_legacy_itty_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/_legacy_itty_installer_stage")
+set(_legacy_itty_pack_out  "${CMAKE_CURRENT_BINARY_DIR}/_legacy_itty_install_files.oasis32-pack")
+set(_legacy_itty_sfx_out   "${CMAKE_CURRENT_BINARY_DIR}/_legacy_itty_installer.oasis32-exe")
+set(_legacy_itty_stage_py  "${CMAKE_CURRENT_BINARY_DIR}/stage_legacy_itty_installer.py")
 
-file(WRITE "${_itty_stage_py}"
+file(WRITE "${_legacy_itty_stage_py}"
+"import os, shutil, sys\n"
+"stage, ittyc_exe, vm_stub_exe, ittytest_exe, build_dir, tests_dir_a, tests_dir_b, help_dir_a, help_dir_b = sys.argv[1:10]\n"
+"imods = sys.argv[10:]\n"
+"if os.path.exists(stage):\n"
+"    shutil.rmtree(stage)\n"
+"for sub in ('bin', 'lib/itty', 'lib/itty/tests', 'lib/helpfiles'):\n"
+"    os.makedirs(os.path.join(stage, sub), exist_ok=True)\n"
+"def copy_lf(src, dst):\n"
+"    with open(src, 'rb') as f:\n"
+"        data = f.read().replace(b'\\r\\n', b'\\n')\n"
+"    with open(dst, 'wb') as f:\n"
+"        f.write(data)\n"
+"shutil.copyfile(ittyc_exe, os.path.join(stage, 'bin', 'ittyc'))\n"
+"shutil.copyfile(vm_stub_exe, os.path.join(stage, 'lib', 'itty', 'vm_stub.bin'))\n"
+"for m in imods:\n"
+"    dst_name = m[8:] if m.startswith('_legacy_') else m\n"
+"    shutil.copyfile(os.path.join(build_dir, m), os.path.join(stage, 'lib', 'itty', dst_name))\n"
+"shutil.copyfile(ittytest_exe, os.path.join(stage, 'lib', 'itty', 'ittytest'))\n"
+"for tdir in (tests_dir_a, tests_dir_b):\n"
+"    if os.path.isdir(tdir):\n"
+"        for name in sorted(os.listdir(tdir)):\n"
+"            if name.endswith('.ittytest'):\n"
+"                copy_lf(os.path.join(tdir, name), os.path.join(stage, 'lib', 'itty', 'tests', name))\n"
+"for hdir in (help_dir_a, help_dir_b):\n"
+"    for name in sorted(os.listdir(hdir)):\n"
+"        if name.endswith('.txt'):\n"
+"            copy_lf(os.path.join(hdir, name), os.path.join(stage, 'lib', 'helpfiles', name))\n"
+)
+
+add_custom_command(
+    OUTPUT "${_legacy_itty_sfx_out}" "${_legacy_itty_pack_out}"
+    COMMAND ${Python3_EXECUTABLE} "${_legacy_itty_stage_py}"
+        "${_legacy_itty_stage_dir}"
+        "$<TARGET_FILE_DIR:_legacy_ittyc-oasis32-exe>/_legacy_ittyc.oasis32-exe"
+        "$<TARGET_FILE_DIR:_legacy_itty_vm_stub-oasis32-exe>/_legacy_itty_vm_stub.oasis32-exe"
+        "$<TARGET_FILE_DIR:_legacy_ittytest-oasis32-exe>/_legacy_ittytest.oasis32-exe"
+        "${CMAKE_CURRENT_BINARY_DIR}"
+        "${CMAKE_CURRENT_LIST_DIR}/../ittytests"
+        "${CMAKE_CURRENT_LIST_DIR}/ittytests"
+        "${CMAKE_CURRENT_LIST_DIR}/../helpfiles"
+        "${CMAKE_CURRENT_LIST_DIR}/helpfiles"
+        _legacy_time.imod _legacy_file.imod _legacy_dos.imod _legacy_video.imod _legacy_input.imod _legacy_misc.imod _legacy_draw.imod _legacy_rand.imod
+    COMMAND ${Python3_EXECUTABLE} "${OASIS32_DIR}/tools/oasis32_pack.py"
+        -r "${_legacy_itty_stage_dir}" "${_legacy_itty_pack_out}"
+    COMMAND ${Python3_EXECUTABLE} -c
+        "import sys; open(sys.argv[3],'wb').write(open(sys.argv[1],'rb').read()+open(sys.argv[2],'rb').read())"
+        "${OASIS32_LEGACY_UNPACK_EXE}" "${_legacy_itty_pack_out}" "${_legacy_itty_sfx_out}"
+    DEPENDS
+        _legacy_ittyc-oasis32-exe
+        _legacy_itty_vm_stub-oasis32-exe
+        _legacy_ittytest-oasis32-exe
+        ${_LEGACY_ITTY_IMOD_TARGETS}
+        "${_legacy_itty_stage_py}"
+        "${OASIS32_LEGACY_UNPACK_EXE}"
+        "${OASIS32_DIR}/tools/oasis32_pack.py"
+        "${OASIS32_DIR}/tools/pack_core.py"
+        ${ITTY_PORTABLE_TESTS}
+        ${ITTY_OASIS32_TESTS}
+        ${ITTY_PORTABLE_HELPFILES}
+        ${ITTY_OASIS32_HELPFILES}
+    COMMENT "Packing _legacy_itty_install_files.oasis32-pack and building self-extracting _legacy_itty_installer.oasis32-exe"
+    VERBATIM
+)
+
+add_custom_target(_legacy_itty_installer-oasis32-exe ALL
+    DEPENDS "${_legacy_itty_sfx_out}"
+)
+
+# -----------------------------------------------------------------------------
+# Midway Self-Extracting DOS Installer (`itty_installer-oasis32-exe`)
+# -----------------------------------------------------------------------------
+if (OASIS32_HAS_MIDWAY)
+    set(OASIS32_UNPACK_EXE
+        "${OASIS32_DIR}/build/disks/dos/install/unpack/unpack.oasis32-exe"
+        CACHE FILEPATH
+        "Path to Oasis32 unpack.oasis32-exe for self-extracting installer"
+    )
+
+    set(_itty_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/itty_installer_stage")
+    set(_itty_pack_out  "${CMAKE_CURRENT_BINARY_DIR}/itty_install_files.oasis32-pack")
+    set(_itty_sfx_out   "${CMAKE_CURRENT_BINARY_DIR}/itty_installer.oasis32-exe")
+    set(_itty_stage_py  "${CMAKE_CURRENT_BINARY_DIR}/stage_itty_installer.py")
+
+    file(WRITE "${_itty_stage_py}"
 "import os, shutil, sys\n"
 "stage, ittyc_exe, vm_stub_exe, ittytest_exe, build_dir, tests_dir_a, tests_dir_b, help_dir_a, help_dir_b = sys.argv[1:10]\n"
 "imods = sys.argv[10:]\n"
@@ -246,128 +329,44 @@ file(WRITE "${_itty_stage_py}"
 "    for name in sorted(os.listdir(hdir)):\n"
 "        if name.endswith('.txt'):\n"
 "            copy_lf(os.path.join(hdir, name), os.path.join(stage, 'lib', 'helpfiles', name))\n"
-)
-
-add_custom_command(
-    OUTPUT "${_itty_sfx_out}" "${_itty_pack_out}"
-    COMMAND ${Python3_EXECUTABLE} "${_itty_stage_py}"
-        "${_itty_stage_dir}"
-        "$<TARGET_FILE_DIR:ittyc-oasis32-exe>/ittyc.oasis32-exe"
-        "$<TARGET_FILE_DIR:itty_vm_stub-oasis32-exe>/itty_vm_stub.oasis32-exe"
-        "$<TARGET_FILE_DIR:ittytest-oasis32-exe>/ittytest.oasis32-exe"
-        "${CMAKE_CURRENT_BINARY_DIR}"
-        "${CMAKE_CURRENT_LIST_DIR}/../ittytests"
-        "${CMAKE_CURRENT_LIST_DIR}/ittytests"
-        "${CMAKE_CURRENT_LIST_DIR}/../helpfiles"
-        "${CMAKE_CURRENT_LIST_DIR}/helpfiles"
-        time.imod file.imod dos.imod video.imod input.imod misc.imod draw.imod rand.imod
-    COMMAND ${Python3_EXECUTABLE} "${OASIS32_DIR}/tools/oasis32_pack.py"
-        -r "${_itty_stage_dir}" "${_itty_pack_out}"
-    COMMAND ${Python3_EXECUTABLE} -c
-        "import sys; open(sys.argv[3],'wb').write(open(sys.argv[1],'rb').read()+open(sys.argv[2],'rb').read())"
-        "${OASIS32_UNPACK_EXE}" "${_itty_pack_out}" "${_itty_sfx_out}"
-    DEPENDS
-        ittyc-oasis32-exe
-        itty_vm_stub-oasis32-exe
-        ittytest-oasis32-exe
-        ${ITTY_IMOD_TARGETS}
-        "${_itty_stage_py}"
-        "${OASIS32_UNPACK_EXE}"
-        "${OASIS32_DIR}/tools/oasis32_pack.py"
-        "${OASIS32_DIR}/tools/pack_core.py"
-        ${ITTY_PORTABLE_TESTS}
-        ${ITTY_OASIS32_TESTS}
-        ${ITTY_PORTABLE_HELPFILES}
-        ${ITTY_OASIS32_HELPFILES}
-    COMMENT "Packing itty_install_files.oasis32-pack and building self-extracting itty_installer.oasis32-exe"
-    VERBATIM
-)
-
-add_custom_target(itty_installer-oasis32-exe ALL
-    DEPENDS "${_itty_sfx_out}"
-)
-
-# -----------------------------------------------------------------------------
-# Coexisting Midway Self-Extracting DOS Installer (`mw_itty_installer-oasis32-exe`)
-# -----------------------------------------------------------------------------
-if (OASIS32_HAS_MIDWAY)
-    set(OASIS32_MW_UNPACK_EXE
-        "${OASIS32_DIR}/build/disks/dos/install/unpack/mw_unpack.oasis32-exe"
-        CACHE FILEPATH
-        "Path to Oasis32 mw_unpack.oasis32-exe for Midway self-extracting installer"
-    )
-
-    set(_mw_itty_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_installer_stage")
-    set(_mw_itty_pack_out  "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_install_files.oasis32-pack")
-    set(_mw_itty_sfx_out   "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_installer.oasis32-exe")
-    set(_mw_itty_stage_py  "${CMAKE_CURRENT_BINARY_DIR}/stage_mw_itty_installer.py")
-
-    file(WRITE "${_mw_itty_stage_py}"
-"import os, shutil, sys\n"
-"stage, ittyc_exe, vm_stub_exe, ittytest_exe, build_dir, tests_dir_a, tests_dir_b, help_dir_a, help_dir_b = sys.argv[1:10]\n"
-"imods = sys.argv[10:]\n"
-"if os.path.exists(stage):\n"
-"    shutil.rmtree(stage)\n"
-"for sub in ('bin', 'lib/itty', 'lib/itty/tests', 'lib/helpfiles'):\n"
-"    os.makedirs(os.path.join(stage, sub), exist_ok=True)\n"
-"def copy_lf(src, dst):\n"
-"    with open(src, 'rb') as f:\n"
-"        data = f.read().replace(b'\\r\\n', b'\\n')\n"
-"    with open(dst, 'wb') as f:\n"
-"        f.write(data)\n"
-"shutil.copyfile(ittyc_exe, os.path.join(stage, 'bin', 'ittyc'))\n"
-"shutil.copyfile(vm_stub_exe, os.path.join(stage, 'lib', 'itty', 'vm_stub.bin'))\n"
-"for m in imods:\n"
-"    dst_name = m[3:] if m.startswith('mw_') else m\n"
-"    shutil.copyfile(os.path.join(build_dir, m), os.path.join(stage, 'lib', 'itty', dst_name))\n"
-"shutil.copyfile(ittytest_exe, os.path.join(stage, 'lib', 'itty', 'ittytest'))\n"
-"for tdir in (tests_dir_a, tests_dir_b):\n"
-"    if os.path.isdir(tdir):\n"
-"        for name in sorted(os.listdir(tdir)):\n"
-"            if name.endswith('.ittytest'):\n"
-"                copy_lf(os.path.join(tdir, name), os.path.join(stage, 'lib', 'itty', 'tests', name))\n"
-"for hdir in (help_dir_a, help_dir_b):\n"
-"    for name in sorted(os.listdir(hdir)):\n"
-"        if name.endswith('.txt'):\n"
-"            copy_lf(os.path.join(hdir, name), os.path.join(stage, 'lib', 'helpfiles', name))\n"
     )
 
     add_custom_command(
-        OUTPUT "${_mw_itty_sfx_out}" "${_mw_itty_pack_out}"
-        COMMAND ${Python3_EXECUTABLE} "${_mw_itty_stage_py}"
-            "${_mw_itty_stage_dir}"
-            "${CMAKE_CURRENT_BINARY_DIR}/mw_ittyc.oasis32-exe"
-            "${CMAKE_CURRENT_BINARY_DIR}/mw_itty_vm_stub.oasis32-exe"
-            "${CMAKE_CURRENT_BINARY_DIR}/mw_ittytest.oasis32-exe"
+        OUTPUT "${_itty_sfx_out}" "${_itty_pack_out}"
+        COMMAND ${Python3_EXECUTABLE} "${_itty_stage_py}"
+            "${_itty_stage_dir}"
+            "${CMAKE_CURRENT_BINARY_DIR}/ittyc.oasis32-exe"
+            "${CMAKE_CURRENT_BINARY_DIR}/itty_vm_stub.oasis32-exe"
+            "${CMAKE_CURRENT_BINARY_DIR}/ittytest.oasis32-exe"
             "${CMAKE_CURRENT_BINARY_DIR}"
             "${CMAKE_CURRENT_LIST_DIR}/../ittytests"
             "${CMAKE_CURRENT_LIST_DIR}/ittytests"
             "${CMAKE_CURRENT_LIST_DIR}/../helpfiles"
             "${CMAKE_CURRENT_LIST_DIR}/helpfiles"
-            mw_time.imod mw_file.imod mw_dos.imod mw_video.imod mw_input.imod mw_misc.imod mw_draw.imod mw_rand.imod
+            time.imod file.imod dos.imod video.imod input.imod misc.imod draw.imod rand.imod
         COMMAND ${Python3_EXECUTABLE} "${OASIS32_DIR}/tools/oasis32_pack.py"
-            -r "${_mw_itty_stage_dir}" "${_mw_itty_pack_out}"
+            -r "${_itty_stage_dir}" "${_itty_pack_out}"
         COMMAND ${Python3_EXECUTABLE} -c
             "import sys; open(sys.argv[3],'wb').write(open(sys.argv[1],'rb').read()+open(sys.argv[2],'rb').read())"
-            "${OASIS32_MW_UNPACK_EXE}" "${_mw_itty_pack_out}" "${_mw_itty_sfx_out}"
+            "${OASIS32_UNPACK_EXE}" "${_itty_pack_out}" "${_itty_sfx_out}"
         DEPENDS
-            mw_ittyc-oasis32-exe
-            mw_itty_vm_stub-oasis32-exe
-            mw_ittytest-oasis32-exe
-            ${MW_ITTY_IMOD_TARGETS}
-            "${_mw_itty_stage_py}"
-            "${OASIS32_MW_UNPACK_EXE}"
+            ittyc-oasis32-exe
+            itty_vm_stub-oasis32-exe
+            ittytest-oasis32-exe
+            ${ITTY_IMOD_TARGETS}
+            "${_itty_stage_py}"
+            "${OASIS32_UNPACK_EXE}"
             "${OASIS32_DIR}/tools/oasis32_pack.py"
             "${OASIS32_DIR}/tools/pack_core.py"
             ${ITTY_PORTABLE_TESTS}
             ${ITTY_OASIS32_TESTS}
             ${ITTY_PORTABLE_HELPFILES}
             ${ITTY_OASIS32_HELPFILES}
-        COMMENT "Packing mw_itty_install_files.oasis32-pack and building self-extracting mw_itty_installer.oasis32-exe"
+        COMMENT "Packing itty_install_files.oasis32-pack and building self-extracting itty_installer.oasis32-exe"
         VERBATIM
     )
 
-    add_custom_target(mw_itty_installer-oasis32-exe ALL
-        DEPENDS "${_mw_itty_sfx_out}"
+    add_custom_target(itty_installer-oasis32-exe ALL
+        DEPENDS "${_itty_sfx_out}"
     )
 endif()

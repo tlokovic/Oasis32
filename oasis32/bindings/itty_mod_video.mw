@@ -988,4 +988,4 @@ imod @at 0 @align 4 {
     @align 16
 }
 
-@output "mw_video.imod" imod
+@output "video.imod" imod

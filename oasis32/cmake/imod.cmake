@@ -102,7 +102,7 @@ endfunction()
 #   itty_add_midway_imod(<name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #
 # Produces:
-#   - Target `mw_<name>-imod` emitting `${CMAKE_CURRENT_BINARY_DIR}/mw_<name>.imod`
+#   - Target `<name>-imod` emitting `${CMAKE_CURRENT_BINARY_DIR}/<name>.imod`
 #     and verifying the `"IMOD"` header & alignment via `verify_imod.py --raw`.
 # =============================================================================
 function(itty_add_midway_imod NAME ENTRY_MW)
@@ -114,10 +114,10 @@ function(itty_add_midway_imod NAME ENTRY_MW)
 
     get_filename_component(_entry_abs "${ENTRY_MW}" ABSOLUTE
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-    set(_imod_name   "mw_${NAME}.imod")
+    set(_imod_name   "${NAME}.imod")
     set(_out_imod    "${CMAKE_CURRENT_BINARY_DIR}/${_imod_name}")
     set(_out_dep     "${_out_imod}.d")
-    set(_target_name "mw_${NAME}-imod")
+    set(_target_name "${NAME}-imod")
 
     set(_inc_flags
         -I "${OASIS32_ROOT}/include/midway"

@@ -439,4 +439,4 @@ imod @at 0 @align 4 {
     @align 16
 }
 
-@output "mw_rand.imod" imod
+@output "rand.imod" imod

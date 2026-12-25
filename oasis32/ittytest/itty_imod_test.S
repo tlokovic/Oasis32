@@ -23,7 +23,7 @@
 .section .rodata.test_imod_bin, "a", @progbits
 .balign 16
 _test_imod_bin_start:
-    .incbin "test_imod.imod"
+    .incbin "_legacy_test_imod.imod"
 _test_imod_bin_end:
 
 /* Helper: build a 1-module ITBC blob at `imod_test_blob` with bytecode at
