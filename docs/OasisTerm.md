@@ -1,6 +1,6 @@
 # Oasis32 Serial Console (`tools/oasis_term.py`)
 
-`tools/oasis_term.py` is a host-side CP437 desktop serial terminal and OAXF v1 transfer companion for Oasis32. It provides an interactive serial console, automatic USB-serial reconnection, drag-and-drop file sending, auto-detected file receiving, and a localhost TCP proxy so CMake `send_*` targets and `tools/oaxf_send.py` can transmit without closing the terminal.
+`tools/oasis_term.py` is a host-side CP437 desktop serial terminal and OAXF v1 transfer companion for Oasis32. It provides an interactive serial console, automatic USB-serial reconnection, an integrated CMake Build Targets panel (with one-click build-and-send), drag-and-drop file sending, auto-detected file receiving, and a localhost TCP proxy so standalone `tools/oaxf_send.py` invocations can transmit without closing the terminal.
 
 <img src="../images/oasis_term_screenshot.jpg" title="OasisTerm screenshot">
 
@@ -73,12 +73,21 @@ The bottom status bar displays:
 3. Clicking **Save** writes the buffer to the chosen path (immediately if already buffered, or automatically upon completion if still streaming). Clicking **Cancel** discards the buffer and sends `OAXF_CTRL_CANCEL` (`0x18`) if still receiving so Oasis32 aborts immediately.
 4. While a received file is buffered and waiting to be saved (`Waiting to Save`), normal terminal output continues to display, and any second incoming OAXF Start Packet is rejected with `OAXF_CTRL_CANCEL` (`0x18`).
 
-## CMake `send_*` & `oaxf_send.py` Coexistence (TCP Proxy)
+## CMake Build Targets Panel & `oaxf_send.py` TCP Proxy
 
-When `oasis_term.py` is running with the proxy enabled (default `127.0.0.1:15668`), `tools/oaxf_send.py`—and therefore all CMake `send_*` targets—automatically delegate transfers through `oasis_term.py`:
+### Integrated Build Targets Panel
+
+When launched inside the Oasis32 repository (and optional sibling `itty/oasis32`), `oasis_term.py` passively watches CMake File API (`codemodel-v2`) replies and populates the left-hand **Build Targets** panel with two groups:
+
+- **`Build & Send (N)`:** Every target whose resolved output is a sendable Oasis32 image (`.oasis32-boot` or `.oasis32-exe`, excluding `*_kernel.oasis32-boot` intermediates). Clicking a target builds it via `cmake --build` and, on success, transmits the resolved output file directly over `oasis_term.py`'s open serial connection (if disconnected or busy, the build still completes and a notice is logged).
+- **`All Targets (N)`:** Every configured CMake target (build only).
+
+### Standalone `oaxf_send.py` Coexistence (TCP Proxy)
+
+When `oasis_term.py` is running with the proxy enabled (default `127.0.0.1:15668`), CLI invocations of `tools/oaxf_send.py` automatically delegate transfers through `oasis_term.py`:
 
 - `oaxf_send.py` connects to `127.0.0.1:15668` (150 ms connect timeout), sends the file path and chunk size as NDJSON, and streams retry notices and completion status back to the caller's stdout/stderr.
-- The transfer runs over `oasis_term.py`'s already-open serial handle, so you never have to close or disconnect the terminal before running a CMake `send_*` target, and Oasis32's post-boot serial output appears immediately afterward.
+- The transfer runs over `oasis_term.py`'s already-open serial handle, so you never have to close or disconnect the terminal before running `oaxf_send.py`, and Oasis32's post-boot serial output appears immediately afterward.
 - If `oasis_term.py` is not running—or is manually disconnected—`oaxf_send.py` falls back transparently to opening the serial port directly.
 - Pass `--direct` (or an explicit `--port` / non-default `--baud`) to `oaxf_send.py` to bypass the proxy explicitly.
 
@@ -95,4 +104,4 @@ This runs the in-memory mock-serial unit tests for `tools/oaxf_core.py`, `tools/
 - [`docs/helpfiles/oaxf-protocol.txt`](helpfiles/oaxf-protocol.txt) — OAXF v1 wire protocol specification
 - [`docs/helpfiles/dl.txt`](helpfiles/dl.txt), [`docs/helpfiles/ul.txt`](helpfiles/ul.txt) — DOS file transfer commands
 - [`docs/helpfiles/serialterm.txt`](helpfiles/serialterm.txt) — Oasis32 fullscreen serial terminal
-- [`docs/Building.md`](Building.md) — Host build and CMake `send_*` workflow
+- [`docs/Building.md`](Building.md) — Host build and CMake/CLI workflow

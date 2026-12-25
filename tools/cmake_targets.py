@@ -21,6 +21,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 
+SENDABLE_OUTPUT_EXTS = (".oasis32-boot", ".oasis32-exe")
+EXCLUDED_OUTPUT_SUFFIXES = ("_kernel.oasis32-boot",)
+
+
 @dataclass(frozen=True)
 class CmakeRepo:
     """A discovered CMake project and its conventional build directory."""
@@ -37,10 +41,11 @@ class CmakeTarget:
     repo: CmakeRepo
     name: str
     target_type: str
+    send_output: str | None = None
 
     @property
-    def is_send(self) -> bool:
-        return self.name.startswith("send_")
+    def is_sendable(self) -> bool:
+        return self.send_output is not None
 
     def format_label(self) -> str:
         if self.target_type:
@@ -249,6 +254,94 @@ def _format_target_type(raw_type: object) -> str:
     return raw_type.strip().lower().replace("_", " ")
 
 
+def _is_sendable_filename(path: str) -> bool:
+    lower = os.path.basename(path).lower()
+    if not any(lower.endswith(ext) for ext in SENDABLE_OUTPUT_EXTS):
+        return False
+    return not any(lower.endswith(sfx) for sfx in EXCLUDED_OUTPUT_SUFFIXES)
+
+
+def _resolve_utility_send_output(repo: CmakeRepo, t_data: dict[str, object]) -> str | None:
+    """Extract a sendable generated output from a UTILITY target's File API sources.
+
+    With Ninja (and Visual Studio/Xcode) generators, CMake File API lists
+    `add_custom_command(OUTPUT ...)` entries in `sources[]` with a `.rule`
+    suffix (e.g. `build/disks/dos/dos.oasis32-boot.rule`); strip `.rule` when
+    present so both `.rule` and bare output paths are handled.
+    """
+    sources = t_data.get("sources")
+    if not isinstance(sources, list):
+        return None
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        if not src.get("isGenerated"):
+            continue
+        raw_path = src.get("path")
+        if not isinstance(raw_path, str) or not raw_path:
+            continue
+        if raw_path.lower().endswith(".rule"):
+            raw_path = raw_path[:-5]
+        abs_path = os.path.normpath(
+            raw_path if os.path.isabs(raw_path) else os.path.join(repo.source_dir, raw_path)
+        )
+        if _is_sendable_filename(abs_path):
+            return abs_path
+    return None
+
+
+def _resolve_executable_send_output(
+    repo: CmakeRepo,
+    name: str,
+    t_data: dict[str, object],
+    claimed_outputs: set[str],
+) -> str | None:
+    """Resolve legacy gas/ld EXECUTABLE POST_BUILD output via target name & build dir."""
+    if name.endswith("-oasis32-boot"):
+        base = name[: -len("-oasis32-boot")]
+        ext = ".oasis32-boot"
+    elif name.endswith("-oasis32-exe"):
+        base = name[: -len("-oasis32-exe")]
+        ext = ".oasis32-exe"
+    else:
+        return None
+    if not base:
+        return None
+
+    out_dir: str | None = None
+    artifacts = t_data.get("artifacts")
+    if isinstance(artifacts, list):
+        for art in artifacts:
+            if not isinstance(art, dict):
+                continue
+            art_path = art.get("path")
+            if isinstance(art_path, str) and art_path:
+                abs_art = os.path.normpath(
+                    art_path if os.path.isabs(art_path) else os.path.join(repo.build_dir, art_path)
+                )
+                out_dir = os.path.dirname(abs_art)
+                break
+
+    if out_dir is None:
+        paths = t_data.get("paths")
+        if isinstance(paths, dict):
+            build_rel = paths.get("build")
+            if isinstance(build_rel, str) and build_rel:
+                out_dir = os.path.normpath(
+                    build_rel if os.path.isabs(build_rel) else os.path.join(repo.build_dir, build_rel)
+                )
+
+    if not out_dir:
+        return None
+
+    candidate = os.path.normpath(os.path.join(out_dir, f"{base}{ext}"))
+    if not _is_sendable_filename(candidate):
+        return None
+    if os.path.normcase(candidate) in claimed_outputs:
+        return None
+    return candidate
+
+
 def read_targets_from_reply(
     repo: CmakeRepo,
     index_filename: str | None = None,
@@ -309,7 +402,7 @@ def read_targets_from_reply(
         return []
 
     seen: set[str] = set()
-    targets: list[CmakeTarget] = []
+    parsed_entries: list[tuple[str, str, dict[str, object]]] = []
     for entry in raw_targets:
         if not isinstance(entry, dict):
             continue
@@ -318,18 +411,53 @@ def read_targets_from_reply(
             continue
         seen.add(name)
 
-        target_type = ""
+        t_data: dict[str, object] = {}
+        raw_type = ""
         target_file = entry.get("jsonFile")
         if isinstance(target_file, str) and target_file:
             t_path = os.path.join(reply_dir, target_file)
             try:
                 with open(t_path, "r", encoding="utf-8") as f:
-                    t_data = json.load(f)
-                target_type = _format_target_type(t_data.get("type"))
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    t_data = loaded
+                    rt = loaded.get("type")
+                    if isinstance(rt, str):
+                        raw_type = rt.strip().upper()
             except (OSError, json.JSONDecodeError):
                 return None
 
-        targets.append(CmakeTarget(repo=repo, name=name, target_type=target_type))
+        parsed_entries.append((name, raw_type, t_data))
+
+    # Resolve UTILITY targets first so bundle targets claim their output paths
+    # (preventing KERNEL_ONLY EXECUTABLE targets like `dos-oasis32-boot` from
+    # aliasing the bundle's `<base>.oasis32-boot` output).
+    utility_outputs: dict[str, str | None] = {}
+    claimed_outputs: set[str] = set()
+    for name, raw_type, t_data in parsed_entries:
+        if raw_type == "UTILITY":
+            out_path = _resolve_utility_send_output(repo, t_data)
+            utility_outputs[name] = out_path
+            if out_path is not None:
+                claimed_outputs.add(os.path.normcase(out_path))
+
+    targets: list[CmakeTarget] = []
+    for name, raw_type, t_data in parsed_entries:
+        if raw_type == "UTILITY":
+            send_output = utility_outputs.get(name)
+        elif raw_type == "EXECUTABLE":
+            send_output = _resolve_executable_send_output(repo, name, t_data, claimed_outputs)
+        else:
+            send_output = None
+
+        targets.append(
+            CmakeTarget(
+                repo=repo,
+                name=name,
+                target_type=_format_target_type(raw_type),
+                send_output=send_output,
+            )
+        )
 
     targets.sort(key=lambda t: t.name.lower())
     return targets

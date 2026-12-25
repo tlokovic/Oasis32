@@ -23,8 +23,11 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 Reorganize the Oasis32 repository into a Midway-idiomatic layout while keeping
 the legacy `gas`/`ld` build temporarily intact alongside Midway until retirement.
 
-- [ ] **Remove `send_` CMake targets and teach `oasis_term` to resolve CMake target outputs:**
-  - Remove `send_*` CMake targets and teach `oasis_term` how to determine the output file of a normal CMake build rule so it can transmit the output directly. (This cleanup will simplify the upcoming CMake reorganization.)
+- [x] **"Remove `send_` CMake targets and teach `oasis_term` to resolve CMake target outputs":**
+  - Remove `send_*` CMake targets from `cmake/oasis32.cmake`, `cmake/midway.cmake`, and sibling `../itty/oasis32/CMakeLists.txt` (keeping `OasisProxyServer` in `oasis_term.py` for standalone CLI `tools/oaxf_send.py`).
+  - Teach `tools/cmake_targets.py` to resolve sendable `.oasis32-boot` / `.oasis32-exe` outputs (excluding `*_kernel.oasis32-boot`) via CMake File API `codemodel-v2` inspection (generated `sources` for `UTILITY` targets; `<build_dir>/<paths.build>/<base>.<ext>` convention for legacy `gas`/`ld` `EXECUTABLE` targets, yielding to any `UTILITY` bundle claiming the same output path).
+  - Update `tools/oasis_term.py` Build Targets panel to two groups — `Build & Send (N)` (builds target, then sends resolved output directly via `SerialWorker.request_send_file`, building anyway and logging a notice if disconnected/busy) and `All Targets (N)` (build only).
+  - Update `tools/test_oasis_term.py` and host docs (`docs/Building.md`, `docs/OasisTerm.md`, `README.md`).
 - [ ] **Midway-idiomatic Oasis32 repository layout (moving both `gas`/`ld` `.h`/`.S` and Midway `.mw` versions together; to be staged and refined):**
   - Reorganize Oasis32 around subsystem `public/` vs. `private/` boundaries
     (enforced strictly by `-I`, with `/lib/` on Oasis32 packaged from

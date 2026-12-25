@@ -25,7 +25,7 @@ Oasis32 comes with a complete [on-system ASCII reference manual](docs/helpfiles/
 * **Classic Removable-Disk Boot Model:** No built-in OS—insert an SD card with a bootable image to launch standalone demos, utilities, games, or an OS directly.
 * **`OasisFS` & `Oasis32 DOS`:** Custom hierarchical filesystem (`lib/oafs`) paired with a split-pane resident DOS shell (`disks/dos`), file/disk utilities, fullscreen text editor (`ed`), live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
 * **Fullscreen Text Editor (`ed`):** Interactive 80×60 editor (`disks/dos/install/ed`, [`help ed`](docs/helpfiles/ed.txt)), featuring selection, copy/cut/paste, text search, batched multiple undo/redo, command bar with history, and `--readonly` mode (which also powers `help`).
-* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards via CMake `send_*` targets, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`tools/oasis_term.py`](docs/OasisTerm.md)) with auto-reconnect, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so CMake `send_*` targets coexist seamlessly with an open terminal.
+* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`tools/oasis_term.py`](docs/OasisTerm.md)) with auto-reconnect, one-click CMake **Build & Send**, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so standalone `tools/oaxf_send.py` invocations coexist seamlessly with an open terminal.
 * **Built-In Automated Testing:** On-device two-tier test suite ([`disks/test_suite`](disks/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS` integration tests, plus host-side Python unit tests for `oaxf_core` and `oasis_term`.
 
 ## Video Capabilities
@@ -49,7 +49,7 @@ Currently all Oasis32 programs (and the BIOS itself) are cross-assembled from a 
 * **CMake** (3.20+) and **Ninja**
 * **`picotool`** (for converting `oasis32_bios.elf` into a flashable `.uf2` image)
 * **Python 3** (with stdlib `tkinter`; used by build/packaging scripts in `cmake/` and the desktop serial console `tools/oasis_term.py`)
-* **`pyserial`** (required for `tools/oasis_term.py`, `tools/oaxf_*.py`, and CMake `send_*` upload targets; install with `pip install pyserial`)
+* **`pyserial`** (required for `tools/oasis_term.py` and `tools/oaxf_*.py`; install with `pip install pyserial`)
 * **`tkinterdnd2`** *(optional)* — enables drag-and-drop file sending in `tools/oasis_term.py` (install with `pip install tkinterdnd2`; right-click **Send file...** works without it)
 
 The easiest way to get the compiler, CMake, Ninja, and `picotool` is to install the **Raspberry Pi Pico extension** in VS Code or Antigravity IDE—it installs those tools automatically under `~/.pico-sdk/`, where `cmake/riscv32_toolchain.cmake` and `cmake/oasis32.cmake` pick them up automatically. Because Oasis32 is baremetal RISC-V assembly, it does not actually link to the Pico SDK libraries, it just uses the toolchain.
@@ -94,7 +94,7 @@ Oasis32/
 
 ## Disk Images & Demo Programs
 
-Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (`send_<target>`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
+Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (using the **Build & Send** panel in `tools/oasis_term.py` or `tools/oaxf_send.py`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
 
 * **[disks/dos](disks/dos):** Oasis32 DOS — resident shell, `OasisFS` file manager, `dl`/`ul` OAXF serial file transfer, `ed` fullscreen text editor, `serialterm` serial terminal, `fontedit` 8×8 font editor, on-system `help` manual, and launcher for both DOS-hosted programs and standalone bootable disk images.
 * **[disks/test_suite](disks/test_suite):** Unified on-device test suite (Tier 1 hermetic RAM-only unit tests for `strings`, `path`, `glob`, `font`, `textbuf`, and `ed` UI/viewport libraries; Tier 2 disk, filesystem, and hardware integration tests).

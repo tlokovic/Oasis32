@@ -60,7 +60,7 @@ These helpers automatically:
 - Preprocess the linker script template with header dependency tracking.
 - Compile and link with the required flags, emitting `.elf`, `.map`, `.dis`, and `.size.txt` (with a console budget summary via `cmake/gen_size_report.py`).
 - Flatten the ELF via `objcopy -Obinary` into `.oasis32-boot` or `.oasis32-exe` and stamp the IEEE 802.3 CRC-32 at header offset `0x10` via `cmake/patch_image_crc.py`.
-- Create CMake targets `<prog>-oasis32-boot` / `<prog>-oasis32-exe` and `send_<prog>-oasis32-boot` / `send_<prog>-oasis32-exe` to transmit the image over serial via `tools/oaxf_send.py`.
+- Create CMake targets `<prog>-oasis32-boot` / `<prog>-oasis32-exe` (which `tools/oasis_term.py` can build and transmit directly over serial via OAXF, or you can send from the CLI via `tools/oaxf_send.py`).
 
 ### Option B: Standalone Manual CLI Workflow (Boot Image)
 
@@ -99,12 +99,10 @@ Oasis32 DOS (`disks/dos/CMakeLists.txt`) uses `oasis32_add_install_bundle(...)` 
 Host-side Python CLI tools live in `tools/` and require Python 3 and `pyserial` (`pip install pyserial`). They speak the `OAXF` v1 protocol (`docs/helpfiles/oaxf-protocol.txt`) at `BIOS_SERIAL_BAUD` (`921,600` baud, read automatically from `include/abi/bios_abi.h`), 8N1, with no hardware or software flow control:
 
 - **`tools/oaxf_detect.py`**: Shared USB-serial port detector (CP2102N VID/PID, `$OASIS32_PORT`, or explicit `--port`). Run directly to print the detected port.
-- **`tools/oaxf_send.py`**: Sends a local file to Oasis32 over OAXF (for BIOS **Boot from serial**, BIOS **Write disk from serial**, or DOS `dl <path>`).
+- **`tools/oaxf_send.py`**: Sends a local file to Oasis32 over OAXF (for BIOS **Boot from serial**, BIOS **Write disk from serial**, or DOS `dl <path>`). Automatically delegates through a running `tools/oasis_term.py` instance via its loopback TCP proxy.
   ```sh
-  # Via CMake convenience target (builds + sends)
-  cmake --build build --target send_dos-oasis32-boot
-
-  # Or directly via the script
+  # Build with CMake, then send via oaxf_send.py (or click the target under "Build & Send" in oasis_term.py)
+  cmake --build build --target dos_bundle
   python3 tools/oaxf_send.py build/disks/dos/dos.oasis32-boot --port COM3
   ```
 - **`tools/oaxf_recv.py`**: Receives a file sent from Oasis32 DOS (`ul <path>`) over OAXF and writes the exact received payload to disk.
@@ -113,6 +111,6 @@ Host-side Python CLI tools live in `tools/` and require Python 3 and `pyserial` 
   ```
 
 ### Serial Troubleshooting
-- Close any open serial terminal emulator holding the port before running `oaxf_send.py`, `oaxf_recv.py`, or `send_<target>`.
+- Close any open serial terminal emulator holding the port before running `oaxf_send.py` or `oaxf_recv.py` directly (unless using `tools/oasis_term.py`, which proxies `oaxf_send.py` over its open connection).
 - Ensure no software flow control (XON/XOFF) or newline translation is enabled if using a separate terminal program.
 - In the BIOS boot menu, pressing **ESC** before the first byte arrives cancels back to the menu; in DOS `dl`, typing `cancel` cancels before transmission starts.

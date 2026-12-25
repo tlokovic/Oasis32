@@ -1175,7 +1175,8 @@ class OasisTermApp:
         self._repos: list[CmakeRepo] = discover_repos() if repos is None else list(repos)
         self._cmake_watcher = CmakeTargetWatcher(self._repos)
         self._build_panel_visible: bool = bool(self._repos)
-        self._tree_item_targets: dict[str, CmakeTarget] = {}
+        self._tree_item_targets: dict[str, tuple[CmakeTarget, bool]] = {}
+        self._pending_send_output: str | None = None
         self._send_group_open: bool = True
         self._all_group_open: bool = True
         self._build_runner = BuildRunner(
@@ -1557,12 +1558,12 @@ class OasisTermApp:
         self._target_tree.delete(*existing_roots)
         self._tree_item_targets.clear()
 
-        send_targets = [t for t in targets if t.is_send]
+        send_targets = [t for t in targets if t.is_sendable]
 
         send_root = self._target_tree.insert(
             "",
             tk.END,
-            text=f"Send Targets ({len(send_targets)})",
+            text=f"Build & Send ({len(send_targets)})",
             open=self._send_group_open,
             tags=("group",),
         )
@@ -1574,10 +1575,10 @@ class OasisTermApp:
                     text=target.format_label(),
                     tags=("target",),
                 )
-                self._tree_item_targets[iid] = target
+                self._tree_item_targets[iid] = (target, True)
         else:
             placeholder = (
-                "(no configured send targets)"
+                "(no sendable targets)"
                 if self._repos
                 else "(no CMake repos detected)"
             )
@@ -1600,7 +1601,7 @@ class OasisTermApp:
                     text=target.format_label(),
                     tags=("target",),
                 )
-                self._tree_item_targets[iid] = target
+                self._tree_item_targets[iid] = (target, False)
         else:
             placeholder = (
                 "(not configured — click Configure)"
@@ -1630,27 +1631,21 @@ class OasisTermApp:
         iid = self._target_tree.identify_row(event.y)
         if not iid:
             return
-        target = self._tree_item_targets.get(iid)
-        if target is None:
+        entry = self._tree_item_targets.get(iid)
+        if entry is None:
             return
-        self._run_target_build(target)
+        target, send_after_build = entry
+        self._run_target_build(target, send_after_build=send_after_build)
         self._root.after_idle(self._text.focus_set)
 
-    def _run_target_build(self, target: CmakeTarget) -> None:
+    def _run_target_build(
+        self,
+        target: CmakeTarget,
+        *,
+        send_after_build: bool = False,
+    ) -> None:
         if self._build_runner.is_running():
             self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
-            return
-        if target.is_send and self._proxy is None and not self._stats.manual_disconnect:
-            self._events.put(
-                (
-                    "build_out",
-                    (
-                        "[cmake: cannot run send target while OAXF proxy is disabled "
-                        "and serial port is open]",
-                        True,
-                    ),
-                )
-            )
             return
 
         argv, err = build_target_command(target)
@@ -1663,6 +1658,7 @@ class OasisTermApp:
             [(label, argv, target.repo.source_dir)],
             env_overrides=self._build_env_overrides(),
         ):
+            self._pending_send_output = target.send_output if send_after_build else None
             self._set_build_buttons_running(True)
 
     def _configure_repos(self) -> None:
@@ -1726,9 +1722,21 @@ class OasisTermApp:
         self._build_runner.cancel()
         self._root.after_idle(self._text.focus_set)
 
-    def _on_build_done(self, _ok: bool, _cancelled: bool) -> None:
+    def _on_build_done(self, ok: bool, cancelled: bool) -> None:
+        pending_send = self._pending_send_output
+        self._pending_send_output = None
         self._set_build_buttons_running(False)
         self._poll_cmake_targets(force=False)
+        if pending_send and ok and not cancelled:
+            if not os.path.isfile(pending_send):
+                self._events.put(
+                    (
+                        "notice",
+                        f"[oasis_term: build succeeded, but output file not found: {pending_send}]",
+                    )
+                )
+            else:
+                self._worker.request_send_file(pending_send)
 
     def _send_file_dialog(self) -> None:
         path = self._filedialog.askopenfilename(title="Send File via OAXF")

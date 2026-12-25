@@ -897,17 +897,23 @@ class TestCmakeTargets(unittest.TestCase):
     def _write_file_api_reply(
         build_dir: str,
         index_name: str,
-        targets: list[tuple[str, str]],
+        targets: list[tuple[str, str] | dict[str, object]],
     ) -> str:
         import json
 
         reply_dir = os.path.join(build_dir, ".cmake", "api", "v1", "reply")
         os.makedirs(reply_dir, exist_ok=True)
         cm_targets = []
-        for idx, (t_name, t_type) in enumerate(targets):
+        for idx, spec in enumerate(targets):
+            if isinstance(spec, dict):
+                t_payload = dict(spec)
+                t_name = str(t_payload["name"])
+            else:
+                t_name, t_type = spec
+                t_payload = {"name": t_name, "type": t_type}
             t_file = f"target-{t_name}-{idx}.json"
             with open(os.path.join(reply_dir, t_file), "w", encoding="utf-8") as f:
-                json.dump({"name": t_name, "type": t_type}, f)
+                json.dump(t_payload, f)
             cm_targets.append({"name": t_name, "id": f"{t_name}::@", "jsonFile": t_file})
 
         cm_file = "codemodel-v2-test.json"
@@ -1004,24 +1010,55 @@ class TestCmakeTargets(unittest.TestCase):
                 repo.build_dir,
                 "index-2026-01-01T00-00-01-0001.json",
                 [
-                    ("send_dos-oasis32-boot", "UTILITY"),
-                    ("dos-oasis32-boot", "EXECUTABLE"),
+                    {
+                        "name": "dos_bundle",
+                        "type": "UTILITY",
+                        "paths": {"build": "disks/dos", "source": "disks/dos"},
+                        "sources": [
+                            {"path": "build/disks/dos/CMakeFiles/dos_bundle", "isGenerated": True},
+                            {"path": "build/disks/dos/CMakeFiles/dos_bundle.rule", "isGenerated": True},
+                            {"path": "build/disks/dos/dos.oasis32-boot.rule", "isGenerated": True},
+                        ],
+                    },
+                    {
+                        "name": "dos-oasis32-boot",
+                        "type": "EXECUTABLE",
+                        "paths": {"build": "disks/dos", "source": "disks/dos"},
+                        "artifacts": [{"path": "disks/dos/dos.elf"}],
+                    },
+                    {
+                        "name": "hello_world-oasis32-boot",
+                        "type": "EXECUTABLE",
+                        "paths": {"build": "disks/hello_world", "source": "disks/hello_world"},
+                        "artifacts": [{"path": "disks/hello_world/hello_world.elf"}],
+                    },
                     ("oasis32_strings", "STATIC_LIBRARY"),
                 ],
             )
             changed, targets = watcher.poll()
             self.assertTrue(changed)
             self.assertEqual(
-                [(t.name, t.target_type, t.is_send) for t in targets],
+                [(t.name, t.target_type, t.is_sendable) for t in targets],
                 [
                     ("dos-oasis32-boot", "executable", False),
+                    ("dos_bundle", "utility", True),
+                    ("hello_world-oasis32-boot", "executable", True),
                     ("oasis32_strings", "static library", False),
-                    ("send_dos-oasis32-boot", "utility", True),
                 ],
             )
             self.assertEqual(
-                targets[2].format_label(),
-                "[Oasis32] send_dos-oasis32-boot (utility)",
+                targets[1].send_output,
+                os.path.normpath(os.path.join(repo.build_dir, "disks", "dos", "dos.oasis32-boot")),
+            )
+            self.assertEqual(
+                targets[2].send_output,
+                os.path.normpath(
+                    os.path.join(repo.build_dir, "disks", "hello_world", "hello_world.oasis32-boot")
+                ),
+            )
+            self.assertEqual(
+                targets[1].format_label(),
+                "[Oasis32] dos_bundle (utility)",
             )
 
             # Unchanged poll -> changed=False
@@ -1033,15 +1070,27 @@ class TestCmakeTargets(unittest.TestCase):
                 repo.build_dir,
                 "index-2026-01-01T00-00-02-0002.json",
                 [
-                    ("send_dos-oasis32-boot", "UTILITY"),
-                    ("send_new_app-oasis32-exe", "UTILITY"),
+                    {
+                        "name": "dos_bundle",
+                        "type": "UTILITY",
+                        "sources": [
+                            {"path": "build/disks/dos/dos.oasis32-boot", "isGenerated": True}
+                        ],
+                    },
+                    {
+                        "name": "mw_new_app-oasis32-exe",
+                        "type": "UTILITY",
+                        "sources": [
+                            {"path": "build/disks/new_app/mw_new_app.oasis32-exe", "isGenerated": True}
+                        ],
+                    },
                 ],
             )
             changed, targets = watcher.poll()
             self.assertTrue(changed)
             self.assertEqual(
                 [t.name for t in targets],
-                ["send_dos-oasis32-boot", "send_new_app-oasis32-exe"],
+                ["dos_bundle", "mw_new_app-oasis32-exe"],
             )
 
             # 4. Removing reply/ -> watcher clears targets
@@ -1051,6 +1100,88 @@ class TestCmakeTargets(unittest.TestCase):
             changed, targets = watcher.poll()
             self.assertTrue(changed)
             self.assertEqual(targets, [])
+
+    def test_sendable_output_resolution_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = cmake_targets.CmakeRepo(
+                name="Oasis32",
+                source_dir=tmp,
+                build_dir=os.path.join(tmp, "build"),
+            )
+            abs_out = os.path.join(tmp, "external_build", "itty_installer.oasis32-exe")
+            self._write_file_api_reply(
+                repo.build_dir,
+                "index-2026-01-01T00-00-01-0001.json",
+                [
+                    # Midway KERNEL_ONLY utility -> excluded by _kernel.oasis32-boot
+                    {
+                        "name": "mw_dos-oasis32-boot",
+                        "type": "UTILITY",
+                        "sources": [
+                            {"path": "build/disks/dos/mw_dos_kernel.oasis32-boot", "isGenerated": True}
+                        ],
+                    },
+                    # Midway bundle -> sendable
+                    {
+                        "name": "mw_dos_bundle",
+                        "type": "UTILITY",
+                        "sources": [
+                            {"path": "build/disks/dos/mw_dos.oasis32-boot", "isGenerated": True}
+                        ],
+                    },
+                    # Midway BIOS -> .bin/.uf2 only, not sendable
+                    {
+                        "name": "mw_bios",
+                        "type": "UTILITY",
+                        "sources": [
+                            {"path": "build/internal/bios/mw_bios.bin", "isGenerated": True},
+                            {"path": "build/internal/bios/mw_bios.uf2", "isGenerated": True},
+                        ],
+                    },
+                    # Legacy BIOS executable -> not sendable
+                    {
+                        "name": "oasis32_bios",
+                        "type": "EXECUTABLE",
+                        "artifacts": [{"path": "internal/bios/oasis32_bios.elf"}],
+                    },
+                    # Legacy DOS executable using paths.build fallback
+                    {
+                        "name": "cat-oasis32-exe",
+                        "type": "EXECUTABLE",
+                        "paths": {"build": "disks/dos/install/cat"},
+                    },
+                    # Out-of-tree absolute generated source path
+                    {
+                        "name": "itty_installer-oasis32-exe",
+                        "type": "UTILITY",
+                        "sources": [{"path": abs_out, "isGenerated": True}],
+                    },
+                ],
+            )
+            targets = cmake_targets.read_targets_from_reply(repo)
+            assert targets is not None
+            by_name = {t.name: t for t in targets}
+
+            self.assertFalse(by_name["mw_dos-oasis32-boot"].is_sendable)
+            self.assertTrue(by_name["mw_dos_bundle"].is_sendable)
+            self.assertEqual(
+                by_name["mw_dos_bundle"].send_output,
+                os.path.normpath(os.path.join(repo.build_dir, "disks", "dos", "mw_dos.oasis32-boot")),
+            )
+            self.assertFalse(by_name["mw_bios"].is_sendable)
+            self.assertFalse(by_name["oasis32_bios"].is_sendable)
+            self.assertTrue(by_name["cat-oasis32-exe"].is_sendable)
+            self.assertEqual(
+                by_name["cat-oasis32-exe"].send_output,
+                os.path.normpath(
+                    os.path.join(repo.build_dir, "disks", "dos", "install", "cat", "cat.oasis32-exe")
+                ),
+            )
+            self.assertTrue(by_name["itty_installer-oasis32-exe"].is_sendable)
+            self.assertEqual(
+                by_name["itty_installer-oasis32-exe"].send_output,
+                os.path.normpath(abs_out),
+            )
 
     def test_ensure_file_api_query(self) -> None:
         import json

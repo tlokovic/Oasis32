@@ -173,9 +173,9 @@ endfunction()
 #   oasis32_add_disk_executable(<base_name> [KERNEL_ONLY] [LINKER_SCRIPT <ld.S>]
 #       [LD_INCLUDE_DIRS <dir> ...] [SOURCES] <src1.S> [<src2.S> ...])
 #
-# Creates CMake target `<base_name>-oasis32-boot` (and `send_<base_name>-oasis32-boot`
-# unless KERNEL_ONLY), emitting `<base_name>.elf`, `.dis`, `.size.txt`, and
-# `<base_name>.oasis32-boot` (or `<base_name>_kernel.oasis32-boot`).
+# Creates CMake target `<base_name>-oasis32-boot`, emitting `<base_name>.elf`,
+# `.dis`, `.size.txt`, and `<base_name>.oasis32-boot` (or
+# `<base_name>_kernel.oasis32-boot` when KERNEL_ONLY is set).
 function(oasis32_add_disk_executable BASE_NAME)
     set(TARGET_NAME "${BASE_NAME}-oasis32-boot")
     cmake_parse_arguments(
@@ -238,7 +238,6 @@ function(oasis32_add_disk_executable BASE_NAME)
 
     set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_image_crc.py")
     set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
-    set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
 
     if (NOT DISK_KERNEL_ONLY)
         set(_img_name "${BASE_NAME}.oasis32-boot")
@@ -261,16 +260,6 @@ function(oasis32_add_disk_executable BASE_NAME)
         COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} boot image"
         VERBATIM
     )
-
-    if (NOT DISK_KERNEL_ONLY)
-        add_custom_target(send_${TARGET_NAME}
-            DEPENDS ${TARGET_NAME}
-            COMMAND ${Python3_EXECUTABLE} "${_send_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
-            COMMENT "Sending ${_img_name} to Oasis32 over serial"
-            USES_TERMINAL
-            VERBATIM
-        )
-    endif()
 endfunction()
 
 # ----------------------------------------------------------------------------
@@ -289,7 +278,7 @@ endfunction()
 #
 # Declaratively packages a `KERNEL_ONLY` boot image together with a
 # read-only OasisFS install volume into `<target>.oasis32-boot` and creates
-# `<target>_bundle` (ALL) + `send_<target>-oasis32-boot`.
+# `<target>_bundle` (ALL).
 #
 # `TEXT_FILES` and `GLOB_TEXT_FILES` normalize CRLF -> LF on pack; `FILES` and
 # `GLOB_FILES` pack raw bytes verbatim. Glob variants use `CONFIGURE_DEPENDS`
@@ -322,7 +311,6 @@ function(oasis32_add_install_bundle)
     endif()
 
     set(_pack_script "${OASIS32_ROOT}/cmake/pack_boot_bundle.py")
-    set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
     set(_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_install_manifest.txt")
     set(_kernel_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_kernel.oasis32-boot")
     set(_output_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}.oasis32-boot")
@@ -409,14 +397,6 @@ function(oasis32_add_install_bundle)
     add_custom_target(${BUNDLE_TARGET}_bundle ALL
         DEPENDS "${_output_img}"
     )
-
-    add_custom_target(send_${BUNDLE_TARGET}-oasis32-boot
-        DEPENDS ${BUNDLE_TARGET}_bundle
-        COMMAND ${Python3_EXECUTABLE} "${_send_script}" "${_output_img}"
-        COMMENT "Sending ${BUNDLE_TARGET}.oasis32-boot to Oasis32 over serial"
-        USES_TERMINAL
-        VERBATIM
-    )
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -425,10 +405,10 @@ endfunction()
 # Usage:
 #   oasis32_add_dos_executable(<base_name> <src1.S> [<src2.S> ...])
 #
-# Creates CMake targets `<base_name>-oasis32-exe` and `send_<base_name>-oasis32-exe`,
-# linking a returning DOS executable at DOS_EXE_RAM_BASE (0x20010000) using
-# `lib/dos/ld/dos_exe.ld.S` and generating `<base_name>.dis`, `.size.txt`,
-# and CRC-32-stamped `<base_name>.oasis32-exe`.
+# Creates CMake target `<base_name>-oasis32-exe`, linking a returning DOS
+# executable at DOS_EXE_RAM_BASE (0x20010000) using `lib/dos/ld/dos_exe.ld.S`
+# and generating `<base_name>.dis`, `.size.txt`, and CRC-32-stamped
+# `<base_name>.oasis32-exe`.
 function(oasis32_add_dos_executable BASE_NAME)
     set(TARGET_NAME "${BASE_NAME}-oasis32-exe")
     set(_sources ${ARGN})
@@ -475,7 +455,6 @@ function(oasis32_add_dos_executable BASE_NAME)
 
     set(_patch_crc_script "${OASIS32_ROOT}/cmake/patch_image_crc.py")
     set(_size_report_script "${OASIS32_ROOT}/cmake/gen_size_report.py")
-    set(_send_script "${OASIS32_ROOT}/tools/oaxf_send.py")
     set(_img_name "${BASE_NAME}.oasis32-exe")
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
@@ -491,14 +470,6 @@ function(oasis32_add_dos_executable BASE_NAME)
             --name "${BASE_NAME}"
             --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.size.txt
         COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} executable"
-        VERBATIM
-    )
-
-    add_custom_target(send_${TARGET_NAME}
-        DEPENDS ${TARGET_NAME}
-        COMMAND ${Python3_EXECUTABLE} "${_send_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
-        COMMENT "Sending ${_img_name} to Oasis32 over serial"
-        USES_TERMINAL
         VERBATIM
     )
 endfunction()
