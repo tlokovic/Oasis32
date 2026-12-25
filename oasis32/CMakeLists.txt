@@ -191,7 +191,7 @@ endif()
 # Legacy Self-Extracting DOS Installer (`_legacy_itty_installer-oasis32-exe`)
 # -----------------------------------------------------------------------------
 set(OASIS32_LEGACY_UNPACK_EXE
-    "${OASIS32_DIR}/build/disks/dos/install/unpack/_legacy_unpack.oasis32-exe"
+    "${OASIS32_DIR}/build/dos/legacy_tools/unpack/_legacy_unpack.oasis32-exe"
     CACHE FILEPATH
     "Path to Oasis32 _legacy_unpack.oasis32-exe for legacy self-extracting installer"
 )
@@ -292,7 +292,7 @@ add_custom_target(_legacy_itty_installer-oasis32-exe ALL
 # -----------------------------------------------------------------------------
 if (OASIS32_HAS_MIDWAY)
     set(OASIS32_UNPACK_EXE
-        "${OASIS32_DIR}/build/disks/dos/install/unpack/unpack.oasis32-exe"
+        "${OASIS32_DIR}/build/dos/tools/unpack/unpack.oasis32-exe"
         CACHE FILEPATH
         "Path to Oasis32 unpack.oasis32-exe for self-extracting installer"
     )
