@@ -40,7 +40,7 @@ A second Hazard3 core acts as a dedicated video coprocessor driving a 640×480 @
 ## Requirements
 
 ### Hardware
-For components and details on the physical build, see [`internal/docs/Hardware.md`](internal/docs/Hardware.md).
+For components and details on the physical build, see [`docs/internal/Hardware.md`](docs/internal/Hardware.md).
 
 ### Host-Side Software
 Currently all Oasis32 programs (and the BIOS itself) are cross-assembled from a modern host. You will need:
@@ -86,11 +86,11 @@ Oasis32/
   * [TASKS.md](TASKS.md) — In-flight engineering tasks, bugs, and upcoming features.
   * [docs/future/](docs/future/) — Speculative/future design notes ([DigitalAudio.md](docs/future/DigitalAudio.md), [ImageFormats.md](docs/future/ImageFormats.md)).
 * **Internal documentation (for working on the hardware or BIOS)**
-  * [internal/docs/Hardware.md](internal/docs/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
-  * [internal/docs/BootBehavior.md](internal/docs/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
-  * [internal/docs/ExecutionModel.md](internal/docs/ExecutionModel.md) — single-core M-mode model, interrupts, and `ecall` ABI dispatch.
-  * [internal/docs/VideoArchitecture.md](internal/docs/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
-  * [internal/docs/MemoryMap.md](internal/docs/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
+  * [docs/internal/Hardware.md](docs/internal/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
+  * [docs/internal/BootBehavior.md](docs/internal/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
+  * [docs/internal/ExecutionModel.md](docs/internal/ExecutionModel.md) — single-core M-mode model, interrupts, and `ecall` ABI dispatch.
+  * [docs/internal/VideoArchitecture.md](docs/internal/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
+  * [docs/internal/MemoryMap.md](docs/internal/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
 
 ## Disk Images & Demo Programs
 

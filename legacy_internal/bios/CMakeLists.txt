@@ -12,7 +12,7 @@ if (NOT Python3_EXECUTABLE)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
 endif()
 
-set(_boot_menu_bg_bmp "${CMAKE_SOURCE_DIR}/internal/bios/assets/boot_menu_background.bmp")
+set(_boot_menu_bg_bmp "${CMAKE_CURRENT_SOURCE_DIR}/assets/boot_menu_background.bmp")
 set(_boot_menu_bg_bin "${CMAKE_CURRENT_BINARY_DIR}/boot_menu_background.bin")
 set(_bmp_to_fb_script "${CMAKE_SOURCE_DIR}/cmake/bmp_to_fb.py")
 
@@ -21,7 +21,7 @@ add_custom_command(
     COMMAND ${Python3_EXECUTABLE} "${_bmp_to_fb_script}" "${_boot_menu_bg_bmp}" "${_boot_menu_bg_bin}"
     MAIN_DEPENDENCY "${_boot_menu_bg_bmp}"
     DEPENDS "${_bmp_to_fb_script}"
-    COMMENT "Converting internal/bios/assets/boot_menu_background.bmp to 640x480 1bpp framebuffer"
+    COMMENT "Converting legacy_internal/bios/assets/boot_menu_background.bmp to 640x480 1bpp framebuffer"
     VERBATIM
 )
 
@@ -53,9 +53,3 @@ set(_bios_gas_sources
 )
 
 oasis32_add_bios_executable(_legacy_bios ${_bios_gas_sources})
-
-# Midway BIOS build (`bios.bin` + `bios.uf2`)
-oasis32_add_midway_bios(bios src/bios_mw.mw
-    INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS "${_boot_menu_bg_bin}"
-)

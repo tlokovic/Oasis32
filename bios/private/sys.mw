@@ -13,7 +13,7 @@
 // ============================================================================
 
 bios @import "bios.mw"
-regs @import "hw/rp2350_regs.mw"
+regs @import "rp2350_regs.mw"
 cfg  @import "bios_config.mw"
 ram  @import "bios_ram.mw"
 

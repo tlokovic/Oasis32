@@ -15,6 +15,10 @@ The user- and programmer-facing reference documentation lives in [`docs/helpfile
 - [`docs/Building.md`](Building.md) — Host-side cross-compiling, CMake/CLI builds, DOS install-bundle packaging, and `tools/oaxf_*.py` serial transfer tools
 - [`docs/OasisTerm.md`](OasisTerm.md) — Host desktop CP437 serial console (`tools/oasis_term.py`), drag-and-drop OAXF send, auto-receive, and CMake TCP proxy usage
 
+## Internal Architecture Documentation (`docs/internal/`)
+
+- [`docs/internal/README.md`](internal/README.md) — Hardware, boot behavior, execution model, video architecture, and internal memory map
+
 ## Speculative & Future Design Notes (`docs/future/`)
 
 - [`docs/future/DigitalAudio.md`](future/DigitalAudio.md) — Digital PCM audio BIOS ABI and `.wav`/`.pcm` format proposal

@@ -10,7 +10,7 @@
 //   - BIOS driver state lives in the 4 KB USB DPRAM (0x50100000-0x50100FFF)
 // ============================================================================
 
-regs    @import "hw/rp2350_regs.mw"
+regs    @import "rp2350_regs.mw"
 flash   @import "bios_flash.mw"
 ram     @import "bios_ram.mw"
 clocks  @import "clocks.mw"

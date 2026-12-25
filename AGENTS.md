@@ -4,7 +4,7 @@
 * **Task Tracking:** `TASKS.md` — When the user refers to a "task" without other context, check `TASKS.md`; `ALL_CAPS` prefixes on section headers (e.g., `BUGS`, `CLEANUPS`) serve as stable section identifiers.
 
 ## Workspace Scope
-You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./internal/bios` and demo programs under `./disks/` (and registering targets in `./disks/CMakeLists.txt`).
+You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./bios` (legacy under `./legacy_internal/bios`) and demo programs under `./disks/` (and registering targets in `./disks/CMakeLists.txt`).
 
 ## Architecture, Testability & Code Size
 * **Priorities:** **Reliability/Testability > Code Size >> Code Reuse.** Disk space is abundant, but RAM is tight (512KB total; 64KB DOS budget).
@@ -24,13 +24,13 @@ You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and s
 * **Public Docs First:** Always consult `docs/helpfiles/` and `include/abi/` first; in theory, `internal/` should be unnecessary for user-code implementation. You may "look under the covers" in `internal/` if something is ambiguous or behaves unexpectedly—and whenever you have to peek, explicitly tell the user what was missing or unclear.
 * **Report Gaps & Leaks:** Call out any conflict between the documentation and reality, and call out any internal detail that turned out to be necessary for writing user code (which may indicate a documentation gap or conceptual leak).
 
-## Working on System Internals (`internal/bios/` & Hardware)
-* **Internal System Documentation (`internal/docs/`):**
-  * Hardware Details: `internal/docs/Hardware.md`
-  * Boot Behavior: `internal/docs/BootBehavior.md`
-  * Execution Model & `ecall` ABI: `internal/docs/ExecutionModel.md`
-  * Video Architecture (Core 1 Coprocessor): `internal/docs/VideoArchitecture.md`
-  * Memory Map: `internal/docs/MemoryMap.md`
+## Working on System Internals (`bios/private/` & Hardware)
+* **Internal System Documentation (`docs/internal/`):**
+  * Hardware Details: `docs/internal/Hardware.md`
+  * Boot Behavior: `docs/internal/BootBehavior.md`
+  * Execution Model & `ecall` ABI: `docs/internal/ExecutionModel.md`
+  * Video Architecture (Core 1 Coprocessor): `docs/internal/VideoArchitecture.md`
+  * Memory Map: `docs/internal/MemoryMap.md`
 * **Authoritative Hardware Bookshelf (`../pico2_bookshelf`):** Primary sources of truth are stored as PDFs in `../pico2_bookshelf`, with distilled Markdown digests linked from `../pico2_bookshelf/README.md`. The PDFs are for the user; the Markdown digests are for you, the agent.
 * **Corpus Precedence:** Always consult `../pico2_bookshelf` before searching the web. Only use external search if a component or tool is completely absent from the bookshelf.
 * **Efficient Lookup Strategy:**

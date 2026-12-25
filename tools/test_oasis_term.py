@@ -1134,15 +1134,15 @@ class TestCmakeTargets(unittest.TestCase):
                         "name": "bios",
                         "type": "UTILITY",
                         "sources": [
-                            {"path": "build/internal/bios/bios.bin.rule", "isGenerated": True},
-                            {"path": "build/internal/bios/bios.uf2.rule", "isGenerated": True},
+                            {"path": "build/bios/bios.bin.rule", "isGenerated": True},
+                            {"path": "build/bios/bios.uf2.rule", "isGenerated": True},
                         ],
                     },
                     # Legacy BIOS executable -> not sendable
                     {
                         "name": "_legacy_bios",
                         "type": "EXECUTABLE",
-                        "artifacts": [{"path": "internal/bios/_legacy_bios.elf"}],
+                        "artifacts": [{"path": "legacy_internal/bios/_legacy_bios.elf"}],
                     },
                     # Legacy DOS executable using paths.build fallback
                     {

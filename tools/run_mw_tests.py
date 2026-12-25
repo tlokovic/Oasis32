@@ -41,9 +41,9 @@ class SuiteSpec:
 SUITES: tuple[SuiteSpec, ...] = (
     SuiteSpec(
         name="sd_csd",
-        test_file="internal/bios/src/sd_csd_test.mw",
-        deps=("internal/bios/src/sd_csd.mw",),
-        include_dirs=("internal/bios/src",),
+        test_file="bios/private/sd_csd_test.mw",
+        deps=("bios/private/sd_csd.mw",),
+        include_dirs=("bios/private",),
     ),
     SuiteSpec(
         name="rand",
@@ -258,7 +258,8 @@ def run_suite(
     """
     wrapper_src = _generate_wrapper(suite, oasis_root)
     search_dirs = [
-        oasis_root / "include" / "midway",
+        oasis_root / "bios" / "public",
+        oasis_root / "dos" / "public",
         oasis_root / "lib",
         *(oasis_root / d for d in suite.include_dirs),
     ]

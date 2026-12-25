@@ -9,7 +9,7 @@
 //   - rp2350-datasheet.pdf §8.1.7 (CLOCKS), §8.2.8 (XOSC), §8.6.5 (PLL_SYS)
 // ============================================================================
 
-regs @import "hw/rp2350_regs.mw"
+regs @import "rp2350_regs.mw"
 cfg  @import "bios_config.mw"
 
 @use regs::*

@@ -31,8 +31,8 @@ oasis32_add_disk_executable(_legacy_test_suite
     "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_util_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_test.S"
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_unit_test.S"
-    "${CMAKE_SOURCE_DIR}/internal/bios/src/sd_csd.S"
-    "${CMAKE_SOURCE_DIR}/internal/bios/src/sd_csd_test.S"
+    "${CMAKE_SOURCE_DIR}/legacy_internal/bios/src/sd_csd.S"
+    "${CMAKE_SOURCE_DIR}/legacy_internal/bios/src/sd_csd_test.S"
     "${CMAKE_SOURCE_DIR}/disks/dos/install/page/page_layout.S"
     "${CMAKE_SOURCE_DIR}/disks/dos/install/page/page_layout_test.S"
     "${CMAKE_SOURCE_DIR}/lib/textbuf/src/gapbuf_test.S"
@@ -80,7 +80,7 @@ target_link_libraries(_legacy_test_suite-oasis32-boot PRIVATE
 oasis32_add_midway_boot(test_suite
     mw_test_suite.mw
     INCLUDE_DIRS
-        "${CMAKE_SOURCE_DIR}/internal/bios/src"
+        "${CMAKE_SOURCE_DIR}/bios/private"
         "${CMAKE_SOURCE_DIR}/disks/dos/install/er"
         "${CMAKE_SOURCE_DIR}/disks/dos/install/ed"
         "${CMAKE_SOURCE_DIR}/disks/golfpaint"

@@ -10,6 +10,7 @@ project(Oasis32 LANGUAGES C ASM)
 # Oasis32 shared ABI target & bare-metal build helpers
 include(cmake/oasis32.cmake)
 
-add_subdirectory(internal/bios)
+add_subdirectory(bios)
+add_subdirectory(legacy_internal/bios)
 add_subdirectory(lib)
 add_subdirectory(disks)

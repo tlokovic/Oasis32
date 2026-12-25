@@ -22,7 +22,7 @@
 // ============================================================================
 
 bios  @import "bios.mw"
-regs  @import "hw/rp2350_regs.mw"
+regs  @import "rp2350_regs.mw"
 ram   @import "bios_ram.mw"
 sys   @import "sys.mw"
 uart0 @import "uart0.mw"

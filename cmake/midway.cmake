@@ -40,14 +40,14 @@ else()
 endif()
 
 set(_OASIS32_MW_ABI_FILES
-    "${OASIS32_ROOT}/include/midway/bios.mw"
-    "${OASIS32_ROOT}/include/midway/bios_syscalls.mw"
-    "${OASIS32_ROOT}/include/midway/devices.mw"
-    "${OASIS32_ROOT}/include/midway/dos.mw"
-    "${OASIS32_ROOT}/include/midway/dos_syscalls.mw"
-    "${OASIS32_ROOT}/include/midway/keycodes.mw"
-    "${OASIS32_ROOT}/include/midway/oa32.mw"
-    "${OASIS32_ROOT}/include/midway/oaex.mw"
+    "${OASIS32_ROOT}/bios/public/bios.mw"
+    "${OASIS32_ROOT}/bios/public/bios_syscalls.mw"
+    "${OASIS32_ROOT}/bios/public/devices.mw"
+    "${OASIS32_ROOT}/bios/public/keycodes.mw"
+    "${OASIS32_ROOT}/bios/public/oa32.mw"
+    "${OASIS32_ROOT}/dos/public/dos.mw"
+    "${OASIS32_ROOT}/dos/public/dos_syscalls.mw"
+    "${OASIS32_ROOT}/dos/public/oaex.mw"
 )
 
 function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
@@ -70,7 +70,8 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
     set(_out_dep "${_out_img}.d")
 
     set(_inc_flags
-        -I "${OASIS32_ROOT}/include/midway"
+        -I "${OASIS32_ROOT}/bios/public"
+        -I "${OASIS32_ROOT}/dos/public"
         -I "${OASIS32_ROOT}/lib"
     )
     foreach(_dir IN LISTS MW_INCLUDE_DIRS)
@@ -132,8 +133,8 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
     set(_out_dep "${_out_bin}.d")
 
     set(_inc_flags
-        -I "${OASIS32_ROOT}/include/midway"
-        -I "${OASIS32_ROOT}/internal/bios/include"
+        -I "${OASIS32_ROOT}/bios/public"
+        -I "${OASIS32_ROOT}/bios/private"
     )
     foreach(_dir IN LISTS MW_INCLUDE_DIRS)
         get_filename_component(_dir_abs "${_dir}" ABSOLUTE

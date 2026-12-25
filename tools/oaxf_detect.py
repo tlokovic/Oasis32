@@ -36,14 +36,14 @@ def resolve_proxy_port(port_arg: int | None = None) -> int:
             pass
     return DEFAULT_PROXY_PORT
 
-_BIOS_ABI_HEADER = Path(__file__).resolve().parents[1] / "include" / "abi" / "bios_abi.h"
-_BAUD_RE = re.compile(r"^\s*#define\s+BIOS_SERIAL_BAUD\s+(\d+)\b", re.MULTILINE)
+_BIOS_ABI_FILE = Path(__file__).resolve().parents[1] / "bios" / "public" / "bios.mw"
+_BAUD_RE = re.compile(r"^\s*@const\s+SERIAL_BAUD\s*=\s*(\d+)\b", re.MULTILINE)
 
 
 def _read_bios_serial_baud() -> int | None:
-    """Read authoritative BIOS_SERIAL_BAUD from include/abi/bios_abi.h relative to __file__."""
+    """Read authoritative SERIAL_BAUD from bios/public/bios.mw relative to __file__."""
     try:
-        text = _BIOS_ABI_HEADER.read_text(encoding="utf-8")
+        text = _BIOS_ABI_FILE.read_text(encoding="utf-8")
     except OSError:
         return None
     m = _BAUD_RE.search(text)
@@ -54,11 +54,11 @@ DEFAULT_BAUD: int | None = _read_bios_serial_baud()
 
 
 def resolve_baud(baud: int | None = None) -> int:
-    """Return explicit baud rate or BIOS_SERIAL_BAUD from bios_abi.h."""
+    """Return explicit baud rate or SERIAL_BAUD from bios/public/bios.mw."""
     resolved = baud if baud is not None else DEFAULT_BAUD
     if resolved is None:
         sys.exit(
-            f"error: could not read BIOS_SERIAL_BAUD from {_BIOS_ABI_HEADER}; "
+            f"error: could not read SERIAL_BAUD from {_BIOS_ABI_FILE}; "
             "pass --baud <rate> explicitly."
         )
     return resolved
