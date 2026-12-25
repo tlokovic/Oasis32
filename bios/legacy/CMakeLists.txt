@@ -21,7 +21,7 @@ add_custom_command(
     COMMAND ${Python3_EXECUTABLE} "${_bmp_to_fb_script}" "${_boot_menu_bg_bmp}" "${_boot_menu_bg_bin}"
     MAIN_DEPENDENCY "${_boot_menu_bg_bmp}"
     DEPENDS "${_bmp_to_fb_script}"
-    COMMENT "Converting legacy_internal/bios/assets/boot_menu_background.bmp to 640x480 1bpp framebuffer"
+    COMMENT "Converting bios/legacy/assets/boot_menu_background.bmp to 640x480 1bpp framebuffer"
     VERBATIM
 )
 

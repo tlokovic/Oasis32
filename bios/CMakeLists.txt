@@ -24,3 +24,6 @@ oasis32_add_midway_bios(bios private/bios_mw.mw
     INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${_boot_menu_bg_bin}"
 )
+
+# Legacy gas/ld BIOS (`_legacy_bios`)
+add_subdirectory(legacy)

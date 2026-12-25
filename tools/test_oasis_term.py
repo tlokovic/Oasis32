@@ -1142,7 +1142,7 @@ class TestCmakeTargets(unittest.TestCase):
                     {
                         "name": "_legacy_bios",
                         "type": "EXECUTABLE",
-                        "artifacts": [{"path": "legacy_internal/bios/_legacy_bios.elf"}],
+                        "artifacts": [{"path": "bios/legacy/_legacy_bios.elf"}],
                     },
                     # Legacy DOS executable using paths.build fallback
                     {
