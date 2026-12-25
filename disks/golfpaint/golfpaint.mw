@@ -1743,4 +1743,4 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
 exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::_start)
 }
-@output "mw_golfpaint.oasis32-exe" exe
+@output "golfpaint.oasis32-exe" exe

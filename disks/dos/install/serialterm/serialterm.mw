@@ -324,4 +324,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "mw_serialterm.oasis32-exe" exe
+@output "serialterm.oasis32-exe" exe

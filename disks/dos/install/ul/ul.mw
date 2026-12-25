@@ -203,4 +203,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "mw_ul.oasis32-exe" exe
+@output "ul.oasis32-exe" exe

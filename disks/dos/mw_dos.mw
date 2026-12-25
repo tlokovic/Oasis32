@@ -168,4 +168,4 @@ boot @at 0 {
     @inst oa32::boot_file(memmap::app, main::entry)
 }
 
-@output "mw_dos_kernel.oasis32-boot" boot
+@output "dos_kernel.oasis32-boot" boot

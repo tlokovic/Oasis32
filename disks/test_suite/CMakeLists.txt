@@ -19,7 +19,7 @@ set_source_files_properties("${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S" P
     OBJECT_DEPENDS  "${TIER3_DOS_SCRIPTS}"
 )
 
-oasis32_add_disk_executable(test_suite
+oasis32_add_disk_executable(_legacy_test_suite
     main.S
     # Tier 1 — Pure RAM-only unit tests
     "${CMAKE_SOURCE_DIR}/lib/strings/src/strings_test.S"
@@ -59,25 +59,25 @@ oasis32_add_disk_executable(test_suite
     "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S"
 )
 
-target_link_libraries(test_suite-oasis32-boot PRIVATE
-    oasis32_test_harness
-    oasis32_test_sink_bios
-    oasis32_strings
-    oasis32_draw
-    oasis32_rand
-    oasis32_path
-    oasis32_font
-    oasis32_pack
-    oasis32_oafs_log
-    oasis32_glob
-    oasis32_dos_tools
-    oasis32_textbuf
+target_link_libraries(_legacy_test_suite-oasis32-boot PRIVATE
+    _legacy_oasis32_test_harness
+    _legacy_oasis32_test_sink_bios
+    _legacy_oasis32_strings
+    _legacy_oasis32_draw
+    _legacy_oasis32_rand
+    _legacy_oasis32_path
+    _legacy_oasis32_font
+    _legacy_oasis32_pack
+    _legacy_oasis32_oafs_log
+    _legacy_oasis32_glob
+    _legacy_oasis32_dos_tools
+    _legacy_oasis32_textbuf
 )
 
 # -----------------------------------------------------------------------------
-# Parallel Midway Test Suite (`mw_test_suite-oasis32-boot`) & Host Runner
+# Midway Test Suite (`test_suite-oasis32-boot`) & Host Runner (`host_tests`)
 # -----------------------------------------------------------------------------
-oasis32_add_midway_boot(mw_test_suite
+oasis32_add_midway_boot(test_suite
     mw_test_suite.mw
     INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/internal/bios/src"
@@ -87,7 +87,7 @@ oasis32_add_midway_boot(mw_test_suite
 )
 
 if (OASIS32_HAS_MIDWAY)
-    add_custom_target(mw_host_tests
+    add_custom_target(host_tests
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/run_mw_tests.py"
             --midway-dir "${MIDWAY_DIR}"
         COMMENT "Running Oasis32 Midway Tier-1 unit tests on host (rv32_sim: size + basic)"

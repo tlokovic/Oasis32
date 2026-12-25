@@ -361,4 +361,4 @@ boot @at 0 {
     @inst oa32::boot_file(app, main::entry)
 }
 
-@output "mw_test_suite.oasis32-boot" boot
+@output "test_suite.oasis32-boot" boot

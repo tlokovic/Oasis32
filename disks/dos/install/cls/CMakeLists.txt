@@ -1,7 +1,7 @@
-oasis32_add_dos_executable(cls
+oasis32_add_dos_executable(_legacy_cls
     cls.S
 )
 
-oasis32_add_midway_executable(mw_cls
+oasis32_add_midway_executable(cls
     cls.mw
 )

@@ -41,4 +41,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::_start)
 }
 
-@output "mw_paint.oasis32-exe" exe
+@output "paint.oasis32-exe" exe

@@ -82,4 +82,4 @@ flash @at ram::internal_memmap::flash::start {
     }
 }
 
-@output "mw_bios.bin" flash
+@output "bios.bin" flash

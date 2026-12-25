@@ -1,13 +1,13 @@
-oasis32_add_dos_executable(er
+oasis32_add_dos_executable(_legacy_er
     er.S
     er_parse.S
 )
 
-target_link_libraries(er-oasis32-exe PRIVATE
-    oasis32_oafs
-    oasis32_strings
+target_link_libraries(_legacy_er-oasis32-exe PRIVATE
+    _legacy_oasis32_oafs
+    _legacy_oasis32_strings
 )
 
-oasis32_add_midway_executable(mw_er
+oasis32_add_midway_executable(er
     er.mw
 )

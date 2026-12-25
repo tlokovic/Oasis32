@@ -1,12 +1,12 @@
-oasis32_add_dos_executable(pack
+oasis32_add_dos_executable(_legacy_pack
     pack.S
 )
 
-target_link_libraries(pack-oasis32-exe PRIVATE
-    oasis32_dos_util
-    oasis32_pack
+target_link_libraries(_legacy_pack-oasis32-exe PRIVATE
+    _legacy_oasis32_dos_util
+    _legacy_oasis32_pack
 )
 
-oasis32_add_midway_executable(mw_pack
+oasis32_add_midway_executable(pack
     pack.mw
 )

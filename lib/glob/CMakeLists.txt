@@ -1,17 +1,17 @@
-# Oasis32 Multi-Segment `*` Wildcard Globbing Library (`oasis32_glob`)
-add_library(oasis32_glob STATIC
+# Oasis32 Multi-Segment `*` Wildcard Globbing Library (`_legacy_oasis32_glob`)
+add_library(_legacy_oasis32_glob STATIC
     src/glob_match.S
     src/glob_walk.S
 )
 
-target_include_directories(oasis32_glob PUBLIC
+target_include_directories(_legacy_oasis32_glob PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 
-target_compile_options(oasis32_glob PRIVATE ${OASIS32_ASM_FLAGS})
+target_compile_options(_legacy_oasis32_glob PRIVATE ${OASIS32_ASM_FLAGS})
 
-target_link_libraries(oasis32_glob PUBLIC
-    oasis32_oafs
-    oasis32_path
-    oasis32_strings
+target_link_libraries(_legacy_oasis32_glob PUBLIC
+    _legacy_oasis32_oafs
+    _legacy_oasis32_path
+    _legacy_oasis32_strings
 )

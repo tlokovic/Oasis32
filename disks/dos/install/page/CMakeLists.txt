@@ -1,8 +1,8 @@
-oasis32_add_dos_executable(page
+oasis32_add_dos_executable(_legacy_page
     page.S
     page_layout.S
 )
 
-target_link_libraries(page-oasis32-exe PRIVATE
-    oasis32_dos_util
+target_link_libraries(_legacy_page-oasis32-exe PRIVATE
+    _legacy_oasis32_dos_util
 )

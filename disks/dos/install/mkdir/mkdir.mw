@@ -46,4 +46,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "mw_mkdir.oasis32-exe" exe
+@output "mkdir.oasis32-exe" exe

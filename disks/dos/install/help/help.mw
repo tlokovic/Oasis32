@@ -271,4 +271,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "mw_help.oasis32-exe" exe
+@output "help.oasis32-exe" exe

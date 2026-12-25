@@ -8,25 +8,25 @@ target_include_directories(oasis32_dos_abi INTERFACE
 target_link_libraries(oasis32_dos_abi INTERFACE oasis32_abi)
 
 # Oasis32 DOS Cold-Tool Utility Library (strictly public ABI, --gc-sections friendly)
-add_library(oasis32_dos_util STATIC
+add_library(_legacy_oasis32_dos_util STATIC
     src/dos_util.S
     src/dos_img_hdr.S
     src/dos_cmdq.S
     src/dos_argv_pack.S
 )
 
-target_compile_options(oasis32_dos_util PRIVATE ${OASIS32_ASM_FLAGS})
+target_compile_options(_legacy_oasis32_dos_util PRIVATE ${OASIS32_ASM_FLAGS})
 
-target_link_libraries(oasis32_dos_util PUBLIC
+target_link_libraries(_legacy_oasis32_dos_util PUBLIC
     oasis32_dos_abi
-    oasis32_glob
-    oasis32_oafs
-    oasis32_path
-    oasis32_strings
+    _legacy_oasis32_glob
+    _legacy_oasis32_oafs
+    _legacy_oasis32_path
+    _legacy_oasis32_strings
 )
 
 # Oasis32 DOS Testable File Tool Implementations (stateless, sink-aware, --gc-sections friendly)
-add_library(oasis32_dos_tools STATIC
+add_library(_legacy_oasis32_dos_tools STATIC
     src/tool_ls.S
     src/tool_rm.S
     src/tool_mkdir.S
@@ -37,8 +37,8 @@ add_library(oasis32_dos_tools STATIC
     src/tool_mv.S
 )
 
-target_compile_options(oasis32_dos_tools PRIVATE ${OASIS32_ASM_FLAGS})
+target_compile_options(_legacy_oasis32_dos_tools PRIVATE ${OASIS32_ASM_FLAGS})
 
-target_link_libraries(oasis32_dos_tools PUBLIC
-    oasis32_dos_util
+target_link_libraries(_legacy_oasis32_dos_tools PUBLIC
+    _legacy_oasis32_dos_util
 )

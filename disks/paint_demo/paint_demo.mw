@@ -32,4 +32,4 @@ boot @at 0 {
     @inst oa32::boot_file(memmap::app, main::_start)
 }
 
-@output "mw_paint_demo.oasis32-boot" boot
+@output "paint.oasis32-boot" boot

@@ -98,4 +98,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "mw_df.oasis32-exe" exe
+@output "df.oasis32-exe" exe

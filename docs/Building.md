@@ -102,7 +102,7 @@ Host-side Python CLI tools live in `tools/` and require Python 3 and `pyserial` 
 - **`tools/oaxf_send.py`**: Sends a local file to Oasis32 over OAXF (for BIOS **Boot from serial**, BIOS **Write disk from serial**, or DOS `dl <path>`). Automatically delegates through a running `tools/oasis_term.py` instance via its loopback TCP proxy.
   ```sh
   # Build with CMake, then send via oaxf_send.py (or click the target under "Build & Send" in oasis_term.py)
-  cmake --build build --target dos_bundle
+  cmake --build build --target dos_bundle-oasis32-boot
   python3 tools/oaxf_send.py build/disks/dos/dos.oasis32-boot --port COM3
   ```
 - **`tools/oaxf_recv.py`**: Receives a file sent from Oasis32 DOS (`ul <path>`) over OAXF and writes the exact received payload to disk.

@@ -57,4 +57,4 @@ boot @at 0 {
     @inst oa32::boot_file(memmap::app, main::_start)
 }
 
-@output "mw_churn_vram.oasis32-boot" boot
+@output "churn_vram.oasis32-boot" boot

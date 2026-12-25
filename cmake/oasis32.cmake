@@ -199,7 +199,7 @@ function(oasis32_add_disk_executable BASE_NAME)
     oasis32_preprocess_ld(
         OUTPUT_VAR   _disk_ld
         TEMPLATE     "${DISK_LINKER_SCRIPT}"
-        OUTPUT_NAME  "${BASE_NAME}.ld"
+        OUTPUT_NAME  "${TARGET_NAME}.ld"
         INCLUDE_DIRS ${_ld_includes}
     )
 
@@ -209,7 +209,7 @@ function(oasis32_add_disk_executable BASE_NAME)
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi)
 
     set_target_properties(${TARGET_NAME} PROPERTIES
-        OUTPUT_NAME "${BASE_NAME}"
+        OUTPUT_NAME "${TARGET_NAME}"
         LINKER_LANGUAGE ASM
         SUFFIX ".elf"
         LINK_DEPENDS "${_disk_ld}"
@@ -246,8 +246,8 @@ function(oasis32_add_disk_executable BASE_NAME)
     endif()
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
-        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
-        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_size_report_script}"
@@ -256,8 +256,8 @@ function(oasis32_add_disk_executable BASE_NAME)
             --nm "${CMAKE_NM}"
             --kind ram
             --name "${BASE_NAME}"
-            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.size.txt
-        COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} boot image"
+            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.size.txt
+        COMMENT "Generating ${TARGET_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} boot image"
         VERBATIM
     )
 endfunction()
@@ -278,7 +278,7 @@ endfunction()
 #
 # Declaratively packages a `KERNEL_ONLY` boot image together with a
 # read-only OasisFS install volume into `<target>.oasis32-boot` and creates
-# `<target>_bundle` (ALL).
+# `<target>_bundle-oasis32-boot` (ALL).
 #
 # `TEXT_FILES` and `GLOB_TEXT_FILES` normalize CRLF -> LF on pack; `FILES` and
 # `GLOB_FILES` pack raw bytes verbatim. Glob variants use `CONFIGURE_DEPENDS`
@@ -394,7 +394,7 @@ function(oasis32_add_install_bundle)
         VERBATIM
     )
 
-    add_custom_target(${BUNDLE_TARGET}_bundle ALL
+    add_custom_target(${BUNDLE_TARGET}_bundle-oasis32-boot ALL
         DEPENDS "${_output_img}"
     )
 endfunction()
@@ -416,7 +416,7 @@ function(oasis32_add_dos_executable BASE_NAME)
     oasis32_preprocess_ld(
         OUTPUT_VAR   _dos_exe_ld
         TEMPLATE     "${OASIS32_ROOT}/lib/dos/ld/dos_exe.ld.S"
-        OUTPUT_NAME  "${BASE_NAME}.ld"
+        OUTPUT_NAME  "${TARGET_NAME}.ld"
         INCLUDE_DIRS "${OASIS32_ROOT}/include" "${OASIS32_ROOT}/lib/dos/include"
     )
 
@@ -426,7 +426,7 @@ function(oasis32_add_dos_executable BASE_NAME)
     target_link_libraries(${TARGET_NAME} PRIVATE oasis32_abi oasis32_dos_abi)
 
     set_target_properties(${TARGET_NAME} PROPERTIES
-        OUTPUT_NAME "${BASE_NAME}"
+        OUTPUT_NAME "${TARGET_NAME}"
         LINKER_LANGUAGE ASM
         SUFFIX ".elf"
         LINK_DEPENDS "${_dos_exe_ld}"
@@ -458,8 +458,8 @@ function(oasis32_add_dos_executable BASE_NAME)
     set(_img_name "${BASE_NAME}.oasis32-exe")
 
     add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
-        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
-        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -h $<TARGET_FILE:${TARGET_NAME}> > $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
+        COMMAND ${CMAKE_OBJDUMP} -d $<TARGET_FILE:${TARGET_NAME}> >> $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.dis
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${TARGET_NAME}> $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_patch_crc_script}" $<TARGET_FILE_DIR:${TARGET_NAME}>/${_img_name}
         COMMAND ${Python3_EXECUTABLE} "${_size_report_script}"
@@ -468,8 +468,8 @@ function(oasis32_add_dos_executable BASE_NAME)
             --nm "${CMAKE_NM}"
             --kind ram
             --name "${BASE_NAME}"
-            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${BASE_NAME}.size.txt
-        COMMENT "Generating ${BASE_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} executable"
+            --out $<TARGET_FILE_DIR:${TARGET_NAME}>/${TARGET_NAME}.size.txt
+        COMMENT "Generating ${TARGET_NAME}.dis, .size.txt, and CRC-stamped ${_img_name} executable"
         VERBATIM
     )
 endfunction()

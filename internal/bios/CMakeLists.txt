@@ -52,10 +52,10 @@ set(_bios_gas_sources
     src/main.S
 )
 
-oasis32_add_bios_executable(oasis32_bios ${_bios_gas_sources})
+oasis32_add_bios_executable(_legacy_bios ${_bios_gas_sources})
 
-# Coexisting Midway BIOS build (`mw_bios.bin` + `mw_bios.uf2`)
-oasis32_add_midway_bios(mw_bios src/bios_mw.mw
+# Midway BIOS build (`bios.bin` + `bios.uf2`)
+oasis32_add_midway_bios(bios src/bios_mw.mw
     INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS "${_boot_menu_bg_bin}"
 )

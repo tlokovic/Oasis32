@@ -600,4 +600,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "mw_unpack.oasis32-exe" exe
+@output "unpack.oasis32-exe" exe

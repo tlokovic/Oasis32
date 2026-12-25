@@ -414,4 +414,4 @@ exe @at 0 {
     @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "mw_pack.oasis32-exe" exe
+@output "pack.oasis32-exe" exe
