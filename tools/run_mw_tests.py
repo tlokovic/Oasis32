@@ -108,18 +108,24 @@ SUITES: tuple[SuiteSpec, ...] = (
     ),
     SuiteSpec(
         name="dos_util",
-        test_file="lib/dos/dos_util_test.mw",
+        test_file="dos/public/dos_util_test.mw",
         deps=(
             "lib/strings/strings.mw",
             "lib/path/path.mw",
             "lib/glob/glob_match.mw",
             "lib/oafs/oafs.mw",
-            "lib/dos/dos_util.mw",
+            "dos/public/dos_util.mw",
         ),
         dep_extra_code=(
             ("lib/oafs/oafs.mw", "extra"),
-            ("lib/dos/dos_util.mw", "core"),
+            ("dos/public/dos_util.mw", "core"),
         ),
+    ),
+    SuiteSpec(
+        name="dos_kernel_util",
+        test_file="dos/private/dos_kernel_util_test.mw",
+        deps=("dos/private/dos_kernel_util.mw",),
+        include_dirs=("dos/private",),
     ),
     SuiteSpec(
         name="stack",

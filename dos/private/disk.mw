@@ -27,7 +27,7 @@ ui   @import "ui.mw"
 oafs @import "oafs/oafs.mw"
 path @import "path/path.mw"
 str  @import "strings/strings.mw"
-du   @import "dos/dos_util.mw"
+du   @import "dos_kernel_util.mw"
 
 bss @at ? @align 4 {
     @align 4

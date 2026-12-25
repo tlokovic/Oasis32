@@ -6,16 +6,16 @@
 # =============================================================================
 
 set(TIER3_DOS_SCRIPTS
-    "${CMAKE_SOURCE_DIR}/lib/dos/tests/01_basic.script"
-    "${CMAKE_SOURCE_DIR}/lib/dos/tests/02_cp_mv.script"
-    "${CMAKE_SOURCE_DIR}/lib/dos/tests/03_errors.script"
-    "${CMAKE_SOURCE_DIR}/lib/dos/tests/04_recursive_multi.script"
-    "${CMAKE_SOURCE_DIR}/lib/dos/tests/05_glob.script"
-    "${CMAKE_SOURCE_DIR}/lib/dos/tests/06_cat.script"
+    "${CMAKE_SOURCE_DIR}/dos/tools/tests/01_basic.script"
+    "${CMAKE_SOURCE_DIR}/dos/tools/tests/02_cp_mv.script"
+    "${CMAKE_SOURCE_DIR}/dos/tools/tests/03_errors.script"
+    "${CMAKE_SOURCE_DIR}/dos/tools/tests/04_recursive_multi.script"
+    "${CMAKE_SOURCE_DIR}/dos/tools/tests/05_glob.script"
+    "${CMAKE_SOURCE_DIR}/dos/tools/tests/06_cat.script"
 )
 
-set_source_files_properties("${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S" PROPERTIES
-    COMPILE_OPTIONS "-Wa,-I${CMAKE_SOURCE_DIR}/lib/dos"
+set_source_files_properties("${CMAKE_SOURCE_DIR}/dos/legacy_lib/src/dos_tools_test.S" PROPERTIES
+    COMPILE_OPTIONS "-Wa,-I${CMAKE_SOURCE_DIR}/dos/tools"
     OBJECT_DEPENDS  "${TIER3_DOS_SCRIPTS}"
 )
 
@@ -28,7 +28,7 @@ oasis32_add_disk_executable(_legacy_test_suite
     "${CMAKE_SOURCE_DIR}/lib/path/src/path_test.S"
     "${CMAKE_SOURCE_DIR}/lib/font/src/font_test.S"
     "${CMAKE_SOURCE_DIR}/lib/pack/src/pack_test.S"
-    "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_util_test.S"
+    "${CMAKE_SOURCE_DIR}/dos/legacy_lib/src/dos_util_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_test.S"
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_unit_test.S"
     "${CMAKE_SOURCE_DIR}/legacy_internal/bios/src/sd_csd.S"
@@ -56,7 +56,7 @@ oasis32_add_disk_executable(_legacy_test_suite
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_sd_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_sd_test.S"
     # Tier 3 — Script-driven DOS file tool integration tests (safety-gated)
-    "${CMAKE_SOURCE_DIR}/lib/dos/src/dos_tools_test.S"
+    "${CMAKE_SOURCE_DIR}/dos/legacy_lib/src/dos_tools_test.S"
 )
 
 target_link_libraries(_legacy_test_suite-oasis32-boot PRIVATE
@@ -81,6 +81,8 @@ oasis32_add_midway_boot(test_suite
     mw_test_suite.mw
     INCLUDE_DIRS
         "${CMAKE_SOURCE_DIR}/bios/private"
+        "${CMAKE_SOURCE_DIR}/dos/private"
+        "${CMAKE_SOURCE_DIR}/dos/tools"
         "${CMAKE_SOURCE_DIR}/dos/tools/er"
         "${CMAKE_SOURCE_DIR}/dos/tools/ed"
         "${CMAKE_SOURCE_DIR}/apps/golfpaint"

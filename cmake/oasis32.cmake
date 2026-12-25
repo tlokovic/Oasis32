@@ -420,9 +420,9 @@ function(oasis32_add_dos_executable BASE_NAME)
 
     oasis32_preprocess_ld(
         OUTPUT_VAR   _dos_exe_ld
-        TEMPLATE     "${OASIS32_ROOT}/lib/dos/ld/dos_exe.ld.S"
+        TEMPLATE     "${OASIS32_ROOT}/dos/legacy_lib/ld/dos_exe.ld.S"
         OUTPUT_NAME  "${TARGET_NAME}.ld"
-        INCLUDE_DIRS "${OASIS32_ROOT}/legacy_include" "${OASIS32_ROOT}/lib/dos/include"
+        INCLUDE_DIRS "${OASIS32_ROOT}/legacy_include" "${OASIS32_ROOT}/dos/legacy_lib/include"
     )
 
     add_executable(${TARGET_NAME} ${_sources} "${_dos_exe_ld}")

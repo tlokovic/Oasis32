@@ -27,7 +27,7 @@
 bios @import "bios.mw"
 defs @import "dos_defs.mw"
 str  @import "strings/strings.mw"
-du   @import "dos/dos_util.mw"
+du   @import "dos_util.mw"
 
 bss @at ? @align 4 {
     @align 4

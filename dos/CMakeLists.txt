@@ -2,13 +2,16 @@
 # Oasis32 DOS Kernel, Tools & Install Bundles (`dos/`)
 # =============================================================================
 
+# Legacy gas/ld DOS ABI & helper libraries (`oasis32_dos_abi`, `_legacy_oasis32_dos_*`)
+add_subdirectory(legacy_lib)
+
 # Legacy gas/ld DOS kernel (`_legacy_dos_kernel_only-oasis32-boot`)
 oasis32_add_disk_executable(_legacy_dos
     KERNEL_ONLY
     LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/legacy/dos.ld.S"
     LD_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/legacy"
-        "${OASIS32_ROOT}/lib/dos/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/legacy_lib/include"
     SOURCES
         legacy/main.S
         legacy/console.S

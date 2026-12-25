@@ -21,7 +21,7 @@ path       @import "path/path.mw"
 str        @import "strings/strings.mw"
 glob_match @import "glob/glob_match.mw"
 glob_walk  @import "glob/glob_walk.mw"
-dos_util   @import "dos/dos_util.mw"
+dos_util   @import "dos_util.mw"
 
 // ----------------------------------------------------------------------------
 // Recursion Limits & Internal Status Sentinels

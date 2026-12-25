@@ -23,7 +23,7 @@ pack       @import "pack/pack.mw"
 path       @import "path/path.mw"
 str        @import "strings/strings.mw"
 glob_match @import "glob/glob_match.mw"
-du         @import "dos/dos_util.mw"
+du         @import "dos_util.mw"
 
 app_bss @at ? @align 4 {
     @static disk:           oafs::OafsDisk

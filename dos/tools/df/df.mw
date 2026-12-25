@@ -17,7 +17,7 @@ oafs       @import "oafs/oafs.mw"
 path       @import "path/path.mw"
 str        @import "strings/strings.mw"
 glob_match @import "glob/glob_match.mw"
-du         @import "dos/dos_util.mw"
+du         @import "dos_util.mw"
 
 main @at ? @align 4 {
     // Prints `<label><blocks> blocks (<blocks/2> KB)\n`.

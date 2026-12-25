@@ -47,6 +47,7 @@ set(_OASIS32_MW_ABI_FILES
     "${OASIS32_ROOT}/bios/public/oa32.mw"
     "${OASIS32_ROOT}/dos/public/dos.mw"
     "${OASIS32_ROOT}/dos/public/dos_syscalls.mw"
+    "${OASIS32_ROOT}/dos/public/dos_util.mw"
     "${OASIS32_ROOT}/dos/public/oaex.mw"
 )
 

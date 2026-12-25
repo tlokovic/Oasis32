@@ -26,7 +26,8 @@ defs @import "dos_defs.mw"
 str  @import "strings/strings.mw"
 path @import "path/path.mw"
 oafs @import "oafs/oafs.mw"
-du   @import "dos/dos_util.mw"
+du   @import "dos_util.mw"
+dku  @import "dos_kernel_util.mw"
 
 // Resident DOS kernel modules (strict DAG)
 con  @import "console.mw"
@@ -83,7 +84,7 @@ main @at ? {
             // Split interactive semicolon-separated commands eagerly into `/tmp/cmdqueue`
             let split_buf: [u8; defs::DOS_CMD_BUF_SIZE];
             let split_len: u32 = 0;
-            let split_rc: i32 = du::dos_cmdq_split_semi(
+            let split_rc: i32 = dku::dos_cmdq_split_semi(
                 &main_bss::dos_cmd_submit_buf[0],
                 &split_buf[0],
                 defs::DOS_CMD_BUF_SIZE,
@@ -91,9 +92,9 @@ main @at ? {
             );
 
             let exec_status: u32 = 0;
-            if split_rc == du::DOS_CMDQ_SPLIT_SINGLE {
+            if split_rc == dku::DOS_CMDQ_SPLIT_SINGLE {
                 exec_status = cmd::dos_cmd_exec(&main_bss::dos_cmd_submit_buf[0]);
-            } else if split_rc == du::DOS_CMDQ_SPLIT_MULTI {
+            } else if split_rc == dku::DOS_CMDQ_SPLIT_MULTI {
                 if dsk::dos_cmdq_write(&split_buf[0], split_len) != 0 {
                     continue;
                 }
@@ -135,6 +136,7 @@ memmap @at bios::memmap::user_ram::start..dos::memmap::tpa::start {
         @place path::code
         @place oafs::code
         @place du::core
+    @place dku::code
         @place con::code
         @place pr::code
         @place ui::code

@@ -1,0 +1,127 @@
+// ============================================================================
+// Oasis32 Public DOS Utility Library (`dos_util.mw`) — Tier 1 Pure Unit Tests
+// ============================================================================
+
+bios @import "bios.mw"
+oafs @import "oafs/oafs.mw"
+path @import "path/path.mw"
+glob @import "glob/glob_match.mw"
+th   @import "test_harness/src/test_harness.mw"
+du   @import "dos_util.mw"
+
+bss @at ? @align 4 {
+    dos_ut_sink {
+        @inst th::guarded_buf(64)
+    }
+    @align 4
+    dos_ut_sink_len:  @fill 4, 0
+}
+
+code @at ? @align 4 {
+    // In-memory `PutsFn` sink for testing `dos_util_print_u32` and friends
+    @fn sink_reset() {
+        let len_p: *u32 = bitcast(*u32, bss::dos_ut_sink_len);
+        let buf: *u8 = bitcast(*u8, bss::dos_ut_sink::data);
+        *len_p = 0;
+        buf[0] = 0;
+    }
+
+    @fn sink_puts(s: *u8) -> i32 {
+        let len_p: *u32 = bitcast(*u32, bss::dos_ut_sink_len);
+        let buf: *u8 = bitcast(*u8, bss::dos_ut_sink::data);
+        let n: u32 = *len_p;
+        let p: *u8 = s;
+        while *p != 0 && n < 63 {
+            buf[n] = *p;
+            n += 1;
+            p += 1;
+        }
+        buf[n] = 0;
+        *len_p = n;
+        return bios::ERR_OK;
+    }
+
+    @fn run() {
+        // ====================================================================
+        // 1. dos_util_err_str
+        // ====================================================================
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NOT_FOUND),  "Not found.\n",                 "dos_util_err_str(NOT_FOUND)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_EXISTS),     "Already exists.\n",            "dos_util_err_str(EXISTS)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NO_SPACE),   "Disk full.\n",                 "dos_util_err_str(NO_SPACE)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NOT_EMPTY),  "Directory not empty.\n",       "dos_util_err_str(NOT_EMPTY)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_CORRUPT),    "Filesystem corrupt.\n",        "dos_util_err_str(CORRUPT)");
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_READ_ONLY),  "Volume is read-only.\n",       "dos_util_err_str(READ_ONLY)");
+        th::test_assert_streq(du::dos_util_err_str(bios::ERR_NO_DEVICE),       "No disk inserted.\n",          "dos_util_err_str(NO_DEVICE)");
+        th::test_assert_streq(du::dos_util_err_str(bios::ERR_IO),              "Disk I/O error.\n",            "dos_util_err_str(ERR_IO)");
+        th::test_assert_streq(du::dos_util_err_str(path::PATH_ERR_TOO_LONG),   "Path or name too long.\n",     "dos_util_err_str(TOO_LONG)");
+        // Note: OAFS_ERR_NOT_OAFS (-16) shares numeric code with PATH_ERR_TOO_LONG
+        th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NOT_OAFS),   "Path or name too long.\n",     "dos_util_err_str(NOT_OAFS=-16)");
+        th::test_assert_streq(du::dos_util_err_str(glob::GLOB_ERR_TOO_MANY_WILDCARDS), "Too many wildcards (max 4).\n", "dos_util_err_str(TOO_MANY_WC)");
+        th::test_assert_streq(du::dos_util_err_str(bios::ERR_INVALID_ARG),     "Invalid path or argument.\n",  "dos_util_err_str(INVALID_ARG)");
+        th::test_assert_streq(du::dos_util_err_str(-999),                      "Invalid path or argument.\n",  "dos_util_err_str(unknown)");
+
+        // ====================================================================
+        // 2. dos_util_print_u32 (+ dos_util_putc, print_err, print_no_matches)
+        // ====================================================================
+        let sink_buf: *u8 = bitcast(*u8, bss::dos_ut_sink::data);
+        th::test_canary_init(sink_buf, 64);
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_u32(0, sink_puts), bios::ERR_OK, "print_u32(0) rc");
+        th::test_assert_streq(sink_buf, "0", "print_u32(0) str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_u32(42, sink_puts), bios::ERR_OK, "print_u32(42) rc");
+        th::test_assert_streq(sink_buf, "42", "print_u32(42) str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_u32(4294967295, sink_puts), bios::ERR_OK, "print_u32(MAX) rc");
+        th::test_assert_streq(sink_buf, "4294967295", "print_u32(MAX) str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_putc('Z', sink_puts), bios::ERR_OK, "putc('Z') rc");
+        th::test_assert_streq(sink_buf, "Z", "putc('Z') str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_err(oafs::OAFS_ERR_NO_SPACE, sink_puts), bios::ERR_OK, "print_err rc");
+        th::test_assert_streq(sink_buf, "Disk full.\n", "print_err str");
+
+        sink_reset();
+        th::assert_eq_i32(du::dos_util_print_no_matches("*.txt", sink_puts), bios::ERR_OK, "print_no_matches rc");
+        th::test_assert_streq(sink_buf, "No matches found for '*.txt'\n", "print_no_matches str");
+
+        th::test_canary_check(sink_buf, 64, "sink: canary");
+
+        // ====================================================================
+        // 3. dos_util_path_basename
+        // ====================================================================
+        th::test_assert_streq(du::dos_util_path_basename("/"),           "",      "dos_util_path_basename(/)");
+        th::test_assert_streq(du::dos_util_path_basename("/foo"),        "foo",   "dos_util_path_basename(/foo)");
+        th::test_assert_streq(du::dos_util_path_basename("/a/b/c.txt"),  "c.txt", "dos_util_path_basename(/a/b/c.txt)");
+
+        // ====================================================================
+        // 4. dos_util_path_is_same_or_ancestor
+        // ====================================================================
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/",    "/"),           1, "dos_util_path_is_same_or_ancestor(/,/)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/",    "/a/b"),        1, "dos_util_path_is_same_or_ancestor(/,/a/b)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/a"),          1, "dos_util_path_is_same_or_ancestor(/a,/a)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/a/b"),        1, "dos_util_path_is_same_or_ancestor(/a,/a/b)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/a/b/c.txt"),  1, "dos_util_path_is_same_or_ancestor(/a,/a/b/c.txt)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/ab"),         0, "dos_util_path_is_same_or_ancestor(/a,/ab)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a/b", "/a"),          0, "dos_util_path_is_same_or_ancestor(/a/b,/a)");
+        th::assert_eq_u32(du::dos_util_path_is_same_or_ancestor("/a",   "/"),           0, "dos_util_path_is_same_or_ancestor(/a,/)");
+
+        // ====================================================================
+        // 5. dos_util_path_same_parent
+        // ====================================================================
+        th::assert_eq_u32(du::dos_util_path_same_parent("/a",      "/foo"),    1, "dos_util_path_same_parent(/a,/foo)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/dir/a",  "/dir/b"),  1, "dos_util_path_same_parent(/dir/a,/dir/b)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/dir/a",  "/a"),      0, "dos_util_path_same_parent(/dir/a,/a)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/dir1/a", "/dir2/a"), 0, "dos_util_path_same_parent(/dir1/a,/dir2/a)");
+        th::assert_eq_u32(du::dos_util_path_same_parent("/d/a",    "/dd/a"),   0, "dos_util_path_same_parent(/d/a,/dd/a)");
+
+        th::test_pass("Tier 1 (dos_util): err_str, print_u32, path utils");
+    }
+}
+
+@use code::run

@@ -33,9 +33,9 @@ oafs     @import "oafs/oafs.mw"
 path     @import "path/path.mw"
 str      @import "strings/strings.mw"
 th       @import "test_harness/src/test_harness.mw"
-du       @import "dos/dos_util.mw"
-dt_basic @import "dos/dos_tools_basic.mw"
-dt_mut   @import "dos/dos_tools_mut.mw"
+du       @import "dos_util.mw"
+dt_basic @import "dos_tools_basic.mw"
+dt_mut   @import "dos_tools_mut.mw"
 
 @const T3_TEST_SUPER_LBA = 2048
 @const T3_TEST_SECTORS   = 256

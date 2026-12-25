@@ -41,7 +41,7 @@ dsk  @import "disk.mw"
 oafs @import "oafs/oafs.mw"
 path @import "path/path.mw"
 str  @import "strings/strings.mw"
-du   @import "dos/dos_util.mw"
+du   @import "dos_kernel_util.mw"
 
 @const DOS_TRAMP_BASE           = 0x2007_E440               // VIDEO_SPRITE_PAT_BASE
 @const DOS_TRAMP_SECTOR_BUF     = 0x2007_F400               // 512 B staging in SPRITE_PAT
