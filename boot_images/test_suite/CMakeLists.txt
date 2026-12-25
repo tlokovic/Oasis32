@@ -46,12 +46,12 @@ oasis32_add_disk_executable(_legacy_test_suite
     "${CMAKE_SOURCE_DIR}/dos/legacy_tools/ed/ed_state_test.S"
     "${CMAKE_SOURCE_DIR}/dos/legacy_tools/er/er_parse.S"
     "${CMAKE_SOURCE_DIR}/dos/legacy_tools/er/er_parse_test.S"
-    "${CMAKE_SOURCE_DIR}/disks/golfpaint/sprite_fb_repulsion.S"
-    "${CMAKE_SOURCE_DIR}/disks/golfpaint/sprite_fb_repulsion_test.S"
-    "${CMAKE_SOURCE_DIR}/disks/golfpaint/ball_physics.S"
-    "${CMAKE_SOURCE_DIR}/disks/golfpaint/ball_physics_test.S"
-    "${CMAKE_SOURCE_DIR}/disks/golfpaint/gfp_format.S"
-    "${CMAKE_SOURCE_DIR}/disks/golfpaint/gfp_format_test.S"
+    "${CMAKE_SOURCE_DIR}/apps/golfpaint/sprite_fb_repulsion.S"
+    "${CMAKE_SOURCE_DIR}/apps/golfpaint/sprite_fb_repulsion_test.S"
+    "${CMAKE_SOURCE_DIR}/apps/golfpaint/ball_physics.S"
+    "${CMAKE_SOURCE_DIR}/apps/golfpaint/ball_physics_test.S"
+    "${CMAKE_SOURCE_DIR}/apps/golfpaint/gfp_format.S"
+    "${CMAKE_SOURCE_DIR}/apps/golfpaint/gfp_format_test.S"
     # Tier 2 — Destructive SD/hardware integration tests (safety-gated)
     "${CMAKE_SOURCE_DIR}/lib/oafs/src/oafs_sd_test.S"
     "${CMAKE_SOURCE_DIR}/lib/glob/src/glob_sd_test.S"
@@ -83,7 +83,7 @@ oasis32_add_midway_boot(test_suite
         "${CMAKE_SOURCE_DIR}/bios/private"
         "${CMAKE_SOURCE_DIR}/dos/tools/er"
         "${CMAKE_SOURCE_DIR}/dos/tools/ed"
-        "${CMAKE_SOURCE_DIR}/disks/golfpaint"
+        "${CMAKE_SOURCE_DIR}/apps/golfpaint"
 )
 
 if (OASIS32_HAS_MIDWAY)
