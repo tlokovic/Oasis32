@@ -8,7 +8,7 @@ close second, runtime third, and code reuse a distant fourth.
 
 **Completed-item hygiene:** Keep `[x]` items only while actively working on related subsystems or when they provide useful ramp-up context for upcoming tasks. Prune them once they stop adding orientation value—completed items burn context, go stale quickly, and obscure where we're heading.
 
-*(For completed test-suite architecture and conventions, see `disks/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
+*(For completed test-suite architecture and conventions, see `boot_images/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
 
 ## BUGS: Known & Latent Bugs
 
@@ -18,30 +18,20 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
-## REORGANIZE_REPO_AROUND_MIDWAY: Reorganize Oasis32 Around Midway
+## REORGANIZE_REPO_AROUND_MIDWAY: Remaining Midway Migration Cleanups
 
-Reorganize the Oasis32 repository into a Midway-idiomatic layout while keeping
-the legacy `gas`/`ld` build temporarily intact alongside Midway until retirement.
+Follow-up cleanups after the Midway-idiomatic repository layout reorganization
+(`bios/`, `dos/`, `lib/`, `boot_images/`, `apps/`, `docs/internal/`):
 
-- [x] **"Remove `send_` CMake targets and teach `oasis_term` to resolve CMake target outputs":**
-  - Remove `send_*` CMake targets from `cmake/oasis32.cmake`, `cmake/midway.cmake`, and sibling `../itty/oasis32/CMakeLists.txt` (keeping `OasisProxyServer` in `oasis_term.py` for standalone CLI `tools/oaxf_send.py`).
-  - Teach `tools/cmake_targets.py` to resolve sendable `.oasis32-boot` / `.oasis32-exe` outputs (excluding `*_kernel.oasis32-boot`) via CMake File API `codemodel-v2` inspection (generated `sources` for `UTILITY` targets; `<build_dir>/<paths.build>/<base>.<ext>` convention for legacy `gas`/`ld` `EXECUTABLE` targets, yielding to any `UTILITY` bundle claiming the same output path).
-  - Update `tools/oasis_term.py` Build Targets panel to two groups — `Build & Send (N)` (builds target, then sends resolved output directly via `SerialWorker.request_send_file`, building anyway and logging a notice if disconnected/busy) and `All Targets (N)` (build only).
-  - Update `tools/test_oasis_term.py` and host docs (`docs/Building.md`, `docs/OasisTerm.md`, `README.md`).
-- [x] **Midway-idiomatic Oasis32 repository layout (with legacy `gas`/`ld` coexisting under `_legacy_*` targets and `legacy*` subdirs):**
-  - Reorganized around `bios/{public,private,legacy,legacy_public}`, `dos/{public,private,tools,legacy,legacy_lib,legacy_tools}`, `lib/<name>/` (OS-agnostic libraries with adjacent `*_test.mw`), `boot_images/`, `apps/`, and `docs/internal/`.
-  - Renamed Midway CMake targets to unprefixed default names (`bios`, `dos_bundle-oasis32-boot`, `dos_kernel_only-oasis32-boot`, `paint-oasis32-boot`, `test_suite-oasis32-boot`, `host_tests`, etc.) and prefixed all `gas`/`ld` targets with `_legacy_` across both `Oasis32` and `../itty/oasis32`.
-- [ ] **Package `/lib/` into the DOS install volume (for on-device Midway development):**
-  - Package `bios/public/`, `dos/public/`, and `lib/` (excluding `*_test.mw`) into `/lib/` in `dos.oasis32-boot`.
+- [ ] **Package `/dos/lib/` into the DOS install volume (for on-device Midway development):**
+  - Package `bios/public/`, `dos/public/`, and `lib/` (excluding `*_test.mw`) into `/dos/lib/` in `dos.oasis32-boot`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
   - Evaluate merging `bios_syscalls.mw` into `bios/public/bios.mw` and `dos_syscalls.mw` into `dos/public/dos.mw`.
-  - Absorb `bios_flash.mw` into `bios/private/bios.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
+  - Absorb `bios_flash.mw` into `bios/private/bios_main.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
 - [ ] **Retire `gas`/`ld` toolchain (once soaked; independent of Stage 3):**
   - After BIOS, DOS, tools, `test_suite`, and `itty` have soaked on hardware,
-    remove legacy `.S`/`.ld.S` sources and `gas`/`ld` CMake build plumbing.
-  - Evaluate merging `bios.mw` + `bios_syscalls.mw` and `dos.mw` +
-    `dos_syscalls.mw` (so clients import a single public ABI module per layer
-    with opt-in `@at ?` syscall wrappers).
+    remove legacy `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`,
+    `.S`/`.ld.S` sources, and `gas`/`ld` CMake build plumbing.
 
 ---
 
@@ -49,8 +39,8 @@ the legacy `gas`/`ld` build temporarily intact alongside Midway until retirement
 
 Short-term feature and tooling additions:
 
-- [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`internal/bios/src/abi_dispatch.S`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
-- [ ] **`ed` editor "Recent Files" panel (`Ctrl-R`) (`disks/dos/install/ed/`, `docs/helpfiles/ed.txt`):**
+- [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`bios/private/abi_dispatch.mw`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
+- [ ] **`ed` editor "Recent Files" panel (`Ctrl-R`) (`dos/tools/ed/`, `docs/helpfiles/ed.txt`):**
   - Similar UX to the `list files` (`Ctrl-L`) panel, but lets the user cursor through the N most recent edits recorded in `/tmp/ed_state` rather than browsing directory structure.
   - Listed most-recent-first with the currently open file omitted, so `Ctrl-R` then `Enter` quickly toggles between the two most recent files.
   - Pressing `Enter` on a recent file checks dirty state (same as `list files`): refuses if dirty, otherwise opens that file *at its saved view location*.
@@ -64,7 +54,7 @@ Short-term feature and tooling additions:
   - Add non-terminal `OAXF_CTRL_WAIT` control byte so receivers can keep the sender's 5-second control timeout alive while waiting on interactive user prompts without losing dead-link detection.
   - Update `lib/oaxf`, `tools/oaxf_core.py`, `tools/oaxf_send.py`, `tools/oaxf_recv.py`, `tools/oasis_term.py`, `ul`, and tests/docs.
   - Auto-translate host vs. OasisFS extensions in `oaxf_send.py`, `oaxf_recv.py`, and `oasis_term.py` where appropriate (e.g., `.oasis32-<ext>` <-> `.<ext>` such as `.oasis32-pack` <-> `.pack`, `.oasis32-boot` <-> `.boot`, `.oasis32-font` <-> `.font`, and `.oasis32-exe` -> extensionless when suggesting an OasisFS path).
-- [ ] **Optional `<path>` and interactive prompts in `dl` (`disks/dos/install/dl/`, `docs/helpfiles/dl.txt`):**
+- [ ] **Optional `<path>` and interactive prompts in `dl` (`dos/tools/dl/`, `docs/helpfiles/dl.txt`):**
   - Make `<path>` optional on `dl` (and add `-f` to accept a suggested path without prompting):
     - CLI `<path>` provided: use it and ignore any OAXF suggestion.
     - No CLI `<path>` + OAXF suggests a path: print the target path (and overwrite note if applicable), send `OAXF_CTRL_WAIT` keepalives while prompting yes/no in the DOS response bar (unless `-f`).
@@ -92,16 +82,16 @@ Low-friction way to copy non-trivial user programs and data off Oasis32 onto the
 Optional BIOS/Core 1 enhancement allowing user programs to redirect `FRAMEBUF` (and optionally other video buffers) to arbitrary valid addresses in Main SRAM (`0x2000_0000..0x2007_FFFF`) for zero-copy double buffering (page flipping), while preserving `0x2007_2000..0x2007_FFFF` as the 100% backwards-compatible boot/DOS default.
 
 ### Architecture
-- **Zero scanline timing cost:** Core 1 latches the active base pointer(s) once per frame during VBLANK (~180,000 idle cycles) into Scratchpad Bank 9, preserving the full ~440-cycle worst-case scanline headroom (`internal/docs/VideoArchitecture.md §5.4`). Because Main SRAM (`0x2000_0000..0x2007_FFFF`) is 4-way word-striped across Banks 0–7, a relocated framebuffer has identical AHB5 bandwidth to `0x2007_2000`.
+- **Zero scanline timing cost:** Core 1 latches the active base pointer(s) once per frame during VBLANK (~180,000 idle cycles) into Scratchpad Bank 9, preserving the full ~440-cycle worst-case scanline headroom (`docs/internal/VideoArchitecture.md §5.4`). Because Main SRAM (`0x2000_0000..0x2007_FFFF`) is 4-way word-striped across Banks 0–7, a relocated framebuffer has identical AHB5 bandwidth to `0x2007_2000`.
 - **BIOS validation & storage:** Expose a BIOS video syscall (e.g., `BIOS_VIDEO_SET_FB_BASE(addr)` / `BIOS_VIDEO_GET_FB_BASE()`, and optionally other regions) that validates 4-byte alignment and strict Main SRAM bounds (`addr >= 0x2000_0000` and `addr + size <= 0x2008_0000`, checking wrap-around) before writing to BIOS-private USB DPRAM so a buggy user program cannot fault Core 1.
 - **DOS / exit cleanup:** Reset video base pointer(s) back to the default `0x2007_2000..0x2007_FFFF` addresses on child executable exit/crash in DOS and on BIOS boot/reset.
 - **Scope note:** Relocating `FRAMEBUF` alone gives true zero-copy graphics double buffering without touching `BIOS_BLK_TEXT`; relocating `TEXT_BUF`/`TEXT_ATTR`/`FONT_RAM` is a straightforward follow-on if `BIOS_BLK_TEXT` reads active base pointers from USB DPRAM.
 
 ### Tasks
-- [ ] **Decide scope & BIOS ABI:** Confirm `FRAMEBUF`-only vs. all video regions and allocate syscall ID(s) in `BIOS_BLK_VIDEO` (`include/abi/bios_abi.h`, `docs/helpfiles/bios-video.txt`).
+- [ ] **Decide scope & BIOS ABI:** Confirm `FRAMEBUF`-only vs. all video regions and allocate syscall ID(s) in `BIOS_BLK_VIDEO` (`bios/public/bios.mw`, `docs/helpfiles/bios-video.txt`).
 - [ ] **Implement BIOS syscalls & Core 1 VBLANK latch:** Add bounds-checked setter/getter storing pending base(s) in USB DPRAM; update Core 1 VBLANK handler to latch base pointer(s) into Bank 9 and scan from them.
 - [ ] **DOS lifecycle reset:** Ensure DOS restores default video base pointer(s) when a child executable exits or traps.
-- [ ] **Tests & docs:** Add BIOS bounds-validation and page-flipping tests (verifying tear-free swap and resilience invariant), and update `internal/docs/VideoArchitecture.md`, `docs/helpfiles/video.txt`, and `docs/helpfiles/bios-video.txt`.
+- [ ] **Tests & docs:** Add BIOS bounds-validation and page-flipping tests (verifying tear-free swap and resilience invariant), and update `docs/internal/VideoArchitecture.md`, `docs/helpfiles/video.txt`, and `docs/helpfiles/bios-video.txt`.
 
 ---
 
@@ -122,7 +112,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 - [ ] **Add pure framing + link-time I/O mock seam for self-contained RAM tests:**
   - Extract pure Start/Data packet encode/validate helpers (`"OAXF"` magic, `flags`, `pkt_len` bounds, CRC).
   - Isolate the ~3 UART/timer primitives (`tx_buf`, `rx_byte_timeout`, `time_us`) into `oaxf_io_bios.S` so `test_suite` can link a RAM-backed `oaxf_io_mock.S` instead—zero runtime overhead in DOS, while enabling scripted-byte-stream tests of multi-chunk transfers, 0-byte transfers, CRC → NAK → retry recovery, 16-bit `seq` wrap-around, timeouts, and peer cancels without a host-side script.
-- [ ] **Decide on `internal/bios/src/oaxf_rx.S` duplication:** `oaxf_rx.S` (421 lines) is a near line-for-line duplicate of `lib/oaxf` and already uses only public `ecall`s. Either (a) add `oaxf_recv_begin_with_byte0` to `lib/oaxf` and share it, or (b) keep separate for BIOS/user build-boundary purity and share wire-format test vectors.
+- [ ] **Decide on `bios/private/oaxf_rx.mw` duplication:** `oaxf_rx.mw` is a near line-for-line duplicate of `lib/oaxf` and already uses only public `ecall`s. Either (a) add `oaxf_recv_begin_with_byte0` to `lib/oaxf` and share it, or (b) keep separate for BIOS/user build-boundary purity and share wire-format test vectors.
 - [ ] **Drop unnecessary `ra` save/restore** on `ecall`-only leaf functions (`_oaxf_tx_buf`, `_oaxf_rx_byte_timeout`).
 
 ### `lib/oafs` (SD-Only Integration Tests; No Isolated Pure Unit Tests)
@@ -137,7 +127,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
 - [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
 
-### `disks/dos` (Tight 64 KB RAM Budget)
+### `dos/private` (Tight 64 KB RAM Budget)
 - [ ] **Export syscall validators as zero-cost internal testable seams (`syscall.S:38-77`)** — `dos_validate_ro_cstr` and `dos_validate_exe_buf` are already pure leaves; unit-test wrap-around, `size == 0`, and `DOS_EXE_RAM_BASE - 1` boundaries.
 - [ ] **Unit-test `dos_crc32_update` (`launch.S:44-64`)** — already a pure leaf.
 - [ ] **Separate pure state mutations from VRAM rendering in interactive UI components:**
@@ -150,7 +140,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
   - Remove dead/duplicate `.rodata` strings (`cmd.S` unused `str_unknown_cmd`; `disk.S`/`ui.S` duplicates).
   - Lower-priority pure seams: `cmd_format` flag parser and `dos_disk_poll` 5-state transition logic (`disk.S:167-253`).
 
-### `internal/bios` (Currently ZERO Automated Tests)
+### `bios/private` (Currently ZERO Automated Tests)
 - [ ] **`input.S` — Extract HID protocol & diff state machines:**
   - Extract pure `hid_feed_byte(state_ptr, byte)` from `input_uart1_irq_handler` (L193–275) so the UART1 ISR becomes a thin FIFO-drain loop.
   - Decouple `hid_process_kbd` (L319–490) from direct `TIMER0_BASE` MMIO pokes (return repeat action for ISR glue to apply) and pass `state_ptr` in `a0`.
@@ -172,17 +162,14 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
-Optional Oasis32-side DOS RAM reserves to pull from for the 64 KB `DOS_RAM` window (`0x2000_0000..0x2001_0000`, 4,096 B minimum stack). Under Midway Plus `--opt size`, `mw_dos` currently uses **58,848 B** (`38,112 B` payload + `20,736 B` BSS = **+6,688 B** stack headroom / **+2,592 B** slack above minimum stack; compiler-side `--opt size` codegen wins are tracked in `midway/TASKS.md` `POLISH`).
+Optional Oasis32-side DOS RAM reserves to pull from for the 64 KB `DOS_RAM` window (`0x2000_0000..0x2001_0000`, 4,096 B minimum stack). Under Midway Plus `--opt size`, `dos` currently uses **58,848 B** (`38,112 B` payload + `20,736 B` BSS = **+6,688 B** stack headroom / **+2,592 B** slack above minimum stack; compiler-side `--opt size` codegen wins are tracked in `midway/TASKS.md` `POLISH`).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
-- [x] **Share transient `.bss` scratch buffers in DOS (~1,332 B reclaimed in `mw_dos`, plus 1,540 B moved to transient TPA scratch)**
-  - Done in the Midway DOS port: `cmd.mw` shares `launch.mw`'s path/file buffers; `dos_cmd_split_buf`, `dos_resync_cwd_buf`, `cmd_resp_buf`, and `cmd_label_buf` moved to local stack; `dos_argv_buf` (1,024 B) and `dos_sector_io_buf` (516 B) moved to transient TPA scratch (`0x2001_4000+`, matching `InstScratch`).
-- [x] **Remove `_oafs_log` debug logging from `lib/oafs/oafs.mw` (-2,276 B code/rodata + -4 B BSS; `oafs.mw` is now zero-BSS)**
 - [ ] **Move `format`, `reinstall` (and optionally `unformat`) out of resident DOS into the install partition (~4,400–5,600 B reclaimable)**
   - Run them directly from the LBA 128 install volume (paired with a disk-swap pause convention for formatting/cloning other SD cards).
   - Moving `format` + `reinstall` reclaims ~3,440 B of `cmd.mw` code/strings plus ~972 B of `oafs::code` (`oafs_disk_format`, `oafs_disk_get_info`, `oafs_dir_read`, `oafs_file_open_lba` -> `oafs::extra`) = **~4,400 B**; also moving `unformat` reclaims another **~1,100–1,200 B**.
-- [ ] **Split `include/midway/bios_syscalls.mw` into per-subsystem scopes (~400 B reclaimable)**
+- [ ] **Split `bios/public/bios_syscalls.mw` into per-subsystem scopes (~400 B reclaimable)**
   - `bsys::code` is 528 B (40 wrappers), of which resident DOS calls 12 (~100 B).
 - [ ] **Revisit DOS scrollback buffer size (`dos_sb_buf`: 16,000 B = 200 × 80 rows)**
   - 150 rows saves 4,000 B; 128 rows saves 5,760 B; 100 rows saves 8,000 B.
