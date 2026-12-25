@@ -6,8 +6,8 @@
 #   - oasis32_add_midway_executable(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> target `<base_name>-oasis32-exe`
 #   - oasis32_add_midway_boot(<base_name> <entry.mw> [KERNEL_ONLY] [INCLUDE_DIRS ...] [DEPENDS ...])
-#       -> target `<base_name>-oasis32-boot`
-#          (when `KERNEL_ONLY` is set, emits `<base_name>_kernel.oasis32-boot`
+#       -> target `<base_name>-oasis32-boot` (or `<base_name>_kernel_only-oasis32-boot`
+#          when `KERNEL_ONLY` is set, emitting `<base_name>_kernel.oasis32-boot`
 #          so `oasis32_add_install_bundle` can wrap it)
 #   - oasis32_add_midway_bios(<target_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> target `<target_name>` emitting `<target_name>.bin` and `<target_name>.uf2`
@@ -61,12 +61,13 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     if (MW_KERNEL_ONLY)
         set(_img_name "${BASE_NAME}_kernel.${EXT}")
+        set(_target_name "${BASE_NAME}_kernel_only-${EXT}")
     else()
         set(_img_name "${BASE_NAME}.${EXT}")
+        set(_target_name "${BASE_NAME}-${EXT}")
     endif()
     set(_out_img "${CMAKE_CURRENT_BINARY_DIR}/${_img_name}")
     set(_out_dep "${_out_img}.d")
-    set(_target_name "${BASE_NAME}-${EXT}")
 
     set(_inc_flags
         -I "${OASIS32_ROOT}/include/midway"

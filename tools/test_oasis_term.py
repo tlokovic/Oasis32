@@ -1021,10 +1021,10 @@ class TestCmakeTargets(unittest.TestCase):
                         ],
                     },
                     {
-                        "name": "_legacy_dos-oasis32-boot",
+                        "name": "_legacy_dos_kernel_only-oasis32-boot",
                         "type": "EXECUTABLE",
                         "paths": {"build": "disks/dos", "source": "disks/dos"},
-                        "artifacts": [{"path": "disks/dos/_legacy_dos-oasis32-boot.elf"}],
+                        "artifacts": [{"path": "disks/dos/_legacy_dos_kernel_only-oasis32-boot.elf"}],
                     },
                     {
                         "name": "_legacy_hello_world-oasis32-boot",
@@ -1040,14 +1040,14 @@ class TestCmakeTargets(unittest.TestCase):
             self.assertEqual(
                 [(t.name, t.target_type, t.is_sendable) for t in targets],
                 [
-                    ("_legacy_dos-oasis32-boot", "executable", False),
                     ("_legacy_dos_bundle-oasis32-boot", "utility", True),
+                    ("_legacy_dos_kernel_only-oasis32-boot", "executable", False),
                     ("_legacy_hello_world-oasis32-boot", "executable", True),
                     ("_legacy_oasis32_strings", "static library", False),
                 ],
             )
             self.assertEqual(
-                targets[1].send_output,
+                targets[0].send_output,
                 os.path.normpath(os.path.join(repo.build_dir, "disks", "dos", "_legacy_dos.oasis32-boot")),
             )
             self.assertEqual(
@@ -1057,7 +1057,7 @@ class TestCmakeTargets(unittest.TestCase):
                 ),
             )
             self.assertEqual(
-                targets[1].format_label(),
+                targets[0].format_label(),
                 "[Oasis32] _legacy_dos_bundle-oasis32-boot (utility)",
             )
 
@@ -1115,7 +1115,7 @@ class TestCmakeTargets(unittest.TestCase):
                 [
                     # Midway KERNEL_ONLY utility -> excluded by _kernel.oasis32-boot
                     {
-                        "name": "dos-oasis32-boot",
+                        "name": "dos_kernel_only-oasis32-boot",
                         "type": "UTILITY",
                         "sources": [
                             {"path": "build/disks/dos/dos_kernel.oasis32-boot.rule", "isGenerated": True}
@@ -1162,7 +1162,7 @@ class TestCmakeTargets(unittest.TestCase):
             assert targets is not None
             by_name = {t.name: t for t in targets}
 
-            self.assertFalse(by_name["dos-oasis32-boot"].is_sendable)
+            self.assertFalse(by_name["dos_kernel_only-oasis32-boot"].is_sendable)
             self.assertTrue(by_name["dos_bundle-oasis32-boot"].is_sendable)
             self.assertEqual(
                 by_name["dos_bundle-oasis32-boot"].send_output,

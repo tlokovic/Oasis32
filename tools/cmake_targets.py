@@ -22,7 +22,7 @@ from typing import Callable
 
 
 SENDABLE_OUTPUT_EXTS = (".oasis32-boot", ".oasis32-exe")
-EXCLUDED_OUTPUT_SUFFIXES = ("_kernel.oasis32-boot",)
+EXCLUDED_OUTPUT_SUFFIXES = ("_kernel.oasis32-boot", "_kernel_only.oasis32-boot")
 
 
 @dataclass(frozen=True)

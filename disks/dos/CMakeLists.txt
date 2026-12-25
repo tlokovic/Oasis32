@@ -15,8 +15,8 @@ oasis32_add_disk_executable(_legacy_dos
         syscall.S
 )
 
-target_include_directories(_legacy_dos-oasis32-boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(_legacy_dos-oasis32-boot PRIVATE oasis32_dos_abi _legacy_oasis32_dos_util _legacy_oasis32_oafs _legacy_oasis32_path _legacy_oasis32_strings)
+target_include_directories(_legacy_dos_kernel_only-oasis32-boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(_legacy_dos_kernel_only-oasis32-boot PRIVATE oasis32_dos_abi _legacy_oasis32_dos_util _legacy_oasis32_oafs _legacy_oasis32_path _legacy_oasis32_strings)
 
 add_subdirectory(install/cat)
 add_subdirectory(install/cls)
@@ -124,7 +124,7 @@ set(_LEGACY_DOS_INSTALL_DEPENDS
     _legacy_unpack-oasis32-exe
 )
 
-# Legacy gas/ld DOS bundle (`_legacy_dos-oasis32-boot` + `_legacy_dos_bundle-oasis32-boot`)
+# Legacy gas/ld DOS bundle (`_legacy_dos_kernel_only-oasis32-boot` + `_legacy_dos_bundle-oasis32-boot`)
 oasis32_add_install_bundle(
     TARGET _legacy_dos
     SUPER_LBA 128
@@ -138,7 +138,7 @@ oasis32_add_install_bundle(
 )
 
 # -----------------------------------------------------------------------------
-# Midway DOS Kernel (`dos-oasis32-boot` + `dos_bundle-oasis32-boot`)
+# Midway DOS Kernel (`dos_kernel_only-oasis32-boot` + `dos_bundle-oasis32-boot`)
 # -----------------------------------------------------------------------------
 if (OASIS32_HAS_MIDWAY)
     set(_DOS_INSTALL_FILES

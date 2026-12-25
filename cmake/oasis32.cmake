@@ -173,11 +173,11 @@ endfunction()
 #   oasis32_add_disk_executable(<base_name> [KERNEL_ONLY] [LINKER_SCRIPT <ld.S>]
 #       [LD_INCLUDE_DIRS <dir> ...] [SOURCES] <src1.S> [<src2.S> ...])
 #
-# Creates CMake target `<base_name>-oasis32-boot`, emitting `<base_name>.elf`,
-# `.dis`, `.size.txt`, and `<base_name>.oasis32-boot` (or
+# Creates CMake target `<base_name>-oasis32-boot` (or
+# `<base_name>_kernel_only-oasis32-boot` when KERNEL_ONLY is set), emitting
+# `.elf`, `.dis`, `.size.txt`, and `<base_name>.oasis32-boot` (or
 # `<base_name>_kernel.oasis32-boot` when KERNEL_ONLY is set).
 function(oasis32_add_disk_executable BASE_NAME)
-    set(TARGET_NAME "${BASE_NAME}-oasis32-boot")
     cmake_parse_arguments(
         DISK
         "KERNEL_ONLY"
@@ -185,6 +185,11 @@ function(oasis32_add_disk_executable BASE_NAME)
         "LD_INCLUDE_DIRS;SOURCES"
         ${ARGN}
     )
+    if (DISK_KERNEL_ONLY)
+        set(TARGET_NAME "${BASE_NAME}_kernel_only-oasis32-boot")
+    else()
+        set(TARGET_NAME "${BASE_NAME}-oasis32-boot")
+    endif()
     set(_sources ${DISK_SOURCES} ${DISK_UNPARSED_ARGUMENTS})
 
     if (NOT DISK_LINKER_SCRIPT)
@@ -385,7 +390,7 @@ function(oasis32_add_install_bundle)
             --max-end-lba ${BUNDLE_MAX_END_LBA}
             --label "${BUNDLE_LABEL}"
         DEPENDS
-            ${BUNDLE_TARGET}-oasis32-boot
+            ${BUNDLE_TARGET}_kernel_only-oasis32-boot
             "${_pack_script}"
             "${_manifest_path}"
             ${_file_deps}
