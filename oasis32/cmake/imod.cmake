@@ -32,7 +32,7 @@ function(itty_add_imod NAME)
         OUTPUT "${_ld_out}"
         COMMAND "${CMAKE_C_COMPILER}" -E -P -x c
             -I"${CMAKE_CURRENT_SOURCE_DIR}/core/include"
-            -I"${OASIS32_DIR}/include"
+            -I"${OASIS32_DIR}/legacy_include"
             "${ITTY_IMOD_LD_TEMPLATE}"
             -o "${_ld_out}"
         DEPENDS "${ITTY_IMOD_LD_TEMPLATE}"
@@ -120,7 +120,8 @@ function(itty_add_midway_imod NAME ENTRY_MW)
     set(_target_name "${NAME}-imod")
 
     set(_inc_flags
-        -I "${OASIS32_ROOT}/include/midway"
+        -I "${OASIS32_ROOT}/bios/public"
+        -I "${OASIS32_ROOT}/dos/public"
         -I "${OASIS32_ROOT}/lib"
     )
     foreach(_dir IN LISTS MW_INCLUDE_DIRS)
