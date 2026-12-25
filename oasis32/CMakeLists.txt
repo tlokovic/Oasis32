@@ -31,6 +31,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/imod.cmake")
 
 # Pull in Oasis32 public user-space libraries on demand (without building BIOS/disks)
 add_subdirectory("${OASIS32_DIR}/lib" oasis32_lib EXCLUDE_FROM_ALL)
+add_subdirectory("${OASIS32_DIR}/dos/legacy_lib" oasis32_dos_legacy_lib EXCLUDE_FROM_ALL)
 
 # Legacy pure RAM-testable Itty core library (zero BIOS/DOS/OAFS dependencies)
 add_library(_legacy_itty_core STATIC
