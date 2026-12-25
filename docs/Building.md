@@ -86,7 +86,7 @@ python3 cmake/patch_image_crc.py my_app.oasis32-boot
 
 ## 3. DOS Install-Volume Packaging (`cmake/pack_boot_bundle.py`)
 
-Oasis32 DOS (`disks/dos/CMakeLists.txt`) uses `oasis32_add_install_bundle(...)` to combine the resident boot kernel (`LBA 0..127`, `<= 64 KB`) with a read-only `OasisFS` v1 install volume starting at `LBA 128` (`OAFS_SUPER_FLAG_READONLY` set, `M < 65536`) into a single `dos.oasis32-boot` bundle:
+Oasis32 DOS (`dos/CMakeLists.txt`) uses `oasis32_add_install_bundle(...)` to combine the resident boot kernel (`LBA 0..127`, `<= 64 KB`) with a read-only `OasisFS` v1 install volume starting at `LBA 128` (`OAFS_SUPER_FLAG_READONLY` set, `M < 65536`) into a single `dos.oasis32-boot` bundle:
 
 - CMake emits a manifest via `file(GENERATE ...)` listing directories, static source files, and built `.oasis32-exe` targets (mapped to extensionless paths under `/dos/bin/`).
 - `cmake/pack_boot_bundle.py` asserts `32 + payload_size <= 65,536`, zero-pads the kernel to `LBA 128`, constructs the read-only `OasisFS` volume in memory with real absolute LBAs starting at `128`, and asserts the bundle fits below `LBA 65536` (so writing `dos.oasis32-boot` to SD preserves the user volume at `LBA 65536+`).
@@ -103,7 +103,7 @@ Host-side Python CLI tools live in `tools/` and require Python 3 and `pyserial` 
   ```sh
   # Build with CMake, then send via oaxf_send.py (or click the target under "Build & Send" in oasis_term.py)
   cmake --build build --target dos_bundle-oasis32-boot
-  python3 tools/oaxf_send.py build/disks/dos/dos.oasis32-boot --port COM3
+  python3 tools/oaxf_send.py build/dos/dos.oasis32-boot --port COM3
   ```
 - **`tools/oaxf_recv.py`**: Receives a file sent from Oasis32 DOS (`ul <path>`) over OAXF and writes the exact received payload to disk.
   ```sh
