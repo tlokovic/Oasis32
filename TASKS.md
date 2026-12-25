@@ -23,8 +23,11 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 Follow-up cleanups after the Midway-idiomatic repository layout reorganization
 (`bios/`, `dos/`, `lib/`, `boot_images/`, `apps/`, `docs/internal/`):
 
-- [ ] **Package `/dos/lib/` into the DOS install volume (for on-device Midway development):**
-  - Package `bios/public/`, `dos/public/`, and `lib/` (excluding `*_test.mw`) into `/dos/lib/` in `dos.oasis32-boot`.
+- [ ] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate to `.mw`/`.mwi` + strict `@import` paths:**
+  - Move `bios/public/*` -> `lib/bios/*` and `dos/public/*` -> `lib/dos/*` so `Oasis32/lib/` is a 1-to-1 mirror of on-device `/dos/lib/` (single `MIDWAY_PATH` root on host, zero path remapping when packaging).
+  - Flatten single-file libraries directly under `lib/` (`draw.mwi`, `font.mwi`, `heap.mwi`, `oafs.mwi`, `oaxf.mwi`, `pack.mwi`, `path.mwi`, `rand.mwi`, `stack.mwi`, `strings.mwi`, keeping `*_test.mwi` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
+  - Rename all importable modules and `*_test` files to `.mwi`, update intra-subsystem `@import`s to `./` or `../`, and cross-subsystem `@import`s to bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`).
+  - Package `lib/` (excluding `*_test.mwi` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
   - Evaluate merging `bios_syscalls.mw` into `bios/public/bios.mw` and `dos_syscalls.mw` into `dos/public/dos.mw`.
   - Absorb `bios_flash.mw` into `bios/private/bios_main.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
