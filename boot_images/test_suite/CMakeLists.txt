@@ -79,13 +79,6 @@ target_link_libraries(_legacy_test_suite-oasis32-boot PRIVATE
 # -----------------------------------------------------------------------------
 oasis32_add_midway_boot(test_suite
     test_suite.mw
-    INCLUDE_DIRS
-        "${CMAKE_SOURCE_DIR}/bios/private"
-        "${CMAKE_SOURCE_DIR}/dos/private"
-        "${CMAKE_SOURCE_DIR}/dos/tools"
-        "${CMAKE_SOURCE_DIR}/dos/tools/er"
-        "${CMAKE_SOURCE_DIR}/dos/tools/ed"
-        "${CMAKE_SOURCE_DIR}/apps/golfpaint"
 )
 
 if (OASIS32_HAS_MIDWAY)

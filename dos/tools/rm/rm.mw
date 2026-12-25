@@ -15,7 +15,7 @@ oafs       @import "oafs/oafs.mw"
 glob_match @import "glob/glob_match.mw"
 glob_walk  @import "glob/glob_walk.mw"
 du         @import "dos_util.mw"
-tools      @import "dos_tools_mut.mw"
+tools      @import "../dos_tools_mut.mw"
 
 main @at ? @align 4 {
     @fn entry(argc: u32, argv: **u8) -> i32 {

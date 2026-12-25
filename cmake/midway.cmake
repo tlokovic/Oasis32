@@ -135,7 +135,6 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
 
     set(_inc_flags
         -I "${OASIS32_ROOT}/bios/public"
-        -I "${OASIS32_ROOT}/bios/private"
     )
     foreach(_dir IN LISTS MW_INCLUDE_DIRS)
         get_filename_component(_dir_abs "${_dir}" ABSOLUTE

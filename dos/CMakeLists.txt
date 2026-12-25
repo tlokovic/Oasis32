@@ -226,7 +226,6 @@ if (OASIS32_HAS_MIDWAY)
     oasis32_add_midway_boot(dos
         private/dos_main.mw
         KERNEL_ONLY
-        INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/private"
     )
 
     oasis32_add_install_bundle(
