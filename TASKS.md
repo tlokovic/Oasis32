@@ -18,76 +18,9 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
-## FOLD_MIDWAY_INTO_OASIS32: Consolidate `midway` into `Oasis32`
-
-Fold the sibling `midway` repository into `Oasis32` as a top-level `midway/` directory while leaving `itty` (and any future successor) as a separate downstream repo.
-
-### Rationale
-- Midway is both upstream (builds BIOS/DOS/apps) and downstream (`midway/oasis32/` native `mwa`/`mwc` builds against `Oasis32/lib/`), and co-evolves tightly with `Oasis32` through `FILE_MANAGEMENT` and `OASIS32_NATIVE_MIDWAY`.
-- Folding `midway/` into `Oasis32` enables atomic commits across compiler + OS + apps, unified `AGENTS.md` / tooling, and zero sibling-repo discovery (`../midway`).
-- Reversible: keeping `midway/` cleanly self-contained at top-level allows `git subtree split --prefix=midway` later if a standalone multi-ISA (e.g. 6502) repo is ever desired.
-- Leaving `itty` separate preserves a genuine downstream repo exercising `MIDWAY_PATH=<Oasis32>/lib` with zero special coupling.
-
-### Proposed Directory Structure
-```text
-Oasis32/
-  SOURCEROOT
-  bios/             # RP2350 BIOS (private)
-  dos/              # Resident DOS kernel + /dos/bin tools
-  lib/              # 1-to-1 mirror of /dos/lib/
-  boot_images/      # Standalone .boot images & test_suite
-  apps/             # DOS executables (golfpaint, etc.)
-  tools/            # Host scripts (oasis_term, oaxf_*, build.py)
-  docs/             # Helpfiles + internal hardware docs
-  midway/           # Spec, errors.txt, tests/*.mwtest, python/, oasis32/ (mwa, mwc)
-```
-
-### Tasks
-- [x] **Import `midway` into `Oasis32/midway/` via one-time `git subtree add`:**
-  - Ensure both `Oasis32` and `../midway` working trees are clean, then run `git subtree add --prefix=midway ../midway main` in `Oasis32` (pulls full `midway` commit history directly into `Oasis32` under `midway/` with no submodule link; afterward `midway/` is ordinary tracked files in GitHub Desktop).
-  - Merge `midway/TASKS.md` sections into `Oasis32/TASKS.md` (removing `midway/TASKS.md`).
-  - Update `cmake/midway.cmake`, `cmake/oasis32.cmake`, `tools/run_mw_tests.py`, `Oasis32.code-workspace`, `midway/README.md`, and `AGENTS.md` to reference `midway/` in-repo rather than sibling `../midway`.
-  - Ask user to commit/push via GitHub Desktop and verify builds/tests pass, then delete the standalone `midway` GitHub repo (all commit history is now preserved inside `Oasis32`).
-- [x] **Fold `itty` into `Oasis32/itty/` & add unified host test runner (`tools/run_all_tests.py`):**
-  - Imported `../itty` via `git subtree add --prefix=itty ../itty main`, wired `itty/oasis32` directly into `Oasis32/CMakeLists.txt` (eliminating sibling-repo discovery in `tools/cmake_targets.py`), merged remaining deferred `itty` items into `TASKS.md` (removing `itty/TASKS.md`), updated `AGENTS.md` and `Oasis32.code-workspace`, and fixed `itty/oasis32/tools/run_mw_tests.py` paths.
-  - Added `tools/run_all_tests.py` (and CMake `check` target) to run all 6 host-side test layers (`tools`, `midway`, `midway-self`, `oasis32-mw`, `itty-py`, `itty-mw`) in a single command.
-
----
-
-## REORGANIZE_REPO_AROUND_MIDWAY: Remaining Midway Migration Cleanups
-
-Follow-up cleanups after the Midway-idiomatic repository layout reorganization
-(`bios/`, `dos/`, `lib/`, `boot_images/`, `apps/`, `docs/internal/`):
-
-- [ ] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate to `.mw`/`.mwi` + strict `@import` paths:**
-  - Move `bios/public/*` -> `lib/bios/*` and `dos/public/*` -> `lib/dos/*` so `Oasis32/lib/` is a 1-to-1 mirror of on-device `/dos/lib/` (single `MIDWAY_PATH` root on host, zero path remapping when packaging).
-  - Flatten single-file libraries directly under `lib/` (`draw.mwi`, `font.mwi`, `heap.mwi`, `oafs.mwi`, `oaxf.mwi`, `pack.mwi`, `path.mwi`, `rand.mwi`, `stack.mwi`, `strings.mwi`, keeping `*_test.mwi` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
-  - Rename all importable modules and `*_test` files to `.mwi`, update intra-subsystem `@import`s to `./` or `../`, and cross-subsystem `@import`s to bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`).
-  - Package `lib/` (excluding `*_test.mwi` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
-- [ ] **Optional BIOS/DOS Midway module consolidations:**
-  - Evaluate merging `bios_syscalls.mw` into `bios/public/bios.mw` and `dos_syscalls.mw` into `dos/public/dos.mw`.
-  - Absorb `bios_flash.mw` into `bios/private/bios_main.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
-- [ ] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`cmake/bin_to_uf2.py` or Midway UF2 output):**
-  - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`).
-  - Spec (`rp2350-datasheet.pdf` §5.5.2–§5.5.3, Table 469, pp. 365–366; Appendix D.2.1 RP2350-E10, pp. 1351–1352; standard Microsoft 512-byte UF2 block layout):
-    - 512-byte little-endian blocks: `magicStart0 = 0x0A324655`, `magicStart1 = 0x9E5D5157`, `magicEnd = 0x0AB16F30`.
-    - Payload blocks: `flags = 0x00002000` (`UF2_FLAG_FAMILY_ID_PRESENT`, with `UF2_FLAG_NOT_MAIN_FLASH = 0`), `targetAddr = 0x10000000 + blockNo * 256` (256-byte aligned in `0x10000000..0x12000000`), `payloadSize = 256` (zero-pad final partial block), `familyID = 0xE48BFF5A` (`rp2350_riscv`).
-    - Prepend 1 RP2350-E10 `--abs-block` compatibility block for A2 silicon with partition tables: `familyID = 0xE48BFF57` (`absolute`), `blockNo = 0`, `numBlocks = 2`, `payloadSize = 256`, targeting end of Flash, tagged with `UF2_EXTENSION_RP2_IGNORE_BLOCK` (`0x9957E304`) so RP2350 A3+ ignores it.
-  - Verify output byte-for-byte against `picotool uf2 convert ... --family rp2350-riscv --platform rp2350 --abs-block` on `bios.bin`, plus unit tests.
-- [ ] **Retire `gas`/`ld` toolchain (once soaked; independent of Stage 3):**
-  - After BIOS, DOS, tools, `test_suite`, and `itty` have soaked on hardware,
-    remove legacy `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`,
-    `.S`/`.ld.S` sources, and `gas`/`ld` CMake build plumbing.
-- [ ] **Optional: Replace CMake + Ninja with a pure-Python `build.py` (post-`gas`/`ld` & `picotool` retirement):**
-  - Once `gas`/`ld` and `picotool` are gone, the only non-Midway host steps across `Oasis32` and `itty/oasis32` are `bmp_to_fb.py`, `audit_helpfiles.py`, `pack_boot_bundle.py`, `verify_imod.py`, `oasis32_pack.py` (installer staging), and `run_mw_tests.py`.
-  - Add mtime dirty-checking (`--if-stale` or dependency-graph check) to `mw_plus.py` and replace CMake/Ninja with a ~100–150 line stdlib Python `build.py` (supporting parallel builds and `--list-targets --json` for `oasis_term.py`, eliminating File API JSON parsing and the `Configure` step).
-  - Reduces total host build prerequisites to Python 3 stdlib only (plus `pyserial` for serial).
-
----
-
 ## FILE_MANAGEMENT: Self-Describing Modules, Path Resolution & Parallel Build Trees
 
-Prerequisite for `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing build units with zero `-I` scaffolding and identical source/build layout on host and Oasis32.
+Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing build units with zero `-I` scaffolding and identical source/build layout on host and Oasis32.
 
 ### Tasks
 - [ ] **`.mw` / `.mwi` module split & static `@output` (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
@@ -105,16 +38,75 @@ Prerequisite for `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing bu
   - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a `SOURCEROOT` sentinel file.
   - If found at `<src_root>`, resolve relative `@output` paths against `<src_root>/build/<rel_dir>` (creating directories as needed); otherwise default to `dirname(entry.mw)`.
   - Explicit `--out-dir` always overrides. In two-stage `mw_plus`/`mwc`, resolve `SOURCEROOT` from the original `entry.mw` before invoking Stage B (`mw_core`/`mwa`).
-- [ ] **Migrate tests & downstream repos:** Update `midway/tests/*.mwtest` fixtures, `Oasis32` (tracked under `REORGANIZE_REPO_AROUND_MIDWAY`), and `itty/oasis32`.
+- [ ] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for `.mw`/`.mwi`, static `@output`, `MIDWAY_PATH`, and `SOURCEROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
+
+---
+
+## REORGANIZE_REPO_AROUND_MIDWAY: Embrace `.mw`/`.mwi` & Remaining Midway Cleanups
+
+Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic repository layout (`bios/`, `dos/`, `lib/`, `boot_images/`, `apps/`, `midway/`, `itty/`, `docs/internal/`):
+
+- [ ] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate Oasis32 + `itty/oasis32` to `.mw`/`.mwi` + strict `@import` paths:**
+  - Add `SOURCEROOT` sentinel at repo root and move `bios/public/*` -> `lib/bios/*` and `dos/public/*` -> `lib/dos/*` so `Oasis32/lib/` is a 1-to-1 mirror of on-device `/dos/lib/` (single `MIDWAY_PATH` root on host, zero path remapping when packaging).
+  - Flatten single-file libraries directly under `lib/` (`draw.mwi`, `font.mwi`, `heap.mwi`, `oafs.mwi`, `oaxf.mwi`, `pack.mwi`, `path.mwi`, `rand.mwi`, `stack.mwi`, `strings.mwi`, keeping `*_test.mwi` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
+  - Rename all importable modules and `*_test` files across `Oasis32` and `itty/oasis32` to `.mwi`, update intra-subsystem `@import`s to `./` or `../`, and cross-subsystem `@import`s to bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`).
+  - Package `lib/` (excluding `*_test.mwi` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
+- [ ] **Optional BIOS/DOS Midway module consolidations:**
+  - Evaluate merging `bios_syscalls.mwi` into `lib/bios/bios.mwi` and `dos_syscalls.mwi` into `lib/dos/dos.mwi`.
+  - Absorb `bios_flash.mwi` into `bios/private/bios_main.mw`, dissolve `bios_config.mwi` into `clocks.mwi`, and convert `bios_ram.mwi` to typed driver `@static`s.
+- [ ] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`cmake/bin_to_uf2.py` or Midway UF2 output):**
+  - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`).
+  - Spec (`rp2350-datasheet.pdf` §5.5.2–§5.5.3, Table 469, pp. 365–366; Appendix D.2.1 RP2350-E10, pp. 1351–1352; standard Microsoft 512-byte UF2 block layout):
+    - 512-byte little-endian blocks: `magicStart0 = 0x0A324655`, `magicStart1 = 0x9E5D5157`, `magicEnd = 0x0AB16F30`.
+    - Payload blocks: `flags = 0x00002000` (`UF2_FLAG_FAMILY_ID_PRESENT`, with `UF2_FLAG_NOT_MAIN_FLASH = 0`), `targetAddr = 0x10000000 + blockNo * 256` (256-byte aligned in `0x10000000..0x12000000`), `payloadSize = 256` (zero-pad final partial block), `familyID = 0xE48BFF5A` (`rp2350_riscv`).
+    - Prepend 1 RP2350-E10 `--abs-block` compatibility block for A2 silicon with partition tables: `familyID = 0xE48BFF57` (`absolute`), `blockNo = 0`, `numBlocks = 2`, `payloadSize = 256`, targeting end of Flash, tagged with `UF2_EXTENSION_RP2_IGNORE_BLOCK` (`0x9957E304`) so RP2350 A3+ ignores it.
+  - Verify output byte-for-byte against `picotool uf2 convert ... --family rp2350-riscv --platform rp2350 --abs-block` on `bios.bin`, plus unit tests.
+
+---
+
+## OASIS32_NATIVE_MIDWAY: Native Oasis32 Compiler & Self-Hosting (`midway/oasis32/`)
+
+Write the native Oasis32 Midway Core assembler (`mwa`) and Midway Plus
+front-end (`mwc`) in Midway itself, cross-compile via Python Midway, deploy
+with `/lib/midway/errors.txt`, pass the shared `.mwtest` suites on hardware,
+and self-host on Oasis32.
+
+### Tasks
+- [ ] **Native Midway Core (`mwa`) & `.mwtest` runner on Oasis32:**
+  - Streaming OAFS multi-pass implementation using `lib/bufio` (single shared
+    `oafs_disk` per writable volume) within the 392 KB TPA.
+  - Package `/lib/midway/errors.txt` and `midway/oasis32/helpfiles/midway-oasis32.txt`.
+  - Add `midway/oasis32/CMakeLists.txt` (or `.mw`/`.p` targets) to build `mwa`/`mwc` within Oasis32.
+  - Run all Midway Core `.mwtest` suites natively on Oasis32 hardware.
+- [ ] **Native Midway Plus (`mwc`) & self-hosting bootstrap:**
+  - Implement `mwc` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to
+    `mwa` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
+  - Verify Midway Plus `.mwtest` suites and self-host (`mwc` compiling itself
+    on Oasis32 with bit-for-bit identical output).
+
+---
+
+## RETIRE_GAS_LD: Retire Legacy `gas`/`ld` Toolchain
+
+Once Midway-built BIOS, DOS, tools, `test_suite`, `apps`, and `itty` have
+soaked on hardware (independent of Stage 3 self-hosting):
+
+- [ ] **Remove legacy `gas`/`ld` sources and CMake plumbing:**
+  - Remove `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`,
+    legacy `.S`/`.ld.S` sources across `boot_images/`, `apps/`, and
+    `itty/oasis32/`, plus `_legacy_*` CMake targets and `riscv32_toolchain.cmake`.
+  - Update `docs/Building.md` and `Oasis32.code-workspace` to drop RISC-V
+    GCC/binutils prerequisites.
 
 ---
 
 ## BUILD_GRAPH_PROCESSING: Self-Describing Pull-Based Build System (`p` & `.p`)
 
-Build on `FILE_MANAGEMENT` to eliminate separate build specifications
-(`CMakeLists.txt`, `Makefile`, etc.) in favor of self-describing, flagless
-processable files orchestrated by a generic pull-based driver (`process`,
-invoked as `p` on Oasis32).
+Speculative follow-on building on `FILE_MANAGEMENT` (and replacing CMake +
+Ninja post-`RETIRE_GAS_LD` / `picotool` retirement) to eliminate separate
+build specifications (`CMakeLists.txt`, `Makefile`, etc.) in favor of
+self-describing, flagless processable files orchestrated by a generic
+pull-based driver (`process`, invoked as `p` on Oasis32).
 
 ### Architecture & Invariants
 - **Flagless, self-describing build units:** Every processable file (`.mw`,
@@ -220,28 +212,6 @@ invoked as `p` on Oasis32).
 
 ---
 
-## OASIS32_NATIVE_MIDWAY: Native Oasis32 Compiler & Self-Hosting (`midway/oasis32/`)
-
-Write the native Oasis32 Midway Core assembler (`mwa`) and Midway Plus
-front-end (`mwc`) in Midway itself, cross-compile via Python Midway, deploy
-with `/lib/midway/errors.txt`, pass the shared `.mwtest` suites on hardware,
-and self-host on Oasis32.
-
-### Tasks
-- [ ] **Native Midway Core (`mwa`) & `.mwtest` runner on Oasis32:**
-  - Streaming OAFS multi-pass implementation using `lib/bufio` (single shared
-    `oafs_disk` per writable volume) within the 392 KB TPA.
-  - Package `/lib/midway/errors.txt` and `midway/oasis32/helpfiles/midway-oasis32.txt`.
-  - Add `midway/oasis32/CMakeLists.txt` (or `.mw`/`.p` targets) to build `mwa`/`mwc` within Oasis32.
-  - Run all Midway Core `.mwtest` suites natively on Oasis32 hardware.
-- [ ] **Native Midway Plus (`mwc`) & self-hosting bootstrap:**
-  - Implement `mwc` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to
-    `mwa` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
-  - Verify Midway Plus `.mwtest` suites and self-host (`mwc` compiling itself
-    on Oasis32 with bit-for-bit identical output).
-
----
-
 ## MIDWAY_POLISH: Midway Tooling, Build Ergonomics & Spec Follow-Ups
 
 Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
@@ -279,28 +249,11 @@ Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
 
 ---
 
-## EXPLICIT_HEAP_STACK: Explicit Heap and Stack Control
-
-*(Completed foundation pruned: implicit `*T -> *void` & `<scope>::new`, `@align <N>` on scopes, `lib/stack/stack.mw`, `lib/heap/heap.mw`, and BIOS/DOS `memmap` standardization are done.)*
-
-### Remaining Tasks
-- [ ] **Adopt unified `memmap` layout in representative Oasis32 programs:**
-  - Convert representative DOS executables / boot images (`cls.mw`,
-    `hello_world.mw`, `test_suite.mw`) to the unified `memmap` pattern
-    (`memmap::app`, `memmap::bss`, `memmap::heap`, `memmap::stack` with
-    trailing `@align 4` inside `app`/`bss` where needed, `@assert`s for
-    headroom/sizes, and `stk::set_bounds`/`heap::init` where applicable).
-  - Verify all builds + `tools/run_mw_tests.py` + hardware `test_suite`.
-- [ ] **(Optional / Future) Compiler `--stack-check` prologue bounds checking:**
-  - Automatically emit `stack::check()` (or inline `sp` bounds check) in `@fn`
-    prologues when `--stack-check` is enabled.
-
----
-
 ## FEATURES: Feature & Tooling TODOs
 
 Short-term feature and tooling additions:
 
+- [ ] **(Optional / Future) Midway compiler `--stack-check` prologue bounds checking:** Automatically emit `stack::check()` (or inline `sp` bounds check) in `@fn` prologues when `--stack-check` is enabled.
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`bios/private/abi_dispatch.mw`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 - [ ] **`ed` editor "Recent Files" panel (`Ctrl-R`) (`dos/tools/ed/`, `docs/helpfiles/ed.txt`):**
   - Similar UX to the `list files` (`Ctrl-L`) panel, but lets the user cursor through the N most recent edits recorded in `/tmp/ed_state` rather than browsing directory structure.
