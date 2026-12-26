@@ -1,0 +1,210 @@
+ITTY LANGUAGE SEMANTICS
+=======================
+
+Control flow, operators, indexing, dot access, scoping, functions, modules.
+See `help itty` for value types and error codes, and `help itty-grammar` for
+the formal EBNF grammar.
+
+
+1. CONTROL FLOW AND OPERATORS
+-----------------------------
+
+`if`, `while`, `assert`, logical operators (`&&`, `||`, `!`), and boolean
+functions (`and`, `or`, `not`) accept only booleans (`true` or `false`) as
+logical inputs. Supplying any other type (including integers) produces
+ERR_TYPE.
+
+`assert(cond);` and `assert(cond, msg1, ...);` evaluate `cond` (ERR_TYPE if
+not a bool). If `cond` is `true`, no message arguments are evaluated and
+execution continues. If `cond` is `false`, any message arguments are evaluated
+left-to-right, formatted using `print`/`fmt` rules, and the program terminates
+immediately with ERR_FAIL (code 9) and a stack trace.
+
+All predicates, comparisons, equality checks, and logical operators return a
+boolean (`true` or `false`). `if` statements support arbitrary `else if`
+chaining (`if (c1) { ... } else if (c2) { ... } else { ... }`); braces
+`{ ... }` are mandatory on all branch bodies. Inside loops, `break;` exits the innermost enclosing loop and `continue;`
+advances to its next iteration; using `break;` or `continue;` outside a loop
+(or across a `fun` boundary inside a loop) produces ERR_SYNTAX.
+
+`for (... in ...)` supports four forms; header expressions are evaluated
+once left-to-right before iteration begins:
+- `for (i in m..M [by s]) { ... }`: half-open integer range (`s` defaults to
+  1; ERR_TYPE if `m`, `M`, or `s` is not an int; ERR_DOMAIN if `s == 0`).
+  Runs while `i < M` when `s > 0`, or while `i > M` when `s < 0`.
+- `for (x in container) { ... }`: iterates vector elements, string bytes
+  (0..255), or map values (unspecified key order; ERR_TYPE on other types).
+- `for (k, v in container) { ... }`: iterates `(index, elem)` for vectors and
+  strings, or `(key, val)` for maps (string keys are fresh copies).
+- `for (x in fn) { ... }`: calls 0-arg function `fn()` each iteration,
+  stopping when it returns `null` (1-var form only; 2-var -> ERR_TYPE).
+
+In-place value updates (`v[i] = x`, `s[i] = b`, overwriting an existing map
+key) during `for` iteration are safe. Structural mutations (`vpush`/`vpop`,
+`spush`/`spop`, inserting/deleting map keys) during `for (... in container)`
+have unspecified iteration coverage while remaining memory-safe; use `while`
+for resizing a vector/string or `for (k in mkeys(m))` for mutating map keys.
+
+Unlike eager `and`/`or` in `opfuncs`, `&&` and `||` short-circuit:
+- `a && b`: evaluates `a` (ERR_TYPE if not a bool). If `a` is `false`, returns
+  `false` without evaluating `b`; otherwise evaluates `b` (ERR_TYPE if not a
+  bool) and returns `b`.
+- `a || b`: evaluates `a` (ERR_TYPE if not a bool). If `a` is `true`, returns
+  `true` without evaluating `b`; otherwise evaluates `b` (ERR_TYPE if not a
+  bool) and returns `b`.
+
+Operator precedence from lowest (1) to highest (8). All binary operators are
+left-associative and evaluate operands left-to-right:
+
+  Prec  Operators                 Semantics
+  ----  ------------------------  ------------------------------------------
+  1     ||                        Short-circuit logical OR (bools -> bool)
+  2     &&                        Short-circuit logical AND (bools -> bool)
+  3     ==  !=                    Value equality/inequality (-> bool)
+  4     <  <=  >  >=              Signed 31-bit int comparisons (-> bool)
+  5     +  -                      Signed 31-bit add/sub (overflow -> DOMAIN)
+  6     *  /  %                   Signed 31-bit mul/div/rem (div0 -> DOMAIN)
+  7     unary -  !                Signed 31-bit negation, logical NOT (bool)
+  8     expr(...)  expr[expr]     Function call, indexing, dot access,
+        expr.id  (expr)           grouping
+
+Indexing (`a[b]`) and indexed assignment (`a[b] = val;`) work on vectors,
+strings, and maps, evaluating strictly left-to-right (`a`, `b`, then `val`):
+- Vectors: `v[i]` == `vget(v, i)`; `v[i] = val;` == `vset(v, i, val)`.
+  ERR_TYPE if `i` is not an int; ERR_DOMAIN if out of bounds.
+- Strings: `s[i]` == `sget(s, i)` (returns 0..255); `s[i] = b;` ==
+  `sset(s, i, b)` (stores `b & 0xFF`). ERR_TYPE if `i` or `b` is not an int;
+  ERR_DOMAIN if out of bounds.
+- Maps: `m[k]` == `mget(m, k)` (ERR_DOMAIN if missing); `m[k] = val;` ==
+  `mset(m, k, val)`. ERR_TYPE if `k` is not an int, string, vec, or map.
+- Indexing any other value produces ERR_TYPE. Indexed assignment is a
+  statement form, not an expression, and requires an unparenthesized
+  `a[b]` on the left-hand side (`(a[0]) = 1;` is ERR_SYNTAX).
+
+Dot notation (`a.b`) and dot assignment (`a.b = val;`) are postfix forms at
+precedence 8, left-associative, and chainable with calls and indexing (e.g.
+`a.b.c`, `a[0].b`, `obj.fn(x)`, `foo.cfg.port = 8080;`). The field name must
+be an `id` (keywords are disallowed).
+- Map field access: when `a` is not an unshadowed module alias (see
+  Section 5), `a.b` reads string key `"b"` from map `a` (`mget(a, "b")`;
+  ERR_TYPE if `a` is not a map, ERR_DOMAIN if `"b"` is missing). `a.b =
+  val;` evaluates `a` then `val` and inserts or overwrites `"b"` in map `a`
+  (`mset(a, "b", val)`; ERR_TYPE if `a` is not a map). Dot assignment is a
+  statement form requiring an unparenthesized `a.b` on the LHS (`(a.b) = 1;`
+  is ERR_SYNTAX). Calling `obj.fn(x)` passes no implicit `this`/`self`.
+- Module namespace access: when `a` is an unshadowed static module alias,
+  `a.b` resolves statically to exported symbol `b` of that module (see
+  Section 5).
+
+
+2. LEXICAL SCOPING AND ENVIRONMENTS
+-----------------------------------
+
+`fun` bodies, `if`/`else` blocks, and `while`/`for` bodies each introduce a
+nested lexical scope. All `var` declarations directly inside a scope exist
+as slots in that scope's frame from entry, initially uninitialized (function
+parameters and `for` loop variables start initialized with their values). Identifier
+resolution binds statically outward from the innermost scope to module scope
+and then direct imports.
+
+Executing `var id = expr;` evaluates `expr` and initializes `id`'s slot.
+Reading or assigning an uninitialized variable (including `var x = x;`)
+produces ERR_NAME.
+
+Evaluating a `fun` expression creates a closure capturing the enclosing
+scope frame active at evaluation time. Because slots are hoisted to scope
+entry, closures may reference variables declared later in the same or an
+enclosing scope (including recursive and mutually recursive functions), as
+long as those variables are initialized before the closure accesses them:
+
+  var f = fun() { print(j); ret 0; };
+  f();         // ERR_NAME: j is not initialized yet
+  var j = 7;
+  f();         // Valid: prints 7
+
+Each iteration of a `while` or `for` loop gets a fresh scope frame, so
+closures created in different iterations capture distinct instances of
+loop-local variables (including `for` loop variables).
+
+
+3. VARIABLE BINDINGS
+--------------------
+
+- Redeclaring a variable in the same scope produces ERR_NAME.
+- Nested scopes (`fun`, `if`/`else`, `while`) may shadow outer, module, and
+  imported bindings (including module aliases; see Section 5).
+- Assignments (`id = expr;`) must resolve to an existing, initialized local
+  or enclosing declaration (else ERR_NAME).
+- Imported bindings (both unqualified and accessed via `alias.sym`) are
+  live, read-only references to the exporting module's variables. Assigning
+  to an imported binding or module alias produces ERR_NAME, though the
+  exporting module can reassign its own variables and mutable values
+  (vectors, strings, maps) can still be mutated through them (e.g.
+  `mod.cfg.port = 8080;`, `mod.arr[0] = 1;`).
+- Declaring a module-level `var` with the same name as a binding exposed by
+  an unqualified direct import or a module alias produces ERR_NAME.
+- Function parameters count as declarations in the function body's scope;
+  duplicate parameter names or a body-level `var` with the same name as a
+  parameter produce ERR_NAME.
+
+
+4. FUNCTIONS, CALLS, AND RETURNS
+--------------------------------
+
+User-defined functions have fixed arity. Calling a non-function produces
+ERR_TYPE; calling with the wrong argument count produces ERR_CALL.
+
+Functions return via `ret expr;` or bare `ret;` (shorthand for `ret null;`).
+Falling off the end of a function without executing `ret` implicitly returns
+`null`.
+
+`ret` outside a `fun` body produces ERR_CALL. When the entry module finishes
+its top-level statements without calling `exit()`, the program exits with
+status 0.
+
+
+5. MODULES AND IMPORTS
+----------------------
+
+All `imp` statements must appear at the top of a file before any other
+statements (ERR_SYNTAX otherwise).
+
+- Standard modules: single-word names with no extension (e.g. `imp "std";`,
+  `imp "opfuncs";`) resolve to language-provided modules.
+- User modules: all other import strings are resolved as host file paths
+  relative to the importing file's directory (ERR_LOAD if not found).
+- Execution order: each module is loaded and executed once, in depth-first
+  post-order following `imp` order from the entry module. Every dependency
+  finishes executing before any module that imports it. Import cycles
+  produce ERR_LOAD.
+- Privacy: module-level names beginning with `_` are private and not visible
+  to importers.
+- Non-transitive: if A imports B and B imports C, A sees B's public
+  declarations but not C's (B may re-export by declaring a public `var`).
+- Unqualified import: `imp "mod.ity";` brings all public names from that
+  module directly into module scope (works for both user and stdlib
+  modules).
+- Module namespace: `imp alias "mod.ity";` introduces a single static
+  namespace alias `alias` at module scope (no heap module object is
+  created). Public names are accessed as `alias.sym`, resolved statically at
+  compile time. Private names (`alias._priv`) and unknown names produce
+  ERR_NAME.
+- Alias rules: a module alias is not a runtime value. Using bare `alias` in
+  any expression or assignment (`alias`, `alias = 1;`, `(alias).sym`)
+  produces ERR_NAME; `(alias.sym)` is valid because it parenthesizes the
+  resolved value. Assigning to a module export (`alias.sym = 1;`) produces
+  ERR_NAME, though mutating a container held in `alias.sym` (e.g.
+  `alias.cfg.port = 8080;`, `alias.arr[0] = 1;`) is valid.
+- Collisions and shadowing: duplicate module aliases (`imp m "a"; imp m
+  "b";`), a module-level `var` with the same name as a module alias, or a
+  collision between a module alias and an unqualified import exporting the
+  same name (in either order) all produce ERR_NAME. Nested scopes (`fun`
+  parameters, or `var` in `fun`/`if`/`while`, including hoisted `var`) may
+  shadow a module alias, turning `alias.sym` in that scope into a normal map
+  field access.
+- Multiple imports: a file may import the same module multiple times (e.g.
+  unqualified and under one or more distinct aliases). For unqualified
+  imports, module-scope lookup searches direct unqualified imports in `imp`
+  order; the first matching import wins.
+
+See also: `help itty`, `help itty-grammar`, `help itty-stdlib`.

@@ -1,0 +1,162 @@
+ITTY PROGRAMMING LANGUAGE: OVERVIEW
+===================================
+
+Itty is a small, dynamically typed, garbage-collected programming language
+with lexical scoping, closures, and a simple module system.
+
+TOPICS
+------
+  `help itty`               Overview, example, value types, error codes
+  `help itty-introduction`  Tutorial and orientation for experienced programmers
+  `help itty-lang`          Control flow, operators, scoping, functions, modules
+  `help itty-grammar`       Formal lexical and syntactic grammar (EBNF)
+  `help itty-stdlib`        Standard library reference (`std` and `opfuncs`)
+  `help itty-fixedpoint`    Fixed-point arithmetic guide using 31-bit ints
+  `help itty-file`          Portable binary file, directory, and CWD module
+  `help itty-time`          Portable monotonic clock and sleep module
+  `help itty-rand`          Portable pseudorandom number generator module
+  `help itty-dos`           Oasis32-specific DOS shell and UI bindings
+  `help itty-video`         Oasis32-specific display, text, and sprite module
+  `help itty-draw`          Oasis32-specific 2D framebuffer drawing module
+  `help itty-input`         Oasis32-specific keyboard and mouse module
+  `help itty-keycodes`      Oasis32-specific keyboard keycode constants
+  `help itty-cp437`         Oasis32-specific CP437 glyph byte constants
+  `help itty-audio`         Oasis32-specific piezo buzzer tone module
+  `help itty-led`           Oasis32-specific status LED control module
+  `help itty-sys`           Oasis32-specific system info, reboot, and GC module
+  `help itty-serial`        Oasis32-specific raw UART serial I/O module
+  `help ittyc`              Oasis32 compiler and standalone executable builder
+  `help itty-imod-format`   Oasis32-specific .imod native module binary format
+
+
+1. EXAMPLE
+----------
+
+The following example illustrates the main syntactic constructs:
+
+  imp "std";
+  imp foo "../foo.ity";
+
+  // Returns a closure that accumulates a running total
+  var make_summer = fun(step) {
+    var total = 0;
+    ret fun(items) {
+      var i = 0;
+      while (i < vlen(items)) {
+        var val = items[i];
+        if (val > 0) {
+          total = total + val * step;
+        } else {
+          print("Skipping non-positive value\n");
+        }
+        i = i + 1;
+      }
+      ret total;
+    };
+  };
+
+  var nums = vec(2, -5, 3);
+  var sum_by_ten = make_summer(10);
+  var res = sum_by_ten(nums);
+
+  var label = "Result:\x20";
+  print(scat(label, fmt(res), "\n")); // Prints "Result: 50"
+
+
+2. VALUE TYPES
+--------------
+
+Itty has seven value types, all managed by garbage collection:
+
+- Null: the single sentinel value `null`, representing the absence of a
+  value.
+
+- Booleans: `true` and `false`. Strict boolean type with no implicit
+  conversion from integers or other types.
+
+- Integers: 31-bit signed two's-complement integers, range -1,073,741,824 to
+  1,073,741,823. Signed arithmetic overflow and division or modulo by zero
+  produce ERR_DOMAIN. Signed division and modulo (including muldiv) truncate
+  toward zero, so the remainder has the same sign as the dividend. Bitwise
+  operations operate on the 31-bit two's-complement bit pattern and do not
+  overflow; shift counts must be in 0..30 (outside 0..30 produces
+  ERR_DOMAIN).
+
+- Vectors: mutable heterogeneous arrays containing arbitrary values, indexed
+  from 0. Accessing a negative index or an index >= length produces
+  ERR_DOMAIN.
+
+- Strings: mutable raw byte arrays supporting all byte values (0x00..0xFF),
+  including 0x00 as ordinary data, and interpreted as CP437 when used as
+  text. Indexed from 0; out-of-bounds access produces ERR_DOMAIN. Evaluating
+  a string literal behaves as if it allocates a fresh mutable string each
+  time, so mutating it does not affect subsequent evaluations.
+
+- Maps: mutable heterogeneous hash maps associating integer, string, vector,
+  or map keys with arbitrary values. Any other key type (`null`, `bool`,
+  `fun`) produces ERR_TYPE. Integer and string keys match by value equality
+  (an int and a string are never equal, e.g. 1 and "1" are distinct); vector
+  and map keys match by reference identity (mutating a vector or map does not
+  affect its identity as a key). Inserting a string key stores a snapshot of
+  its bytes at insertion time, so mutating the original string afterward does
+  not affect the key; mkeys() and `for k, v in m` return fresh copies of
+  string keys and the original references for vector/map keys.
+
+- Functions: user-defined closures and standard library builtins.
+
+Value equality (`eq`, `==`) compares `null`, integers, and booleans by
+value, strings byte-for-byte by value, and vectors and maps by reference
+identity. Comparing values of different types (e.g. `true == 1`, `null == 0`,
+`null == false`), or comparing any function object, always returns `false`.
+
+
+3. EXECUTION AND ERROR MODEL
+----------------------------
+
+Expression evaluation proceeds strictly from left to right. In a call
+`callee(arg1, arg2, ...)`, the callee is evaluated first, followed by each
+argument in order.
+
+All language errors and runtime resource exhaustion (out of memory, call
+stack overflow, implementation limits) are immediate and fatal, terminating
+the process with the non-zero exit code below. Diagnostic lines printed by an
+implementation begin with `ERROR:`.
+
+  Code  Name          Causes
+  ----  ------------  ------------------------------------------------------
+  1     ERR_LOAD      Missing/unreadable source file, bad import path,
+                      import cycle, invalid CLI invocation.
+  2     ERR_LEX       Illegal source byte, bad escape sequence, unterminated
+                      string or unescaped CR/LF in string, out-of-range int
+                      literal, invalid token (such as stray `&` or `|`).
+  3     ERR_SYNTAX    Grammar violation (including `imp` after statements,
+                      unexpected tokens, missing `;`, invalid LHS of `=`).
+  4     ERR_NAME      Undeclared identifier, reading/assigning uninitialized
+                      variable, duplicate declaration or parameter in same
+                      scope, module-scope/alias collision, bare module alias,
+                      unknown/private module export, or assigning to a
+                      read-only imported binding.
+  5     ERR_TYPE      Wrong argument type, non-boolean condition in
+                      `if`/`while` or logical operator, calling a
+                      non-function, bad map key, indexing a non-container,
+                      or field access on a non-map.
+  6     ERR_CALL      Wrong argument count, `ret` outside a function.
+  7     ERR_DOMAIN    31-bit signed overflow, division or modulo by zero,
+                      shift count outside 0..30, negative string length,
+                      out-of-bounds string or vector index, missing key in
+                      `m[k]`, `m.k`, or `mget`, `spop`/`vpop` on empty value.
+  8     ERR_RESOURCE  Out of memory, call-stack overflow, or exceeding
+                      implementation limits.
+  9     ERR_FAIL      Failed `assert(...)` statement or `fail(...)` call.
+
+Lexical and syntax errors (ERR_LEX, ERR_SYNTAX) in any reachable module are
+rejected before execution begins. Other errors are reported no later than the
+point at which the erroneous condition is reached during execution, and may
+be reported earlier (statically).
+
+See also: `help itty-introduction`, `help itty-lang`, `help itty-grammar`,
+`help itty-stdlib`, `help itty-fixedpoint`, `help itty-file`, `help itty-time`,
+`help itty-rand`, `help itty-dos`, `help itty-video`, `help itty-draw`,
+`help itty-input`, `help itty-keycodes`, `help itty-cp437`, `help itty-audio`,
+`help itty-led`, `help itty-sys`, `help itty-serial`, `help ittyc`,
+`help itty-imod-format`.

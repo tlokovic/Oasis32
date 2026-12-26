@@ -1,0 +1,87 @@
+ittyc ("itty compiler", DOS installed tool)
+===========================================
+
+USAGE
+-----
+  ittyc <src.ity> [out_exe]
+
+DESCRIPTION
+-----------
+Compiles an Itty source program (and all reachable user module imports) into
+a standalone Oasis32 DOS executable.
+
+If `out_exe` is omitted, `src.ity` must end in `.ity` and the output path is
+derived by stripping that extension. Relative paths are resolved against the
+current DOS working directory; `imp` paths inside source files are resolved
+relative to the importing file's directory.
+
+The generated executable bundles the compact Itty bytecode VM runtime stub
+(loaded from `/lib/itty/vm_stub.bin`), the compiled bytecode image, and only
+the native extension modules (`.imod`) imported by the program, wrapped in a
+valid Oasis32 executable header (magic "OAEX", CRC-32 verified):
+
+  [OAEX hdr][vm_stub][ITBC bytecode][pad16][mod0.imod][mod1.imod]...
+
+Because all required runtime code is bundled at compile time, compiled
+programs run directly from the DOS prompt with no runtime dependency on
+`/lib/itty/`, leaving the rest of User SRAM (~390 KB) for the GC heap and
+stacks.
+
+RUNTIME FILES (`/lib/itty/`)
+----------------------------
+`ittyc` reads its runtime components from `/lib/itty/` (installed by
+`itty_installer`):
+
+  /lib/itty/vm_stub.bin   Core VM, Cheney GC, `std`, and `opfuncs`
+  /lib/itty/time.imod     `time` module
+  /lib/itty/file.imod     `file` module
+  /lib/itty/dos.imod      `dos` module
+  /lib/itty/video.imod    `video` module
+  /lib/itty/input.imod    `input` module
+  /lib/itty/misc.imod     `audio`, `led`, `sys`, and `serial` modules
+  /lib/itty/draw.imod     `draw` 2D framebuffer drawing module
+  /lib/itty/rand.imod     `rand` pseudorandom number generator module
+
+Compile-time constant modules (`keycodes`, `cp437`) require no `.imod` file.
+If `/lib/itty/vm_stub.bin` or a required `.imod` is missing or corrupt,
+`ittyc` prints an error and exits with `ERR_LOAD` (1).
+
+DIAGNOSTICS AND EXIT CODES
+--------------------------
+On success, `ittyc` prints `Compiled <out_exe> (<N> bytes)` and exits with
+code 0.
+
+On error, `ittyc` prints a diagnostic line to the console starting with
+`ERROR:`, writes a copy to `/tmp/error` (creating `/tmp` if needed), and
+exits with the corresponding Itty error code (1..9):
+
+  ERROR: ERR_SYNTAX
+    at /path/file.ity:12
+
+At runtime, compiled programs also exit with 0 on normal completion (or the
+code passed to `exit(code)`), or print `ERROR: ERR_<NAME>` (plus `: <msg>`
+for `fail`/`assert` messages) followed by `  at <file>:<line>` stack frames
+(also written to `/tmp/error`) and exit with 1..9 on a fatal runtime error.
+See `help itty` for the error table.
+
+OASIS32 IMPLEMENTATION LIMITS
+-----------------------------
+Compiler limits:
+  Max modules per program:         64
+  Max import statements:          256
+  Max lexical scopes:             512
+  Max variables / fixups:       1,024 / 2,048
+  Max distinct identifiers:       512
+  Max functions / int / str:      256 / 512 / 512
+  Max parse / import depth:        64 / 32
+  Max compiled bytecode blob:      64 KB
+  Max string literal length:    2,048 bytes
+
+Runtime limits (standalone executables):
+  Heap: Cheney semi-space GC over remaining DOS_EXE_RAM (~390 KB total;
+        ~190 KB active semi-space after stacks and VM state).
+  Value stack:   1,024 values (4 KB)
+  Call stack:      128 frames (2 KB)
+
+See also: `help itty`, `help itty-lang`, `help itty-grammar`,
+`help itty-stdlib`, `help exe-format`.

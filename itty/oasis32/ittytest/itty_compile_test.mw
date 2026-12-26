@@ -1,0 +1,533 @@
+/*
+ * ============================================================================
+ * Stage 2b Unit Tests — DFS Loader, Parser, Resolver & ITBC (`itty_compile_test.S`)
+ * ============================================================================
+ */
+
+hdr_itty_comp @import "../core/include/itty_comp.mw"
+@use hdr_itty_comp::*
+th @import "test_harness/test_harness.mw"
+@use th::test_pass
+@use th::test_fail
+@use th::test_canary_init
+@use th::test_canary_check
+@use th::test_assert_streq
+comp_tbl @import "../core/src/itty_comp_tbl.mw"
+@use comp_tbl::comp_scratch_alloc
+@use comp_tbl::comp_intern_sym
+@use comp_tbl::comp_add_cint
+@use comp_tbl::comp_patch_const_int
+@use comp_tbl::comp_lookup_const_tbl
+@use comp_tbl::comp_lookup_builtin_mod
+@use comp_tbl::comp_lookup_stdlib
+@use comp_tbl::comp_serialize_itbc
+compile @import "../core/src/itty_compile.mw"
+@use compile::itty_compile
+str_lib @import "strings/strings.mw"
+@use str_lib::str_len
+@use str_lib::str_eq
+@use str_lib::str_copy
+@use str_lib::str_u32_to_dec
+
+bss @at ? @align 16 {
+    @align 16
+        @align 16
+        @fill th::TEST_CANARY_SIZE, 0
+    comp_test_out:
+        @fill 8192, 0
+        @fill th::TEST_CANARY_SIZE, 0
+        @align 16
+        @fill th::TEST_CANARY_SIZE, 0
+    comp_test_scratch:
+        @fill 98304, 0
+        @fill th::TEST_CANARY_SIZE, 0
+    comp_test_err_len:
+        @fill 4, 0
+        @align 16
+        @fill th::TEST_CANARY_SIZE, 0
+    comp_test_stderr:
+        @fill 128, 0
+        @fill th::TEST_CANARY_SIZE, 0
+
+}
+
+code @at ? @align 4 {
+    @use bss::*
+
+    @align 4
+    mock_host_ops:
+        @u32   _mock_read_file
+        @u32   0
+        @u32   _mock_write_error
+        @u32   0
+        @u32   0
+
+    /* ----------------------------------------------------------------------------
+     * Mock VFS read_file(a0 = vfs_table_ptr, a1 = abs_path, a2 = dst, a3 = max)
+     *   vfs_table is array of { path_cstr, content_ptr, content_len } terminated by 0.
+     * ---------------------------------------------------------------------------- */
+        @align 4
+    _mock_read_file:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        sw      s0, 24(sp)
+        sw      s1, 20(sp)
+        sw      s2, 16(sp)
+        sw      s3, 12(sp)
+
+        mv      s0, a0                  /* table ptr */
+        mv      s1, a1                  /* target path */
+        mv      s2, a2                  /* dst */
+        mv      s3, a3                  /* max */
+
+    Lmrf_loop:
+        lw      a0, 0(s0)
+        beqz    a0, Lmrf_not_found
+        mv      a1, s1
+        call    str_eq
+        bnez    a0, Lmrf_hit
+        addi    s0, s0, 12
+        j       Lmrf_loop
+
+    Lmrf_hit:
+        lw      t0, 4(s0)               /* content_ptr */
+        lw      t1, 8(s0)               /* content_len */
+        bgtu    t1, s3, Lmrf_too_big
+        mv      t2, s2
+        add     t3, t0, t1
+    Lmrf_cpy:
+        bgeu    t0, t3, Lmrf_ok
+        lbu     t4, 0(t0)
+        sb      t4, 0(t2)
+        addi    t0, t0, 1
+        addi    t2, t2, 1
+        j       Lmrf_cpy
+    Lmrf_ok:
+        mv      a0, t1
+        j       Lmrf_ret
+    Lmrf_too_big:
+        li      a0, -2
+        j       Lmrf_ret
+    Lmrf_not_found:
+        li      a0, -1
+    Lmrf_ret:
+        lw      s3, 12(sp)
+        lw      s2, 16(sp)
+        lw      s1, 20(sp)
+        lw      s0, 24(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+
+    /* _mock_write_error(a0 = host_ctx, a1 = cstr) */
+    _mock_write_error:
+        la      t0, comp_test_err_len
+        lw      t1, 0(t0)
+        la      t2, comp_test_stderr
+        add     t2, t2, t1
+        li      t4, 127
+    Lmwe_loop:
+        bgeu    t1, t4, Lmwe_done
+        lbu     t5, 0(a1)
+        beqz    t5, Lmwe_done
+        sb      t5, 0(t2)
+        addi    a1, a1, 1
+        addi    t2, t2, 1
+        addi    t1, t1, 1
+        j       Lmwe_loop
+    Lmwe_done:
+        sb      zero, 0(t2)
+        sw      t1, 0(t0)
+        ret
+
+    /* Helper: _run_compile(a0 = vfs_tbl, a1 = entry_path) -> (a0 = size, a1 = err) */
+    _run_compile:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        la      t0, comp_test_err_len
+        sw      zero, 0(t0)
+        la      t0, comp_test_stderr
+        sb      zero, 0(t0)
+        mv      a2, a1                  /* entry_path */
+        mv      a1, a0                  /* host_ctx = vfs_tbl */
+        la      a0, mock_host_ops
+        la      a3, comp_test_out
+        li      a4, 8192
+        la      a5, comp_test_scratch
+        li      a6, 98304
+        @inst th::call_abi(itty_compile)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    test_itty_compile_unit:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        sw      s0, 24(sp)
+
+        la      a0, comp_test_out
+        li      a1, 8192
+        call    test_canary_init
+        la      a0, comp_test_scratch
+        li      a1, 98304
+        call    test_canary_init
+        la      a0, comp_test_stderr
+        li      a1, 128
+        call    test_canary_init
+
+        /* 1. Multi-module DFS post-order + ./sub/../a.ity dedup + prefixed imports + closures */
+        la      a0, vfs_multi
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_multi_ok)
+        @inst th::assert_nez(a0, lbl_multi_sz)
+
+        la      s0, comp_test_out
+        lw      t0, ITBC_HDR_OFF_MAGIC(s0)
+        @inst th::assert_eq_imm(t0, ITBC_MAGIC, lbl_magic)
+        lw      t0, ITBC_HDR_OFF_NUM_MODS(s0)
+        @inst th::assert_eq_imm(t0, 3, lbl_num_mods)      /* b.ity, a.ity, main.ity */
+        lw      t0, ITBC_HDR_OFF_NUM_FNS(s0)
+        @inst th::assert_eq_imm(t0, 1, lbl_num_fns)
+
+        /* 2. Missing file -> ERR_LOAD */
+        la      a0, vfs_missing
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_LOAD, lbl_err_missing)
+
+        /* 3. Import cycle (main -> a -> main) -> ERR_LOAD */
+        la      a0, vfs_cycle
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_LOAD, lbl_err_cycle)
+
+        /* 4. Syntax error in later module beats ERR_NAME in earlier module */
+        la      a0, vfs_syn_beats_name
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_SYNTAX, lbl_syn_beats_name)
+
+        /* 5. Syntax error: imp after stmt -> ERR_SYNTAX */
+        la      a0, vfs_imp_after
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_SYNTAX, lbl_imp_after)
+
+        /* 6. Duplicate var in same scope -> ERR_NAME */
+        la      a0, vfs_dup_var
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_dup_var)
+
+        /* 7. Module-scope var collides with imported binding -> ERR_NAME */
+        la      a0, vfs_imp_collide
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_imp_collide)
+
+        /* 8. Assign to read-only imported binding -> ERR_NAME */
+        la      a0, vfs_imp_assign
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_imp_assign)
+
+        /* 9. Private '_' symbol hidden even with prefix -> ERR_NAME */
+        la      a0, vfs_priv_hide
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_priv_hide)
+
+        /* 10. Top-level ret -> ERR_CALL */
+        la      a0, vfs_top_ret
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_CALL, lbl_top_ret)
+
+        /* 10b. Module namespace errors: bare alias, export assign, dup alias, paren dot LHS */
+        la      a0, vfs_bare_alias
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_bare_alias)
+
+        la      a0, vfs_mod_assign
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_mod_assign)
+
+        la      a0, vfs_dup_alias
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_dup_alias)
+
+        la      a0, vfs_paren_dot
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_SYNTAX, lbl_paren_dot)
+
+        /* 10c. Compile-time file:line diagnostic on Phase 2 ERR_NAME */
+        la      a0, vfs_err_loc
+        la      a1, path_main
+        call    _run_compile
+        @inst th::assert_eq_imm(a1, ITTY_ERR_NAME, lbl_err_loc_rc)
+        la      a0, comp_test_stderr
+        la      a1, exp_err_loc
+        la      a2, lbl_err_loc_msg
+        call    test_assert_streq
+
+        /* 11. Check buffer canaries */
+        /* 16. Built-in integer constant table lookup & Phase-2 patching */
+        la      a0, test_const_tbl
+        la      a1, test_cn_neg
+        li      a2, 9
+        call    comp_lookup_const_tbl
+        @inst th::assert_eq_imm(a0, 1, lbl_ct_hit1)
+        @inst th::assert_eq_imm(a1, -128, lbl_ct_val1)
+
+        la      a0, test_const_tbl
+        la      a1, test_cn_big
+        li      a2, 3
+        call    comp_lookup_const_tbl
+        @inst th::assert_eq_imm(a0, 1, lbl_ct_hit2)
+        li      t0, 921600
+        @inst th::assert_eq(a1, t0, lbl_ct_val2)
+
+        la      a0, test_const_tbl
+        la      a1, test_cn_miss
+        li      a2, 4
+        call    comp_lookup_const_tbl
+        @inst th::assert_eq_imm(a0, 0, lbl_ct_miss)
+
+        /* Set up minimal CompCtx cints table inside comp_test_scratch */
+        la      s0, comp_test_scratch
+        addi    t0, s0, 256
+        sw      t0, COMP_OFF_CINTS(s0)
+        sw      zero, COMP_OFF_NUM_CINTS(s0)
+
+        /* Small int (-128) -> OP_CONST_I8 + OP_NOP, 0 cints */
+        mv      a0, s0
+        la      a1, comp_test_out
+        li      a2, -128
+        call    comp_patch_const_int
+        @inst th::assert_eq_imm(a0, 0, lbl_cp_i8_rc)
+        la      t0, comp_test_out
+        lbu     t1, 0(t0)
+        @inst th::assert_eq_imm(t1, OP_CONST_I8, lbl_cp_i8_op)
+        lb      t1, 1(t0)
+        @inst th::assert_eq_imm(t1, -128, lbl_cp_i8_val)
+        lbu     t1, 2(t0)
+        @inst th::assert_eq_imm(t1, OP_NOP, lbl_cp_i8_nop)
+        lw      t1, COMP_OFF_NUM_CINTS(s0)
+        @inst th::assert_eq_imm(t1, 0, lbl_cp_i8_nc)
+
+        /* Large int (921600) -> OP_CONST_INT idx=0, num_cints=1, deduplicated on 2nd call */
+        mv      a0, s0
+        la      a1, comp_test_out
+        li      a2, 921600
+        call    comp_patch_const_int
+        @inst th::assert_eq_imm(a0, 0, lbl_cp_big_rc)
+        la      t0, comp_test_out
+        lbu     t1, 0(t0)
+        @inst th::assert_eq_imm(t1, OP_CONST_INT, lbl_cp_big_op)
+        lbu     t1, 1(t0)
+        @inst th::assert_eq_imm(t1, 0, lbl_cp_big_idx)
+        lw      t1, COMP_OFF_NUM_CINTS(s0)
+        @inst th::assert_eq_imm(t1, 1, lbl_cp_big_nc)
+
+        mv      a0, s0
+        la      a1, comp_test_out
+        li      a2, 921600
+        call    comp_patch_const_int
+        @inst th::assert_eq_imm(a0, 0, lbl_cp_dedup_rc)
+        lw      t1, COMP_OFF_NUM_CINTS(s0)
+        @inst th::assert_eq_imm(t1, 1, lbl_cp_dedup_nc)
+
+        la      a0, comp_test_out
+        li      a1, 8192
+        la      a2, lbl_out_canary
+        call    test_canary_check
+        la      a0, comp_test_scratch
+        li      a1, 98304
+        la      a2, lbl_scr_canary
+        call    test_canary_check
+
+        la      a0, lbl_comp_suite
+        call    test_pass
+
+        lw      s0, 24(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+
+    path_main:      @text "/main.ity\0"
+    path_a:         @text "/a.ity\0"
+    path_b:         @text "/b.ity\0"
+
+    /* Test 1: multi-module + dedup + hoisted var + closure + module namespace */
+    src_m1_main:
+        @text "imp s \"std\"; imp \"a.ity\"; imp a2 \"./sub/../a.ity\"; var f = fun(n) { if (n) { ret x; } else { ret a2.x; } }; var k = f(1); s.print(k, late); var late = 42;"
+    src_m1_main_end:
+    src_m1_a:
+        @text "imp \"b.ity\"; var x = y;"
+    src_m1_a_end:
+    src_m1_b:
+        @text "var y = 10;"
+    src_m1_b_end:
+
+    /* Test 2: missing */
+    src_m2_main:    @text "imp \"nope.ity\";"
+    src_m2_main_end:
+
+    /* Test 3: cycle */
+    src_m3_main:    @text "imp \"a.ity\";"
+    src_m3_main_end:
+    src_m3_a:       @text "imp \"main.ity\";"
+    src_m3_a_end:
+
+    /* Test 4: syntax error in b.ity beats duplicate var in a.ity */
+    src_m4_main:    @text "imp \"a.ity\"; imp \"b.ity\";"
+    src_m4_main_end:
+    src_m4_a:       @text "var x = 1; var x = 2;"
+    src_m4_a_end:
+    src_m4_b:       @text "var z = ;"
+    src_m4_b_end:
+
+    /* Test 5..10 */
+    src_m5_main:    @text "var x = 1; imp \"std\";"
+    src_m5_main_end:
+    src_m6_main:    @text "var x = 1; var x = 2;"
+    src_m6_main_end:
+    src_m7_main:    @text "imp \"std\"; var print = 1;"
+    src_m7_main_end:
+    src_m8_main:    @text "imp \"a.ity\"; x = 2;"
+    src_m8_main_end:
+    src_m8_a:       @text "var x = 1;"
+    src_m8_a_end:
+    src_m9_main:    @text "imp p \"a.ity\"; var z = p._priv;"
+    src_m9_main_end:
+    src_m9_a:       @text "var _priv = 1;"
+    src_m9_a_end:
+    src_m10_main:   @text "if (1) { ret 0; }"
+    src_m10_main_end:
+    src_m11_main:   @text "imp p \"a.ity\"; var z = p;"
+    src_m11_main_end:
+    src_m12_main:   @text "imp p \"a.ity\"; p.x = 2;"
+    src_m12_main_end:
+    src_m13_main:   @text "imp p \"a.ity\"; imp p \"b.ity\";"
+    src_m13_main_end:
+    src_m14_main:   @text "imp \"std\"; var m = map(); (m.a) = 1;"
+    src_m14_main_end:
+    src_m15_main:   @text "var a = 1;\nvar b = 2;\nvar c = nope;\n"
+    src_m15_main_end:
+    exp_err_loc:    @text "ERROR: ERR_NAME\n  at /main.ity:3\n\0"
+
+    @align 4
+    vfs_multi:
+        @u32 path_main, src_m1_main, (src_m1_main_end - src_m1_main)
+        @u32 path_a,    src_m1_a,    (src_m1_a_end - src_m1_a)
+        @u32 path_b,    src_m1_b,    (src_m1_b_end - src_m1_b)
+        @u32 0
+    vfs_missing:
+        @u32 path_main, src_m2_main, (src_m2_main_end - src_m2_main)
+        @u32 0
+    vfs_cycle:
+        @u32 path_main, src_m3_main, (src_m3_main_end - src_m3_main)
+        @u32 path_a,    src_m3_a,    (src_m3_a_end - src_m3_a)
+        @u32 0
+    vfs_syn_beats_name:
+        @u32 path_main, src_m4_main, (src_m4_main_end - src_m4_main)
+        @u32 path_a,    src_m4_a,    (src_m4_a_end - src_m4_a)
+        @u32 path_b,    src_m4_b,    (src_m4_b_end - src_m4_b)
+        @u32 0
+    vfs_imp_after:
+        @u32 path_main, src_m5_main, (src_m5_main_end - src_m5_main)
+        @u32 0
+    vfs_dup_var:
+        @u32 path_main, src_m6_main, (src_m6_main_end - src_m6_main)
+        @u32 0
+    vfs_imp_collide:
+        @u32 path_main, src_m7_main, (src_m7_main_end - src_m7_main)
+        @u32 0
+    vfs_imp_assign:
+        @u32 path_main, src_m8_main, (src_m8_main_end - src_m8_main)
+        @u32 path_a,    src_m8_a,    (src_m8_a_end - src_m8_a)
+        @u32 0
+    vfs_priv_hide:
+        @u32 path_main, src_m9_main, (src_m9_main_end - src_m9_main)
+        @u32 path_a,    src_m9_a,    (src_m9_a_end - src_m9_a)
+        @u32 0
+    vfs_top_ret:
+        @u32 path_main, src_m10_main, (src_m10_main_end - src_m10_main)
+        @u32 0
+    vfs_bare_alias:
+        @u32 path_main, src_m11_main, (src_m11_main_end - src_m11_main)
+        @u32 path_a,    src_m8_a,     (src_m8_a_end - src_m8_a)
+        @u32 0
+    vfs_mod_assign:
+        @u32 path_main, src_m12_main, (src_m12_main_end - src_m12_main)
+        @u32 path_a,    src_m8_a,     (src_m8_a_end - src_m8_a)
+        @u32 0
+    vfs_dup_alias:
+        @u32 path_main, src_m13_main, (src_m13_main_end - src_m13_main)
+        @u32 path_a,    src_m8_a,     (src_m8_a_end - src_m8_a)
+        @u32 path_b,    src_m1_b,     (src_m1_b_end - src_m1_b)
+        @u32 0
+    vfs_paren_dot:
+        @u32 path_main, src_m14_main, (src_m14_main_end - src_m14_main)
+        @u32 0
+    vfs_err_loc:
+        @u32 path_main, src_m15_main, (src_m15_main_end - src_m15_main)
+        @u32 0
+
+    lbl_comp_suite:     @text "itty_compile\0"
+    lbl_multi_ok:       @text "comp_multi_ok\0"
+    lbl_multi_sz:       @text "comp_multi_sz\0"
+    lbl_magic:          @text "comp_magic\0"
+    lbl_num_mods:       @text "comp_num_mods\0"
+    lbl_num_fns:        @text "comp_num_fns\0"
+    lbl_err_missing:    @text "comp_err_missing\0"
+    lbl_err_cycle:      @text "comp_err_cycle\0"
+    lbl_syn_beats_name: @text "comp_syn_beats_name\0"
+    lbl_imp_after:      @text "comp_imp_after\0"
+    lbl_dup_var:        @text "comp_dup_var\0"
+    lbl_imp_collide:    @text "comp_imp_collide\0"
+    lbl_imp_assign:     @text "comp_imp_assign\0"
+    lbl_priv_hide:      @text "comp_priv_hide\0"
+    lbl_top_ret:        @text "comp_top_ret\0"
+    lbl_bare_alias:     @text "comp_bare_alias\0"
+    lbl_mod_assign:     @text "comp_mod_assign\0"
+    lbl_dup_alias:      @text "comp_dup_alias\0"
+    lbl_paren_dot:      @text "comp_paren_dot\0"
+    lbl_err_loc_rc:     @text "comp_err_loc_rc\0"
+    lbl_err_loc_msg:    @text "comp_err_loc_msg\0"
+    lbl_out_canary:     @text "comp_out_canary\0"
+    lbl_scr_canary:     @text "comp_scr_canary\0"
+
+    test_const_tbl:
+        @u8 9; @text "NEG_SMALL"; @u8 0x80, 0xFF, 0xFF, 0xFF
+        @u8 3; @text "BIG";       @u8 0x00, 0x10, 0x0E, 0x00   /* 921600 */
+        @u8 0
+    test_cn_neg:        @text "NEG_SMALL"
+    test_cn_big:        @text "BIG"
+    test_cn_miss:       @text "NOPE"
+    lbl_ct_hit1:        @text "ct_hit1\0"
+    lbl_ct_val1:        @text "ct_val1\0"
+    lbl_ct_hit2:        @text "ct_hit2\0"
+    lbl_ct_val2:        @text "ct_val2\0"
+    lbl_ct_miss:        @text "ct_miss\0"
+    lbl_cp_i8_rc:       @text "cp_i8_rc\0"
+    lbl_cp_i8_op:       @text "cp_i8_op\0"
+    lbl_cp_i8_val:      @text "cp_i8_val\0"
+    lbl_cp_i8_nop:      @text "cp_i8_nop\0"
+    lbl_cp_i8_nc:       @text "cp_i8_nc\0"
+    lbl_cp_big_rc:      @text "cp_big_rc\0"
+    lbl_cp_big_op:      @text "cp_big_op\0"
+    lbl_cp_big_idx:     @text "cp_big_idx\0"
+    lbl_cp_big_nc:      @text "cp_big_nc\0"
+    lbl_cp_dedup_rc:    @text "cp_dedup_rc\0"
+    lbl_cp_dedup_nc:    @text "cp_dedup_nc\0"
+}
+
+@use bss::comp_test_out
+@use bss::comp_test_scratch
+@use code::test_itty_compile_unit

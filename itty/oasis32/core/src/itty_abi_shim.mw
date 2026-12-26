@@ -1,0 +1,147 @@
+// ============================================================================
+// Itty Legacy-ABI Multi-Return Shim (`itty_abi_shim.mw`)
+// ============================================================================
+// Translates legacy `gas` multi-register-return signatures (`a1..a3` returns)
+// used by straight-across ported `itty` assembly into Oasis32's Midway Plus
+// out-pointer library signatures (`lib/oafs/oafs.mw`, `lib/path/path.mw`,
+// `lib/glob/glob_walk.mw`).
+//
+// Split into three independent `@at ?` scopes (`oafs_shim`, `path_shim`,
+// `glob_shim`) so callers only `@place` the shims they actually use.
+// ============================================================================
+
+bios      @import "bios.mw"
+oafs_lib  @import "oafs/oafs.mw"
+path_lib  @import "path/path.mw"
+glob_lib  @import "glob/glob_walk.mw"
+
+// ----------------------------------------------------------------------------
+// OAFS Multi-Return Shims
+// ----------------------------------------------------------------------------
+oafs_shim @at ? @align 4 {
+    // oafs_dir_open_legacy(a0=dir, a1=out_file, a2=name)
+    //   -> a0=err, a1=flags, a2=file_type
+    oafs_dir_open_legacy:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        mv      a3, sp                      // &OafsInfo (16 B at 0(sp))
+        call    oafs_lib::oafs_dir_open
+        lw      a1, @offsetof(oafs_lib::OafsInfo, flags)(sp)
+        lw      a2, @offsetof(oafs_lib::OafsInfo, file_type)(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+
+    // oafs_dir_read_legacy(a0=dir, a1=name_buf)
+    //   -> a0=err, a1=head_lba, a2=flags, a3=file_type
+    oafs_dir_read_legacy:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        mv      a2, sp                      // &OafsInfo (16 B at 0(sp))
+        call    oafs_lib::oafs_dir_read
+        lw      a1, @offsetof(oafs_lib::OafsInfo, head_lba)(sp)
+        lw      a2, @offsetof(oafs_lib::OafsInfo, flags)(sp)
+        lw      a3, @offsetof(oafs_lib::OafsInfo, file_type)(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+
+    // oafs_file_stat_legacy(a0=file)
+    //   -> a0=err, a1=size_bytes, a2=block_count
+    oafs_file_stat_legacy:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        addi    a1, sp, 0                   // &size
+        addi    a2, sp, 4                   // &blocks
+        call    oafs_lib::oafs_file_stat
+        lw      a1, 0(sp)
+        lw      a2, 4(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    // oafs_file_tell_legacy(a0=file)
+    //   -> a0=err, a1=cursor, a2=cur_lba
+    oafs_file_tell_legacy:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        addi    a1, sp, 0                   // &cursor
+        addi    a2, sp, 4                   // &cur_lba
+        call    oafs_lib::oafs_file_tell
+        lw      a1, 0(sp)
+        lw      a2, 4(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+    // oafs_file_seek_legacy(a0=file, a1=offset, a2=whence)
+    //   -> a0=err (ERR_OK / OAFS_ERR_CLAMPED / < 0), a1=new_cursor
+    oafs_file_seek_legacy:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        addi    a3, sp, 0                   // &new_cursor
+        call    oafs_lib::oafs_file_seek
+        lw      a1, 0(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+}
+
+// ----------------------------------------------------------------------------
+// Path Multi-Return Shim
+// ----------------------------------------------------------------------------
+path_shim @at ? @align 4 {
+    // path_next_component_legacy(a0=cursor, a1=out_buf, a2=out_size)
+    //   -> a0 = next_cursor (> 0, 0 if last/empty, or < 0 on error)
+    //      a1 = comp_len (>= 0; 0 if empty or error)
+    path_next_component_legacy:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        addi    a3, sp, 0                   // &out_next
+        addi    a4, sp, 4                   // &out_len
+        call    path_lib::path_next_component
+        beqz    a0, Lpnc_ok
+        li      t0, bios::ERR_EMPTY
+        beq     a0, t0, Lpnc_empty
+        li      a1, 0
+        j       Lpnc_ret
+    Lpnc_empty:
+        li      a0, 0
+        li      a1, 0
+        j       Lpnc_ret
+    Lpnc_ok:
+        lw      a0, 0(sp)
+        lw      a1, 4(sp)
+    Lpnc_ret:
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+}
+
+// ----------------------------------------------------------------------------
+// Glob Multi-Return Shim
+// ----------------------------------------------------------------------------
+glob_shim @at ? @align 4 {
+    // glob_next_legacy(a0=ctx, a1=out_path, a2=out_size)
+    //   -> a0 = 1 (match), 0 (done), or < 0 (error)
+    //      a1 = flags, a2 = file_type, a3 = head_lba
+    glob_next_legacy:
+        addi    sp, sp, -32
+        sw      ra, 28(sp)
+        mv      a3, sp                      // &GlobMatchInfo (12 B at 0(sp))
+        call    glob_lib::glob_next
+        lw      a1, @offsetof(glob_lib::GlobMatchInfo, flags)(sp)
+        lw      a2, @offsetof(glob_lib::GlobMatchInfo, file_type)(sp)
+        lw      a3, @offsetof(glob_lib::GlobMatchInfo, head_lba)(sp)
+        lw      ra, 28(sp)
+        addi    sp, sp, 32
+        ret
+}
+
+@use oafs_shim::oafs_dir_open_legacy
+@use oafs_shim::oafs_dir_read_legacy
+@use oafs_shim::oafs_file_stat_legacy
+@use oafs_shim::oafs_file_tell_legacy
+@use oafs_shim::oafs_file_seek_legacy
+@use path_shim::path_next_component_legacy
+@use glob_shim::glob_next_legacy
