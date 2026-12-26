@@ -156,6 +156,104 @@ code @at ? @align 4 {
     // literal prefix is missing or is a regular file, succeeds with 0 matches
     // (`GLOB_STATE_DONE`).
     // ========================================================================
+    // ========================================================================
+    // Internal: _glob_resolve_path(disk, cwd, raw_pattern, dst, dst_size)
+    //
+    // Resolves `raw_pattern` against `cwd` (or enclosing `ROOT` tag file when
+    // `raw_pattern` starts with `//`). Zero SD I/O for non-`//` patterns.
+    // ========================================================================
+    @fn _glob_resolve_path(
+        disk:        *oafs::OafsDisk,
+        cwd:         *u8,
+        raw_pattern: *u8,
+        dst:         *u8,
+        dst_size:    u32
+    ) -> i32 {
+        if path::path_is_root_relative(raw_pattern) == 0 {
+            return path::path_resolve(cwd, raw_pattern, dst, dst_size);
+        }
+
+        let cur: [u8; path::PATH_BUF_SIZE];
+        let is_abs: u32 = 0;
+        let rc: i32 = path::path_validate(cwd, &is_abs);
+        if rc < 0 {
+            return rc;
+        }
+        if is_abs == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        rc = path::path_normalize(cwd, &cur[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            return rc;
+        }
+
+        let dir_file: oafs::OafsFile;
+        let tmp_file: oafs::OafsFile;
+        let tag_info: oafs::OafsInfo;
+        let comp: [u8; path::PATH_COMPONENT_BUF_SIZE];
+
+        loop {
+            // Open `cur` as a directory on `disk`
+            let open_rc: i32 = oafs::oafs_file_open_root(disk, &dir_file);
+            if open_rc == bios::ERR_OK && cur[1] != 0 {
+                let p: *u8 = &cur[0];
+                loop {
+                    let next: *u8 = null;
+                    open_rc = path::path_next_component(
+                        p,
+                        &comp[0],
+                        path::PATH_COMPONENT_BUF_SIZE,
+                        &next,
+                        null
+                    );
+                    if open_rc == bios::ERR_EMPTY {
+                        open_rc = bios::ERR_OK;
+                        break;
+                    }
+                    if open_rc < 0 {
+                        break;
+                    }
+                    open_rc = oafs::oafs_dir_open(&dir_file, &tmp_file, &comp[0], &tag_info);
+                    if open_rc < 0 {
+                        break;
+                    }
+                    if (tag_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                        open_rc = bios::ERR_INVALID_ARG;
+                        break;
+                    }
+                    dir_file.disk     = tmp_file.disk;
+                    dir_file.cur_lba  = tmp_file.cur_lba;
+                    dir_file.cursor   = tmp_file.cursor;
+                    dir_file.head_lba = tmp_file.head_lba;
+                    if next == null {
+                        break;
+                    }
+                    p = next;
+                }
+            }
+
+            if open_rc == bios::ERR_OK {
+                let tag_rc: i32 = oafs::oafs_dir_open(&dir_file, &tmp_file, "ROOT", &tag_info);
+                if tag_rc == bios::ERR_OK && (tag_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    return path::path_resolve_root(cwd, &cur[0], raw_pattern, dst, dst_size);
+                }
+                if tag_rc < 0 && tag_rc != oafs::OAFS_ERR_NOT_FOUND {
+                    return tag_rc;
+                }
+            } else if open_rc < 0 && open_rc != oafs::OAFS_ERR_NOT_FOUND && open_rc != bios::ERR_INVALID_ARG {
+                return open_rc;
+            }
+
+            rc = path::path_parent(&cur[0], &cur[0], path::PATH_BUF_SIZE);
+            if rc == bios::ERR_EMPTY {
+                return path::PATH_ERR_NO_ROOT;
+            }
+            if rc < 0 {
+                return rc;
+            }
+        }
+    }
+
     @fn glob_open(
         ctx: *GlobCtx,
         disk: *oafs::OafsDisk,
@@ -167,8 +265,9 @@ code @at ? @align 4 {
             return bios::ERR_INVALID_ARG;
         }
 
-        // Resolve raw_pattern against cwd into ctx.pat_buf
-        let rc: i32 = path::path_resolve(
+        // Resolve raw_pattern against cwd (or enclosing ROOT) into ctx.pat_buf
+        let rc: i32 = _glob_resolve_path(
+            disk,
             cwd,
             raw_pattern,
             &ctx.pat_buf[0],

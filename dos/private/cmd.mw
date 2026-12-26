@@ -382,7 +382,7 @@ code @at ? @align 4 {
             return 0;
         }
 
-        let rc: i32 = path::path_resolve(
+        let rc: i32 = dsk::dos_fs_resolve_path(
             &dsk::bss::dos_cwd_buf[0],
             dos_argv_ptr(1),
             &lch::bss::launch_path_buf[0],

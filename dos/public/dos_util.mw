@@ -262,13 +262,113 @@ code @at ? @align 4 {
     }
 
     // ========================================================================
+    // Public: dos_util_find_root(disk, start_dir_abs, out_root, out_size)
+    //         -> root_len (>= 1) or < 0
+    //
+    // Walks upward from `start_dir_abs` (using `path::path_parent`) checking
+    // each directory for a regular file named `ROOT`. Writes the normalized
+    // enclosing root directory path into `out_root` and returns its length,
+    // or `path::PATH_ERR_NO_ROOT` if no `ROOT` tag file exists up to "/".
+    // ========================================================================
+    @fn dos_util_find_root(
+        disk:          *oafs::OafsDisk,
+        start_dir_abs: *u8,
+        out_root:      *u8,
+        out_size:      u32
+    ) -> i32 {
+        if disk == null || out_root == null || out_size == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let cur: [u8; path::PATH_BUF_SIZE];
+        let is_abs: u32 = 0;
+        let rc: i32 = path::path_validate(start_dir_abs, &is_abs);
+        if rc < 0 {
+            return rc;
+        }
+        if is_abs == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        rc = path::path_normalize(start_dir_abs, &cur[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            return rc;
+        }
+
+        let dir_file: oafs::OafsFile;
+        let tag_file: oafs::OafsFile;
+        let dir_info: oafs::OafsInfo;
+        let tag_info: oafs::OafsInfo;
+
+        loop {
+            let cur_len: u32 = bitcast(u32, rc);
+            let open_rc: i32 = dos_util_open_path(disk, &cur[0], &dir_file, &dir_info);
+            if open_rc == bios::ERR_OK && (dir_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                let tag_rc: i32 = oafs::oafs_dir_open(&dir_file, &tag_file, "ROOT", &tag_info);
+                if tag_rc == bios::ERR_OK && (tag_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    if cur_len >= out_size {
+                        return path::PATH_ERR_TOO_LONG;
+                    }
+                    let i: u32 = 0;
+                    while i < cur_len {
+                        out_root[i] = cur[i];
+                        i += 1;
+                    }
+                    out_root[cur_len] = 0;
+                    return bitcast(i32, cur_len);
+                }
+                if tag_rc < 0 && tag_rc != oafs::OAFS_ERR_NOT_FOUND {
+                    return tag_rc;
+                }
+            } else if open_rc < 0 && open_rc != oafs::OAFS_ERR_NOT_FOUND && open_rc != bios::ERR_INVALID_ARG {
+                return open_rc;
+            }
+
+            rc = path::path_parent(&cur[0], &cur[0], path::PATH_BUF_SIZE);
+            if rc == bios::ERR_EMPTY {
+                return path::PATH_ERR_NO_ROOT;
+            }
+            if rc < 0 {
+                return rc;
+            }
+        }
+    }
+
+    // ========================================================================
+    // Public: dos_util_resolve_path(disk, base_abs, raw_path, dst, dst_size)
+    //         -> out_len (>= 0) or < 0
+    //
+    // Resolves relative, filesystem-absolute, or `//` root-relative `raw_path`
+    // against `base_abs`. For non-`//` paths, performs zero SD I/O and calls
+    // `path::path_resolve` directly; for leading `//`, walks upward from
+    // `base_abs` on `disk` to locate the enclosing `ROOT` tag file first.
+    // ========================================================================
+    @fn dos_util_resolve_path(
+        disk:     *oafs::OafsDisk,
+        base_abs: *u8,
+        raw_path: *u8,
+        dst:      *u8,
+        dst_size: u32
+    ) -> i32 {
+        if path::path_is_root_relative(raw_path) == 0 {
+            return path::path_resolve(base_abs, raw_path, dst, dst_size);
+        }
+        let root_buf: [u8; path::PATH_BUF_SIZE];
+        let rc: i32 = dos_util_find_root(disk, base_abs, &root_buf[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            return rc;
+        }
+        return path::path_resolve_root(base_abs, &root_buf[0], raw_path, dst, dst_size);
+    }
+
+    // ========================================================================
     // Public: dos_util_mount_and_resolve(disk, raw_path, abs_out, cwd_out)
     //         -> bios::ERR_OK or < 0
     //
-    // Queries DOS's CWD (`dos::GET_CWD`), resolves `raw_path` into `abs_out`
-    // (256 B), and opens the user OasisFS volume (`USER_FS_SUPER_LBA`) into
-    // `disk`. If `cwd_out != null`, uses that buffer (256 B) to store the CWD;
-    // otherwise uses a temporary 256-byte stack buffer.
+    // Queries DOS's CWD (`dos::GET_CWD`), opens the user OasisFS volume
+    // (`USER_FS_SUPER_LBA`) into `disk`, and resolves `raw_path` (including
+    // `//` root-relative paths) into `abs_out` (256 B). If `cwd_out != null`,
+    // uses that buffer (256 B) to store the CWD; otherwise uses a temporary
+    // 256-byte stack buffer.
     // ========================================================================
     @fn dos_util_mount_and_resolve(
         disk:     *oafs::OafsDisk,
@@ -287,12 +387,16 @@ code @at ? @align 4 {
             return rc;
         }
 
-        rc = path::path_resolve(cwd_ptr, raw_path, abs_out, path::PATH_BUF_SIZE);
+        rc = oafs::oafs_disk_open(disk, dos::USER_FS_SUPER_LBA);
         if rc < 0 {
             return rc;
         }
 
-        return oafs::oafs_disk_open(disk, dos::USER_FS_SUPER_LBA);
+        rc = dos_util_resolve_path(disk, cwd_ptr, raw_path, abs_out, path::PATH_BUF_SIZE);
+        if rc < 0 {
+            return rc;
+        }
+        return bios::ERR_OK;
     }
 
     // ========================================================================
@@ -476,6 +580,12 @@ core @at ? @align 4 {
         }
         if err_code == path::PATH_ERR_TOO_LONG {
             return "Path or name too long.\n";
+        }
+        if err_code == path::PATH_ERR_NO_ROOT {
+            return "No enclosing ROOT found.\n";
+        }
+        if err_code == path::PATH_ERR_ESCAPES_ROOT {
+            return "Path escapes ROOT.\n";
         }
         if err_code == glob::GLOB_ERR_TOO_MANY_WILDCARDS {
             return "Too many wildcards (max 4).\n";

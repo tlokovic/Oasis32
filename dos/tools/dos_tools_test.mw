@@ -322,7 +322,7 @@ code @at ? @align 4 {
         let tmp_file: oafs::OafsFile;
         let info: oafs::OafsInfo;
 
-        let rc: i32 = path::path_resolve(cwd, argv[1], &tmp_path[0], path::PATH_BUF_SIZE);
+        let rc: i32 = du::dos_util_resolve_path(disk, cwd, argv[1], &tmp_path[0], path::PATH_BUF_SIZE);
         if rc < 0 {
             du::dos_util_print_err(rc, puts_fn);
             return 1;
@@ -624,6 +624,10 @@ code @at ? @align 4 {
             "Tier 3.6: multi-arg cat, -o / -a file output, wildcards, guards",
             bitcast(*u8, script_06_cat)
         );
+        t3_run_case(
+            "Tier 3.7: root-relative '//' paths & ROOT tag-file discovery",
+            bitcast(*u8, script_07_root_paths)
+        );
         t3_run_binary_streaming();
     }
 
@@ -652,6 +656,10 @@ code @at ? @align 4 {
 
     script_06_cat:
         @incbin "tests/06_cat.script"
+        @u8 0
+
+    script_07_root_paths:
+        @incbin "tests/07_root_paths.script"
         @u8 0
 
     @align 4

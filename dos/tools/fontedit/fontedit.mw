@@ -30,6 +30,7 @@ font     @import "font/font.mw"
 oafs     @import "oafs/oafs.mw"
 path     @import "path/path.mw"
 str      @import "strings/strings.mw"
+du       @import "dos_util.mw"
 
 // --- 80x60 UI Geometry Constants ---
 @const PICKER_BOX_X        = 13
@@ -525,8 +526,14 @@ main @at ? @align 4 {
             return 1;
         }
 
+        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::disk_ctx);
+        if oafs::oafs_disk_open(disk, dos::USER_FS_SUPER_LBA) < 0 {
+            dsys::console_puts("fontedit: failed to open volume\n");
+            return 1;
+        }
+
         let abs_path: *u8 = bitcast(*u8, app_bss::abs_path_buf);
-        if path::path_resolve(cwd_buf, argv[1], abs_path, path::PATH_BUF_SIZE) < 0 {
+        if du::dos_util_resolve_path(disk, cwd_buf, argv[1], abs_path, path::PATH_BUF_SIZE) < 0 {
             dsys::console_puts("fontedit: invalid path\n");
             return 1;
         }
@@ -560,12 +567,6 @@ main @at ? @align 4 {
         }
         if has_font_ext(tname) == 0 {
             dsys::console_puts("fontedit: filename must end with .font\n");
-            return 1;
-        }
-
-        let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::disk_ctx);
-        if oafs::oafs_disk_open(disk, dos::USER_FS_SUPER_LBA) < 0 {
-            dsys::console_puts("fontedit: failed to open volume\n");
             return 1;
         }
 
@@ -914,6 +915,8 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
         @place oafs::code
         @place path::code
         @place str::code
+        @place du::core
+        @place du::code
         @place bsys::code
         @place dsys::code
         @place app_rodata

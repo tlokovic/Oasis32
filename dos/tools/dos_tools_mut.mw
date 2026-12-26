@@ -221,7 +221,7 @@ code @at ? @align 4 {
             let raw_arg: *u8 = argv[arg_i];
             if glob_match::glob_has_wildcard(raw_arg) == 0 {
                 // Literal argument
-                let rc: i32 = path::path_resolve(cwd, raw_arg, &path_buf[0], path::PATH_BUF_SIZE);
+                let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, raw_arg, &path_buf[0], path::PATH_BUF_SIZE);
                 if rc < 0 {
                     dos_util::dos_util_print_err(rc, puts_fn);
                     return 1;
@@ -571,7 +571,8 @@ code @at ? @align 4 {
         let glob_ctx: glob_walk::GlobCtx;
 
         // Resolve destination (argv[argc - 1]) into dst_base_abs
-        let rc: i32 = path::path_resolve(
+        let rc: i32 = dos_util::dos_util_resolve_path(
+            disk,
             cwd,
             argv[dst_idx],
             &dst_base_abs[0],
@@ -610,7 +611,7 @@ code @at ? @align 4 {
             let raw_src: *u8 = argv[arg_i];
             if glob_match::glob_has_wildcard(raw_src) == 0 {
                 // Literal source argument
-                rc = path::path_resolve(cwd, raw_src, &src_abs[0], path::PATH_BUF_SIZE);
+                rc = dos_util::dos_util_resolve_path(disk, cwd, raw_src, &src_abs[0], path::PATH_BUF_SIZE);
                 if rc < 0 {
                     dos_util::dos_util_print_err(rc, puts_fn);
                     return 1;
@@ -890,7 +891,8 @@ code @at ? @align 4 {
         let glob_ctx: glob_walk::GlobCtx;
 
         // Resolve destination (argv[argc - 1]) into dst_base_abs
-        let rc: i32 = path::path_resolve(
+        let rc: i32 = dos_util::dos_util_resolve_path(
+            disk,
             cwd,
             argv[dst_idx],
             &dst_base_abs[0],
@@ -925,7 +927,7 @@ code @at ? @align 4 {
             let raw_src: *u8 = argv[arg_i];
             if glob_match::glob_has_wildcard(raw_src) == 0 {
                 // Literal source argument
-                rc = path::path_resolve(cwd, raw_src, &src_abs[0], path::PATH_BUF_SIZE);
+                rc = dos_util::dos_util_resolve_path(disk, cwd, raw_src, &src_abs[0], path::PATH_BUF_SIZE);
                 if rc < 0 {
                     dos_util::dos_util_print_err(rc, puts_fn);
                     return 1;

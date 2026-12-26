@@ -37,11 +37,12 @@ bios @import "bios.mw"
 @const PATH_COMPONENT_BUF_SIZE = 48     // PATH_COMPONENT_MAX + 1
 
 // ----------------------------------------------------------------------------
-// Path-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
+// Path-Specific Error Codes (BIOS ERR_* occupies -1..-6; OAFS -16..-23;
+// Glob -24; Path extra -25..-26 to avoid colliding in `dos_util_err_str`)
 // ----------------------------------------------------------------------------
 @const PATH_ERR_TOO_LONG       = -16
-@const PATH_ERR_NO_ROOT        = -17
-@const PATH_ERR_ESCAPES_ROOT   = -18
+@const PATH_ERR_NO_ROOT        = -25
+@const PATH_ERR_ESCAPES_ROOT   = -26
 
 code @at ? @align 4 {
     // ========================================================================

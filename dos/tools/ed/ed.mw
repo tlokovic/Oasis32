@@ -945,6 +945,32 @@ main @at ? @align 4 {
 
     // Walk `abs_dir` from root into `out_dir`. Returns ERR_OK, ERR_NOT_FOUND,
     // ERR_INVALID_ARG (not a dir), or negative I/O error.
+    @fn ed_resolve_path(base_abs: *u8, raw_path: *u8, dst: *u8, dst_size: u32) -> i32 {
+        if path::path_is_root_relative(raw_path) == 0 {
+            return path::path_resolve(base_abs, raw_path, dst, dst_size);
+        }
+        let cur: [u8; path::PATH_BUF_SIZE];
+        let rc: i32 = path::path_normalize(base_abs, &cur[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            return rc;
+        }
+        let dir_file: oafs::OafsFile;
+        let tag_file: oafs::OafsFile;
+        let tag_info: oafs::OafsInfo;
+        loop {
+            if ed_open_dir_by_path(&cur[0], &dir_file) == bios::ERR_OK {
+                let trc: i32 = oafs::oafs_dir_open(&dir_file, &tag_file, "ROOT", &tag_info);
+                if trc == bios::ERR_OK && (tag_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    return path::path_resolve_root(base_abs, &cur[0], raw_path, dst, dst_size);
+                }
+            }
+            rc = path::path_parent(&cur[0], &cur[0], path::PATH_BUF_SIZE);
+            if rc < 0 {
+                return path::PATH_ERR_NO_ROOT;
+            }
+        }
+    }
+
     @fn ed_open_dir_by_path(abs_dir: *u8, out_dir: *oafs::OafsFile) -> i32 {
         let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::ed_disk_ctx);
         let rc: i32 = oafs::oafs_file_open_root(disk, out_dir);
@@ -1850,7 +1876,7 @@ main @at ? @align 4 {
             copy_cstr(ls_dir, cwd_buf);
             start_in_ls = 1;
         } else {
-            if path::path_resolve(cwd_buf, opts.fname, abs_path, path::PATH_BUF_SIZE) < 0 {
+            if ed_resolve_path(cwd_buf, opts.fname, abs_path, path::PATH_BUF_SIZE) < 0 {
                 dsys::console_puts("ed: invalid path\n");
                 return 1;
             }

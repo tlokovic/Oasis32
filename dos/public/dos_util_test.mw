@@ -54,6 +54,8 @@ code @at ? @align 4 {
         th::test_assert_streq(du::dos_util_err_str(bios::ERR_NO_DEVICE),       "No disk inserted.\n",          "dos_util_err_str(NO_DEVICE)");
         th::test_assert_streq(du::dos_util_err_str(bios::ERR_IO),              "Disk I/O error.\n",            "dos_util_err_str(ERR_IO)");
         th::test_assert_streq(du::dos_util_err_str(path::PATH_ERR_TOO_LONG),   "Path or name too long.\n",     "dos_util_err_str(TOO_LONG)");
+        th::test_assert_streq(du::dos_util_err_str(path::PATH_ERR_NO_ROOT),    "No enclosing ROOT found.\n",   "dos_util_err_str(NO_ROOT)");
+        th::test_assert_streq(du::dos_util_err_str(path::PATH_ERR_ESCAPES_ROOT), "Path escapes ROOT.\n",       "dos_util_err_str(ESCAPES_ROOT)");
         // Note: OAFS_ERR_NOT_OAFS (-16) shares numeric code with PATH_ERR_TOO_LONG
         th::test_assert_streq(du::dos_util_err_str(oafs::OAFS_ERR_NOT_OAFS),   "Path or name too long.\n",     "dos_util_err_str(NOT_OAFS=-16)");
         th::test_assert_streq(du::dos_util_err_str(glob::GLOB_ERR_TOO_MANY_WILDCARDS), "Too many wildcards (max 4).\n", "dos_util_err_str(TOO_MANY_WC)");

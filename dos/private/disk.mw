@@ -321,6 +321,66 @@ code @at ? @align 4 {
     }
 
     // ========================================================================
+    // Public: dos_fs_resolve_path(base_abs, raw_path, dst, dst_size)
+    //         -> out_len (>= 0) or < 0
+    //   Resident DOS path resolver supporting `//` root-relative paths by
+    //   walking upward from `base_abs` on `bss::dos_oafs_disk` looking for a
+    //   regular file named `ROOT`. Zero SD I/O for non-`//` paths.
+    // ========================================================================
+    @fn dos_fs_resolve_path(
+        base_abs: *u8,
+        raw_path: *u8,
+        dst:      *u8,
+        dst_size: u32
+    ) -> i32 {
+        if path::path_is_root_relative(raw_path) == 0 {
+            return path::path_resolve(base_abs, raw_path, dst, dst_size);
+        }
+
+        let cur: [u8; path::PATH_BUF_SIZE];
+        let is_abs: u32 = 0;
+        let rc: i32 = path::path_validate(base_abs, &is_abs);
+        if rc < 0 {
+            return rc;
+        }
+        if is_abs == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+        rc = path::path_normalize(base_abs, &cur[0], path::PATH_BUF_SIZE);
+        if rc < 0 {
+            return rc;
+        }
+
+        let dir_file: oafs::OafsFile;
+        let tag_file: oafs::OafsFile;
+        let dir_flags: u32 = 0;
+        let tag_info: oafs::OafsInfo;
+
+        loop {
+            let open_rc: i32 = dos_fs_open_path(&cur[0], &dir_file, &dir_flags);
+            if open_rc == bios::ERR_OK && (dir_flags & oafs::OAFS_FLAG_DIR) != 0 {
+                let tag_rc: i32 = oafs::oafs_dir_open(&dir_file, &tag_file, "ROOT", &tag_info);
+                if tag_rc == bios::ERR_OK && (tag_info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+                    return path::path_resolve_root(base_abs, &cur[0], raw_path, dst, dst_size);
+                }
+                if tag_rc < 0 && tag_rc != oafs::OAFS_ERR_NOT_FOUND {
+                    return tag_rc;
+                }
+            } else if open_rc < 0 && open_rc != oafs::OAFS_ERR_NOT_FOUND && open_rc != bios::ERR_INVALID_ARG {
+                return open_rc;
+            }
+
+            rc = path::path_parent(&cur[0], &cur[0], path::PATH_BUF_SIZE);
+            if rc == bios::ERR_EMPTY {
+                return path::PATH_ERR_NO_ROOT;
+            }
+            if rc < 0 {
+                return rc;
+            }
+        }
+    }
+
+    // ========================================================================
     // Public: dos_disk_resync_after_exe()
     //   Called unconditionally when a DOS executable returns:
     //   re-syncs disk state even if `DISK_STATUS_READY` stayed 1 (since an

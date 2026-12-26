@@ -150,7 +150,7 @@ main @at ? @align 4 {
             if pos_cnt == 2 {
                 dest_arg = argv[arg_idx + 1];
             }
-            rc = path::path_resolve(&app_bss::cwd_buf[0], arc_arg, &app_bss::arc_abs[0], path::PATH_BUF_SIZE);
+            rc = du::dos_util_resolve_path(&app_bss::disk, &app_bss::cwd_buf[0], arc_arg, &app_bss::arc_abs[0], path::PATH_BUF_SIZE);
             if rc < 0 {
                 du::dos_util_print_err(rc, du::dos_util_console_puts);
                 return 1;
@@ -215,7 +215,7 @@ main @at ? @align 4 {
 
         // 5. Resolve destination directory (explicit > unpack_at_root > PWD)
         if dest_arg != null {
-            rc = path::path_resolve(&app_bss::cwd_buf[0], dest_arg, &app_bss::dest_abs[0], path::PATH_BUF_SIZE);
+            rc = du::dos_util_resolve_path(&app_bss::disk, &app_bss::cwd_buf[0], dest_arg, &app_bss::dest_abs[0], path::PATH_BUF_SIZE);
             if rc < 0 {
                 du::dos_util_print_err(rc, du::dos_util_console_puts);
                 return 1;

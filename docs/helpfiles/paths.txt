@@ -70,7 +70,7 @@ Normalization Examples:
   "a//b/"           Relative       "a/b"              3
   "../a/b/.."       Relative       "../a"             4
   "a/../../b"       Relative       "../b"             4
-  "//lib/oafs"      Root-relative  PATH_ERR_NO_ROOT   -17
+  "//lib/oafs"      Root-relative  PATH_ERR_NO_ROOT   -25
   ""                Invalid        ERR_INVALID_ARG    -2
 
 
@@ -86,7 +86,7 @@ directory root_abs produces a normalized absolute path:
 3. If path is root-relative (leading '//'):
    - root_abs must be non-NULL (else PATH_ERR_NO_ROOT) and filesystem-absolute.
    - Normalize path + 2 onto root_abs; any '..' that would pop above root_abs
-     fails with PATH_ERR_ESCAPES_ROOT (-18).
+     fails with PATH_ERR_ESCAPES_ROOT (-26).
    - Bare "//" (or "///") resolves to root_abs itself.
 4. Otherwise (relative), logically join base_abs + "/" + path and normalize
    the combined absolute path (clamping '..' at '/').
@@ -102,10 +102,27 @@ Resolution Examples (with root_abs = "/src/oasis32"):
   "/"               "."              "/"
   "/src/oasis32/a"  "//lib/oafs"     "/src/oasis32/lib/oafs"
   "/src/oasis32/a"  "//"             "/src/oasis32"
-  "/src/oasis32/a"  "//../other"     PATH_ERR_ESCAPES_ROOT (-18)
+  "/src/oasis32/a"  "//../other"     PATH_ERR_ESCAPES_ROOT (-26)
 
 
-4. WILDCARD PATTERNS
+4. ROOT TAG-FILE DISCOVERY (DOS AND TOOLS)
+------------------------------------------
+
+DOS built-ins (`cd`, `boot`, `DOS_SET_CWD`, executable launch) and standard
+DOS utilities (`ls`, `cat`, `mkdir`, `rmdir`, `touch`, `rm`, `cp`, `mv`, `ed`,
+`dl`, `ul`, `font`, `fontedit`, `pack`, `unpack`) resolve leading `//` paths
+automatically via `dos_util_resolve_path` / `dos_util_find_root`:
+- Normal (non-`//`) paths incur zero extra disk reads.
+- For a leading `//` path, DOS walks upward from CWD (using `path_parent`)
+  checking each directory for a regular file named `ROOT` (subdirectories
+  named `ROOT` are ignored).
+- The nearest directory containing a `ROOT` file becomes `root_abs`; if none
+  is found up to `/`, resolution fails with `PATH_ERR_NO_ROOT` (-25).
+- Wildcard patterns beginning with `//` (e.g. `ls //lib/*`) are supported by
+  `lib/glob` using the same `ROOT` walk.
+
+
+5. WILDCARD PATTERNS
 --------------------
 
 The DOS shell passes arguments verbatim; tools that support wildcard expansion

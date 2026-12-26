@@ -252,7 +252,7 @@ code @at ? @align 4 {
         // --------------------------------------------------------------------
         // Literal path mode (0 wildcards)
         // --------------------------------------------------------------------
-        let rc: i32 = path::path_resolve(cwd, path_arg, &path_buf[0], path::PATH_BUF_SIZE);
+        let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, path_arg, &path_buf[0], path::PATH_BUF_SIZE);
         if rc < 0 {
             dos_util::dos_util_print_err(rc, puts_fn);
             return 1;
@@ -405,7 +405,7 @@ code @at ? @align 4 {
             pass = CAT_PASS_VALIDATE;
 
             // Resolve output path into dst_abs
-            let rc: i32 = path::path_resolve(cwd, argv[2], &dst_abs[0], path::PATH_BUF_SIZE);
+            let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, argv[2], &dst_abs[0], path::PATH_BUF_SIZE);
             if rc < 0 {
                 dos_util::dos_util_print_err(rc, puts_fn);
                 return 1;
@@ -464,7 +464,8 @@ code @at ? @align 4 {
                         }
                         matched += 1;
                     } else {
-                        let rc: i32 = path::path_resolve(
+                        let rc: i32 = dos_util::dos_util_resolve_path(
+                            disk,
                             cwd,
                             arg,
                             &src_abs[0],
@@ -649,7 +650,7 @@ code @at ? @align 4 {
         let path_buf: [u8; path::PATH_BUF_SIZE];
         let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
 
-        let rc: i32 = path::path_resolve(cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
+        let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
         if rc < 0 {
             dos_util::dos_util_print_err(rc, puts_fn);
             return 1;
@@ -706,7 +707,7 @@ code @at ? @align 4 {
         let path_buf: [u8; path::PATH_BUF_SIZE];
         let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
 
-        let rc: i32 = path::path_resolve(cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
+        let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
         if rc < 0 {
             dos_util::dos_util_print_err(rc, puts_fn);
             return 1;
@@ -781,7 +782,7 @@ code @at ? @align 4 {
         let path_buf: [u8; path::PATH_BUF_SIZE];
         let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
 
-        let rc: i32 = path::path_resolve(cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
+        let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
         if rc < 0 {
             dos_util::dos_util_print_err(rc, puts_fn);
             return 1;

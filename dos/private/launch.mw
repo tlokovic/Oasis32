@@ -469,8 +469,8 @@ code @at ? @align 4 {
             return;
         }
 
-        // 3. Resolve path relative to CWD and open file
-        let rc: i32 = path::path_resolve(
+        // 3. Resolve path relative to CWD (or enclosing ROOT) and open file
+        let rc: i32 = dsk::dos_fs_resolve_path(
             &dsk::bss::dos_cwd_buf[0],
             path_arg,
             &bss::launch_path_buf[0],
@@ -579,7 +579,7 @@ code @at ? @align 4 {
 
         // 2. Resolve candidate path (explicit path vs CWD -> /bin -> /dos/bin)
         if has_slash != 0 {
-            let rc: i32 = path::path_resolve(
+            let rc: i32 = dsk::dos_fs_resolve_path(
                 &dsk::bss::dos_cwd_buf[0],
                 cmd_name,
                 &bss::launch_path_buf[0],

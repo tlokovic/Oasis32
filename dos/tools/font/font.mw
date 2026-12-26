@@ -20,6 +20,7 @@ font @import "font/font.mw"
 oafs @import "oafs/oafs.mw"
 path @import "path/path.mw"
 str  @import "strings/strings.mw"
+du   @import "dos_util.mw"
 
 main @at ? @align 4 {
     @fn entry(argc: u32, argv: **u8) -> i32 {
@@ -41,15 +42,15 @@ main @at ? @align 4 {
             return 1;
         }
 
-        let abs_path: [u8; path::PATH_BUF_SIZE];
-        if path::path_resolve(&cwd_buf[0], arg, &abs_path[0], path::PATH_BUF_SIZE) < 0 {
-            dsys::console_puts("font: invalid path\n");
-            return 1;
-        }
-
         let disk: oafs::OafsDisk;
         if oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA) < 0 {
             dsys::console_puts("font: failed to open volume\n");
+            return 1;
+        }
+
+        let abs_path: [u8; path::PATH_BUF_SIZE];
+        if du::dos_util_resolve_path(&disk, &cwd_buf[0], arg, &abs_path[0], path::PATH_BUF_SIZE) < 0 {
+            dsys::console_puts("font: invalid path\n");
             return 1;
         }
 
@@ -166,6 +167,8 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
         @place dsys::code
         @place str::code
         @place path::code
+        @place du::core
+        @place du::code
         @place font::code
         @place oafs::code
         @align 4

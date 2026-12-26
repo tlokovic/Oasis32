@@ -30,8 +30,8 @@ See `help paths` for path syntax, normalization, and resolution semantics.
   ERR_EMPTY                -4      path_parent() called on "/"
   PATH_ERR_TOO_LONG        -16     Component > 47 B, or output exceeds
                                    dst_size - 1 (or PATH_MAX)
-  PATH_ERR_NO_ROOT         -17     Leading "//" with no enclosing ROOT
-  PATH_ERR_ESCAPES_ROOT    -18     ".." in a "//" path pops above root_abs
+  PATH_ERR_NO_ROOT         -25     Leading "//" with no enclosing ROOT
+  PATH_ERR_ESCAPES_ROOT    -26     ".." in a "//" path pops above root_abs
 
 
 2. FUNCTIONS

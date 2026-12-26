@@ -21,6 +21,7 @@ oafs @import "oafs/oafs.mw"
 oaxf @import "oaxf/oaxf.mw"
 path @import "path/path.mw"
 str  @import "strings/strings.mw"
+du   @import "dos_util.mw"
 
 main @at ? @align 4 {
     @fn print_u32(val: u32) {
@@ -63,14 +64,13 @@ main @at ? @align 4 {
             print_err(rc);
             return 1;
         }
-        rc = path::path_resolve(&cwd_buf[0], argv[1], &path_buf[0], path::PATH_BUF_SIZE);
+        let disk: oafs::OafsDisk;
+        rc = oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA);
         if rc < 0 {
             print_err(rc);
             return 1;
         }
-
-        let disk: oafs::OafsDisk;
-        rc = oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA);
+        rc = du::dos_util_resolve_path(&disk, &cwd_buf[0], argv[1], &path_buf[0], path::PATH_BUF_SIZE);
         if rc < 0 {
             print_err(rc);
             return 1;
@@ -191,6 +191,8 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
         @place dsys::code
         @place str::code
         @place path::code
+        @place du::core
+        @place du::code
         @place oafs::code
         @place oaxf::code
         @align 4
