@@ -33,11 +33,13 @@ Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: ma
   - Paths starting with `./` or `../` resolve **relative to the containing file's directory first**, and if not found (and inside a `SOURCEROOT` tree with the normalized path staying within `<src_root>`), fall back to the containing file's corresponding directory under `<src_root>/build/` (allowing `./` and `../` references to generated `.mwi` or binary artifacts without cluttering the source tree). Never searches library paths.
   - Paths starting with `/` resolve as **absolute paths** (never searching library paths).
   - Bare paths (no leading `./`, `../`, or `/`, e.g. `"oafs.mwi"`, `"bios/bios.mwi"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory).
-  - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`. On host (`mw_core.py`/`mw_plus.py`), read `MIDWAY_PATH` env var (OS path-list separator) with optional `-I` prepended for overrides.
+  - **Self-contained built-in library lookup (no `-I` wiring required):**
+    - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`.
+    - On host (renaming `mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py` to match their on-device names), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present), with `MIDWAY_PATH` env var (OS path-list separator) and optional `-I` prepended if explicitly supplied.
 - [ ] **Parallel build tree via `SOURCEROOT` sentinel (default `--out-dir`):**
   - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a `SOURCEROOT` sentinel file.
   - If found at `<src_root>`, resolve relative `@output` paths against `<src_root>/build/<rel_dir>` (creating directories as needed); otherwise default to `dirname(entry.mw)`.
-  - Explicit `--out-dir` always overrides. In two-stage `mw_plus`/`mwc`, resolve `SOURCEROOT` from the original `entry.mw` before invoking Stage B (`mw_core`/`mwa`).
+  - Explicit `--out-dir` always overrides. In two-stage `mwc`/`mwc.py`, resolve `SOURCEROOT` from the original `entry.mw` before invoking Stage B (`mwa`/`mwa.py`).
 - [ ] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for `.mw`/`.mwi`, static `@output`, `MIDWAY_PATH`, and `SOURCEROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
 
 ---
@@ -49,7 +51,8 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
 - [ ] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate Oasis32 + `itty/oasis32` to `.mw`/`.mwi` + strict `@import` paths:**
   - Add `SOURCEROOT` sentinel at repo root and move `bios/public/*` -> `lib/bios/*` and `dos/public/*` -> `lib/dos/*` so `Oasis32/lib/` is a 1-to-1 mirror of on-device `/dos/lib/` (single `MIDWAY_PATH` root on host, zero path remapping when packaging).
   - Flatten single-file libraries directly under `lib/` (`draw.mwi`, `font.mwi`, `heap.mwi`, `oafs.mwi`, `oaxf.mwi`, `pack.mwi`, `path.mwi`, `rand.mwi`, `stack.mwi`, `strings.mwi`, keeping `*_test.mwi` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
-  - Rename all importable modules and `*_test` files across `Oasis32` and `itty/oasis32` to `.mwi`, update intra-subsystem `@import`s to `./` or `../`, and cross-subsystem `@import`s to bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`).
+  - Rename all importable modules and `*_test` files across `Oasis32` and `itty/oasis32` to `.mwi`, update intra-subsystem `@import`s and generated-artifact `@incbin`s (`boot_menu_background.bin`, `test_imod.imod`) to `./` or `../`, and cross-subsystem `@import`s to bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`).
+  - Remove `-I` / `INCLUDE_DIRS` path-wiring from `cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`, `bios/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/run_mw_tests.py`, and `itty/oasis32/tools/run_mw_tests.py` so `mwc.py`/`mwa.py` bring their own lookup strategy and CMake is reduced to a thin build invoker.
   - Package `lib/` (excluding `*_test.mwi` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
   - Evaluate merging `bios_syscalls.mwi` into `lib/bios/bios.mwi` and `dos_syscalls.mwi` into `lib/dos/dos.mwi`.
