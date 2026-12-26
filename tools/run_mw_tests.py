@@ -328,8 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--midway-dir",
-        default=str(oasis_root.parent / "midway"),
-        help="Path to sibling midway repository (default: ../midway)",
+        default=str(oasis_root / "midway"),
+        help="Path to midway directory (default: <repo>/midway)",
     )
     parser.add_argument(
         "--opt",

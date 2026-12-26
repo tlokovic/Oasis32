@@ -43,11 +43,11 @@ Oasis32/
 ```
 
 ### Tasks
-- [ ] **Import `midway` into `Oasis32/midway/` via one-time `git subtree add`:**
+- [x] **Import `midway` into `Oasis32/midway/` via one-time `git subtree add`:**
   - Ensure both `Oasis32` and `../midway` working trees are clean, then run `git subtree add --prefix=midway ../midway main` in `Oasis32` (pulls full `midway` commit history directly into `Oasis32` under `midway/` with no submodule link; afterward `midway/` is ordinary tracked files in GitHub Desktop).
-  - Merge `midway/TASKS.md` sections into `Oasis32/TASKS.md`.
-  - Update `cmake/midway.cmake`, `tools/`, and `AGENTS.md` to reference `midway/` in-repo rather than sibling `../midway`.
-  - Ask user to push via GitHub Desktop and verify builds/tests pass, then delete the standalone `midway` GitHub repo (all commit history is now preserved inside `Oasis32`).
+  - Merge `midway/TASKS.md` sections into `Oasis32/TASKS.md` (removing `midway/TASKS.md`).
+  - Update `cmake/midway.cmake`, `cmake/oasis32.cmake`, `tools/run_mw_tests.py`, `Oasis32.code-workspace`, `midway/README.md`, and `AGENTS.md` to reference `midway/` in-repo rather than sibling `../midway`.
+  - Ask user to commit/push via GitHub Desktop and verify builds/tests pass, then delete the standalone `midway` GitHub repo (all commit history is now preserved inside `Oasis32`).
 
 ---
 
@@ -79,6 +79,218 @@ Follow-up cleanups after the Midway-idiomatic repository layout reorganization
   - Once `gas`/`ld` and `picotool` are gone, the only non-Midway host steps across `Oasis32` and `itty/oasis32` are `bmp_to_fb.py`, `audit_helpfiles.py`, `pack_boot_bundle.py`, `verify_imod.py`, `oasis32_pack.py` (installer staging), and `run_mw_tests.py`.
   - Add mtime dirty-checking (`--if-stale` or dependency-graph check) to `mw_plus.py` and replace CMake/Ninja with a ~100–150 line stdlib Python `build.py` (supporting parallel builds and `--list-targets --json` for `oasis_term.py`, eliminating File API JSON parsing and the `Configure` step).
   - Reduces total host build prerequisites to Python 3 stdlib only (plus `pyserial` for serial).
+
+---
+
+## FILE_MANAGEMENT: Self-Describing Modules, Path Resolution & Parallel Build Trees
+
+Prerequisite for `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing build units with zero `-I` scaffolding and identical source/build layout on host and Oasis32.
+
+### Tasks
+- [ ] **`.mw` / `.mwi` module split & static `@output` (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
+  - **File-role distinction (case-sensitive extensions):**
+    - Entry points must end in `.mw` (including lowered `.core.mw`), cannot be `@import`ed, and must declare `>= 1` `@output` (`[E416]`).
+    - Importable modules must end in `.mwi` (explicit extension in `@import "foo.mwi"`), cannot be passed as the CLI entry point, and are prohibited from containing `@output` (`[E415]`).
+    - Wrong extension on entry or `@import` is `[E311]`.
+    - Make `@output` strictly static (file top-level only, forbidden inside `@if` and `@tmpl` `[E501]`, matching `@import`) so the entire file I/O graph is statically discoverable without constant evaluation.
+- [ ] **Strict `@import` & `@incbin` path resolution & library search path (`MIDWAY_PATH`):**
+  - Paths starting with `./` or `../` resolve **relative to the containing file's directory first**, and if not found (and inside a `SOURCEROOT` tree with the normalized path staying within `<src_root>`), fall back to the containing file's corresponding directory under `<src_root>/build/` (allowing `./` and `../` references to generated `.mwi` or binary artifacts without cluttering the source tree). Never searches library paths.
+  - Paths starting with `/` resolve as **absolute paths** (never searching library paths).
+  - Bare paths (no leading `./`, `../`, or `/`, e.g. `"oafs.mwi"`, `"bios/bios.mwi"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory).
+  - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`. On host (`mw_core.py`/`mw_plus.py`), read `MIDWAY_PATH` env var (OS path-list separator) with optional `-I` prepended for overrides.
+- [ ] **Parallel build tree via `SOURCEROOT` sentinel (default `--out-dir`):**
+  - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a `SOURCEROOT` sentinel file.
+  - If found at `<src_root>`, resolve relative `@output` paths against `<src_root>/build/<rel_dir>` (creating directories as needed); otherwise default to `dirname(entry.mw)`.
+  - Explicit `--out-dir` always overrides. In two-stage `mw_plus`/`mwc`, resolve `SOURCEROOT` from the original `entry.mw` before invoking Stage B (`mw_core`/`mwa`).
+- [ ] **Migrate tests & downstream repos:** Update `midway/tests/*.mwtest` fixtures, `Oasis32` (tracked under `REORGANIZE_REPO_AROUND_MIDWAY`), and `itty/oasis32`.
+
+---
+
+## BUILD_GRAPH_PROCESSING: Self-Describing Pull-Based Build System (`p` & `.p`)
+
+Build on `FILE_MANAGEMENT` to eliminate separate build specifications
+(`CMakeLists.txt`, `Makefile`, etc.) in favor of self-describing, flagless
+processable files orchestrated by a generic pull-based driver (`process`,
+invoked as `p` on Oasis32).
+
+### Architecture & Invariants
+- **Flagless, self-describing build units:** Every processable file (`.mw`,
+  `.p`, future compilers/transformers) is invoked simply as `<tool> <file>`
+  with zero build-system flags; build variants/flavors are distinct top-level
+  entry points rather than flag permutations. Ambient context comes from
+  `SOURCEROOT`, parallel `build/` trees, and standard library search paths.
+- **Extension-to-tool registry & uniform protocol:** A registry maps file
+  extensions to their processing tool. Every registered tool supports:
+  - **Process:** `<tool> <file>` — runs the build/transformation.
+  - **Inspect (`--depfile`):** statically reports one line per `PRE: <path>`,
+    `IN: <path>`, and `OUT: <path>` without doing build work:
+    - **Precursors (`PRE`):** ordered list of other *processable files* that
+      must be processed before this file runs.
+    - **Inputs (`IN`):** files the tool will read when it runs (used for
+      staleness checks).
+    - **Outputs (`OUT`):** files the tool will produce (resolved into
+      `<SOURCEROOT>/build/<rel_dir>`).
+  - **Best-effort missing-input handling (no "incomplete" flag needed):** If
+    `--depfile` encounters a missing `@import`/`@incbin`, it emits `IN:
+    <path>` without recursing into it and continues collecting all
+    `PRE`/`IN`/`OUT` lines. Because `p` always re-runs `--depfile` after
+    precursors run (a rebuilt precursor may change a generated `.mwi`'s
+    transitive imports), no separate "incomplete" marker is needed; if an
+    `IN` is still missing after all precursors are in `visited`, `p` treats
+    the target as stale and invokes `<tool> <file>` so the tool emits its
+    authoritative diagnostic with exact file/line info.
+  - **No in-tool dirty checking:** Individual tools (`mwc`/`mwa`, etc.)
+    always run unconditionally when invoked directly; all dirty checking
+    lives in `p` (so `mwc foo.mw` is a forced build, while `p foo.mw` is
+    incremental).
+- **Midway `@pre` directive:** Add an ordered, strictly static top-level
+  `@pre "<path>"` directive (forbidden inside `@if`/`@tmpl`, matching
+  `@import` and `@output`) declaring precursors to process before the `.mw`
+  file. Uses the same dual-root path resolution as `@import`/`@incbin` (source
+  dir relative to the containing file first, falling back to the corresponding
+  directory under `<SOURCEROOT>/build/`).
+- **`.p` declarative wrapper files:** Lightweight shell scripts with enough
+  metadata to participate in the same `PRE`/`IN`/`OUT` protocol (parsed
+  directly in-process by `p`, avoiding extra spawns):
+  - `PRE:` ordered precursor(s) (dual-root lookup).
+  - `IN $var:` input(s) (dual-root lookup, bound to `$var`).
+  - `OUT $var:` output(s) (resolved into the parallel `build/` dir,
+    auto-creating parent directories, and bound to `$var` so `CMD:` stays
+    location-independent).
+  - `CMD:` command(s) to run once precursors have completed.
+  - **Generated tools & portability:** `.p` files may invoke any command on
+    the current machine, and stay effectively portable when restricted to
+    wrapping helper programs built in the same source tree (e.g., `PRE:
+    codegen.mw`, `IN $gen: codegen`, `OUT $out: gen.mwi`, `CMD: ...`).
+    Helper binaries that aren't RAM-constrained can also optionally implement
+    the `--depfile` (`PRE`/`IN`/`OUT`) protocol directly (via a shared
+    library) to avoid needing a `.p` wrapper.
+  - **Phony / aggregator targets:** A `.p` file with zero `OUT:` entries runs
+    `CMD:` unconditionally (if present) or acts as a pure dependency-grouping
+    target (if `CMD:` is omitted).
+- **Generic driver (`p`) with phased elaboration:** Even when each individual
+  file's metadata is statically discoverable, the full graph may be dynamic
+  (e.g., a precursor generating an `.mwi` with transitive `@import`s, or
+  generating another precursor). `p` elaborates lazily in two phases per node:
+  1. Inspect node -> if unvisited precursors exist, process them in order
+     before finalizing the node's full `IN` set.
+  2. Re-inspect after precursors complete -> check `all(exists(OUT))` and
+     recency (`min(recency(OUT)) > max(recency(IN))`, using file `mtime` on
+     host and monotonic `mtime_seq` on Oasis32 — see `OAFS_WRITE_SEQ`) ->
+     run `<tool> <file>` if stale.
+  - **Rebuild semantics:** Precursors trigger downstream rebuilds indirectly
+    via updated `IN` file recency (avoiding unnecessary cascades when outputs
+    are unchanged).
+  - **Graph safety:** Track `visited` (deduplicating diamonds) and an `active`
+    stack (detecting cycles cleanly).
+- **Oasis32 single-residency execution via `/tmp/cmdqueue`:**
+  - Oasis32 DOS already supports continuation-style prepending with **zero
+    DOS changes**: `dos_cmdq_pop` (`dos/private/disk.mw`) removes the next
+    command and rewrites/truncates `/tmp/cmdqueue` *before* launching it, and
+    `dos_main` (`dos/private/dos_main.mw`) clears `/tmp/cmdqueue` on any
+    non-zero exit status (or `Esc`).
+  - Therefore any program (`mwc` chaining to `mwa`, or `p` scheduling
+    `<tool> --depfile` + `p --resume` or `p --sub P1` + `p --sub P2` +
+    `p --sub target`) can simply read the current `/tmp/cmdqueue`, prepend
+    its commands ahead of any remaining tail, and write it back.
+  - Top-level `p <target>` resets `/tmp/p_state` (`visited`/`active`);
+    `--sub`/`--resume` invocations read/update it so aborted builds never
+    poison subsequent runs.
+  - *Caveat:* `dos_cmdq_pop` currently reads at most 1,024 B (`qbuf: [u8;
+    1024]`) and truncates `/tmp/cmdqueue` to that slice; if deep/wide `p`
+    graphs ever approach 1 KB of queued continuations, widen or stream
+    `dos_cmdq_pop`.
+
+### Tasks
+- [ ] **Spec `@pre` & `--depfile` protocol (`midway/helpfiles/`, `midway/errors.txt`, `midway/tests/`):**
+  - Specify `@pre` syntax, static-only rules, dual-root resolution, and the
+    `PRE:` / `IN:` / `OUT:` line-based `--depfile` format (including
+    best-effort missing-`IN` handling).
+- [ ] **Implement `@pre` & `--depfile` in Midway (`midway/python/`, `midway/oasis32/`):**
+  - Support `@pre` and `--depfile` in `mw_plus`/`mw_core` and native
+    `mwc`/`mwa`.
+- [ ] **Spec & implement `.p` format, tool registry, and `process` (`p`) driver:**
+  - Implement host (`process.py`) and native Oasis32 (`p`) drivers with
+    extension registry, `.p` parser, phased precursor elaboration,
+    `/tmp/p_state` cycle/diamond tracking, and `/tmp/cmdqueue` prepend
+    scheduling.
+
+---
+
+## OASIS32_NATIVE_MIDWAY: Native Oasis32 Compiler & Self-Hosting (`midway/oasis32/`)
+
+Write the native Oasis32 Midway Core assembler (`mwa`) and Midway Plus
+front-end (`mwc`) in Midway itself, cross-compile via Python Midway, deploy
+with `/lib/midway/errors.txt`, pass the shared `.mwtest` suites on hardware,
+and self-host on Oasis32.
+
+### Tasks
+- [ ] **Native Midway Core (`mwa`) & `.mwtest` runner on Oasis32:**
+  - Streaming OAFS multi-pass implementation using `lib/bufio` (single shared
+    `oafs_disk` per writable volume) within the 392 KB TPA.
+  - Package `/lib/midway/errors.txt` and `midway/oasis32/helpfiles/midway-oasis32.txt`.
+  - Add `midway/oasis32/CMakeLists.txt` (or `.mw`/`.p` targets) to build `mwa`/`mwc` within Oasis32.
+  - Run all Midway Core `.mwtest` suites natively on Oasis32 hardware.
+- [ ] **Native Midway Plus (`mwc`) & self-hosting bootstrap:**
+  - Implement `mwc` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to
+    `mwa` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
+  - Verify Midway Plus `.mwtest` suites and self-host (`mwc` compiling itself
+    on Oasis32 with bit-for-bit identical output).
+
+---
+
+## MIDWAY_POLISH: Midway Tooling, Build Ergonomics & Spec Follow-Ups
+
+Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
+
+- [ ] **Layout map & size report (`--map` / `--size`):** Emit scope addresses,
+  byte sizes, and RAM slack summary from `midway/python/mw_core.py` (bringing
+  build-report parity with `gas`/`ld`'s `.map` and `.size.txt`).
+- [ ] **Monotonic shrinking, RVC compression & `--opt size` codegen tightening (reclaiming 64 KB DOS headroom):**
+  - Pass C1 monotonic shrinking for forward `li` across Python and Oasis32;
+    evaluate opt-in RVC auto-compression for hand-written Core assembly
+    (beyond `@fn` codegen's direct `c.*` emission).
+  - Direct call-argument lowering in `--opt size` `@fn` codegen: load simple
+    local/constant/register arguments directly into `a0`–`a7` instead of
+    spilling every multi-argument call to `sp` via `c.swsp` and immediately
+    reloading via `c.lwsp`.
+  - Eliminate redundant expression-stack/branch register shuffles (`c.mv t1, t0;
+    c.mv t0, t3; op t0, t0, t1` -> `op t0, t3, t0`; `c.mv t0, t3; bne t0, t1`
+    -> `bne t3, t1`) and emit `c.li rd, -1` for `0xFFFF_FFFF`.
+  - Evaluate whole-program (cross-scope) static string literal deduplication
+    beyond the existing per-scope `str_pool` dedup under `--opt size`.
+- [ ] **Spec ergonomics follow-ups:**
+  - Decide whether RV32 mnemonics and CSR names (`sub`, `sh`, `or`, `mtvec`,
+    etc.) need to be globally reserved in outer declaration positions, or
+    only registers (registers must stay reserved so `@tmpl` register
+    arguments remain unambiguous).
+  - Decide whether a NUL-terminated Core string directive (e.g. `@cstr`) is
+    worth adding, or if Midway Plus's auto-NUL `@fn` strings suffice.
+  - Support array literal initializers (`[1, 2, 3]`) for inner `@fn` `static`
+    (and optionally stack `let`) declarations, matching outer `@static`.
+  - Support by-value struct assignment (`a = b`, lowering to word/byte copy)
+    and evaluate by-value struct passing/returning.
+  - Evaluate unifying `@sizeof`/`sizeof` & `@offsetof`/`offsetof` sigils and
+    smoothing narrow-integer shift/bit-mask ergonomics (e.g. untyped `1 << n`
+    inference).
+
+---
+
+## EXPLICIT_HEAP_STACK: Explicit Heap and Stack Control
+
+*(Completed foundation pruned: implicit `*T -> *void` & `<scope>::new`, `@align <N>` on scopes, `lib/stack/stack.mw`, `lib/heap/heap.mw`, and BIOS/DOS `memmap` standardization are done.)*
+
+### Remaining Tasks
+- [ ] **Adopt unified `memmap` layout in representative Oasis32 programs:**
+  - Convert representative DOS executables / boot images (`cls.mw`,
+    `hello_world.mw`, `test_suite.mw`) to the unified `memmap` pattern
+    (`memmap::app`, `memmap::bss`, `memmap::heap`, `memmap::stack` with
+    trailing `@align 4` inside `app`/`bss` where needed, `@assert`s for
+    headroom/sizes, and `stk::set_bounds`/`heap::init` where applicable).
+  - Verify all builds + `tools/run_mw_tests.py` + hardware `test_suite`.
+- [ ] **(Optional / Future) Compiler `--stack-check` prologue bounds checking:**
+  - Automatically emit `stack::check()` (or inline `sp` bounds check) in `@fn`
+    prologues when `--stack-check` is enabled.
 
 ---
 
@@ -234,7 +446,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
-Optional Oasis32-side DOS RAM reserves to pull from for the 64 KB `DOS_RAM` window (`0x2000_0000..0x2001_0000`, 4,096 B minimum stack). Under Midway Plus `--opt size`, `dos` currently uses **58,848 B** (`38,112 B` payload + `20,736 B` BSS = **+6,688 B** stack headroom / **+2,592 B** slack above minimum stack; compiler-side `--opt size` codegen wins are tracked in `midway/TASKS.md` `POLISH`).
+Optional Oasis32-side DOS RAM reserves to pull from for the 64 KB `DOS_RAM` window (`0x2000_0000..0x2001_0000`, 4,096 B minimum stack). Under Midway Plus `--opt size`, `dos` currently uses **58,848 B** (`38,112 B` payload + `20,736 B` BSS = **+6,688 B** stack headroom / **+2,592 B** slack above minimum stack; compiler-side `--opt size` codegen wins are tracked under `MIDWAY_POLISH`).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 

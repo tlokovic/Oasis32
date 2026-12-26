@@ -1,7 +1,7 @@
 # =============================================================================
 # Oasis32 Midway Plus/Core (.mw) CMake Build Helpers
 # =============================================================================
-# Auto-discovers the sibling `../midway` repository (override via -DMIDWAY_DIR).
+# Uses the in-repo `midway/` directory (`${OASIS32_ROOT}/midway`).
 # When `midway/python/mw_plus.py` is present, provides:
 #   - oasis32_add_midway_executable(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> target `<base_name>-oasis32-exe`
@@ -17,8 +17,7 @@
 
 include_guard(GLOBAL)
 
-set(MIDWAY_DIR "${OASIS32_ROOT}/../midway" CACHE PATH
-    "Path to the sibling midway repository")
+set(MIDWAY_DIR "${OASIS32_ROOT}/midway")
 get_filename_component(MIDWAY_DIR "${MIDWAY_DIR}" ABSOLUTE)
 
 set(OASIS32_MIDWAY_OPT "size" CACHE STRING

@@ -4,7 +4,7 @@
 * **Task Tracking:** `TASKS.md` — When the user refers to a "task" without other context, check `TASKS.md`; `ALL_CAPS` prefixes on section headers (e.g., `BUGS`, `CLEANUPS`) serve as stable section identifiers.
 
 ## Workspace Scope
-You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./bios`, DOS under `./dos`, standalone boot images under `./boot_images/`, and DOS apps under `./apps/`.
+You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./bios`, DOS under `./dos`, shared libraries under `./lib`, standalone boot images under `./boot_images/`, DOS apps under `./apps/`, and the Midway assembler/language under `./midway/`.
 
 ## Architecture, Testability & Code Size
 * **Priorities:** **Reliability/Testability > Code Size >> Code Reuse.** Disk space is abundant, but RAM is tight (512KB total; 64KB DOS budget).
@@ -62,14 +62,16 @@ can be done in a single step, or in multiple steps tracked in
 
 Midway is a whole-program `RV32IMAC_Zifencei` assembler (**Midway Core**)
 and purely additive embedded function language (**Midway Plus**) targeting
-both Python and Oasis32. It lives in a sibling GitHub repo (`../midway`);
-when the user asks you to work on it, it should be added to this workspace.
-See `midway/README.md`, `midway/TASKS.md`, and `midway/docs/GasToMidway.md`
+both Python and Oasis32. It lives in-repo under `./midway/`.
+See `midway/README.md`, `TASKS.md`, and `midway/docs/GasToMidway.md`
 (quick Rosetta Stone for porting `gas`/`ld` RISC-V to Midway Core) for details.
 
 Changes to Midway should proceed as follows:
-*  Align on intended changes and capture them in the 80-column ASCII spec
-   in `midway/helpfiles/` (and `midway/errors.txt` if error codes change).
+*  Align on intended changes and capture them in the pure 7-bit ASCII,
+   `<= 80`-column spec under `midway/helpfiles/` (plus
+   `midway/oasis32/helpfiles/`, `midway/tests/README.txt`, and
+   `midway/errors.txt` when error codes change; keep all `.txt` docs in
+   `midway/` pure 7-bit ASCII, `<= 80` cols, 78 preferred for prose).
 *  Update the shared data-driven conformance tests in `midway/tests/*.mwtest`
    (asserting commented `EXPECT_HEX` bytes and normative `(error_code, line)`
    errors used by all implementations).
@@ -86,5 +88,4 @@ Changes to Midway should proceed as follows:
    and `tests/*.mwtest` rather than silently working around them.
 
 After aligning on the intended changes with the user, the changes
-can be done in a single step, or in multiple steps tracked in
-`midway/TASKS.md`.
+can be done in a single step, or in multiple steps tracked in `TASKS.md`.
