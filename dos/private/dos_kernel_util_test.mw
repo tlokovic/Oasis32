@@ -215,6 +215,17 @@ code @at ? @align 4 {
 
         th::assert_eq_i32(dku::dos_cmdq_pop_line(&raw_cq_16[0], 16, cmdq_buf, 16, null), dku::DOS_CMDQ_POP_TOO_LONG, "cmdq: overflow");
 
+        // 7.5 `#` comment lines (leading and indented) skipped; mid-line `#` kept
+        let cq_cmt_only: *u8 = "# hello\n  \t# indented\r\n";
+        th::assert_eq_i32(dku::dos_cmdq_pop_line(cq_cmt_only, 23, cmdq_buf, 16, &next_off), dku::DOS_CMDQ_POP_EMPTY, "cmdq: comments only");
+        th::assert_eq_u32(next_off, 23, "cmdq: comments only off");
+
+        let cq_cmt_cmd: *u8 = "# hdr\n  # sub\ntouch a#b\n# tail\n";
+        th::assert_eq_i32(dku::dos_cmdq_pop_line(cq_cmt_cmd, 31, cmdq_buf, 16, &next_off), dku::DOS_CMDQ_POP_OK, "cmdq: comment+cmd rc");
+        th::assert_eq_u32(next_off, 24, "cmdq: comment+cmd off");
+        th::test_assert_streq(cmdq_buf, "touch a#b", "cmdq: mid-line # kept");
+        th::assert_eq_i32(dku::dos_cmdq_pop_line(cq_cmt_cmd + 24, 7, cmdq_buf, 16, &next_off), dku::DOS_CMDQ_POP_EMPTY, "cmdq: trailing comment");
+
         th::test_canary_check(cmdq_buf, 16, "cmdq: canary");
 
         // ====================================================================

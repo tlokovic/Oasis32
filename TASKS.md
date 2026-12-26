@@ -49,7 +49,7 @@ before any dirty-checking build system exists).
 - [x] **Shared `/tmp/cmdqueue` prepend helper & tool migration (`dos/public/dos_util.mw`, `dos/tools/{help,ed,er}/`, `docs/helpfiles/dos.txt`):**
   - Add `dos_cmdq_prepend` helper in `dos_util` so any tool tail-calling a helper inserts its step(s) *ahead* of any remaining queued commands.
   - Switch `help`, `ed`, and `er` from append/overwrite to `dos_cmdq_prepend`; document the prepend convention in `docs/helpfiles/dos.txt`.
-- [ ] **Executable `.cq` scripts & `tpa_scratch` queue buffer in DOS (`dos/private/disk.mw`, `dos/private/dos_kernel_util.mw`, `dos/private/launch.mw`, `docs/helpfiles/dos.txt`):**
+- [x] **Executable `.cq` scripts & `tpa_scratch` queue buffer in DOS (`dos/private/disk.mw`, `dos/private/dos_kernel_util.mw`, `dos/private/launch.mw`, `docs/helpfiles/dos.txt`):**
   - Use idle `tpa_scratch` (392 KB between child commands) in `dos_cmdq_pop` and `.cq` prepending to lift the 1 KB stack-buffer truncation cap at zero resident `DOS_RAM` cost.
   - Support `#` comment lines alongside blank lines in `dos_cmdq_pop_line` (with Tier-1 tests).
   - Treat `.cq` files as executable in DOS: when invoked, prepend `cd "<cq_dir>"` + the `.cq` file's contents + `cd "<prev_cwd>"` (using the live `cwd` captured at invocation time) to `/tmp/cmdqueue`, so `./` and `//` paths inside a `.cq` file always resolve relative to the script itself, nested `.cq` calls compose as a directory stack with zero extra state, and failures leave `cwd` in the failing directory; document in `docs/helpfiles/dos.txt`.  Omit pre- and post- `cd` if the `.cq` file is in `cwd`.
@@ -468,8 +468,7 @@ When working on RAM/code-size changes, be sure to use the build-time size report
   - Moving `format` + `reinstall` reclaims ~3,440 B of `cmd.mw` code/strings plus ~972 B of `oafs::code` (`oafs_disk_format`, `oafs_disk_get_info`, `oafs_dir_read`, `oafs_file_open_lba` -> `oafs::extra`) = **~4,400 B**; also moving `unformat` reclaims another **~1,100–1,200 B**.
 - [ ] **Split `bios/public/bios_syscalls.mw` into per-subsystem scopes (~400 B reclaimable)**
   - `bsys::code` is 528 B (40 wrappers), of which resident DOS calls 12 (~100 B).
-- [ ] **Revisit DOS scrollback buffer size (`dos_sb_buf`: 16,000 B = 200 × 80 rows)**
-  - 150 rows saves 4,000 B; 128 rows saves 5,760 B; 100 rows saves 8,000 B.
+- [x] **Revisit DOS scrollback buffer size (`dos_sb_buf`):** Reduced from 200 rows (16,000 B) to 128 rows (10,240 B), reclaiming **5,760 B** of resident `DOS_RAM`.
 - [ ] **Revisit DOS history buffer (`dos_hist_buf`: 2,048 B = 16 × 128 B)**
   - Reducing to 8 entries saves 1,024 B.
 

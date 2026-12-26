@@ -492,54 +492,75 @@ code @at ? @align 4 {
     }
 
     // ========================================================================
-    // Public: dos_cmdq_pop(out_cmd128) -> 1 (popped), 0 (empty), -1 (err)
-    //   Reads `/tmp/cmdqueue` (up to 1,024 B on stack), pops the first non-
-    //   empty command line via `dos_cmdq_pop_line`, and either rewrites/
-    //   truncates the remaining lines or deletes `/tmp/cmdqueue` once empty
-    //   or on line error.
+    // Public: dos_cmdq_read_existing(dst, max_len) -> bytes_read (>= 0) or -1
+    //   Reads any existing `/tmp/cmdqueue` into `dst[0..max_len)`. Returns 0
+    //   if unmounted, `/tmp` missing, or `/tmp/cmdqueue` missing; returns -1
+    //   if the existing file exceeds `max_len` bytes.
     // ========================================================================
-    @fn dos_cmdq_pop(out_cmd128: *u8) -> i32 {
+    @fn dos_cmdq_read_existing(dst: *u8, max_len: u32) -> i32 {
         if bss::dos_disk_state != defs::DOS_DISK_MOUNTED {
             return 0;
         }
-
-        let qbuf:      [u8; 1024];
         let tmp_ctx:   oafs::OafsFile;
         let qfile_ctx: oafs::OafsFile;
         let info:      oafs::OafsInfo;
 
-        // Open /tmp
         if oafs::oafs_file_open_root(&bss::dos_oafs_disk, &qfile_ctx) < 0 {
             return 0;
         }
-        if oafs::oafs_dir_open(&qfile_ctx, &tmp_ctx, "tmp", &info) < 0 {
+        if oafs::oafs_dir_open(&qfile_ctx, &tmp_ctx, "tmp", &info) < 0
+            || (info.flags & oafs::OAFS_FLAG_DIR) == 0
+        {
             return 0;
         }
-        if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
-            return 0;
-        }
-
-        // Open /tmp/cmdqueue
-        if oafs::oafs_dir_open(&tmp_ctx, &qfile_ctx, "cmdqueue", &info) < 0 {
-            return 0;
-        }
-        if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+        if oafs::oafs_dir_open(&tmp_ctx, &qfile_ctx, "cmdqueue", &info) < 0
+            || (info.flags & oafs::OAFS_FLAG_DIR) != 0
+        {
             return 0;
         }
 
-        // Read up to 1024 bytes into qbuf
+        let file_size: u32 = 0;
+        if oafs::oafs_file_stat(&qfile_ctx, &file_size, null) < 0 {
+            return 0;
+        }
+        if file_size > max_len {
+            return -1;
+        }
+
         let total_read: u32 = 0;
-        while total_read < 1024 {
-            let n: i32 = oafs::oafs_file_read(&qfile_ctx, &qbuf[total_read], 1024 - total_read);
+        while total_read < file_size {
+            let n: i32 = oafs::oafs_file_read(&qfile_ctx, dst + total_read, file_size - total_read);
             if n <= 0 {
                 break;
             }
             total_read += bitcast(u32, n);
         }
+        return bitcast(i32, total_read);
+    }
 
+    // ========================================================================
+    // Public: dos_cmdq_pop(out_cmd128) -> 1 (popped), 0 (empty), -1 (err)
+    //   Reads `/tmp/cmdqueue` into idle `tpa_scratch::cmdq_buf` (up to 64 KB),
+    //   pops the first non-empty, non-comment command line via
+    //   `dos_cmdq_pop_line`, and either rewrites/truncates the remaining lines
+    //   or deletes `/tmp/cmdqueue` once empty or on error.
+    // ========================================================================
+    @fn dos_cmdq_pop(out_cmd128: *u8) -> i32 {
+        let qbuf: *u8 = u32_to_ptr(*u8, defs::DOS_TPA_CMDQ_BUF);
+        let read_rc: i32 = dos_cmdq_read_existing(qbuf, defs::DOS_TPA_CMDQ_SIZE);
+        if read_rc < 0 {
+            con::dos_console_puts("Command queue error: queue exceeds 64 KB.\n");
+            dos_cmdq_clear();
+            return -1;
+        }
+        if read_rc == 0 {
+            return 0;
+        }
+
+        let total_read: u32 = bitcast(u32, read_rc);
         let next_off: u32 = 0;
         let status: i32 = du::dos_cmdq_pop_line(
-            &qbuf[0],
+            qbuf,
             total_read,
             out_cmd128,
             defs::DOS_CMD_BUF_SIZE,
@@ -547,29 +568,24 @@ code @at ? @align 4 {
         );
 
         if status == 0 {
-            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+            dos_cmdq_clear();
             return 0;
         }
         if status < 0 {
             con::dos_console_puts("Command queue error: line exceeds 127 chars.\n");
-            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+            dos_cmdq_clear();
             return status;
         }
 
         // Popped a line (status == 1): delete if no bytes remain, else rewrite tail
         let rem: u32 = total_read - next_off;
         if rem == 0 {
-            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
+            dos_cmdq_clear();
             return 1;
         }
-
-        if oafs::oafs_file_seek(&qfile_ctx, 0, oafs::OAFS_SEEK_SET, null) < 0
-            || oafs::oafs_file_write(&qfile_ctx, &qbuf[next_off], rem) < 0
-        {
-            oafs::oafs_dir_delete(&tmp_ctx, "cmdqueue");
-            return 1;
+        if dos_cmdq_write(qbuf + next_off, rem) != 0 {
+            dos_cmdq_clear();
         }
-        oafs::oafs_file_truncate(&qfile_ctx);
         return 1;
     }
 

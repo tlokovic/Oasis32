@@ -41,7 +41,7 @@ reverse-video status bar on row 57:
 
   Row 00  +----------------------------------------------------------------+
           |  Console Output Pane (57 rows: rows 0..56)                     |
-          |    * Backed by a 200-row scrollback ring buffer (80 cols/row)  |
+          |    * Backed by a 128-row scrollback ring buffer (80 cols/row)  |
           |    * Scrolls independently of the command prompt               |
   Row 56  +----------------------------------------------------------------+
   Row 57  | /current/directory                            Oasis32 DOS v1.0 |
@@ -153,11 +153,18 @@ volume and verifying that CWD still exists, falling back to "/" if not).
   * Convention: tools should always PREPEND (not append) so any tail-called
     helper (`help`, `ed`, `er`, `mwc`, etc.) runs ahead of downstream commands
     that were already queued.
-  * On zero exit status: DOS pops the first non-empty line (skipping blank or
-    whitespace-only lines), rewrites or deletes /tmp/cmdqueue, echoes and
-    dispatches the command, and repeats until the queue is empty.
+  * On zero exit status: DOS pops the first non-empty, non-comment line
+    (skipping blank/whitespace-only lines and `#` comment lines), rewrites or
+    deletes /tmp/cmdqueue (up to 64 KB total), echoes and dispatches the
+    command, and repeats until the queue is empty.
   * On non-zero exit status: DOS deletes /tmp/cmdqueue and stops draining so
     downstream commands do not run after a failure.
+  * Executable `.cq` scripts: any file ending in `.cq` can be invoked directly
+    as a command (via explicit path or `PATH`: CWD, `/bin`, `/dos/bin`; takes
+    no arguments). DOS prepends `cd "<cq_dir>"`, the `.cq` file's contents,
+    and `cd "<prev_cwd>"` to /tmp/cmdqueue so `./` and `//` paths inside a
+    script always resolve relative to the script's directory and nested `.cq`
+    scripts compose cleanly. On failure, CWD remains in the failing directory.
   * Safety: stale /tmp/cmdqueue files are cleared on boot/mount, and pressing
     Esc between queued steps aborts and clears the queue.
 - /tmp/error (DOS_ERROR_LOG_PATH in lib/dos/include/dos_abi.h): Compilers and

@@ -568,6 +568,24 @@ code @at ? @align 4 {
     //   program, and performs post-exit UI, response-mode, and disk re-sync
     //   cleanup.
     // ========================================================================
+    // Internal helper: emit `cd "<dir>"\n` at `qbuf + pos`, returning new pos.
+    @fn _cq_emit_cd(qbuf: *u8, pos: u32, dir: *u8, dir_len: u32) -> u32 {
+        let p: u32 = pos;
+        qbuf[p] = 'c'; p += 1;
+        qbuf[p] = 'd'; p += 1;
+        qbuf[p] = ' '; p += 1;
+        qbuf[p] = '"'; p += 1;
+        let k: u32 = 0;
+        while k < dir_len {
+            qbuf[p] = dir[k];
+            p += 1;
+            k += 1;
+        }
+        qbuf[p] = '"'; p += 1;
+        qbuf[p] = 0x0A; p += 1;
+        return p;
+    }
+
     @fn dos_launch_exe(argc: u32, argv_ptrs: **u8, has_slash: u32) -> u32 {
         // 1. Unmounted disks fail immediately without PATH probes
         if dsk::dos_disk_ensure_mounted() < 0 {
@@ -633,7 +651,8 @@ code @at ? @align 4 {
             }
         }
 
-        // 3. Validate matched entry (reject directory, verify DOS exe header)
+        // 3. Validate matched entry (reject directory; handle `.cq` scripts
+        //    before OAEX executable validation)
         if (flags & oafs::OAFS_FLAG_DIR) != 0 {
             con::dos_console_puts("Cannot execute a directory.\n");
             return 1;
@@ -645,6 +664,83 @@ code @at ? @align 4 {
             con::dos_print_err(rc);
             return 1;
         }
+
+        // Check for `.cq` command-queue script (case-sensitive suffix)
+        let plen: u32 = str::str_len(&bss::launch_path_buf[0]);
+        if plen >= 3
+            && bss::launch_path_buf[plen - 3] == '.'
+            && bss::launch_path_buf[plen - 2] == 'c'
+            && bss::launch_path_buf[plen - 1] == 'q'
+        {
+            if argc > 1 {
+                con::dos_console_puts("Usage: <script.cq> (scripts take no arguments)\n");
+                return 1;
+            }
+
+            let cq_dir: [u8; path::PATH_BUF_SIZE];
+            let dir_rc: i32 = path::path_parent(&bss::launch_path_buf[0], &cq_dir[0], path::PATH_BUF_SIZE);
+            if dir_rc < 0 {
+                con::dos_print_err(dir_rc);
+                return 1;
+            }
+            let dir_len: u32 = bitcast(u32, dir_rc);
+            let prev_cwd: *u8 = &dsk::bss::dos_cwd_buf[0];
+            let prev_len: u32 = str::str_len(prev_cwd);
+
+            // Both injected `cd "<dir>"` lines must fit in DOS_CMD_MAX_LEN (127)
+            if dir_len + 5 > defs::DOS_CMD_MAX_LEN || prev_len + 5 > defs::DOS_CMD_MAX_LEN {
+                con::dos_console_puts("Command queue error: path too long.\n");
+                return 1;
+            }
+
+            // Stage `cd "<cq_dir>"\n` + script + `\ncd "<prev_cwd>"\n` + old queue
+            // in idle `tpa_scratch::cmdq_buf` (64 KB).
+            let qbuf: *u8 = u32_to_ptr(*u8, defs::DOS_TPA_CMDQ_BUF);
+            let need: u32 = (dir_len + 6) + file_size + 1 + (prev_len + 6);
+            if need > defs::DOS_TPA_CMDQ_SIZE {
+                con::dos_console_puts("Command queue error: queue exceeds 64 KB.\n");
+                return 1;
+            }
+
+            let pos: u32 = _cq_emit_cd(qbuf, 0, &cq_dir[0], dir_len);
+
+            // Body: entire `.cq` script
+            let read_so_far: u32 = 0;
+            while read_so_far < file_size {
+                let n: i32 = oafs::oafs_file_read(
+                    &bss::launch_file,
+                    qbuf + pos + read_so_far,
+                    file_size - read_so_far
+                );
+                if n < 0 {
+                    con::dos_print_err(n);
+                    return 1;
+                }
+                if n == 0 {
+                    break;
+                }
+                read_so_far += bitcast(u32, n);
+            }
+            pos += read_so_far;
+            if read_so_far > 0 && qbuf[pos - 1] != 0x0A {
+                qbuf[pos] = 0x0A;
+                pos += 1;
+            }
+
+            // Suffix: cd "<prev_cwd>"\n
+            pos = _cq_emit_cd(qbuf, pos, prev_cwd, prev_len);
+
+            // Append any remaining existing `/tmp/cmdqueue` lines after suffix
+            let tail_rc: i32 = dsk::dos_cmdq_read_existing(qbuf + pos, defs::DOS_TPA_CMDQ_SIZE - pos);
+            if tail_rc < 0 {
+                con::dos_console_puts("Command queue error: queue exceeds 64 KB.\n");
+                return 1;
+            }
+            pos += bitcast(u32, tail_rc);
+
+            return dsk::dos_cmdq_write(qbuf, pos);
+        }
+
         if file_size <= oaex::HEADER_SIZE {
             con::dos_console_puts("Invalid executable (size mismatch).\n");
             return 1;

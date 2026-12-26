@@ -176,7 +176,7 @@ code @at ? @align 4 {
                 line_end -= 1;
             }
 
-            // 3. Check if [pos, line_end) contains at least one non-space/non-tab byte
+            // 3. Skip blank/whitespace-only lines and `#` comment lines
             let scan: u32 = pos;
             let has_non_ws: u32 = 0;
             while scan < line_end {
@@ -187,7 +187,7 @@ code @at ? @align 4 {
                 }
                 scan += 1;
             }
-            if has_non_ws == 0 {
+            if has_non_ws == 0 || buf[scan] == '#' {
                 pos = next_off;
                 continue;
             }
