@@ -20,47 +20,11 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
-## ROOT_RELATIVE_PATHS: First-Class `//` & `ROOT` Tag-File Convention
-
-Promote `ROOT` + leading `//` from a Midway-specific feature to a first-class
-system-wide path resolution convention on Oasis32 (shared by DOS commands,
-`.cq` scripts, Midway `@import`/`@incbin`, and future tools).
-
-### Tasks
-- [x] **Pure `lib/path` root-relative helpers & Tier-1 unit tests (`lib/path/path.mw`, `lib/path/path_test.mw`):**
-  - Keep `lib/path` 100% hardware-free (zero SD/OAFS dependencies).
-  - Add `PATH_ERR_NO_ROOT = -25` and `PATH_ERR_ESCAPES_ROOT = -26` (distinct from `OAFS_ERR_*` `-16..-23` and `GLOB_ERR_*` `-24`).
-  - Add `path_is_root_relative(p)` (leading `//` only; mid-path `//` continues normal slash collapsing) and tighten `path_is_absolute(p)` to return `0` for `//...` (single leading `/` only).
-  - Update `path_normalize` / 4-arg `path_resolve` so `//...` returns `PATH_ERR_NO_ROOT` (preventing silent collapse to `/...`).
-  - Add `path_parent(abs, dst, dst_size)` (returns parent length, or `bios::ERR_EMPTY` at `"/"`, supporting in-place `abs == dst`) and `path_resolve_root(base_abs, root_abs, raw, dst, dst_size)` (resolves leading `//` against `root_abs`, returns `PATH_ERR_NO_ROOT` if `root_abs == null`, and returns `PATH_ERR_ESCAPES_ROOT` if `..` pops above `root_abs`).
-- [x] **OAFS/DOS `ROOT` lookup wrapper & DOS integration (`dos/public/dos_util.mw`, `dos/private/`, `docs/helpfiles/paths.txt`, `docs/helpfiles/paths-api.txt`):**
-  - Add a thin I/O wrapper (`dos_find_root`, `dos_resolve_path`) that only walks parent directories checking for a `ROOT` tag file when a path starts with `//` (zero extra SD reads for normal paths).
-  - Wire into DOS shell/built-ins/tools so `ls //lib`, `ed //TASKS.md`, `cat //README.md`, etc. resolve `//` natively; document in `paths.txt` and `paths-api.txt`.
-
----
-
-## CMDQUEUE_SCRIPTS: Prepend Semantics & Executable `.cq` Scripts
-
-Turn `/tmp/cmdqueue` into a clean, composable tail-call and lightweight
-script facility (useful for multi-step builds and on-device test suites well
-before any dirty-checking build system exists).
-
-### Tasks
-- [x] **Shared `/tmp/cmdqueue` prepend helper & tool migration (`dos/public/dos_util.mw`, `dos/tools/{help,ed,er}/`, `docs/helpfiles/dos.txt`):**
-  - Add `dos_cmdq_prepend` helper in `dos_util` so any tool tail-calling a helper inserts its step(s) *ahead* of any remaining queued commands.
-  - Switch `help`, `ed`, and `er` from append/overwrite to `dos_cmdq_prepend`; document the prepend convention in `docs/helpfiles/dos.txt`.
-- [x] **Executable `.cq` scripts & `tpa_scratch` queue buffer in DOS (`dos/private/disk.mw`, `dos/private/dos_kernel_util.mw`, `dos/private/launch.mw`, `docs/helpfiles/dos.txt`):**
-  - Use idle `tpa_scratch` (392 KB between child commands) in `dos_cmdq_pop` and `.cq` prepending to lift the 1 KB stack-buffer truncation cap at zero resident `DOS_RAM` cost.
-  - Support `#` comment lines alongside blank lines in `dos_cmdq_pop_line` (with Tier-1 tests).
-  - Treat `.cq` files as executable in DOS: when invoked, prepend `cd "<cq_dir>"` + the `.cq` file's contents + `cd "<prev_cwd>"` (using the live `cwd` captured at invocation time) to `/tmp/cmdqueue`, so `./` and `//` paths inside a `.cq` file always resolve relative to the script itself, nested `.cq` calls compose as a directory stack with zero extra state, and failures leave `cwd` in the failing directory; document in `docs/helpfiles/dos.txt`.  Omit pre- and post- `cd` if the `.cq` file is in `cwd`.
-- [x] **Host `.cq` runner (`tools/run_cq.py`) & portable `//test_all.cq` pattern:**
-  - Add a small host-side `.cq` runner supporting `//` (`ROOT`) paths, `#` comments, `cd` push/pop bracketing around nested `.cq` scripts, fail-fast exit handling, and a minimal Oasis32 command vocabulary (`mwc`, `mwa`, `echo`, etc.) so build/test `.cq` scripts (such as a future `//test_all.cq` driving DOS-runnable `unit_tests`, `mwtest`, and `ittytest`) work on both host and Oasis32.
-
----
-
 ## FILE_MANAGEMENT: Self-Describing Modules, Path Resolution & Parallel Build Trees
 
-Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing build units with zero `-I` scaffolding and identical source/build layout on host and Oasis32, embodying Oasis32's standard `ROOT` + `//` path convention from `ROOT_RELATIVE_PATHS`.
+Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing build units with zero `-I` scaffolding and identical source/build layout on host and Oasis32.
+
+*(System-wide `ROOT` + leading `//` path semantics are already live in `lib/path`, `dos_util_resolve_path`, resident DOS, `lib/glob`, and `tools/run_cq.py`; `/tmp/cmdqueue` prepend (`dos_cmdq_prepend`), 64 KB `tpa_scratch::cmdq_buf`, `#` comments, and executable `.cq` scripts are also live.)*
 
 ### Tasks
 - [ ] **Rename `midway/python/mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py`:**
@@ -72,16 +36,16 @@ Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: ma
     - Wrong extension on entry or `@import` is `[E311]`.
     - Make `@output` strictly static (file top-level only, forbidden inside `@if` and `@tmpl` `[E501]`, matching `@import`) so the entire file I/O graph is statically discoverable without constant evaluation.
 - [ ] **Strict `@import` & `@incbin` path resolution & library search path (`MIDWAY_PATH`):**
-  - Anchored paths follow Oasis32's standard path semantics (`ROOT_RELATIVE_PATHS`) and resolve to **one exact file** (zero dual-root fallback magic):
+  - Anchored paths follow Oasis32's standard path semantics (`docs/helpfiles/paths.txt`) and resolve to **one exact file** (zero dual-root fallback magic):
     - Paths starting with `./` or `../` resolve **strictly relative to the containing file's directory**. Never searches `<root>/build/` or library paths.
-    - Paths starting with `//` (leading `//` only, checked before single `/`) resolve **strictly relative to the enclosing `ROOT`** (error if no `ROOT` tag file is found or if normalized path escapes `<root>`). Generated artifacts under the parallel build tree are referenced explicitly via `"//build/..."` (e.g. `"//build/bios/boot_menu_background.bin"`). Never searches library paths.
+    - Paths starting with `//` (leading `//` only, checked before single `/`) resolve **strictly relative to the enclosing `ROOT`** (regular file named `ROOT`; error if none found or if normalized path escapes `<root>`). Generated artifacts under the parallel build tree are referenced explicitly via `"//build/..."` (e.g. `"//build/bios/boot_menu_background.bin"`). Never searches library paths.
     - Paths starting with a single `/` resolve as **filesystem-absolute paths** (never searching library paths).
     - Bare paths (no leading `./`, `../`, `//`, or `/`, e.g. `"oafs.mwi"`, `"bios/bios.mwi"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory or `<root>`).
   - **Self-contained built-in library lookup (no `-I` wiring required):**
     - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`.
     - On host (`mwa.py`/`mwc.py`), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present), with `MIDWAY_PATH` env var (OS path-list separator) and optional `-I` prepended if explicitly supplied.
 - [ ] **Parallel build tree via `ROOT` tag file (default `--out-dir`):**
-  - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a `ROOT` tag file.
+  - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a regular `ROOT` tag file.
   - If found at `<root>`, resolve relative `@output` paths against `<root>/build/<rel_dir>` (creating directories as needed); otherwise default to `dirname(entry.mw)`.
   - Explicit `--out-dir` always overrides. In two-stage `mwc`/`mwc.py`, resolve `ROOT` from the original `entry.mw` before invoking Stage B (`mwa`/`mwa.py`).
 - [ ] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for `.mw`/`.mwi`, static `@output`, `MIDWAY_PATH`, and `ROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
@@ -101,6 +65,11 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
     - Standalone examples & apps (`boot_images/hello_world/`, `apps/golfpaint/`, `itty/oasis32/`): use bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`) so they stay portable and exercise the system library path (and explicit `"//build/..."` for generated intra-tree artifacts like `"//build/itty/oasis32/test_imod.imod"`).
   - Remove `-I` / `INCLUDE_DIRS` path-wiring from `cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`, `bios/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/run_mw_tests.py`, and `itty/oasis32/tools/run_mw_tests.py` so `mwc.py`/`mwa.py` bring their own lookup strategy and CMake is reduced to a thin build invoker.
   - Package `lib/` (excluding `*_test.mwi` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
+- [ ] **Live dual-target `.cq` unit-test runner (`unit_tests.mw`, `//test_unit.cq`, `tools/run_cq.py`):**
+  - Exercise `.cq` scripts live right after flagless `mwc` + `ROOT` land (preventing bit-rot and proving the exact on-device test workflow on host).
+  - Add a DOS-runnable `unit_tests.oasis32-exe` linking the hardware-free Tier-1 `*_test.mwi` suites with `test_sink_dos.mwi` (runnable directly under Oasis32 DOS without rebooting into `test_suite.boot`).
+  - Teach `tools/run_cq.py` to execute `.oasis32-exe` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0100`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
+  - Check in a live `//test_unit.cq` (`mwc` + run `//build/.../unit_tests.oasis32-exe`) and wire `python tools/run_cq.py test_unit.cq` into `tools/run_all_tests.py`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
   - Evaluate merging `bios_syscalls.mwi` into `lib/bios/bios.mwi` and `dos_syscalls.mwi` into `lib/dos/dos.mwi`.
   - Absorb `bios_flash.mwi` into `bios/private/bios_main.mw`, dissolve `bios_config.mwi` into `clocks.mwi`, and convert `bios_ram.mwi` to typed driver `@static`s.
@@ -230,22 +199,19 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
   - **Graph safety:** Track `visited` (deduplicating diamonds) and an `active`
     stack (detecting cycles cleanly).
 - **Oasis32 single-residency execution via `/tmp/cmdqueue`:**
-  - Oasis32 DOS already supports continuation-style prepending with **zero
-    DOS changes**: `dos_cmdq_pop` (`dos/private/disk.mw`) removes the next
-    command and rewrites/truncates `/tmp/cmdqueue` *before* launching it, and
-    `dos_main` (`dos/private/dos_main.mw`) clears `/tmp/cmdqueue` on any
-    non-zero exit status (or `Esc`).
+  - Oasis32 DOS supports continuation-style prepending (via `dos_cmdq_prepend`
+    in `dos_util::cmdq`) and a 64 KB `tpa_scratch::cmdq_buf` queue buffer:
+    `dos_cmdq_pop` (`dos/private/disk.mw`) removes the next command and
+    rewrites/truncates `/tmp/cmdqueue` *before* launching it, and `dos_main`
+    (`dos/private/dos_main.mw`) clears `/tmp/cmdqueue` on any non-zero exit
+    status (or `Esc`).
   - Therefore any program (`mwc` chaining to `mwa`, or `p` scheduling
     `<tool> --depfile` + `p --resume` or `p --sub P1` + `p --sub P2` +
-    `p --sub target`) can simply read the current `/tmp/cmdqueue`, prepend
-    its commands ahead of any remaining tail, and write it back.
+    `p --sub target`) can simply call `dos_cmdq_prepend` ahead of any
+    remaining tail.
   - Top-level `p <target>` resets `/tmp/p_state` (`visited`/`active`);
     `--sub`/`--resume` invocations read/update it so aborted builds never
     poison subsequent runs.
-  - *Caveat:* `dos_cmdq_pop` currently reads at most 1,024 B (`qbuf: [u8;
-    1024]`) and truncates `/tmp/cmdqueue` to that slice; if deep/wide `p`
-    graphs ever approach 1 KB of queued continuations, widen or stream
-    `dos_cmdq_pop`.
 
 ### Tasks
 - [ ] **Spec `@pre` & `--depfile` protocol (`midway/helpfiles/`, `midway/errors.txt`, `midway/tests/`):**
@@ -396,7 +362,7 @@ Enable modifying, rebuilding, and reinstalling Oasis32 DOS entirely on Oasis32 h
 
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
 
-*(None currently.)*
+- [ ] **Omit redundant `cd` bracketing when a `.cq` script is already in `cwd` (`dos/private/launch.mw`, `tools/run_cq.py`):** Skip injecting the pre- and post-`cd` lines when `cq_dir == prev_cwd` (saves two echoed lines and two SD rewrites).
 
 ---
 
@@ -459,7 +425,7 @@ Pull from these incrementally when actively modifying a subsystem (prioritizing 
 
 ## MEMORY_SAVINGS: Additional Memory Savings (If Needed)
 
-Optional Oasis32-side DOS RAM reserves to pull from for the 64 KB `DOS_RAM` window (`0x2000_0000..0x2001_0000`, 4,096 B minimum stack). Under Midway Plus `--opt size`, `dos` currently uses **58,848 B** (`38,112 B` payload + `20,736 B` BSS = **+6,688 B** stack headroom / **+2,592 B** slack above minimum stack; compiler-side `--opt size` codegen wins are tracked under `MIDWAY_POLISH`).
+Optional Oasis32-side DOS RAM reserves to pull from for the 64 KB `DOS_RAM` window (`0x2000_0000..0x2001_0000`, 4,096 B minimum stack). Under Midway Plus `--opt size` (with 128-row scrollback), `dos` currently uses **56,232 B** (`41,256 B` payload + `~14,976 B` BSS = **~9,304 B** stack headroom / **+5,208 B** slack above minimum stack; compiler-side `--opt size` codegen wins are tracked under `MIDWAY_POLISH`).
 
 When working on RAM/code-size changes, be sure to use the build-time size reports (before and after) to give a breakdown of what savings were achieved in which areas.
 
@@ -468,7 +434,6 @@ When working on RAM/code-size changes, be sure to use the build-time size report
   - Moving `format` + `reinstall` reclaims ~3,440 B of `cmd.mw` code/strings plus ~972 B of `oafs::code` (`oafs_disk_format`, `oafs_disk_get_info`, `oafs_dir_read`, `oafs_file_open_lba` -> `oafs::extra`) = **~4,400 B**; also moving `unformat` reclaims another **~1,100–1,200 B**.
 - [ ] **Split `bios/public/bios_syscalls.mw` into per-subsystem scopes (~400 B reclaimable)**
   - `bsys::code` is 528 B (40 wrappers), of which resident DOS calls 12 (~100 B).
-- [x] **Revisit DOS scrollback buffer size (`dos_sb_buf`):** Reduced from 200 rows (16,000 B) to 128 rows (10,240 B), reclaiming **5,760 B** of resident `DOS_RAM`.
 - [ ] **Revisit DOS history buffer (`dos_hist_buf`: 2,048 B = 16 × 128 B)**
   - Reducing to 8 entries saves 1,024 B.
 
