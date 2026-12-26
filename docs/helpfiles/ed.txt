@@ -134,8 +134,8 @@ LIMITS
 ------
 - Text buffer: 256 KB (262,144 bytes). Typing or pasting past the limit
   fails atomically with "Buffer full" and leaves the document intact.
-- Undo/redo history: 64 KB shared ring buffer. Oldest whole batches are
-  evicted as the ring fills; a single deletion larger than ~64 KB succeeds
+- Undo/redo history: 48 KB shared ring buffer. Oldest whole batches are
+  evicted as the ring fills; a single deletion larger than ~48 KB succeeds
   on the document and clears undo history.
 - Clipboard: stored in `/tmp/clipboard` (`DOS_CLIPBOARD_PATH`), shared across
   `ed` sessions and other tools. Paste size is limited only by available

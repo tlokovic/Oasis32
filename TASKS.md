@@ -46,7 +46,7 @@ script facility (useful for multi-step builds and on-device test suites well
 before any dirty-checking build system exists).
 
 ### Tasks
-- [ ] **Shared `/tmp/cmdqueue` prepend helper & tool migration (`dos/public/dos_util.mw`, `dos/tools/{help,ed,er}/`, `docs/helpfiles/dos.txt`):**
+- [x] **Shared `/tmp/cmdqueue` prepend helper & tool migration (`dos/public/dos_util.mw`, `dos/tools/{help,ed,er}/`, `docs/helpfiles/dos.txt`):**
   - Add `dos_cmdq_prepend` helper in `dos_util` so any tool tail-calling a helper inserts its step(s) *ahead* of any remaining queued commands.
   - Switch `help`, `ed`, and `er` from append/overwrite to `dos_cmdq_prepend`; document the prepend convention in `docs/helpfiles/dos.txt`.
 - [ ] **Executable `.cq` scripts & `tpa_scratch` queue buffer in DOS (`dos/private/disk.mw`, `dos/private/dos_kernel_util.mw`, `dos/private/launch.mw`, `docs/helpfiles/dos.txt`):**

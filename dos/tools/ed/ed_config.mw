@@ -50,7 +50,7 @@ keys @import "keycodes.mw"
 
 // --- RAM Budget & Behavior Knobs ---
 @const ED_TEXT_CAP                = 262144      // 256 KB text slab
-@const ED_HIST_CAP                = 65536       //  64 KB undo/redo ring
+@const ED_HIST_CAP                = 49152       //  48 KB undo/redo ring
 @const ED_IO_BUF_SIZE             = 512         // File / clipboard chunk buffer
 @const ED_PAGE_STEP               = 29          // Half of 58-row viewport
 @const ED_CMD_HIST_ENTRIES        = 16          // Command history depth (power of 2)

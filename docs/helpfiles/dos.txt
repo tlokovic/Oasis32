@@ -147,8 +147,12 @@ volume and verifying that CWD still exists, falling back to "/" if not).
 ------------------------------------------------------------------------
 
 - /tmp/cmdqueue (DOS_CMDQUEUE_PATH in lib/dos/include/dos_abi.h): Any DOS
-  executable can chain follow-up commands by creating or appending
-  '\n'-terminated command lines (<= 127 chars each) here:
+  executable can chain follow-up commands by prepending '\n'-terminated
+  command lines (<= 127 chars each) here (use `dos_cmdq_prepend` in
+  `dos_util`):
+  * Convention: tools should always PREPEND (not append) so any tail-called
+    helper (`help`, `ed`, `er`, `mwc`, etc.) runs ahead of downstream commands
+    that were already queued.
   * On zero exit status: DOS pops the first non-empty line (skipping blank or
     whitespace-only lines), rewrites or deletes /tmp/cmdqueue, echoes and
     dispatches the command, and repeats until the queue is empty.

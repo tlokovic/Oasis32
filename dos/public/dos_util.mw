@@ -595,5 +595,139 @@ core @at ? @align 4 {
 
 }
 
+// ============================================================================
+// Standalone `/tmp/cmdqueue` Prepend Scope (`cmdq @at ?`)
+// ============================================================================
+// Placed independently (`@place du::cmdq`) by tools that tail-call commands
+// via `/tmp/cmdqueue` (`help`, `ed`, `er`, `mwc`, etc.) without pulling in
+// `dos_util::code` or `oafs::extra`. Uses only `oafs::code` and a 512 B stack
+// chunk buffer, supporting arbitrarily large existing `/tmp/cmdqueue` files.
+// ============================================================================
+cmdq @at ? @align 4 {
+    // Internal helper: stream all remaining bytes from `src` to `dst`.
+    @fn _cmdq_stream_copy(src: *oafs::OafsFile, dst: *oafs::OafsFile) -> i32 {
+        let chunk: [u8; dev::DISK_SECTOR_SIZE];
+        loop {
+            let n: i32 = oafs::oafs_file_read(src, &chunk[0], dev::DISK_SECTOR_SIZE);
+            if n <= 0 {
+                return n;
+            }
+            let w: i32 = oafs::oafs_file_write(dst, &chunk[0], bitcast(u32, n));
+            if w < 0 {
+                return w;
+            }
+        }
+    }
+
+    // Internal helper: write `text[0..len)` plus a trailing '\n' if missing.
+    @fn _cmdq_write_text(f: *oafs::OafsFile, text: *u8, len: u32) -> i32 {
+        let rc: i32 = oafs::oafs_file_write(f, text, len);
+        if rc < 0 {
+            return rc;
+        }
+        if text[len - 1] != '\n' {
+            let nl: [u8; 1];
+            nl[0] = '\n';
+            rc = oafs::oafs_file_write(f, &nl[0], 1);
+            if rc < 0 {
+                return rc;
+            }
+        }
+        return bios::ERR_OK;
+    }
+
+    // ========================================================================
+    // Public: dos_cmdq_prepend(disk, text, len) -> bios::ERR_OK or < 0
+    //
+    // Prepends `text[0..len)` ahead of any existing content in `/tmp/cmdqueue`
+    // (creating `/tmp` and `/tmp/cmdqueue` if missing, and ensuring a trailing
+    // '\n' separates `text` from any existing queued lines).
+    // ========================================================================
+    @fn dos_cmdq_prepend(disk: *oafs::OafsDisk, text: *u8, len: u32) -> i32 {
+        if disk == null || (len != 0 && text == null) {
+            return bios::ERR_INVALID_ARG;
+        }
+        if len == 0 {
+            return bios::ERR_OK;
+        }
+
+        let root_dir: oafs::OafsFile;
+        let tmp_dir:  oafs::OafsFile;
+        let qfile:    oafs::OafsFile;
+        let info:     oafs::OafsInfo;
+
+        let rc: i32 = oafs::oafs_file_open_root(disk, &root_dir);
+        if rc < 0 {
+            return rc;
+        }
+
+        // Open or create `/tmp`
+        rc = oafs::oafs_dir_open(&root_dir, &tmp_dir, "tmp", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            rc = oafs::oafs_dir_create(
+                &root_dir,
+                &tmp_dir,
+                "tmp",
+                oafs::OAFS_FLAG_DIR,
+                oafs::OAFS_TYPE_NONE
+            );
+        } else if rc == bios::ERR_OK && (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+            rc = bios::ERR_INVALID_ARG;
+        }
+        if rc < 0 {
+            return rc;
+        }
+
+        // Open or create `/tmp/cmdqueue`
+        let old_size: u32 = 0;
+        rc = oafs::oafs_dir_open(&tmp_dir, &qfile, "cmdqueue", &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+            rc = oafs::oafs_dir_create(&tmp_dir, &qfile, "cmdqueue", 0, oafs::OAFS_TYPE_TEXT);
+        } else if rc == bios::ERR_OK {
+            if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+                rc = bios::ERR_INVALID_ARG;
+            } else {
+                rc = oafs::oafs_file_stat(&qfile, &old_size, null);
+            }
+        }
+        if rc < 0 {
+            return rc;
+        }
+
+        if old_size == 0 {
+            return _cmdq_write_text(&qfile, text, len);
+        }
+
+        // Spill existing `/tmp/cmdqueue` into `/tmp/cmdqueue.tmp`, rewrite
+        // `/tmp/cmdqueue` with `text` + old content, then delete temp file.
+        oafs::oafs_dir_delete(&tmp_dir, "cmdqueue.tmp");
+        let bak_file: oafs::OafsFile;
+        rc = oafs::oafs_dir_create(&tmp_dir, &bak_file, "cmdqueue.tmp", 0, oafs::OAFS_TYPE_TEXT);
+        if rc < 0 {
+            return rc;
+        }
+
+        rc = _cmdq_stream_copy(&qfile, &bak_file);
+        if rc >= 0 {
+            rc = oafs::oafs_file_seek(&qfile, 0, oafs::OAFS_SEEK_SET, null);
+        }
+        if rc >= 0 {
+            rc = oafs::oafs_file_truncate(&qfile);
+        }
+        if rc >= 0 {
+            rc = _cmdq_write_text(&qfile, text, len);
+        }
+        if rc >= 0 {
+            rc = oafs::oafs_file_seek(&bak_file, 0, oafs::OAFS_SEEK_SET, null);
+        }
+        if rc >= 0 {
+            rc = _cmdq_stream_copy(&bak_file, &qfile);
+        }
+        oafs::oafs_dir_delete(&tmp_dir, "cmdqueue.tmp");
+        return rc;
+    }
+}
+
 @use core::*
 @use code::*
+@use cmdq::*
