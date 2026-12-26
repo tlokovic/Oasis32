@@ -274,8 +274,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--midway-dir",
-        default=str(repos_root / "midway"),
-        help="Path to sibling midway repository (default: ../../midway)",
+        default=str(repos_root / "Oasis32/midway"),
+        help="Path to sibling midway repository (default: ../../Oasis32/midway)",
     )
     parser.add_argument(
         "--opt",
