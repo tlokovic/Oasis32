@@ -18,6 +18,38 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
+## FOLD_MIDWAY_INTO_OASIS32: Consolidate `midway` into `Oasis32`
+
+Fold the sibling `midway` repository into `Oasis32` as a top-level `midway/` directory while leaving `itty` (and any future successor) as a separate downstream repo.
+
+### Rationale
+- Midway is both upstream (builds BIOS/DOS/apps) and downstream (`midway/oasis32/` native `mwa`/`mwc` builds against `Oasis32/lib/`), and co-evolves tightly with `Oasis32` through `FILE_MANAGEMENT` and `OASIS32_NATIVE_MIDWAY`.
+- Folding `midway/` into `Oasis32` enables atomic commits across compiler + OS + apps, unified `AGENTS.md` / tooling, and zero sibling-repo discovery (`../midway`).
+- Reversible: keeping `midway/` cleanly self-contained at top-level allows `git subtree split --prefix=midway` later if a standalone multi-ISA (e.g. 6502) repo is ever desired.
+- Leaving `itty` separate preserves a genuine downstream repo exercising `MIDWAY_PATH=<Oasis32>/lib` with zero special coupling.
+
+### Proposed Directory Structure
+```text
+Oasis32/
+  SOURCEROOT
+  bios/             # RP2350 BIOS (private)
+  dos/              # Resident DOS kernel + /dos/bin tools
+  lib/              # 1-to-1 mirror of /dos/lib/
+  boot_images/      # Standalone .boot images & test_suite
+  apps/             # DOS executables (golfpaint, etc.)
+  tools/            # Host scripts (oasis_term, oaxf_*, build.py)
+  docs/             # Helpfiles + internal hardware docs
+  midway/           # Spec, errors.txt, tests/*.mwtest, python/, oasis32/ (mwa, mwc)
+```
+
+### Tasks
+- [ ] **Import `midway` into `Oasis32/midway/` (preserving git history via `git subtree` or clean merge):**
+  - Merge `midway/TASKS.md` sections into `Oasis32/TASKS.md` (or keep `midway/TASKS.md` linked from `Oasis32/TASKS.md` & `AGENTS.md`).
+  - Update `cmake/midway.cmake`, `tools/`, and `AGENTS.md` to reference `midway/` in-repo rather than sibling `../midway`.
+  - Archive or retire the standalone `midway` GitHub repo once verified.
+
+---
+
 ## REORGANIZE_REPO_AROUND_MIDWAY: Remaining Midway Migration Cleanups
 
 Follow-up cleanups after the Midway-idiomatic repository layout reorganization
@@ -214,3 +246,18 @@ When working on RAM/code-size changes, be sure to use the build-time size report
   - 150 rows saves 4,000 B; 128 rows saves 5,760 B; 100 rows saves 8,000 B.
 - [ ] **Revisit DOS history buffer (`dos_hist_buf`: 2,048 B = 16 × 128 B)**
   - Reducing to 8 entries saves 1,024 B.
+
+---
+
+## ITTY_SUCCESSOR: Statically Typed, Garbage-Collected Language (Future)
+
+Long-term successor to dynamic `itty` (living in its own downstream repo): a memory-safe, garbage-collected high-level language with Midway-Plus-style static types, targeting Oasis32 via Midway Core (`.core.mw` -> `mwa`).
+
+### Core Design
+- **Unboxed value types (zero tag bits):** Full-width fixed-size primitives (`u8`/`i8`, `u16`/`i16`, `u32`/`i32`, `bool`) and value structs stored inline on the stack or in structs/arrays — eliminating Itty's 31-bit tagged-integer hack.
+- **GC-managed reference types (heap, bounds-checked):** Strings, growable slices/arrays (`[T]`), and heap-allocated objects (`ref struct` / `class`) for recursive data structures.
+- **Exact (precise) GC without pointer tagging:**
+  - Static `.rodata` type descriptors (size + pointer bitmask) indexed by a 4-byte object header; scalar arrays (`[u8]`, `[i32]`) skip GC payload scanning entirely.
+  - Shadow stack for exact root tracking of GC-reference locals (scalar locals stay in registers and the normal RV32 stack).
+  - 2-space Cheney copying collector (or mark-compact) in ~200–300 lines of Midway Plus for O(1) bump-pointer allocation and zero fragmentation in the 392 KB TPA.
+- **Lowering & compiler budget:** Lowers to Midway Core (`.core.mw`) and chains to `mwa` via `/tmp/cmdqueue` (same two-stage pipeline as `mwc`). Keep the type system Midway-Plus-simple (explicit local/param types, concrete structs, built-in polymorphic `string`/`[T]`; no general user-defined generics or Hindley-Milner inference) so the native compiler fits comfortably in 392 KB TPA while delivering near-C runtime speed.
