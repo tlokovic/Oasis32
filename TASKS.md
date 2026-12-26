@@ -262,6 +262,12 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
 
 Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
 
+- [ ] **Optional incremental skip flag (`mwc`/`mwa --if-stale`):** Using the
+  strictly static `@import`/`@incbin`/`@output` graph from `FILE_MANAGEMENT`,
+  skip compilation when all outputs exist and are newer than all inputs
+  (`mtime` on host, `mtime_seq` from `OAFS_WRITE_SEQ` on Oasis32) — gives
+  plain `.cq` build/test scripts most of the speed of an incremental build
+  system without requiring `BUILD_GRAPH_PROCESSING`.
 - [ ] **Layout map & size report (`--map` / `--size`):** Emit scope addresses,
   byte sizes, and RAM slack summary from `midway/python/mw_core.py` (bringing
   build-report parity with `gas`/`ld`'s `.map` and `.size.txt`).
