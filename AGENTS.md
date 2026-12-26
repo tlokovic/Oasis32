@@ -4,7 +4,7 @@
 * **Task Tracking:** `TASKS.md` — When the user refers to a "task" without other context, check `TASKS.md`; `ALL_CAPS` prefixes on section headers (e.g., `BUGS`, `CLEANUPS`) serve as stable section identifiers.
 
 ## Workspace Scope
-You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./bios`, DOS under `./dos`, shared libraries under `./lib`, standalone boot images under `./boot_images/`, DOS apps under `./apps/`, and the Midway assembler/language under `./midway/`.
+You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and some demo user programs for the Oasis32 system. This multi-root workspace also includes `../pico2_bookshelf` (for hardware/ISA reference manuals). **Treat `../pico2_bookshelf` as read-only** unless explicitly asked to modify it. Your focus is developing the BIOS under `./bios`, DOS under `./dos`, shared libraries under `./lib`, standalone boot images under `./boot_images/`, DOS apps under `./apps/`, the Midway assembler/language under `./midway/`, and the Itty language under `./itty/`.
 
 ## Architecture, Testability & Code Size
 * **Priorities:** **Reliability/Testability > Code Size >> Code Reuse.** Disk space is abundant, but RAM is tight (512KB total; 64KB DOS budget).
@@ -41,22 +41,22 @@ You are operating in the `Oasis32` repo, which defines the hardware, BIOS, and s
 ## Working on the Itty Programming Language
 
 Itty is a programming language that has an Oasis32 implementation.
-It lives in a separate github repo, but if the user asks you to work on it, they should have added its folder to this workspace.
-See `itty/README.md` for details.
+It lives in-repo under `./itty/`.
+See `itty/README.md` and `itty/oasis32/README.md` for details.
 
 Changes to the Itty language should proceed as follows:
 *  Align on intended changes, capture those in the spec in
-   `itty/helpfiles/`.
-*  Update the data-driven tests in `itty/itty_tests.txt`. These are
-   compliance tests used by all implementations.
+   `itty/helpfiles/` (and `itty/oasis32/helpfiles/` for Oasis32 bindings).
+*  Update the data-driven tests in `itty/ittytests/*.ittytest` (and
+   `itty/oasis32/ittytests/*.ittytest` for Oasis32-specific tests).
 *  Update the Python implementation in `itty/python`, confirm it
-   passes the compliance tests.
-*  Update the Oasis32 implementation in `itty/oasis32`, then ask
-   the user to confirm that it passes the compliance tests.
+   passes the compliance tests (`python itty/python/itty_test.py`).
+*  Update the Oasis32 implementation in `itty/oasis32`, confirm host tests
+   pass (`python tools/run_all_tests.py`), then ask the user to confirm
+   that `ittytest` passes on hardware.
 
 After aligning on the intended changes with the user, the changes
-can be done in a single step, or in multiple steps tracked in
-`itty/TASKS.md`.
+can be done in a single step, or in multiple steps tracked in `TASKS.md`.
 
 ## Working on the Midway Assembler & Language
 

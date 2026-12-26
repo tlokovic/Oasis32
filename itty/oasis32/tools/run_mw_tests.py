@@ -121,8 +121,8 @@ SUITES: tuple[SuiteSpec, ...] = (
 def _generate_wrapper(suite: SuiteSpec, itty_oasis_root: Path) -> str:
     """Generate a temporary Midway entry wrapper for running `suite` in rv32_sim."""
     lines = [
-        'th    @import "test_harness/src/test_harness.mw"',
-        'sink  @import "test_harness/src/test_sink_host.mw"',
+        'th    @import "test_harness/test_harness.mw"',
+        'sink  @import "test_harness/test_sink_host.mw"',
     ]
 
     oasis_aliases: list[str] = []
@@ -193,7 +193,8 @@ def run_suite(
     """Compile and execute one (suite, opt_mode) pair."""
     wrapper_src = _generate_wrapper(suite, itty_oasis_root)
     search_dirs = [
-        oasis_root / "include" / "midway",
+        oasis_root / "bios" / "public",
+        oasis_root / "dos" / "public",
         oasis_root / "lib",
         itty_oasis_root / "core" / "include",
         itty_oasis_root / "core" / "src",
@@ -257,7 +258,7 @@ def run_suite(
 
 def main(argv: list[str] | None = None) -> int:
     itty_oasis_root = Path(__file__).resolve().parent.parent
-    repos_root = itty_oasis_root.parent.parent
+    oasis_default = itty_oasis_root.parent.parent
 
     parser = argparse.ArgumentParser(
         description="Run Itty Oasis32 Midway Tier-1 pure-RAM unit tests on host (rv32_sim)."
@@ -269,13 +270,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--oasis32-dir",
-        default=str(repos_root / "Oasis32"),
-        help="Path to sibling Oasis32 repository (default: ../../Oasis32)",
+        default=str(oasis_default),
+        help="Path to Oasis32 repository root (default: ../..)",
     )
     parser.add_argument(
         "--midway-dir",
-        default=str(repos_root / "Oasis32/midway"),
-        help="Path to sibling midway repository (default: ../../Oasis32/midway)",
+        default=str(oasis_default / "midway"),
+        help="Path to midway directory (default: ../../midway)",
     )
     parser.add_argument(
         "--opt",
@@ -296,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     if not (midway_py / "rv32_sim.py").is_file():
         sys.stderr.write(f"error: midway/python not found at {midway_py}\n")
         return 2
-    if not (oasis_root / "lib" / "test_harness" / "src" / "test_harness.mw").is_file():
+    if not (oasis_root / "lib" / "test_harness" / "test_harness.mw").is_file():
         sys.stderr.write(f"error: Oasis32 test_harness.mw not found under {oasis_root}\n")
         return 2
 

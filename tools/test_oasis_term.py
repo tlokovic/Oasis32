@@ -936,7 +936,7 @@ class TestCmakeTargets(unittest.TestCase):
             )
         return index_path
 
-    def test_discover_repos_enclosing_and_sibling_itty(self) -> None:
+    def test_discover_repos_enclosing_oasis32(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             oasis = os.path.join(tmp, "Oasis32")
             tools = os.path.join(oasis, "tools")
@@ -949,21 +949,10 @@ class TestCmakeTargets(unittest.TestCase):
             ) as f:
                 f.write("# helpers\n")
 
-            # Without sibling itty
             repos = cmake_targets.discover_repos(tools)
             self.assertEqual([r.name for r in repos], ["Oasis32"])
             self.assertEqual(repos[0].source_dir, os.path.abspath(oasis))
             self.assertEqual(repos[0].build_dir, os.path.join(os.path.abspath(oasis), "build"))
-
-            # With sibling itty/oasis32
-            itty_oasis = os.path.join(tmp, "itty", "oasis32")
-            os.makedirs(itty_oasis)
-            with open(os.path.join(itty_oasis, "CMakeLists.txt"), "w", encoding="utf-8") as f:
-                f.write("project(itty_oasis32)\n")
-
-            repos2 = cmake_targets.discover_repos(tools)
-            self.assertEqual([r.name for r in repos2], ["Oasis32", "itty"])
-            self.assertEqual(repos2[1].source_dir, os.path.abspath(itty_oasis))
 
             # Unrelated directory -> no repos
             other = os.path.join(tmp, "unrelated")

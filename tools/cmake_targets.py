@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """CMake File API discovery, passive target watching, and build runner for Oasis32.
 
-Discovers the enclosing Oasis32 repository and optional sibling `itty/oasis32`
-repository, reads configured build targets from CMake File API (`codemodel-v2`),
-passively watches `build/.cmake/api/v1/reply/index-*.json` for configure changes
-without ever triggering automatic configures, and runs `cmake` commands in a
-background thread with live output streaming and process-tree cancellation.
+Discovers the enclosing Oasis32 repository, reads configured build targets from
+CMake File API (`codemodel-v2`), passively watches
+`build/.cmake/api/v1/reply/index-*.json` for configure changes without ever
+triggering automatic configures, and runs `cmake` commands in a background
+thread with live output streaming and process-tree cancellation.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ class CmakeTarget:
 
 
 def discover_repos(anchor_path: str | None = None) -> list[CmakeRepo]:
-    """Locate the enclosing Oasis32 repo and optional sibling `itty/oasis32` repo."""
+    """Locate the enclosing Oasis32 repository."""
     if anchor_path is None:
         anchor_path = os.path.dirname(os.path.abspath(__file__))
     cur = os.path.abspath(anchor_path)
@@ -76,25 +76,13 @@ def discover_repos(anchor_path: str | None = None) -> list[CmakeRepo]:
     if oasis_root is None:
         return []
 
-    repos = [
+    return [
         CmakeRepo(
             name="Oasis32",
             source_dir=oasis_root,
             build_dir=os.path.join(oasis_root, "build"),
         )
     ]
-
-    sibling_itty = os.path.join(os.path.dirname(oasis_root), "itty", "oasis32")
-    if os.path.isfile(os.path.join(sibling_itty, "CMakeLists.txt")):
-        repos.append(
-            CmakeRepo(
-                name="itty",
-                source_dir=sibling_itty,
-                build_dir=os.path.join(sibling_itty, "build"),
-            )
-        )
-
-    return repos
 
 
 def read_cmake_cache(build_dir: str) -> dict[str, str]:

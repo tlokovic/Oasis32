@@ -48,6 +48,9 @@ Oasis32/
   - Merge `midway/TASKS.md` sections into `Oasis32/TASKS.md` (removing `midway/TASKS.md`).
   - Update `cmake/midway.cmake`, `cmake/oasis32.cmake`, `tools/run_mw_tests.py`, `Oasis32.code-workspace`, `midway/README.md`, and `AGENTS.md` to reference `midway/` in-repo rather than sibling `../midway`.
   - Ask user to commit/push via GitHub Desktop and verify builds/tests pass, then delete the standalone `midway` GitHub repo (all commit history is now preserved inside `Oasis32`).
+- [x] **Fold `itty` into `Oasis32/itty/` & add unified host test runner (`tools/run_all_tests.py`):**
+  - Imported `../itty` via `git subtree add --prefix=itty ../itty main`, wired `itty/oasis32` directly into `Oasis32/CMakeLists.txt` (eliminating sibling-repo discovery in `tools/cmake_targets.py`), merged remaining deferred `itty` items into `TASKS.md` (removing `itty/TASKS.md`), updated `AGENTS.md` and `Oasis32.code-workspace`, and fixed `itty/oasis32/tools/run_mw_tests.py` paths.
+  - Added `tools/run_all_tests.py` (and CMake `check` target) to run all 6 host-side test layers (`tools`, `midway`, `midway-self`, `oasis32-mw`, `itty-py`, `itty-mw`) in a single command.
 
 ---
 
@@ -478,3 +481,12 @@ Long-term successor to dynamic `itty` (living in its own downstream repo): **Lag
   - Prefer a ~100%-RAM collector over Cheney 2-space (avoiding the 50% semispace tax in a 392 KB TPA, since value types cut allocation churn sharply and native RV32 makes pauses tiny): either **Lisp 2 sliding mark-compact** (O(1) bump alloc, zero fragmentation) or **coalescing mark-sweep** (minimal code size, non-moving pointers for trivial BIOS/DOS syscall interop). Both share the exact same compiler root/descriptor contract and are swappable later.
 - **Lexical lambdas & selective capture (zero-cost normal frames):** Static name-resolution marks only variables actually captured by inner lambdas; uncaptured locals and non-capturing functions stay 100% on the RV32 stack/registers with zero heap allocation. Captured variables live in a small GC-managed scope-env struct (or flat closure + mutable cells), and closures are ordinary GC objects (`{ header, code_ptr, env/captures... }`) with a static `.rodata` type descriptor; direct calls emit plain `call`, and top-level callbacks use static `.rodata` closures (zero heap alloc).
 - **Lowering & compiler budget:** Lowers to Midway Core (`.core.mw`) and chains to `mwa` via `/tmp/cmdqueue` (same two-stage pipeline as `mwc`). Keep the type system Midway-Plus-simple (explicit local/param types, concrete structs, built-in polymorphic `string`/`[T]`; no general user-defined generics or Hindley-Milner inference) so the native compiler fits comfortably in 392 KB TPA while delivering near-C runtime speed.
+
+---
+
+## ITTY: Deferred Itty Items (On Ice Pending `LAGOON`)
+
+Itty is frozen as Oasis32's current high-level prover while `LAGOON` is planned, but its host and hardware tests remain active regression gates. Deferred items preserved from `itty/TASKS.md`:
+
+- [ ] **Future Oasis32 VM optimizations (`itty/oasis32/core/`):** Inline hot arithmetic/comparison opcodes (`+`, `-`, `<`, `<=`, `==`, `!=`), non-escaping `vstack` call frames, non-escaping string literal avoidance, and streaming `.ittytest` reading in `itty_conformance`.
+- [ ] **Native unboxed fixed-point (`fixp` module):** Precision-tagged 32-bit `001`-tag values with 2 lazy precision slots (`P` in `1..27`) in `VmCtx` padding `0x6C..0x6F` (spec, compiler/VM support, `fixp.imod`, tests, docs).

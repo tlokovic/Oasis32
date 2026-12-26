@@ -32,7 +32,7 @@ function(itty_add_imod NAME)
         OUTPUT "${_ld_out}"
         COMMAND "${CMAKE_C_COMPILER}" -E -P -x c
             -I"${CMAKE_CURRENT_SOURCE_DIR}/core/include"
-            -I"${OASIS32_DIR}/bios/legacy_public"
+            -I"${OASIS32_ROOT}/bios/legacy_public"
             "${ITTY_IMOD_LD_TEMPLATE}"
             -o "${_ld_out}"
         DEPENDS "${ITTY_IMOD_LD_TEMPLATE}"
