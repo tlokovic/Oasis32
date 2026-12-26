@@ -23,6 +23,8 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing build units with zero `-I` scaffolding and identical source/build layout on host and Oasis32.
 
 ### Tasks
+- [ ] **Rename `midway/python/mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py`:**
+  - Rename the CLI entry points to match their on-device names (`mwa`/`mwc`), and update references in `cmake/midway.cmake`, `midway/README.md`, `midway/docs/`, `midway/helpfiles/`, and tests; verify full CMake build + `tools/run_all_tests.py`.
 - [ ] **`.mw` / `.mwi` module split & static `@output` (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
   - **File-role distinction (case-sensitive extensions):**
     - Entry points must end in `.mw` (including lowered `.core.mw`), cannot be `@import`ed, and must declare `>= 1` `@output` (`[E416]`).
@@ -30,13 +32,14 @@ Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: ma
     - Wrong extension on entry or `@import` is `[E311]`.
     - Make `@output` strictly static (file top-level only, forbidden inside `@if` and `@tmpl` `[E501]`, matching `@import`) so the entire file I/O graph is statically discoverable without constant evaluation.
 - [ ] **Strict `@import` & `@incbin` path resolution & library search path (`MIDWAY_PATH`):**
-  - Paths starting with `./` or `../` resolve **relative to the containing file's directory first**, and if not found (and inside a `SOURCEROOT` tree with the normalized path staying within `<src_root>`), fall back to the containing file's corresponding directory under `<src_root>/build/` (allowing `./` and `../` references to generated `.mwi` or binary artifacts without cluttering the source tree). Never searches library paths.
-  - Paths starting with `//` (Bazel-style **source-root-relative**, checked before single `/`) resolve **relative to `<src_root>` first**, falling back to `<src_root>/build/` (error if not inside a `SOURCEROOT` tree or if normalized path escapes `<src_root>`). Never searches library paths.
-  - Paths starting with a single `/` resolve as **filesystem-absolute paths** (never searching library paths).
-  - Bare paths (no leading `./`, `../`, `//`, or `/`, e.g. `"oafs.mwi"`, `"bios/bios.mwi"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory or `<src_root>`).
+  - Every non-library path resolves to **one exact file** (zero dual-root fallback magic):
+    - Paths starting with `./` or `../` resolve **strictly relative to the containing file's directory**. Never searches `<src_root>/build/` or library paths.
+    - Paths starting with `//` (Bazel-style **source-root-relative**, checked before single `/`) resolve **strictly relative to `<src_root>`** (error if not inside a `SOURCEROOT` tree or if normalized path escapes `<src_root>`). Generated artifacts under the parallel build tree are referenced explicitly via `"//build/..."` (e.g. `"//build/bios/boot_menu_background.bin"`). Never searches library paths.
+    - Paths starting with a single `/` resolve as **filesystem-absolute paths** (never searching library paths).
+    - Bare paths (no leading `./`, `../`, `//`, or `/`, e.g. `"oafs.mwi"`, `"bios/bios.mwi"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory or `<src_root>`).
   - **Self-contained built-in library lookup (no `-I` wiring required):**
     - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`.
-    - On host (renaming `mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py` to match their on-device names), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present), with `MIDWAY_PATH` env var (OS path-list separator) and optional `-I` prepended if explicitly supplied.
+    - On host (`mwa.py`/`mwc.py`), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present), with `MIDWAY_PATH` env var (OS path-list separator) and optional `-I` prepended if explicitly supplied.
 - [ ] **Parallel build tree via `SOURCEROOT` sentinel (default `--out-dir`):**
   - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a `SOURCEROOT` sentinel file.
   - If found at `<src_root>`, resolve relative `@output` paths against `<src_root>/build/<rel_dir>` (creating directories as needed); otherwise default to `dirname(entry.mw)`.
@@ -54,8 +57,8 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
   - Flatten single-file libraries directly under `lib/` (`draw.mwi`, `font.mwi`, `heap.mwi`, `oafs.mwi`, `oaxf.mwi`, `pack.mwi`, `path.mwi`, `rand.mwi`, `stack.mwi`, `strings.mwi`, keeping `*_test.mwi` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
   - Rename all importable modules and `*_test` files across `Oasis32` and `itty/oasis32` to `.mwi`, and adopt the strict import conventions:
     - Inside `lib/`: use `./` and `../` only (never `//`), so `lib/` stays 100% self-contained when packaged into `/dos/lib/` outside any `SOURCEROOT`.
-    - Inside OS internals (`bios/`, `dos/`, `boot_images/test_suite/`): use `./`/`../` for local peers and `//` for cross-tree repo imports and generated artifacts (`"//lib/oafs.mwi"`, `"//bios/boot_menu_background.bin"`, `"//bios/private/sd_csd.mwi"`), preventing accidental binding to stale installed `/dos/lib/` when self-hosting.
-    - Standalone examples & apps (`boot_images/hello_world/`, `apps/golfpaint/`, `itty/oasis32/`): use bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`) so they stay portable and exercise the system library path (and `//` for generated intra-tree artifacts like `"//itty/oasis32/test_imod.imod"`).
+    - Inside OS internals (`bios/`, `dos/`, `boot_images/test_suite/`): use `./`/`../` for local peers and `//` for cross-tree repo imports and generated artifacts (`"//lib/oafs.mwi"`, `"//build/bios/boot_menu_background.bin"`, `"//bios/private/sd_csd.mwi"`), preventing accidental binding to stale installed `/dos/lib/` when self-hosting.
+    - Standalone examples & apps (`boot_images/hello_world/`, `apps/golfpaint/`, `itty/oasis32/`): use bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`) so they stay portable and exercise the system library path (and explicit `"//build/..."` for generated intra-tree artifacts like `"//build/itty/oasis32/test_imod.imod"`).
   - Remove `-I` / `INCLUDE_DIRS` path-wiring from `cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`, `bios/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/run_mw_tests.py`, and `itty/oasis32/tools/run_mw_tests.py` so `mwc.py`/`mwa.py` bring their own lookup strategy and CMake is reduced to a thin build invoker.
   - Package `lib/` (excluding `*_test.mwi` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
@@ -148,14 +151,15 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
 - **Midway `@pre` directive:** Add an ordered, strictly static top-level
   `@pre "<path>"` directive (forbidden inside `@if`/`@tmpl`, matching
   `@import` and `@output`) declaring precursors to process before the `.mw`
-  file. Uses the same dual-root path resolution as `@import`/`@incbin` (source
-  dir relative to the containing file first, falling back to the corresponding
-  directory under `<SOURCEROOT>/build/`).
+  file. Uses the same explicit path resolution as `@import`/`@incbin` (`./`,
+  `../`, `//`, `/`, with generated artifacts addressed explicitly via
+  `"//build/..."`).
 - **`.p` declarative wrapper files:** Lightweight shell scripts with enough
   metadata to participate in the same `PRE`/`IN`/`OUT` protocol (parsed
   directly in-process by `p`, avoiding extra spawns):
-  - `PRE:` ordered precursor(s) (dual-root lookup).
-  - `IN $var:` input(s) (dual-root lookup, bound to `$var`).
+  - `PRE:` ordered precursor(s) (`./`, `../`, `//`, `/`).
+  - `IN $var:` input(s) (`./`, `../`, `//`, `/`, bound to `$var`; generated
+    inputs written explicitly as `//build/...`).
   - `OUT $var:` output(s) (resolved into the parallel `build/` dir,
     auto-creating parent directories, and bound to `$var` so `CMD:` stays
     location-independent).
@@ -205,7 +209,7 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
 
 ### Tasks
 - [ ] **Spec `@pre` & `--depfile` protocol (`midway/helpfiles/`, `midway/errors.txt`, `midway/tests/`):**
-  - Specify `@pre` syntax, static-only rules, dual-root resolution, and the
+  - Specify `@pre` syntax, static-only rules, path resolution, and the
     `PRE:` / `IN:` / `OUT:` line-based `--depfile` format (including
     best-effort missing-`IN` handling).
 - [ ] **Implement `@pre` & `--depfile` in Midway (`midway/python/`, `midway/oasis32/`):**
