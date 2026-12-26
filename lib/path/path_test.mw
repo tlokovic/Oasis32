@@ -89,6 +89,20 @@ code @at ? @align 4 {
         th::test_assert_streq(buf_a, expected, "A.4 resolve str");
     }
 
+    @fn check_resolve_root(base: *u8, root: *u8, p: *u8, expected: *u8, buf_a: *u8) {
+        let got: i32 = path::path_resolve_root(base, root, p, buf_a, path::PATH_BUF_SIZE);
+        let exp_len: i32 = bitcast(i32, str::str_len(expected));
+        th::assert_eq_i32(got, exp_len, "A.6 resolve_root len");
+        th::test_assert_streq(buf_a, expected, "A.6 resolve_root str");
+    }
+
+    @fn check_parent(src: *u8, expected: *u8, buf_a: *u8) {
+        let got: i32 = path::path_parent(src, buf_a, path::PATH_BUF_SIZE);
+        let exp_len: i32 = bitcast(i32, str::str_len(expected));
+        th::assert_eq_i32(got, exp_len, "A.7 parent len");
+        th::test_assert_streq(buf_a, expected, "A.7 parent str");
+    }
+
     @fn run() {
         let comp_buf: *u8 = bitcast(*u8, bss::ptest_comp_buf::data);
         let buf_a: *u8    = bitcast(*u8, bss::ptest_buf_a::data);
@@ -101,15 +115,27 @@ code @at ? @align 4 {
         th::test_canary_init(long_buf, 320);
 
         // --------------------------------------------------------------------
-        // A.1 — path_is_absolute
+        // A.1 — path_is_absolute & path_is_root_relative
         // --------------------------------------------------------------------
         th::assert_eq_u32(path::path_is_absolute("/"), 1, "A.1 is_abs('/')");
         th::assert_eq_u32(path::path_is_absolute("/a/b"), 1, "A.1 is_abs('/a/b')");
+        th::assert_eq_u32(path::path_is_absolute("//"), 0, "A.1 is_abs('//')");
+        th::assert_eq_u32(path::path_is_absolute("//a/b"), 0, "A.1 is_abs('//a/b')");
+        th::assert_eq_u32(path::path_is_absolute("///"), 0, "A.1 is_abs('///')");
         th::assert_eq_u32(path::path_is_absolute("a"), 0, "A.1 is_abs('a')");
         th::assert_eq_u32(path::path_is_absolute("."), 0, "A.1 is_abs('.')");
         th::assert_eq_u32(path::path_is_absolute(".."), 0, "A.1 is_abs('..')");
         th::assert_eq_u32(path::path_is_absolute(""), 0, "A.1 is_abs('')");
         th::assert_eq_u32(path::path_is_absolute(null), 0, "A.1 is_abs(NULL)");
+
+        th::assert_eq_u32(path::path_is_root_relative("//"), 1, "A.1 is_root_rel('//')");
+        th::assert_eq_u32(path::path_is_root_relative("//lib/oafs"), 1, "A.1 is_root_rel('//lib/oafs')");
+        th::assert_eq_u32(path::path_is_root_relative("///a"), 1, "A.1 is_root_rel('///a')");
+        th::assert_eq_u32(path::path_is_root_relative("/"), 0, "A.1 is_root_rel('/')");
+        th::assert_eq_u32(path::path_is_root_relative("/a//b"), 0, "A.1 is_root_rel('/a//b')");
+        th::assert_eq_u32(path::path_is_root_relative("a//b"), 0, "A.1 is_root_rel('a//b')");
+        th::assert_eq_u32(path::path_is_root_relative(""), 0, "A.1 is_root_rel('')");
+        th::assert_eq_u32(path::path_is_root_relative(null), 0, "A.1 is_root_rel(NULL)");
 
         // --------------------------------------------------------------------
         // A.2 — path_validate
@@ -117,18 +143,21 @@ code @at ? @align 4 {
         // Valid absolute paths -> ERR_OK, is_abs == 1
         check_val_abs("/");
         check_val_abs("/a/b");
-        check_val_abs("///a//b/");
+        check_val_abs("/a//b/");
         check_val_abs("/.");
         check_val_abs("/..");
         check_val_abs("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
-        // Valid relative paths -> ERR_OK, is_abs == 0
+        // Valid relative & root-relative paths -> ERR_OK, is_abs == 0
         check_val_rel("a");
         check_val_rel(".");
         check_val_rel("..");
         check_val_rel("a/b/c");
         check_val_rel("../a/.");
         check_val_rel(" ~\\");
+        check_val_rel("//");
+        check_val_rel("//lib/oafs");
+        check_val_rel("///a//b/");
 
         // Nullable out_is_abs
         th::assert_eq_i32(path::path_validate("/a/b", null), bios::ERR_OK, "A.2 validate null out");
@@ -180,10 +209,13 @@ code @at ? @align 4 {
         // A.3 — path_normalize
         // --------------------------------------------------------------------
         check_norm("/",               "/",        buf_a);
-        check_norm("///",             "/",        buf_a);
         check_norm("/.",              "/",        buf_a);
         check_norm("/..",             "/",        buf_a);
-        check_norm("/a/b/../c/./",    "/a/c",     buf_a);
+        check_norm("/a//b/../c/./",   "/a/c",     buf_a);
+        // Leading "//" without root context -> PATH_ERR_NO_ROOT
+        th::assert_eq_i32(path::path_normalize("//", buf_a, path::PATH_BUF_SIZE), path::PATH_ERR_NO_ROOT, "A.3 normalize '//'");
+        th::assert_eq_i32(path::path_normalize("///", buf_a, path::PATH_BUF_SIZE), path::PATH_ERR_NO_ROOT, "A.3 normalize '///'");
+        th::assert_eq_i32(path::path_normalize("//lib/oafs", buf_a, path::PATH_BUF_SIZE), path::PATH_ERR_NO_ROOT, "A.3 normalize '//lib'");
         check_norm("/a/../../b",      "/b",       buf_a);
         check_norm("/a/b/../../..",   "/",        buf_a);
         check_norm(".",               ".",        buf_a);
@@ -348,6 +380,10 @@ code @at ? @align 4 {
         // Invalid base_abs (relative) + valid absolute path -> ERR_INVALID_ARG
         th::assert_eq_i32(path::path_resolve("a/b/c", "/a/b", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.4 inv base + abs path");
 
+        // 4-arg path_resolve rejects leading "//" with PATH_ERR_NO_ROOT
+        th::assert_eq_i32(path::path_resolve("/src/oasis32", "//lib/oafs", buf_a, path::PATH_BUF_SIZE), path::PATH_ERR_NO_ROOT, "A.4 resolve '//' no root");
+        th::assert_eq_i32(path::path_resolve("/src/oasis32", "//", buf_a, path::PATH_BUF_SIZE), path::PATH_ERR_NO_ROOT, "A.4 resolve '//' bare");
+
         // --------------------------------------------------------------------
         // A.5 — path_next_component
         // --------------------------------------------------------------------
@@ -445,6 +481,135 @@ code @at ? @align 4 {
         assert_ptr_null(next, "A.5 'a/b/c' 3 cur");
         th::assert_eq_u32(clen, 1, "A.5 'a/b/c' 3 len");
         th::test_assert_streq(comp_buf, "c", "A.5 'a/b/c' 3 str");
+
+        // --------------------------------------------------------------------
+        // A.6 — path_resolve_root (`//` root-relative resolution)
+        // --------------------------------------------------------------------
+        check_resolve_root("/src/oasis32/dos/tools", "/src/oasis32", "//lib/oafs",          "/src/oasis32/lib/oafs", buf_a);
+        check_resolve_root("/src/oasis32/dos/tools", "/src/oasis32", "//",                  "/src/oasis32",          buf_a);
+        check_resolve_root("/src/oasis32/dos/tools", "/src/oasis32", "///",                 "/src/oasis32",          buf_a);
+        check_resolve_root("/src/oasis32/dos/tools", "/src/oasis32", "//.",                 "/src/oasis32",          buf_a);
+        check_resolve_root("/src/oasis32/dos/tools", "/src/oasis32", "//a//b/../c/",        "/src/oasis32/a/c",      buf_a);
+        check_resolve_root("/src/oasis32/dos/tools", "/src/oasis32", "//a/..",              "/src/oasis32",          buf_a);
+        check_resolve_root("/src/oasis32/dos/tools", "/src/oasis32/", "//lib/dos//dos.mwi", "/src/oasis32/lib/dos/dos.mwi", buf_a);
+        check_resolve_root("/sub/dir",               "/",            "//lib/oafs",          "/lib/oafs",             buf_a);
+        check_resolve_root("/sub/dir",               "/",            "//",                  "/",                     buf_a);
+        // Non-`//` paths ignore root_abs (including null)
+        check_resolve_root("/usr/bin", null,           "../lib/oafs", "/usr/lib/oafs", buf_a);
+        check_resolve_root("/usr/bin", "/src/oasis32", "/etc/cfg",    "/etc/cfg",      buf_a);
+
+        // Missing or invalid root_abs for `//`
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32", null, "//lib", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_NO_ROOT,
+            "A.6 null root"
+        );
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32", "src/oasis32", "//lib", buf_a, path::PATH_BUF_SIZE),
+            bios::ERR_INVALID_ARG,
+            "A.6 rel root"
+        );
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32", "//other", "//lib", buf_a, path::PATH_BUF_SIZE),
+            bios::ERR_INVALID_ARG,
+            "A.6 root-rel root"
+        );
+
+        // `..` escaping above root_abs -> PATH_ERR_ESCAPES_ROOT
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32/dos", "/src/oasis32", "//..", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_ESCAPES_ROOT,
+            "A.6 escape '//..'"
+        );
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32/dos", "/src/oasis32", "//../other", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_ESCAPES_ROOT,
+            "A.6 escape '//../other'"
+        );
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32/dos", "/src/oasis32", "//a/../../b", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_ESCAPES_ROOT,
+            "A.6 escape '//a/../../b'"
+        );
+        th::assert_eq_i32(
+            path::path_resolve_root("/sub", "/", "//..", buf_a, path::PATH_BUF_SIZE),
+            path::PATH_ERR_ESCAPES_ROOT,
+            "A.6 escape root='/'"
+        );
+
+        // In-place aliasing for path_resolve_root (dst == root_abs, dst == rel_or_abs)
+        str::str_copy(buf_a, "/src/oasis32", path::PATH_BUF_SIZE);
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32/dos", buf_a, "//lib/oafs", buf_a, path::PATH_BUF_SIZE),
+            21,
+            "A.6 alias root len"
+        );
+        th::test_assert_streq(buf_a, "/src/oasis32/lib/oafs", "A.6 alias root str");
+
+        str::str_copy(buf_a, "//lib/oafs", path::PATH_BUF_SIZE);
+        th::assert_eq_i32(
+            path::path_resolve_root("/src/oasis32/dos", "/src/oasis32", buf_a, buf_a, path::PATH_BUF_SIZE),
+            21,
+            "A.6 alias path len"
+        );
+        th::test_assert_streq(buf_a, "/src/oasis32/lib/oafs", "A.6 alias path str");
+
+        // Exact-fit & off-by-one dst_size for path_resolve_root
+        th::test_canary_init(buf_a, 10);
+        th::assert_eq_i32(path::path_resolve_root("/a/b", "/root", "//x/y", buf_a, 10), 9, "A.6 exact fit len");
+        th::test_canary_check(buf_a, 10, "canary: path_resolve_root(10)");
+        th::test_assert_streq(buf_a, "/root/x/y", "A.6 exact fit str");
+
+        th::test_canary_init(buf_a, 9);
+        th::assert_eq_i32(path::path_resolve_root("/a/b", "/root", "//x/y", buf_a, 9), path::PATH_ERR_TOO_LONG, "A.6 off-by-one");
+        th::test_canary_check(buf_a, 9, "canary: path_resolve_root(9)");
+        th::test_canary_init(buf_a, 320);
+
+        // --------------------------------------------------------------------
+        // A.7 — path_parent
+        // --------------------------------------------------------------------
+        check_parent("/a/b/c",   "/a/b", buf_a);
+        check_parent("/a/b/c/",  "/a/b", buf_a);
+        check_parent("/a//b/./", "/a",   buf_a);
+        check_parent("/a",       "/",    buf_a);
+        check_parent("/a/",      "/",    buf_a);
+        check_parent("/a/b/..",  "/",    buf_a);
+
+        // At "/" -> ERR_EMPTY (leaves dst untouched)
+        buf_a[0] = 'Z';
+        buf_a[1] = 0;
+        th::assert_eq_i32(path::path_parent("/", buf_a, path::PATH_BUF_SIZE), bios::ERR_EMPTY, "A.7 parent '/'");
+        th::assert_eq_u32(zext(u32, buf_a[0]), 'Z', "A.7 parent '/' untouched");
+        th::assert_eq_i32(path::path_parent("/.", buf_a, path::PATH_BUF_SIZE), bios::ERR_EMPTY, "A.7 parent '/.'");
+        th::assert_eq_i32(path::path_parent("/a/..", buf_a, path::PATH_BUF_SIZE), bios::ERR_EMPTY, "A.7 parent '/a/..'");
+
+        // Iterative in-place upward walk: "/a/b/c" -> "/a/b" -> "/a" -> "/" -> ERR_EMPTY
+        str::str_copy(buf_a, "/a/b/c", path::PATH_BUF_SIZE);
+        th::assert_eq_i32(path::path_parent(buf_a, buf_a, path::PATH_BUF_SIZE), 4, "A.7 walk 1 len");
+        th::test_assert_streq(buf_a, "/a/b", "A.7 walk 1 str");
+        th::assert_eq_i32(path::path_parent(buf_a, buf_a, path::PATH_BUF_SIZE), 2, "A.7 walk 2 len");
+        th::test_assert_streq(buf_a, "/a", "A.7 walk 2 str");
+        th::assert_eq_i32(path::path_parent(buf_a, buf_a, path::PATH_BUF_SIZE), 1, "A.7 walk 3 len");
+        th::test_assert_streq(buf_a, "/", "A.7 walk 3 str");
+        th::assert_eq_i32(path::path_parent(buf_a, buf_a, path::PATH_BUF_SIZE), bios::ERR_EMPTY, "A.7 walk 4 done");
+
+        // Exact-fit & off-by-one dst_size (input "/a/b/c" len 6 -> parent "/a/b" len 4)
+        th::test_canary_init(buf_a, 5);
+        th::assert_eq_i32(path::path_parent("/a/b/c", buf_a, 5), 4, "A.7 exact fit len");
+        th::test_canary_check(buf_a, 5, "canary: path_parent(5)");
+        th::test_assert_streq(buf_a, "/a/b", "A.7 exact fit str");
+
+        th::test_canary_init(buf_a, 4);
+        th::assert_eq_i32(path::path_parent("/a/b/c", buf_a, 4), path::PATH_ERR_TOO_LONG, "A.7 off-by-one");
+        th::test_canary_check(buf_a, 4, "canary: path_parent(4)");
+        th::test_canary_init(buf_a, 320);
+
+        // Invalid inputs for path_parent
+        th::assert_eq_i32(path::path_parent(null, buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.7 parent null");
+        th::assert_eq_i32(path::path_parent("/a", null, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.7 dst null");
+        th::assert_eq_i32(path::path_parent("/a", buf_a, 0), bios::ERR_INVALID_ARG, "A.7 size=0");
+        th::assert_eq_i32(path::path_parent("a/b", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.7 rel path");
+        th::assert_eq_i32(path::path_parent("//a/b", buf_a, path::PATH_BUF_SIZE), bios::ERR_INVALID_ARG, "A.7 root-rel path");
 
         // Final canary checks on all four guarded buffers
         th::test_canary_check(comp_buf, 64, "canary: ptest_comp_buf");

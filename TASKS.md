@@ -27,9 +27,12 @@ system-wide path resolution convention on Oasis32 (shared by DOS commands,
 `.cq` scripts, Midway `@import`/`@incbin`, and future tools).
 
 ### Tasks
-- [ ] **Pure `lib/path` root-relative helpers & Tier-1 unit tests (`lib/path/path.mw`, `lib/path/path_test.mw`):**
+- [x] **Pure `lib/path` root-relative helpers & Tier-1 unit tests (`lib/path/path.mw`, `lib/path/path_test.mw`):**
   - Keep `lib/path` 100% hardware-free (zero SD/OAFS dependencies).
-  - Add `path_is_root_relative(p)` (leading `//` only; mid-path `//` continues normal slash collapsing), `path_parent(abs, dst)`, and `path_resolve_root(base_abs, root_abs, raw, dst)` (resolves leading `//` against `root_abs`, returns `PATH_ERR_NO_ROOT` if `root_abs == null`, and rejects `..` escapes above `root_abs`).
+  - Add `PATH_ERR_NO_ROOT = -17` and `PATH_ERR_ESCAPES_ROOT = -18`.
+  - Add `path_is_root_relative(p)` (leading `//` only; mid-path `//` continues normal slash collapsing) and tighten `path_is_absolute(p)` to return `0` for `//...` (single leading `/` only).
+  - Update `path_normalize` / 4-arg `path_resolve` so `//...` returns `PATH_ERR_NO_ROOT` (preventing silent collapse to `/...`).
+  - Add `path_parent(abs, dst, dst_size)` (returns parent length, or `bios::ERR_EMPTY` at `"/"`, supporting in-place `abs == dst`) and `path_resolve_root(base_abs, root_abs, raw, dst, dst_size)` (resolves leading `//` against `root_abs`, returns `PATH_ERR_NO_ROOT` if `root_abs == null`, and returns `PATH_ERR_ESCAPES_ROOT` if `..` pops above `root_abs`).
 - [ ] **OAFS/DOS `ROOT` lookup wrapper & DOS integration (`dos/public/dos_util.mw`, `dos/private/`, `docs/helpfiles/paths.txt`, `docs/helpfiles/paths-api.txt`):**
   - Add a thin I/O wrapper (`dos_find_root`, `dos_resolve_path`) that only walks parent directories checking for a `ROOT` tag file when a path starts with `//` (zero extra SD reads for normal paths).
   - Wire into DOS shell/built-ins/tools so `ls //lib`, `ed //TASKS.md`, `cat //README.md`, etc. resolve `//` natively; document in `paths.txt` and `paths-api.txt`.

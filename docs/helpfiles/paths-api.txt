@@ -25,38 +25,64 @@ See `help paths` for path syntax, normalization, and resolution semantics.
   -----------------------  ------  ------------------------------------------
   ERR_OK                   0       Success (from bios_abi.h)
   ERR_INVALID_ARG          -2      NULL ptr, empty path, non-printable char,
-                                   non-absolute base_abs, or dst_size == 0
+                                   non-absolute base_abs/root_abs, or
+                                   dst_size == 0
+  ERR_EMPTY                -4      path_parent() called on "/"
   PATH_ERR_TOO_LONG        -16     Component > 47 B, or output exceeds
                                    dst_size - 1 (or PATH_MAX)
+  PATH_ERR_NO_ROOT         -17     Leading "//" with no enclosing ROOT
+  PATH_ERR_ESCAPES_ROOT    -18     ".." in a "//" path pops above root_abs
 
 
 2. FUNCTIONS
 ------------
 
+path_is_root_relative
+  Inputs:   a0 = path_cstr
+  Outputs:  a0 = 1 if path_cstr != 0 and path_cstr starts with "//", else 0
+  Notes:    Does not validate the full string.
+
 path_is_absolute
   Inputs:   a0 = path_cstr
-  Outputs:  a0 = 1 if path_cstr != 0 and path_cstr[0] == '/', else 0
+  Outputs:  a0 = 1 if path_cstr != 0 and starts with single '/' (not "//"),
+            else 0
   Notes:    Does not validate the full string.
 
 path_validate
-  Inputs:   a0 = path_cstr
-  Outputs:  a0 = ERR_OK or < 0; a1 = is_absolute (0 or 1, valid on ERR_OK)
+  Inputs:   a0 = path_cstr, a1 = out_is_abs (*u32, nullable)
+  Outputs:  a0 = ERR_OK or < 0; *out_is_abs = 1 if filesystem-absolute, else 0
   Notes:    Verifies non-null, non-empty, printable ASCII (0x20..0x7E), and
-            every component <= PATH_COMPONENT_MAX (47 B).
+            every component <= PATH_COMPONENT_MAX (47 B). Leading "//" is
+            valid with *out_is_abs = 0.
 
 path_normalize
   Inputs:   a0 = src_cstr, a1 = dst_buf, a2 = dst_size
-  Outputs:  a0 = out_len (>= 0), or ERR_INVALID_ARG / PATH_ERR_TOO_LONG
+  Outputs:  a0 = out_len (>= 0), or ERR_INVALID_ARG / PATH_ERR_TOO_LONG /
+                 PATH_ERR_NO_ROOT
   Notes:    Validates src_cstr and writes canonical normalized form into
             dst_buf (NUL-terminated). Supports src_cstr == dst_buf in place.
+            Rejects leading "//" with PATH_ERR_NO_ROOT.
+
+path_resolve_root
+  Inputs:   a0 = base_abs, a1 = root_abs (nullable), a2 = path_cstr,
+            a3 = dst_buf, a4 = dst_size
+  Outputs:  a0 = out_len (>= 0), or < 0 (ERR_INVALID_ARG, PATH_ERR_TOO_LONG,
+                 PATH_ERR_NO_ROOT, PATH_ERR_ESCAPES_ROOT)
+  Notes:    Resolves relative, filesystem-absolute, or "//" root-relative
+            path_cstr into dst_buf. Supports exact in-place aliasing with
+            dst_buf; partial overlap is unsupported.
 
 path_resolve
   Inputs:   a0 = base_abs_cstr, a1 = path_cstr, a2 = dst_buf, a3 = dst_size
-  Outputs:  a0 = out_len (>= 0), or ERR_INVALID_ARG / PATH_ERR_TOO_LONG
-  Notes:    Validates base_abs_cstr (must be absolute) and path_cstr, writes
-            normalized absolute path into dst_buf. Supports exact in-place
-            aliasing (dst_buf == base_abs_cstr and/or dst_buf == path_cstr);
-            partial overlap is unsupported.
+  Outputs:  a0 = out_len (>= 0), or < 0 (including PATH_ERR_NO_ROOT on "//")
+  Notes:    Equivalent to path_resolve_root(base_abs, NULL, path, dst, size).
+
+path_parent
+  Inputs:   a0 = abs_path, a1 = dst_buf, a2 = dst_size
+  Outputs:  a0 = parent_len (>= 1), ERR_EMPTY if abs_path normalizes to "/",
+                 or ERR_INVALID_ARG / PATH_ERR_TOO_LONG
+  Notes:    Normalizes filesystem-absolute abs_path and writes its parent
+            directory into dst_buf. Supports abs_path == dst_buf in place.
 
 path_next_component
   Inputs:   a0 = cursor_ptr, a1 = name_dst, a2 = name_dst_size

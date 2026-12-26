@@ -3,17 +3,23 @@
 // ============================================================================
 // Hardware-free `@at ?` Midway Plus path library implementing:
 //   - path_is_absolute
+//   - path_is_root_relative
 //   - path_validate
 //   - path_normalize
 //   - path_resolve
+//   - path_resolve_root
+//   - path_parent
 //   - path_next_component
 //
 // Zero global state (.data / .bss) and zero SD / OAFS dependencies.
 //
 // Aliasing guarantees:
-//   - path_normalize : supports exact in-place use (`src == dst`).
-//   - path_resolve   : supports exact in-place use (`dst == base_abs` and/or
-//                      `dst == rel_or_abs`); partial overlap is unsupported.
+//   - path_normalize    : supports exact in-place use (`src == dst`).
+//   - path_resolve      : supports exact in-place use (`dst == base_abs` and/or
+//                         `dst == rel_or_abs`); partial overlap is unsupported.
+//   - path_resolve_root : supports exact in-place use (`dst == base_abs`,
+//                         `dst == root_abs`, and/or `dst == rel_or_abs`).
+//   - path_parent       : supports exact in-place use (`abs_path == dst`).
 //
 // Reference: lib/path/include/path.h, lib/path/src/path.S,
 //            docs/helpfiles/paths.txt, docs/helpfiles/paths-api.txt
@@ -34,16 +40,33 @@ bios @import "bios.mw"
 // Path-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
 // ----------------------------------------------------------------------------
 @const PATH_ERR_TOO_LONG       = -16
+@const PATH_ERR_NO_ROOT        = -17
+@const PATH_ERR_ESCAPES_ROOT   = -18
 
 code @at ? @align 4 {
     // ========================================================================
-    // path_is_absolute(p) -> 1 if `p` starts with '/', 0 otherwise
+    // path_is_root_relative(p) -> 1 if `p` starts with "//", 0 otherwise
+    // ========================================================================
+    @fn path_is_root_relative(p: *u8) -> u32 {
+        if p == null {
+            return 0;
+        }
+        if p[0] == PATH_SEP && p[1] == PATH_SEP {
+            return 1;
+        }
+        return 0;
+    }
+
+    // ========================================================================
+    // path_is_absolute(p) -> 1 if `p` starts with a single '/', 0 otherwise
+    //
+    // Leading "//" is root-relative (not filesystem-absolute) and returns 0.
     // ========================================================================
     @fn path_is_absolute(p: *u8) -> u32 {
         if p == null {
             return 0;
         }
-        if p[0] == PATH_SEP {
+        if p[0] == PATH_SEP && p[1] != PATH_SEP {
             return 1;
         }
         return 0;
@@ -54,8 +77,8 @@ code @at ? @align 4 {
     //
     // Validates non-null, non-empty, printable ASCII (0x20..0x7E), and each
     // '/'-delimited component <= PATH_COMPONENT_MAX (47) bytes.
-    // Writes `*out_is_abs` (1 if absolute, 0 if relative or on error) when
-    // `out_is_abs != null`.
+    // Writes `*out_is_abs` (1 if filesystem-absolute, 0 if relative,
+    // root-relative, or on error) when `out_is_abs != null`.
     // ========================================================================
     @fn path_validate(p: *u8, out_is_abs: *u32) -> i32 {
         if out_is_abs != null {
@@ -65,10 +88,7 @@ code @at ? @align 4 {
             return bios::ERR_INVALID_ARG;
         }
 
-        let is_abs: u32 = 0;
-        if p[0] == PATH_SEP {
-            is_abs = 1;
-        }
+        let is_abs: u32 = path_is_absolute(p);
 
         let cur: *u8 = p;
         let comp_len: u32 = 0;
@@ -96,13 +116,16 @@ code @at ? @align 4 {
     }
 
     // ========================================================================
-    // Internal: path_norm_feed(src, dst, max_len, is_abs, cur_len, io_depth)
-    //           -> new_cur_len (>= 0) or PATH_ERR_TOO_LONG
+    // Internal: path_norm_feed(src, dst, max_len, is_abs, cur_len, io_depth,
+    //                          min_depth, forbid_underflow)
+    //           -> new_cur_len (>= 0), PATH_ERR_TOO_LONG, or PATH_ERR_ESCAPES_ROOT
     //
     // Streams components from validated `src` onto normalized output buffer
     // `dst` (without writing trailing NUL). Safe when `src == dst` because
     // the normalized output cursor never overtakes the input read cursor.
     // Updates `*io_depth` with the new poppable component depth (0 on error).
+    // When `forbid_underflow != 0`, any `..` at `depth == min_depth` fails
+    // with `PATH_ERR_ESCAPES_ROOT`.
     // ========================================================================
     @fn path_norm_feed(
         src: *u8,
@@ -110,7 +133,9 @@ code @at ? @align 4 {
         max_len: u32,
         is_abs: u32,
         cur_len: u32,
-        io_depth: *u32
+        io_depth: *u32,
+        min_depth: u32,
+        forbid_underflow: u32
     ) -> i32 {
         let p: *u8 = src;
         let len: u32 = cur_len;
@@ -140,7 +165,7 @@ code @at ? @align 4 {
 
             // Handle ".."
             if comp_len == 2 && comp[0] == '.' && comp[1] == '.' {
-                if depth != 0 {
+                if depth > min_depth {
                     // Pop last component from dst: scan back until '/' or len == 0
                     depth -= 1;
                     while len != 0 {
@@ -156,6 +181,10 @@ code @at ? @align 4 {
                         len = prev;
                     }
                     continue;
+                }
+                if forbid_underflow != 0 {
+                    *io_depth = 0;
+                    return PATH_ERR_ESCAPES_ROOT;
                 }
                 if is_abs != 0 {
                     // Absolute at root -> clamp at '/'
@@ -232,6 +261,9 @@ code @at ? @align 4 {
         if rc < 0 {
             return rc;
         }
+        if path_is_root_relative(src) != 0 {
+            return PATH_ERR_NO_ROOT;
+        }
 
         let cur_len: u32 = 0;
         if is_abs != 0 {
@@ -244,7 +276,7 @@ code @at ? @align 4 {
         }
 
         let depth: u32 = 0;
-        let new_len_i: i32 = path_norm_feed(src, dst, max_len, is_abs, cur_len, &depth);
+        let new_len_i: i32 = path_norm_feed(src, dst, max_len, is_abs, cur_len, &depth, 0, 0);
         if new_len_i < 0 {
             return new_len_i;
         }
@@ -264,21 +296,33 @@ code @at ? @align 4 {
     }
 
     // ========================================================================
-    // path_resolve(base_abs, rel_or_abs, dst, dst_size) -> out_len (>= 0) or < 0
+    // path_resolve_root(base_abs, root_abs, rel_or_abs, dst, dst_size)
+    //                   -> out_len (>= 0) or < 0
     //
-    // Resolves `rel_or_abs` (relative or absolute) against absolute `base_abs`
-    // and writes the normalized absolute path into `dst`. Supports exact
-    // in-place aliasing (`dst == base_abs` and/or `dst == rel_or_abs`);
-    // partial overlap is unsupported. For relative `rel_or_abs`, uses a
-    // 256-byte stack workspace so `dst` is untouched on error and exact-fit
-    // `dst_size` succeeds even when `base_abs` is longer than the result.
+    // Resolves `rel_or_abs` (relative, filesystem-absolute, or `//` root-
+    // relative) against `base_abs` (and `root_abs` for `//...`) and writes the
+    // normalized absolute path into `dst`.
+    //   - Leading `//`: requires non-null absolute `root_abs` (else
+    //     `PATH_ERR_NO_ROOT` / `ERR_INVALID_ARG`), resolves tail relative to
+    //     `root_abs`, and rejects `..` escapes above `root_abs` with
+    //     `PATH_ERR_ESCAPES_ROOT`.
+    //   - Single leading `/`: normalizes directly (ignores `base_abs`/`root_abs`).
+    //   - Relative: resolves against `base_abs`.
+    // Supports exact in-place aliasing with `dst`; uses a 256-byte stack
+    // scratch buffer so `dst` is untouched on error.
     // ========================================================================
-    @fn path_resolve(base_abs: *u8, rel_or_abs: *u8, dst: *u8, dst_size: u32) -> i32 {
+    @fn path_resolve_root(
+        base_abs: *u8,
+        root_abs: *u8,
+        rel_or_abs: *u8,
+        dst: *u8,
+        dst_size: u32
+    ) -> i32 {
         if dst == null || dst_size == 0 {
             return bios::ERR_INVALID_ARG;
         }
 
-        // 1. Validate base_abs (must be valid AND absolute)
+        // 1. Validate base_abs (must be valid AND filesystem-absolute)
         let base_is_abs: u32 = 0;
         let rc: i32 = path_validate(base_abs, &base_is_abs);
         if rc < 0 {
@@ -288,31 +332,64 @@ code @at ? @align 4 {
             return bios::ERR_INVALID_ARG;
         }
 
-        // 2. Validate rel_or_abs (relative or absolute)
+        // 2. Validate rel_or_abs (relative, root-relative, or absolute)
         let path_is_abs: u32 = 0;
         rc = path_validate(rel_or_abs, &path_is_abs);
         if rc < 0 {
             return rc;
         }
 
-        // 3. If rel_or_abs is absolute, ignore base_abs and normalize directly
+        // 3. Filesystem-absolute (single leading '/'): normalize directly
         if path_is_abs != 0 {
             return path_normalize(rel_or_abs, dst, dst_size);
         }
 
-        // 4. Relative path: normalize base_abs then rel_or_abs into 256 B scratch
+        // 4. Root-relative (leading "//") vs. normal relative
         let scratch: [u8; PATH_BUF_SIZE];
         scratch[0] = PATH_SEP;
-
         let depth: u32 = 0;
-        let len_i: i32 = path_norm_feed(base_abs, scratch, PATH_MAX, 1, 1, &depth);
-        if len_i < 0 {
-            return len_i;
-        }
+        let len_i: i32 = 0;
 
-        len_i = path_norm_feed(rel_or_abs, scratch, PATH_MAX, 1, bitcast(u32, len_i), &depth);
-        if len_i < 0 {
-            return len_i;
+        if path_is_root_relative(rel_or_abs) != 0 {
+            if root_abs == null {
+                return PATH_ERR_NO_ROOT;
+            }
+            let root_is_abs: u32 = 0;
+            rc = path_validate(root_abs, &root_is_abs);
+            if rc < 0 {
+                return rc;
+            }
+            if root_is_abs == 0 {
+                return bios::ERR_INVALID_ARG;
+            }
+
+            len_i = path_norm_feed(root_abs, scratch, PATH_MAX, 1, 1, &depth, 0, 0);
+            if len_i < 0 {
+                return len_i;
+            }
+            let root_depth: u32 = depth;
+            len_i = path_norm_feed(
+                rel_or_abs + 2,
+                scratch,
+                PATH_MAX,
+                1,
+                bitcast(u32, len_i),
+                &depth,
+                root_depth,
+                1
+            );
+            if len_i < 0 {
+                return len_i;
+            }
+        } else {
+            len_i = path_norm_feed(base_abs, scratch, PATH_MAX, 1, 1, &depth, 0, 0);
+            if len_i < 0 {
+                return len_i;
+            }
+            len_i = path_norm_feed(rel_or_abs, scratch, PATH_MAX, 1, bitcast(u32, len_i), &depth, 0, 0);
+            if len_i < 0 {
+                return len_i;
+            }
         }
 
         // 5. Verify final_len fits in dst_size (final_len + 1 <= dst_size)
@@ -329,6 +406,74 @@ code @at ? @align 4 {
         }
         dst[final_len] = 0;
         return bitcast(i32, final_len);
+    }
+
+    // ========================================================================
+    // path_resolve(base_abs, rel_or_abs, dst, dst_size) -> out_len (>= 0) or < 0
+    //
+    // Resolves `rel_or_abs` against `base_abs` with no enclosing `ROOT`
+    // (leading `//` returns `PATH_ERR_NO_ROOT`).
+    // ========================================================================
+    @fn path_resolve(base_abs: *u8, rel_or_abs: *u8, dst: *u8, dst_size: u32) -> i32 {
+        return path_resolve_root(base_abs, null, rel_or_abs, dst, dst_size);
+    }
+
+    // ========================================================================
+    // path_parent(abs_path, dst, dst_size) -> parent_len (>= 1) or < 0
+    //
+    // Normalizes filesystem-absolute `abs_path` and writes its parent
+    // directory into `dst`. Returns `bios::ERR_EMPTY` when `abs_path`
+    // normalizes to "/" (leaving `dst` untouched). Supports in-place aliasing
+    // (`abs_path == dst`).
+    // ========================================================================
+    @fn path_parent(abs_path: *u8, dst: *u8, dst_size: u32) -> i32 {
+        if dst == null || dst_size == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let is_abs: u32 = 0;
+        let rc: i32 = path_validate(abs_path, &is_abs);
+        if rc < 0 {
+            return rc;
+        }
+        if is_abs == 0 {
+            return bios::ERR_INVALID_ARG;
+        }
+
+        let scratch: [u8; PATH_BUF_SIZE];
+        scratch[0] = PATH_SEP;
+        let depth: u32 = 0;
+        let len_i: i32 = path_norm_feed(abs_path, scratch, PATH_MAX, 1, 1, &depth, 0, 0);
+        if len_i < 0 {
+            return len_i;
+        }
+
+        let norm_len: u32 = bitcast(u32, len_i);
+        if norm_len <= 1 {
+            return bios::ERR_EMPTY;
+        }
+
+        // Scan backward to the final '/'
+        let pos: u32 = norm_len - 1;
+        while pos > 0 && scratch[pos] != PATH_SEP {
+            pos -= 1;
+        }
+
+        let parent_len: u32 = pos;
+        if parent_len == 0 {
+            parent_len = 1;     // parent of "/foo" is "/"
+        }
+        if parent_len >= dst_size {
+            return PATH_ERR_TOO_LONG;
+        }
+
+        let i: u32 = 0;
+        while i < parent_len {
+            dst[i] = scratch[i];
+            i += 1;
+        }
+        dst[parent_len] = 0;
+        return bitcast(i32, parent_len);
     }
 
     // ========================================================================
