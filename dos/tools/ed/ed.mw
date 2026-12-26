@@ -829,7 +829,7 @@ main @at ? @align 4 {
         let cwd_buf: *u8 = bitcast(*u8, app_bss::ed_cwd_buf);
         ed_get_parent_dir(abs_path, cwd_buf);
 
-        if path::path_resolve(cwd_buf, io_buf, cwd_buf, path::PATH_BUF_SIZE) < 0 {
+        if ed_resolve_path(cwd_buf, io_buf, cwd_buf, path::PATH_BUF_SIZE) < 0 {
             set_status_msg("Invalid path");
             return -1;
         }
@@ -1386,7 +1386,7 @@ main @at ? @align 4 {
             let io_buf: *u8 = bitcast(*u8, app_bss::ed_io_buf);
             let n: u32 = ed_copy_trim_ws(arg_ptr, io_buf);
             if n > 0 {
-                if path::path_resolve(ls_dir, io_buf, ls_dir, path::PATH_BUF_SIZE) < 0 {
+                if ed_resolve_path(ls_dir, io_buf, ls_dir, path::PATH_BUF_SIZE) < 0 {
                     set_status_msg("Invalid path");
                     return 0;
                 }
