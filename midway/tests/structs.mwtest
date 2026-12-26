@@ -1,0 +1,280 @@
+# Midway Plus conformance tests: @struct layout, defaults, literals & access
+
+@TEST structs_natural_alignment_and_padding
+@LEVEL plus
+@FILE main.mw
+@struct Mixed {
+    a: u8,       // off 0, size 1
+    // 1B pad
+    b: u16,      // off 2, size 2
+    c: u32,      // off 4, size 4
+    d: u8,       // off 8, size 1
+    // 3B trailing pad -> total size 12, align 4
+}
+
+@struct Small {
+    x: u8,       // off 0
+    y: u8,       // off 1
+    // total size 2, align 1
+}
+
+@struct Outer {
+    s: Small,    // off 0, size 2
+    // 2B pad for Nested alignment 4
+    m: Mixed,    // off 4, size 12
+    tail: u16,   // off 16, size 2
+    // 2B trailing pad -> total size 20, align 4
+}
+
+img @at 0x2006_0000 {
+    @u32 @sizeof(Mixed), @alignof(Mixed)
+    @u32 @sizeof(Small), @alignof(Small)
+    @u32 @sizeof(Outer), @alignof(Outer)
+}
+@output "out.bin" img
+@EXPECT_HEX out.bin
+0C 00 00 00  04 00 00 00   // Mixed: size 12, align 4
+02 00 00 00  01 00 00 00   // Small: size 2,  align 1
+14 00 00 00  04 00 00 00   // Outer: size 20, align 4
+@END
+
+@TEST structs_static_defaults_and_partial_init
+@LEVEL plus
+@FILE main.mw
+@struct Cfg {
+    tag: u8 = 0x7A,
+    flags: u16 = 0x1234,
+    limit: u32 = 0xAABBCCDD,
+    extra: u8,
+}
+
+img @at 0x2006_0000 {
+    // Omitted initializer uses @struct defaults + zeros (and 0x00 padding)
+    @static c0: Cfg
+    // Partial struct literal overrides selected fields, keeps defaults
+    @static c1: Cfg = Cfg { flags: 0x0005, extra: 0x99, .. }
+    // Empty braces shorthand equals Cfg { .. }
+    @static c2: Cfg = Cfg {}
+}
+@output "out.bin" img
+@EXPECT_HEX out.bin
+// c0: tag=0x7A, pad=0x00, flags=0x1234, limit=0xAABBCCDD, extra=0x00, pad=00 00 00
+7A 00 34 12 DD CC BB AA 00 00 00 00
+// c1: tag=0x7A, pad=0x00, flags=0x0005, limit=0xAABBCCDD, extra=0x99, pad=00 00 00
+7A 00 05 00 DD CC BB AA 99 00 00 00
+// c2: same as c0
+7A 00 34 12 DD CC BB AA 00 00 00 00
+@END
+
+@TEST structs_self_referential_pointer_and_arrays
+@LEVEL plus
+@FILE main.mw
+@struct Node {
+    val: i32 = 0,
+    next: *Node = null,
+}
+
+app @at 0x2006_0000 {
+    @fn main() -> i32 {
+        let n2 = Node { val: 30, next: null };
+        let n1 = Node { val: 12, next: &n2 };
+        let cur: *Node = &n1;
+        let sum: i32 = 0;
+        while cur != null {
+            sum += cur.val;
+            cur = cur.next;
+        }
+        return sum;
+    }
+}
+@output "out.bin" app
+@RUN out.bin 0x2006_0000
+@EXPECT_RET 42
+@END
+
+@TEST structs_stack_literals_defaults_and_field_ops
+@LEVEL plus
+@FILE main.mw
+@struct Vec2 {
+    x: i32 = 10,
+    y: i32 = 20,
+}
+
+@struct Box {
+    origin: Vec2,
+    buf: [u8; 4],
+    start: u32 = 3,   // 'start', 'end', 'size' are legal field names
+    end: u32 = 7,
+    size: u32 = 4,
+}
+
+app @at 0x2006_0000 {
+    @fn main() -> i32 {
+        let b = Box {};
+        b.buf[0] = 5;
+        b.buf[3] = 6;
+        // origin.x=10 + origin.y=20 + (7-3+4=8) + (5+6=11) = 49
+        let r1: i32 = sum_box(&b);
+        // Uninitialized stack struct written field-by-field
+        let v: Vec2;
+        v.x = 100;
+        v.y = -49;
+        return r1 + v.x + v.y;
+    }
+
+    @fn sum_box(b: *Box) -> i32 {
+        let d: i32 = bitcast(i32, b.end - b.start + b.size);
+        let arr_sum: i32 = bitcast(i32, zext(u32, b.buf[0]) + zext(u32, b.buf[3]));
+        return b.origin.x + b.origin.y + d + arr_sum;
+    }
+}
+@output "out.bin" app
+@RUN out.bin 0x2006_0000
+@EXPECT_RET 100
+@END
+
+@TEST structs_pointer_arithmetic_scaling
+@LEVEL plus
+@FILE main.mw
+@struct Pair {
+    k: u16,
+    v: u32,
+}  // size 8
+
+app @at 0x2006_0000 {
+    @fn main() -> i32 {
+        let items: [Pair; 4];
+        for let i: u32 = 0; i < 4; i += 1 {
+            items[i].k = trunc(u16, i + 1);
+            items[i].v = (i + 1) * 10;
+        }
+        let p: *Pair = &items[0];
+        let p3: *Pair = p + 3;
+        let diff: i32 = p3 - p;   // 3 elements, not 24 bytes
+        p += 2;
+        let total: u32 = zext(u32, p.k) + p.v + p3.v;  // 3 + 30 + 40 = 73
+        return bitcast(i32, total) + diff;             // 76
+    }
+}
+@output "out.bin" app
+@RUN out.bin 0x2006_0000
+@EXPECT_RET 76
+@END
+
+@TEST structs_offsetof_outer_and_nested
+@LEVEL plus
+@FILE main.mw
+@struct Mixed {
+    a: u8,       // off 0
+    b: u16,      // off 2
+    c: u32,      // off 4
+    d: u8,       // off 8
+}
+
+@struct Small {
+    x: u8,       // off 0
+    y: u8,       // off 1
+}
+
+@struct Outer {
+    s: Small,    // off 0
+    m: Mixed,    // off 4
+    tail: u16,   // off 16
+}
+
+@type OuterAlias = Outer
+
+ns {
+    @struct Inner {
+        a: u8,   // off 0
+        b: u32,  // off 4
+    }
+}
+
+@const OFF_M_C = @offsetof(Outer, m.c)
+@assert OFF_M_C == 8
+
+img @at 0x2006_0000 {
+    @u32 @offsetof(Mixed, a), @offsetof(Mixed, b), @offsetof(Mixed, c), @offsetof(Mixed, d)
+    @u32 @offsetof(Outer, s.x), @offsetof(Outer, s.y), @offsetof(Outer, m.c), @offsetof(Outer, tail)
+    @u32 @offsetof(OuterAlias, m.d), @offsetof(ns::Inner, b)
+}
+@output "out.bin" img
+@EXPECT_HEX out.bin
+00 00 00 00  02 00 00 00  04 00 00 00  08 00 00 00
+00 00 00 00  01 00 00 00  08 00 00 00  10 00 00 00
+0C 00 00 00  04 00 00 00
+@END
+
+@TEST structs_offsetof_asm_and_fn
+@LEVEL plus
+@FILE main.mw
+@struct Inner {
+    tag: u8,     // off 0
+    val: u32,    // off 4
+}
+
+@struct Outer {
+    head: u16,   // off 0
+    in: Inner,   // off 4
+    tail: u16,   // off 12
+}
+
+@type OuterAlias = Outer
+
+app @at 0x2006_0000 {
+    @fn main() -> i32 {
+        let o = Outer {
+            head: 1,
+            in: Inner { tag: 2, val: 30 },
+            tail: 7,
+        };
+        let sum: u32 = read_fields(&o);                 // 37
+        const OFF_VAL: u32 = offsetof(Outer, in.val);   // 8
+        const OFF_TAIL: u32 = offsetof(OuterAlias, tail); // 12
+        let extra: u32 = 0;
+        match OFF_VAL {
+            offsetof(Outer, in.val) => { extra = OFF_TAIL; }
+            _ => { extra = 0; }
+        }
+        return bitcast(i32, sum + OFF_VAL + extra);     // 37 + 8 + 12 = 57
+    }
+
+    @asm_fn read_fields(p: *Outer) -> u32 {
+        lw   t0, @offsetof(Outer, in.val)(a0)
+        lhu  t1, @offsetof(OuterAlias, tail)(a0)
+        add  a0, t0, t1
+        ret
+    }
+}
+@output "out.bin" app
+@RUN out.bin 0x2006_0000
+@EXPECT_RET 57
+@END
+
+@TEST structs_pinned_ptr_compound_assign
+@LEVEL plus
+@FILE main.mw
+@struct Buf {
+    val: u32,
+    arr: [u8; 4],
+}
+
+app @at 0x2006_0000 {
+    @fn main() -> i32 {
+        let b = Buf { val: 0x35, .. };
+        let p: *Buf = &b;
+        mutate(p);
+        p.val += zext(u32, p.arr[2]);
+        return bitcast(i32, b.val);   // (0x35 ^ 0x10) + 7 = 0x25 + 7 = 37 + 7 = 44
+    }
+
+    @fn mutate(p: *Buf) {
+        p.val ^= 0x10;
+        p.arr[2] = 7;
+    }
+}
+@output "out.bin" app
+@RUN out.bin 0x2006_0000
+@EXPECT_RET 44
+@END
