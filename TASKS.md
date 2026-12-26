@@ -250,11 +250,14 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 ---
 
-## ITTY_SUCCESSOR: Statically Typed, Garbage-Collected Language (Future)
+## LAGOON: Statically Typed, Garbage-Collected Language (Future)
 
-Long-term successor to dynamic `itty` (living in its own downstream repo): a memory-safe, garbage-collected high-level language with Midway-Plus-style static types, targeting Oasis32 via Midway Core (`.core.mw` -> `mwa`).
+Long-term successor to dynamic `itty` (living in its own downstream repo): **Lagoon** (`.lg` entry points / `.lgi` importable modules), a memory-safe, garbage-collected high-level language with Midway-Plus-style static types, targeting Oasis32 via Midway Core (`.core.mw` -> `mwa`). Applies Midway's ergonomics and self-describing build model with a focus on **memory safety** rather than memory-intimacy (closest relatives: Go / Oberon).
 
 ### Core Design
+- **Self-describing & Midway-aligned file conventions:**
+  - `.lg` entry points / `.lgi` importable modules, hermetic modules (with defined initialization semantics since Lagoon is side-effectful), and strict local vs. library path resolution.
+  - Respects the same `SOURCEROOT` sentinel and parallel `build/` directory conventions as Midway, avoiding external build-system scaffolding.
 - **Unboxed value types (zero tag bits):** Full-width fixed-size primitives (`u8`/`i8`, `u16`/`i16`, `u32`/`i32`, `bool`) and value structs stored inline on the stack or in structs/arrays — eliminating Itty's 31-bit tagged-integer hack.
 - **GC-managed reference types (heap, bounds-checked):** Strings, growable slices/arrays (`[T]`), and heap-allocated objects (`ref struct` / `class`) for recursive data structures.
 - **Exact (precise) GC without pointer tagging:**
