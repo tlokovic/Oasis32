@@ -45,7 +45,7 @@ Oasis32/
 ### Tasks
 - [ ] **Import `midway` into `Oasis32/midway/` via one-time `git subtree add`:**
   - Ensure both `Oasis32` and `../midway` working trees are clean, then run `git subtree add --prefix=midway ../midway main` in `Oasis32` (pulls full `midway` commit history directly into `Oasis32` under `midway/` with no submodule link; afterward `midway/` is ordinary tracked files in GitHub Desktop).
-  - Merge `midway/TASKS.md` sections into `Oasis32/TASKS.md` (or keep `midway/TASKS.md` linked from `Oasis32/TASKS.md` & `AGENTS.md`).
+  - Merge `midway/TASKS.md` sections into `Oasis32/TASKS.md`.
   - Update `cmake/midway.cmake`, `tools/`, and `AGENTS.md` to reference `midway/` in-repo rather than sibling `../midway`.
   - Ask user to push via GitHub Desktop and verify builds/tests pass, then delete the standalone `midway` GitHub repo (all commit history is now preserved inside `Oasis32`).
 
