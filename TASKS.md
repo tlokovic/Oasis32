@@ -8,6 +8,8 @@ close second, runtime third, and code reuse a distant fourth.
 
 **Completed-item hygiene:** Keep `[x]` items only while actively working on related subsystems or when they provide useful ramp-up context for upcoming tasks. Prune them once they stop adding orientation value—completed items burn context, go stale quickly, and obscure where we're heading.
 
+**Legacy `gas`/`ld` freeze:** Do not port new features or behavior changes back to the legacy `gas`/`ld` (`.S`/`.ld.S`) implementations—the Midway versions are now authoritative and intentionally allowed to diverge. Keep the legacy targets building as a read-only reference until `RETIRE_GAS_LD` deletes them.
+
 *(For completed test-suite architecture and conventions, see `boot_images/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
 
 ## BUGS: Known & Latent Bugs
