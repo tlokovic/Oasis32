@@ -30,6 +30,7 @@ du         @import "//lib/dos/dos_util.mw"
 dku        @import "//dos/private/dos_kernel_util.mw"
 stk        @import "//lib/stack.mw"
 heap       @import "//lib/heap.mw"
+bufio      @import "//lib/bufio.mw"
 er_parse   @import "//dos/tools/er/er_parse.mw"
 ed_state   @import "//dos/tools/ed/ed_state.mw"
 ed_view    @import "//dos/tools/ed/ed_view.mw"
@@ -55,6 +56,7 @@ t_du       @import "//lib/dos/dos_util_test.mw"
 t_dku      @import "//dos/private/dos_kernel_util_test.mw"
 t_stack    @import "//lib/stack_test.mw"
 t_heap     @import "//lib/heap_test.mw"
+t_bufio    @import "//lib/bufio_test.mw"
 t_er_parse @import "//dos/tools/er/er_parse_test.mw"
 t_ed_state @import "//dos/tools/ed/ed_state_test.mw"
 t_ed_view  @import "//dos/tools/ed/ed_view_test.mw"
@@ -92,6 +94,7 @@ main @at ? @align 4 {
     failed |= sink::test_sink_dos_run(bitcast(*void, t_dku::run));
     failed |= sink::test_sink_dos_run(bitcast(*void, t_stack::run));
     failed |= sink::test_sink_dos_run(bitcast(*void, t_heap::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_bufio::run));
     failed |= sink::test_sink_dos_run(bitcast(*void, t_er_parse::run));
     failed |= sink::test_sink_dos_run(bitcast(*void, t_ed_state::run));
     failed |= sink::test_sink_dos_run(bitcast(*void, t_ed_view::run));
@@ -104,7 +107,7 @@ main @at ? @align 4 {
       sink::test_sink_puts("=== unit_tests: FAILURE ===\n");
       return 1;
     }
-    sink::test_sink_puts("=== unit_tests: ALL 23 TIER-1 SUITES PASSED ===\n");
+    sink::test_sink_puts("=== unit_tests: ALL 24 TIER-1 SUITES PASSED ===\n");
     return 0;
   }
 }
@@ -132,6 +135,7 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place dku::code
     @place stk::code
     @place heap::code
+    @place bufio::code
     @place er_parse::code
     @place ed_state::code
     @place ed_view::code
@@ -155,6 +159,7 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place t_dku::code
     @place t_stack::code
     @place t_heap::code
+    @place t_bufio::code
     @place t_er_parse::code
     @place t_ed_state::code
     @place t_ed_view::code
@@ -184,6 +189,7 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place t_dku::bss
     @place t_stack::bss
     @place t_heap::bss
+    @place t_bufio::bss
     @place t_er_parse::bss
     @place t_ed_state::bss
     @place t_ed_view::bss

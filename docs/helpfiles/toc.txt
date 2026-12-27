@@ -47,6 +47,7 @@ FORMATS, PROTOCOLS & LIBRARIES
   `help rand-api`        lib/rand RISC-V pseudorandom number generator API
   `help stack-api`       lib/stack RISC-V opt-in stack bounds checking API
   `help heap-api`        lib/heap RISC-V K&R coalescing heap allocator API
+  `help bufio-api`       lib/bufio RISC-V buffered streaming I/O API
   `help font-format`     Custom .ofont binary format and lib/font API
   `help gfp-format`      GolfPaint .gfp v1 course binary format
   `help cp437`           ASCII and default CP437 character set table

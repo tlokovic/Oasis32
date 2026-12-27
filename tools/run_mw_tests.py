@@ -137,6 +137,11 @@ SUITES: tuple[SuiteSpec, ...] = (
         dep_bss=("lib/stack.mw", "lib/heap.mw"),
     ),
     SuiteSpec(
+        name="bufio",
+        test_file="lib/bufio_test.mw",
+        deps=("lib/bufio.mw",),
+    ),
+    SuiteSpec(
         name="er_parse",
         test_file="dos/tools/er/er_parse_test.mw",
         deps=("lib/strings.mw", "dos/tools/er/er_parse.mw"),

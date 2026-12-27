@@ -1,0 +1,115 @@
+BUFIO-API (`lib/bufio.mw` Buffered Streaming I/O Library)
+=========================================================
+
+Library: lib/bufio.mw (pure Midway Plus/Core, zero global state/BSS, zero
+BIOS/DOS ecalls).
+
+`lib/bufio` provides caller-buffered streaming input (`BufReader`) and
+output (`BufWriter`) over pluggable I/O callbacks or direct RAM buffers.
+The callback signatures match `oafs_file_read` and `oafs_file_write`
+(`help oafs-api`) directly with zero adapter wrapper on Oasis32, while
+`reader_init_mem` and `writer_init_mem` enable zero-callback RAM streaming
+for Tier-1 unit tests.
+
+
+1. TYPES AND CONSTANTS
+----------------------
+
+  @const BUFIO_EOF      = -1   End-of-stream (peek, getc, read_line)
+  @const BUFIO_ERR_FULL = -7   Memory writer full or read_line overflow
+
+  @type ReadFn  = fn(*void, *u8, u32) -> i32
+  @type WriteFn = fn(*void, *u8, u32) -> i32
+
+  @struct BufReader (32 bytes, align 4):
+    read_fn: ReadFn    null for RAM-slice reading
+    ctx:     *void     opaque context passed as arg 0 to read_fn
+    buf:     *u8       caller-supplied buffer
+    cap:     u32       buffer capacity in bytes
+    pos:     u32       current read cursor in buf
+    len:     u32       valid bytes currently in buf
+    err:     i32       sticky I/O error (< 0), 0 = OK
+    eof:     bool      true once underlying stream reached EOF
+
+  @struct BufWriter (28 bytes, align 4):
+    write_fn: WriteFn  null for direct RAM-buffer writing
+    ctx:      *void    opaque context passed as arg 0 to write_fn
+    buf:      *u8      caller-supplied buffer
+    cap:      u32      buffer capacity in bytes
+    len:      u32      buffered bytes awaiting flush (or written in mem mode)
+    err:      i32      sticky error (< 0), 0 = OK
+    total:    u32      total bytes accepted
+
+Standard BIOS error codes (`ERR_OK`, `ERR_INVALID_ARG`, `ERR_IO`) come from
+`lib/bios/bios.mw` (`help bios`).
+
+
+2. READER FUNCTIONS
+-------------------
+
+  reader_init(r: *BufReader, read_fn: ReadFn, ctx: *void,
+              buf: *u8, cap: u32) -> i32
+    Initializes a callback-backed buffered reader. Rejects null r/read_fn/buf
+    or cap == 0 with ERR_INVALID_ARG.
+
+  reader_init_mem(r: *BufReader, data: *u8, len: u32) -> i32
+    Initializes a zero-callback reader directly over [data, data + len).
+    len == 0 is permitted even with data == null.
+
+  peek(r: *BufReader) -> i32
+    Returns the next byte (0..255) without consuming it, BUFIO_EOF (-1) at
+    EOF, or a negative error code (sticky in r.err).
+
+  getc(r: *BufReader) -> i32
+    Consumes and returns the next byte (0..255), BUFIO_EOF (-1) at EOF, or
+    a negative error code (sticky in r.err).
+
+  read(r: *BufReader, dst: *u8, len: u32) -> i32
+    Reads up to len bytes into dst. Returns bytes read (>= 0; 0 at EOF).
+    If an underlying read error occurs after some bytes were already copied,
+    returns the partial count first and reports sticky r.err on the next
+    call.
+
+  read_line(r: *BufReader, dst: *u8, cap: u32) -> i32
+    Reads one line up to '\n' (stripping trailing '\n' and optional '\r\n'),
+    NUL-terminating dst. Returns line length (>= 0), BUFIO_EOF (-1) if at
+    EOF with 0 bytes read, BUFIO_ERR_FULL (-7) if the line exceeds cap - 1
+    (writing a NUL-terminated prefix), or a negative I/O error.
+
+
+3. WRITER FUNCTIONS
+-------------------
+
+  writer_init(w: *BufWriter, write_fn: WriteFn, ctx: *void,
+              buf: *u8, cap: u32) -> i32
+    Initializes a callback-backed buffered writer. Rejects null w/write_fn/
+    buf or cap == 0 with ERR_INVALID_ARG.
+
+  writer_init_mem(w: *BufWriter, dst: *u8, cap: u32) -> i32
+    Initializes a direct RAM-buffer writer over [dst, dst + cap). Overflow
+    sets sticky w.err = BUFIO_ERR_FULL.
+
+  flush(w: *BufWriter) -> i32
+    Drains all buffered bytes to write_fn (looping across short writes).
+    A 0-byte or negative return from write_fn sets sticky w.err (ERR_IO for
+    a stalled 0-byte write). No-op (ERR_OK) for RAM writers.
+
+  putc(w: *BufWriter, ch: u8) -> i32
+    Buffers one byte, flushing automatically when full.
+
+  write(w: *BufWriter, src: *u8, len: u32) -> i32
+    Writes len bytes from src, flushing across chunks as needed.
+
+  puts(w: *BufWriter, s: *u8) -> i32
+    Writes a NUL-terminated string.
+
+  put_u32(w: *BufWriter, v: u32) -> i32
+  put_i32(w: *BufWriter, v: i32) -> i32
+  put_hex(w: *BufWriter, v: u32) -> i32
+    Format unsigned decimal, signed decimal (including -2147483648), or
+    uppercase hexadecimal (minimal digits, no "0x" prefix) into w.
+
+
+SEE ALSO
+--------
+  `help oafs-api`, `help bios`, `help toc`

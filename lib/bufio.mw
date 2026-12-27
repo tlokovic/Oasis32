@@ -1,0 +1,418 @@
+// ============================================================================
+// Oasis32 Buffered Streaming I/O Library (`lib/bufio.mw`)
+// ============================================================================
+// Hardware-free, zero-BSS buffered reader (`BufReader`) and writer
+// (`BufWriter`) over caller-supplied buffers and pluggable I/O callbacks.
+//
+// Callback signatures match `oafs::oafs_file_read` and `oafs::oafs_file_write`
+// directly (`fn(*void, *u8, u32) -> i32`) with zero adapter overhead on
+// Oasis32, while `*_init_mem` provides zero-callback RAM streaming for Tier-1
+// unit tests.
+//
+// Reference: docs/helpfiles/bufio-api.txt
+// ============================================================================
+
+bios @import "./bios/bios.mw"
+
+@const BUFIO_EOF      = -1
+@const BUFIO_ERR_FULL = -7
+
+// Underlying stream callbacks (match oafs_file_read / oafs_file_write).
+@type ReadFn  = fn(*void, *u8, u32) -> i32
+@type WriteFn = fn(*void, *u8, u32) -> i32
+
+@struct BufReader {
+  read_fn: ReadFn,   // null for direct RAM-slice reading
+  ctx:     *void,
+  buf:     *u8,
+  cap:     u32,
+  pos:     u32,
+  len:     u32,
+  err:     i32,      // sticky error (< 0), 0 = OK
+  eof:     bool,
+}
+
+@struct BufWriter {
+  write_fn: WriteFn, // null for direct RAM-buffer writing
+  ctx:      *void,
+  buf:      *u8,
+  cap:      u32,
+  len:      u32,
+  err:      i32,     // sticky error (< 0), 0 = OK
+  total:    u32,     // total bytes accepted
+}
+
+@assert sizeof(BufReader) == 32, "BufReader must be 32 bytes"
+@assert sizeof(BufWriter) == 28, "BufWriter must be 28 bytes"
+
+code @at ? @align 4 {
+
+  // --------------------------------------------------------------------------
+  // BufReader
+  // --------------------------------------------------------------------------
+
+  @fn reader_init(r: *BufReader, read_fn: ReadFn, ctx: *void, buf: *u8, cap: u32) -> i32 {
+    if r == null || read_fn == null || buf == null || cap == 0 {
+      return bios::ERR_INVALID_ARG;
+    }
+    r.read_fn = read_fn;
+    r.ctx = ctx;
+    r.buf = buf;
+    r.cap = cap;
+    r.pos = 0;
+    r.len = 0;
+    r.err = 0;
+    r.eof = false;
+    return bios::ERR_OK;
+  }
+
+  @fn reader_init_mem(r: *BufReader, data: *u8, len: u32) -> i32 {
+    if r == null || (len > 0 && data == null) {
+      return bios::ERR_INVALID_ARG;
+    }
+    r.read_fn = null;
+    r.ctx = null;
+    r.buf = data;
+    r.cap = len;
+    r.pos = 0;
+    r.len = len;
+    r.err = 0;
+    r.eof = (len == 0);
+    return bios::ERR_OK;
+  }
+
+  @fn _refill(r: *BufReader) -> i32 {
+    if r.err < 0 {
+      return r.err;
+    }
+    if r.eof {
+      return 0;
+    }
+    if r.read_fn == null {
+      r.eof = true;
+      return 0;
+    }
+    let fn_ptr: ReadFn = r.read_fn;
+    let n: i32 = fn_ptr(r.ctx, r.buf, r.cap);
+    if n < 0 {
+      r.err = n;
+      return n;
+    }
+    if n == 0 {
+      r.eof = true;
+      return 0;
+    }
+    let un: u32 = bitcast(u32, n);
+    if un > r.cap {
+      r.err = bios::ERR_IO;
+      return bios::ERR_IO;
+    }
+    r.pos = 0;
+    r.len = un;
+    return n;
+  }
+
+  @fn peek(r: *BufReader) -> i32 {
+    if r == null {
+      return bios::ERR_INVALID_ARG;
+    }
+    if r.pos < r.len {
+      return zext(i32, r.buf[r.pos]);
+    }
+    let n: i32 = _refill(r);
+    if n < 0 {
+      return n;
+    }
+    if n == 0 {
+      return BUFIO_EOF;
+    }
+    return zext(i32, r.buf[0]);
+  }
+
+  @fn getc(r: *BufReader) -> i32 {
+    if r == null {
+      return bios::ERR_INVALID_ARG;
+    }
+    if r.pos < r.len {
+      let ch: u8 = r.buf[r.pos];
+      r.pos += 1;
+      return zext(i32, ch);
+    }
+    let n: i32 = _refill(r);
+    if n < 0 {
+      return n;
+    }
+    if n == 0 {
+      return BUFIO_EOF;
+    }
+    let ch: u8 = r.buf[0];
+    r.pos = 1;
+    return zext(i32, ch);
+  }
+
+  @fn read(r: *BufReader, dst: *u8, len: u32) -> i32 {
+    if r == null || (len > 0 && dst == null) {
+      return bios::ERR_INVALID_ARG;
+    }
+    if len == 0 {
+      return 0;
+    }
+    let done: u32 = 0;
+    while done < len {
+      let avail: u32 = r.len - r.pos;
+      if avail == 0 {
+        let n: i32 = _refill(r);
+        if n < 0 {
+          if done > 0 {
+            return bitcast(i32, done);
+          }
+          return n;
+        }
+        if n == 0 {
+          break;
+        }
+        avail = r.len - r.pos;
+      }
+      let want: u32 = len - done;
+      let chunk: u32 = avail;
+      if want < chunk {
+        chunk = want;
+      }
+      let i: u32 = 0;
+      let src: *u8 = r.buf + r.pos;
+      let out: *u8 = dst + done;
+      while i < chunk {
+        out[i] = src[i];
+        i += 1;
+      }
+      r.pos += chunk;
+      done += chunk;
+    }
+    return bitcast(i32, done);
+  }
+
+  @fn read_line(r: *BufReader, dst: *u8, cap: u32) -> i32 {
+    if r == null || dst == null || cap == 0 {
+      return bios::ERR_INVALID_ARG;
+    }
+    let n: u32 = 0;
+    let limit: u32 = cap - 1;
+    loop {
+      let c: i32 = getc(r);
+      if c == BUFIO_EOF {
+        dst[n] = 0;
+        if n == 0 {
+          return BUFIO_EOF;
+        }
+        return bitcast(i32, n);
+      }
+      if c < 0 {
+        dst[0] = 0;
+        return c;
+      }
+      if c == '\n' {
+        if n > 0 && dst[n - 1] == '\r' {
+          n -= 1;
+        }
+        dst[n] = 0;
+        return bitcast(i32, n);
+      }
+      if n >= limit {
+        dst[limit] = 0;
+        return BUFIO_ERR_FULL;
+      }
+      dst[n] = trunc(u8, bitcast(u32, c));
+      n += 1;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // BufWriter
+  // --------------------------------------------------------------------------
+
+  @fn writer_init(w: *BufWriter, write_fn: WriteFn, ctx: *void, buf: *u8, cap: u32) -> i32 {
+    if w == null || write_fn == null || buf == null || cap == 0 {
+      return bios::ERR_INVALID_ARG;
+    }
+    w.write_fn = write_fn;
+    w.ctx = ctx;
+    w.buf = buf;
+    w.cap = cap;
+    w.len = 0;
+    w.err = 0;
+    w.total = 0;
+    return bios::ERR_OK;
+  }
+
+  @fn writer_init_mem(w: *BufWriter, dst: *u8, cap: u32) -> i32 {
+    if w == null || (cap > 0 && dst == null) {
+      return bios::ERR_INVALID_ARG;
+    }
+    w.write_fn = null;
+    w.ctx = null;
+    w.buf = dst;
+    w.cap = cap;
+    w.len = 0;
+    w.err = 0;
+    w.total = 0;
+    return bios::ERR_OK;
+  }
+
+  @fn flush(w: *BufWriter) -> i32 {
+    if w == null {
+      return bios::ERR_INVALID_ARG;
+    }
+    if w.err < 0 {
+      return w.err;
+    }
+    if w.write_fn == null || w.len == 0 {
+      return bios::ERR_OK;
+    }
+    let fn_ptr: WriteFn = w.write_fn;
+    let off: u32 = 0;
+    while off < w.len {
+      let rem: u32 = w.len - off;
+      let n: i32 = fn_ptr(w.ctx, w.buf + off, rem);
+      if n < 0 {
+        w.err = n;
+        return n;
+      }
+      if n == 0 {
+        w.err = bios::ERR_IO;
+        return bios::ERR_IO;
+      }
+      let un: u32 = bitcast(u32, n);
+      if un > rem {
+        w.err = bios::ERR_IO;
+        return bios::ERR_IO;
+      }
+      off += un;
+    }
+    w.len = 0;
+    return bios::ERR_OK;
+  }
+
+  @fn putc(w: *BufWriter, ch: u8) -> i32 {
+    if w == null {
+      return bios::ERR_INVALID_ARG;
+    }
+    if w.err < 0 {
+      return w.err;
+    }
+    if w.len >= w.cap {
+      if w.write_fn == null {
+        w.err = BUFIO_ERR_FULL;
+        return BUFIO_ERR_FULL;
+      }
+      let rc: i32 = flush(w);
+      if rc < 0 {
+        return rc;
+      }
+    }
+    w.buf[w.len] = ch;
+    w.len += 1;
+    w.total += 1;
+    return bios::ERR_OK;
+  }
+
+  @fn write(w: *BufWriter, src: *u8, len: u32) -> i32 {
+    if w == null || (len > 0 && src == null) {
+      return bios::ERR_INVALID_ARG;
+    }
+    if w.err < 0 {
+      return w.err;
+    }
+    let done: u32 = 0;
+    while done < len {
+      if w.len >= w.cap {
+        if w.write_fn == null {
+          w.err = BUFIO_ERR_FULL;
+          return BUFIO_ERR_FULL;
+        }
+        let rc: i32 = flush(w);
+        if rc < 0 {
+          return rc;
+        }
+      }
+      let space: u32 = w.cap - w.len;
+      let rem: u32 = len - done;
+      let chunk: u32 = space;
+      if rem < chunk {
+        chunk = rem;
+      }
+      let i: u32 = 0;
+      let dst: *u8 = w.buf + w.len;
+      let inp: *u8 = src + done;
+      while i < chunk {
+        dst[i] = inp[i];
+        i += 1;
+      }
+      w.len += chunk;
+      w.total += chunk;
+      done += chunk;
+    }
+    return bios::ERR_OK;
+  }
+
+  @fn puts(w: *BufWriter, s: *u8) -> i32 {
+    if w == null || s == null {
+      return bios::ERR_INVALID_ARG;
+    }
+    let n: u32 = 0;
+    while s[n] != 0 {
+      n += 1;
+    }
+    return write(w, s, n);
+  }
+
+  @fn put_u32(w: *BufWriter, v: u32) -> i32 {
+    let tmp: [u8; 12];
+    let pos: u32 = 12;
+    if v == 0 {
+      return putc(w, '0');
+    }
+    let cur: u32 = v;
+    while cur > 0 {
+      pos -= 1;
+      let digit: u32 = cur % 10;
+      tmp[pos] = trunc(u8, digit + 48);
+      cur = cur / 10;
+    }
+    return write(w, &tmp[pos], 12 - pos);
+  }
+
+  @fn put_i32(w: *BufWriter, v: i32) -> i32 {
+    if v < 0 {
+      let rc: i32 = putc(w, '-');
+      if rc < 0 {
+        return rc;
+      }
+      // Two's-complement negation in u32 handles INT32_MIN (-2147483648) safely.
+      let mag: u32 = 0 - bitcast(u32, v);
+      return put_u32(w, mag);
+    }
+    return put_u32(w, bitcast(u32, v));
+  }
+
+  @fn put_hex(w: *BufWriter, v: u32) -> i32 {
+    let tmp: [u8; 8];
+    let pos: u32 = 8;
+    if v == 0 {
+      return putc(w, '0');
+    }
+    let cur: u32 = v;
+    while cur > 0 {
+      pos -= 1;
+      let nib: u32 = cur & 15;
+      if nib < 10 {
+        tmp[pos] = trunc(u8, nib + 48);
+      } else {
+        tmp[pos] = trunc(u8, (nib - 10) + 65);
+      }
+      cur = cur >> 4;
+    }
+    return write(w, &tmp[pos], 8 - pos);
+  }
+}
+
+@use code::*

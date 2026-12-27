@@ -1,0 +1,253 @@
+// ============================================================================
+// Oasis32 Buffered Streaming I/O (`lib/bufio.mw`) — Tier 1 Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`test_suite.obt` / `unit_tests.oex`).
+//
+// Test coverage:
+//   1. Argument validation (null pointers, zero cap)
+//   2. BufReader RAM-slice mode (`reader_init_mem`): empty, peek, getc, read,
+//      read_line (LF, CRLF, trailing line without LF, empty line, overflow)
+//   3. BufReader callback mode (`reader_init`): tiny 4-byte buffer with
+//      short-read mock (max 3 B/call), multi-refill read, error propagation
+//      with sticky `err` and buffered-byte preservation
+//   4. BufWriter RAM-buffer mode (`writer_init_mem`): putc, write, puts,
+//      put_u32, put_i32 (including INT32_MIN), put_hex, overflow -> sticky
+//      BUFIO_ERR_FULL
+//   5. BufWriter callback mode (`writer_init`): tiny 5-byte buffer with
+//      short-write mock (max 2 B/call), flush, large write > cap, sticky error
+//      on negative return and on 0-byte stalled write
+// ============================================================================
+
+bios  @import "./bios/bios.mw"
+bufio @import "./bufio.mw"
+th    @import "./test_harness/test_harness.mw"
+
+@struct MockStream {
+  data:      *u8,
+  len:       u32,
+  pos:       u32,
+  cap:       u32,
+  max_chunk: u32,
+  calls:     u32,
+  fail_at:   u32,   // 0 = never fail; else 1-based call index to fail
+  fail_code: i32,
+}
+
+bss @at ? @align 4 {
+  @static rbuf:     [u8; 8]
+  @static wbuf:     [u8; 8]
+  @static out_sink: [u8; 64]
+  @static line_buf: [u8; 32]
+}
+
+code @at ? @align 4 {
+  @fn mock_read(ctx: *void, dst: *u8, len: u32) -> i32 {
+    let s: *MockStream = bitcast(*MockStream, ctx);
+    s.calls += 1;
+    if s.fail_at != 0 && s.calls >= s.fail_at {
+      return s.fail_code;
+    }
+    if s.pos >= s.len {
+      return 0;
+    }
+    let rem: u32 = s.len - s.pos;
+    let n: u32 = len;
+    if rem < n {
+      n = rem;
+    }
+    if s.max_chunk > 0 && s.max_chunk < n {
+      n = s.max_chunk;
+    }
+    let i: u32 = 0;
+    while i < n {
+      dst[i] = s.data[s.pos + i];
+      i += 1;
+    }
+    s.pos += n;
+    return bitcast(i32, n);
+  }
+
+  @fn mock_write(ctx: *void, src: *u8, len: u32) -> i32 {
+    let s: *MockStream = bitcast(*MockStream, ctx);
+    s.calls += 1;
+    if s.fail_at != 0 && s.calls >= s.fail_at {
+      return s.fail_code;
+    }
+    let space: u32 = s.cap - s.len;
+    let n: u32 = len;
+    if space < n {
+      n = space;
+    }
+    if s.max_chunk > 0 && s.max_chunk < n {
+      n = s.max_chunk;
+    }
+    let i: u32 = 0;
+    while i < n {
+      s.data[s.len + i] = src[i];
+      i += 1;
+    }
+    s.len += n;
+    return bitcast(i32, n);
+  }
+
+  @fn _assert_bytes_eq(got: *u8, expected: *u8, len: u32, tag: *u8) {
+    let i: u32 = 0;
+    while i < len {
+      th::assert_eq_u32(zext(u32, got[i]), zext(u32, expected[i]), tag);
+      i += 1;
+    }
+  }
+
+  @fn run() {
+    let r: bufio::BufReader;
+    let w: bufio::BufWriter;
+
+    // --------------------------------------------------------------------
+    // 1. Argument validation
+    // --------------------------------------------------------------------
+    th::assert_eq_i32(bufio::reader_init(null, mock_read, null, &bss::rbuf[0], 4), bios::ERR_INVALID_ARG, "r_init_null_r");
+    th::assert_eq_i32(bufio::reader_init(&r, null, null, &bss::rbuf[0], 4), bios::ERR_INVALID_ARG, "r_init_null_fn");
+    th::assert_eq_i32(bufio::reader_init(&r, mock_read, null, null, 4), bios::ERR_INVALID_ARG, "r_init_null_buf");
+    th::assert_eq_i32(bufio::reader_init(&r, mock_read, null, &bss::rbuf[0], 0), bios::ERR_INVALID_ARG, "r_init_zero_cap");
+    th::assert_eq_i32(bufio::reader_init_mem(null, &bss::rbuf[0], 4), bios::ERR_INVALID_ARG, "rmem_null_r");
+    th::assert_eq_i32(bufio::reader_init_mem(&r, null, 4), bios::ERR_INVALID_ARG, "rmem_null_data");
+
+    th::assert_eq_i32(bufio::writer_init(null, mock_write, null, &bss::wbuf[0], 4), bios::ERR_INVALID_ARG, "w_init_null_w");
+    th::assert_eq_i32(bufio::writer_init(&w, null, null, &bss::wbuf[0], 4), bios::ERR_INVALID_ARG, "w_init_null_fn");
+    th::assert_eq_i32(bufio::writer_init(&w, mock_write, null, null, 4), bios::ERR_INVALID_ARG, "w_init_null_buf");
+    th::assert_eq_i32(bufio::writer_init(&w, mock_write, null, &bss::wbuf[0], 0), bios::ERR_INVALID_ARG, "w_init_zero_cap");
+    th::assert_eq_i32(bufio::writer_init_mem(null, &bss::wbuf[0], 4), bios::ERR_INVALID_ARG, "wmem_null_w");
+    th::assert_eq_i32(bufio::writer_init_mem(&w, null, 4), bios::ERR_INVALID_ARG, "wmem_null_dst");
+
+    // --------------------------------------------------------------------
+    // 2. BufReader RAM-slice mode (`reader_init_mem`)
+    // --------------------------------------------------------------------
+    th::assert_eq_i32(bufio::reader_init_mem(&r, null, 0), bios::ERR_OK, "rmem_empty_init");
+    th::assert_eq_i32(bufio::peek(&r), bufio::BUFIO_EOF, "rmem_empty_peek");
+    th::assert_eq_i32(bufio::getc(&r), bufio::BUFIO_EOF, "rmem_empty_getc");
+    th::assert_eq_i32(bufio::read(&r, &bss::line_buf[0], 8), 0, "rmem_empty_read");
+    th::assert_eq_i32(bufio::read_line(&r, &bss::line_buf[0], 8), bufio::BUFIO_EOF, "rmem_empty_line");
+
+    let text: *u8 = "hi\nworld\r\n\nlast";
+    th::assert_eq_i32(bufio::reader_init_mem(&r, text, 15), bios::ERR_OK, "rmem_text_init");
+    th::assert_eq_i32(bufio::peek(&r), 'h', "rmem_peek_h");
+    th::assert_eq_i32(bufio::peek(&r), 'h', "rmem_peek_idemp");
+    th::assert_eq_i32(bufio::read_line(&r, &bss::line_buf[0], 32), 2, "rmem_line1_len");
+    _assert_bytes_eq(&bss::line_buf[0], "hi\0", 3, "rmem_line1_data");
+    th::assert_eq_i32(bufio::read_line(&r, &bss::line_buf[0], 32), 5, "rmem_line2_len");
+    _assert_bytes_eq(&bss::line_buf[0], "world\0", 6, "rmem_line2_data");
+    th::assert_eq_i32(bufio::read_line(&r, &bss::line_buf[0], 32), 0, "rmem_line3_empty");
+    th::assert_eq_u32(zext(u32, bss::line_buf[0]), 0, "rmem_line3_nul");
+    th::assert_eq_i32(bufio::read_line(&r, &bss::line_buf[0], 32), 4, "rmem_line4_len");
+    _assert_bytes_eq(&bss::line_buf[0], "last\0", 5, "rmem_line4_data");
+    th::assert_eq_i32(bufio::read_line(&r, &bss::line_buf[0], 32), bufio::BUFIO_EOF, "rmem_line_eof");
+
+    // read_line overflow check
+    let long_line: *u8 = "abcdef\n";
+    th::assert_eq_i32(bufio::reader_init_mem(&r, long_line, 7), bios::ERR_OK, "rmem_ovf_init");
+    th::assert_eq_i32(bufio::read_line(&r, &bss::line_buf[0], 4), bufio::BUFIO_ERR_FULL, "rmem_line_ovf");
+    _assert_bytes_eq(&bss::line_buf[0], "abc\0", 4, "rmem_line_ovf_trunc");
+
+    // --------------------------------------------------------------------
+    // 3. BufReader callback mode: short reads + sticky error
+    // --------------------------------------------------------------------
+    let src_data: *u8 = "0123456789ABCDEF";
+    let ms = MockStream {
+      data: src_data,
+      len: 16,
+      pos: 0,
+      cap: 16,
+      max_chunk: 3,
+      calls: 0,
+      fail_at: 0,
+      fail_code: 0,
+    };
+    th::assert_eq_i32(bufio::reader_init(&r, mock_read, bitcast(*void, &ms), &bss::rbuf[0], 4), bios::ERR_OK, "rcb_init");
+    th::assert_eq_i32(bufio::getc(&r), '0', "rcb_getc_0");
+    th::assert_eq_i32(bufio::peek(&r), '1', "rcb_peek_1");
+    th::assert_eq_i32(bufio::read(&r, &bss::line_buf[0], 10), 10, "rcb_read_10");
+    _assert_bytes_eq(&bss::line_buf[0], "123456789A", 10, "rcb_read_10_data");
+    th::assert_eq_i32(bufio::read(&r, &bss::line_buf[0], 10), 5, "rcb_read_tail5");
+    _assert_bytes_eq(&bss::line_buf[0], "BCDEF", 5, "rcb_read_tail5_data");
+    th::assert_eq_i32(bufio::getc(&r), bufio::BUFIO_EOF, "rcb_eof");
+
+    // Error on 2nd refill: read() returns already-buffered bytes first, then sticky error
+    ms.pos = 0;
+    ms.calls = 0;
+    ms.max_chunk = 3;
+    ms.fail_at = 2;
+    ms.fail_code = bios::ERR_IO;
+    th::assert_eq_i32(bufio::reader_init(&r, mock_read, bitcast(*void, &ms), &bss::rbuf[0], 4), bios::ERR_OK, "rcb_err_init");
+    th::assert_eq_i32(bufio::read(&r, &bss::line_buf[0], 8), 3, "rcb_err_partial");
+    _assert_bytes_eq(&bss::line_buf[0], "012", 3, "rcb_err_partial_data");
+    th::assert_eq_i32(bufio::read(&r, &bss::line_buf[0], 8), bios::ERR_IO, "rcb_err_sticky_read");
+    th::assert_eq_i32(bufio::getc(&r), bios::ERR_IO, "rcb_err_sticky_getc");
+    th::assert_eq_i32(r.err, bios::ERR_IO, "rcb_err_field");
+
+    // --------------------------------------------------------------------
+    // 4. BufWriter RAM-buffer mode + formatting helpers
+    // --------------------------------------------------------------------
+    th::assert_eq_i32(bufio::writer_init_mem(&w, &bss::out_sink[0], 64), bios::ERR_OK, "wmem_init");
+    th::assert_eq_i32(bufio::puts(&w, "n="), bios::ERR_OK, "wmem_puts");
+    th::assert_eq_i32(bufio::put_u32(&w, 0), bios::ERR_OK, "wmem_u32_0");
+    th::assert_eq_i32(bufio::putc(&w, ','), bios::ERR_OK, "wmem_comma1");
+    th::assert_eq_i32(bufio::put_u32(&w, 12345), bios::ERR_OK, "wmem_u32_12345");
+    th::assert_eq_i32(bufio::putc(&w, ','), bios::ERR_OK, "wmem_comma2");
+    th::assert_eq_i32(bufio::put_i32(&w, -42), bios::ERR_OK, "wmem_i32_neg");
+    th::assert_eq_i32(bufio::putc(&w, ','), bios::ERR_OK, "wmem_comma3");
+    th::assert_eq_i32(bufio::put_i32(&w, -2147483648), bios::ERR_OK, "wmem_i32_min");
+    th::assert_eq_i32(bufio::puts(&w, ",0x"), bios::ERR_OK, "wmem_0x");
+    th::assert_eq_i32(bufio::put_hex(&w, 0x1A0F), bios::ERR_OK, "wmem_hex");
+    th::assert_eq_i32(bufio::putc(&w, ','), bios::ERR_OK, "wmem_comma4");
+    th::assert_eq_i32(bufio::put_hex(&w, 0), bios::ERR_OK, "wmem_hex0");
+    th::assert_eq_i32(bufio::flush(&w), bios::ERR_OK, "wmem_flush");
+    // Expected: "n=0,12345,-42,-2147483648,0x1A0F,0" (34 bytes)
+    th::assert_eq_u32(w.len, 34, "wmem_len");
+    th::assert_eq_u32(w.total, 34, "wmem_total");
+    _assert_bytes_eq(&bss::out_sink[0], "n=0,12345,-42,-2147483648,0x1A0F,0", 34, "wmem_fmt_data");
+
+    // RAM-buffer overflow -> sticky BUFIO_ERR_FULL
+    th::assert_eq_i32(bufio::writer_init_mem(&w, &bss::out_sink[0], 3), bios::ERR_OK, "wmem_ovf_init");
+    th::assert_eq_i32(bufio::puts(&w, "ab"), bios::ERR_OK, "wmem_ovf_ab");
+    th::assert_eq_i32(bufio::puts(&w, "cd"), bufio::BUFIO_ERR_FULL, "wmem_ovf_full");
+    th::assert_eq_i32(bufio::putc(&w, 'e'), bufio::BUFIO_ERR_FULL, "wmem_ovf_sticky");
+    th::assert_eq_i32(w.err, bufio::BUFIO_ERR_FULL, "wmem_ovf_field");
+
+    // --------------------------------------------------------------------
+    // 5. BufWriter callback mode: short writes + large write + sticky err
+    // --------------------------------------------------------------------
+    let ws = MockStream {
+      data: &bss::out_sink[0],
+      len: 0,
+      pos: 0,
+      cap: 64,
+      max_chunk: 2,
+      calls: 0,
+      fail_at: 0,
+      fail_code: 0,
+    };
+    th::assert_eq_i32(bufio::writer_init(&w, mock_write, bitcast(*void, &ws), &bss::wbuf[0], 5), bios::ERR_OK, "wcb_init");
+    th::assert_eq_i32(bufio::puts(&w, "Hello, "), bios::ERR_OK, "wcb_puts1");
+    th::assert_eq_i32(bufio::puts(&w, "Oasis32!"), bios::ERR_OK, "wcb_puts2");
+    th::assert_eq_i32(bufio::flush(&w), bios::ERR_OK, "wcb_flush");
+    th::assert_eq_u32(w.total, 15, "wcb_total");
+    th::assert_eq_u32(ws.len, 15, "wcb_sink_len");
+    _assert_bytes_eq(&bss::out_sink[0], "Hello, Oasis32!", 15, "wcb_sink_data");
+
+    // Callback returning 0 (stalled write) -> sticky ERR_IO
+    ws.len = 0;
+    ws.calls = 0;
+    ws.fail_at = 1;
+    ws.fail_code = 0;
+    th::assert_eq_i32(bufio::writer_init(&w, mock_write, bitcast(*void, &ws), &bss::wbuf[0], 4), bios::ERR_OK, "wcb_stall_init");
+    th::assert_eq_i32(bufio::puts(&w, "abcd"), bios::ERR_OK, "wcb_stall_buf");
+    th::assert_eq_i32(bufio::flush(&w), bios::ERR_IO, "wcb_stall_flush");
+    th::assert_eq_i32(bufio::putc(&w, 'x'), bios::ERR_IO, "wcb_stall_sticky");
+
+    th::test_puts("[PASS] Tier 1: oasis32_bufio unit tests\n");
+  }
+}
+
+@use code::*

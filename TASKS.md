@@ -51,7 +51,7 @@ Targeted front-loading before writing native `mwa`/`mwc` in Midway (keeping `--o
 - [x] **Implement by-value struct assignment (`a = b`):**
   - Support `a = b;` (`*p = *q`, `arr[i] = x`, `s.sub = x`), `let a: S = b;` / `let a = b;`, and nested struct-value field initializers in struct literals (`Outer { sub: x, .. }`) for identical `TStruct` types (mismatched types -> `[E702]`, pass/return-by-value remains `[E707]`).
   - Lower via aligned `lw`/`sw` (`lhu`/`sh`, `lbu`/`sb`) unrolled copy when `size / align <= 4` and a compact 6-instruction loop when `size / align > 4` in both `fn_codegen.py` and `fn_codegen_o1.py`.
-- [ ] **Build & unit-test `lib/bufio`:** Pure/mockable buffered streaming reader/writer (wrapping `lib/oafs` on Oasis32 and RAM buffers in Tier-1 tests) to serve as the streaming I/O foundation for native `mwa`/`mwc`.
+- [x] **Build & unit-test `lib/bufio`:** Pure/mockable buffered streaming reader/writer (`BufReader`/`BufWriter` in `lib/bufio.mw`, matching `oafs_file_read`/`oafs_file_write` directly and supporting zero-callback RAM buffers via `*_init_mem`, with Tier-1 tests in `lib/bufio_test.mw` and docs in `docs/helpfiles/bufio-api.txt`).
 - [ ] **Extend headless DOS-CLI `ecall` shim in `rv32_sim.py` (host-side runner for real `.oex` binaries):**
   - Build on the existing `ecall_handler` + `use_out_buf=False` hook in `midway/python/rv32_sim.py` and `OAEX` loader (`CONSOLE_PUTS` + `SYS_YIELD`) in `tools/run_cq.py` to add the remaining ~5 headless DOS-CLI syscalls — **not** a full Oasis32 hardware emulator (zero video, Core 1, HID, UART, timers, interrupts, or MMIO; all other `ecall`s/MMIO still trap):
     - `dos::GET_CWD` (`0x0130`), `dos::SET_CWD` (`0x0131`), plus `OAEX` `argc`/`argv` stack packing below `0x2007_2000`.
