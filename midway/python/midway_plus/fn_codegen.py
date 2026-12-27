@@ -689,7 +689,11 @@ class _FnLowererO0:
                 raise MidwayError("E811", st.loc, "let with untyped initializer requires type annotation")
             rty = self._gen_expr(st.init, None)
             if isinstance(rty, TStruct):
-                raise MidwayError("E707", st.loc, "struct cannot be copied by value")
+                off = self._alloc_slot(rty.size, rty.align)
+                self._bind_local(st.name, _LocalVar(st.name, rty, off, st.loc), st.loc)
+                self._emit_fp_addr("t1", off)
+                self._emit_struct_copy(rty, st.loc)
+                return
             off = self._alloc_slot(rty.size, rty.align)
             self._bind_local(st.name, _LocalVar(st.name, rty, off, st.loc), st.loc)
             self._emit_store_fp("t0", off, rty)
@@ -703,9 +707,14 @@ class _FnLowererO0:
         if st.init is None:
             return
         if isinstance(ty, TStruct):
-            if not isinstance(st.init, FnStructLitExpr):
-                raise MidwayError("E707", st.loc, "struct must be initialized with a struct literal")
-            self._gen_struct_lit_into_slot(ty, st.init, off)
+            if isinstance(st.init, FnStructLitExpr):
+                self._gen_struct_lit_into_slot(ty, st.init, off)
+                return
+            rty = self._gen_expr(st.init, ty)
+            if rty is not ty:
+                raise MidwayError("E702", st.loc, f"type mismatch in let: expected {ty}, got {rty}")
+            self._emit_fp_addr("t1", off)
+            self._emit_struct_copy(ty, st.loc)
             return
         if isinstance(ty, TArray):
             raise MidwayError("E702", st.loc, "array initialization not supported in let")
@@ -741,9 +750,14 @@ class _FnLowererO0:
             if rf.name in provided:
                 if isinstance(rf.ty, TStruct):
                     val_expr = provided[rf.name]
-                    if not isinstance(val_expr, FnStructLitExpr):
-                        raise MidwayError("E707", val_expr.loc, "nested struct field requires struct literal")
-                    self._gen_struct_lit_into_slot(rf.ty, val_expr, foff)
+                    if isinstance(val_expr, FnStructLitExpr):
+                        self._gen_struct_lit_into_slot(rf.ty, val_expr, foff)
+                    else:
+                        vty = self._gen_expr(val_expr, rf.ty)
+                        if vty is not rf.ty:
+                            raise MidwayError("E702", val_expr.loc, f"field {rf.name!r} type mismatch")
+                        self._emit_fp_addr("t1", foff)
+                        self._emit_struct_copy(rf.ty, val_expr.loc)
                 else:
                     vty = self._gen_expr(provided[rf.name], rf.ty)
                     if not is_assignable(vty, rf.ty):
@@ -825,16 +839,56 @@ class _FnLowererO0:
         self._emit(f"{end_lbl}:")
         self._free_temp(scrut_slot)
 
+    def _emit_struct_copy(self, ts: TStruct, loc: SourceLoc) -> None:
+        """Copy `ts` by value from `t0` (src) to `t1` (dst). Clobbers only `t0`, `t1`, `t2`."""
+        step = ts.align
+        assert step in (1, 2, 4) and ts.size % step == 0
+        count = ts.size // step
+        load_op = {1: "lbu", 2: "lhu", 4: "lw"}[step]
+        store_op = {1: "sb", 2: "sh", 4: "sw"}[step]
+
+        if count <= 4:
+            for i in range(count):
+                off = i * step
+                self._emit(f"{load_op} t2, {off}(t0)", loc if i == 0 else None)
+                self._emit(f"{store_op} t2, {off}(t1)")
+            return
+
+        end_slot = self._alloc_temp()
+        loop_lbl = self._new_label("scpy")
+        self._emit(f"li t2, {ts.size}", loc)
+        self._emit("add t0, t0, t2")
+        self._emit_store_fp("t0", end_slot, TPrim("u32"))
+        self._emit("sub t0, t0, t2")
+        self._emit(f"{loop_lbl}:")
+        self._emit(f"{load_op} t2, 0(t0)")
+        self._emit(f"{store_op} t2, 0(t1)")
+        self._emit(f"addi t0, t0, {step}")
+        self._emit(f"addi t1, t1, {step}")
+        self._emit_load_fp("t2", end_slot, TPrim("u32"))
+        self._emit(f"bne t0, t2, {loop_lbl}")
+        self._free_temp(end_slot)
+
     def _gen_assign(self, st: FnAssignStmt) -> None:
         if isinstance(st.rhs, FnStructLitExpr):
             raise MidwayError("E708", st.rhs.loc, "struct literal only valid in let or @static initializer")
 
         # Evaluate LHS address ONCE
         lty = self._gen_addr(st.lhs)
-        if isinstance(lty, TStruct):
-            raise MidwayError("E707", st.loc, "structs cannot be assigned by value")
         if isinstance(lty, TArray):
             raise MidwayError("E807", st.loc, "cannot assign to array")
+        if isinstance(lty, TStruct):
+            if st.op != "=":
+                raise MidwayError("E702", st.loc, f"compound assignment {st.op} not allowed on struct")
+            addr_slot = self._alloc_temp()
+            self._emit_store_fp("t0", addr_slot, TPrim("u32"))
+            rty = self._gen_expr(st.rhs, lty)
+            if rty is not lty:
+                raise MidwayError("E702", st.loc, f"assignment type mismatch: expected {lty}, got {rty}")
+            self._emit_load_fp("t1", addr_slot, TPrim("u32"))
+            self._emit_struct_copy(lty, st.loc)
+            self._free_temp(addr_slot)
+            return
 
         addr_slot = self._alloc_temp()
         self._emit_store_fp("t0", addr_slot, TPrim("u32"))

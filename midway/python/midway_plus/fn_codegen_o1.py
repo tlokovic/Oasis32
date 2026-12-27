@@ -576,6 +576,9 @@ class _FnLowererO1(_FnLowererO0):
             self._emit_sp_addr("t2", sp_off)
             self._emit(f"{op} {reg}, 0(t2)")
 
+    def _emit_fp_addr(self, reg: str, fp_off: int) -> None:
+        self._emit_sp_addr(reg, fp_off)
+
     def _emit_load_fp(self, reg: str, fp_off: int, ty: MType) -> None:
         # Redirect inherited O0 helpers (match, etc.) to sp-relative slots
         self._emit_load_sp(reg, fp_off, ty)
@@ -876,7 +879,11 @@ class _FnLowererO1(_FnLowererO0):
                 raise MidwayError("E811", st.loc, "let with untyped initializer requires type annotation")
             rty = self._gen_expr(st.init, None)
             if isinstance(rty, TStruct):
-                raise MidwayError("E707", st.loc, "struct cannot be copied by value")
+                off = self._alloc_sp_slot(rty.size, rty.align)
+                self._bind_local(st.name, _O1Var(st.name, rty, None, off, st.loc), st.loc)  # type: ignore[arg-type]
+                self._emit_sp_addr("t1", off)
+                self._emit_struct_copy(rty, st.loc)
+                return
             var = self._alloc_o1_var(st.name, rty, st.loc)
             self._bind_local(st.name, var, st.loc)  # type: ignore[arg-type]
             self._store_to_var(var, "t0", st.loc)
@@ -889,10 +896,15 @@ class _FnLowererO1(_FnLowererO0):
         if st.init is None:
             return
         if isinstance(ty, TStruct):
-            if not isinstance(st.init, FnStructLitExpr):
-                raise MidwayError("E707", st.loc, "struct must be initialized with a struct literal")
             assert var.sp_offset is not None
-            self._gen_struct_lit_into_slot(ty, st.init, var.sp_offset)
+            if isinstance(st.init, FnStructLitExpr):
+                self._gen_struct_lit_into_slot(ty, st.init, var.sp_offset)
+                return
+            rty = self._gen_expr(st.init, ty)
+            if rty is not ty:
+                raise MidwayError("E702", st.loc, f"type mismatch in let: expected {ty}, got {rty}")
+            self._emit_sp_addr("t1", var.sp_offset)
+            self._emit_struct_copy(ty, st.loc)
             return
         if isinstance(ty, TArray):
             raise MidwayError("E702", st.loc, "array initialization not supported in let")
@@ -1079,10 +1091,21 @@ class _FnLowererO1(_FnLowererO0):
             folded = self._try_addr_reg_off(st.lhs)
             if folded is not None:
                 breg, boff, lty = folded
-                if isinstance(lty, TStruct):
-                    raise MidwayError("E707", st.loc, "structs cannot be assigned by value")
                 if isinstance(lty, TArray):
                     raise MidwayError("E807", st.loc, "cannot assign to array")
+                if isinstance(lty, TStruct):
+                    rty = self._gen_expr(st.rhs, lty)
+                    if rty is not lty:
+                        raise MidwayError("E702", st.loc, f"assignment type mismatch: expected {lty}, got {rty}")
+                    if boff == 0:
+                        self._emit(f"mv t1, {breg}")
+                    elif -2048 <= boff <= 2047:
+                        self._emit(f"addi t1, {breg}, {boff}")
+                    else:
+                        self._emit(f"li t1, {boff}")
+                        self._emit(f"add t1, {breg}, t1")
+                    self._emit_struct_copy(lty, st.loc)
+                    return
                 rty = self._gen_expr(st.rhs, lty)
                 if not is_assignable(rty, lty):
                     raise MidwayError("E702", st.loc, f"assignment type mismatch: expected {lty}, got {rty}")

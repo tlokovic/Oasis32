@@ -89,7 +89,7 @@ MIDWAY PLUS: E7xx TYPES, @struct, @type, @static & TYPED @const
   E704  Empty @struct definition is not allowed
   E705  Direct @struct value cycle
   E706  Unknown or duplicate struct field name
-  E707  Structs cannot be passed, returned, or assigned by value
+  E707  Structs cannot be passed or returned by value
   E708  Invalid struct literal (missing fields without '..', or bad context)
   E709  Invalid @static initializer
   E710  Invalid sizeof/alignof/offsetof target

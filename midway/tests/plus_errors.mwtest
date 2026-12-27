@@ -124,22 +124,37 @@ app @at 0x2006_0000 {
 @EXPECT_ERR E707 5
 @END
 
-@TEST err_e707_struct_assign_by_value
+@TEST err_e707_struct_return_by_value
 @LEVEL plus
 @FILE main.mw
 @struct Pt {
     x: i32,
 }
 app @at 0x2006_0000 {
-    @fn main() -> i32 {
+    @fn bad() -> Pt {
         let a = Pt { x: 1 };
-        let b = Pt { x: 2 };
+        return a;
+    }
+}
+@output "out.bin" app
+@EXPECT_ERR E707 5
+@END
+
+@TEST err_e702_struct_assign_type_mismatch
+@LEVEL plus
+@FILE main.mw
+@struct A { x: i32, }
+@struct B { x: i32, }
+app @at 0x2006_0000 {
+    @fn main() -> i32 {
+        let a = A { x: 1 };
+        let b = B { x: 2 };
         a = b;
         return 0;
     }
 }
 @output "out.bin" app
-@EXPECT_ERR E707 8
+@EXPECT_ERR E702 7
 @END
 
 @TEST err_e708_struct_lit_missing_field_no_dotdot

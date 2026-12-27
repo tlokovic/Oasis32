@@ -278,3 +278,80 @@ app @at 0x2006_0000 {
 @RUN out.bin 0x2006_0000
 @EXPECT_RET 44
 @END
+
+@TEST structs_by_value_assign_and_let_init
+@LEVEL plus
+@FILE main.mw
+@struct Token {
+    kind: u32,
+    pos: u32,
+    val: i32,
+}
+
+@struct Outer {
+    tag: u32,
+    tok: Token,
+}
+
+@struct Big {
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    e: u32,
+    f: u32,
+    g: u32,
+    h: u32,
+}
+
+@struct Bytes6 {
+    b0: u8,
+    b1: u8,
+    b2: u8,
+    b3: u8,
+    b4: u8,
+    b5: u8,
+}
+
+app @at 0x2006_0000 {
+    @fn main() -> i32 {
+        let t1 = Token { kind: 1, pos: 2, val: 10 };
+        let t2 = t1;                        // inferred let copy
+        let t3: Token = t2;                 // explicit-type let copy
+        t3.val = 25;
+        t2 = t3;                            // struct assignment (unrolled)
+        t2 = t2;                            // self-assignment
+
+        let arr: [Token; 2];
+        arr[0] = t1;
+        arr[1] = t2;
+
+        let o = Outer { tag: 5, tok: arr[1] }; // nested struct field value init
+        o.tok = arr[0];                        // nested struct field assign
+        let r1: i32 = bitcast(i32, o.tag) + o.tok.val + arr[1].val; // 5 + 10 + 25 = 40
+
+        let big1 = Big { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 };
+        let big2: Big;
+        let by1 = Bytes6 { b0: 1, b1: 2, b2: 3, b3: 4, b4: 5, b5: 6 };
+        let by2: Bytes6;
+        let r2: u32 = copy_big_and_bytes(&big2, &big1, &by2, &by1); // 100 + 8 + 6 = 114
+        let r3: u32 = big2.a + big2.d + zext(u32, by2.b0);          // 1 + 4 + 1 = 6
+
+        return r1 + bitcast(i32, r2 + r3);  // 40 + 114 + 6 = 160
+    }
+
+    // Leaf helper with several scalar locals to verify loop copy preserves all pinned regs
+    @fn copy_big_and_bytes(dst_big: *Big, src_big: *Big, dst_b: *Bytes6, src_b: *Bytes6) -> u32 {
+        let k1: u32 = 10;
+        let k2: u32 = 20;
+        let k3: u32 = 30;
+        let k4: u32 = 40;
+        *dst_big = *src_big;
+        *dst_b = *src_b;
+        return k1 + k2 + k3 + k4 + dst_big.h + zext(u32, dst_b.b5);
+    }
+}
+@output "out.bin" app
+@RUN out.bin 0x2006_0000
+@EXPECT_RET 160
+@END

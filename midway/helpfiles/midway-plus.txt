@@ -134,8 +134,12 @@ Normative error codes [E###] are cataloged in `help midway-errors`.
     - Layout: natural C alignment (1/2/4 B per field; total struct size
       rounded up to maximum field alignment). Emitted padding bytes in
       @static structs are guaranteed 0x00.
-    - Pointer-only ABI: structs may NOT be passed or returned by value, nor
-      assigned wholesale (s1 = s2) [E707]; pass and return *Struct.
+    - Pointer-only call ABI & value assignment: structs may NOT be passed or
+      returned by value [E707] (pass and return *Struct), but identical
+      struct types MAY be copied by value in assignment (`s1 = s2;`,
+      `*dst = *src;`, `arr[i] = s;`), `let` initialization (`let s2 = s1;`,
+      `let s2: S = s1;`), and nested struct literal fields
+      (`Outer { inner: s1, .. }`). Mismatched struct types are [E702].
     - Initializers: fields may declare compile-time defaults in @struct.
         * '@static s: Cfg' (omitted initializer): applies @struct defaults
           (and zeros for remaining fields) in emitted scopes; reserves space
