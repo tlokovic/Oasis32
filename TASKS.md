@@ -29,18 +29,17 @@ Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: ma
 ### Tasks
 - [ ] **Rename `midway/python/mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py`:**
   - Rename the CLI entry points to match their on-device names (`mwa`/`mwc`), and update references in `cmake/midway.cmake`, `midway/README.md`, `midway/docs/`, `midway/helpfiles/`, and tests; verify full CMake build + `tools/run_all_tests.py`.
-- [ ] **`.mw` / `.mwi` module split & static `@output` (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
-  - **File-role distinction (case-sensitive extensions):**
-    - Entry points must end in `.mw` (including lowered `.core.mw`), cannot be `@import`ed, and must declare `>= 1` `@output` (`[E416]`).
-    - Importable modules must end in `.mwi` (explicit extension in `@import "foo.mwi"`), cannot be passed as the CLI entry point, and are prohibited from containing `@output` (`[E415]`).
-    - Wrong extension on entry or `@import` is `[E311]`.
-    - Make `@output` strictly static (file top-level only, forbidden inside `@if` and `@tmpl` `[E501]`, matching `@import`) so the entire file I/O graph is statically discoverable without constant evaluation.
+- [ ] **Static `@output` & entry/imported module rules (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
+  - Keep `.mw` as the single extension for all Midway files, enforcing the entry-vs-module boundary semantically:
+    - Entry files must declare `>= 1` `@output` (`[E416]`), catching accidental compilation of library modules.
+    - Imported (non-entry) files are prohibited from containing `@output` (`[E415]`), keeping `@import` hermetic and avoiding output-directory ambiguity.
+    - Make `@output` strictly static (file top-level only, forbidden inside `@if` and `@tmpl` `[E501]`, matching `@import`) so the file I/O graph is statically discoverable without constant evaluation.
 - [ ] **Strict `@import` & `@incbin` path resolution & library search path (`MIDWAY_PATH`):**
   - Anchored paths follow Oasis32's standard path semantics (`docs/helpfiles/paths.txt`) and resolve to **one exact file** (zero dual-root fallback magic):
     - Paths starting with `./` or `../` resolve **strictly relative to the containing file's directory**. Never searches `<root>/build/` or library paths.
     - Paths starting with `//` (leading `//` only, checked before single `/`) resolve **strictly relative to the enclosing `ROOT`** (regular file named `ROOT`; error if none found or if normalized path escapes `<root>`). Generated artifacts under the parallel build tree are referenced explicitly via `"//build/..."` (e.g. `"//build/bios/boot_menu_background.bin"`). Never searches library paths.
     - Paths starting with a single `/` resolve as **filesystem-absolute paths** (never searching library paths).
-    - Bare paths (no leading `./`, `../`, `//`, or `/`, e.g. `"oafs.mwi"`, `"bios/bios.mwi"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory or `<root>`).
+    - Bare paths (no leading `./`, `../`, `//`, or `/`, e.g. `"oafs.mw"`, `"bios/bios.mw"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory or `<root>`).
   - **Self-contained built-in library lookup (no `-I` wiring required):**
     - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`.
     - On host (`mwa.py`/`mwc.py`), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present), with `MIDWAY_PATH` env var (OS path-list separator) and optional `-I` prepended if explicitly supplied.
@@ -48,31 +47,31 @@ Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: ma
   - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a regular `ROOT` tag file.
   - If found at `<root>`, resolve relative `@output` paths against `<root>/build/<rel_dir>` (creating directories as needed); otherwise default to `dirname(entry.mw)`.
   - Explicit `--out-dir` always overrides. In two-stage `mwc`/`mwc.py`, resolve `ROOT` from the original `entry.mw` before invoking Stage B (`mwa`/`mwa.py`).
-- [ ] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for `.mw`/`.mwi`, static `@output`, `MIDWAY_PATH`, and `ROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
+- [ ] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for static `@output`, `[E415]`/`[E416]`, strict `@import`/`@incbin` paths, `MIDWAY_PATH`, and `ROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
 
 ---
 
-## REORGANIZE_REPO_AROUND_MIDWAY: Embrace `.mw`/`.mwi` & Remaining Midway Cleanups
+## REORGANIZE_REPO_AROUND_MIDWAY: Mirror `/dos/lib/`, Adopt Strict Paths & Remaining Cleanups
 
 Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic repository layout (`bios/`, `dos/`, `lib/`, `boot_images/`, `apps/`, `midway/`, `itty/`, `docs/internal/`):
 
-- [ ] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate Oasis32 + `itty/oasis32` to `.mw`/`.mwi` + strict `@import` paths:**
+- [ ] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate Oasis32 + `itty/oasis32` to strict `@import` paths + `ROOT`:**
   - Add `ROOT` tag file at repo root and move `bios/public/*` -> `lib/bios/*` and `dos/public/*` -> `lib/dos/*` so `Oasis32/lib/` is a 1-to-1 mirror of on-device `/dos/lib/` (single `MIDWAY_PATH` root on host, zero path remapping when packaging).
-  - Flatten single-file libraries directly under `lib/` (`draw.mwi`, `font.mwi`, `heap.mwi`, `oafs.mwi`, `oaxf.mwi`, `pack.mwi`, `path.mwi`, `rand.mwi`, `stack.mwi`, `strings.mwi`, keeping `*_test.mwi` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
-  - Rename all importable modules and `*_test` files across `Oasis32` and `itty/oasis32` to `.mwi`, and adopt the strict import conventions:
+  - Flatten single-file libraries directly under `lib/` (`draw.mw`, `font.mw`, `heap.mw`, `oafs.mw`, `oaxf.mw`, `pack.mw`, `path.mw`, `rand.mw`, `stack.mw`, `strings.mw`, keeping `*_test.mw` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
+  - Adopt the strict import conventions across `Oasis32` and `itty/oasis32`:
     - Inside `lib/`: use `./` and `../` only (never `//`), so `lib/` stays 100% self-contained when packaged into `/dos/lib/` outside any `ROOT`.
-    - Inside OS internals (`bios/`, `dos/`, `boot_images/test_suite/`): use `./`/`../` for local peers and `//` for cross-tree repo imports and generated artifacts (`"//lib/oafs.mwi"`, `"//build/bios/boot_menu_background.bin"`, `"//bios/private/sd_csd.mwi"`), preventing accidental binding to stale installed `/dos/lib/` when self-hosting.
-    - Standalone examples & apps (`boot_images/hello_world/`, `apps/golfpaint/`, `itty/oasis32/`): use bare library paths (`"bios/bios.mwi"`, `"dos/dos.mwi"`, `"oafs.mwi"`) so they stay portable and exercise the system library path (and explicit `"//build/..."` for generated intra-tree artifacts like `"//build/itty/oasis32/test_imod.imod"`).
+    - Inside OS internals (`bios/`, `dos/`, `boot_images/test_suite/`): use `./`/`../` for local peers and `//` for cross-tree repo imports and generated artifacts (`"//lib/oafs.mw"`, `"//build/bios/boot_menu_background.bin"`, `"//bios/private/sd_csd.mw"`), preventing accidental binding to stale installed `/dos/lib/` when self-hosting.
+    - Standalone examples & apps (`boot_images/hello_world/`, `apps/golfpaint/`, `itty/oasis32/`): use bare library paths (`"bios/bios.mw"`, `"dos/dos.mw"`, `"oafs.mw"`) so they stay portable and exercise the system library path (and explicit `"//build/..."` for generated intra-tree artifacts like `"//build/itty/oasis32/test_imod.imod"`).
   - Remove `-I` / `INCLUDE_DIRS` path-wiring from `cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`, `bios/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/run_mw_tests.py`, and `itty/oasis32/tools/run_mw_tests.py` so `mwc.py`/`mwa.py` bring their own lookup strategy and CMake is reduced to a thin build invoker.
-  - Package `lib/` (excluding `*_test.mwi` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
+  - Package `lib/` (excluding `*_test.mw` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
 - [ ] **Live dual-target `.cq` unit-test runner (`unit_tests.mw`, `//test_unit.cq`, `tools/run_cq.py`):**
   - Exercise `.cq` scripts live right after flagless `mwc` + `ROOT` land (preventing bit-rot and proving the exact on-device test workflow on host).
-  - Add a DOS-runnable `unit_tests.oasis32-exe` linking the hardware-free Tier-1 `*_test.mwi` suites with `test_sink_dos.mwi` (runnable directly under Oasis32 DOS without rebooting into `test_suite.boot`).
+  - Add a DOS-runnable `unit_tests.oasis32-exe` linking the hardware-free Tier-1 `*_test.mw` suites with `test_sink_dos.mw` (runnable directly under Oasis32 DOS without rebooting into `test_suite.boot`).
   - Teach `tools/run_cq.py` to execute `.oasis32-exe` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0100`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
   - Check in a live `//test_unit.cq` (`mwc` + run `//build/.../unit_tests.oasis32-exe`) and wire `python tools/run_cq.py test_unit.cq` into `tools/run_all_tests.py`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
-  - Evaluate merging `bios_syscalls.mwi` into `lib/bios/bios.mwi` and `dos_syscalls.mwi` into `lib/dos/dos.mwi`.
-  - Absorb `bios_flash.mwi` into `bios/private/bios_main.mw`, dissolve `bios_config.mwi` into `clocks.mwi`, and convert `bios_ram.mwi` to typed driver `@static`s.
+  - Evaluate merging `bios_syscalls.mw` into `lib/bios/bios.mw` and `dos_syscalls.mw` into `lib/dos/dos.mw`.
+  - Absorb `bios_flash.mw` into `bios/private/bios_main.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
 - [ ] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`cmake/bin_to_uf2.py` or Midway UF2 output):**
   - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`).
   - Spec (`rp2350-datasheet.pdf` §5.5.2–§5.5.3, Table 469, pp. 365–366; Appendix D.2.1 RP2350-E10, pp. 1351–1352; standard Microsoft 512-byte UF2 block layout):
@@ -148,7 +147,7 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
     `--depfile` encounters a missing `@import`/`@incbin`, it emits `IN:
     <path>` without recursing into it and continues collecting all
     `PRE`/`IN`/`OUT` lines. Because `p` always re-runs `--depfile` after
-    precursors run (a rebuilt precursor may change a generated `.mwi`'s
+    precursors run (a rebuilt precursor may change a generated `.mw`'s
     transitive imports), no separate "incomplete" marker is needed; if an
     `IN` is still missing after all precursors are in `visited`, `p` treats
     the target as stale and invokes `<tool> <file>` so the tool emits its
@@ -176,7 +175,7 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
   - **Generated tools & portability:** `.p` files may invoke any command on
     the current machine, and stay effectively portable when restricted to
     wrapping helper programs built in the same source tree (e.g., `PRE:
-    codegen.mw`, `IN $gen: codegen`, `OUT $out: gen.mwi`, `CMD: ...`).
+    codegen.mw`, `IN $gen: codegen`, `OUT $out: gen.mw`, `CMD: ...`).
     Helper binaries that aren't RAM-constrained can also optionally implement
     the `--depfile` (`PRE`/`IN`/`OUT`) protocol directly (via a shared
     library) to avoid needing a `.p` wrapper.
@@ -185,7 +184,7 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
     target (if `CMD:` is omitted).
 - **Generic driver (`p`) with phased elaboration:** Even when each individual
   file's metadata is statically discoverable, the full graph may be dynamic
-  (e.g., a precursor generating an `.mwi` with transitive `@import`s, or
+  (e.g., a precursor generating a `.mw` with transitive `@import`s, or
   generating another precursor). `p` elaborates lazily in two phases per node:
   1. Inspect node -> if unvisited precursors exist, process them in order
      before finalizing the node's full `IN` set.
@@ -441,11 +440,11 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 
 ## LAGOON: Statically Typed, Garbage-Collected Language (Future)
 
-Long-term successor to dynamic `itty` (living in its own downstream repo): **Lagoon** (`.lg` entry points / `.lgi` importable modules), a memory-safe, garbage-collected high-level language with Midway-Plus-style static types, targeting Oasis32 via Midway Core (`.core.mw` -> `mwa`). Applies Midway's ergonomics and self-describing build model with a focus on **memory safety** rather than memory-intimacy (closest relatives: Go / Oberon).
+Long-term successor to dynamic `itty` (living in its own downstream repo): **Lagoon** (`.lg`), a memory-safe, garbage-collected high-level language with Midway-Plus-style static types, targeting Oasis32 via Midway Core (`.core.mw` -> `mwa`). Applies Midway's ergonomics and self-describing build model with a focus on **memory safety** rather than memory-intimacy (closest relatives: Go / Oberon).
 
 ### Core Design
 - **Self-describing & Midway-aligned file conventions:**
-  - `.lg` entry points / `.lgi` importable modules, hermetic modules (with defined initialization semantics since Lagoon is side-effectful), and strict local vs. library path resolution.
+  - Single `.lg` extension for all Lagoon files, hermetic modules (with defined initialization semantics since Lagoon is side-effectful), and strict local vs. library path resolution.
   - Respects the same `ROOT` tag file and parallel `build/` directory conventions as Midway, avoiding external build-system scaffolding.
 - **Unboxed value types (zero tag bits):** Full-width fixed-size primitives (`u8`/`i8`, `u16`/`i16`, `u32`/`i32`, `bool`) and value structs stored inline on the stack or in structs/arrays — eliminating Itty's 31-bit tagged-integer hack.
 - **GC-managed reference types (heap, bounds-checked):** Strings, growable slices/arrays (`[T]`), and heap-allocated objects (`ref struct` / `class`) for recursive data structures.
