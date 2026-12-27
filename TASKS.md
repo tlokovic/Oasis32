@@ -12,94 +12,13 @@ close second, runtime third, and code reuse a distant fourth.
 
 *(For completed test-suite architecture and conventions, see `boot_images/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
 
+*(Current baseline: flagless `mwa.py`/`mwc.py`, static `@output` (`[E415]`/`[E416]`/`[E417]`/`[E501]`), strict 4-way `@import`/`@incbin`/`@output` paths (`./`/`../`, `//` via `ROOT`, `/`, bare via `MIDWAY_PATH` or `/lib` -> `/dos/lib`), and `<root>/build/<rel_dir>` parallel build trees are live. `Oasis32/lib/` mirrors `/dos/lib/` 1-to-1 with `bios_syscalls`/`dos_syscalls` merged into `lib/bios/bios.mw` and `lib/dos/dos.mw`, 2-space indent across all `.mw` files, unified extensions (`.oex`, `.obt`, `.ofont`, `.opack`, `.cq`, `.mw`) with zero translation, host Oasis-CLI mirrors in `tools/oasis_cli/` (`bin_to_uf2.py`, `mkdos.py` reading `dos/dos.manifest`) registered in `tools/run_cq.py::OASIS_CLI_REGISTRY`, and live `//test_unit.cq` running `unit_tests.oex` via `rv32_sim.py`'s `ecall_handler`.)*
+
 ## BUGS: Known & Latent Bugs
 
 Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 *(None currently.)*
-
----
-
-## FILE_MANAGEMENT: Self-Describing Modules, Path Resolution & Parallel Build Trees
-
-Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: make `.mw` programs self-describing build units with zero `-I` scaffolding and identical source/build layout on host and Oasis32.
-
-*(System-wide `ROOT` + leading `//` path semantics are already live in `lib/path`, `dos_util_resolve_path`, resident DOS, `lib/glob`, and `tools/run_cq.py`; `/tmp/cmdqueue` prepend (`dos_cmdq_prepend`), 64 KB `tpa_scratch::cmdq_buf`, `#` comments, and executable `.cq` scripts are also live.)*
-
-### Tasks
-- [x] **Rename `midway/python/mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py`:**
-  - Rename the CLI entry points to match their on-device names (`mwa`/`mwc`), and update references in `cmake/midway.cmake`, `midway/README.md`, `midway/docs/`, `midway/helpfiles/`, and tests; verify full CMake build + `tools/run_all_tests.py`.
-- [x] **Static `@output` & entry/imported module rules (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
-  - Keep `.mw` as the single extension for all Midway files, enforcing the entry-vs-module boundary semantically:
-    - Entry files must declare `>= 1` `@output` (`[E416]`), catching accidental compilation of library modules.
-    - Imported (non-entry) files are prohibited from containing `@output` (`[E415]`), keeping `@import` hermetic and avoiding output-directory ambiguity.
-    - Make `@output` strictly static (file top-level only, forbidden inside `@if` and `@tmpl` `[E501]`, matching `@import`) so the file I/O graph is statically discoverable without constant evaluation.
-- [x] **Strict `@import` & `@incbin` path resolution & library search path (`MIDWAY_PATH`):**
-  - Anchored paths follow Oasis32's standard path semantics (`docs/helpfiles/paths.txt`) and resolve to **one exact file** (zero dual-root fallback magic):
-    - Paths starting with `./` or `../` resolve **strictly relative to the containing file's directory**. Never searches `<root>/build/` or library paths.
-    - Paths starting with `//` (leading `//` only, checked before single `/`) resolve **strictly relative to the enclosing `ROOT`** (regular file named `ROOT`; missing `ROOT` or path escaping `<root>` reports `[E309]` for `@import` / `[E612]` for `@incbin`). Generated artifacts under the parallel build tree are referenced explicitly via `"//build/..."` (e.g. `"//build/bios/boot_menu_background.bin"`). Never searches library paths.
-    - Paths starting with a single `/` resolve as **filesystem-absolute paths** (never searching library paths).
-    - Bare paths (no leading `./`, `../`, `//`, or `/`, e.g. `"oafs.mw"`, `"bios/bios.mw"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory or `<root>`).
-  - **Self-contained built-in library lookup (no `-I` wiring required):**
-    - Search precedence: `-I` (left-to-right) -> `MIDWAY_PATH` (OS path-list separator, left-to-right) -> built-in default.
-    - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`.
-    - On host (`mwa.py`/`mwc.py`), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present).
-  - Update existing bare local peer `@import`/`@incbin` paths across Oasis32 and `itty/oasis32` to `./...` so CMake and `tools/run_all_tests.py` stay green immediately.
-- [x] **Parallel build tree via `ROOT` tag file & 4-way `@output` path semantics:**
-  - `@output` paths parallel `@import`/`@incbin`:
-    - Single `/` -> filesystem-absolute path.
-    - `./` or `../` -> strictly relative to `dirname(entry.mw)` (source directory).
-    - `//` -> strictly relative to enclosing `ROOT` (missing `ROOT` or escaping `<root>` is `[E417]`).
-    - Bare path (no leading `./`, `../`, `//`, or `/`, e.g. `"ed.oasis32-exe"` — the common case) -> resolves against `--out-dir` if explicitly passed, else `<root>/build/<rel_dir>` when an enclosing `ROOT` tag file is found upward from `dirname(entry.mw)`, else `dirname(entry.mw)` (creating parent directories as needed).
-  - In two-stage `mwc`/`mwc.py`, resolve `ROOT` and anchored `@output`/`@incbin` paths against the original `entry.mw` before invoking Stage B (`mwa`/`mwa.py`).
-- [x] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for static `@output`, `[E415]`/`[E416]`, strict `@import`/`@incbin` paths, `MIDWAY_PATH`, and `ROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
-
----
-
-## REORGANIZE_REPO_AROUND_MIDWAY: Mirror `/dos/lib/`, Adopt Strict Paths & Remaining Cleanups
-
-Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic repository layout (`bios/`, `dos/`, `lib/`, `boot_images/`, `apps/`, `midway/`, `itty/`, `docs/internal/`):
-
-- [x] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate Oasis32 + `itty/oasis32` to strict `@import` paths + `ROOT`:**
-  - Add `ROOT` tag file at repo root and move `bios/public/*` -> `lib/bios/*` and `dos/public/*` -> `lib/dos/*` so `Oasis32/lib/` is a 1-to-1 mirror of on-device `/dos/lib/` (single `MIDWAY_PATH` root on host, zero path remapping when packaging).
-  - Flatten single-file libraries directly under `lib/` (`draw.mw`, `font.mw`, `heap.mw`, `oafs.mw`, `oaxf.mw`, `pack.mw`, `path.mw`, `rand.mw`, `stack.mw`, `strings.mw`, keeping `*_test.mw` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
-  - Adopt the strict import conventions across `Oasis32` and `itty/oasis32`:
-    - Inside `lib/`: use `./` and `../` only (never `//`), so `lib/` stays 100% self-contained when packaged into `/dos/lib/` outside any `ROOT`.
-    - Inside OS internals (`bios/`, `dos/`, `boot_images/test_suite/`): use `./`/`../` for local peers and `//` for cross-tree repo imports and generated artifacts (`"//lib/oafs.mw"`, `"//build/bios/boot_menu_background.bin"`, `"//bios/private/sd_csd.mw"`), preventing accidental binding to stale installed `/dos/lib/` when self-hosting.
-    - Standalone examples & apps (`boot_images/hello_world/`, `apps/golfpaint/`, `itty/oasis32/`): use bare library paths (`"bios/bios.mw"`, `"dos/dos.mw"`, `"oafs.mw"`) so they stay portable and exercise the system library path (and explicit `"//build/..."` for generated intra-tree artifacts like `"//build/itty/oasis32/test_imod.imod"`).
-  - Remove `-I` / `INCLUDE_DIRS` path-wiring from `cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`, `bios/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/run_mw_tests.py`, and `itty/oasis32/tools/run_mw_tests.py` so `mwc.py`/`mwa.py` bring their own lookup strategy and CMake is reduced to a thin build invoker.
-  - Package `lib/` (excluding `*_test.mw` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
-- [x] **Unify file extensions across host and Oasis32 (zero extension translation):**
-  - Unified bespoke extensions on both host and OasisFS: `.oex` (OAEX DOS executables), `.obt` (OA32 boot images), `.ofont` (fonts), `.opack` (pack archives), `.cq` (command queues), `.mw` (Midway source).
-  - Updated `dos/private/launch.mw` and `tools/run_cq.py` so `.oex` and `.cq` can be invoked by full name (`foo.oex`, `bar.cq`) or basename (`foo`, `bar`, trying `.oex` then `.cq`), and updated `dos/private/cmd.mw`, `font.mw`, `fontedit.mw`, `pack.mw`, `unpack.mw`, Midway `@output`s, CMake Midway helpers, `dos/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/cmake_targets.py`, `docs/helpfiles/`, and `AGENTS.md`.
-- [x] **Live dual-target `.cq` unit-test runner (`unit_tests.mw`, `//test_unit.cq`, `tools/run_cq.py`):**
-  - Exercise `.cq` scripts live right after flagless `mwc` + `ROOT` land (preventing bit-rot and proving the exact on-device test workflow on host).
-  - Add a DOS-runnable `unit_tests.oex` linking the hardware-free Tier-1 `*_test.mw` suites with `test_sink_dos.mw` (runnable directly under Oasis32 DOS without rebooting into `test_suite.obt`).
-  - Teach `tools/run_cq.py` to execute `.oex` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0110`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
-  - Check in a live `//test_unit.cq` (`mwc` + run `//build/.../unit_tests.oex`) and wire `python tools/run_cq.py test_unit.cq` into `tools/run_all_tests.py`.
-- [x] **Optional BIOS/DOS Midway module consolidations:**
-  - Merged `bios_syscalls.mw` into `lib/bios/bios.mw` and `dos_syscalls.mw` into `lib/dos/dos.mw` (updating all call sites and `cmake/midway.cmake`).
-  - Evaluated `bios_flash.mw`, `bios_config.mw`, and `bios_ram.mw`: kept `bios_flash.mw` and `bios_config.mw` as-is (clean shared-constants boundaries); `bios_ram.mw` already uses typed driver `@static`s.
----
-
-## HOST_OASIS_TOOL_CONSISTENCY: Oasis-Style Host Build Tools & Shared Manifests
-
-Keep host-side Python build tools aligned with the Oasis32 CLI surface and declarative manifest files so CMake shrinks to a trivial invoker and the exact same build recipes (`.cq` / future `.p`) work identically on Windows and Oasis32.
-
-- **Organization convention:** Keep Midway tools in `midway/python/`, place all other host-side Oasis32 command mirrors in `tools/oasis_cli/` (`bin_to_uf2.py`, `mkdos.py`, etc.), keep host-only companions/CI helpers in `tools/`, and use a single command dispatch table in `tools/run_cq.py` as the authoritative registry of mirrored commands.
-
-- [x] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`tools/oasis_cli/bin_to_uf2.py`):**
-  - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`) using a clean Oasis-style CLI (`bin_to_uf2 <in.bin> <out.uf2>`, wired into `tools/run_cq.py` and `cmake/midway.cmake`).
-  - Spec (`rp2350-datasheet.pdf` §5.5.2–§5.5.3, Table 469, pp. 365–366; Appendix D.2.1 RP2350-E10, pp. 1351–1352; standard Microsoft 512-byte UF2 block layout):
-    - 512-byte little-endian blocks: `magicStart0 = 0x0A324655`, `magicStart1 = 0x9E5D5157`, `magicEnd = 0x0AB16F30`.
-    - Payload blocks: `flags = 0x00002000` (`UF2_FLAG_FAMILY_ID_PRESENT`, with `UF2_FLAG_NOT_MAIN_FLASH = 0`), `targetAddr = 0x10000000 + blockNo * 256` (256-byte aligned in `0x10000000..0x12000000`), `payloadSize = 256` (zero-pad final partial block), `familyID = 0xE48BFF5A` (`rp2350_riscv`).
-    - Prepend 1 RP2350-E10 `--abs-block` compatibility block for A2 silicon with partition tables: `familyID = 0xE48BFF57` (`absolute`), `blockNo = 0`, `numBlocks = 2`, `payloadSize = 256`, targeting end of Flash, tagged with `UF2_EXTENSION_RP2_IGNORE_BLOCK` (`0x9957E304`) so RP2350 A3+ ignores it.
-  - Verified byte-for-byte identical against `picotool uf2 convert ... --family rp2350-riscv --platform rp2350 --abs-block` on `bios.bin` (134,144 B / 262 blocks), plus unit tests (`tools/test_bin_to_uf2.py`).
-- [x] **Declarative `dos/dos.manifest` & `mkdos.py` (mirroring future Oasis32 `mkdos.oex`):**
-  - Moved the DOS install-volume directory/file list out of `dos/CMakeLists.txt` into a plain declarative `dos/dos.manifest` (using `//` repo-root paths so both host and Oasis32 read the exact same manifest).
-  - Created `tools/oasis_cli/mkdos.py` with an Oasis-style CLI (`mkdos <manifest>`), wired into `tools/run_cq.py` and `dos/CMakeLists.txt`, keeping it as the fast host implementation + bit-for-bit oracle for future native `mkdos.oex` (`SELF_HOST_DOS`).
-- [x] **Make `bmp_to_fb.py` a one-time host conversion (remove from build graph):**
-  - Checked in the generated `bios/private/boot_menu_background.bin` alongside `boot_menu_background.bmp`, added a regeneration comment in `bios/private/boot_menu_background.mw`, switched its `@incbin` to `"./boot_menu_background.bin"`, and removed the `bmp_to_fb.py` build step from `bios/CMakeLists.txt` so no Oasis32-side BMP converter is needed.
 
 ---
 
@@ -114,47 +33,48 @@ Targeted front-loading before writing native `mwa`/`mwc` in Midway (keeping `--o
   - Evaluate unifying `@sizeof`/`sizeof` & `@offsetof`/`offsetof` sigils and smoothing narrow-integer shift/bit-mask ergonomics (e.g. untyped `1 << n` inference).
 - [ ] **Evaluate / implement by-value struct assignment (`a = b`):** Lowers to a fixed-size word/byte copy — small bootstrap cost in `mwc`, high readability payoff when manipulating compiler value structs (`Token`, `Span`, `ExprVal`, `SymEntry`).
 - [ ] **Build & unit-test `lib/bufio`:** Pure/mockable buffered streaming reader/writer (wrapping `lib/oafs` on Oasis32 and RAM buffers in Tier-1 tests) to serve as the streaming I/O foundation for native `mwa`/`mwc`.
-- [ ] **Headless DOS-CLI `ecall` shim for `rv32_sim.py` (host-side runner for real `.oasis32-exe` binaries):**
-  - Add an optional `ecall_handler` hook to `midway/python/rv32_sim.py` and a small host runner (sharing `OAEX` loading / `argc`/`argv` setup with `tools/run_cq.py`) that emulates **only** the ~7 headless DOS-CLI syscalls — **not** a full Oasis32 hardware emulator (zero video, Core 1, HID, UART, timers, interrupts, or MMIO; all other `ecall`s/MMIO still trap):
-    - `dos::CONSOLE_PUTS` (`0x0110`), `dos::GET_CWD` (`0x0130`), `dos::SET_CWD` (`0x0131`), `dos::SYS_YIELD` (`0x0100`).
+- [ ] **Extend headless DOS-CLI `ecall` shim in `rv32_sim.py` (host-side runner for real `.oex` binaries):**
+  - Build on the existing `ecall_handler` + `use_out_buf=False` hook in `midway/python/rv32_sim.py` and `OAEX` loader (`CONSOLE_PUTS` + `SYS_YIELD`) in `tools/run_cq.py` to add the remaining ~5 headless DOS-CLI syscalls — **not** a full Oasis32 hardware emulator (zero video, Core 1, HID, UART, timers, interrupts, or MMIO; all other `ecall`s/MMIO still trap):
+    - `dos::GET_CWD` (`0x0130`), `dos::SET_CWD` (`0x0131`), plus `OAEX` `argc`/`argv` stack packing below `0x2007_2000`.
     - `bios::DISK_GET_INFO`, `bios::DISK_READ`, `bios::DISK_WRITE` backed by an in-memory `bytearray` OAFS disk image populated/inspected via `tools/oafs_tool.py` (no Python OAFS re-implementation — executes the binary's own linked `lib/oafs`).
-  - Support `/tmp/cmdqueue` continuation loop so two-stage `mwc` -> `mwa` runs end-to-end inside a 392 KB TPA on host.
+  - Support `/tmp/cmdqueue` continuation loop so two-stage `mwc.oex` -> `mwa.oex` runs end-to-end inside a 392 KB TPA on host.
+  - *(Optional follow-on unlocked by this shim: run Tier-2/Tier-3 SD tests `oafs_sd_test`, `glob_sd_test`, and `dos_tools_test` on host against a disposable in-memory OAFS disk with zero SD card wear, and bit-for-bit cross-check future `mkdos.oex` vs. `tools/oasis_cli/mkdos.py`.)*
 
 ---
 
 ## OASIS32_NATIVE_MIDWAY: Native Oasis32 Compiler & Self-Hosting (`midway/oasis32/`)
 
-Write the native Oasis32 Midway Core assembler (`mwa`) and Midway Plus
-front-end (`mwc`) in Midway itself, cross-compile via Python Midway, deploy
-with `/lib/midway/errors.txt`, pass the shared `.mwtest` suites on host and
+Write the native Oasis32 Midway Core assembler (`mwa.oex`) and Midway Plus
+front-end (`mwc.oex`) in Midway itself, cross-compile via Python Midway, deploy
+with `/dos/lib/midway/errors.txt`, pass the shared `.mwtest` suites on host and
 hardware, and self-host with bit-for-bit verification.
 
 ### Testing & Bit-for-Bit Self-Hosting Strategy
 1. **Layer 1 — Tier-1 RAM unit tests (instant TDD):** Test pure compiler modules (`lexer`, `parser`, `expr`, `layout`, `encoder`, `lowerer`, `lib/bufio`) in `rv32_sim.py` with zero `ecall`s against in-memory buffers, enforcing 16-byte `sp`, callee-saved sentinels, and OOB/unaligned traps.
-2. **Layer 2 — Host-side end-to-end execution via the headless DOS-CLI `ecall` shim:** Run the real compiled `mwa.oasis32-exe` and `mwc.oasis32-exe` binaries inside `rv32_sim.py` against a virtual OAFS disk image (`tools/oafs_tool.py`) to:
+2. **Layer 2 — Host-side end-to-end execution via the headless DOS-CLI `ecall` shim:** Run the real compiled `mwa.oex` and `mwc.oex` binaries inside `rv32_sim.py` against a virtual OAFS disk image (`tools/oafs_tool.py`) to:
    - Execute the full shared `midway/tests/*.mwtest` conformance suites through the real RV32 binaries (exercising CLI parsing, `ROOT` walking, `lib/oafs` + `lib/bufio` streaming, `/tmp/cmdqueue` chaining, and the 392 KB TPA ceiling).
    - Cross-check outputs on real Oasis32 targets (`hello_world.mw`, `ed.mw`, `dos_main.mw`, `bios_main.mw`) byte-for-byte against `mwc.py`/`mwa.py`.
-   - Automate Stage 1 -> Stage 2 bit-for-bit self-hosting on host: `mwc.py` compiles `mwc.mw`/`mwa.mw` -> `mwc1`/`mwa1`; run `mwc1` -> `mwa1` in `rv32_sim.py` on `mwc.mw`/`mwa.mw` -> `mwc2`/`mwa2`; assert `mwc1 == mwc2` and `mwa1 == mwa2` byte-for-byte (fast enough for milestone/on-demand runs in pure-Python `rv32_sim.py`, while Layer 1 keeps day-to-day TDD instant).
+   - Automate Stage 1 -> Stage 2 bit-for-bit self-hosting on host: `mwc.py` compiles `mwc.mw`/`mwa.mw` -> `mwc1.oex`/`mwa1.oex`; run `mwc1.oex` -> `mwa1.oex` in `rv32_sim.py` on `mwc.mw`/`mwa.mw` -> `mwc2.oex`/`mwa2.oex`; assert `mwc1 == mwc2` and `mwa1 == mwa2` byte-for-byte (fast enough for milestone/on-demand runs in pure-Python `rv32_sim.py`, while Layer 1 keeps day-to-day TDD instant).
 3. **Layer 3 — Real Oasis32 hardware sign-off:** Run the `.mwtest` suites and self-hosting `.cq` script on real RP2350 hardware + SD card as the authoritative milestone gate (no manual copying of artifacts back to the host for diffing).
 
 ### Tasks
 - [ ] **Native Midway Core (`mwa`) & `.mwtest` runner on Oasis32:**
   - Streaming OAFS multi-pass implementation using `lib/bufio` (single shared
     `oafs_disk` per writable volume) within the 392 KB TPA.
-  - Bundle `mwa` into `/dos/bin/mwa`, `errors.txt` into
-    `/dos/lib/midway/errors.txt` (with `/lib/midway/errors.txt` checked
-    first so user-volume `/bin/mwa` overrides work without reinstalling DOS),
+  - Bundle `mwa.oex` into `/dos/bin/mwa.oex` (via `dos/dos.manifest`), `errors.txt`
+    into `/dos/lib/midway/errors.txt` (with `/lib/midway/errors.txt` checked
+    first so user-volume `/bin/mwa.oex` overrides work without reinstalling DOS),
     and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`.
-  - Keep `mwtest` runner and `*.mwtest` suites out of `/dos/` (deployable on
-    demand to the user volume like `ittytest`).
-  - Add `midway/oasis32/CMakeLists.txt` (or `.mw`/`.p` targets) to build `mwa`/`mwc` within Oasis32.
+  - Keep `mwtest.oex` runner and `*.mwtest` suites out of `/dos/` (deployable on
+    demand to the user volume like `ittytest.oex`).
+  - Add `midway/oasis32/CMakeLists.txt` (or `.mw`/`.p` targets) to build `mwa.oex`/`mwc.oex` within Oasis32.
   - Run all Midway Core `.mwtest` suites on host (Layer 2 shim) and natively on Oasis32 hardware.
 - [ ] **Native Midway Plus (`mwc`) & self-hosting bootstrap:**
-  - Implement `mwc` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to
-    `mwa` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
-  - Bundle `mwc` into `/dos/bin/mwc` (shadowable by `/bin/mwc` during
-    iteration and self-hosting so `rm /bin/mwc` falls back to known-good
-    `/dos/bin/mwc`).
+  - Implement `mwc.oex` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to
+    `mwa.oex` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
+  - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (shadowable by `/bin/mwc.oex` during
+    iteration and self-hosting so `rm /bin/mwc.oex` falls back to known-good
+    `/dos/bin/mwc.oex`).
   - Verify Midway Plus `.mwtest` suites and bit-for-bit self-hosting (Layer 2
     host shim + Layer 3 Oasis32 hardware sign-off).
 
@@ -404,6 +324,7 @@ Enable modifying, rebuilding, and reinstalling Oasis32 DOS entirely on Oasis32 h
 Code drift, doc/code mismatches, naming inconsistencies, and small non-behavioral cleanups:
 
 - [ ] **Omit redundant `cd` bracketing when a `.cq` script is already in `cwd` (`dos/private/launch.mw`, `tools/run_cq.py`):** Skip injecting the pre- and post-`cd` lines when `cq_dir == prev_cwd` (saves two echoed lines and two SD rewrites).
+- [ ] **Add unit tests for `tools/oasis_cli/mkdos.py` (`tools/test_mkdos.py`):** Cover declarative manifest parsing (`DIR`/`FILE`/`TEXTFILE`/`TEXTGLOB`/`TEXTTREE`), `//` `ROOT` path resolution + escape rejection, CRLF normalization, and valid OAFS superblock/bundle output.
 
 ---
 
