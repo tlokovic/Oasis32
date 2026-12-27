@@ -37,7 +37,7 @@ img @at 0x1000 {
 @TEST assert_if_tmpl_virtual_unresolved_and_import
 @LEVEL core
 @FILE main.mw
-lib @import "lib.mw"
+lib @import "./lib.mw"
 
 @tmpl check_aligned(n, msg) {
     @assert (@pc & (n - 1)) == 0, msg
@@ -180,7 +180,7 @@ img @at 0x2000 {
 @TEST assert_fail_in_imported_module_e614
 @LEVEL core
 @FILE main.mw
-lib @import "lib.mw"
+lib @import "./lib.mw"
 img @at 0 {
     @u32 lib::X
 }

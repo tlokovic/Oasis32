@@ -25,7 +25,7 @@
 // ============================================================================
 
 bios @import "bios.mw"
-defs @import "dos_defs.mw"
+defs @import "./dos_defs.mw"
 str  @import "strings/strings.mw"
 du   @import "dos_util.mw"
 

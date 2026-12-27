@@ -16,7 +16,7 @@
 
 hdr_itty_vm @import "../include/itty_vm.mw"
 @use hdr_itty_vm::*
-arith @import "itty_arith.mw"
+arith @import "./itty_arith.mw"
 @use arith::itty_arith_add
 @use arith::itty_arith_sub
 @use arith::itty_arith_neg
@@ -27,7 +27,7 @@ arith @import "itty_arith.mw"
 @use arith::itty_arith_shl
 @use arith::itty_arith_shr_s
 @use arith::itty_arith_shr_u
-gc @import "itty_gc.mw"
+gc @import "./itty_gc.mw"
 @use gc::_itty_next_obj_id
 @use gc::itty_gc_init
 @use gc::itty_gc_collect
@@ -41,7 +41,7 @@ gc @import "itty_gc.mw"
 @use gc::itty_str_reserve
 @use gc::itty_vec_reserve
 @use gc::itty_vec_clear
-map @import "itty_map.mw"
+map @import "./itty_map.mw"
 @use map::itty_map_new
 @use map::itty_map_get
 @use map::itty_map_get_raw_str
@@ -49,7 +49,7 @@ map @import "itty_map.mw"
 @use map::itty_map_set_raw_str
 @use map::itty_map_del
 @use map::itty_map_keys
-vm_mod @import "itty_vm.mw"
+vm_mod @import "./itty_vm.mw"
 @use vm_mod::itty_vm_unwind
 @use vm_mod::itty_vm_mod_state
 @use vm_mod::itty_vm_api_table

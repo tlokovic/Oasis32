@@ -8,7 +8,7 @@
 // user programs. Place `bsys::code` once in your image.
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "./bios.mw"
 
 @struct MousePos {
     x: i32,

@@ -14,9 +14,9 @@
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
-regs @import "rp2350_regs.mw"
-pins @import "oasis32_pins.mw"
-cfg  @import "bios_config.mw"
+regs @import "./rp2350_regs.mw"
+pins @import "./oasis32_pins.mw"
+cfg  @import "./bios_config.mw"
 
 @use bios::*
 @use dev::*

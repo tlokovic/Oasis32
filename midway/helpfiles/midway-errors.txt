@@ -51,10 +51,13 @@ MIDWAY CORE: E4xx LAYOUT, @at, @place, @displace & @output
   E412  @output target must be a resolved layout scope
   E413  Duplicate @output file path in the same build
   E414  Cyclic @place, @displace, or @at layout dependency
+  E415  @output is not allowed in an imported module
+  E416  Entry file must declare at least one @output
+  E417  Invalid @output file path (missing ROOT or escapes ROOT)
 
 MIDWAY CORE: E5xx TEMPLATES (@tmpl/@inst) & CONDITIONALS (@if/@elif/@else)
 --------------------------------------------------------------------------
-  E501  Static decl (@import, @use, @const, @tmpl) inside @if or @tmpl
+  E501  Static decl (@import, @output, @use, @const, @tmpl) in @if/@tmpl
   E502  @if/@elif condition must be a pure constant
   E503  @inst target is not a @tmpl
   E504  @inst argument count mismatch

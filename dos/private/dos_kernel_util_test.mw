@@ -7,7 +7,7 @@ dos  @import "dos.mw"
 oa32 @import "oa32.mw"
 oaex @import "oaex.mw"
 th   @import "test_harness/test_harness.mw"
-dku  @import "dos_kernel_util.mw"
+dku  @import "./dos_kernel_util.mw"
 
 bss @at ? @align 4 {
     dos_ut_hdr {

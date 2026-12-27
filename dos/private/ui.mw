@@ -13,9 +13,9 @@ bios @import "bios.mw"
 bsys @import "bios_syscalls.mw"
 dev  @import "devices.mw"
 kc   @import "keycodes.mw"
-defs @import "dos_defs.mw"
-con  @import "console.mw"
-pr   @import "prompt.mw"
+defs @import "./dos_defs.mw"
+con  @import "./console.mw"
+pr   @import "./prompt.mw"
 str  @import "strings/strings.mw"
 
 bss @at ? @align 4 {

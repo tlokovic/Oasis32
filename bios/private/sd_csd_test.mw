@@ -19,7 +19,7 @@
 // ============================================================================
 
 th     @import "test_harness/test_harness.mw"
-sd_csd @import "sd_csd.mw"
+sd_csd @import "./sd_csd.mw"
 
 bss @at ? @align 4 {
     ut_buf {

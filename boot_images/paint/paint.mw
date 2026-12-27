@@ -8,7 +8,7 @@
 bios  @import "bios.mw"
 bsys  @import "bios_syscalls.mw"
 oa32  @import "oa32.mw"
-paint @import "paint_core.mw"
+paint @import "./paint_core.mw"
 
 main @at ? @align 4 {
     @fn _start() {

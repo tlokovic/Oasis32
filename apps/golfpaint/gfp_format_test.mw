@@ -6,7 +6,7 @@
 // ============================================================================
 
 bios @import "bios.mw"
-gfp  @import "gfp_format.mw"
+gfp  @import "./gfp_format.mw"
 th   @import "test_harness/test_harness.mw"
 
 bss @at ? @align 16 {

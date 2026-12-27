@@ -22,7 +22,7 @@ hdr_vm    @import "../core/include/itty_vm.mw"
 shim      @import "../core/src/itty_abi_shim.mw"
 m_compile @import "../core/src/itty_compile.mw"
 m_vm      @import "../core/src/itty_vm.mw"
-comp_test @import "itty_compile_test.mw"
+comp_test @import "./itty_compile_test.mw"
 @use comp_test::comp_test_out
 @use comp_test::comp_test_scratch
 @use path_lib::PATH_BUF_SIZE

@@ -7,7 +7,7 @@ img @at 0x1000 {
     before:
         @u8 0xAA
     blob:
-        @incbin "blob.bin"
+        @incbin "./blob.bin"
     after:
         @u32 blob
         @u32 after
@@ -29,7 +29,7 @@ AA                       // before
 @FILE main.mw
 img @at 0 {
     @u8 0x11
-    @incbin "empty.bin"
+    @incbin "./empty.bin"
     @u8 0x22
 }
 @output "out.bin" img
@@ -42,14 +42,14 @@ img @at 0 {
 @TEST incbin_relative_in_imported_module
 @LEVEL core
 @FILE main.mw
-assets @import "sub/assets.mw"
+assets @import "./sub/assets.mw"
 img @at 0x2000 {
     @place assets::data
 }
 @output "out.bin" img
 @FILE sub/assets.mw
 data @at ? {
-    @incbin "sprite.bin"
+    @incbin "./sprite.bin"
 }
 @FILE_HEX sub/sprite.bin
 CA FE BA BE
@@ -62,11 +62,11 @@ CA FE BA BE
 @FILE main.mw
 // Unplaced @at ? scope must not open the missing file
 unused @at ? {
-    @incbin "never_exists.bin"
+    @incbin "./never_exists.bin"
 }
 // Resolved virtual scope advances pc without emitting bytes
 vbuf @at 0x2000_0000 {
-    @incbin "four.bin"
+    @incbin "./four.bin"
     after:
 }
 img @at 0 {
@@ -85,7 +85,7 @@ img @at 0 {
 @LEVEL core
 @FILE main.mw
 payload @at 0x2001_0000 {
-    @incbin "digits.bin"
+    @incbin "./digits.bin"
 }
 pkg @at 0 {
     @crc32 body
@@ -107,9 +107,9 @@ pkg @at 0 {
 }
 img @at 0 {
     @if 0 {
-        @incbin "untaken_missing.bin"
+        @incbin "./untaken_missing.bin"
     } @else {
-        @inst embed("data.bin")
+        @inst embed("./data.bin")
     }
 }
 @output "out.bin" img
@@ -124,7 +124,7 @@ DE AD C0 DE
 @FILE main.mw
 img @at 0 {
     @line 100 "nonexistent/dir/virtual.mw"
-    @incbin "blob.bin"
+    @incbin "./blob.bin"
 }
 @output "out.bin" img
 @FILE_HEX blob.bin
@@ -146,7 +146,7 @@ img @at 0 {
 @TEST incbin_err_namespace_e202
 @LEVEL core
 @FILE main.mw
-@incbin "blob.bin"
+@incbin "./blob.bin"
 @FILE_HEX blob.bin
 01 02
 @EXPECT_ERR E202 1

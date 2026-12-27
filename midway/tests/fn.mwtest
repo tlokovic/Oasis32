@@ -496,7 +496,7 @@ app @at 0x2006_0000 {
 @TEST multi_scope_wildcard_use_strings
 @LEVEL plus
 @FILE main.mw
-lib @import "lib.mw"
+lib @import "./lib.mw"
 app @at 0x2006_0000 {
     @fn entry() -> i32 {
         let a: *u8 = lib::get_a();

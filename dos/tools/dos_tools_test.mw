@@ -34,8 +34,8 @@ path     @import "path/path.mw"
 str      @import "strings/strings.mw"
 th       @import "test_harness/test_harness.mw"
 du       @import "dos_util.mw"
-dt_basic @import "dos_tools_basic.mw"
-dt_mut   @import "dos_tools_mut.mw"
+dt_basic @import "./dos_tools_basic.mw"
+dt_mut   @import "./dos_tools_mut.mw"
 
 @const T3_TEST_SUPER_LBA = 2048
 @const T3_TEST_SECTORS   = 256
@@ -635,31 +635,31 @@ code @at ? @align 4 {
     // Embedded Unified `.script` Files (NUL-terminated)
     // ------------------------------------------------------------------------
     script_01_basic:
-        @incbin "tests/01_basic.script"
+        @incbin "./tests/01_basic.script"
         @u8 0
 
     script_02_cp_mv:
-        @incbin "tests/02_cp_mv.script"
+        @incbin "./tests/02_cp_mv.script"
         @u8 0
 
     script_03_errors:
-        @incbin "tests/03_errors.script"
+        @incbin "./tests/03_errors.script"
         @u8 0
 
     script_04_rec_multi:
-        @incbin "tests/04_recursive_multi.script"
+        @incbin "./tests/04_recursive_multi.script"
         @u8 0
 
     script_05_glob:
-        @incbin "tests/05_glob.script"
+        @incbin "./tests/05_glob.script"
         @u8 0
 
     script_06_cat:
-        @incbin "tests/06_cat.script"
+        @incbin "./tests/06_cat.script"
         @u8 0
 
     script_07_root_paths:
-        @incbin "tests/07_root_paths.script"
+        @incbin "./tests/07_root_paths.script"
         @u8 0
 
     @align 4

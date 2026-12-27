@@ -23,7 +23,7 @@
 
 hdr_itty_val @import "../include/itty_val.mw"
 @use hdr_itty_val::*
-gc @import "itty_gc.mw"
+gc @import "./itty_gc.mw"
 @use gc::_itty_next_obj_id
 @use gc::itty_gc_init
 @use gc::itty_gc_collect

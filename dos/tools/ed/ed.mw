@@ -34,10 +34,10 @@ gapbuf   @import "textbuf/gapbuf.mw"
 opring   @import "textbuf/opring.mw"
 textbuf  @import "textbuf/textbuf.mw"
 
-ed_cfg   @import "ed_config.mw"
-ed_state @import "ed_state.mw"
-edv      @import "ed_view.mw"
-ed_ui    @import "ed_ui.mw"
+ed_cfg   @import "./ed_config.mw"
+ed_state @import "./ed_state.mw"
+edv      @import "./ed_view.mw"
+ed_ui    @import "./ed_ui.mw"
 
 @const ED_STATUS_ROW     = 58
 @const ED_CMD_ROW        = 59

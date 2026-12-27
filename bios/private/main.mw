@@ -27,9 +27,9 @@ bios       @import "bios.mw"
 bsys       @import "bios_syscalls.mw"
 dev        @import "devices.mw"
 keys       @import "keycodes.mw"
-tune       @import "startup_tune.mw"
-bg         @import "boot_menu_background.mw"
-bootloader @import "bootloader.mw"
+tune       @import "./startup_tune.mw"
+bg         @import "./boot_menu_background.mw"
+bootloader @import "./bootloader.mw"
 
 @use bios::*
 @use dev::*

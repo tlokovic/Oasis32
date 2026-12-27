@@ -278,6 +278,7 @@ a @at 0x100 { @u8 1 }
 b @at 0x200 {
     @place a
 }
+@output "out.bin" b
 @EXPECT_ERR E409 3
 @END
 
@@ -332,6 +333,57 @@ app @at 0 { @place a }
 @EXPECT_ERR E414 2
 @END
 
+@TEST err_E415_output_in_imported_module
+@LEVEL core
+@FILE main.mw
+m @import "./mod.mw"
+app @at 0 { @u8 m::X }
+@output "out.bin" app
+@FILE mod.mw
+@const X = 1
+inner @at 0 { @u8 2 }
+@output "inner.bin" inner
+@EXPECT_ERR E415 3
+@END
+
+@TEST err_E416_entry_missing_output
+@LEVEL core
+@FILE main.mw
+app @at 0 { @u8 1 }
+@EXPECT_ERR E416 1
+@END
+
+@TEST err_E417_output_root_missing
+@LEVEL core
+@FILE main.mw
+app @at 0 { @u8 1 }
+@output "//build/out.bin" app
+@EXPECT_ERR E417 2
+@END
+
+@TEST err_E309_bare_import_does_not_search_local_dir
+@LEVEL core
+@FILE main.mw
+m @import "peer.mw"
+app @at 0 { @u8 m::X }
+@output "out.bin" app
+@FILE peer.mw
+@const X = 1
+@EXPECT_ERR E309 1
+@END
+
+@TEST err_E612_bare_incbin_does_not_search_local_dir
+@LEVEL core
+@FILE main.mw
+app @at 0 {
+    @incbin "peer.bin"
+}
+@output "out.bin" app
+@FILE_HEX peer.bin
+AA BB
+@EXPECT_ERR E612 2
+@END
+
 # --- E5xx: Templates & Conditionals ---
 
 @TEST err_E501_static_decl_in_if
@@ -341,6 +393,27 @@ app @at 0 { @place a }
     @const X = 1
 }
 @EXPECT_ERR E501 2
+@END
+
+@TEST err_E501_output_in_if
+@LEVEL core
+@FILE main.mw
+app @at 0 { @u8 1 }
+@if 1 {
+    @output "out.bin" app
+}
+@EXPECT_ERR E501 3
+@END
+
+@TEST err_E501_output_in_tmpl
+@LEVEL core
+@FILE main.mw
+app @at 0 { @u8 1 }
+@tmpl emit() {
+    @output "out.bin" app
+}
+@output "out.bin" app
+@EXPECT_ERR E501 3
 @END
 
 @TEST err_E502_if_not_pure_const
@@ -381,6 +454,7 @@ app @at 0 {
 app @at 0 {
     @inst t(123)
 }
+@output "out.bin" app
 @EXPECT_ERR E505 3
 @END
 

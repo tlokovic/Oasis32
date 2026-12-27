@@ -10,7 +10,7 @@
 // Reference: docs/helpfiles/dos-abi.txt
 // ============================================================================
 
-dos @import "dos.mw"
+dos @import "./dos.mw"
 
 code @at ? @align 4 {
     // --- 0x0100-0x010F: System / Cooperative Servicing ---

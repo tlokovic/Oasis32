@@ -17,7 +17,7 @@
 bios @import "bios.mw"
 bsys @import "bios_syscalls.mw"
 oa32 @import "oa32.mw"
-ram  @import "bios_ram.mw"
+ram  @import "./bios_ram.mw"
 
 @use bios::*
 @use oa32::*

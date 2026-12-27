@@ -21,13 +21,13 @@ bsys @import "bios_syscalls.mw"
 dev  @import "devices.mw"
 dos  @import "dos.mw"
 kc   @import "keycodes.mw"
-defs @import "dos_defs.mw"
-con  @import "console.mw"
-ui   @import "ui.mw"
+defs @import "./dos_defs.mw"
+con  @import "./console.mw"
+ui   @import "./ui.mw"
 oafs @import "oafs/oafs.mw"
 path @import "path/path.mw"
 str  @import "strings/strings.mw"
-du   @import "dos_kernel_util.mw"
+du   @import "./dos_kernel_util.mw"
 
 bss @at ? @align 4 {
     @align 4

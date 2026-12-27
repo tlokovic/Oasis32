@@ -16,7 +16,7 @@
 // ============================================================================
 
 bios      @import "bios.mw"
-flash_cfg @import "bios_flash.mw"
+flash_cfg @import "./bios_flash.mw"
 
 // ============================================================================
 // BIOS Private Memory Map (`internal_memmap`)

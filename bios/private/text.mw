@@ -35,7 +35,7 @@
 
 bios @import "bios.mw"
 dev  @import "devices.mw"
-ram  @import "bios_ram.mw"
+ram  @import "./bios_ram.mw"
 
 @use bios::*
 @use dev::*

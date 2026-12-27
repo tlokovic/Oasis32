@@ -6,9 +6,9 @@ Two-stage pipeline preserving the Normative Lowerability Invariant:
   Stage B: Midway Core (.core.mw) -> @output binary artifact(s)
 
 Usage:
-  python mw_plus.py <entry.mw> [-I DIR ...] [--out-dir DIR] [--emit-core]
-                    [--emit-expanded] [--opt basic|size] [--depfile FILE]
-                    [--depfile-target TARGET]
+  python mwc.py <entry.mw> [-I DIR ...] [--out-dir DIR] [--emit-core]
+                [--emit-expanded] [--opt basic|size] [--depfile FILE]
+                [--depfile-target TARGET]
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ import tempfile
 from pathlib import Path
 
 from midway_core import Assembler, MidwayError
+from midway_core.paths import default_out_dir, default_search_dirs
 from midway_plus import PlusCompiler
-from mw_core import _write_depfile
+from mwa import _write_depfile
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,8 +69,8 @@ def main(argv: list[str] | None = None) -> int:
 
     entry_path = Path(args.entry)
     entry_dir = entry_path.resolve().parent
-    search_dirs = [Path(d) for d in args.include_dirs]
-    out_dir = Path(args.out_dir) if args.out_dir else entry_dir
+    search_dirs = default_search_dirs([Path(d) for d in args.include_dirs])
+    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir(entry_dir)
 
     try:
         compiler = PlusCompiler(search_dirs=search_dirs, opt_mode=args.opt)
@@ -78,12 +79,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.emit_core:
             sys.stdout.write(core_src)
 
-        with tempfile.TemporaryDirectory(prefix="mw_plus_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="mwc_") as tmp:
             core_path = Path(tmp) / (entry_path.stem + ".core.mw")
             core_path.write_bytes(core_src.encode("cp437"))
 
             asm = Assembler(
-                search_dirs=[entry_dir, *search_dirs],
+                search_dirs=search_dirs,
                 out_dir=out_dir,
             )
             outputs, expanded = asm.assemble(

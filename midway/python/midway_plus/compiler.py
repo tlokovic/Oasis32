@@ -44,6 +44,12 @@ from midway_core.parser import (
     UnaryExpr,
     UseStmt,
 )
+from midway_core.paths import (
+    classify_path,
+    default_search_dirs,
+    resolve_input_path,
+    resolve_root_path,
+)
 from midway_core.pretty import escape_bytes
 from midway_core.rv32 import REGS, is_reserved_word
 
@@ -256,10 +262,11 @@ class PlusCompiler:
     """Two-pass Midway Plus front-end lowering `.mw` to pure Midway Core `.core.mw`."""
 
     def __init__(self, search_dirs: list[Path] | None = None, opt_mode: str = "size") -> None:
-        self.search_dirs = search_dirs or []
+        self.search_dirs = default_search_dirs() if search_dirs is None else list(search_dirs)
         self.opt_mode = opt_mode
         self.modules: dict[str, Scope] = {}
         self.module_order: list[Scope] = []
+        self.entry_module: Scope | None = None
         self.expansion_steps = 0
         self.outputs: list[tuple[OutputStmt, LexicalEnv, Scope]] = []
 
@@ -281,7 +288,7 @@ class PlusCompiler:
             raise MidwayError("E309", SourceLoc(str(entry_path), 1), "entry file not found")
 
         # Pass P0a: Load module graph
-        self._load_module(entry_abs, entry_path.name)
+        self.entry_module = self._load_module(entry_abs, entry_path.name)
 
         # Pass P0b: Stratum-1 static indexing
         for mod in self.module_order:
@@ -298,6 +305,14 @@ class PlusCompiler:
         for mod in self.module_order:
             self._elaborate_scope(mod, LexicalEnv(mod))
 
+        if not self.outputs:
+            assert self.entry_module is not None
+            raise MidwayError(
+                "E416",
+                self.entry_module.loc,
+                "entry file must declare at least one @output",
+            )
+
         # Pass P0f: Resolve all types, @struct layouts, @static types, and fn signatures
         for mod in self.module_order:
             self._resolve_types_in_scope(mod)
@@ -311,19 +326,7 @@ class PlusCompiler:
         return os.path.normpath(str(p.resolve())).replace("\\", "/")
 
     def _resolve_file_path(self, raw_path: str, cur_dir: Path, loc: SourceLoc, code: str) -> Path:
-        p = Path(raw_path)
-        if p.is_absolute():
-            if p.is_file():
-                return p.resolve()
-            raise MidwayError(code, loc, raw_path)
-        cand = cur_dir / p
-        if cand.is_file():
-            return cand.resolve()
-        for sdir in self.search_dirs:
-            cand2 = sdir / p
-            if cand2.is_file():
-                return cand2.resolve()
-        raise MidwayError(code, loc, raw_path)
+        return resolve_input_path(raw_path, cur_dir, self.search_dirs, code, loc)
 
     def _load_module(self, abs_path: Path, display_name: str) -> Scope:
         key = self._norm_file_key(abs_path)
@@ -381,6 +384,15 @@ class PlusCompiler:
                     raise MidwayError("E501", st.loc)
                 if scope.parent is not None:
                     raise MidwayError("E202", st.loc, "@import only allowed at file top-level")
+                continue
+
+            if isinstance(st, OutputStmt):
+                if in_dynamic:
+                    raise MidwayError("E501", st.loc)
+                if scope.parent is not None:
+                    raise MidwayError("E202", st.loc, "@output only allowed at file top-level")
+                if scope.root() is not self.entry_module:
+                    raise MidwayError("E415", st.loc, "@output not allowed in imported module")
                 continue
 
             if isinstance(st, ConstStmt):
@@ -476,7 +488,7 @@ class PlusCompiler:
 
     def _validate_no_static_in_dynamic(self, stmts: tuple[Stmt, ...]) -> None:
         for st in stmts:
-            if isinstance(st, (ImportStmt, ConstStmt, TypedConstStmt, TmplStmt, UseStmt)):
+            if isinstance(st, (ImportStmt, OutputStmt, ConstStmt, TypedConstStmt, TmplStmt, UseStmt)):
                 raise MidwayError("E501", st.loc)
             if isinstance(st, ScopeStmt):
                 self._validate_no_static_in_dynamic(st.body)
@@ -1478,7 +1490,8 @@ class PlusCompiler:
                 tpath = self._lower_path(out_st.target, out_env, multi=True)
                 if not tpath.startswith("::"):
                     tpath = f"::__mods::m{out_mod.mod_index}::{tpath}"
-                add_line(f"@output {escape_bytes(out_st.outfile)} {tpath}")
+                out_arg = self._lower_output_arg(out_st, out_mod)
+                add_line(f"@output {out_arg} {tpath}")
         else:
             mod = self.module_order[0]
             self._emit_scope_body(
@@ -1727,8 +1740,9 @@ class PlusCompiler:
             if isinstance(st, OutputStmt):
                 if not multi:
                     emit_line_tag(st.loc, pad)
+                    out_arg = self._lower_output_arg(st, env.scope.root())
                     add_line(
-                        f"{pad}@output {escape_bytes(st.outfile)} {self._lower_path(st.target, env, multi)}"
+                        f"{pad}@output {out_arg} {self._lower_path(st.target, env, multi)}"
                     )
                 continue
 
@@ -1826,8 +1840,20 @@ class PlusCompiler:
                 else:
                     add_line(f"{pad}{st.mnemonic}")
 
+    def _lower_output_arg(self, st: OutputStmt, out_mod: Scope) -> str:
+        raw_str = st.outfile.decode("cp437")
+        kind = classify_path(raw_str)
+        entry_dir = out_mod.file_path.parent if out_mod.file_path is not None else Path(".")
+        if kind == "root":
+            resolved = resolve_root_path(raw_str, entry_dir, "E417", st.loc)
+            return escape_bytes(str(resolved).encode("cp437"))
+        if kind == "local":
+            resolved = (entry_dir / raw_str).resolve()
+            return escape_bytes(str(resolved).encode("cp437"))
+        return escape_bytes(st.outfile)
+
     def _lower_incbin_arg(self, st: IncbinStmt, env: LexicalEnv, multi: bool) -> str:
-        # Resolve relative @incbin path against its original source file directory
+        # Resolve anchored @incbin paths (`./`, `../`, `//`) against the original source file dir
         raw_bytes: bytes | None = None
         base_scope = env.tmpl_scope or env.scope
         if isinstance(st.expr, StrLit):
@@ -1842,13 +1868,12 @@ class PlusCompiler:
                 base_scope = arg.env.scope
         if raw_bytes is not None:
             raw_str = raw_bytes.decode("cp437")
-            root_fp = base_scope.root().file_path
-            cur_dir = root_fp.parent if root_fp is not None else Path(".")
-            p = Path(raw_str)
-            if not p.is_absolute():
-                cand = cur_dir / p
-                if cand.is_file():
-                    return escape_bytes(str(cand.resolve()).encode("cp437"))
+            kind = classify_path(raw_str)
+            if kind in ("local", "root"):
+                root_fp = base_scope.root().file_path
+                cur_dir = root_fp.parent if root_fp is not None else Path(".")
+                resolved = resolve_input_path(raw_str, cur_dir, self.search_dirs, "E612", st.loc)
+                return escape_bytes(str(resolved).encode("cp437"))
             return escape_bytes(raw_bytes)
         return self._lower_expr(st.expr, env, multi)
 

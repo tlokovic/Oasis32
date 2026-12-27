@@ -5,7 +5,7 @@
 // host `tools/run_mw_tests.py` (`rv32_sim.py`) and `disks/test_suite/mw_test_suite.mw`.
 // ============================================================================
 
-sfr @import "sprite_fb_repulsion.mw"
+sfr @import "./sprite_fb_repulsion.mw"
 th  @import "test_harness/test_harness.mw"
 
 @const SFR_TEST_W       = 32

@@ -210,8 +210,9 @@ identical output (`help midway-plus`). Normative error codes referenced as
 
     Placement rules (violations are [E202] or [E501]):
       File top-level only
-        @import (static; forbidden inside @if/@tmpl),
-        @output (permitted inside top-level @if).
+        @import, @output (strictly static; forbidden inside @if/@tmpl [E501]).
+        @output is only permitted in the entry file ([E415] in imported files;
+        [E416] if the entry file declares zero @output directives).
       Static declarations (any static outer scope; forbidden anywhere inside
       @if or @tmpl, including scopes nested within them [E501])
         @const, @tmpl, @use.
@@ -241,10 +242,17 @@ identical output (`help midway-plus`). Normative error codes referenced as
       regardless of local alias. Cyclic @import graphs (A -> B -> A) are
       permitted, while semantic cycles (@const [E310], @place/@displace/@at
       [E414]) remain fatal errors.
-    - Path resolution: absolute paths resolve on the filesystem; relative
-      paths resolve relative to the importing file's directory first, and may
-      fall back to implementation/system search directories (missing or
-      unreadable file is [E309]).
+    - Path resolution (shared by @import [E309] and @incbin [E612]):
+        * './' or '../' : strictly relative to the containing file's
+          directory (never searches ROOT/build or library paths).
+        * '//'          : strictly relative to the enclosing ROOT directory
+          (nearest ancestor containing a regular file named 'ROOT'; missing
+          ROOT or escaping above ROOT is [E309]/[E612]).
+        * single '/'    : filesystem-absolute path.
+        * bare path     : strictly via the library search path (-I, then
+          MIDWAY_PATH, then built-in default: /lib and /dos/lib on Oasis32,
+          or <repo_root>/lib on host). Never checks the containing file's
+          directory or ROOT.
 
   @line & @bigline (diagnostic source/line tagging)
     @line <line_number> ["<filename>"]
@@ -359,19 +367,20 @@ identical output (`help midway-plus`). Normative error codes referenced as
     }
 
     - Strict stratification (order-independent elaboration): static
-      declarations (@import, @use, @const, @tmpl) are forbidden anywhere
-      inside @if or @tmpl (including inside nested scopes) [E501]. Pure
-      @consts and @if/@elif conditions resolve strictly against the static
-      (pre-elaboration) scope tree (plus enclosing @tmpl parameters). For
-      conditional constant values, use 'cond ? a : b' in @const (Section 6.3).
+      declarations (@import, @output, @use, @const, @tmpl) are forbidden
+      anywhere inside @if or @tmpl (including inside nested scopes) [E501].
+      Pure @consts and @if/@elif conditions resolve strictly against the
+      static (pre-elaboration) scope tree (plus enclosing @tmpl parameters).
+      For conditional constant values, use 'cond ? a : b' in @const
+      (Section 6.3).
     - Condition must be a pure constant [E502] (0 = false, non-zero = true).
     - @elif and @else may follow '}' on the same line or a subsequent line.
     - No implicit scope creation: declarations in the taken branch belong
       directly to the enclosing scope. Untaken branches are skipped without
       evaluating expressions, registering symbols, or expanding @inst calls.
     - Placement: valid in any outer scope and inside @tmpl (never inside
-      @fn). At file top-level, @if may wrap @output and other non-static
-      items, while @import is forbidden inside @if [E501].
+      @fn). At file top-level, @import and @output are forbidden inside @if
+      [E501].
 
   5.5 Width Control (@norvc)
     @norvc {
@@ -387,11 +396,20 @@ identical output (`help midway-plus`). Normative error codes referenced as
   5.6 Output Packaging (@output)
     @output "<outfile>" <resolved_scope_path>
 
-    - One or more @output directives may appear in a program. Each writes the
-      emitted bytes of <resolved_scope> verbatim to <outfile> (unresolved or
-      non-layout target is [E412]). Relative <outfile> paths resolve relative
-      to the containing source file's directory (with optional CLI output-dir
-      override); duplicate normalized @output paths in one build are [E413].
+    - Strictly static file top-level directive (forbidden inside @if/@tmpl
+      [E501], forbidden in imported modules [E415]). Every entry file must
+      declare at least one @output [E416].
+    - Each @output writes the emitted bytes of <resolved_scope> verbatim to
+      <outfile> (unresolved or non-layout target is [E412]); duplicate
+      normalized @output paths in one build are [E413].
+    - Output path resolution:
+        * single '/'    : filesystem-absolute path.
+        * './' or '../' : strictly relative to dirname(entry.mw).
+        * '//'          : strictly relative to enclosing ROOT (missing ROOT
+          or escaping above ROOT is [E417]).
+        * bare path     : resolves against --out-dir if explicitly supplied,
+          else <root>/build/<rel_dir> when an enclosing ROOT tag file is
+          found upward from dirname(entry.mw), else dirname(entry.mw).
     - Resolved scopes not referenced by any @output (directly or via
       @displace) emit zero bytes and act as zero-cost virtual regions
       (e.g. vram, dpram, bss).

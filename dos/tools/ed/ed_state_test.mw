@@ -11,7 +11,7 @@
 bios @import "bios.mw"
 path @import "path/path.mw"
 th   @import "test_harness/test_harness.mw"
-es   @import "ed_state.mw"
+es   @import "./ed_state.mw"
 
 bss @at ? @align 4 {
     ut_table {

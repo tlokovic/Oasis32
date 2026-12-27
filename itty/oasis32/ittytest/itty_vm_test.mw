@@ -23,7 +23,7 @@ vm_mod @import "../core/src/itty_vm.mw"
 @use vm_mod::itty_vm_mod_state
 @use vm_mod::itty_vm_api_table
 @use vm_mod::itty_vm_run
-comp_test @import "itty_compile_test.mw"
+comp_test @import "./itty_compile_test.mw"
 @use comp_test::comp_test_out
 @use comp_test::comp_test_scratch
 str_lib @import "strings/strings.mw"

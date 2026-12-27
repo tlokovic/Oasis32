@@ -45,6 +45,7 @@ from .parser import (
     UnaryExpr,
     UseStmt,
 )
+from .paths import default_search_dirs, resolve_input_path, resolve_output_path
 from .rv32 import REGS, encode_insn, insn_size, is_reserved_word
 
 _RESERVED_MEMBERS = frozenset({"start", "end", "size"})
@@ -224,10 +225,11 @@ class Assembler:
         search_dirs: list[Path] | None = None,
         out_dir: Path | None = None,
     ) -> None:
-        self.search_dirs = search_dirs or []
+        self.search_dirs = default_search_dirs() if search_dirs is None else list(search_dirs)
         self.out_dir = out_dir
         self.modules: dict[str, Scope] = {}  # normalized abs path -> root Scope
         self.module_order: list[Scope] = []
+        self.entry_module: Scope | None = None
         self.outputs: list[tuple[OutputStmt, LexicalEnv, Path]] = []
         self.assertions: list[tuple[AssertStmt, LexicalEnv, int | None]] = []
         self.incbin_files: list[Path] = []
@@ -260,7 +262,7 @@ class Assembler:
             raise MidwayError("E309", SourceLoc(str(entry_path), 1), "entry file not found")
 
         # Pass C0a: Load module graph (deduplicated, cyclic @import allowed)
-        self._load_module(entry_abs, entry_path.name)
+        self.entry_module = self._load_module(entry_abs, entry_path.name)
 
         # Pass C0b: Stratum-1 static indexing across all modules
         for mod in self.module_order:
@@ -276,6 +278,14 @@ class Assembler:
         # Pass C0e: Stratum-2 elaboration (@if/@elif/@else and @inst)
         for mod in self.module_order:
             self._elaborate_scope(mod, LexicalEnv(mod))
+
+        if not self.outputs:
+            assert self.entry_module is not None
+            raise MidwayError(
+                "E416",
+                self.entry_module.loc,
+                "entry file must declare at least one @output",
+            )
 
         expanded_dump: str | None = None
         if emit_expanded:
@@ -304,8 +314,7 @@ class Assembler:
             if target.kind == "namespace" or not target.resolved:
                 raise MidwayError("E412", out_stmt.loc)
             rel_str = out_stmt.outfile.decode("cp437")
-            base_dir = self.out_dir if self.out_dir is not None else src_dir
-            out_path = (base_dir / rel_str).resolve()
+            out_path = resolve_output_path(rel_str, src_dir, self.out_dir, out_stmt.loc)
             norm_key = os.path.normcase(os.path.normpath(str(out_path)))
             if norm_key in seen_out:
                 raise MidwayError("E413", out_stmt.loc, f"duplicate output {rel_str!r}")
@@ -354,34 +363,10 @@ class Assembler:
         return mod
 
     def _resolve_import_path(self, raw_path: str, cur_dir: Path, loc: SourceLoc) -> Path:
-        p = Path(raw_path)
-        if p.is_absolute():
-            if p.is_file():
-                return p.resolve()
-            raise MidwayError("E309", loc, raw_path)
-        cand = (cur_dir / p).resolve()
-        if cand.is_file():
-            return cand
-        for sd in self.search_dirs:
-            cand2 = (sd / p).resolve()
-            if cand2.is_file():
-                return cand2
-        raise MidwayError("E309", loc, raw_path)
+        return resolve_input_path(raw_path, cur_dir, self.search_dirs, "E309", loc)
 
     def _resolve_incbin_path(self, raw_path: str, cur_dir: Path, loc: SourceLoc) -> Path:
-        p = Path(raw_path)
-        if p.is_absolute():
-            if p.is_file():
-                return p.resolve()
-            raise MidwayError("E612", loc, raw_path)
-        cand = (cur_dir / p).resolve()
-        if cand.is_file():
-            return cand
-        for sd in self.search_dirs:
-            cand2 = (sd / p).resolve()
-            if cand2.is_file():
-                return cand2
-        raise MidwayError("E612", loc, raw_path)
+        return resolve_input_path(raw_path, cur_dir, self.search_dirs, "E612", loc)
 
     # --- Pass C0b: Stratum-1 Static Indexing ---
 
@@ -400,6 +385,15 @@ class Assembler:
                     raise MidwayError("E501", st.loc)
                 if scope.parent is not None:
                     raise MidwayError("E202", st.loc, "@import only allowed at file top-level")
+                continue
+
+            if isinstance(st, OutputStmt):
+                if in_dynamic:
+                    raise MidwayError("E501", st.loc)
+                if scope.parent is not None:
+                    raise MidwayError("E202", st.loc, "@output only allowed at file top-level")
+                if scope.root() is not self.entry_module:
+                    raise MidwayError("E415", st.loc, "@output not allowed in imported module")
                 continue
 
             if isinstance(st, ConstStmt):
@@ -448,7 +442,7 @@ class Assembler:
 
     def _validate_no_static_in_dynamic(self, stmts: tuple[Stmt, ...]) -> None:
         for st in stmts:
-            if isinstance(st, (ImportStmt, ConstStmt, TmplStmt, UseStmt)):
+            if isinstance(st, (ImportStmt, OutputStmt, ConstStmt, TmplStmt, UseStmt)):
                 raise MidwayError("E501", st.loc)
             if isinstance(st, ScopeStmt):
                 self._validate_no_static_in_dynamic(st.body)

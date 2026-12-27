@@ -21,23 +21,23 @@ bios @import "bios.mw"
 bsys @import "bios_syscalls.mw"
 dos  @import "dos.mw"
 oa32 @import "oa32.mw"
-defs @import "dos_defs.mw"
+defs @import "./dos_defs.mw"
 
 // Shared Midway Plus libraries
 str  @import "strings/strings.mw"
 path @import "path/path.mw"
 oafs @import "oafs/oafs.mw"
 du   @import "dos_util.mw"
-dku  @import "dos_kernel_util.mw"
+dku  @import "./dos_kernel_util.mw"
 
 // Resident DOS kernel modules (strict DAG)
-con  @import "console.mw"
-pr   @import "prompt.mw"
-ui   @import "ui.mw"
-dsk  @import "disk.mw"
-lch  @import "launch.mw"
-cmd  @import "cmd.mw"
-sys  @import "syscall.mw"
+con  @import "./console.mw"
+pr   @import "./prompt.mw"
+ui   @import "./ui.mw"
+dsk  @import "./disk.mw"
+lch  @import "./launch.mw"
+cmd  @import "./cmd.mw"
+sys  @import "./syscall.mw"
 
 main_bss @at ? @align 4 {
     @align 4

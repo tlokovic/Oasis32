@@ -27,27 +27,32 @@ Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: ma
 *(System-wide `ROOT` + leading `//` path semantics are already live in `lib/path`, `dos_util_resolve_path`, resident DOS, `lib/glob`, and `tools/run_cq.py`; `/tmp/cmdqueue` prepend (`dos_cmdq_prepend`), 64 KB `tpa_scratch::cmdq_buf`, `#` comments, and executable `.cq` scripts are also live.)*
 
 ### Tasks
-- [ ] **Rename `midway/python/mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py`:**
+- [x] **Rename `midway/python/mw_core.py` -> `mwa.py` and `mw_plus.py` -> `mwc.py`:**
   - Rename the CLI entry points to match their on-device names (`mwa`/`mwc`), and update references in `cmake/midway.cmake`, `midway/README.md`, `midway/docs/`, `midway/helpfiles/`, and tests; verify full CMake build + `tools/run_all_tests.py`.
-- [ ] **Static `@output` & entry/imported module rules (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
+- [x] **Static `@output` & entry/imported module rules (`midway/helpfiles/`, `midway/errors.txt`, `midway/python/`, `midway/tests/`):**
   - Keep `.mw` as the single extension for all Midway files, enforcing the entry-vs-module boundary semantically:
     - Entry files must declare `>= 1` `@output` (`[E416]`), catching accidental compilation of library modules.
     - Imported (non-entry) files are prohibited from containing `@output` (`[E415]`), keeping `@import` hermetic and avoiding output-directory ambiguity.
     - Make `@output` strictly static (file top-level only, forbidden inside `@if` and `@tmpl` `[E501]`, matching `@import`) so the file I/O graph is statically discoverable without constant evaluation.
-- [ ] **Strict `@import` & `@incbin` path resolution & library search path (`MIDWAY_PATH`):**
+- [x] **Strict `@import` & `@incbin` path resolution & library search path (`MIDWAY_PATH`):**
   - Anchored paths follow Oasis32's standard path semantics (`docs/helpfiles/paths.txt`) and resolve to **one exact file** (zero dual-root fallback magic):
     - Paths starting with `./` or `../` resolve **strictly relative to the containing file's directory**. Never searches `<root>/build/` or library paths.
-    - Paths starting with `//` (leading `//` only, checked before single `/`) resolve **strictly relative to the enclosing `ROOT`** (regular file named `ROOT`; error if none found or if normalized path escapes `<root>`). Generated artifacts under the parallel build tree are referenced explicitly via `"//build/..."` (e.g. `"//build/bios/boot_menu_background.bin"`). Never searches library paths.
+    - Paths starting with `//` (leading `//` only, checked before single `/`) resolve **strictly relative to the enclosing `ROOT`** (regular file named `ROOT`; missing `ROOT` or path escaping `<root>` reports `[E309]` for `@import` / `[E612]` for `@incbin`). Generated artifacts under the parallel build tree are referenced explicitly via `"//build/..."` (e.g. `"//build/bios/boot_menu_background.bin"`). Never searches library paths.
     - Paths starting with a single `/` resolve as **filesystem-absolute paths** (never searching library paths).
     - Bare paths (no leading `./`, `../`, `//`, or `/`, e.g. `"oafs.mw"`, `"bios/bios.mw"`, `"dos/default.font"`) resolve **strictly via the library search path** (never checking the containing file's directory or `<root>`).
   - **Self-contained built-in library lookup (no `-I` wiring required):**
+    - Search precedence: `-I` (left-to-right) -> `MIDWAY_PATH` (OS path-list separator, left-to-right) -> built-in default.
     - On Oasis32 (`mwa`/`mwc`), built-in default search path is `/lib`, then `/dos/lib`.
-    - On host (`mwa.py`/`mwc.py`), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present), with `MIDWAY_PATH` env var (OS path-list separator) and optional `-I` prepended if explicitly supplied.
-- [ ] **Parallel build tree via `ROOT` tag file (default `--out-dir`):**
-  - When `--out-dir` is not explicitly passed, walk upward from `dirname(entry.mw)` looking for a regular `ROOT` tag file.
-  - If found at `<root>`, resolve relative `@output` paths against `<root>/build/<rel_dir>` (creating directories as needed); otherwise default to `dirname(entry.mw)`.
-  - Explicit `--out-dir` always overrides. In two-stage `mwc`/`mwc.py`, resolve `ROOT` from the original `entry.mw` before invoking Stage B (`mwa`/`mwa.py`).
-- [ ] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for static `@output`, `[E415]`/`[E416]`, strict `@import`/`@incbin` paths, `MIDWAY_PATH`, and `ROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
+    - On host (`mwa.py`/`mwc.py`), built-in default search path resolves `<repo_root>/lib` relative to the tool itself (when present).
+  - Update existing bare local peer `@import`/`@incbin` paths across Oasis32 and `itty/oasis32` to `./...` so CMake and `tools/run_all_tests.py` stay green immediately.
+- [x] **Parallel build tree via `ROOT` tag file & 4-way `@output` path semantics:**
+  - `@output` paths parallel `@import`/`@incbin`:
+    - Single `/` -> filesystem-absolute path.
+    - `./` or `../` -> strictly relative to `dirname(entry.mw)` (source directory).
+    - `//` -> strictly relative to enclosing `ROOT` (missing `ROOT` or escaping `<root>` is `[E417]`).
+    - Bare path (no leading `./`, `../`, `//`, or `/`, e.g. `"ed.oasis32-exe"` — the common case) -> resolves against `--out-dir` if explicitly passed, else `<root>/build/<rel_dir>` when an enclosing `ROOT` tag file is found upward from `dirname(entry.mw)`, else `dirname(entry.mw)` (creating parent directories as needed).
+  - In two-stage `mwc`/`mwc.py`, resolve `ROOT` and anchored `@output`/`@incbin` paths against the original `entry.mw` before invoking Stage B (`mwa`/`mwa.py`).
+- [x] **Migrate `midway/tests/*.mwtest` fixtures:** Update conformance tests for static `@output`, `[E415]`/`[E416]`, strict `@import`/`@incbin` paths, `MIDWAY_PATH`, and `ROOT` (repo-wide Oasis32 + `itty/oasis32` migration follows in `REORGANIZE_REPO_AROUND_MIDWAY`).
 
 ---
 

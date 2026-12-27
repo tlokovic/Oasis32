@@ -8,7 +8,7 @@ rich offset + word/XOR diff reporting) or normative diagnostics
 (@EXPECT_ERR <E###> <line> [<file>]).
 
 Usage:
-  python mw_test.py [--cmd "python mw_core.py"] [--level core|plus|all]
+  python mw_test.py [--cmd "python mwa.py"] [--level core|plus|all]
                     [--filter SUBSTR] [--parse-only] [--self-test] [-v]
                     [test_file_or_glob ...]
 
@@ -31,8 +31,8 @@ from pathlib import Path
 from rv32_sim import SimTrap, run_rv32
 
 _HERE = Path(__file__).resolve().parent
-_DEFAULT_CORE = [sys.executable, str(_HERE / "mw_core.py")]
-_DEFAULT_PLUS = [sys.executable, str(_HERE / "mw_plus.py")]
+_DEFAULT_CORE = [sys.executable, str(_HERE / "mwa.py")]
+_DEFAULT_PLUS = [sys.executable, str(_HERE / "mwc.py")]
 _DEFAULT_TESTS = _HERE.parent / "tests" / "*.mwtest"
 
 _ERR_RE = re.compile(
@@ -774,16 +774,16 @@ sys.exit(2)
         assert not ok3, "fail_wrong_err_line unexpectedly passed"
         assert "expected E301 at line 99" in detail3, detail3
 
-        # Verify mw_core.py --depfile tracks transitive @import and @incbin
+        # Verify mwa.py --depfile tracks transitive @import and @incbin
         dep_dir = tmp_p / "dep test"
         (dep_dir / "sub").mkdir(parents=True)
         (dep_dir / "sub" / "asset.bin").write_bytes(b"\xAA\xBB")
         (dep_dir / "sub" / "mod.mw").write_text(
-            'blob @at ? {\n    @incbin "asset.bin"\n}\n',
+            'blob @at ? {\n    @incbin "./asset.bin"\n}\n',
             encoding="cp437",
         )
         (dep_dir / "entry.mw").write_text(
-            'm @import "sub/mod.mw"\nimg @at 0 {\n    @place m::blob\n}\n@output "out.bin" img\n',
+            'm @import "./sub/mod.mw"\nimg @at 0 {\n    @place m::blob\n}\n@output "out.bin" img\n',
             encoding="cp437",
         )
         dep_file = dep_dir / "out.bin.d"
@@ -806,6 +806,55 @@ sys.exit(2)
         dep_txt = dep_file.read_text(encoding="utf-8")
         assert "dep\\ test/out.bin:" in dep_txt, dep_txt
         assert "entry.mw" in dep_txt and "sub/mod.mw" in dep_txt and "sub/asset.bin" in dep_txt, dep_txt
+
+        # Verify ROOT parallel build tree, '//', './', bare @output, and MIDWAY_PATH (mwa.py & mwc.py)
+        proj = tmp_p / "proj"
+        proj.mkdir(parents=True)
+        (proj / "ROOT").write_text("", encoding="utf-8")
+        (proj / "apps" / "demo" / "ROOT").mkdir(parents=True)  # dir named ROOT must be ignored
+        (proj / "shared").mkdir(parents=True)
+        (proj / "shared" / "defs.mw").write_text("@const K = 0x42\n", encoding="cp437")
+        (proj / "shared" / "raw.bin").write_bytes(b"\xDE\xAD")
+        ext_lib = tmp_p / "ext_lib"
+        ext_lib.mkdir(parents=True)
+        (ext_lib / "mylib.mw").write_text("@const LIBV = 0x77\n", encoding="cp437")
+        (ext_lib / "lib.bin").write_bytes(b"\xCA\xFE")
+        demo_mw = proj / "apps" / "demo" / "demo.mw"
+        demo_mw.write_text(
+            'shr @import "//shared/defs.mw"\n'
+            'ml @import "mylib.mw"\n'
+            'a @at 0 {\n'
+            '    @u8 shr::K, ml::LIBV\n'
+            '    @incbin "//shared/raw.bin"\n'
+            '    @incbin "lib.bin"\n'
+            '}\n'
+            '@output "bare.bin" a\n'
+            '@output "./local.bin" a\n'
+            '@output "//custom/rooted.bin" a\n',
+            encoding="cp437",
+        )
+        env_mp = dict(os.environ)
+        env_mp["MIDWAY_PATH"] = str(ext_lib)
+        expected_bytes = b"\x42\x77\xDE\xAD\xCA\xFE"
+        for tool_cmd in (_DEFAULT_CORE, _DEFAULT_PLUS):
+            for p_out in (
+                proj / "build" / "apps" / "demo" / "bare.bin",
+                proj / "apps" / "demo" / "local.bin",
+                proj / "custom" / "rooted.bin",
+            ):
+                if p_out.exists():
+                    p_out.unlink()
+            r_root = subprocess.run([*tool_cmd, str(demo_mw)], env=env_mp, capture_output=True)
+            assert r_root.returncode == 0, r_root.stderr.decode("cp437", errors="replace")
+            assert (proj / "build" / "apps" / "demo" / "bare.bin").read_bytes() == expected_bytes
+            assert (proj / "apps" / "demo" / "local.bin").read_bytes() == expected_bytes
+            assert (proj / "custom" / "rooted.bin").read_bytes() == expected_bytes
+
+        # Verify '//' escaping ROOT fails with E309 (@import) / E417 (@output)
+        esc_mw = proj / "apps" / "demo" / "esc.mw"
+        esc_mw.write_text('a @at 0 { @u8 1 }\n@output "//../escape.bin" a\n', encoding="cp437")
+        r_esc = subprocess.run([*_DEFAULT_CORE, str(esc_mw)], capture_output=True)
+        assert r_esc.returncode != 0 and b"[E417]" in r_esc.stderr, r_esc.stderr
 
         # Verify headless RV32IMC simulator & @RUN / @EXPECT_RET / @EXPECT_OUT
         sim_mwtest = """\
@@ -1014,7 +1063,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--cmd",
         default=os.environ.get("MIDWAY_CMD"),
-        help="Override assembler command (e.g. 'python mw_core.py')",
+        help="Override assembler command (e.g. 'python mwa.py')",
     )
     parser.add_argument(
         "--level",

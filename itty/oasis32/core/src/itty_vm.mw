@@ -16,9 +16,9 @@
 
 hdr_itty_vm @import "../include/itty_vm.mw"
 @use hdr_itty_vm::*
-err @import "itty_err.mw"
+err @import "./itty_err.mw"
 @use err::itty_err_name
-gc @import "itty_gc.mw"
+gc @import "./itty_gc.mw"
 @use gc::_itty_next_obj_id
 @use gc::itty_gc_init
 @use gc::itty_gc_collect
@@ -32,11 +32,11 @@ gc @import "itty_gc.mw"
 @use gc::itty_str_reserve
 @use gc::itty_vec_reserve
 @use gc::itty_vec_clear
-imod @import "itty_imod.mw"
+imod @import "./itty_imod.mw"
 @use imod::itty_vm_imods_end
 @use imod::itty_vm_load_imods
 @use imod::itty_vm_init_imods
-map @import "itty_map.mw"
+map @import "./itty_map.mw"
 @use map::itty_map_new
 @use map::itty_map_get
 @use map::itty_map_get_raw_str
@@ -44,7 +44,7 @@ map @import "itty_map.mw"
 @use map::itty_map_set_raw_str
 @use map::itty_map_del
 @use map::itty_map_keys
-stdlib @import "itty_stdlib.mw"
+stdlib @import "./itty_stdlib.mw"
 @use stdlib::itty_fmt_val_slice
 @use stdlib::itty_call_builtin
 str_lib @import "strings/strings.mw"

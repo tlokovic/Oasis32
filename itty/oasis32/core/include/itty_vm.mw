@@ -2,9 +2,9 @@
 // Itty Virtual Machine — Runtime Context Layout (`itty_vm.mw`)
 // ============================================================================
 
-val  @import "itty_val.mw"
-bc   @import "itty_bc.mw"
-comp @import "itty_comp.mw"
+val  @import "./itty_val.mw"
+bc   @import "./itty_bc.mw"
+comp @import "./itty_comp.mw"
 @use val::*
 @use bc::*
 @use comp::*

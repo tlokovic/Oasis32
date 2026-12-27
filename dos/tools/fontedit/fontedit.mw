@@ -120,7 +120,7 @@ app_rodata @at ? @align 4 {
         @u16 0x0060     // .....##.........
 
     sample_text_data:
-        @incbin "sample_text.txt"
+        @incbin "./sample_text.txt"
         @u8 0
 }
 

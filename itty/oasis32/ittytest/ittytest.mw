@@ -30,14 +30,14 @@ m_compile  @import "../core/src/itty_compile.mw"
 m_stdlib   @import "../core/src/itty_stdlib.mw"
 m_vm       @import "../core/src/itty_vm.mw"
 
-sink_dos   @import "test_sink_dos.mw"
-t_arith    @import "itty_arith_test.mw"
-t_gc       @import "itty_gc_test.mw"
-t_lex      @import "itty_lex_test.mw"
-t_compile  @import "itty_compile_test.mw"
-t_vm       @import "itty_vm_test.mw"
-t_imod     @import "itty_imod_test.mw"
-t_conf     @import "itty_conformance.mw"
+sink_dos   @import "./test_sink_dos.mw"
+t_arith    @import "./itty_arith_test.mw"
+t_gc       @import "./itty_gc_test.mw"
+t_lex      @import "./itty_lex_test.mw"
+t_compile  @import "./itty_compile_test.mw"
+t_vm       @import "./itty_vm_test.mw"
+t_imod     @import "./itty_imod_test.mw"
+t_conf     @import "./itty_conformance.mw"
 
 main @at ? @align 4 {
     _start:

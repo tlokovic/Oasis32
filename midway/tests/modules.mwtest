@@ -4,7 +4,7 @@
 @LEVEL core
 @FILE main.mw
 // Relative import from subdirectory; local alias 'm' is hermetic.
-m @import "lib/math.mw"
+m @import "./lib/math.mw"
 
 app @at 0x1000 {
     @u32 m::MAGIC
@@ -26,8 +26,8 @@ CD AB                       // m::code
 @FILE main.mw
 // Diamond import: main -> a -> shared and main -> b -> shared.
 // shared::code is a singleton; placing it once resolves both paths.
-a @import "a.mw"
-b @import "b.mw"
+a @import "./a.mw"
+b @import "./b.mw"
 
 app @at 0x2000 {
     @place a::s_code
@@ -37,7 +37,7 @@ app @at 0x2000 {
 }
 @output "out.bin" app
 @FILE a.mw
-s @import "sub/shared.mw"
+s @import "./sub/shared.mw"
 s_code @use s::code
 @const VAL = s::X + 1
 @FILE b.mw
@@ -61,7 +61,7 @@ CE FA ED FE                 // shared::code::lbl at 0x2000
 @LEVEL core
 @FILE main.mw
 // Cyclic @import (a.mw <-> b.mw) with cross-module @const and mutual @tmpl recursion.
-a @import "a.mw"
+a @import "./a.mw"
 
 app @at 0 {
     @u8 a::A_VAL
@@ -69,7 +69,7 @@ app @at 0 {
 }
 @output "out.bin" app
 @FILE a.mw
-b @import "b.mw"
+b @import "./b.mw"
 @const A_VAL = b::B_BASE + 5
 @tmpl ping(n) {
     @if n > 0 {
@@ -78,7 +78,7 @@ b @import "b.mw"
     }
 }
 @FILE b.mw
-a @import "a.mw"
+a @import "./a.mw"
 @const B_BASE = 10
 @tmpl pong(n) {
     @if n > 0 {
@@ -94,8 +94,8 @@ a @import "a.mw"
 @TEST diamond_import_layout_postorder
 @LEVEL plus
 @FILE main.mw
-base @import "base.mw"
-mid  @import "mid.mw"
+base @import "./base.mw"
+mid  @import "./mid.mw"
 app @at 0x2006_0000 {
     @fn entry() -> i32 {
         return bitcast(i32, mid::memmap::window::size);
@@ -107,7 +107,7 @@ memmap {
     region @at 0x2000_0000..0x2000_0100 {}
 }
 @FILE mid.mw
-base @import "base.mw"
+base @import "./base.mw"
 memmap {
     window @at 0x2000_0040..base::memmap::region::end {}
 }

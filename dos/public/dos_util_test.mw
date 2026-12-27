@@ -7,7 +7,7 @@ oafs @import "oafs/oafs.mw"
 path @import "path/path.mw"
 glob @import "glob/glob_match.mw"
 th   @import "test_harness/test_harness.mw"
-du   @import "dos_util.mw"
+du   @import "./dos_util.mw"
 
 bss @at ? @align 4 {
     dos_ut_sink {

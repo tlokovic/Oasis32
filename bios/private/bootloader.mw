@@ -27,8 +27,8 @@ bsys @import "bios_syscalls.mw"
 oa32 @import "oa32.mw"
 dev  @import "devices.mw"
 keys @import "keycodes.mw"
-oaxf @import "oaxf_rx.mw"
-main @import "main.mw"
+oaxf @import "./oaxf_rx.mw"
+main @import "./main.mw"
 
 @use bios::*
 @use oa32::*

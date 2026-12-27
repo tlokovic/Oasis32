@@ -20,11 +20,11 @@
 
 bios   @import "bios.mw"
 dev    @import "devices.mw"
-regs   @import "rp2350_regs.mw"
-pins   @import "oasis32_pins.mw"
-cfg    @import "bios_config.mw"
-ram    @import "bios_ram.mw"
-sd_csd @import "sd_csd.mw"
+regs   @import "./rp2350_regs.mw"
+pins   @import "./oasis32_pins.mw"
+cfg    @import "./bios_config.mw"
+ram    @import "./bios_ram.mw"
+sd_csd @import "./sd_csd.mw"
 
 @use bios::*
 @use dev::*

@@ -68,7 +68,7 @@ exe @at 0 {
 - Programs with a dynamic heap insert `heap @at ..(dos::memmap::tpa::end - STACK_BUDGET) @align 4 {}` before `stack` and initialize `stk::set_bounds(memmap::stack::start, memmap::stack::end)` / `heap::init(memmap::heap::start, memmap::heap::end)`.
 - Prefer scope properties (`dos::memmap::tpa::start`/`::end`/`::size`) over hardcoded addresses, and use `@assert`s to enforce headroom and alignment invariants.
 
-## 4. Useful CLI Flags (`python/mw_core.py`)
+## 4. Useful CLI Flags (`python/mwa.py`)
 
 - `-I <dir>` — add `@import` search directory (repeatable; Oasis32 CMake passes `include/midway` and `lib`).
 - `--out-dir <dir>` — redirect relative `@output` files.

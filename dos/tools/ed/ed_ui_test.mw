@@ -13,8 +13,8 @@ dev  @import "devices.mw"
 keys @import "keycodes.mw"
 str  @import "strings/strings.mw"
 th   @import "test_harness/test_harness.mw"
-cfg  @import "ed_config.mw"
-eu   @import "ed_ui.mw"
+cfg  @import "./ed_config.mw"
+eu   @import "./ed_ui.mw"
 
 bss @at ? @align 4 {
     @static ut_focus: eu::EdFocus

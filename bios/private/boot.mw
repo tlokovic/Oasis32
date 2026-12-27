@@ -10,19 +10,19 @@
 //   - BIOS driver state lives in the 4 KB USB DPRAM (0x50100000-0x50100FFF)
 // ============================================================================
 
-regs    @import "rp2350_regs.mw"
-flash   @import "bios_flash.mw"
-ram     @import "bios_ram.mw"
-clocks  @import "clocks.mw"
-timer   @import "timer.mw"
-leds    @import "leds.mw"
-piezo   @import "piezo.mw"
-uart0   @import "uart0.mw"
-input   @import "input.mw"
-sd      @import "sd.mw"
-video   @import "video.mw"
-abi     @import "abi_dispatch.mw"
-main    @import "main.mw"
+regs    @import "./rp2350_regs.mw"
+flash   @import "./bios_flash.mw"
+ram     @import "./bios_ram.mw"
+clocks  @import "./clocks.mw"
+timer   @import "./timer.mw"
+leds    @import "./leds.mw"
+piezo   @import "./piezo.mw"
+uart0   @import "./uart0.mw"
+input   @import "./input.mw"
+sd      @import "./sd.mw"
+video   @import "./video.mw"
+abi     @import "./abi_dispatch.mw"
+main    @import "./main.mw"
 
 @use regs::*
 @use flash::*

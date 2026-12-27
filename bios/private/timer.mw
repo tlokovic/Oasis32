@@ -10,8 +10,8 @@
 //   - rp2350-datasheet.pdf §12.8.5 (TIMER0), pp. 1099-1102
 // ============================================================================
 
-regs @import "rp2350_regs.mw"
-cfg  @import "bios_config.mw"
+regs @import "./rp2350_regs.mw"
+cfg  @import "./bios_config.mw"
 
 @use regs::*
 @use cfg::*

@@ -11,7 +11,7 @@ bios @import "bios.mw"
 dev  @import "devices.mw"
 keys @import "keycodes.mw"
 str  @import "strings/strings.mw"
-cfg  @import "ed_config.mw"
+cfg  @import "./ed_config.mw"
 
 @const ED_UI_COLS            = 80
 

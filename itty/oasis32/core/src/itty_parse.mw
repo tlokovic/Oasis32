@@ -12,7 +12,7 @@
 
 hdr_itty_comp @import "../include/itty_comp.mw"
 @use hdr_itty_comp::*
-comp_tbl @import "itty_comp_tbl.mw"
+comp_tbl @import "./itty_comp_tbl.mw"
 @use comp_tbl::comp_scratch_alloc
 @use comp_tbl::comp_intern_sym
 @use comp_tbl::comp_add_cint
@@ -21,7 +21,7 @@ comp_tbl @import "itty_comp_tbl.mw"
 @use comp_tbl::comp_lookup_builtin_mod
 @use comp_tbl::comp_lookup_stdlib
 @use comp_tbl::comp_serialize_itbc
-lex @import "itty_lex.mw"
+lex @import "./itty_lex.mw"
 @use lex::itty_lex_init
 @use lex::itty_lex_next
 str_lib @import "strings/strings.mw"

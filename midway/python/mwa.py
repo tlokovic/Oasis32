@@ -2,8 +2,8 @@
 """Midway Core (RV32IMAC_Zifencei) reference assembler CLI.
 
 Usage:
-  python mw_core.py <entry.mw> [-I DIR ...] [--out-dir DIR] [--emit-expanded]
-                    [--depfile FILE] [--depfile-target TARGET]
+  python mwa.py <entry.mw> [-I DIR ...] [--out-dir DIR] [--emit-expanded]
+                [--depfile FILE] [--depfile-target TARGET]
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from midway_core import Assembler, MidwayError
+from midway_core.paths import default_search_dirs
 
 
 def _escape_dep_path(p: Path | str) -> str:
@@ -66,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         asm = Assembler(
-            search_dirs=[Path(d) for d in args.include_dirs],
+            search_dirs=default_search_dirs([Path(d) for d in args.include_dirs]),
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
         outputs, expanded = asm.assemble(

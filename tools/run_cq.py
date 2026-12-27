@@ -20,8 +20,8 @@ Supported command vocabulary:
   - Built-ins: `cd`, `pwd`, `echo`, `ls`, `cat`, `mkdir`, `rmdir`, `touch`,
                `rm [-r]`, `cp`, `mv`
   - Nested `.cq` scripts (any command ending in `.cq`)
-  - Midway compilers: `mwc` (`midway/python/mwc.py` or `mw_plus.py`),
-                      `mwa` (`midway/python/mwa.py` or `mw_core.py`)
+  - Midway compilers: `mwc` (`midway/python/mwc.py`),
+                      `mwa` (`midway/python/mwa.py`)
 
 Usage:
   python tools/run_cq.py [-q] [-n] <script.cq>
@@ -342,10 +342,10 @@ class CqRunner:
             return 0
 
         if cmd == "mwc":
-            return self._run_midway(("mwc.py", "mw_plus.py"), args)
+            return self._run_midway(("mwc.py",), args)
 
         if cmd == "mwa":
-            return self._run_midway(("mwa.py", "mw_core.py"), args)
+            return self._run_midway(("mwa.py",), args)
 
         self.stderr.write(f"Unknown command: {cmd}\n")
         return 1

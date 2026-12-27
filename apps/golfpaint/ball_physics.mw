@@ -16,7 +16,7 @@
 // ============================================================================
 
 draw @import "draw/draw.mw"
-sfr  @import "sprite_fb_repulsion.mw"
+sfr  @import "./sprite_fb_repulsion.mw"
 
 // ----------------------------------------------------------------------------
 // Fixed-Point & Substepping Constants

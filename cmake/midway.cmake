@@ -2,7 +2,7 @@
 # Oasis32 Midway Plus/Core (.mw) CMake Build Helpers
 # =============================================================================
 # Uses the in-repo `midway/` directory (`${OASIS32_ROOT}/midway`).
-# When `midway/python/mw_plus.py` is present, provides:
+# When `midway/python/mwc.py` is present, provides:
 #   - oasis32_add_midway_executable(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
 #       -> target `<base_name>-oasis32-exe`
 #   - oasis32_add_midway_boot(<base_name> <entry.mw> [KERNEL_ONLY] [INCLUDE_DIRS ...] [DEPENDS ...])
@@ -23,7 +23,7 @@ get_filename_component(MIDWAY_DIR "${MIDWAY_DIR}" ABSOLUTE)
 set(OASIS32_MIDWAY_OPT "size" CACHE STRING
     "Midway Plus optimization level (size or basic)")
 
-set(_OASIS32_MW_PLUS "${MIDWAY_DIR}/python/mw_plus.py")
+set(_OASIS32_MW_PLUS "${MIDWAY_DIR}/python/mwc.py")
 if (EXISTS "${_OASIS32_MW_PLUS}")
     set(OASIS32_HAS_MIDWAY TRUE)
     file(GLOB _OASIS32_MW_COMPILER_SRCS CONFIGURE_DEPENDS

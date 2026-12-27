@@ -31,7 +31,7 @@ dsys @import "dos_syscalls.mw"
 oaex @import "oaex.mw"
 oafs @import "oafs/oafs.mw"
 str  @import "strings/strings.mw"
-erp  @import "er_parse.mw"
+erp  @import "./er_parse.mw"
 du   @import "dos_util.mw"
 
 @const ER_COLS         = dev::VIDEO_TEXT_COLS   // 80

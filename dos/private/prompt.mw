@@ -15,8 +15,8 @@
 
 bios @import "bios.mw"
 bsys @import "bios_syscalls.mw"
-defs @import "dos_defs.mw"
-con  @import "console.mw"
+defs @import "./dos_defs.mw"
+con  @import "./console.mw"
 str  @import "strings/strings.mw"
 
 bss @at ? @align 4 {

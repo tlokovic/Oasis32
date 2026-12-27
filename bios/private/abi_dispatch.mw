@@ -22,18 +22,18 @@
 // ============================================================================
 
 bios  @import "bios.mw"
-regs  @import "rp2350_regs.mw"
-ram   @import "bios_ram.mw"
-sys   @import "sys.mw"
-uart0 @import "uart0.mw"
-video @import "video.mw"
-font  @import "font.mw"
-input @import "input.mw"
-sd    @import "sd.mw"
-timer @import "timer.mw"
-piezo @import "piezo.mw"
-leds  @import "leds.mw"
-text  @import "text.mw"
+regs  @import "./rp2350_regs.mw"
+ram   @import "./bios_ram.mw"
+sys   @import "./sys.mw"
+uart0 @import "./uart0.mw"
+video @import "./video.mw"
+font  @import "./font.mw"
+input @import "./input.mw"
+sd    @import "./sd.mw"
+timer @import "./timer.mw"
+piezo @import "./piezo.mw"
+leds  @import "./leds.mw"
+text  @import "./text.mw"
 
 @use bios::*
 @use regs::*

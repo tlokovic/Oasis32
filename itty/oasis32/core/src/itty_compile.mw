@@ -13,7 +13,7 @@
 
 hdr_itty_comp @import "../include/itty_comp.mw"
 @use hdr_itty_comp::*
-comp_tbl @import "itty_comp_tbl.mw"
+comp_tbl @import "./itty_comp_tbl.mw"
 @use comp_tbl::comp_scratch_alloc
 @use comp_tbl::comp_intern_sym
 @use comp_tbl::comp_add_cint
@@ -22,9 +22,9 @@ comp_tbl @import "itty_comp_tbl.mw"
 @use comp_tbl::comp_lookup_builtin_mod
 @use comp_tbl::comp_lookup_stdlib
 @use comp_tbl::comp_serialize_itbc
-err @import "itty_err.mw"
+err @import "./itty_err.mw"
 @use err::itty_err_name
-parse @import "itty_parse.mw"
+parse @import "./itty_parse.mw"
 @use parse::comp_parse_module
 path_lib @import "path/path.mw"
 @use path_lib::PATH_SEP

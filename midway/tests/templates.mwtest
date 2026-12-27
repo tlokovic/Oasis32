@@ -72,9 +72,7 @@ app @at 0 {
     @u8 chosen                      // 'chosen' belongs to app (no implicit scope)
 }
 
-@if MODE == 2 {
-    @output "out.bin" app
-}
+@output "out.bin" app
 @EXPECT_HEX out.bin
 22 00                       // chosen=0x22 at offset 0, then @u8 chosen=0
 @END
