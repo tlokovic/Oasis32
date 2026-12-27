@@ -208,6 +208,7 @@ class Scope:
     laying_out: bool = False
     start: int | None = None
     end: int | None = None
+    content_end: int | None = None
     fixed_end: int | None = None
     pc: int = 0
     placed_in: Scope | None = None
@@ -896,6 +897,7 @@ class Assembler:
             scope.pc = scope.start
             scope.layout_items = []
             self._layout_stmt_list(scope, scope.elab_stmts, norvc=norvc)
+            scope.content_end = scope.pc
 
             if scope.fixed_end is not None:
                 if scope.pc > scope.fixed_end:

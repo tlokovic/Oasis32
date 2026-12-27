@@ -270,6 +270,12 @@ class PlusCompiler:
         self.expansion_steps = 0
         self.outputs: list[tuple[OutputStmt, LexicalEnv, Scope]] = []
 
+    def module_names(self) -> dict[str, str]:
+        return {
+            f"m{mod.mod_index}": (mod.file_path.stem if mod.file_path else f"m{mod.mod_index}")
+            for mod in self.module_order
+        }
+
     def input_files(self) -> list[Path]:
         seen: set[str] = set()
         result: list[Path] = []

@@ -63,6 +63,8 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
     endif()
     set(_out_img "${CMAKE_CURRENT_BINARY_DIR}/${_img_name}")
     set(_out_dep "${_out_img}.d")
+    set(_out_map "${_out_img}.map")
+    set(_out_size "${_out_img}.size.txt")
 
     set(_extra_deps "")
     foreach(_d IN LISTS MW_DEPENDS)
@@ -73,11 +75,14 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
 
     add_custom_command(
         OUTPUT "${_out_img}"
+        BYPRODUCTS "${_out_map}" "${_out_size}"
         COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
             --opt "${OASIS32_MIDWAY_OPT}"
             --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
             --depfile "${_out_dep}"
             --depfile-target "${_out_img}"
+            --map "${_out_map}"
+            --size "${_out_size}"
             "${_entry_abs}"
         DEPFILE "${_out_dep}"
         DEPENDS
@@ -114,6 +119,8 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
     set(_out_bin "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}.bin")
     set(_out_uf2 "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}.uf2")
     set(_out_dep "${_out_bin}.d")
+    set(_out_map "${_out_bin}.map")
+    set(_out_size "${_out_bin}.size.txt")
 
     set(_extra_deps "")
     foreach(_d IN LISTS MW_DEPENDS)
@@ -124,11 +131,14 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
 
     add_custom_command(
         OUTPUT "${_out_bin}"
+        BYPRODUCTS "${_out_map}" "${_out_size}"
         COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
             --opt "${OASIS32_MIDWAY_OPT}"
             --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
             --depfile "${_out_dep}"
             --depfile-target "${_out_bin}"
+            --map "${_out_map}"
+            --size "${_out_size}"
             "${_entry_abs}"
         DEPFILE "${_out_dep}"
         DEPENDS

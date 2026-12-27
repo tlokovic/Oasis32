@@ -39,7 +39,10 @@ All Midway targets (BIOS, DOS, tools, `test_suite`, `unit_tests`, `apps`, `itty`
 
 Targeted front-loading before writing native `mwa`/`mwc` in Midway (keeping `--opt size` backend optimizations and larger language features deferred until after Stage 3 self-hosting so the bootstrap floor stays lean):
 
-- [ ] **Layout map & size report (`--map` / `--size` in `mwa.py`):** Emit scope addresses, byte sizes, and RAM slack summary (bringing build-report parity with `gas`/`ld`'s `.map`/`.size.txt` and tracking native `mwa`/`mwc` TPA budget with zero bootstrap tax).
+- [x] **Layout map & size report (`--map` / `--size` in `mwa.py` & `mwc.py`):**
+  - Track `content_end` (pre-trailing-pad `pc`) on every resolved layout scope in `midway_core/assembler.py` so bounded `@at start..end` windows automatically report `used`, `capacity`, and `slack` with zero target-specific hardcoding.
+  - Add host-only `--map [FILE]` (indented scope tree + per-scope label/symbol address table with byte spans) and `--size [FILE]` (`@output` sizes + bounded scope budgets/slack + top child scopes by size; stdout when `FILE` is omitted or `-`) to `mwa.py` and `mwc.py`.
+  - Wire CMake (`cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`) to emit `.map` and `.size.txt` quietly alongside every `.obt`/`.oex`/`.bin`/`.imod` artifact, plus unit tests in `tools/test_midway_reports.py`.
 - [x] **Lock down lexer/parser spec ergonomics before writing a second parser (spec, `.mwtest`, Python `mwc`/`mwa`, existing `.mw` updates):**
   - **Reserve only registers in the outer layer:** Unreserve all RV32 mnemonics (`sub`, `or`, `sh`, `mv`, `div`, `rem`, etc.) and CSR names (`mtvec`, `time`, `cycle`, etc.) in outer declaration positions; keep only the 33 RV32 register names reserved in the outer layer (so `@tmpl` register args stay unambiguous), and zero ISA words reserved inside `@fn` or `@struct` fields.
   - **Zero `@` sigils in expression context:** Unify `@sizeof`/`@alignof`/`@offsetof` to bare `sizeof`/`alignof`/`offsetof` everywhere (outer layer + `@fn`), and **drop `@pc` entirely** (0 uses across Oasis32; `@` is strictly for directives/declarations, never expressions).

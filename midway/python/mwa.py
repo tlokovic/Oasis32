@@ -12,7 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from midway_core import Assembler, MidwayError
+from midway_core import Assembler, MidwayError, format_layout_map, format_size_report
 from midway_core.paths import default_search_dirs
 
 
@@ -63,6 +63,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override target path written on the LHS of --depfile (default: @output paths)",
     )
+    parser.add_argument(
+        "--map",
+        default=None,
+        metavar="FILE",
+        help="Write layout map (scopes + symbols) to FILE (or '-' for stdout)",
+    )
+    parser.add_argument(
+        "--size",
+        default=None,
+        metavar="FILE",
+        help="Write size & bounded-region slack report to FILE (or '-' for stdout)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -92,6 +104,24 @@ def main(argv: list[str] | None = None) -> int:
             else [str(p) for p in outputs.keys()]
         )
         _write_depfile(Path(args.depfile), targets, asm.input_files())
+
+    if args.map is not None:
+        text = format_layout_map(asm, outputs, title=Path(args.entry).name)
+        if args.map == "-":
+            sys.stdout.write(text)
+        else:
+            p = Path(args.map)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+
+    if args.size is not None:
+        text = format_size_report(asm, outputs, title=Path(args.entry).name)
+        if args.size == "-":
+            sys.stdout.write(text)
+        else:
+            p = Path(args.size)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
 
     return 0
 

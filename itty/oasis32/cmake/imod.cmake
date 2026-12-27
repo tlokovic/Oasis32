@@ -24,6 +24,8 @@ function(itty_add_midway_imod NAME ENTRY_MW)
     endif()
     set(_out_imod    "${_out_dir}/${_imod_name}")
     set(_out_dep     "${_out_imod}.d")
+    set(_out_map     "${_out_imod}.map")
+    set(_out_size    "${_out_imod}.size.txt")
     set(_target_name "${NAME}-imod")
 
     set(_extra_deps "")
@@ -35,11 +37,14 @@ function(itty_add_midway_imod NAME ENTRY_MW)
 
     add_custom_command(
         OUTPUT "${_out_imod}"
+        BYPRODUCTS "${_out_map}" "${_out_size}"
         COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
             --opt "${OASIS32_MIDWAY_OPT}"
             --out-dir "${_out_dir}"
             --depfile "${_out_dep}"
             --depfile-target "${_out_imod}"
+            --map "${_out_map}"
+            --size "${_out_size}"
             "${_entry_abs}"
         COMMAND ${Python3_EXECUTABLE} "${ITTY_IMOD_VERIFY_PY}"
             --raw "${_out_imod}"
