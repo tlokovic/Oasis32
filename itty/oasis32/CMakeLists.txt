@@ -159,8 +159,8 @@ oasis32_add_midway_executable(ittytest
     ittytest/ittytest.mw
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/ittytest/test_imod.imod"
 )
-if (TARGET ittytest-oasis32-exe)
-    add_dependencies(ittytest-oasis32-exe test_imod-imod)
+if (TARGET ittytest-oex)
+    add_dependencies(ittytest-oex test_imod-imod)
 endif()
 
 # -----------------------------------------------------------------------------
@@ -262,16 +262,16 @@ add_custom_target(_legacy_itty_installer-oasis32-exe ALL
 )
 
 # -----------------------------------------------------------------------------
-# Midway Self-Extracting DOS Installer (`itty_installer-oasis32-exe`)
+# Midway Self-Extracting DOS Installer (`itty_installer-oex`)
 # -----------------------------------------------------------------------------
 if (OASIS32_HAS_MIDWAY)
     set(_unpack_exe
-        "${CMAKE_BINARY_DIR}/dos/tools/unpack/unpack.oasis32-exe"
+        "${CMAKE_BINARY_DIR}/dos/tools/unpack/unpack.oex"
     )
 
     set(_itty_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/itty_installer_stage")
-    set(_itty_pack_out  "${CMAKE_CURRENT_BINARY_DIR}/itty_install_files.oasis32-pack")
-    set(_itty_sfx_out   "${CMAKE_CURRENT_BINARY_DIR}/itty_installer.oasis32-exe")
+    set(_itty_pack_out  "${CMAKE_CURRENT_BINARY_DIR}/itty_install_files.opack")
+    set(_itty_sfx_out   "${CMAKE_CURRENT_BINARY_DIR}/itty_installer.oex")
     set(_itty_stage_py  "${CMAKE_CURRENT_BINARY_DIR}/stage_itty_installer.py")
 
     file(WRITE "${_itty_stage_py}"
@@ -287,11 +287,11 @@ if (OASIS32_HAS_MIDWAY)
 "        data = f.read().replace(b'\\r\\n', b'\\n')\n"
 "    with open(dst, 'wb') as f:\n"
 "        f.write(data)\n"
-"shutil.copyfile(ittyc_exe, os.path.join(stage, 'bin', 'ittyc'))\n"
+"shutil.copyfile(ittyc_exe, os.path.join(stage, 'bin', 'ittyc.oex'))\n"
 "shutil.copyfile(vm_stub_exe, os.path.join(stage, 'lib', 'itty', 'vm_stub.bin'))\n"
 "for m in imods:\n"
 "    shutil.copyfile(os.path.join(build_dir, m), os.path.join(stage, 'lib', 'itty', m))\n"
-"shutil.copyfile(ittytest_exe, os.path.join(stage, 'lib', 'itty', 'ittytest'))\n"
+"shutil.copyfile(ittytest_exe, os.path.join(stage, 'lib', 'itty', 'ittytest.oex'))\n"
 "for tdir in (tests_dir_a, tests_dir_b):\n"
 "    if os.path.isdir(tdir):\n"
 "        for name in sorted(os.listdir(tdir)):\n"
@@ -307,9 +307,9 @@ if (OASIS32_HAS_MIDWAY)
         OUTPUT "${_itty_sfx_out}" "${_itty_pack_out}"
         COMMAND ${Python3_EXECUTABLE} "${_itty_stage_py}"
             "${_itty_stage_dir}"
-            "${CMAKE_CURRENT_BINARY_DIR}/ittyc.oasis32-exe"
-            "${CMAKE_CURRENT_BINARY_DIR}/itty_vm_stub.oasis32-exe"
-            "${CMAKE_CURRENT_BINARY_DIR}/ittytest.oasis32-exe"
+            "${CMAKE_CURRENT_BINARY_DIR}/ittyc.oex"
+            "${CMAKE_CURRENT_BINARY_DIR}/itty_vm_stub.oex"
+            "${CMAKE_CURRENT_BINARY_DIR}/ittytest.oex"
             "${CMAKE_CURRENT_BINARY_DIR}"
             "${CMAKE_CURRENT_LIST_DIR}/../ittytests"
             "${CMAKE_CURRENT_LIST_DIR}/ittytests"
@@ -322,10 +322,10 @@ if (OASIS32_HAS_MIDWAY)
             "import sys; open(sys.argv[3],'wb').write(open(sys.argv[1],'rb').read()+open(sys.argv[2],'rb').read())"
             "${_unpack_exe}" "${_itty_pack_out}" "${_itty_sfx_out}"
         DEPENDS
-            ittyc-oasis32-exe
-            itty_vm_stub-oasis32-exe
-            ittytest-oasis32-exe
-            unpack-oasis32-exe
+            ittyc-oex
+            itty_vm_stub-oex
+            ittytest-oex
+            unpack-oex
             ${ITTY_IMOD_TARGETS}
             "${_itty_stage_py}"
             "${_unpack_exe}"
@@ -335,11 +335,11 @@ if (OASIS32_HAS_MIDWAY)
             ${ITTY_OASIS32_TESTS}
             ${ITTY_PORTABLE_HELPFILES}
             ${ITTY_OASIS32_HELPFILES}
-        COMMENT "Packing itty_install_files.oasis32-pack and building self-extracting itty_installer.oasis32-exe"
+        COMMENT "Packing itty_install_files.opack and building self-extracting itty_installer.oex"
         VERBATIM
     )
 
-    add_custom_target(itty_installer-oasis32-exe ALL
+    add_custom_target(itty_installer-oex ALL
         DEPENDS "${_itty_sfx_out}"
     )
 endif()

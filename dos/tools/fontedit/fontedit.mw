@@ -7,8 +7,8 @@
 //   fontedit <file>
 //
 // Behavior:
-//   - Validates `<file>` up front (must end in `.font`; if it exists, validates
-//     its `.font` v1 header/length) before disabling the DOS split-pane GUI.
+//   - Validates `<file>` up front (must end in `.ofont`; if it exists, validates
+//     its `.ofont` v1 header/length) before disabling the DOS split-pane GUI.
 //   - Resets FONT_RAM to the BIOS CP437 default and snapshots it to RAM for
 //     the read-only Reference Glyph pane; if `<file>` exists, loads it live
 //     into FONT_RAM so every pixel edit updates the entire screen immediately.
@@ -448,10 +448,10 @@ main @at ? @align 4 {
 
   @fn has_font_ext(s: *u8) -> u32 {
     let len: u32 = str::str_len(s);
-    if len <= 5 {
+    if len <= 6 {
       return 0;
     }
-    if str::str_eq(s + (len - 5), ".font") != 0 {
+    if str::str_eq(s + (len - 6), ".ofont") != 0 {
       return 1;
     }
     return 0;
@@ -566,7 +566,7 @@ main @at ? @align 4 {
       ti = ti + 1;
     }
     if has_font_ext(tname) == 0 {
-      dsys::console_puts("fontedit: filename must end with .font\n");
+      dsys::console_puts("fontedit: filename must end with .ofont\n");
       return 1;
     }
 
@@ -614,7 +614,7 @@ main @at ? @align 4 {
         return 1;
       }
       if fsize != font::FONT_FILE_SIZE {
-        dsys::console_puts("fontedit: invalid .font file\n");
+        dsys::console_puts("fontedit: invalid .ofont file\n");
         return 1;
       }
       let fbuf: *u8 = bitcast(*u8, app_bss::file_buf);
@@ -624,7 +624,7 @@ main @at ? @align 4 {
         return 1;
       }
       if font::font_validate_buf(fbuf, font::FONT_FILE_SIZE) < 0 {
-        dsys::console_puts("fontedit: invalid .font file\n");
+        dsys::console_puts("fontedit: invalid .ofont file\n");
         return 1;
       }
       loaded_from_file = 1;
@@ -935,4 +935,4 @@ exe @at 0 {
   @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "fontedit.oasis32-exe" exe
+@output "fontedit.oex" exe

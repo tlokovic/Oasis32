@@ -347,6 +347,16 @@ class CqRunner:
         if cmd == "mwa":
             return self._run_midway(("mwa.py",), args)
 
+        # Basename `.cq` script invocation (e.g. `./sub` or `//test_unit`)
+        if not cmd.endswith(".cq"):
+            cand_cq = resolve_path(self.cwd, cmd + ".cq")
+            if cand_cq.is_file():
+                if args:
+                    self.stderr.write("Usage: <script.cq> (scripts take no arguments)\n")
+                    return 1
+                self._expand_cq(cand_cq)
+                return 0
+
         self.stderr.write(f"Unknown command: {cmd}\n")
         return 1
 

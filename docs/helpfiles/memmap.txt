@@ -267,7 +267,7 @@ A hosted DOS executable lays out its entire TPA window in one scope:
   exe @at 0 {
       @inst oaex::exe_file(memmap::app, main::entry)
   }
-  @output "mytool.oasis32-exe" exe
+  @output "mytool.oex" exe
 
 Programs that also use `lib/heap` (`help heap-api`) and `lib/stack`
 (`help stack-api`) split the remaining space into `heap` and `stack`:

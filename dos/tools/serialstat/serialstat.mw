@@ -74,4 +74,4 @@ exe @at 0 {
   @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "serialstat.oasis32-exe" exe
+@output "serialstat.oex" exe

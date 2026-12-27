@@ -1,11 +1,11 @@
 // ============================================================================
-// Oasis32 DOS Utility — `pack` (Create `.pack` or Self-Extracting Archive)
+// Oasis32 DOS Utility — `pack` (Create `.opack` or Self-Extracting Archive)
 // ============================================================================
 // Packaged in the DOS install volume as `/dos/bin/pack` (DOS executable).
 // Coexists with `pack.S`. Strictly uses public BIOS + DOS + library ABIs.
 //
 // Usage:
-//   pack [-r] [-x] <dir> <archive.pack>
+//   pack [-r] [-x] <dir> <archive.opack>
 //
 //   -r  Set `PACK_FLAG_UNPACK_AT_ROOT` hint (default unpack target "/").
 //   -x  Prepend `/dos/bin/unpack` to emit a self-extracting executable.
@@ -219,13 +219,13 @@ main @at ? @align 4 {
         app_bss::is_sfx = 1;
         arg_idx += 1;
       } else {
-        dsys::console_puts("Usage: pack [-r] [-x] <dir> <archive.pack>\n");
+        dsys::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
         return 1;
       }
     }
 
     if argc - arg_idx != 2 {
-      dsys::console_puts("Usage: pack [-r] [-x] <dir> <archive.pack>\n");
+      dsys::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
       return 1;
     }
     let src_arg: *u8 = argv[arg_idx];
@@ -273,12 +273,12 @@ main @at ? @align 4 {
       return 1;
     }
 
-    // If -x, verify /dos/bin/unpack exists and is a regular file before clobbering out
+    // If -x, verify /dos/bin/unpack.oex exists and is a regular file before clobbering out
     if app_bss::is_sfx != 0 {
       let stub_info: oafs::OafsInfo;
-      rc = du::dos_util_open_path(&app_bss::disk, "/dos/bin/unpack", &app_bss::stub_file, &stub_info);
+      rc = du::dos_util_open_path(&app_bss::disk, "/dos/bin/unpack.oex", &app_bss::stub_file, &stub_info);
       if rc < 0 || (stub_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-        dsys::console_puts("Error: /dos/bin/unpack not found (run reinstall).\n");
+        dsys::console_puts("Error: /dos/bin/unpack.oex not found (run reinstall).\n");
         return 1;
       }
     }
@@ -414,4 +414,4 @@ exe @at 0 {
   @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "pack.oasis32-exe" exe
+@output "pack.oex" exe

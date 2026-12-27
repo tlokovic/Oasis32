@@ -2,8 +2,8 @@
 // Oasis32 Disk Demo — Simple Paint Program Core (`paint_core.mw`)
 // ============================================================================
 // Shared Midway Plus `@at ?` module used by both:
-//   - `paint_demo.mw` (`mw_paint_demo.oasis32-boot`, standalone boot image)
-//   - `paint.mw`      (`mw_paint.oasis32-exe`, DOS executable)
+//   - `paint_demo.mw` (`mw_paint_demo.obt`, standalone boot image)
+//   - `paint.mw`      (`mw_paint.oex`, DOS executable)
 //
 // Strictly uses public BIOS ABI (`bios.mw`, `bios_syscalls.mw`, `devices.mw`,
 // `keycodes.mw`).

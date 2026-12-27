@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Host-side Oasis32 `.pack` v1 archive creator (`oasis32_pack.py`).
+"""Host-side Oasis32 `.opack` v1 archive creator (`oasis32_pack.py`).
 
 Usage:
-  python tools/oasis32_pack.py [-r] [-x <unpack.oasis32-exe>] <dir> <archive>
+  python tools/oasis32_pack.py [-r] [-x <unpack.oex>] <dir> <archive>
 
 Matches the Oasis32 DOS `pack` CLI shape and invariants (`docs/helpfiles/pack-format.txt`).
 """
@@ -18,7 +18,7 @@ from pack_core import PackError, create_pack
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="oasis32_pack.py",
-        description="Create an Oasis32 .pack archive (or self-extracting executable).",
+        description="Create an Oasis32 .opack archive (or self-extracting executable).",
     )
     parser.add_argument(
         "-r",
@@ -31,10 +31,10 @@ def main(argv: list[str] | None = None) -> int:
         "--sfx",
         metavar="UNPACK_EXE",
         default=None,
-        help="Prepend unpack.oasis32-exe to emit a self-extracting executable.",
+        help="Prepend unpack.oex to emit a self-extracting executable.",
     )
     parser.add_argument("src_dir", help="Source directory whose contents to pack.")
-    parser.add_argument("archive", help="Output .oasis32-pack (or .oasis32-exe with -x).")
+    parser.add_argument("archive", help="Output .opack (or .oex with -x).")
     args = parser.parse_args(argv)
 
     try:

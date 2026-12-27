@@ -1,9 +1,9 @@
-unpack ("extract .pack archive", DOS installed tool)
+unpack ("extract .opack archive", DOS installed tool)
 ====================================================
 
 USAGE
 -----
-  Normal mode:          unpack [-f | -l] <archive.pack> [<dest_dir>]
+  Normal mode:          unpack [-f | -l] <archive.opack> [<dest_dir>]
   Self-extracting mode: unpack [-f | -l] [<dest_dir>]
 
 OPTIONS
@@ -13,13 +13,13 @@ OPTIONS
 
 DESCRIPTION
 -----------
-Verifies and extracts a .pack v1 archive (`help pack-format`) onto OasisFS,
+Verifies and extracts a .opack v1 archive (`help pack-format`) onto OasisFS,
 preserving empty subdirectories, directory entry order, and OasisFS 4-byte
 file_type FourCC tags.
 
 At startup, `unpack` inspects its own executable via argv[0] (`help dos-abi`)
-to check for an appended .pack payload (`help exe-format`):
-- Normal mode (no appended payload): requires <archive.pack> and an optional
+to check for an appended .opack payload (`help exe-format`):
+- Normal mode (no appended payload): requires <archive.opack> and an optional
   <dest_dir>.
 - Self-extracting mode (appended payload present): reads its own embedded
   archive and accepts only the optional <dest_dir>.

@@ -1,10 +1,9 @@
 EXE-FORMAT (Oasis32 Executable Binary Format)
 =============================================
 
-Oasis32 DOS loads returning user programs in the executable format (no file
-extension on OasisFS; conventionally .oasis32-exe on the host). Public header
-and memory-bound constants are defined in lib/dos/include/dos_abi.h, and the
-standard linker script template is lib/dos/ld/dos_exe.ld.S.
+Oasis32 DOS loads returning user programs in the executable format (`.oex`
+extension on both host and OasisFS). Public header and memory-bound constants
+are defined in `lib/dos/dos.mw` and `lib/dos/oaex.mw`.
 
 
 1. HEADER LAYOUT (32 BYTES, LITTLE-ENDIAN)

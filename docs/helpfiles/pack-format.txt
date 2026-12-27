@@ -1,20 +1,19 @@
-PACK-FORMAT (Oasis32 .pack v1 Archive Binary Format)
-====================================================
+PACK-FORMAT (Oasis32 .opack v1 Archive Binary Format)
+=====================================================
 
-Oasis32 .pack v1 is a little-endian, streaming-friendly archive format for
-capturing and restoring a single directory tree on OasisFS (extension .pack
-on OasisFS; conventionally .oasis32-pack on the host). Constants live in
-lib/pack/include/pack_format.h.
+Oasis32 .opack v1 is a little-endian, streaming-friendly archive format for
+capturing and restoring a single directory tree on OasisFS (`.opack`
+extension on both host and OasisFS). Constants live in `lib/pack.mw`.
 
 
 1. OVERVIEW AND CONTAINER MODEL
 -------------------------------
 
-Every .pack archive captures the transitive contents of exactly one source
+Every .opack archive captures the transitive contents of exactly one source
 directory. The captured directory's own name is not recorded; all entry paths
 are stored relative to that directory.
 
-A .pack archive consists of a 32-byte header followed immediately by a single
+A .opack archive consists of a 32-byte header followed immediately by a single
 payload stream of stored_size bytes:
 
   [ 32-byte Archive Header ("OAPK") ][ Payload Stream (stored_size bytes) ]
@@ -30,7 +29,7 @@ Whole-stream layering:
 Empty archives (capturing an empty directory) are valid: entry_count == 0,
 stored_size == 0, uncomp_size == 0, and payload_crc32 == 0x0000_0000.
 
-A .pack archive may stand alone (archive_offset == 0) or be appended directly
+A .opack archive may stand alone (archive_offset == 0) or be appended directly
 to a copy of the unpack DOS executable to form a self-extracting archive
 (Section 6).
 
@@ -111,7 +110,7 @@ Field Descriptions:
   must be 0 for directory entries.
 - data_size: Uncompressed byte length of file contents. Must be 0 for
   directory entries (directories carry no on-disk directory-table bytes in
-  .pack; their children appear as later records with full relative paths).
+  .opack; their children appear as later records with full relative paths).
 - path: Relative path using '/' as separator, no NUL terminator.
 - data: Raw file bytes (omitted when data_size == 0).
 
@@ -149,7 +148,7 @@ Before extracting any entry, a reader must verify:
    unknown flags bits == 0, reserved[0..3] == 0, and header_crc32 matches
    IEEE 802.3 CRC-32 of header bytes [+0x00..+0x1B].
 2. Exact file extent: archive_offset + 32 + stored_size == file_size (no
-   truncation and no trailing bytes after the .pack payload).
+   truncation and no trailing bytes after the .opack payload).
 3. For method == 0: uncomp_size == stored_size.
 4. Payload integrity: IEEE 802.3 CRC-32 of the stored_size payload bytes
    matches payload_crc32.
@@ -163,7 +162,7 @@ Before extracting any entry, a reader must verify:
 
 Because DOS executables allow trailing bytes after their payload
 (`help exe-format`), a self-extracting archive is simply a copy of the
-unpack DOS executable followed immediately by a .pack archive:
+unpack DOS executable followed immediately by a .opack archive:
 
   [ 32-byte "OAEX" Header ][ unpack payload (P B) ][ 32-byte "OAPK" + payload ]
   ^ 0                      ^ 32                    ^ archive_offset = 32 + P
@@ -171,8 +170,8 @@ unpack DOS executable followed immediately by a .pack archive:
 At runtime, unpack opens its own canonical path from argv[0] (`help dos-abi`),
 reads its 32-byte "OAEX" header to compute archive_offset = 32 + payload_size,
 and checks file_size against archive_offset:
-- file_size == archive_offset: normal mode (reads an external .pack file).
-- file_size > archive_offset: self-extracting mode (reads the embedded .pack
+- file_size == archive_offset: normal mode (reads an external .opack file).
+- file_size > archive_offset: self-extracting mode (reads the embedded .opack
   archive starting at archive_offset).
 
 

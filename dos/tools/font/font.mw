@@ -5,7 +5,7 @@
 // Coexists with `font.S`. Strictly uses public BIOS + DOS + OAFS + Font ABIs.
 //
 // Usage:
-//   font <file>     Validate a `.font` v1 file and load it into FONT_RAM.
+//   font <file>     Validate a `.ofont` v1 file and load it into FONT_RAM.
 //   font --reset    Restore the default BIOS CP437 font into FONT_RAM.
 //
 // Reference: docs/helpfiles/font.txt, docs/helpfiles/font-format.txt
@@ -85,10 +85,10 @@ main @at ? @align 4 {
         return 1;
       }
 
-      // Enforce ".font" filename extension on final component (>= 1 char before ".font")
+      // Enforce ".ofont" filename extension on final component (>= 1 char before ".ofont")
       if next == null {
-        if comp_len < 6 || str::str_eq(&comp[comp_len - 5], ".font") == 0 {
-          dsys::console_puts("font: filename must end with .font\n");
+        if comp_len < 7 || str::str_eq(&comp[comp_len - 6], ".ofont") == 0 {
+          dsys::console_puts("font: filename must end with .ofont\n");
           return 1;
         }
       }
@@ -130,7 +130,7 @@ main @at ? @align 4 {
       return 1;
     }
     if fsize != font::FONT_FILE_SIZE {
-      dsys::console_puts("font: invalid .font file\n");
+      dsys::console_puts("font: invalid .ofont file\n");
       return 1;
     }
 
@@ -143,7 +143,7 @@ main @at ? @align 4 {
     }
 
     if font::font_validate_buf(font_bytes, font::FONT_FILE_SIZE) != 0 {
-      dsys::console_puts("font: invalid .font file\n");
+      dsys::console_puts("font: invalid .ofont file\n");
       return 1;
     }
 
@@ -181,4 +181,4 @@ exe @at 0 {
   @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "font.oasis32-exe" exe
+@output "font.oex" exe

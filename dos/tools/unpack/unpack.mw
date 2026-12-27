@@ -1,11 +1,11 @@
 // ============================================================================
-// Oasis32 DOS Utility — `unpack` (Extract `.pack` or Self-Extracting Archive)
+// Oasis32 DOS Utility — `unpack` (Extract `.opack` or Self-Extracting Archive)
 // ============================================================================
 // Packaged in the DOS install volume as `/dos/bin/unpack` (DOS executable).
 // Coexists with `unpack.S`. Strictly uses public BIOS + DOS + library ABIs.
 //
 // Normal mode (file_size == 32 + OAEX payload_size):
-//   unpack [-f | -l] <archive.pack> [<dest_dir>]
+//   unpack [-f | -l] <archive.opack> [<dest_dir>]
 //
 // Self-extracting mode (file_size > 32 + OAEX payload_size):
 //   unpack [-f | -l] [<dest_dir>]
@@ -55,7 +55,7 @@ main @at ? @align 4 {
     if app_bss::is_sfx != 0 {
       dsys::console_puts("Usage: unpack [-f | -l] [<dest_dir>]\n");
     } else {
-      dsys::console_puts("Usage: unpack [-f | -l] <archive.pack> [<dest_dir>]\n");
+      dsys::console_puts("Usage: unpack [-f | -l] <archive.opack> [<dest_dir>]\n");
     }
     return 1;
   }
@@ -97,7 +97,7 @@ main @at ? @align 4 {
 
     let exe_hdr: [u32; oaex::HEADER_SIZE / 4];
     if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &exe_hdr[0]), oaex::HEADER_SIZE) != oaex::HEADER_SIZE {
-      dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
     // OAEX payload_size is at +0x0C (word index 3)
@@ -179,12 +179,12 @@ main @at ? @align 4 {
       return 1;
     }
     if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::hdr), sizeof(pack::PackHeader)) != sizeof(pack::PackHeader) {
-      dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
     let avail_bytes: u32 = app_bss::file_size - app_bss::archive_off;
     if pack::pack_header_validate(&app_bss::hdr, avail_bytes) != 0 {
-      dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
 
@@ -198,7 +198,7 @@ main @at ? @align 4 {
       }
       let got: i32 = oafs::oafs_file_read(&app_bss::arc_file, &app_bss::io_buf[0], want);
       if got <= 0 {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       let got_u: u32 = bitcast(u32, got);
@@ -274,17 +274,17 @@ main @at ? @align 4 {
 
     for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
       if scan_rem < sizeof(pack::PackEntry) {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry)) != sizeof(pack::PackEntry) {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       scan_rem -= sizeof(pack::PackEntry);
 
       if pack::pack_entry_decode(&app_bss::ent_hdr) != 0 {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       let etype: u32 = zext(u32, app_bss::ent_hdr.entry_type);
@@ -292,28 +292,28 @@ main @at ? @align 4 {
       let dsize: u32 = app_bss::ent_hdr.data_size;
 
       if scan_rem < plen {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if oafs::oafs_file_read(&app_bss::arc_file, &app_bss::rel_buf[0], plen) != bitcast(i32, plen) {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       scan_rem -= plen;
       app_bss::rel_buf[plen] = 0;
 
       if pack::pack_validate_rel_path(&app_bss::rel_buf[0], plen) != 0 {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
 
       if scan_rem < dsize {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if dsize > 0 {
         if oafs::oafs_file_seek(&app_bss::arc_file, bitcast(i32, dsize), oafs::OAFS_SEEK_CUR, null) < 0 {
-          dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+          dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
           return 1;
         }
         scan_rem -= dsize;
@@ -382,7 +382,7 @@ main @at ? @align 4 {
     }
 
     if scan_rem != 0 {
-      dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
     if entry_cnt == 0 && app_bss::flag_force == 0 {
@@ -451,11 +451,11 @@ main @at ? @align 4 {
 
     for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
       if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry)) != sizeof(pack::PackEntry) {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if pack::pack_entry_decode(&app_bss::ent_hdr) != 0 {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       let etype: u32 = zext(u32, app_bss::ent_hdr.entry_type);
@@ -464,7 +464,7 @@ main @at ? @align 4 {
       let dsize: u32 = app_bss::ent_hdr.data_size;
 
       if oafs::oafs_file_read(&app_bss::arc_file, &app_bss::rel_buf[0], plen) != bitcast(i32, plen) {
-        dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       app_bss::rel_buf[plen] = 0;
@@ -550,7 +550,7 @@ main @at ? @align 4 {
           }
           let got: i32 = oafs::oafs_file_read(&app_bss::arc_file, &app_bss::io_buf[0], want);
           if got <= 0 {
-            dsys::console_puts("Error: Invalid or corrupt .pack archive.\n");
+            dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
             return 1;
           }
           let got_u: u32 = bitcast(u32, got);
@@ -600,4 +600,4 @@ exe @at 0 {
   @inst oaex::exe_file(memmap::app, main::entry)
 }
 
-@output "unpack.oasis32-exe" exe
+@output "unpack.oex" exe

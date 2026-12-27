@@ -10,7 +10,7 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
   `help format`     Format user OasisFS volume and install /dos
   `help unformat`   Zero boot header and superblocks (LBA 0, 128, 65536)
   `help reinstall`  Re-copy /dos files from install volume to user volume
-  `help restart`    Reboot Oasis32, or launch a .boot image
+  `help restart`    Reboot Oasis32, or launch a .obt image
 
 INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
 ---------------------------------------------
@@ -21,13 +21,13 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
   `help dl`         Receive a file over serial OAXF
   `help ed`         Interactive full-screen 80x60 text editor
   `help er`         Interactive error browser for `/tmp/error`
-  `help font`       Load a custom .font file into FONT_RAM, or reset font
+  `help font`       Load a custom .ofont file into FONT_RAM, or reset font
   `help fontedit`   Interactive 8x8 bitmap font editor
   `help help`       Display on-system help topics
   `help ls`         List directory entries (`ls [-l] [path]`)
   `help mkdir`      Create a subdirectory
   `help mv`         Move or rename files or directories (`mv <src ...> <dst>`)
-  `help pack`       Pack a directory tree into a .pack or self-extracting file
+  `help pack`       Pack a directory tree into a .opack or self-extracting file
   `help page`       Interactive fullscreen text file pager (Esc to quit)
   `help rm`         Delete files or directory trees (`rm [-r] <path ...>`)
   `help rmdir`      Remove an empty subdirectory
@@ -35,7 +35,7 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
   `help serialterm` Fullscreen 80x60 serial terminal (Esc to quit)
   `help touch`      Create an empty file or write text content to a file
   `help ul`         Send a file over serial OAXF
-  `help unpack`     Extract or list a .pack or self-extracting archive
+  `help unpack`     Extract or list a .opack or self-extracting archive
 
 SEE ALSO
 --------

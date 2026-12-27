@@ -620,7 +620,7 @@ code @at ? @align 4 {
   // ========================================================================
   // Built-In: restart [path]
   //   With no arguments, reboots Oasis32 (`BIOS_SYS_REBOOT`).
-  //   With `<path>`, validates the `.boot` image and boots via VRAM trampoline.
+  //   With `<path>`, validates the `.obt` image and boots via VRAM trampoline.
   // ========================================================================
   @fn cmd_restart(argc: u32) -> u32 {
     if argc == 1 {
@@ -631,7 +631,7 @@ code @at ? @align 4 {
       lch::dos_launch_boot_image(dos_argv_ptr(1));
       return 1;       // returning from boot launch means error
     }
-    con::dos_console_puts("Usage: restart [image.boot]\n");
+    con::dos_console_puts("Usage: restart [image.obt]\n");
     return 1;
   }
 

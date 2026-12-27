@@ -172,55 +172,55 @@ oasis32_add_install_bundle(
 )
 
 # -----------------------------------------------------------------------------
-# Midway DOS Kernel (`dos_kernel_only-oasis32-boot` + `dos_bundle-oasis32-boot`)
+# Midway DOS Kernel (`dos_kernel_only-obt` + `dos_bundle-obt`)
 # -----------------------------------------------------------------------------
 if (OASIS32_HAS_MIDWAY)
     set(_DOS_INSTALL_FILES
-        "/dos/bin/cat|${CMAKE_CURRENT_BINARY_DIR}/tools/cat/cat.oasis32-exe"
-        "/dos/bin/cls|${CMAKE_CURRENT_BINARY_DIR}/tools/cls/cls.oasis32-exe"
-        "/dos/bin/cp|${CMAKE_CURRENT_BINARY_DIR}/tools/cp/cp.oasis32-exe"
-        "/dos/bin/df|${CMAKE_CURRENT_BINARY_DIR}/tools/df/df.oasis32-exe"
-        "/dos/bin/dl|${CMAKE_CURRENT_BINARY_DIR}/tools/dl/dl.oasis32-exe"
-        "/dos/bin/ed|${CMAKE_CURRENT_BINARY_DIR}/tools/ed/ed.oasis32-exe"
-        "/dos/bin/er|${CMAKE_CURRENT_BINARY_DIR}/tools/er/er.oasis32-exe"
-        "/dos/bin/font|${CMAKE_CURRENT_BINARY_DIR}/tools/font/font.oasis32-exe"
-        "/dos/bin/fontedit|${CMAKE_CURRENT_BINARY_DIR}/tools/fontedit/fontedit.oasis32-exe"
-        "/dos/bin/help|${CMAKE_CURRENT_BINARY_DIR}/tools/help/help.oasis32-exe"
-        "/dos/bin/ls|${CMAKE_CURRENT_BINARY_DIR}/tools/ls/ls.oasis32-exe"
-        "/dos/bin/mkdir|${CMAKE_CURRENT_BINARY_DIR}/tools/mkdir/mkdir.oasis32-exe"
-        "/dos/bin/mv|${CMAKE_CURRENT_BINARY_DIR}/tools/mv/mv.oasis32-exe"
-        "/dos/bin/pack|${CMAKE_CURRENT_BINARY_DIR}/tools/pack/pack.oasis32-exe"
-        "/dos/bin/rm|${CMAKE_CURRENT_BINARY_DIR}/tools/rm/rm.oasis32-exe"
-        "/dos/bin/rmdir|${CMAKE_CURRENT_BINARY_DIR}/tools/rmdir/rmdir.oasis32-exe"
-        "/dos/bin/serialstat|${CMAKE_CURRENT_BINARY_DIR}/tools/serialstat/serialstat.oasis32-exe"
-        "/dos/bin/serialterm|${CMAKE_CURRENT_BINARY_DIR}/tools/serialterm/serialterm.oasis32-exe"
-        "/dos/bin/touch|${CMAKE_CURRENT_BINARY_DIR}/tools/touch/touch.oasis32-exe"
-        "/dos/bin/ul|${CMAKE_CURRENT_BINARY_DIR}/tools/ul/ul.oasis32-exe"
-        "/dos/bin/unpack|${CMAKE_CURRENT_BINARY_DIR}/tools/unpack/unpack.oasis32-exe"
+        "/dos/bin/cat.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/cat/cat.oex"
+        "/dos/bin/cls.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/cls/cls.oex"
+        "/dos/bin/cp.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/cp/cp.oex"
+        "/dos/bin/df.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/df/df.oex"
+        "/dos/bin/dl.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/dl/dl.oex"
+        "/dos/bin/ed.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/ed/ed.oex"
+        "/dos/bin/er.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/er/er.oex"
+        "/dos/bin/font.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/font/font.oex"
+        "/dos/bin/fontedit.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/fontedit/fontedit.oex"
+        "/dos/bin/help.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/help/help.oex"
+        "/dos/bin/ls.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/ls/ls.oex"
+        "/dos/bin/mkdir.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/mkdir/mkdir.oex"
+        "/dos/bin/mv.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/mv/mv.oex"
+        "/dos/bin/pack.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/pack/pack.oex"
+        "/dos/bin/rm.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/rm/rm.oex"
+        "/dos/bin/rmdir.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/rmdir/rmdir.oex"
+        "/dos/bin/serialstat.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/serialstat/serialstat.oex"
+        "/dos/bin/serialterm.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/serialterm/serialterm.oex"
+        "/dos/bin/touch.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/touch/touch.oex"
+        "/dos/bin/ul.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/ul/ul.oex"
+        "/dos/bin/unpack.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/unpack/unpack.oex"
     )
     set(_DOS_INSTALL_DEPENDS
         dos_audit_helpfiles
-        cat-oasis32-exe
-        cls-oasis32-exe
-        cp-oasis32-exe
-        df-oasis32-exe
-        dl-oasis32-exe
-        ed-oasis32-exe
-        er-oasis32-exe
-        font-oasis32-exe
-        fontedit-oasis32-exe
-        help-oasis32-exe
-        ls-oasis32-exe
-        mkdir-oasis32-exe
-        mv-oasis32-exe
-        pack-oasis32-exe
-        rm-oasis32-exe
-        rmdir-oasis32-exe
-        serialstat-oasis32-exe
-        serialterm-oasis32-exe
-        touch-oasis32-exe
-        ul-oasis32-exe
-        unpack-oasis32-exe
+        cat-oex
+        cls-oex
+        cp-oex
+        df-oex
+        dl-oex
+        ed-oex
+        er-oex
+        font-oex
+        fontedit-oex
+        help-oex
+        ls-oex
+        mkdir-oex
+        mv-oex
+        pack-oex
+        rm-oex
+        rmdir-oex
+        serialstat-oex
+        serialterm-oex
+        touch-oex
+        ul-oex
+        unpack-oex
     )
 
     set(_DOS_MW_INSTALL_DIRS
@@ -250,6 +250,7 @@ if (OASIS32_HAS_MIDWAY)
 
     oasis32_add_install_bundle(
         TARGET dos
+        EXT obt
         SUPER_LBA 128
         MAX_END_LBA 65536
         LABEL "DOS_INSTALL"

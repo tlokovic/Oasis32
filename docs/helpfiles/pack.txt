@@ -3,7 +3,7 @@ pack ("pack directory archive", DOS installed tool)
 
 USAGE
 -----
-  pack [-r] [-x] <dir> <archive.pack>
+  pack [-r] [-x] <dir> <archive.opack>
 
 OPTIONS
 -------
@@ -16,7 +16,7 @@ OPTIONS
 DESCRIPTION
 -----------
 Captures the transitive contents of the existing directory <dir> into a
-single .pack v1 archive (`help pack-format`). All entry paths are stored
+single .opack v1 archive (`help pack-format`). All entry paths are stored
 relative to <dir>; the name of <dir> itself is not recorded.
 
 Empty subdirectories and OasisFS 4-byte file_type FourCC tags are preserved.
@@ -27,8 +27,8 @@ CONSTRAINTS
 -----------
 - <dir> must be an existing directory (relative forms like "." and ".." are
   permitted).
-- <archive.pack> must not resolve anywhere inside <dir>'s tree (for example,
-  `pack . foo.pack` is an error). As a consequence, "/" (or "." when PWD is
+- <archive.opack> must not resolve anywhere inside <dir>'s tree (for example,
+  `pack . foo.opack` is an error). As a consequence, "/" (or "." when PWD is
   "/") cannot be packed directly.
 - Packing an empty directory is allowed and produces a valid 32-byte archive.
 

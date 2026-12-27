@@ -4,8 +4,8 @@
 // (`mw_dos.mw`)
 // ============================================================================
 // Top-level Midway Plus/Core entry file for the Oasis32 DOS resident kernel
-// (`mw_dos_kernel.oasis32-boot`, wrapped by `oasis32_add_install_bundle` into
-// `mw_dos.oasis32-boot`).
+// (`mw_dos_kernel.obt`, wrapped by `oasis32_add_install_bundle` into
+// `mw_dos.obt`).
 //
 // Resident Memory Map (64 KB ceiling: [0x2000_0000, 0x2001_0000)):
 //   - `app`     : code + rodata + relocated VRAM trampoline image
@@ -171,4 +171,4 @@ boot @at 0 {
   @inst oa32::boot_file(memmap::app, main::entry)
 }
 
-@output "dos_kernel.oasis32-boot" boot
+@output "dos_kernel.obt" boot

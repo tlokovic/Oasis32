@@ -1,7 +1,7 @@
-FONT-FORMAT (Oasis32 Custom .font v1 File Format)
+FONT-FORMAT (Oasis32 Custom .ofont v1 File Format)
 =================================================
 
-A .font v1 file stores a complete 256-glyph, 8x8-pixel monochrome font
+A .ofont v1 file stores a complete 256-glyph, 8x8-pixel monochrome font
 matching the exact in-memory layout of FONT_RAM (VIDEO_FONT_RAM_BASE =
 0x2007_B600, 2,048 bytes; see `help video`).
 
@@ -9,7 +9,7 @@ matching the exact in-memory layout of FONT_RAM (VIDEO_FONT_RAM_BASE =
 1. FILE LAYOUT
 --------------
 
-A .font v1 file has a fixed total size of 2,056 bytes (0x0808): an 8-byte
+A .ofont v1 file has a fixed total size of 2,056 bytes (0x0808): an 8-byte
 little-endian header followed by a 2,048-byte raw glyph table. Constants are
 defined in lib/font/include/font_format.h.
 
@@ -37,7 +37,7 @@ FONT_RAM byte-for-byte:
   (0x80) is the rightmost pixel (col 7).
 - Polarity: 1 = lit (white in normal polarity), 0 = unlit/transparent.
 - Glyph 0x00: by BIOS convention, glyph 0x00 is all zeros so blank TEXT_BUF
-  cells stay transparent over FRAMEBUF and behind-text sprites. A .font file
+  cells stay transparent over FRAMEBUF and behind-text sprites. A .ofont file
   may store arbitrary pixels in all 256 slots, though nonzero pixels in 0x00
   will appear across blank text cells.
 
@@ -45,7 +45,7 @@ FONT_RAM byte-for-byte:
 3. VALIDATION RULES
 -------------------
 
-A reader validating a .font v1 buffer (buf, len) must reject it unless all
+A reader validating a .ofont v1 buffer (buf, len) must reject it unless all
 of the following hold:
 1. buf != NULL
 2. len == 2056 (FONT_FILE_SIZE)
@@ -64,7 +64,7 @@ a corrupt or truncated file never leaves the display half-updated.
   for .S assembly) and pure buffer helpers (font_validate_buf,
   font_write_header). Both helpers use strictly byte-wise accesses and
   accept arbitrary byte-aligned (unaligned) buffers without trapping.
-- /dos/bin/font (`help font`): loads a .font file or resets to CP437.
+- /dos/bin/font (`help font`): loads a .ofont file or resets to CP437.
 - /dos/bin/fontedit (`help fontedit`): interactive 8x8 bitmap font editor.
 
 

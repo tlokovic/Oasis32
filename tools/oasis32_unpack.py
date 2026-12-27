@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Host-side Oasis32 `.pack` v1 archive inspector and extractor (`oasis32_unpack.py`).
+"""Host-side Oasis32 `.opack` v1 archive inspector and extractor (`oasis32_unpack.py`).
 
 Usage:
   python tools/oasis32_unpack.py [-f | -l] <archive> [<dest_dir>]
 
-Accepts both standalone `.oasis32-pack` / `.pack` archives and self-extracting
-`.oasis32-exe` executables.
+Accepts both standalone `.opack` archives and self-extracting `.oex`
+executables.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pack_core import (
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="oasis32_unpack.py",
-        description="Inspect or extract an Oasis32 .pack or self-extracting archive.",
+        description="Inspect or extract an Oasis32 .opack or self-extracting archive.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="List archive contents without extracting or prompting.",
     )
-    parser.add_argument("archive", help="Input .pack or self-extracting executable.")
+    parser.add_argument("archive", help="Input .opack or self-extracting executable.")
     parser.add_argument(
         "dest_dir",
         nargs="?",

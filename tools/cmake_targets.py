@@ -21,8 +21,13 @@ from dataclasses import dataclass
 from typing import Callable
 
 
-SENDABLE_OUTPUT_EXTS = (".oasis32-boot", ".oasis32-exe")
-EXCLUDED_OUTPUT_SUFFIXES = ("_kernel.oasis32-boot", "_kernel_only.oasis32-boot")
+SENDABLE_OUTPUT_EXTS = (".obt", ".oex", ".oasis32-boot", ".oasis32-exe")
+EXCLUDED_OUTPUT_SUFFIXES = (
+    "_kernel.obt",
+    "_kernel_only.obt",
+    "_kernel.oasis32-boot",
+    "_kernel_only.oasis32-boot",
+)
 
 
 @dataclass(frozen=True)

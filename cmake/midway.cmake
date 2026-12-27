@@ -4,10 +4,10 @@
 # Uses the in-repo `midway/` directory (`${OASIS32_ROOT}/midway`).
 # When `midway/python/mwc.py` is present, provides:
 #   - oasis32_add_midway_executable(<base_name> <entry.mw> [DEPENDS ...])
-#       -> target `<base_name>-oasis32-exe`
+#       -> target `<base_name>-oex`
 #   - oasis32_add_midway_boot(<base_name> <entry.mw> [KERNEL_ONLY] [DEPENDS ...])
-#       -> target `<base_name>-oasis32-boot` (or `<base_name>_kernel_only-oasis32-boot`
-#          when `KERNEL_ONLY` is set, emitting `<base_name>_kernel.oasis32-boot`
+#       -> target `<base_name>-obt` (or `<base_name>_kernel_only-obt`
+#          when `KERNEL_ONLY` is set, emitting `<base_name>_kernel.obt`
 #          so `oasis32_add_install_bundle` can wrap it)
 #   - oasis32_add_midway_bios(<target_name> <entry.mw> [DEPENDS ...])
 #       -> target `<target_name>` emitting `<target_name>.bin` and `<target_name>.uf2`
@@ -100,11 +100,11 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
 endfunction()
 
 function(oasis32_add_midway_executable BASE_NAME ENTRY_MW)
-    _oasis32_add_midway_image("${BASE_NAME}" "oasis32-exe" "${ENTRY_MW}" ${ARGN})
+    _oasis32_add_midway_image("${BASE_NAME}" "oex" "${ENTRY_MW}" ${ARGN})
 endfunction()
 
 function(oasis32_add_midway_boot BASE_NAME ENTRY_MW)
-    _oasis32_add_midway_image("${BASE_NAME}" "oasis32-boot" "${ENTRY_MW}" ${ARGN})
+    _oasis32_add_midway_image("${BASE_NAME}" "obt" "${ENTRY_MW}" ${ARGN})
 endfunction()
 
 function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)

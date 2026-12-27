@@ -3,8 +3,8 @@
 // (`launch.mw`)
 // ============================================================================
 // Implements boot-image launching and DOS executable loading:
-//   1. Boot images (`.boot`, magic `"OA32"`):
-//        - Checks `.boot` filename extension.
+//   1. Boot images (`.obt`, magic `"OA32"`):
+//        - Checks `.obt` filename extension.
 //        - Resolves path relative to CWD, opens file (rejecting directories).
 //        - Reads & validates the 32-byte boot header via `dos_validate_img_header`.
 //        - Streams the file to verify IEEE 802.3 CRC-32 so corrupt files return
@@ -72,7 +72,7 @@ bss @at ? @align 4 {
 //   sp = 0x2008_0000
 //
 // Self-contained Core assembly: makes ZERO calls into User SRAM because the
-// loaded `.boot` image overwrites `[0x2000_0000, ...)`.
+// loaded `.obt` image overwrites `[0x2000_0000, ...)`.
 // ============================================================================
 tramp @at DOS_TRAMP_BASE {
   entry:
@@ -298,11 +298,11 @@ tramp @at DOS_TRAMP_BASE {
   fatal_halt:
     c.j     fatal_halt
 
-  str_tr_sd:     @text "\r\nOasis32 DOS ERROR: Disk read failed while loading .boot image.\r\n"
+  str_tr_sd:     @text "\r\nOasis32 DOS ERROR: Disk read failed while loading .obt image.\r\n"
                  @u8 0
-  str_tr_chain:  @text "\r\nOasis32 DOS ERROR: Corrupt OasisFS chain while loading .boot image.\r\n"
+  str_tr_chain:  @text "\r\nOasis32 DOS ERROR: Corrupt OasisFS chain while loading .obt image.\r\n"
                  @u8 0
-  str_tr_crc:    @text "\r\nOasis32 DOS ERROR: CRC-32 mismatch while loading .boot image.\r\n"
+  str_tr_crc:    @text "\r\nOasis32 DOS ERROR: CRC-32 mismatch while loading .obt image.\r\n"
                  @u8 0
   str_tr_reboot: @text "\nPress any key to reboot...\n"
                  @u8 0
@@ -441,26 +441,57 @@ code @at ? @align 4 {
   }
 
   // ========================================================================
-  // Internal: dos_has_boot_ext(cstr) -> 1 if ends with ".boot", else 0
+  // Internal: dos_has_ext(cstr, len, ext, ext_len) -> 1 if suffix matches
   // ========================================================================
-  @fn dos_has_boot_ext(cstr: *u8) -> u32 {
-    let len: u32 = str::str_len(cstr);
-    if len < 5 {
+  @fn dos_has_ext(cstr: *u8, len: u32, ext: *u8, ext_len: u32) -> u32 {
+    if len < ext_len {
       return 0;
     }
-    return str::str_eq(cstr + (len - 5), ".boot");
+    return str::str_eq(cstr + (len - ext_len), ext);
+  }
+
+  // ========================================================================
+  // Internal: dos_has_boot_ext(cstr) -> 1 if ends with ".obt", else 0
+  // ========================================================================
+  @fn dos_has_boot_ext(cstr: *u8) -> u32 {
+    return dos_has_ext(cstr, str::str_len(cstr), ".obt", 4);
+  }
+
+  // ========================================================================
+  // Internal: _try_open_exec_base(flags_out) -> 0 on match, OAFS_ERR_* else
+  //   Tries `<launch_path_buf>.oex`, then `<launch_path_buf>.cq` in place.
+  // ========================================================================
+  @fn _try_open_exec_base(flags_out: *u32) -> i32 {
+    let base_len: u32 = str::str_len(&bss::launch_path_buf[0]);
+    if base_len + 4 < path::PATH_BUF_SIZE {
+      str::str_copy(&bss::launch_path_buf[base_len], ".oex", path::PATH_BUF_SIZE - base_len);
+      let rc: i32 = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, flags_out);
+      if rc != oafs::OAFS_ERR_NOT_FOUND {
+        return rc;
+      }
+      bss::launch_path_buf[base_len] = 0;
+    }
+    if base_len + 3 < path::PATH_BUF_SIZE {
+      str::str_copy(&bss::launch_path_buf[base_len], ".cq", path::PATH_BUF_SIZE - base_len);
+      let rc: i32 = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, flags_out);
+      if rc != oafs::OAFS_ERR_NOT_FOUND {
+        return rc;
+      }
+      bss::launch_path_buf[base_len] = 0;
+    }
+    return oafs::OAFS_ERR_NOT_FOUND;
   }
 
   // ========================================================================
   // Public: dos_launch_boot_image(path_arg)
-  //   Validates that `path_arg` has the `.boot` extension and is a valid
+  //   Validates that `path_arg` has the `.obt` extension and is a valid
   //   boot image on `OasisFS`, then boots into it via the VRAM trampoline
   //   (never returning on success; printing an error on pre-flight failure).
   // ========================================================================
   @fn dos_launch_boot_image(path_arg: *u8) {
-    // 1. Check .boot extension
+    // 1. Check .obt extension
     if dos_has_boot_ext(path_arg) == 0 {
-      con::dos_console_puts("Boot image must have a '.boot' extension.\n");
+      con::dos_console_puts("Boot image must have a '.obt' extension.\n");
       return;
     }
 
@@ -593,9 +624,17 @@ code @at ? @align 4 {
     }
 
     let cmd_name: *u8 = argv_ptrs[0];
+    let cmd_len: u32 = str::str_len(cmd_name);
+    let explicit_ext: u32 = 0;
+    if dos_has_ext(cmd_name, cmd_len, ".oex", 4) != 0
+      || dos_has_ext(cmd_name, cmd_len, ".cq", 3) != 0
+    {
+      explicit_ext = 1;
+    }
     let flags: u32 = 0;
 
-    // 2. Resolve candidate path (explicit path vs CWD -> /bin -> /dos/bin)
+    // 2. Resolve candidate path (explicit path vs CWD -> /bin -> /dos/bin).
+    //    Explicit `.oex`/`.cq` opens that exact file; basename tries `.oex`, then `.cq`.
     if has_slash != 0 {
       let rc: i32 = dsk::dos_fs_resolve_path(
         &dsk::bss::dos_cwd_buf[0],
@@ -607,7 +646,11 @@ code @at ? @align 4 {
         con::dos_print_err(rc);
         return 1;
       }
-      rc = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, &flags);
+      if explicit_ext != 0 {
+        rc = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, &flags);
+      } else {
+        rc = _try_open_exec_base(&flags);
+      }
       if rc < 0 {
         con::dos_print_err(rc);
         return 1;
@@ -630,7 +673,11 @@ code @at ? @align 4 {
           path::PATH_BUF_SIZE
         );
         if rc >= 0 {
-          rc = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, &flags);
+          if explicit_ext != 0 {
+            rc = dsk::dos_fs_open_path(&bss::launch_path_buf[0], &bss::launch_file, &flags);
+          } else {
+            rc = _try_open_exec_base(&flags);
+          }
           if rc == 0 {
             found = 1;
             break;

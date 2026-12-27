@@ -101,16 +101,20 @@ Quoting, Escaping, and Command Chaining:
 3. COMMAND RESOLUTION AND EXECUTABLE TYPES
 ------------------------------------------
 
-DOS supports two executable formats:
+DOS supports three runnable file formats:
 
-- Executables (no extension on Oasis32): resident-OS executables loaded into
-  0x2001_0000+ that return cleanly to DOS via ret (`help exe-format`,
-  `help dos-abi`).
-- Boot images (.boot extension on Oasis32): bare-metal take-over images
-  launched explicitly with `restart <path>` (`help restart`,
-  `help boot-format`). They overwrite User SRAM and never return.
+- Executables (.oex): resident-OS executables loaded into 0x2001_0000+ that
+  return cleanly to DOS via ret (`help exe-format`, `help dos-abi`).
+- Command queue scripts (.cq): text scripts of DOS commands prepended to
+  /tmp/cmdqueue (taking no arguments).
+- Boot images (.obt): bare-metal take-over images launched explicitly with
+  `restart <path>` (`help restart`, `help boot-format`). They overwrite User
+  SRAM and never return.
 
 Command Lookup Order:
+- Both .oex executables and .cq scripts may be invoked by full name (foo.oex,
+  bar.cq) or by basename (foo, bar). When invoked without .oex or .cq, DOS
+  tries <name>.oex first, then <name>.cq.
 - Bare command names (no '/'): checked in order:
     1. Built-in commands (`help commands`)
     2. Current working directory (CWD)
@@ -118,7 +122,7 @@ Command Lookup Order:
     4. /dos/bin (OS-installed tools)
   Missing /bin or /dos/bin directories are skipped silently.
 - Explicit paths (containing '/'): skip built-ins and PATH, resolving
-  directly against CWD (or '/' if absolute).
+  directly against CWD, ROOT ('//'), or '/'.
 - First match stops: if the first matching entry is a directory or does not
   have a valid executable header (magic "OAEX") at offset 0, DOS reports an
   error rather than continuing the search.

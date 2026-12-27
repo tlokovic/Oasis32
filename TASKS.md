@@ -69,11 +69,14 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
     - Standalone examples & apps (`boot_images/hello_world/`, `apps/golfpaint/`, `itty/oasis32/`): use bare library paths (`"bios/bios.mw"`, `"dos/dos.mw"`, `"oafs.mw"`) so they stay portable and exercise the system library path (and explicit `"//build/..."` for generated intra-tree artifacts like `"//build/itty/oasis32/test_imod.imod"`).
   - Remove `-I` / `INCLUDE_DIRS` path-wiring from `cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`, `bios/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/run_mw_tests.py`, and `itty/oasis32/tools/run_mw_tests.py` so `mwc.py`/`mwa.py` bring their own lookup strategy and CMake is reduced to a thin build invoker.
   - Package `lib/` (excluding `*_test.mw` and `test_harness/`) into `/dos/lib/` in `dos.oasis32-boot`.
+- [x] **Unify file extensions across host and Oasis32 (zero extension translation):**
+  - Unified bespoke extensions on both host and OasisFS: `.oex` (OAEX DOS executables), `.obt` (OA32 boot images), `.ofont` (fonts), `.opack` (pack archives), `.cq` (command queues), `.mw` (Midway source).
+  - Updated `dos/private/launch.mw` and `tools/run_cq.py` so `.oex` and `.cq` can be invoked by full name (`foo.oex`, `bar.cq`) or basename (`foo`, `bar`, trying `.oex` then `.cq`), and updated `dos/private/cmd.mw`, `font.mw`, `fontedit.mw`, `pack.mw`, `unpack.mw`, Midway `@output`s, CMake Midway helpers, `dos/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/cmake_targets.py`, `docs/helpfiles/`, and `AGENTS.md`.
 - [ ] **Live dual-target `.cq` unit-test runner (`unit_tests.mw`, `//test_unit.cq`, `tools/run_cq.py`):**
   - Exercise `.cq` scripts live right after flagless `mwc` + `ROOT` land (preventing bit-rot and proving the exact on-device test workflow on host).
-  - Add a DOS-runnable `unit_tests.oasis32-exe` linking the hardware-free Tier-1 `*_test.mw` suites with `test_sink_dos.mw` (runnable directly under Oasis32 DOS without rebooting into `test_suite.boot`).
-  - Teach `tools/run_cq.py` to execute `.oasis32-exe` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0110`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
-  - Check in a live `//test_unit.cq` (`mwc` + run `//build/.../unit_tests.oasis32-exe`) and wire `python tools/run_cq.py test_unit.cq` into `tools/run_all_tests.py`.
+  - Add a DOS-runnable `unit_tests.oex` linking the hardware-free Tier-1 `*_test.mw` suites with `test_sink_dos.mw` (runnable directly under Oasis32 DOS without rebooting into `test_suite.obt`).
+  - Teach `tools/run_cq.py` to execute `.oex` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0110`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
+  - Check in a live `//test_unit.cq` (`mwc` + run `//build/.../unit_tests.oex`) and wire `python tools/run_cq.py test_unit.cq` into `tools/run_all_tests.py`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
   - Evaluate merging `bios_syscalls.mw` into `lib/bios/bios.mw` and `dos_syscalls.mw` into `lib/dos/dos.mw`.
   - Absorb `bios_flash.mw` into `bios/private/bios_main.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
@@ -317,7 +320,6 @@ Short-term feature and tooling additions:
   - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).
   - Add non-terminal `OAXF_CTRL_WAIT` control byte so receivers can keep the sender's 5-second control timeout alive while waiting on interactive user prompts without losing dead-link detection.
   - Update `lib/oaxf`, `tools/oaxf_core.py`, `tools/oaxf_send.py`, `tools/oaxf_recv.py`, `tools/oasis_term.py`, `ul`, and tests/docs.
-  - Auto-translate host vs. OasisFS extensions in `oaxf_send.py`, `oaxf_recv.py`, and `oasis_term.py` where appropriate (e.g., `.oasis32-<ext>` <-> `.<ext>` such as `.oasis32-pack` <-> `.pack`, `.oasis32-boot` <-> `.boot`, `.oasis32-font` <-> `.font`, and `.oasis32-exe` -> extensionless when suggesting an OasisFS path).
 - [ ] **Optional `<path>` and interactive prompts in `dl` (`dos/tools/dl/`, `docs/helpfiles/dl.txt`):**
   - Make `<path>` optional on `dl` (and add `-f` to accept a suggested path without prompting):
     - CLI `<path>` provided: use it and ignore any OAXF suggestion.

@@ -36,12 +36,12 @@ def resolve_proxy_port(port_arg: int | None = None) -> int:
             pass
     return DEFAULT_PROXY_PORT
 
-_BIOS_ABI_FILE = Path(__file__).resolve().parents[1] / "bios" / "public" / "bios.mw"
+_BIOS_ABI_FILE = Path(__file__).resolve().parents[1] / "lib" / "bios" / "bios.mw"
 _BAUD_RE = re.compile(r"^\s*@const\s+SERIAL_BAUD\s*=\s*(\d+)\b", re.MULTILINE)
 
 
 def _read_bios_serial_baud() -> int | None:
-    """Read authoritative SERIAL_BAUD from bios/public/bios.mw relative to __file__."""
+    """Read authoritative SERIAL_BAUD from lib/bios/bios.mw relative to __file__."""
     try:
         text = _BIOS_ABI_FILE.read_text(encoding="utf-8")
     except OSError:
@@ -54,7 +54,7 @@ DEFAULT_BAUD: int | None = _read_bios_serial_baud()
 
 
 def resolve_baud(baud: int | None = None) -> int:
-    """Return explicit baud rate or SERIAL_BAUD from bios/public/bios.mw."""
+    """Return explicit baud rate or SERIAL_BAUD from lib/bios/bios.mw."""
     resolved = baud if baud is not None else DEFAULT_BAUD
     if resolved is None:
         sys.exit(

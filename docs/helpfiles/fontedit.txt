@@ -7,7 +7,7 @@ USAGE
 
 DESCRIPTION
 -----------
-Interactive full-screen 8x8 bitmap font editor for .font v1 files
+Interactive full-screen 8x8 bitmap font editor for .ofont v1 files
 (`help font-format`).
 
 If <file> already exists, `fontedit` validates it before leaving the DOS UI
@@ -34,7 +34,7 @@ CONTROLS
 
 EXAMPLES
 --------
-  fontedit myfont.font
+  fontedit myfont.ofont
 
 SEE ALSO
 --------

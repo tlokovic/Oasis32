@@ -293,13 +293,16 @@ function(oasis32_add_install_bundle)
     cmake_parse_arguments(
         BUNDLE
         ""
-        "TARGET;SUPER_LBA;MAX_END_LBA;LABEL"
+        "TARGET;EXT;SUPER_LBA;MAX_END_LBA;LABEL"
         "DIRS;FILES;TEXT_FILES;GLOB_FILES;GLOB_TEXT_FILES;DEPENDS"
         ${ARGN}
     )
 
     if (NOT BUNDLE_TARGET)
         message(FATAL_ERROR "oasis32_add_install_bundle: TARGET is required")
+    endif()
+    if (NOT BUNDLE_EXT)
+        set(BUNDLE_EXT "oasis32-boot")
     endif()
     if (NOT BUNDLE_SUPER_LBA)
         set(BUNDLE_SUPER_LBA 128)
@@ -317,8 +320,8 @@ function(oasis32_add_install_bundle)
 
     set(_pack_script "${OASIS32_ROOT}/cmake/pack_boot_bundle.py")
     set(_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_install_manifest.txt")
-    set(_kernel_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_kernel.oasis32-boot")
-    set(_output_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}.oasis32-boot")
+    set(_kernel_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}_kernel.${BUNDLE_EXT}")
+    set(_output_img "${CMAKE_CURRENT_BINARY_DIR}/${BUNDLE_TARGET}.${BUNDLE_EXT}")
 
     set(_manifest_content "# Auto-generated Oasis32 install volume manifest\n")
     foreach(_d IN LISTS BUNDLE_DIRS)
@@ -390,16 +393,16 @@ function(oasis32_add_install_bundle)
             --max-end-lba ${BUNDLE_MAX_END_LBA}
             --label "${BUNDLE_LABEL}"
         DEPENDS
-            ${BUNDLE_TARGET}_kernel_only-oasis32-boot
+            ${BUNDLE_TARGET}_kernel_only-${BUNDLE_EXT}
             "${_pack_script}"
             "${_manifest_path}"
             ${_file_deps}
             ${BUNDLE_DEPENDS}
-        COMMENT "Packing ${BUNDLE_TARGET}.oasis32-boot (resident kernel + read-only OAFS install volume)"
+        COMMENT "Packing ${BUNDLE_TARGET}.${BUNDLE_EXT} (resident kernel + read-only OAFS install volume)"
         VERBATIM
     )
 
-    add_custom_target(${BUNDLE_TARGET}_bundle-oasis32-boot ALL
+    add_custom_target(${BUNDLE_TARGET}_bundle-${BUNDLE_EXT} ALL
         DEPENDS "${_output_img}"
     )
 endfunction()

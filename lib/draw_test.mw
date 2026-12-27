@@ -3,7 +3,7 @@
 // ============================================================================
 // Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
 // `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
-// (`mw_test_suite.oasis32-boot`).
+// (`mw_test_suite.obt`).
 //
 // Uses a canary-guarded 38,400 B framebuffer and 2,048 B font table in `bss`
 // and invokes every `draw` routine via `th::call_abi` (enforcing ILP32 `sp`

@@ -3,7 +3,7 @@
 // ============================================================================
 // Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
 // `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
-// (`mw_test_suite.oasis32-boot`).
+// (`mw_test_suite.obt`).
 //
 // Mirrors all test cases A.1 through A.5 from `lib/path/src/path_test.S`:
 //   A.1  path_is_absolute

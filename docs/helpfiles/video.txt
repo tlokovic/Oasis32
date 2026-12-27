@@ -106,7 +106,7 @@ Programmable Font (FONT_RAM):
   the default 8x8 IBM CP437 font (`help cp437`). Glyphs 0x00 and 0x20 are
   all zeros (transparent).
 - Programs may overwrite FONT_RAM at runtime for custom fonts or 8x8 tile
-  maps. See `help font-format` for the on-disk .font file format.
+  maps. See `help font-format` for the on-disk .ofont file format.
 
 Text Grid (TEXT_BUF) and Attributes (TEXT_ATTR):
 - Cell (col, row) (0 <= col <= 79, 0 <= row <= 59) covers pixels

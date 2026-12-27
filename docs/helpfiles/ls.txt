@@ -28,7 +28,7 @@ OPTIONS
   -l    Long listing format. Displays a 1-character type indicator, a
         10-column right-aligned byte size, and the entry name:
           d   Directory (size column shows '-')
-          x   DOS executable (extensionless regular file with "OAEX" magic)
+          x   DOS executable (.oex regular file with "OAEX" magic)
           -   Other regular file
 
 OUTPUT

@@ -8,11 +8,11 @@ USAGE
 
 DESCRIPTION
 -----------
-Loads a custom 8x8 bitmap font (.font v1 file; `help font-format`) from the
+Loads a custom 8x8 bitmap font (.ofont v1 file; `help font-format`) from the
 mounted OasisFS volume into FONT_RAM (`help video`), or restores the default
 BIOS IBM CP437 font.
 
-- `font <file>`: opens and validates the 2,056-byte .font v1 file (checking
+- `font <file>`: opens and validates the 2,056-byte .ofont v1 file (checking
   magic, version, reserved bytes, and exact length) and copies its 2,048-byte
   glyph table into VIDEO_FONT_RAM_BASE (0x2007_B600). The change takes effect
   immediately across the display.
@@ -21,13 +21,13 @@ BIOS IBM CP437 font.
 
 EXAMPLES
 --------
-  font /fonts/retro.font
+  font /fonts/retro.ofont
   font --reset
 
 ERRORS
 ------
 Prints an error and exits non-zero if no volume is mounted, if <file> does
-not exist or is a directory, or if <file> fails .font v1 validation.
+not exist or is a directory, or if <file> fails .ofont v1 validation.
 
 SEE ALSO
 --------

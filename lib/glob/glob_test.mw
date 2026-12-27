@@ -3,7 +3,7 @@
 // ============================================================================
 // Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
 // `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
-// (`mw_test_suite.oasis32-boot`). Zero BIOS/SD dependencies, zero BSS state.
+// (`mw_test_suite.obt`). Zero BIOS/SD dependencies, zero BSS state.
 //
 // Mirrors all 48 test cases from `lib/glob/src/glob_test.S`:
 //   1. glob_has_wildcard (NULL, empty, literals, '?', leading/mid/trailing '*')
