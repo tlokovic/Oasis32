@@ -80,6 +80,7 @@ def run_rv32(
     max_steps: int = DEFAULT_MAX_STEPS,
     ecall_handler: Callable[[list[int], bytearray, int], bool] | None = None,
     use_out_buf: bool = True,
+    mem_setup: Callable[[bytearray, int, int], tuple[int, int, int]] | None = None,
 ) -> SimResult:
     """Execute a flat RV32IMC binary image and return its exit value & stdout."""
     load_addr = _u32(load_addr)
@@ -120,6 +121,7 @@ def run_rv32(
             max_steps=max_steps,
             ecall_handler=ecall_handler,
             use_out_buf=use_out_buf,
+            mem_setup=mem_setup,
         )
     except SimTrap as exc:
         if not exc.stdout:
@@ -137,9 +139,16 @@ def _exec_rv32(
     max_steps: int,
     ecall_handler: Callable[[list[int], bytearray, int], bool] | None = None,
     use_out_buf: bool = True,
+    mem_setup: Callable[[bytearray, int, int], tuple[int, int, int]] | None = None,
 ) -> SimResult:
     regs = [0] * 32
-    initial_sp = out_buf_addr & ~0xF
+    if mem_setup is not None:
+        initial_sp, init_a0, init_a1 = mem_setup(mem, load_addr, out_buf_addr)
+        initial_sp &= ~0xF
+        regs[10] = _u32(init_a0)
+        regs[11] = _u32(init_a1)
+    else:
+        initial_sp = out_buf_addr & ~0xF
     regs[1] = RET_SENTINEL  # ra
     regs[2] = initial_sp    # sp
     sentinels: dict[int, int] = {}
