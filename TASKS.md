@@ -22,6 +22,19 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
+## RETIRE_GAS_LD: Retire Legacy `gas`/`ld` Toolchain
+
+All Midway targets (BIOS, DOS, tools, `test_suite`, `unit_tests`, `apps`, `itty`) are live on hardware and 100% free of RISC-V GCC/binutils and Pico SDK (`picotool`) dependencies. Retire the frozen legacy toolchain before `OASIS32_NATIVE_MIDWAY_PREPWORK` for a clean, zero-external-toolchain repo:
+
+- [ ] **Tag the final legacy snapshot first (`git tag legacy-gas-ld-final`):**
+  - Preserves effortless read-only reference access (`git show legacy-gas-ld-final:bios/legacy/src/sd.S` or `git worktree add ../oasis32-legacy legacy-gas-ld-final`) without cluttering the working tree or search/context scans.
+- [ ] **Remove legacy `gas`/`ld` sources and CMake plumbing:**
+  - Remove `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`, `lib/*/CMakeLists.txt`, `lib/CMakeLists.txt`, legacy `.S`/`.ld.S` sources across `boot_images/`, `apps/`, and `itty/oasis32/`, plus `_legacy_*` CMake targets, `riscv32_toolchain.cmake`, `cmake/gen_size_report.py`, `cmake/patch_image_crc.py`, and `_oasis32_resolve_picotool` (fold `cmake/pack_boot_bundle.py` OAFS helpers into `tools/oasis_cli/mkdos.py` if deleting `pack_boot_bundle.py`).
+  - Update `docs/Building.md`, `TASKS.md` (legacy freeze note + `.S` refs in `DECOMPOSITION`), and `Oasis32.code-workspace` to drop RISC-V GCC/binutils and Pico SDK prerequisites.
+  - Update README.md.
+
+---
+
 ## OASIS32_NATIVE_MIDWAY_PREPWORK: Pre-Flight Prep for Native Compiler
 
 Targeted front-loading before writing native `mwa`/`mwc` in Midway (keeping `--opt size` backend optimizations and larger language features deferred until after Stage 3 self-hosting so the bootstrap floor stays lean):
@@ -77,20 +90,6 @@ hardware, and self-host with bit-for-bit verification.
     `/dos/bin/mwc.oex`).
   - Verify Midway Plus `.mwtest` suites and bit-for-bit self-hosting (Layer 2
     host shim + Layer 3 Oasis32 hardware sign-off).
-
----
-
-## RETIRE_GAS_LD: Retire Legacy `gas`/`ld` Toolchain
-
-Once Midway-built BIOS, DOS, tools, `test_suite`, `apps`, and `itty` have
-soaked on hardware (independent of Stage 3 self-hosting):
-
-- [ ] **Remove legacy `gas`/`ld` sources and CMake plumbing:**
-  - Remove `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`,
-    legacy `.S`/`.ld.S` sources across `boot_images/`, `apps/`, and
-    `itty/oasis32/`, plus `_legacy_*` CMake targets and `riscv32_toolchain.cmake`.
-  - Update `docs/Building.md` and `Oasis32.code-workspace` to drop RISC-V
-    GCC/binutils prerequisites.
 
 ---
 
