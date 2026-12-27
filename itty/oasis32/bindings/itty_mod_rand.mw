@@ -64,7 +64,7 @@ imod @at 0 @align 4 {
     bne     t0, t1, Lrsp_type
 
     lw      t0, ITTY_STR_OFF_LEN(a0)
-    li      t1, (@sizeof(rand_lib::RandState) << 1)
+    li      t1, (sizeof(rand_lib::RandState) << 1)
     bne     t0, t1, Lrsp_dom
 
     lw      t0, ITTY_STR_OFF_BUF(a0)
@@ -140,7 +140,7 @@ imod @at 0 @align 4 {
     /* Allocate 16-byte Str via vm_api->str_new(vm, 16, 0) */
     lw      t2, VM_OFF_API_TABLE(a0)
     lw      t2, VM_API_OFF_STR_NEW(t2)
-    li      a1, @sizeof(rand_lib::RandState)
+    li      a1, sizeof(rand_lib::RandState)
     li      a2, 0
     jalr    ra, t2, 0
     bnez    a1, Lrn_ret

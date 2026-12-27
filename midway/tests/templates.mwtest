@@ -22,7 +22,7 @@ lib {
     }
 }
 
-@tmpl capture_pc(p, fwd) {
+@tmpl capture_lbl(p, fwd) {
     @u16 p
     @u16 fwd
 }
@@ -32,7 +32,8 @@ app @at 0x1000 {
     @inst lib::zero_arg()           // 0x1000: 1 byte
     @inst lib::emit_pair(1, "A")    // 0x1001: 4 bytes
     @inst lib::emit_pair(2, "B")    // 0x1005: 4 bytes
-    @inst capture_pc(@pc, end_lbl)  // 0x1009: @pc=0x1009, end_lbl=0x100D
+    here:
+    @inst capture_lbl(here, end_lbl) // 0x1009: here=0x1009, end_lbl=0x100D
     end_lbl:
     @u16 end_lbl                    // 0x100D: 0x100D
 }
@@ -42,7 +43,7 @@ app @at 0x1000 {
 5A                          // zero_arg()
 11 41 01 10                 // emit_pair(1, "A") at 0x1001
 12 42 05 10                 // emit_pair(2, "B") at 0x1005
-09 10 0D 10                 // capture_pc(@pc=0x1009, end_lbl=0x100D)
+09 10 0D 10                 // capture_lbl(here=0x1009, end_lbl=0x100D)
 0D 10                       // end_lbl
 @END
 

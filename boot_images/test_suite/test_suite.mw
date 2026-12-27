@@ -93,7 +93,7 @@ main @at ? {
 
     // 2. Clear 640x480 bitmap framebuffer and 80x60 text overlay
     li      t0, bios::memmap::vram::framebuf
-    li      t1, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
+    li      t1, bios::memmap::vram::framebuf + sizeof(bios::memmap::vram::framebuf)
   fb_clear:
     sw      zero, 0(t0)
     addi    t0, t0, 4

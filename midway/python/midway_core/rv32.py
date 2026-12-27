@@ -261,7 +261,7 @@ def is_known_mnemonic(mn: str) -> bool:
 
 
 def is_reserved_word(name: str) -> bool:
-    return name in REGS or name in CSRS or is_known_mnemonic(name)
+    return name in REGS
 
 
 def _w32(v: int) -> bytes:

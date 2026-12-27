@@ -50,7 +50,7 @@ font @import "./font.mw"
 
 // Scratchpad Bank 9 Core 1 HSTX DMA command lists & scanline state
 // (base = internal_memmap::scratch9::cmd_list = 0x200810A0, 352 bytes available;
-// accessed via @offsetof(Core1State, ...) off s5).
+// accessed via offsetof(Core1State, ...) off s5).
 @struct Core1State {
   vblank_off:   [u32; 6],   // 6 words (24 B)
   vblank_on:    [u32; 6],   // 6 words (24 B)
@@ -65,9 +65,9 @@ font @import "./font.mw"
   video_ctrl:   u32,        // VBLANK-latched VIDEO_CTRL flags
 }
 
-@assert @offsetof(Core1State, vblank_on) == 24,   "Core1State vblank_on layout mismatch"
-@assert @offsetof(Core1State, vactive_pre) == 48, "Core1State vactive_pre layout mismatch"
-@assert @sizeof(Core1State) <= 352,               "Core1State exceeds internal_memmap::scratch9::cmd_list"
+@assert offsetof(Core1State, vblank_on) == 24,   "Core1State vblank_on layout mismatch"
+@assert offsetof(Core1State, vactive_pre) == 48, "Core1State vactive_pre layout mismatch"
+@assert sizeof(Core1State) <= 352,               "Core1State exceeds internal_memmap::scratch9::cmd_list"
 
 @const CMD_LIST_TOTAL_WORDS     = 19            // 76 bytes of Flash DMA cmd lists
 @const SPR_LIST_END             = 0xFF          // Sentinel terminating Bank 9 sprite lists
@@ -102,7 +102,7 @@ code @at ? @align 4 {
 
     // 1. Clear 640x480 1 bpp public framebuffer to black (0x20072000..0x2007B5FF)
     li      t0, memmap::vram::framebuf
-    li      t1, memmap::vram::framebuf + @sizeof(memmap::vram::framebuf)
+    li      t1, memmap::vram::framebuf + sizeof(memmap::vram::framebuf)
   clear_fb:
     sw      zero, 0(t0)
     addi    t0, t0, 4
@@ -122,7 +122,7 @@ code @at ? @align 4 {
 
     li      t0, memmap::vram::ctrl
     li      t1, VIDEO_CTRL_LATCH_OAM_BIT
-    sw      t1, @offsetof(VideoCtrl, flags)(t0)
+    sw      t1, offsetof(VideoCtrl, flags)(t0)
 
     // 2. Drive the 6-word Boot ROM Core 1 launch sequence from `core1_launch_seq`
     li      s0, SIO_BASE
@@ -298,7 +298,7 @@ code @at ? @align 4 {
     //    valid VBLANK sync symbols before the first TMDS clock edge leaves the pins.
     li      s0, DMA_BASE
     li      s5, internal_memmap::scratch9::cmd_list
-    addi    t1, s5, @offsetof(Core1State, vblank_off)
+    addi    t1, s5, offsetof(Core1State, vblank_off)
     li      t2, HSTX_FIFO_DATA
     li      t3, 6
 
@@ -320,24 +320,24 @@ code @at ? @align 4 {
 
     // Zero Bank 9 latched OAM mirror (128 B) and terminate sprite lists
     li      t0, internal_memmap::scratch9::oam_latch
-    li      t1, internal_memmap::scratch9::oam_latch + @sizeof(memmap::vram::sprite_oam)
+    li      t1, internal_memmap::scratch9::oam_latch + sizeof(memmap::vram::sprite_oam)
   zero_oam_latch:
     sw      zero, 0(t0)
     addi    t0, t0, 4
     bltu    t0, t1, zero_oam_latch
 
     li      t0, SPR_LIST_END
-    sb      t0, @offsetof(Core1State, behind_list)(s5)
-    sb      t0, @offsetof(Core1State, front_list)(s5)
+    sb      t0, offsetof(Core1State, behind_list)(s5)
+    sb      t0, offsetof(Core1State, front_list)(s5)
 
     // Initialize Bank 9 latched hardware text cursor & VIDEO_CTRL state
     li      t0, -1
-    sw      t0, @offsetof(Core1State, cursor_row)(s5)
-    sw      zero, @offsetof(Core1State, cursor_col)(s5)
-    sw      zero, @offsetof(Core1State, cursor_phase)(s5)
-    sw      zero, @offsetof(Core1State, cursor_cnt)(s5)
+    sw      t0, offsetof(Core1State, cursor_row)(s5)
+    sw      zero, offsetof(Core1State, cursor_col)(s5)
+    sw      zero, offsetof(Core1State, cursor_phase)(s5)
+    sw      zero, offsetof(Core1State, cursor_cnt)(s5)
     li      t0, VIDEO_CTRL_LATCH_OAM_BIT
-    sw      t0, @offsetof(Core1State, video_ctrl)(s5)
+    sw      t0, offsetof(Core1State, video_ctrl)(s5)
 
     // Initialize steady-state scanline registers
     li      s1, 0                       // dma_pong_next = 0 (CH0 finishes first)
@@ -409,7 +409,7 @@ code @at ? @align 4 {
     // The OTHER DMA channel is currently streaming the previous line's 20 pixel
     // words (or line 44's vblank), giving ~3,200 cycles to compose this line
     // into the inactive Bank 9 buffer (s4) before Phase B queues it!
-    addi    t2, s5, @offsetof(Core1State, vactive_pre)
+    addi    t2, s5, offsetof(Core1State, vactive_pre)
     li      t3, 7
     sw      t2, DMA_CH0_READ_OFF(t0)
     sw      t3, DMA_CH0_COUNT_OFF(t0)
@@ -428,7 +428,7 @@ code @at ? @align 4 {
     // or zero-fill when VIDEO_CTRL.DISABLE_BITMAP is latched.
     mv      a3, s4                          // a3 = dst Bank 9 buffer
     addi    a4, s4, VIDEO_STRIDE_BYTES      // a4 = dst end (+80)
-    lw      t4, @offsetof(Core1State, video_ctrl)(s5)
+    lw      t4, offsetof(Core1State, video_ctrl)(s5)
     andi    t4, t4, VIDEO_CTRL_DISABLE_BITMAP_BIT
     bnez    t4, compose_fb_zero_loop
 
@@ -452,21 +452,21 @@ code @at ? @align 4 {
     mv      a0, a5                          // y
     mv      a1, s4                          // line_buf
     mv      a2, s10                         // active_oam_base
-    addi    a3, s5, @offsetof(Core1State, behind_list) // Bank 9 enabled behind-text list
+    addi    a3, s5, offsetof(Core1State, behind_list) // Bank 9 enabled behind-text list
     call    core1_draw_sprite_list
 
     // Layer 3 & 3b: TEXT_BUF / FONT_RAM + TEXT_ATTR + hardware cursor.
     // Skip both Layer 3 and Layer 3b when VIDEO_CTRL.DISABLE_TEXT is latched.
-    lw      t4, @offsetof(Core1State, video_ctrl)(s5)
+    lw      t4, offsetof(Core1State, video_ctrl)(s5)
     andi    t4, t4, VIDEO_CTRL_DISABLE_TEXT_BIT
     bnez    t4, compose_cursor_done
     srli    t4, a5, 3                       // text_row = y >> 3 (0..59)
-    lw      t1, @offsetof(Core1State, cursor_row)(s5) // latched cursor row or -1
+    lw      t1, offsetof(Core1State, cursor_row)(s5) // latched cursor row or -1
     bne     t4, t1, text_bg_saved
-    lw      t2, @offsetof(Core1State, cursor_col)(s5) // latched cursor col (0..79)
+    lw      t2, offsetof(Core1State, cursor_col)(s5) // latched cursor col (0..79)
     add     t2, s4, t2
     lbu     t2, 0(t2)
-    sb      t2, @offsetof(Core1State, cursor_bg)(s5)
+    sb      t2, offsetof(Core1State, cursor_bg)(s5)
   text_bg_saved:
     li      t3, VIDEO_STRIDE_BYTES
     mul     t1, t4, t3                      // row_off = text_row * 80
@@ -538,9 +538,9 @@ code @at ? @align 4 {
     // Composes via XOR with TEXT_ATTR reverse before ORing onto the saved
     // pre-text bg byte, so cursor/reverse apply only to the text layer.
     srli    t0, a5, 3                       // text_row = y >> 3 (0..59)
-    lw      t1, @offsetof(Core1State, cursor_row)(s5) // latched cursor row or -1
+    lw      t1, offsetof(Core1State, cursor_row)(s5) // latched cursor row or -1
     bne     t0, t1, compose_cursor_done
-    lw      t2, @offsetof(Core1State, cursor_col)(s5) // latched cursor col (0..79)
+    lw      t2, offsetof(Core1State, cursor_col)(s5) // latched cursor col (0..79)
     li      t3, VIDEO_STRIDE_BYTES
     mul     t0, t0, t3
     add     t0, t0, t2                      // cell_idx = text_row * 80 + col
@@ -556,7 +556,7 @@ code @at ? @align 4 {
     bnez    t3, cursor_no_inv               // attr=1 ^ cursor=1 -> normal glyph
     xori    t1, t1, 0xFF                    // attr=0 ^ cursor=1 -> inverted glyph
   cursor_no_inv:
-    lbu     t3, @offsetof(Core1State, cursor_bg)(s5) // saved pre-text bg byte
+    lbu     t3, offsetof(Core1State, cursor_bg)(s5) // saved pre-text bg byte
     or      t1, t3, t1
     add     t2, s4, t2
     sb      t1, 0(t2)
@@ -566,7 +566,7 @@ code @at ? @align 4 {
     mv      a0, a5                          // y
     mv      a1, s4                          // line_buf
     mv      a2, s10                         // active_oam_base
-    addi    a3, s5, @offsetof(Core1State, front_list) // Bank 9 enabled in-front list
+    addi    a3, s5, offsetof(Core1State, front_list) // Bank 9 enabled in-front list
     call    core1_draw_sprite_list
     j       core1_scanline_loop
 
@@ -592,7 +592,7 @@ code @at ? @align 4 {
     j       core1_scanline_loop
 
   line_vblank_on:
-    addi    t2, s5, @offsetof(Core1State, vblank_on)
+    addi    t2, s5, offsetof(Core1State, vblank_on)
     li      t3, 6
     sw      t2, DMA_CH0_READ_OFF(t0)
     sw      t3, DMA_CH0_COUNT_OFF(t0)
@@ -600,7 +600,7 @@ code @at ? @align 4 {
     j       core1_scanline_loop
 
   line_vblank_off:
-    addi    t2, s5, @offsetof(Core1State, vblank_off)
+    addi    t2, s5, offsetof(Core1State, vblank_off)
     li      t3, 6
     sw      t2, DMA_CH0_READ_OFF(t0)
     sw      t3, DMA_CH0_COUNT_OFF(t0)
@@ -638,50 +638,50 @@ code @at ? @align 4 {
     beqz    t5, cursor_latch_solid
 
     // Blinking cursor: show when phase == 0, then advance frame counter
-    lw      t0, @offsetof(Core1State, cursor_phase)(s5)
+    lw      t0, offsetof(Core1State, cursor_phase)(s5)
     bnez    t0, cursor_latch_blink_off
-    sw      t4, @offsetof(Core1State, cursor_row)(s5)
-    sw      t3, @offsetof(Core1State, cursor_col)(s5)
+    sw      t4, offsetof(Core1State, cursor_row)(s5)
+    sw      t3, offsetof(Core1State, cursor_col)(s5)
     j       cursor_latch_step_cnt
   cursor_latch_blink_off:
     li      t2, -1
-    sw      t2, @offsetof(Core1State, cursor_row)(s5)
+    sw      t2, offsetof(Core1State, cursor_row)(s5)
   cursor_latch_step_cnt:
-    lw      t2, @offsetof(Core1State, cursor_cnt)(s5)
+    lw      t2, offsetof(Core1State, cursor_cnt)(s5)
     addi    t2, t2, 1
     bltu    t2, t5, cursor_cnt_store
     li      t2, 0
     xori    t0, t0, 1
-    sw      t0, @offsetof(Core1State, cursor_phase)(s5)
+    sw      t0, offsetof(Core1State, cursor_phase)(s5)
   cursor_cnt_store:
-    sw      t2, @offsetof(Core1State, cursor_cnt)(s5)
+    sw      t2, offsetof(Core1State, cursor_cnt)(s5)
     j       cursor_latch_done
 
   cursor_latch_solid:
-    sw      t4, @offsetof(Core1State, cursor_row)(s5)
-    sw      t3, @offsetof(Core1State, cursor_col)(s5)
-    sw      zero, @offsetof(Core1State, cursor_phase)(s5)
-    sw      zero, @offsetof(Core1State, cursor_cnt)(s5)
+    sw      t4, offsetof(Core1State, cursor_row)(s5)
+    sw      t3, offsetof(Core1State, cursor_col)(s5)
+    sw      zero, offsetof(Core1State, cursor_phase)(s5)
+    sw      zero, offsetof(Core1State, cursor_cnt)(s5)
     j       cursor_latch_done
 
   cursor_latch_hidden:
     li      t2, -1
-    sw      t2, @offsetof(Core1State, cursor_row)(s5)
-    sw      zero, @offsetof(Core1State, cursor_phase)(s5)
-    sw      zero, @offsetof(Core1State, cursor_cnt)(s5)
+    sw      t2, offsetof(Core1State, cursor_row)(s5)
+    sw      zero, offsetof(Core1State, cursor_phase)(s5)
+    sw      zero, offsetof(Core1State, cursor_cnt)(s5)
 
   cursor_latch_done:
     // Latch VIDEO_CTRL flags once per frame during VBLANK (LATCH_OAM + layer disables)
     li      t0, memmap::vram::ctrl
-    lw      t6, @offsetof(VideoCtrl, flags)(t0)
-    sw      t6, @offsetof(Core1State, video_ctrl)(s5)
+    lw      t6, offsetof(VideoCtrl, flags)(t0)
+    sw      t6, offsetof(Core1State, video_ctrl)(s5)
     andi    t1, t6, VIDEO_CTRL_LATCH_OAM_BIT
     beqz    t1, latch_live_mode
 
     // Frame-latched mode: copy 32 words SPRITE_OAM -> Bank 9 mirror
     li      t0, memmap::vram::sprite_oam
     li      t1, internal_memmap::scratch9::oam_latch
-    li      t2, internal_memmap::scratch9::oam_latch + @sizeof(memmap::vram::sprite_oam)
+    li      t2, internal_memmap::scratch9::oam_latch + sizeof(memmap::vram::sprite_oam)
   latch_copy_oam:
     lw      t3, 0(t0)
     sw      t3, 0(t1)
@@ -691,12 +691,12 @@ code @at ? @align 4 {
     li      s10, internal_memmap::scratch9::oam_latch
 
     // Partition enabled slots (15 -> 0) into behind_list & front_list
-    addi    t0, s5, @offsetof(Core1State, behind_list) // behind write ptr
-    addi    t1, s5, @offsetof(Core1State, front_list)  // front write ptr
+    addi    t0, s5, offsetof(Core1State, behind_list) // behind write ptr
+    addi    t1, s5, offsetof(Core1State, front_list)  // front write ptr
     li      t2, (SPRITE_OAM_COUNT - 1) * SPRITE_OAM_STRIDE // 120 down to 0
   latch_part_loop:
     add     t3, s10, t2
-    lbu     t4, @offsetof(SpriteOam, flags)(t3)
+    lbu     t4, offsetof(SpriteOam, flags)(t3)
     andi    t5, t4, SPRITE_FLAG_ENABLE
     beqz    t5, latch_part_next
     andi    t5, t4, SPRITE_FLAG_BEHIND_TEXT
@@ -719,8 +719,8 @@ code @at ? @align 4 {
   latch_live_mode:
     // Dynamic / beam-racing mode: read live SPRITE_OAM, scan all 16 slots
     li      s10, memmap::vram::sprite_oam
-    addi    t0, s5, @offsetof(Core1State, behind_list)
-    addi    t1, s5, @offsetof(Core1State, front_list)
+    addi    t0, s5, offsetof(Core1State, behind_list)
+    addi    t1, s5, offsetof(Core1State, front_list)
     li      t2, (SPRITE_OAM_COUNT - 1) * SPRITE_OAM_STRIDE
   latch_live_loop:
     sb      t2, 0(t0)
@@ -737,11 +737,11 @@ code @at ? @align 4 {
     // Empty behind/front sprite lists when their VBLANK-latched disable bits are set
     andi    t0, t6, VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT
     beqz    t0, latch_chk_front
-    sb      t3, @offsetof(Core1State, behind_list)(s5)
+    sb      t3, offsetof(Core1State, behind_list)(s5)
   latch_chk_front:
     andi    t0, t6, VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT
     beqz    t0, latch_ret
-    sb      t3, @offsetof(Core1State, front_list)(s5)
+    sb      t3, offsetof(Core1State, front_list)(s5)
   latch_ret:
     ret
 
@@ -766,7 +766,7 @@ code @at ? @align 4 {
     li      a6, SPRITE_HEIGHT               // 16
     li      a7, SPRITE_PAT_COUNT            // 111
     // Determine expected BEHIND_TEXT bit from list_ptr (behind vs front)
-    addi    t2, s5, @offsetof(Core1State, behind_list)
+    addi    t2, s5, offsetof(Core1State, behind_list)
     li      t1, 0
     bne     a3, t2, spr_list_loop
     li      t1, SPRITE_FLAG_BEHIND_TEXT
@@ -781,25 +781,25 @@ code @at ? @align 4 {
     beq     t2, t3, spr_list_done
     add     a4, a2, t2                      // a4 = &oam_base[slot]
 
-    lbu     t0, @offsetof(SpriteOam, flags)(a4) // t0 = flags
+    lbu     t0, offsetof(SpriteOam, flags)(a4) // t0 = flags
     andi    t1, t0, (SPRITE_FLAG_ENABLE | SPRITE_FLAG_BEHIND_TEXT)
     lw      t2, 4(sp)
     bne     t1, t2, spr_next_slot
 
     // Vertical hit-test: (uint32_t)(y - sy) < 16
-    lh      t1, @offsetof(SpriteOam, y)(a4) // t1 = signed sy
+    lh      t1, offsetof(SpriteOam, y)(a4) // t1 = signed sy
     sub     t1, a0, t1                      // t1 = row = y - sy
     bgeu    t1, a6, spr_next_slot
 
     // Horizontal visibility check: -15 <= sx <= 639
-    lh      t2, @offsetof(SpriteOam, x)(a4) // t2 = signed sx
+    lh      t2, offsetof(SpriteOam, x)(a4) // t2 = signed sx
     li      t3, -15
     blt     t2, t3, spr_next_slot
     li      t3, VIDEO_WIDTH
     bge     t2, t3, spr_next_slot
 
     // Pattern index bounds check (0..110)
-    lbu     t3, @offsetof(SpriteOam, pat)(a4)
+    lbu     t3, offsetof(SpriteOam, pat)(a4)
     bgeu    t3, a7, spr_next_slot
 
     // Apply VFLIP (row = 15 - row)
@@ -812,8 +812,8 @@ code @at ? @align 4 {
     slli    t1, t1, 1                       // row * 2
     add     t3, t3, t1
     add     t3, s11, t3                     // &SPRITE_PAT[pat][row]
-    lhu     t4, @offsetof(SpritePat, pixels)(t3) // t4 = pix16
-    lhu     t5, @offsetof(SpritePat, mask)(t3)   // t5 = msk16
+    lhu     t4, offsetof(SpritePat, pixels)(t3) // t4 = pix16
+    lhu     t5, offsetof(SpritePat, mask)(t3)   // t5 = msk16
 
     // Apply HFLIP (simultaneous 32-bit SWAR reversal of pix16 | (msk16 << 16))
     andi    t1, t0, SPRITE_FLAG_HFLIP

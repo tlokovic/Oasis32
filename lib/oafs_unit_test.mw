@@ -17,7 +17,7 @@ oafs @import "./oafs.mw"
 
 bss @at ? @align 4 {
   oafs_ut_entry {
-    @inst th::guarded_buf(@sizeof(oafs::OafsEntry))
+    @inst th::guarded_buf(sizeof(oafs::OafsEntry))
   }
 }
 

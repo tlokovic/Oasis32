@@ -16,7 +16,7 @@ th  @import "test_harness/test_harness.mw"
 
 bss @at ? @align 16 {
   fb_buf    { @inst th::guarded_buf(BP_TEST_FB_SIZE) }
-  state_buf { @inst th::guarded_buf(@sizeof(bp::BallState)) }
+  state_buf { @inst th::guarded_buf(sizeof(bp::BallState)) }
 }
 
 code @at ? @align 4 {

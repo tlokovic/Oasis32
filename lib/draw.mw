@@ -64,7 +64,7 @@
   font_base: *u8,                 // 2,048 B, 256 x 8 B glyph-major font
   blend:     u32 = 0,             // DRAW_BLEND_* (default OPAQUE)
 }
-@assert @sizeof(DrawCtx) == 12
+@assert sizeof(DrawCtx) == 12
 
 code @at ? @align 4 {
   // ========================================================================
@@ -157,7 +157,7 @@ code @at ? @align 4 {
     bge     a1, a2, Ldh_ret             // empty or reversed span
 
     // Look up 8-bit scanline pattern: font[(glyph & 0xFF) * 8 + (y & 7)]
-    lw      t0, @offsetof(DrawCtx, font_base)(a0)
+    lw      t0, offsetof(DrawCtx, font_base)(a0)
     andi    t1, a4, 0xFF
     slli    t1, t1, 3
     andi    t2, a3, 7
@@ -168,7 +168,7 @@ code @at ? @align 4 {
     mul     t1, t1, t2                  // t1 = pat32
 
     // Compute row_base = fb_base + y * 80 (4-byte aligned)
-    lw      t0, @offsetof(DrawCtx, fb_base)(a0)
+    lw      t0, offsetof(DrawCtx, fb_base)(a0)
     li      t2, DRAW_STRIDE_BYTES
     mul     t2, a3, t2
     add     t0, t0, t2                  // t0 = row_base
@@ -193,7 +193,7 @@ code @at ? @align 4 {
     add     t3, t0, t3                  // t3 = last word addr
 
     // Dispatch once per scanline on ctx.blend (unknown falls back to OPAQUE)
-    lw      t0, @offsetof(DrawCtx, blend)(a0)
+    lw      t0, offsetof(DrawCtx, blend)(a0)
     li      t6, DRAW_BLEND_OR
     beq     t0, t6, Ldh_or
     li      t6, DRAW_BLEND_XOR

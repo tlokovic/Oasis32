@@ -35,7 +35,7 @@ opring @import "./opring.mw"
   ring: opring::OpRing,       // Layer 2a split-ring history (24 bytes)
 }
 
-@assert @sizeof(TextBuf) == 40, "TextBuf must be 40 bytes"
+@assert sizeof(TextBuf) == 40, "TextBuf must be 40 bytes"
 
 code @at ? @align 4 {
   // ========================================================================

@@ -34,7 +34,7 @@ tbuf @import "//lib/textbuf/textbuf.mw"
   cols:        u32,               // viewport width in cols (> 0)
   sel_anchor:  u32,               // selection anchor or ED_SEL_NONE
 }
-@assert @sizeof(EdView) == 32, "EdView must be 32 bytes"
+@assert sizeof(EdView) == 32, "EdView must be 32 bytes"
 
 code @at ? @align 4 {
   @fn _fold_ascii_lower(c: u8) -> u8 {

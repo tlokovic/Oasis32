@@ -4,9 +4,9 @@
 @LEVEL core
 @FILE main.mw
 // Tests @at <start>, @at <start>..<end> (with upfront end/size), @at ..<end>,
-// @align, @fill (including 0-count no-op), and @pc.
+// @align, and @fill (including 0-count no-op).
 app @at 0x1000 {
-    hdr @at ..(@pc + 8) {
+    hdr @at ..0x1008 {
         @u16 hdr::size      // known upfront: 8
         @u16 hdr::end - hdr::start
         @u8 0xAA
@@ -20,7 +20,8 @@ app @at 0x1000 {
     }
     @u8 0x01
     @align 4                // pads 3 zero bytes to 0x1014
-    @u32 @pc                // 0x1014
+    end_mark:
+    @u32 end_mark           // 0x1014
 }
 @output "out.bin" app
 @EXPECT_HEX out.bin
@@ -28,7 +29,7 @@ app @at 0x1000 {
 00 00 00 00                 // gap [0x1008..0x100C)
 55 55 00 00                 // mid [0x100C..0x1010)
 01 00 00 00                 // 0x01 + @align 4
-14 10 00 00                 // @u32 @pc = 0x1014
+14 10 00 00                 // @u32 end_mark = 0x1014
 @END
 
 @TEST place_nested_and_equivalent_paths
@@ -76,7 +77,8 @@ tramp @at ? {
     @const MAGIC = 0x42
     entry:
         @u32 entry          // logical address: 0x2007_E440
-        @u32 @pc            // logical pc: 0x2007_E444
+    next:
+        @u32 next           // logical address: 0x2007_E444
 }
 
 dos @at 0x2000_0000 {
@@ -102,7 +104,29 @@ file @at 0 {
 42 00 00 00                 // MAGIC = 0x42 (unshifted)
 EF BE AD DE                 // dos +0 (file offset 0x14)
 40 E4 07 20                 // tramp::entry logical addr (file offset 0x18)
-44 E4 07 20                 // tramp @pc logical addr (file offset 0x1C)
+44 E4 07 20                 // tramp::next logical addr (file offset 0x1C)
+@END
+
+@TEST unreserved_mnemonics_and_csrs_in_outer
+@LEVEL core
+@FILE main.mw
+// RV32 mnemonics (sub, or, sh, mv) and CSR names (time, mtvec) are NOT
+// reserved in outer declaration positions; only registers are reserved.
+@const time = 0x12
+@const mtvec = 0x34
+sub {
+    @const or = 0x56
+}
+app @at 0x1000 {
+    sh:
+        @u8 time, mtvec, sub::or
+        @u8 0
+        @u32 sh
+}
+@output "out.bin" app
+@EXPECT_HEX out.bin
+12 34 56 00
+00 10 00 00
 @END
 
 @TEST crc32_single_multi_and_displaced

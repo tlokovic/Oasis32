@@ -25,7 +25,7 @@ without holding full source text or a whole-program AST in RAM.
 * **Pass P1 (Type-Check & Lower):** Streams the elaborated program, emitting
   `@line` tags for diagnostics, passing Midway Core constructs through verbatim,
   and lowering `@static`, `@asm_fn`, `@fn`, typed `@const`, and
-  `@sizeof`/`@alignof` into pure Midway Core (`.core.mw`, inspectable via
+  `sizeof`/`alignof`/`offsetof` into pure Midway Core (`.core.mw`, inspectable via
   `--emit-core`).
 
 ## Stage B — Midway Core Back-End (Assembles `.core.mw` -> `@output`)

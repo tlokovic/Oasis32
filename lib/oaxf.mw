@@ -108,9 +108,9 @@ bios @import "./bios/bios.mw"
   len:        u16,    // payload length (1..OAXF_MAX_CHUNK)
 }
 
-@assert @sizeof(OaxfSession)  == 16, "OaxfSession must be 16 bytes"
-@assert @sizeof(OaxfStartPkt) == 12, "OaxfStartPkt must be 12 bytes"
-@assert @sizeof(OaxfDataHdr)  == 4,  "OaxfDataHdr must be 4 bytes"
+@assert sizeof(OaxfSession)  == 16, "OaxfSession must be 16 bytes"
+@assert sizeof(OaxfStartPkt) == 12, "OaxfStartPkt must be 12 bytes"
+@assert sizeof(OaxfDataHdr)  == 4,  "OaxfDataHdr must be 4 bytes"
 
 code @at ? {
   // ========================================================================

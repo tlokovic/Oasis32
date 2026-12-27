@@ -27,7 +27,7 @@ bss @at ? @align 4 {
     @inst th::guarded_buf(eu::ED_FIND_MSG_BUF_SIZE)
   }
   ut_hist {
-    @inst th::guarded_buf(@sizeof(eu::EdHist))
+    @inst th::guarded_buf(sizeof(eu::EdHist))
   }
   ut_swcmd {
     @inst th::guarded_buf(eu::ED_SWITCH_CMD_BUF_CAP)

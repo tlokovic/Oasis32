@@ -58,9 +58,9 @@ glob_match @import "./glob_match.mw"
   head_lba:  u32,                     // head block LBA of matched entry
 }
 
-@assert @sizeof(GlobFrame)     == 16,  "GlobFrame must be 16 bytes"
-@assert @sizeof(GlobCtx)       == 592, "GlobCtx must be 592 bytes"
-@assert @sizeof(GlobMatchInfo) == 12,  "GlobMatchInfo must be 12 bytes"
+@assert sizeof(GlobFrame)     == 16,  "GlobFrame must be 16 bytes"
+@assert sizeof(GlobCtx)       == 592, "GlobCtx must be 592 bytes"
+@assert sizeof(GlobMatchInfo) == 12,  "GlobMatchInfo must be 12 bytes"
 
 code @at ? @align 4 {
   // ========================================================================

@@ -13,7 +13,7 @@ main @at ? {
   entry:
     // Clear 640x480 1 bpp bitmap framebuffer
     li t0, bios::memmap::vram::framebuf
-    li t1, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
+    li t1, bios::memmap::vram::framebuf + sizeof(bios::memmap::vram::framebuf)
   clear_fb:
     sw zero, 0(t0)
     addi t0, t0, 4

@@ -24,9 +24,6 @@ _PLUS_DIRECTIVES = _CORE_DIRECTIVES | frozenset(
         "@struct",
         "@type",
         "@static",
-        "@sizeof",
-        "@alignof",
-        "@offsetof",
     }
 )
 

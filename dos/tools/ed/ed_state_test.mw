@@ -15,7 +15,7 @@ es   @import "./ed_state.mw"
 
 bss @at ? @align 4 {
   ut_table {
-    @inst th::guarded_buf(@sizeof(es::EdStateTable))
+    @inst th::guarded_buf(sizeof(es::EdStateTable))
   }
   @static long_path: [u8; path::PATH_BUF_SIZE + 4]
   @static dyn_path:  [u8; 16]

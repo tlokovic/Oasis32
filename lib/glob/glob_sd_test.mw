@@ -35,7 +35,7 @@ bss @at ? @align 4 {
   @static g_tmp:     oafs::OafsFile
   @static g_tmp2:    oafs::OafsFile
 
-  g_ctx { @inst th::guarded_buf(@sizeof(gw::GlobCtx)) }
+  g_ctx { @inst th::guarded_buf(sizeof(gw::GlobCtx)) }
   g_out { @inst th::guarded_buf(path::PATH_BUF_SIZE) }
 }
 

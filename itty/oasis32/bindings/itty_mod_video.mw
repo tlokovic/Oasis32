@@ -30,11 +30,11 @@ hdr_vm   @import "../core/include/itty_vm.mw"
 @const VIDEO_CTRL_SIZE       = 64
 @const VIDEO_SPRITE_OAM_SIZE = 128
 @const VIDEO_SPRITE_PAT_SIZE = 7104
-@const VIDEO_CTRL_FLAGS_OFF  = @offsetof(bios::VideoCtrl, flags)
-@const SPRITE_OAM_OFF_X      = @offsetof(bios::SpriteOam, x)
-@const SPRITE_OAM_OFF_Y      = @offsetof(bios::SpriteOam, y)
-@const SPRITE_OAM_OFF_PAT    = @offsetof(bios::SpriteOam, pat)
-@const SPRITE_OAM_OFF_FLAGS  = @offsetof(bios::SpriteOam, flags)
+@const VIDEO_CTRL_FLAGS_OFF  = offsetof(bios::VideoCtrl, flags)
+@const SPRITE_OAM_OFF_X      = offsetof(bios::SpriteOam, x)
+@const SPRITE_OAM_OFF_Y      = offsetof(bios::SpriteOam, y)
+@const SPRITE_OAM_OFF_PAT    = offsetof(bios::SpriteOam, pat)
+@const SPRITE_OAM_OFF_FLAGS  = offsetof(bios::SpriteOam, flags)
 
 imod @at 0 @align 4 {
   _imod_base:

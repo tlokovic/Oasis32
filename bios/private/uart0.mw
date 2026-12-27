@@ -73,9 +73,9 @@ code @at ? @align 4 {
     bnez    t1, spin                    // Spin while RX FIFO is empty
     lw      a0, UART_DR_OFF(t0)
     li      t0, internal_memmap::dpram::uart0_state::start
-    lw      t2, @offsetof(SerialStats, rx_bytes)(t0)
+    lw      t2, offsetof(SerialStats, rx_bytes)(t0)
     addi    t2, t2, 1
-    sw      t2, @offsetof(SerialStats, rx_bytes)(t0)
+    sw      t2, offsetof(SerialStats, rx_bytes)(t0)
     srli    t1, a0, 8                   // Check PL011 error bits [11:8]
     bnez    t1, uart0_count_rx_err
     andi    a0, a0, 0xFF
@@ -92,9 +92,9 @@ code @at ? @align 4 {
     bnez    t1, empty
     lw      a0, UART_DR_OFF(t0)
     li      t0, internal_memmap::dpram::uart0_state::start
-    lw      t2, @offsetof(SerialStats, rx_bytes)(t0)
+    lw      t2, offsetof(SerialStats, rx_bytes)(t0)
     addi    t2, t2, 1
-    sw      t2, @offsetof(SerialStats, rx_bytes)(t0)
+    sw      t2, offsetof(SerialStats, rx_bytes)(t0)
     srli    t1, a0, 8                   // Check PL011 error bits [11:8]
     bnez    t1, uart0_count_rx_err
     andi    a0, a0, 0xFF
@@ -114,21 +114,21 @@ code @at ? @align 4 {
   uart0_count_rx_err: {
     andi    t2, t1, (UART_DR_OE_BIT >> 8)
     beqz    t2, check_fe
-    lw      t2, @offsetof(SerialStats, rx_overrun)(t0)
+    lw      t2, offsetof(SerialStats, rx_overrun)(t0)
     addi    t2, t2, 1
-    sw      t2, @offsetof(SerialStats, rx_overrun)(t0)
+    sw      t2, offsetof(SerialStats, rx_overrun)(t0)
   check_fe:
     andi    t2, t1, (UART_DR_FE_BIT >> 8)
     beqz    t2, check_be
-    lw      t2, @offsetof(SerialStats, rx_framing)(t0)
+    lw      t2, offsetof(SerialStats, rx_framing)(t0)
     addi    t2, t2, 1
-    sw      t2, @offsetof(SerialStats, rx_framing)(t0)
+    sw      t2, offsetof(SerialStats, rx_framing)(t0)
   check_be:
     andi    t2, t1, (UART_DR_BE_BIT >> 8)
     beqz    t2, done
-    lw      t2, @offsetof(SerialStats, rx_break)(t0)
+    lw      t2, offsetof(SerialStats, rx_break)(t0)
     addi    t2, t2, 1
-    sw      t2, @offsetof(SerialStats, rx_break)(t0)
+    sw      t2, offsetof(SerialStats, rx_break)(t0)
   done:
     andi    a0, a0, 0xFF
     ret
@@ -143,7 +143,7 @@ code @at ? @align 4 {
     bnez    t0, invalid
     li      t0, memmap::user_ram::start
     bltu    a0, t0, invalid
-    li      t0, (memmap::vram::end - @sizeof(SerialStats))
+    li      t0, (memmap::vram::end - sizeof(SerialStats))
     bgtu    a0, t0, invalid
 
     li      t0, internal_memmap::dpram::uart0_state::start
@@ -193,9 +193,9 @@ code @at ? @align 4 {
     andi    a0, a0, 0xFF
     sw      a0, UART_DR_OFF(t0)
     li      t0, internal_memmap::dpram::uart0_state::start
-    lw      t1, @offsetof(SerialStats, tx_bytes)(t0)
+    lw      t1, offsetof(SerialStats, tx_bytes)(t0)
     addi    t1, t1, 1
-    sw      t1, @offsetof(SerialStats, tx_bytes)(t0)
+    sw      t1, offsetof(SerialStats, tx_bytes)(t0)
     li      a0, ERR_OK
     ret
   }
@@ -211,9 +211,9 @@ code @at ? @align 4 {
     andi    a0, a0, 0xFF
     sw      a0, UART_DR_OFF(t0)
     li      t0, internal_memmap::dpram::uart0_state::start
-    lw      t1, @offsetof(SerialStats, tx_bytes)(t0)
+    lw      t1, offsetof(SerialStats, tx_bytes)(t0)
     addi    t1, t1, 1
-    sw      t1, @offsetof(SerialStats, tx_bytes)(t0)
+    sw      t1, offsetof(SerialStats, tx_bytes)(t0)
     li      a0, ERR_OK
     ret
   busy:

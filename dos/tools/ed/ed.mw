@@ -57,26 +57,26 @@ app_bss @at ? @align 4 {
   ed_fname_ptr:      @fill 4, 0
   ed_readonly:       @fill 4, 0
   ed_gotoline:       @fill 4, 0
-  ed_cli_opts:       @fill @sizeof(ed_ui::EdCliOpts), 0
+  ed_cli_opts:       @fill sizeof(ed_ui::EdCliOpts), 0
   ed_dirty:          @fill 4, 0
   ed_file_exists:    @fill 4, 0
   ed_focus:          @fill 4, 0
-  ed_focus_state:    @fill @sizeof(ed_ui::EdFocus), 0
+  ed_focus_state:    @fill sizeof(ed_ui::EdFocus), 0
   ed_status_msg:     @fill 4, 0
   @align 4
-  ed_cmd:            @fill @sizeof(ed_ui::EdCmd), 0
+  ed_cmd:            @fill sizeof(ed_ui::EdCmd), 0
   @align 4
-  ed_hist:           @fill @sizeof(ed_ui::EdHist), 0
+  ed_hist:           @fill sizeof(ed_ui::EdHist), 0
   @align 4
-  ed_disk_ctx:       @fill @sizeof(oafs::OafsDisk), 0
+  ed_disk_ctx:       @fill sizeof(oafs::OafsDisk), 0
   @align 4
-  ed_parent_dir_ctx: @fill @sizeof(oafs::OafsFile), 0
+  ed_parent_dir_ctx: @fill sizeof(oafs::OafsFile), 0
   @align 4
-  ed_tmp_file_ctx:   @fill @sizeof(oafs::OafsFile), 0
+  ed_tmp_file_ctx:   @fill sizeof(oafs::OafsFile), 0
   @align 4
-  ed_tbuf:           @fill @sizeof(textbuf::TextBuf), 0
+  ed_tbuf:           @fill sizeof(textbuf::TextBuf), 0
   @align 4
-  ed_view:           @fill @sizeof(edv::EdView), 0
+  ed_view:           @fill sizeof(edv::EdView), 0
   @align 4
   ed_cwd_buf:        @fill path::PATH_BUF_SIZE, 0
   @align 4
@@ -96,7 +96,7 @@ app_bss @at ? @align 4 {
   @align 4
   ed_find_msg_buf:   @fill ed_ui::ED_FIND_MSG_BUF_SIZE, 0
   @align 4
-  ed_state_tbl:      @fill @sizeof(ed_state::EdStateTable), 0
+  ed_state_tbl:      @fill sizeof(ed_state::EdStateTable), 0
   @align 4
   ed_ls_count:       @fill 4, 0
   ed_ls_cur:         @fill 4, 0
@@ -104,7 +104,7 @@ app_bss @at ? @align 4 {
   ed_ls_msg:         @fill 4, 0
   ed_ls_dir_buf:     @fill path::PATH_BUF_SIZE, 0
   @align 4
-  ed_ls_entries:     @fill (ed_cfg::ED_LS_MAX_ENTRIES * @sizeof(EdLsEntry)), 0
+  ed_ls_entries:     @fill (ed_cfg::ED_LS_MAX_ENTRIES * sizeof(EdLsEntry)), 0
 }
 
 // (String literals live inline in `main` via Midway Plus string interning.)

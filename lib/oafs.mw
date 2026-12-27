@@ -8,7 +8,7 @@
 //   - `code @at ?`  : BIOS disk wrappers + core public & internal OAFS ops.
 //   - `extra @at ?` : optional disk/dir mutator & space-stat helpers.
 //
-// Structs (with compile-time `@assert @sizeof(...)` checks):
+// Structs (with compile-time `@assert sizeof(...)` checks):
 //   - `OafsSuper`      (512 B)  : On-disk superblock layout
 //   - `OafsBlkHdr`     (16 B)   : On-disk chained block header
 //   - `OafsEntry`      (64 B)   : On-disk directory entry
@@ -68,7 +68,7 @@ dev  @import "./bios/devices.mw"
 // ----------------------------------------------------------------------------
 @const OAFS_MAGIC                 = 0x5346_414F   // "OAFS" (little-endian)
 @const OAFS_VERSION               = 1
-@const OAFS_BLOCK_DATA_SIZE       = 496           // 512 - @sizeof(OafsBlkHdr)
+@const OAFS_BLOCK_DATA_SIZE       = 496           // 512 - sizeof(OafsBlkHdr)
 
 // ----------------------------------------------------------------------------
 // Public Volume & Directory Limits
@@ -199,15 +199,15 @@ dev  @import "./bios/devices.mw"
   free_list:  u32,
 }
 
-@assert @sizeof(OafsSuper)      == 512,            "OafsSuper must be 512 bytes"
-@assert @sizeof(OafsBlkHdr)     == 16,             "OafsBlkHdr must be 16 bytes"
-@assert @sizeof(OafsEntry)      == 64,             "OafsEntry must be 64 bytes"
-@assert @sizeof(OafsDisk)       == 1040, "OafsDisk must be 1040 bytes"
-@assert @sizeof(OafsFile)       == 16,   "OafsFile must be 16 bytes"
-@assert @sizeof(OafsInfo)       == 16,             "OafsInfo must be 16 bytes"
-@assert @sizeof(OafsStatfs)     == 12,             "OafsStatfs must be 12 bytes"
-@assert @sizeof(OafsDiskInfo)   == 20,             "OafsDiskInfo must be 20 bytes"
-@assert @sizeof(OafsSpaceStats) == 12,             "OafsSpaceStats must be 12 bytes"
+@assert sizeof(OafsSuper)      == 512,            "OafsSuper must be 512 bytes"
+@assert sizeof(OafsBlkHdr)     == 16,             "OafsBlkHdr must be 16 bytes"
+@assert sizeof(OafsEntry)      == 64,             "OafsEntry must be 64 bytes"
+@assert sizeof(OafsDisk)       == 1040, "OafsDisk must be 1040 bytes"
+@assert sizeof(OafsFile)       == 16,   "OafsFile must be 16 bytes"
+@assert sizeof(OafsInfo)       == 16,             "OafsInfo must be 16 bytes"
+@assert sizeof(OafsStatfs)     == 12,             "OafsStatfs must be 12 bytes"
+@assert sizeof(OafsDiskInfo)   == 20,             "OafsDiskInfo must be 20 bytes"
+@assert sizeof(OafsSpaceStats) == 12,             "OafsSpaceStats must be 12 bytes"
 
 // ----------------------------------------------------------------------------
 // Library Code

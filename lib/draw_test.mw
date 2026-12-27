@@ -123,11 +123,11 @@ code @at ? @align 4 {
 
     la      s0, bss::draw_test_ctx
     la      t0, bss::fb::data
-    sw      t0, @offsetof(draw::DrawCtx, fb_base)(s0)
+    sw      t0, offsetof(draw::DrawCtx, fb_base)(s0)
     la      t0, bss::font::data
-    sw      t0, @offsetof(draw::DrawCtx, font_base)(s0)
+    sw      t0, offsetof(draw::DrawCtx, font_base)(s0)
     li      t0, draw::DRAW_BLEND_OPAQUE
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
 
     // --------------------------------------------------------------------
     // 1. draw_isqrt exact vectors
@@ -722,7 +722,7 @@ code @at ? @align 4 {
     //     80; black (0x00) OR over white keeps 80.
     call    draw_test_clear_fb
     li      t0, draw::DRAW_BLEND_OPAQUE
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
     mv      a0, s0
     li      a1, 10
     li      a2, 90
@@ -731,7 +731,7 @@ code @at ? @align 4 {
     @inst th::call_abi(draw::draw_hline)
 
     li      t0, draw::DRAW_BLEND_OR
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
     mv      a0, s0
     li      a1, 10
     li      a2, 90
@@ -751,7 +751,7 @@ code @at ? @align 4 {
     // 7b. draw_hline XOR: checkerboard over 80 white px leaves 40;
     //     second XOR with checkerboard restores 80; XOR with 0xDB -> 0.
     li      t0, draw::DRAW_BLEND_XOR
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
     mv      a0, s0
     li      a1, 10
     li      a2, 90
@@ -782,7 +782,7 @@ code @at ? @align 4 {
     //     XOR with 0xDB twice over 20-px line cancels back to 10 (restores).
     call    draw_test_clear_fb
     li      t0, draw::DRAW_BLEND_OR
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
     mv      a0, s0
     li      a1, 10
     li      a2, 20
@@ -795,7 +795,7 @@ code @at ? @align 4 {
     @inst th::assert_eq_imm(a0, 10, lbl_blend_or_thin)
 
     li      t0, draw::DRAW_BLEND_XOR
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
     mv      a0, s0
     li      a1, 10
     li      a2, 20
@@ -821,7 +821,7 @@ code @at ? @align 4 {
     // 7d. Wide diagonal draw_line XOR (2 triangles): draw twice -> 0 px
     call    draw_test_clear_fb
     li      t0, draw::DRAW_BLEND_XOR
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
     mv      a0, s0
     li      a1, 20
     li      a2, 20
@@ -843,7 +843,7 @@ code @at ? @align 4 {
     @inst th::assert_eq_imm(a0, 0, lbl_blend_xor_wide)
 
     li      t0, draw::DRAW_BLEND_OPAQUE
-    sw      t0, @offsetof(draw::DrawCtx, blend)(s0)
+    sw      t0, offsetof(draw::DrawCtx, blend)(s0)
 
     // --------------------------------------------------------------------
     // 8. Verify buffer canaries (zero out-of-bounds writes)

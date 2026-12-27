@@ -87,7 +87,7 @@ tramp @at DOS_TRAMP_BASE {
     // Blank display layers during load so user sees clean black screen
     li      t0, bios::memmap::vram::ctrl
     c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT | dev::VIDEO_CTRL_DISABLE_BITMAP_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT | dev::VIDEO_CTRL_DISABLE_TEXT_BIT | dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT
-    sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
+    sw      t1, offsetof(bios::VideoCtrl, flags)(t0)
 
     // Walk OasisFS block chain directly into User SRAM
   chain_loop:
@@ -101,14 +101,14 @@ tramp @at DOS_TRAMP_BASE {
     bltz    a0, err_sd
 
     li      t0, DOS_TRAMP_SECTOR_BUF
-    lw      t1, @offsetof(oafs::OafsBlkHdr, next_lba)(t0)
-    lw      t2, @offsetof(oafs::OafsBlkHdr, bytes_used)(t0)
+    lw      t1, offsetof(oafs::OafsBlkHdr, next_lba)(t0)
+    lw      t2, offsetof(oafs::OafsBlkHdr, bytes_used)(t0)
     bltu    t2, s7, err_chain
     sub     t2, t2, s7                  // avail = bytes_used - skip
     bleu    t2, s6, copy_ready
     c.mv    t2, s6                      // to_copy = min(avail, remaining)
   copy_ready:
-    addi    t3, t0, @sizeof(oafs::OafsBlkHdr)
+    addi    t3, t0, sizeof(oafs::OafsBlkHdr)
     c.add   t3, s7                      // src = buf + 16 + skip
     c.mv    t4, s5                      // dst
     c.mv    t5, t2                      // count
@@ -203,7 +203,7 @@ tramp @at DOS_TRAMP_BASE {
 
     // Zero FRAMEBUF (38,400 B)
     li      t0, bios::memmap::vram::framebuf
-    li      t1, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
+    li      t1, bios::memmap::vram::framebuf + sizeof(bios::memmap::vram::framebuf)
   zero_fb:
     sw      zero, 0(t0)
     c.addi  t0, 4
@@ -220,7 +220,7 @@ tramp @at DOS_TRAMP_BASE {
     // Restore default VIDEO_CTRL (LATCH_OAM = 1, all 4 layers enabled)
     li      t0, bios::memmap::vram::ctrl
     c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT
-    sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
+    sw      t1, offsetof(bios::VideoCtrl, flags)(t0)
 
     // Reload default CP437 8x8 font
     li      a7, bios::VIDEO_RESET_FONT
@@ -252,7 +252,7 @@ tramp @at DOS_TRAMP_BASE {
     // Re-enable display layers so error text is visible
     li      t0, bios::memmap::vram::ctrl
     c.li    t1, dev::VIDEO_CTRL_LATCH_OAM_BIT
-    sw      t1, @offsetof(bios::VideoCtrl, flags)(t0)
+    sw      t1, offsetof(bios::VideoCtrl, flags)(t0)
 
     c.li    a0, dev::TEXT_ATTR_NORMAL
     li      a7, bios::TEXT_SET_ATTR
@@ -261,7 +261,7 @@ tramp @at DOS_TRAMP_BASE {
     ecall
 
     li      t0, bios::memmap::vram::framebuf
-    li      t1, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
+    li      t1, bios::memmap::vram::framebuf + sizeof(bios::memmap::vram::framebuf)
   fatal_fb:
     sw      zero, 0(t0)
     c.addi  t0, 4

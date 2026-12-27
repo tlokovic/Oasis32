@@ -80,7 +80,7 @@ bios @import "../bios/bios.mw"
   payload_off: u32,           // ring offset of INS_RANGE payload (else 0)
 }
 
-@assert @sizeof(OpRing) == 24, "OpRing must be 24 bytes"
+@assert sizeof(OpRing) == 24, "OpRing must be 24 bytes"
 
 code @at ? @align 4 {
   // ========================================================================

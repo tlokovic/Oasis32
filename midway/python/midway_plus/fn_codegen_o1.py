@@ -1343,7 +1343,17 @@ class _FnLowererO1(_FnLowererO0):
             else:
                 assert save_sp is not None
                 self._emit_store_sp("t0", save_sp, TPrim("u32"))
-            lty = self._gen_expr(expr.left, rty if (isinstance(rty, TPrim) and rty.is_int) else expected)
+            if op in ("<<", ">>"):
+                if not (isinstance(expected, TPrim) and expected.is_int):
+                    raise MidwayError(
+                        "E811",
+                        expr.left.loc,
+                        "cannot infer integer type for untyped shift LHS; add an explicit type",
+                    )
+                l_exp: MType | None = expected
+            else:
+                l_exp = rty if (isinstance(rty, TPrim) and rty.is_int) else expected
+            lty = self._gen_expr(expr.left, l_exp)
             if save_r is not None:
                 self._emit(f"mv t1, {save_r}")
             else:
@@ -1378,7 +1388,7 @@ class _FnLowererO1(_FnLowererO0):
             if op in ("<<", ">>") or (isinstance(lty, TPtr) and op in ("+", "-")):
                 r_exp = TPrim("u32") if r_untyped else None
             else:
-                r_exp = lty if (r_untyped or r_null) else None
+                r_exp = lty if (r_untyped or r_null or (isinstance(lty, TPrim) and lty.is_int)) else None
 
         save_r, save_sp = self._alloc_expr_save(across_call=_contains_call(expr.right))
         if save_r is not None:

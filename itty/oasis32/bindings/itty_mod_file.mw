@@ -66,7 +66,7 @@ shim     @import "../core/src/itty_abi_shim.mw"
 @const FILE_GEN_MASK = 0x03FFFFFF
 @const FSTATE_OFF_READY = 0
 @const FSTATE_OFF_DISK = 4
-@const FSTATE_OFF_SLOTS = (4 + @sizeof(oafs_lib::OafsDisk))
+@const FSTATE_OFF_SLOTS = (4 + sizeof(oafs_lib::OafsDisk))
 @const FILE_STATE_SIZE = (FSTATE_OFF_SLOTS + FILE_MAX_FDS * FSLOT_SIZE)
 
 @tmpl VM_API_CALL(off) {

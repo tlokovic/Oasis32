@@ -1,4 +1,4 @@
-# Midway Plus conformance tests: types, @type, @static, @const, @sizeof/@alignof
+# Midway Plus conformance tests: types, @type, @static, @const, sizeof/alignof
 
 @TEST types_sizeof_alignof_primitives_and_arrays
 @LEVEL plus
@@ -10,22 +10,22 @@
 @type FnPtr = fn(u32, *u8) -> i32
 @type Buf = [u16; 5]
 
-@const SZ_BUF = @sizeof(Buf)
-@const AL_BUF = @alignof(Buf)
+@const SZ_BUF = sizeof(Buf)
+@const AL_BUF = alignof(Buf)
 
 img @at 0x2006_0000 {
-    @u32 @sizeof(u8),   @alignof(u8)
-    @u32 @sizeof(i8),   @alignof(i8)
-    @u32 @sizeof(u16),  @alignof(u16)
-    @u32 @sizeof(i16),  @alignof(i16)
-    @u32 @sizeof(u32),  @alignof(u32)
-    @u32 @sizeof(i32),  @alignof(i32)
-    @u32 @sizeof(bool), @alignof(bool)
-    @u32 @sizeof(Ptr),  @alignof(Ptr)
-    @u32 @sizeof(VoidPtr), @alignof(VoidPtr)
-    @u32 @sizeof(FnPtr),   @alignof(FnPtr)
+    @u32 sizeof(u8),   alignof(u8)
+    @u32 sizeof(i8),   alignof(i8)
+    @u32 sizeof(u16),  alignof(u16)
+    @u32 sizeof(i16),  alignof(i16)
+    @u32 sizeof(u32),  alignof(u32)
+    @u32 sizeof(i32),  alignof(i32)
+    @u32 sizeof(bool), alignof(bool)
+    @u32 sizeof(Ptr),  alignof(Ptr)
+    @u32 sizeof(VoidPtr), alignof(VoidPtr)
+    @u32 sizeof(FnPtr),   alignof(FnPtr)
     @u32 SZ_BUF, AL_BUF
-    @u32 @sizeof([Byte; SZ_BUF])
+    @u32 sizeof([Byte; SZ_BUF])
 }
 @output "out.bin" img
 @EXPECT_HEX out.bin
@@ -61,7 +61,7 @@ img @at 0x2006_0000 {
     @static z: [u16; 2]
     @static p: *u8 = s
     @static q: *i32 = &d
-    @u32 FLAG_ON, FLAG_OFF, @sizeof(s), @sizeof(z)
+    @u32 FLAG_ON, FLAG_OFF, sizeof(s), sizeof(z)
     @i16 NEG
 }
 @output "out.bin" img
@@ -78,8 +78,8 @@ FF FF FF FF                // d: i32 (-1) at 0x2006_0008
 08 00 06 20                // q: *i32 = &d (0x2006_0008)
 01 00 00 00                // FLAG_ON = 1
 00 00 00 00                // FLAG_OFF = 0
-03 00 00 00                // @sizeof(s) = 3
-04 00 00 00                // @sizeof(z) = 4
+03 00 00 00                // sizeof(s) = 3
+04 00 00 00                // sizeof(z) = 4
 FE FF                      // @i16 NEG = -2
 @END
 
@@ -95,7 +95,7 @@ vram @at 0x2007_2000 {
 payload @at 0x2006_0000 {
     @static val: u32 = 0x12345678
     @u32 vram::words
-    @u32 @sizeof(vram::words)
+    @u32 sizeof(vram::words)
     @u32 vram::tail_flag
 }
 
@@ -110,7 +110,7 @@ pkg @at 0 {
 DD CC BB AA                // header
 78 56 34 12                // payload::val
 04 20 07 20                // vram::words (aligned to +4 -> 0x2007_2004)
-10 00 00 00                // @sizeof(vram::words) = 16
+10 00 00 00                // sizeof(vram::words) = 16
 14 20 07 20                // vram::tail_flag (0x2007_2014)
 00 00 06 20                // payload::val logical address
 04 00 00 00                // body::val effective address (shifted by @displace)
@@ -139,8 +139,8 @@ ns {
 }
 
 img @at 0x2006_0000 {
-    @u32 @sizeof(Elem), @alignof(Elem)
-    @u32 @sizeof(ns::Pair), @alignof(ns::Pair)
+    @u32 sizeof(Elem), alignof(Elem)
+    @u32 sizeof(ns::Pair), alignof(ns::Pair)
 }
 @output "out.bin" img
 @EXPECT_HEX out.bin
@@ -155,8 +155,8 @@ img @at 0x2006_0000 {
 
 img @at 0x2006_0000 {
     @u8 0xAA
-    @align @alignof(Entry)
-    @fill @sizeof(Entry), 0x55
+    @align alignof(Entry)
+    @fill sizeof(Entry), 0x55
     @assert img::size == 16
 }
 @output "out.bin" img

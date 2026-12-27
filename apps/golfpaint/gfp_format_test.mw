@@ -10,9 +10,9 @@ gfp  @import "./gfp_format.mw"
 th   @import "test_harness/test_harness.mw"
 
 bss @at ? @align 16 {
-  hdr_buf      { @inst th::guarded_buf(@sizeof(gfp::GfpHeader)) }
-  meta_in_buf  { @inst th::guarded_buf(@sizeof(gfp::GfpMeta)) }
-  meta_out_buf { @inst th::guarded_buf(@sizeof(gfp::GfpMeta)) }
+  hdr_buf      { @inst th::guarded_buf(sizeof(gfp::GfpHeader)) }
+  meta_in_buf  { @inst th::guarded_buf(sizeof(gfp::GfpMeta)) }
+  meta_out_buf { @inst th::guarded_buf(sizeof(gfp::GfpMeta)) }
 }
 
 code @at ? @align 4 {

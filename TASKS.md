@@ -40,10 +40,11 @@ All Midway targets (BIOS, DOS, tools, `test_suite`, `unit_tests`, `apps`, `itty`
 Targeted front-loading before writing native `mwa`/`mwc` in Midway (keeping `--opt size` backend optimizations and larger language features deferred until after Stage 3 self-hosting so the bootstrap floor stays lean):
 
 - [ ] **Layout map & size report (`--map` / `--size` in `mwa.py`):** Emit scope addresses, byte sizes, and RAM slack summary (bringing build-report parity with `gas`/`ld`'s `.map`/`.size.txt` and tracking native `mwa`/`mwc` TPA budget with zero bootstrap tax).
-- [ ] **Lock down lexer/parser spec ergonomics before writing a second parser:**
-  - Decide whether RV32 mnemonics and CSR names (`sub`, `sh`, `or`, `mtvec`, etc.) need to be globally reserved in outer declaration positions, or only registers (registers must stay reserved so `@tmpl` register arguments remain unambiguous).
-  - Decide whether a NUL-terminated Core string directive (e.g. `@cstr`) is worth adding, or if Midway Plus's auto-NUL `@fn` strings suffice.
-  - Evaluate unifying `@sizeof`/`sizeof` & `@offsetof`/`offsetof` sigils and smoothing narrow-integer shift/bit-mask ergonomics (e.g. untyped `1 << n` inference).
+- [x] **Lock down lexer/parser spec ergonomics before writing a second parser (spec, `.mwtest`, Python `mwc`/`mwa`, existing `.mw` updates):**
+  - **Reserve only registers in the outer layer:** Unreserve all RV32 mnemonics (`sub`, `or`, `sh`, `mv`, `div`, `rem`, etc.) and CSR names (`mtvec`, `time`, `cycle`, etc.) in outer declaration positions; keep only the 33 RV32 register names reserved in the outer layer (so `@tmpl` register args stay unambiguous), and zero ISA words reserved inside `@fn` or `@struct` fields.
+  - **Zero `@` sigils in expression context:** Unify `@sizeof`/`@alignof`/`@offsetof` to bare `sizeof`/`alignof`/`offsetof` everywhere (outer layer + `@fn`), and **drop `@pc` entirely** (0 uses across Oasis32; `@` is strictly for directives/declarations, never expressions).
+  - **Keep `@text` only:** No `@cstr`/`@textz` directive in Core (explicit `\0` in `@text "...\0"`; `@fn` string literals remain auto-NUL).
+  - **Fix untyped shift LHS inference (`1 << n` / `1 >> n`):** Infer untyped shift LHS from contextual `expected` integer type instead of shift-amount `rty`, requiring an explicit type (`[E811]`) when no contextual integer type is present.
 - [ ] **Evaluate / implement by-value struct assignment (`a = b`):** Lowers to a fixed-size word/byte copy — small bootstrap cost in `mwc`, high readability payoff when manipulating compiler value structs (`Token`, `Span`, `ExprVal`, `SymEntry`).
 - [ ] **Build & unit-test `lib/bufio`:** Pure/mockable buffered streaming reader/writer (wrapping `lib/oafs` on Oasis32 and RAM buffers in Tier-1 tests) to serve as the streaming I/O foundation for native `mwa`/`mwc`.
 - [ ] **Extend headless DOS-CLI `ecall` shim in `rv32_sim.py` (host-side runner for real `.oex` binaries):**

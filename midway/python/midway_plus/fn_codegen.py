@@ -1269,11 +1269,21 @@ class _FnLowererO0:
             self._emit_store_fp("t0", lslot, TPrim("u32"))
             rty = self._gen_expr(expr.right, TPrim("u32") if op in ("<<", ">>") else target)
         elif l_untyped and not r_untyped:
-            # LHS is a pure compile-time untyped int -> no side effects; evaluate RHS to get sibling type
+            # LHS is a pure compile-time untyped int -> no side effects; evaluate RHS first.
             rty = self._gen_expr(expr.right, None)
             rslot = self._alloc_temp()
             self._emit_store_fp("t0", rslot, TPrim("u32"))
-            lty = self._gen_expr(expr.left, rty if (isinstance(rty, TPrim) and rty.is_int) else expected)
+            if op in ("<<", ">>"):
+                if not (isinstance(expected, TPrim) and expected.is_int):
+                    raise MidwayError(
+                        "E811",
+                        expr.left.loc,
+                        "cannot infer integer type for untyped shift LHS; add an explicit type",
+                    )
+                l_exp: MType | None = expected
+            else:
+                l_exp = rty if (isinstance(rty, TPrim) and rty.is_int) else expected
+            lty = self._gen_expr(expr.left, l_exp)
             self._emit_load_fp("t1", rslot, TPrim("u32"))
             self._free_temp(rslot)
             return self._finish_binary(op, lty, rty, expr.loc)
@@ -1291,7 +1301,7 @@ class _FnLowererO0:
             elif isinstance(lty, TPtr) and op in ("+", "-"):
                 r_exp = TPrim("u32") if r_untyped else None
             else:
-                r_exp = lty if (r_untyped or r_null) else None
+                r_exp = lty if (r_untyped or r_null or (isinstance(lty, TPrim) and lty.is_int)) else None
             rty = self._gen_expr(expr.right, r_exp)
 
         self._emit("mv t1, t0")

@@ -196,7 +196,7 @@ main @at ? @align 4 {
   // ------------------------------------------------------------------------
   @asm_fn blit_backing_fb(src: *u8) {
     li      t1, bios::memmap::vram::framebuf
-    li      t2, bios::memmap::vram::framebuf + @sizeof(bios::memmap::vram::framebuf)
+    li      t2, bios::memmap::vram::framebuf + sizeof(bios::memmap::vram::framebuf)
   Lblit_lp:
     lw      t3,  0(a0)
     lw      t4,  4(a0)

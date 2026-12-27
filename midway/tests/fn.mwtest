@@ -660,7 +660,7 @@ app @at 0x2006_0000 {
 @struct Node {
     val: u32,
 }
-lib @at ? @align @alignof(Node) {
+lib @at ? @align alignof(Node) {
     @fn get_val() -> i32 {
         return 77;
     }
@@ -676,4 +676,24 @@ app @at 0x2006_0000 {
 @output "out.bin" app
 @RUN out.bin 0x2006_0000
 @EXPECT_RET 77
+@END
+
+@TEST fn_untyped_shift_lhs_inference
+@LEVEL plus
+@FILE main.mw
+app @at 0x2006_0000 {
+    @fn entry() -> i32 {
+        let bit32: u32 = 3;
+        let bit8: u8 = 10;
+        let b: u8 = 1 << bit32;         // u8: 0x08
+        let flags: u8 = 0xFF;
+        let cleared: u8 = flags & ~(1 << bit32); // u8: 0xF7
+        let wide: u32 = 1 << bit8;      // u32: 1024 (must NOT truncate to u8!)
+        let sum: u32 = zext(u32, b) + zext(u32, cleared) + wide;
+        return bitcast(i32, sum);       // 8 + 247 + 1024 = 1279
+    }
+}
+@output "out.bin" app
+@RUN out.bin 0x2006_0000
+@EXPECT_RET 1279
 @END

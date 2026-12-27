@@ -25,7 +25,6 @@ from .parser import (
     Operand,
     OutputStmt,
     PathExpr,
-    PcExpr,
     PlaceStmt,
     ScopeStmt,
     StrLit,
@@ -83,8 +82,6 @@ def format_expr(expr: Expr, env: LexicalEnv, top: bool = True) -> str:
         return str(expr.value)
     if isinstance(expr, StrLit):
         return escape_bytes(expr.value)
-    if isinstance(expr, PcExpr):
-        return "@pc"
     if isinstance(expr, PathExpr):
         return format_path(expr, env, top=top)
     if isinstance(expr, UnaryExpr):

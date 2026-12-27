@@ -35,7 +35,7 @@ bios @import "../bios/bios.mw"
   gap_end:   u32,             // offset of gap end
 }
 
-@assert @sizeof(GapBuf) == 16, "GapBuf must be 16 bytes"
+@assert sizeof(GapBuf) == 16, "GapBuf must be 16 bytes"
 
 code @at ? @align 4 {
   // ========================================================================

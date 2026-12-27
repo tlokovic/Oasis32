@@ -28,7 +28,7 @@
   s: [u32; 4],
 }
 
-@assert @sizeof(RandState) == 16, "RandState must be 16 bytes"
+@assert sizeof(RandState) == 16, "RandState must be 16 bytes"
 
 code @at ? @align 4 {
   // ------------------------------------------------------------------------

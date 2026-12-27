@@ -39,9 +39,9 @@ comp_test @import "./itty_compile_test.mw"
 
 bss @at ? @align 16 {
   @align 16
-  conf_oafs_disk:     @fill @sizeof(oafs_lib::OafsDisk), 0
-  conf_oafs_file:     @fill @sizeof(oafs_lib::OafsFile), 0
-  conf_glob_ctx:      @fill @sizeof(glob_w::GlobCtx), 0
+  conf_oafs_disk:     @fill sizeof(oafs_lib::OafsDisk), 0
+  conf_oafs_file:     @fill sizeof(oafs_lib::OafsFile), 0
+  conf_glob_ctx:      @fill sizeof(glob_w::GlobCtx), 0
   conf_cwd_buf:       @fill PATH_BUF_SIZE, 0
   conf_abs_path:      @fill PATH_BUF_SIZE, 0
 

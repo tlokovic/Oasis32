@@ -48,13 +48,13 @@ oaex @import "//lib/dos/oaex.mw"
   payload_size: u32,
   crc32:        u32,
 }
-@assert @sizeof(DosImgHdrInfo) == 16, "DosImgHdrInfo must be 16 bytes"
+@assert sizeof(DosImgHdrInfo) == 16, "DosImgHdrInfo must be 16 bytes"
 
 @struct DosArgvOut {
   argv_table: **u8,
   user_sp:    u32,
 }
-@assert @sizeof(DosArgvOut) == 8, "DosArgvOut must be 8 bytes"
+@assert sizeof(DosArgvOut) == 8, "DosArgvOut must be 8 bytes"
 
 code @at ? @align 4 {
   // ========================================================================

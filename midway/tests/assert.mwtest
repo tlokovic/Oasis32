@@ -18,15 +18,15 @@ ns {
 }
 
 img @at 0x1000 {
-    @assert @pc == 0x1000, "initial pc"
-    @assert (end_lbl - @pc) == 4, "forward label ref from layout @assert"
+    @assert img::start == 0x1000, "initial start"
+    @assert (end_lbl - start_lbl) == 4, "forward label ref from layout @assert"
     start_lbl:
     @u32 0x11223344
     end_lbl:
-    @assert @pc == 0x1004
-    @assert (@pc & 3) == 0
+    @assert end_lbl == 0x1004
+    @assert (end_lbl & 3) == 0
     @u32 0x55667788
-    @assert @pc == 0x1008
+    @assert img::end == 0x1008
 }
 @output "out.bin" img
 @EXPECT_HEX out.bin
@@ -39,8 +39,8 @@ img @at 0x1000 {
 @FILE main.mw
 lib @import "./lib.mw"
 
-@tmpl check_aligned(n, msg) {
-    @assert (@pc & (n - 1)) == 0, msg
+@tmpl check_aligned(addr, n, msg) {
+    @assert (addr & (n - 1)) == 0, msg
 }
 
 // Unplaced @at ? scope: @assert is skipped without error
@@ -51,14 +51,14 @@ unused @at ? {
 
 // Placed @at ? scope: @assert is evaluated at placed address
 placed @at ? {
-    @assert @pc == 0x2004
+    @assert placed::start == 0x2004
     @u32 0xAABBCCDD
 }
 
 // Resolved virtual scope (not in @output): @assert IS evaluated
 vram @at 0x2000_0000 {
     @fill 16, 0
-    @assert @pc == 0x2000_0010
+    @assert vram::end == 0x2000_0010
 }
 @assert vram::size == 16
 
@@ -66,7 +66,7 @@ img @at 0x2000 {
     @if 0 {
         @assert 0, "untaken branch must not fire"
     } @else {
-        @inst check_aligned(4, "must be 4-byte aligned")
+        @inst check_aligned(img::start, 4, "must be 4-byte aligned")
     }
     @u32 lib::LIB_MAGIC
     @place placed
@@ -84,7 +84,7 @@ DD CC BB AA
 @LEVEL core
 @FILE main.mw
 payload @at 0x2001_0000 {
-    @assert @pc == 0x2001_0000, "logical pc inside displaced scope"
+    @assert payload::start == 0x2001_0000, "logical start inside displaced scope"
     @u32 0x01020304
     lbl:
     @assert lbl == 0x2001_0004
@@ -154,7 +154,7 @@ img @at 0x1000 {
 @FILE main.mw
 vram @at 0x2000_0000 {
     @fill 64, 0
-    @assert @pc <= 0x2000_0020, "vram overflow"
+    @assert vram::end <= 0x2000_0020, "vram overflow"
 }
 img @at 0 {
     @u32 0
@@ -167,7 +167,7 @@ img @at 0 {
 @LEVEL core
 @FILE main.mw
 frag @at ? {
-    @assert @pc == 0x1000
+    @assert frag::start == 0x1000
     @u32 0
 }
 img @at 0x2000 {
@@ -205,7 +205,7 @@ img @at 0 {
 @EXPECT_ERR E614 2
 @END
 
-@TEST assert_err_pc_in_namespace_e202
+@TEST assert_err_removed_pc_e200
 @LEVEL core
 @FILE main.mw
 @assert @pc == 0
@@ -213,7 +213,7 @@ img @at 0 {
     @u32 0
 }
 @output "out.bin" img
-@EXPECT_ERR E202 1
+@EXPECT_ERR E200 1
 @END
 
 @TEST assert_err_unresolved_ref_e305

@@ -27,11 +27,6 @@ class StrLit(Expr):
 
 
 @dataclass(frozen=True)
-class PcExpr(Expr):
-    loc: SourceLoc
-
-
-@dataclass(frozen=True)
 class PathExpr(Expr):
     rooted: bool
     parts: tuple[str, ...]
@@ -704,9 +699,6 @@ class Parser:
         if tok.kind == "STR":
             self.advance()
             return StrLit(bytes(tok.value), tok.loc)
-        if tok.kind == "DIR" and tok.value == "@pc":
-            self.advance()
-            return PcExpr(tok.loc)
         if tok.kind in ("IDENT", "COLONCOLON"):
             return self.parse_path()
         if tok.kind == "LPAREN":

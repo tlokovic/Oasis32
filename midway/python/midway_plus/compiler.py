@@ -33,7 +33,6 @@ from midway_core.parser import (
     Operand,
     OutputStmt,
     PathExpr,
-    PcExpr,
     PlaceStmt,
     ScopeStmt,
     Stmt,
@@ -89,6 +88,7 @@ from .types import (
 )
 
 _RESERVED_MEMBERS = frozenset({"start", "end", "size"})
+_PLUS_RESERVED_BUILTINS = frozenset({"sizeof", "alignof", "offsetof"})
 _MAX_NON_TAIL_DEPTH = 256
 _MAX_EXPANSION_STEPS = 50_000
 
@@ -371,8 +371,8 @@ class PlusCompiler:
     def _check_member_name(self, scope: Scope, name: str, loc: SourceLoc, is_use: bool = False) -> None:
         if name in _RESERVED_MEMBERS:
             raise MidwayError("E303", loc, f"reserved member name {name!r}")
-        if is_reserved_word(name):
-            raise MidwayError("E200", loc, f"reserved RISC-V word {name!r} cannot be used as an identifier")
+        if is_reserved_word(name) or name in _PLUS_RESERVED_BUILTINS:
+            raise MidwayError("E200", loc, f"reserved word {name!r} cannot be used as an identifier")
         if name in scope.members:
             raise MidwayError("E308" if is_use else "E302", loc, f"duplicate {name!r}")
 
@@ -416,7 +416,7 @@ class PlusCompiler:
                     raise MidwayError("E501", st.loc)
                 self._check_member_name(scope, st.name, st.loc)
                 for p in st.params:
-                    if is_reserved_word(p):
+                    if is_reserved_word(p) or p in _PLUS_RESERVED_BUILTINS:
                         raise MidwayError("E200", st.loc, f"reserved word {p!r} cannot be a @tmpl parameter")
                 self._validate_no_static_in_dynamic(st.body)
                 scope.members[st.name] = TmplSym(st.name, st.params, st.body, scope, st.loc)
@@ -626,7 +626,7 @@ class PlusCompiler:
         bind_name = u.alias if u.alias is not None else u.parts[-1]
         if bind_name in _RESERVED_MEMBERS:
             raise MidwayError("E303", u.loc, bind_name)
-        if is_reserved_word(bind_name):
+        if is_reserved_word(bind_name) or bind_name in _PLUS_RESERVED_BUILTINS:
             raise MidwayError("E200", u.loc, f"reserved word {bind_name!r}")
         if bind_name in sc.members:
             if sc.members[bind_name] is not target:
@@ -994,16 +994,11 @@ class PlusCompiler:
         if isinstance(expr, StrLit):
             raise MidwayError("E505", expr.loc, "string literal cannot be used as integer")
 
-        if isinstance(expr, PcExpr):
-            if allow_nonpure:
-                return None, False
-            raise MidwayError("E502", expr.loc, "@pc is not a pure constant")
-
         if isinstance(expr, (SizeofExpr, AlignofExpr)):
             if tier == "pure":
                 if allow_nonpure:
                     return None, True
-                raise MidwayError("E711", expr.loc, "@sizeof/@alignof not allowed in @if/@elif")
+                raise MidwayError("E711", expr.loc, "sizeof/alignof not allowed in @if/@elif")
             ty = self._resolve_sizeof_target(expr.target, env, expr.loc)
             val = ty.size if isinstance(expr, SizeofExpr) else ty.align
             return _s64(val), True
@@ -1012,7 +1007,7 @@ class PlusCompiler:
             if tier == "pure":
                 if allow_nonpure:
                     return None, True
-                raise MidwayError("E711", expr.loc, "@offsetof not allowed in @if/@elif")
+                raise MidwayError("E711", expr.loc, "offsetof not allowed in @if/@elif")
             val = self._resolve_offsetof(expr.target, expr.fields, env, expr.loc)
             return _s64(val), True
 
@@ -1384,7 +1379,7 @@ class PlusCompiler:
     ) -> int:
         ty = self._resolve_type_expr(target, env, allow_void=False, require_complete=True)
         if not isinstance(ty, TStruct):
-            raise MidwayError("E710", loc, f"@offsetof requires a struct type, got {ty}")
+            raise MidwayError("E710", loc, f"offsetof requires a struct type, got {ty}")
         total = 0
         cur: MType = ty
         for fname in fields:
@@ -1594,8 +1589,6 @@ class PlusCompiler:
             return str(expr.value)
         if isinstance(expr, StrLit):
             return escape_bytes(expr.value)
-        if isinstance(expr, PcExpr):
-            return "@pc"
         if isinstance(expr, (SizeofExpr, AlignofExpr)):
             ty = self._resolve_sizeof_target(expr.target, env, expr.loc)
             return str(ty.size if isinstance(expr, SizeofExpr) else ty.align)

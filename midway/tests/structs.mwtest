@@ -27,9 +27,9 @@
 }
 
 img @at 0x2006_0000 {
-    @u32 @sizeof(Mixed), @alignof(Mixed)
-    @u32 @sizeof(Small), @alignof(Small)
-    @u32 @sizeof(Outer), @alignof(Outer)
+    @u32 sizeof(Mixed), alignof(Mixed)
+    @u32 sizeof(Small), alignof(Small)
+    @u32 sizeof(Outer), alignof(Outer)
 }
 @output "out.bin" img
 @EXPECT_HEX out.bin
@@ -191,13 +191,13 @@ ns {
     }
 }
 
-@const OFF_M_C = @offsetof(Outer, m.c)
+@const OFF_M_C = offsetof(Outer, m.c)
 @assert OFF_M_C == 8
 
 img @at 0x2006_0000 {
-    @u32 @offsetof(Mixed, a), @offsetof(Mixed, b), @offsetof(Mixed, c), @offsetof(Mixed, d)
-    @u32 @offsetof(Outer, s.x), @offsetof(Outer, s.y), @offsetof(Outer, m.c), @offsetof(Outer, tail)
-    @u32 @offsetof(OuterAlias, m.d), @offsetof(ns::Inner, b)
+    @u32 offsetof(Mixed, a), offsetof(Mixed, b), offsetof(Mixed, c), offsetof(Mixed, d)
+    @u32 offsetof(Outer, s.x), offsetof(Outer, s.y), offsetof(Outer, m.c), offsetof(Outer, tail)
+    @u32 offsetof(OuterAlias, m.d), offsetof(ns::Inner, b)
 }
 @output "out.bin" img
 @EXPECT_HEX out.bin
@@ -241,8 +241,8 @@ app @at 0x2006_0000 {
     }
 
     @asm_fn read_fields(p: *Outer) -> u32 {
-        lw   t0, @offsetof(Outer, in.val)(a0)
-        lhu  t1, @offsetof(OuterAlias, tail)(a0)
+        lw   t0, offsetof(Outer, in.val)(a0)
+        lhu  t1, offsetof(OuterAlias, tail)(a0)
         add  a0, t0, t1
         ret
     }

@@ -22,10 +22,10 @@ rand @import "./rand.mw"
 
 bss @at ? @align 4 {
   rng_test_st1 {
-    @inst th::guarded_buf(@sizeof(rand::RandState))
+    @inst th::guarded_buf(sizeof(rand::RandState))
   }
   rng_test_st2 {
-    @inst th::guarded_buf(@sizeof(rand::RandState))
+    @inst th::guarded_buf(sizeof(rand::RandState))
   }
 }
 

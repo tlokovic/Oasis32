@@ -30,17 +30,17 @@ oafs @import "./oafs.mw"
 @const OAFS_TEST_TAG_BASE  = 0xCAFE_0000
 
 bss @at ? @align 4 {
-  disk_a          { @inst th::guarded_buf(@sizeof(oafs::OafsDisk)) }
-  disk_b          { @inst th::guarded_buf(@sizeof(oafs::OafsDisk)) }
+  disk_a          { @inst th::guarded_buf(sizeof(oafs::OafsDisk)) }
+  disk_b          { @inst th::guarded_buf(sizeof(oafs::OafsDisk)) }
 
-  root_file       { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
-  file_a          { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
-  file_b          { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
-  sub_file        { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
+  root_file       { @inst th::guarded_buf(sizeof(oafs::OafsFile)) }
+  file_a          { @inst th::guarded_buf(sizeof(oafs::OafsFile)) }
+  file_b          { @inst th::guarded_buf(sizeof(oafs::OafsFile)) }
+  sub_file        { @inst th::guarded_buf(sizeof(oafs::OafsFile)) }
 
-  ptest_dir_file  { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
-  ptest_leaf_file { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
-  ptest_tmp_file  { @inst th::guarded_buf(@sizeof(oafs::OafsFile)) }
+  ptest_dir_file  { @inst th::guarded_buf(sizeof(oafs::OafsFile)) }
+  ptest_leaf_file { @inst th::guarded_buf(sizeof(oafs::OafsFile)) }
+  ptest_tmp_file  { @inst th::guarded_buf(sizeof(oafs::OafsFile)) }
   ptest_comp_buf  { @inst th::guarded_buf(64) }
   ptest_buf_a     { @inst th::guarded_buf(320) }
   ptest_buf_b     { @inst th::guarded_buf(320) }

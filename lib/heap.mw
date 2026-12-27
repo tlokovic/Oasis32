@@ -45,7 +45,7 @@ stk @import "./stack.mw"
   next: *FreeBlock,
 }
 
-@assert @sizeof(FreeBlock) == 8, "FreeBlock must be 8 bytes"
+@assert sizeof(FreeBlock) == 8, "FreeBlock must be 8 bytes"
 
 @struct HeapState {
   start:         u32,
@@ -55,7 +55,7 @@ stk @import "./stack.mw"
   fault_handler: fn(u32),
 }
 
-@assert @sizeof(HeapState) == 20, "HeapState must be 20 bytes"
+@assert sizeof(HeapState) == 20, "HeapState must be 20 bytes"
 
 bss @at ? @align 4 {
   @static state: HeapState

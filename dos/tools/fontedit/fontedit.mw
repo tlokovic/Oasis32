@@ -126,11 +126,11 @@ app_rodata @at ? @align 4 {
 // Uninitialized Buffers (BSS, zeroed on startup)
 // ----------------------------------------------------------------------------
 app_bss @at ? @align 4 {
-  disk_ctx:         @fill @sizeof(oafs::OafsDisk), 0
+  disk_ctx:         @fill sizeof(oafs::OafsDisk), 0
   @align 4
-  parent_dir_ctx:   @fill @sizeof(oafs::OafsFile), 0
+  parent_dir_ctx:   @fill sizeof(oafs::OafsFile), 0
   @align 4
-  tmp_file_ctx:     @fill @sizeof(oafs::OafsFile), 0
+  tmp_file_ctx:     @fill sizeof(oafs::OafsFile), 0
   @align 4
   file_buf:         @fill font::FONT_FILE_SIZE, 0
   @align 4

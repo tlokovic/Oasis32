@@ -82,9 +82,9 @@ sfr  @import "./sprite_fb_repulsion.mw"
   y: i32,
 }
 
-@assert @sizeof(BallState) == 48
-@assert @sizeof(BallCfg)   == 28
-@assert @sizeof(Vec2i)     == 8
+@assert sizeof(BallState) == 48
+@assert sizeof(BallCfg)   == 28
+@assert sizeof(Vec2i)     == 8
 
 code @at ? @align 4 {
   // ------------------------------------------------------------------------

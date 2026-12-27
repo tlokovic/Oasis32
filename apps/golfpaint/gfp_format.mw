@@ -56,8 +56,8 @@ bios @import "bios/bios.mw"
   best:    u32,
 }
 
-@assert @sizeof(GfpHeader) == GFP_HEADER_SIZE
-@assert @sizeof(GfpMeta)   == 32
+@assert sizeof(GfpHeader) == GFP_HEADER_SIZE
+@assert sizeof(GfpMeta)   == 32
 
 code @at ? @align 4 {
   // ------------------------------------------------------------------------

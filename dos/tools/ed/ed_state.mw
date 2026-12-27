@@ -21,7 +21,7 @@ path @import "//lib/path.mw"
   view_col: u32,                      // horizontal scroll offset
   path:     [u8; path::PATH_BUF_SIZE], // NUL-terminated canonical path
 }
-@assert @sizeof(EdStateEntry) == 268, "EdStateEntry must be 268 bytes"
+@assert sizeof(EdStateEntry) == 268, "EdStateEntry must be 268 bytes"
 
 @struct EdStateTable {
   magic:    u32,                      // must be ED_STATE_MAGIC ("EDST")
@@ -30,7 +30,7 @@ path @import "//lib/path.mw"
   reserved: u32,                      // must be 0
   entries:  [EdStateEntry; ED_STATE_MAX_ENTRIES],
 }
-@assert @sizeof(EdStateTable) == 16 + ED_STATE_MAX_ENTRIES * 268, "EdStateTable must be 4304 bytes"
+@assert sizeof(EdStateTable) == 16 + ED_STATE_MAX_ENTRIES * 268, "EdStateTable must be 4304 bytes"
 
 // Output struct for `ed_state_get`
 @struct EdStatePos {

@@ -23,7 +23,7 @@
   ry: i32,
 }
 
-@assert @sizeof(RepulsionVec) == 8
+@assert sizeof(RepulsionVec) == 8
 
 code @at ? @align 4 {
   // ------------------------------------------------------------------------
@@ -184,15 +184,15 @@ code @at ? @align 4 {
     beqz    t4, Lsfr_ret
     sub     t1, t3, t1                  // rx = 15*N - 2*sum_px
     sub     t2, t3, t2                  // ry = 15*N - 2*sum_py
-    sw      t1, @offsetof(RepulsionVec, rx)(t4)
-    sw      t2, @offsetof(RepulsionVec, ry)(t4)
+    sw      t1, offsetof(RepulsionVec, rx)(t4)
+    sw      t2, offsetof(RepulsionVec, ry)(t4)
     j       Lsfr_ret
 
   Lsfr_miss:
     li      a0, 0
     beqz    t4, Lsfr_ret
-    sw      zero, @offsetof(RepulsionVec, rx)(t4)
-    sw      zero, @offsetof(RepulsionVec, ry)(t4)
+    sw      zero, offsetof(RepulsionVec, rx)(t4)
+    sw      zero, offsetof(RepulsionVec, ry)(t4)
 
   Lsfr_ret:
     lw      s0, 12(sp)

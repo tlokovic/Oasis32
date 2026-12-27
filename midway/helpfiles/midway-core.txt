@@ -42,11 +42,13 @@ identical output (`help midway-plus`). Normative error codes referenced as
         @u32      @i32      @text     @bits     @bits_msb @incbin   @fill
         @const    @place    @displace @tmpl     @inst     @if       @elif
         @else     @use      @crc32    @output   @import   @line     @bigline
-        @pc       @assert
-    - Reserved words: lowercase RISC-V mnemonics (including dotted forms
-      such as fence.i, c.addi, and lr.w.aqrl, which are lexed as instruction
-      mnemonics rather than general identifiers), register names
-      (zero..t6, x0..x31, fp), and CSR names are reserved.
+        @assert
+    - Reserved words: RISC-V register names (zero..t6, x0..x31, fp) are
+      reserved in the outer assembly layer so @tmpl register arguments remain
+      unambiguous. RISC-V mnemonics and CSR names are NOT reserved as general
+      identifiers (statements disambiguate mnemonics from labels, scopes, and
+      declarations by lookahead; dotted forms such as fence.i, c.addi, and
+      lr.w.aqrl are lexed as instruction mnemonics).
 
   2.4 Literals
     - Integer literals: untyped until constrained by context (range-checked
@@ -146,7 +148,7 @@ identical output (`help midway-plus`). Normative error codes referenced as
       [name] @at ..<end> { ... }
         Valid in an anchored scope only [E403]; starts at enclosing pc and
         zero-pads / overflow-checks up to <end> [E404] (for example,
-        hdr @at ..(@pc + 32) { ... }).
+        hdr @at ..0x20 { ... }).
 
     @align <n>
       <n> must be a layout-time power of two [E407] (Section 6.2). As a
@@ -313,9 +315,9 @@ identical output (`help midway-plus`). Normative error codes referenced as
     - What shifts across @displace edges: only location-bearing symbols
       (::start, ::end, raw labels, nested scopes). Pure values (::size and
       all @consts) never shift.
-    - Bare references inside a displaced scope to its own labels (and @pc)
-      resolve to their logical addresses. A named displace site
-      'd @displace s' is a valid target of @crc32 d.
+    - Bare references inside a displaced scope to its own labels resolve to
+      their logical addresses. A named displace site 'd @displace s' is a
+      valid target of @crc32 d.
 
   5.3 Templates (@tmpl) & Instantiation (@inst)
     @tmpl name(p1, p2, ...) {
@@ -346,8 +348,7 @@ identical output (`help midway-plus`). Normative error codes referenced as
           depth (at least 256) and a maximum total expansion step count to
           catch non-terminating recursion as a fatal error [E506].
     - Lexical scoping (hermetic free variables):
-        * Call-site arguments always resolve in the caller's context (@pc in
-          an argument captures the caller's pc at the @inst site; forward
+        * Call-site arguments always resolve in the caller's context (forward
           symbols resolve in the caller's lexical scope).
         * Unqualified identifiers inside the @tmpl body resolve in order:
           (1) template parameters, (2) declarations introduced by this @tmpl
@@ -433,20 +434,20 @@ identical output (`help midway-plus`). Normative error codes referenced as
   6.2 Expression Resolution Tiers
     Compile-time expressions fall into three causal tiers:
       1. Pure constants: depend only on literals, operators, and other pure
-         @consts (never on addresses, @pc, or scope layout). Order-
-         independent (forward refs allowed; cycles are [E310]). Valid
-         everywhere and required in @if/@elif conditions.
+         @consts (never on addresses or scope layout). Order-independent
+         (forward refs allowed; cycles are [E310]). Valid everywhere and
+         required in @if/@elif conditions.
       2. Layout-time expressions: pure constants plus previously laid-out
-         addresses, @pc, and scope properties (::start, ::end, ::size), with
-         NO forward references to not-yet-laid-out symbols [E601]. Required
-         in layout-affecting directives (@at, @align, @fill count).
+         addresses and scope properties (::start, ::end, ::size), with NO
+         forward references to not-yet-laid-out symbols [E601]. Required in
+         layout-affecting directives (@at, @align, @fill count).
       3. Final expressions: any compile-time expression, including forward
          references to labels, @const, and resolved scope properties anywhere
          in the program. Valid in instruction operands, @u8..@i32 data, and
          @assert.
 
   6.3 Operators & Precedence (Highest to Lowest)
-    1.  Primary: literals, @pc, identifiers / '::' paths, (expr)
+    1.  Primary: literals, identifiers / '::' paths, (expr)
     2.  Unary: '-', '+', '~', '!' (logical NOT: 0 -> 1, non-zero -> 0)
     3.  Multiplicative: '*', '/', '%'
     4.  Additive: '+', '-'
@@ -468,8 +469,7 @@ identical output (`help midway-plus`). Normative error codes referenced as
       @if/@elif/@else and @tmpl.
     - <expr> is a final expression (Section 6.2) evaluated after layout
       completes and before @output emission: 0 fails with [E614], non-zero
-      passes. In a layout scope, @pc captures the site's pc during layout
-      (@pc is invalid in a namespace).
+      passes.
     - Optional "<message>" accepts a string literal or a @tmpl parameter
       bound to one; when present, it is appended as non-normative detail to
       the [E614] diagnostic.

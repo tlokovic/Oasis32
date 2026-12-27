@@ -37,9 +37,9 @@ m_compile  @import "../core/src/itty_compile.mw"
 @const OAEX_OFF_CRC32          = 0x10
 
 ittyc_bss @at ? @align 16 {
-  ittyc_disk:        @fill @sizeof(oafs_lib::OafsDisk), 0
-  ittyc_file:        @fill @sizeof(oafs_lib::OafsFile), 0
-  ittyc_dir:         @fill @sizeof(oafs_lib::OafsFile), 0
+  ittyc_disk:        @fill sizeof(oafs_lib::OafsDisk), 0
+  ittyc_file:        @fill sizeof(oafs_lib::OafsFile), 0
+  ittyc_dir:         @fill sizeof(oafs_lib::OafsFile), 0
   ittyc_cwd:         @fill path_lib::PATH_BUF_SIZE, 0
   ittyc_src_abs:     @fill path_lib::PATH_BUF_SIZE, 0
   ittyc_out_abs:     @fill path_lib::PATH_BUF_SIZE, 0

@@ -34,7 +34,6 @@ from .parser import (
     OutputStmt,
     Parser,
     PathExpr,
-    PcExpr,
     PlaceStmt,
     ScopeStmt,
     Stmt,
@@ -1385,15 +1384,6 @@ class Assembler:
 
         if isinstance(expr, StrLit):
             raise MidwayError("E505", expr.loc, "string literal cannot be used as integer")
-
-        if isinstance(expr, PcExpr):
-            if tier == "pure":
-                if allow_nonpure:
-                    return None
-                raise MidwayError("E502", expr.loc, "@pc is not a pure constant")
-            if pc is None:
-                raise MidwayError("E202", expr.loc, "@pc is only valid in a layout scope")
-            return _s64(pc)
 
         if isinstance(expr, PathExpr):
             return self._eval_path_value(expr, env, tier, pc, allow_nonpure)

@@ -420,11 +420,20 @@ app @at 0 { @u8 1 }
 @LEVEL core
 @FILE main.mw
 app @at 0 {
-    @if @pc == 0 {
+    @if app::start == 0 {
         @u8 1
     }
 }
 @EXPECT_ERR E502 2
+@END
+
+@TEST err_E200_reserved_register_name
+@LEVEL core
+@FILE main.mw
+@const a0 = 1
+app @at 0 { @u8 0 }
+@output "out.bin" app
+@EXPECT_ERR E200 1
 @END
 
 @TEST err_E503_inst_not_tmpl

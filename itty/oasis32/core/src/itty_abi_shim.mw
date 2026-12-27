@@ -26,8 +26,8 @@ oafs_shim @at ? @align 4 {
     sw      ra, 28(sp)
     mv      a3, sp                      // &OafsInfo (16 B at 0(sp))
     call    oafs_lib::oafs_dir_open
-    lw      a1, @offsetof(oafs_lib::OafsInfo, flags)(sp)
-    lw      a2, @offsetof(oafs_lib::OafsInfo, file_type)(sp)
+    lw      a1, offsetof(oafs_lib::OafsInfo, flags)(sp)
+    lw      a2, offsetof(oafs_lib::OafsInfo, file_type)(sp)
     lw      ra, 28(sp)
     addi    sp, sp, 32
     ret
@@ -39,9 +39,9 @@ oafs_shim @at ? @align 4 {
     sw      ra, 28(sp)
     mv      a2, sp                      // &OafsInfo (16 B at 0(sp))
     call    oafs_lib::oafs_dir_read
-    lw      a1, @offsetof(oafs_lib::OafsInfo, head_lba)(sp)
-    lw      a2, @offsetof(oafs_lib::OafsInfo, flags)(sp)
-    lw      a3, @offsetof(oafs_lib::OafsInfo, file_type)(sp)
+    lw      a1, offsetof(oafs_lib::OafsInfo, head_lba)(sp)
+    lw      a2, offsetof(oafs_lib::OafsInfo, flags)(sp)
+    lw      a3, offsetof(oafs_lib::OafsInfo, file_type)(sp)
     lw      ra, 28(sp)
     addi    sp, sp, 32
     ret
@@ -130,9 +130,9 @@ glob_shim @at ? @align 4 {
     sw      ra, 28(sp)
     mv      a3, sp                      // &GlobMatchInfo (12 B at 0(sp))
     call    glob_lib::glob_next
-    lw      a1, @offsetof(glob_lib::GlobMatchInfo, flags)(sp)
-    lw      a2, @offsetof(glob_lib::GlobMatchInfo, file_type)(sp)
-    lw      a3, @offsetof(glob_lib::GlobMatchInfo, head_lba)(sp)
+    lw      a1, offsetof(glob_lib::GlobMatchInfo, flags)(sp)
+    lw      a2, offsetof(glob_lib::GlobMatchInfo, file_type)(sp)
+    lw      a3, offsetof(glob_lib::GlobMatchInfo, head_lba)(sp)
     lw      ra, 28(sp)
     addi    sp, sp, 32
     ret

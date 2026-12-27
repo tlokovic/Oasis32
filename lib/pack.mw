@@ -69,8 +69,8 @@
   data_size:     u32,         // file bytes (0 for dir)
 }
 
-@assert @sizeof(PackHeader) == 32, "PackHeader must be 32 bytes"
-@assert @sizeof(PackEntry)  == 12, "PackEntry must be 12 bytes"
+@assert sizeof(PackHeader) == 32, "PackHeader must be 32 bytes"
+@assert sizeof(PackEntry)  == 12, "PackEntry must be 12 bytes"
 
 code @at ? @align 4 {
   // ------------------------------------------------------------------------

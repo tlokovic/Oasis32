@@ -123,8 +123,8 @@ main @at ? @align 4 {
 
     mv      s0, a0                              // crash_ctx
     mv      s1, a1                              // OafsDisk (1040 B)
-    addi    s2, s1, @sizeof(oafs_lib::OafsDisk) // root_dir / tmp_dir (16 B)
-    addi    s3, s2, @sizeof(oafs_lib::OafsFile) // crash_file (16 B)
+    addi    s2, s1, sizeof(oafs_lib::OafsDisk) // root_dir / tmp_dir (16 B)
+    addi    s3, s2, sizeof(oafs_lib::OafsFile) // crash_file (16 B)
 
     mv      a0, s1
     li      a1, dos::USER_FS_SUPER_LBA

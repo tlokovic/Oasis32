@@ -20,7 +20,7 @@ str  @import "//lib/strings.mw"
   off: u32,       // byte offset from file buffer
   len: u32,       // line length (excluding '\r' and '\n')
 }
-@assert @sizeof(ErLine) == 8, "ErLine must be 8 bytes"
+@assert sizeof(ErLine) == 8, "ErLine must be 8 bytes"
 
 // Parsed `at <file>:<line>` location out-parameter struct
 @struct ErLoc {
@@ -28,7 +28,7 @@ str  @import "//lib/strings.mw"
   path_ptr: *u8,  // pointer into input line, null on no match
   path_len: u32,  // >= 1 on match, 0 otherwise
 }
-@assert @sizeof(ErLoc) == 12, "ErLoc must be 12 bytes"
+@assert sizeof(ErLoc) == 12, "ErLoc must be 12 bytes"
 
 code @at ? @align 4 {
   // ========================================================================

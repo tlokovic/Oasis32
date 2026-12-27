@@ -20,10 +20,10 @@ pack @import "./pack.mw"
 
 bss @at ? @align 4 {
   pack_ut_hdr {
-    @inst th::guarded_buf(@sizeof(pack::PackHeader))
+    @inst th::guarded_buf(sizeof(pack::PackHeader))
   }
   pack_ut_ent {
-    @inst th::guarded_buf(@sizeof(pack::PackEntry))
+    @inst th::guarded_buf(sizeof(pack::PackEntry))
   }
   pack_ut_path {
     @inst th::guarded_buf(256)

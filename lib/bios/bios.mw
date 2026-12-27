@@ -47,10 +47,10 @@
   boot_retries: u32,          // BIOS OAXF boot retries
 }
 
-@assert @sizeof(VideoCtrl) == 64,   "VideoCtrl must be 64 bytes"
-@assert @sizeof(SpriteOam) == 8,    "SpriteOam must be 8 bytes"
-@assert @sizeof(SpritePat) == 64,   "SpritePat must be 64 bytes"
-@assert @sizeof(SerialStats) == 24, "SerialStats must be 24 bytes"
+@assert sizeof(VideoCtrl) == 64,   "VideoCtrl must be 64 bytes"
+@assert sizeof(SpriteOam) == 8,    "SpriteOam must be 8 bytes"
+@assert sizeof(SpritePat) == 64,   "SpritePat must be 64 bytes"
+@assert sizeof(SerialStats) == 24, "SerialStats must be 24 bytes"
 
 // --- Public Memory Map ---
 memmap {
@@ -376,11 +376,11 @@ syscalls @at ? @align 4 {
     ecall
     bltz    a0, done
     beqz    s0, done
-    sw      a1, @offsetof(MousePos, x)(s0)
-    sw      a2, @offsetof(MousePos, y)(s0)
-    sw      a3, @offsetof(MousePos, dx)(s0)
-    sw      a4, @offsetof(MousePos, dy)(s0)
-    sw      a5, @offsetof(MousePos, dwheel)(s0)
+    sw      a1, offsetof(MousePos, x)(s0)
+    sw      a2, offsetof(MousePos, y)(s0)
+    sw      a3, offsetof(MousePos, dx)(s0)
+    sw      a4, offsetof(MousePos, dy)(s0)
+    sw      a5, offsetof(MousePos, dwheel)(s0)
   done:
     lw      s0, 8(sp)
     lw      ra, 12(sp)
