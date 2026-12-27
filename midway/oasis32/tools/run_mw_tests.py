@@ -60,6 +60,19 @@ SUITES: tuple[SuiteSpec, ...] = (
             "common/lexer.mw",
         ),
     ),
+    SuiteSpec(
+        name="mw_rv32",
+        test_file="tests/rv32_test.mw",
+        entry="test_rv32_unit",
+        oasis_deps=("bufio.mw",),
+        mw_deps=(
+            "common/arena.mw",
+            "common/intern.mw",
+            "common/errors.mw",
+            "mwa/rv32.mw",
+        ),
+        has_bss=False,
+    ),
 )
 
 

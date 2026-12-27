@@ -46,9 +46,9 @@ hardware, and self-host with bit-for-bit verification.
 - [x] **Midway Core foundations & streaming lexer (`midway/oasis32/common/`):**
   - Implemented bump arena (`arena.mw`), FNV-1a string-interning table (`intern.mw`), error state + `/lib/midway/errors.txt` sidecar lookup (`errors.mw`), and streaming `lib/bufio::BufReader` Midway Core lexer (`lexer.mw`: `E101`–`E106`, `@line`/`@bigline`, statement terminators, CP437 strings/chars, 64-bit ints with `_` validation).
   - Added Tier-1 RV32 unit tests (`midway/oasis32/tests/{common_test,lexer_test}.mw`) + `midway/oasis32/tools/run_mw_tests.py` and wired `midway-mw` into `tools/run_all_tests.py` (4/4 passing across `--opt size` and `--opt basic`).
-- [ ] **RV32IMAC_Zifencei instruction table & encoder (`midway/oasis32/mwa/rv32.mw`):**
-  - Pure register/CSR/mnemonic lookup, `insn_size()`, and `encode_insn()` covering RV32IMAC_Zifencei, M-mode, Hazard3 Xh3irq CSRs, pseudo-instructions, `@norvc` (`E607`), alignment (`E606`), and range checks (`E608`/`E609`).
-  - Tier-1 RV32 unit tests cross-checked against golden encodings from `midway/python/midway_core/rv32.py`.
+- [x] **RV32IMAC_Zifencei instruction table & encoder (`midway/oasis32/mwa/rv32.mw`):**
+  - Implemented pure, zero-BSS register/CSR/fence/mnemonic lookup, `rv32_insn_size()`, and `rv32_encode()` covering RV32IMAC_Zifencei, Zicsr, M-mode, Hazard3 Xh3irq CSRs, pseudoinstructions, `@norvc` (`E607`), alignment (`E606`), and range checks (`E608`/`E609`).
+  - Added Tier-1 RV32 unit test suite (`midway/oasis32/tests/rv32_test.mw`) cross-checking 79 golden encodings from `midway/python/midway_core/rv32.py` plus `E604`–`E609` error paths (6/6 `midway-mw` passing).
 - [ ] **Compile-time expression parser & 64-bit evaluator (`midway/oasis32/mwa/expr.mw`):**
   - Pure Pratt/precedence-climbing parser + 64-bit evaluator over the token stream with symbol-lookup callback, `E601`/`E602`/`E603` checks, and Tier-1 RV32 unit tests.
 - [ ] **Midway Core assembler engine (`midway/oasis32/common/paths.mw`, `midway/oasis32/mwa/core_asm.mw`):**

@@ -1,0 +1,1356 @@
+// ============================================================================
+// Midway Oasis32 Assembler — RV32IMAC_Zifencei Encoder (`mwa/rv32.mw`)
+// ============================================================================
+// Pure, stateless, zero-BSS `@at ?` module implementing register/CSR/mnemonic
+// lookup, instruction sizing (`rv32_insn_size`), and little-endian encoding
+// (`rv32_encode`) for RV32IMAC_Zifencei + Zicsr + M-mode + Hazard3 Xh3irq +
+// standard RISC-V pseudoinstructions.
+// ============================================================================
+
+errs @import "../common/errors.mw"
+
+// --- Operand kinds ---
+@const OP_NONE:    u32 = 0
+@const OP_REG:     u32 = 1   // reg = 0..31
+@const OP_IMM:     u32 = 2   // val_lo, val_hi = 64-bit integer
+@const OP_MEM:     u32 = 3   // reg = base 0..31, val_lo/val_hi = offset, has_off
+@const OP_FENCE:   u32 = 4   // reg = pred/succ mask (1..15)
+@const OP_UNKNOWN: u32 = 5   // forward/unresolved imm during Pass C1 sizing
+
+// --- Mnemonic families ---
+@const MN_NONE:       u32 = 0
+@const MN_R:          u32 = 1   // aux = (funct7 << 8) | funct3
+@const MN_I_ALU:      u32 = 2   // aux = funct3
+@const MN_I_SHIFT:    u32 = 3   // aux = (funct7 << 8) | funct3
+@const MN_LOAD:       u32 = 4   // aux = funct3
+@const MN_STORE:      u32 = 5   // aux = funct3
+@const MN_BRANCH:     u32 = 6   // aux = funct3
+@const MN_LUI:        u32 = 7
+@const MN_AUIPC:      u32 = 8
+@const MN_JAL:        u32 = 9
+@const MN_JALR:       u32 = 10
+@const MN_FENCE:      u32 = 11
+@const MN_FENCE_I:    u32 = 12
+@const MN_SYS_FIXED:  u32 = 13  // aux = exact 32-bit instruction word
+@const MN_AMO:        u32 = 14  // aux = (is_lr << 8) | (funct5 << 2) | (aq << 1) | rl
+@const MN_CSR_REG:    u32 = 15  // aux = funct3 (1, 2, 3)
+@const MN_CSR_IMM:    u32 = 16  // aux = funct3 (5, 6, 7)
+@const MN_CSR_PSEUDO: u32 = 17  // aux = CSRP_*
+@const MN_PSEUDO_0:   u32 = 18  // aux = 0:nop, 1:ret
+@const MN_PSEUDO_RR:  u32 = 19  // aux = PRR_*
+@const MN_PSEUDO_J:   u32 = 20  // aux = 0:j, 1:jr
+@const MN_PSEUDO_BZ:  u32 = 21  // aux = PBZ_*
+@const MN_PSEUDO_BR:  u32 = 22  // aux = funct3 (swapped rs1/rs2)
+@const MN_LI:         u32 = 23
+@const MN_LA:         u32 = 24
+@const MN_CALL:       u32 = 25
+@const MN_TAIL:       u32 = 26
+@const MN_RVC:        u32 = 27  // aux = RVC_*
+
+// CSR pseudo sub-IDs
+@const CSRP_CSRR:  u32 = 0
+@const CSRP_CSRW:  u32 = 1
+@const CSRP_CSRS:  u32 = 2
+@const CSRP_CSRC:  u32 = 3
+@const CSRP_CSRWI: u32 = 4
+@const CSRP_CSRSI: u32 = 5
+@const CSRP_CSRCI: u32 = 6
+
+// 2-reg pseudo sub-IDs
+@const PRR_MV:   u32 = 0
+@const PRR_NOT:  u32 = 1
+@const PRR_NEG:  u32 = 2
+@const PRR_SEQZ: u32 = 3
+@const PRR_SNEZ: u32 = 4
+@const PRR_SLTZ: u32 = 5
+@const PRR_SGTZ: u32 = 6
+
+// Branch-zero pseudo sub-IDs
+@const PBZ_BEQZ: u32 = 0
+@const PBZ_BNEZ: u32 = 1
+@const PBZ_BLEZ: u32 = 2
+@const PBZ_BGEZ: u32 = 3
+@const PBZ_BLTZ: u32 = 4
+@const PBZ_BGTZ: u32 = 5
+
+// RV32C sub-IDs (27 instructions)
+@const RVC_ADDI4SPN: u32 = 1
+@const RVC_LW:       u32 = 2
+@const RVC_SW:       u32 = 3
+@const RVC_NOP:      u32 = 4
+@const RVC_ADDI:     u32 = 5
+@const RVC_JAL:      u32 = 6
+@const RVC_LI:       u32 = 7
+@const RVC_ADDI16SP: u32 = 8
+@const RVC_LUI:      u32 = 9
+@const RVC_SRLI:     u32 = 10
+@const RVC_SRAI:     u32 = 11
+@const RVC_ANDI:     u32 = 12
+@const RVC_SUB:      u32 = 13
+@const RVC_XOR:      u32 = 14
+@const RVC_OR:       u32 = 15
+@const RVC_AND:      u32 = 16
+@const RVC_J:        u32 = 17
+@const RVC_BEQZ:     u32 = 18
+@const RVC_BNEZ:     u32 = 19
+@const RVC_SLLI:     u32 = 20
+@const RVC_LWSP:     u32 = 21
+@const RVC_JR:       u32 = 22
+@const RVC_MV:       u32 = 23
+@const RVC_EBREAK:   u32 = 24
+@const RVC_JALR:     u32 = 25
+@const RVC_ADD:      u32 = 26
+@const RVC_SWSP:     u32 = 27
+
+@struct MnemonicInfo {
+  kind: u32,
+  aux:  u32,
+}
+
+@struct RvOperand {
+  kind:    u32,
+  reg:     u32,
+  val_lo:  u32,
+  val_hi:  u32,
+  has_off: bool,
+}
+
+@struct RvInsn {
+  info:     MnemonicInfo,
+  op_count: u32,
+  ops:      [RvOperand; 3],
+}
+
+@struct RvEncoded {
+  len:   u32,
+  bytes: [u8; 8],
+  err:   u32,
+}
+
+code @at ? @align 4 {
+
+  @fn _streq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] {
+        return false;
+      }
+      if a[i] == 0 {
+        return true;
+      }
+      i += 1;
+    }
+  }
+
+  @fn _streq_n(a: *u8, len: u32, b: *u8) -> bool {
+    let i: u32 = 0;
+    while i < len {
+      if b[i] == 0 || a[i] != b[i] {
+        return false;
+      }
+      i += 1;
+    }
+    return b[len] == 0;
+  }
+
+  @fn _strlen(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 {
+      n += 1;
+    }
+    return n;
+  }
+
+  // Parse 1- or 2-digit non-negative decimal without leading zero (except "0").
+  @fn _parse_small_dec(s: *u8) -> i32 {
+    let c0: u8 = s[0];
+    if c0 < '0' || c0 > '9' {
+      return -1;
+    }
+    let d0: i32 = zext(i32, c0 - '0');
+    if s[1] == 0 {
+      return d0;
+    }
+    if c0 == '0' {
+      return -1;
+    }
+    let c1: u8 = s[1];
+    if c1 < '0' || c1 > '9' || s[2] != 0 {
+      return -1;
+    }
+    return d0 * 10 + zext(i32, c1 - '0');
+  }
+
+  // --------------------------------------------------------------------------
+  // Register, CSR, and Fence Lookups
+  // --------------------------------------------------------------------------
+
+  @fn rv32_parse_reg(name: *u8) -> i32 {
+    if name == null || name[0] == 0 {
+      return -1;
+    }
+    let c0: u8 = name[0];
+    if c0 == 'x' {
+      let n: i32 = _parse_small_dec(name + 1);
+      if n >= 0 && n <= 31 { return n; }
+      return -1;
+    }
+    if c0 == 'a' {
+      let n: i32 = _parse_small_dec(name + 1);
+      if n >= 0 && n <= 7 { return 10 + n; }
+      return -1;
+    }
+    if c0 == 's' {
+      if _streq(name, "sp") { return 2; }
+      let n: i32 = _parse_small_dec(name + 1);
+      if n == 0 || n == 1 { return 8 + n; }
+      if n >= 2 && n <= 11 { return 16 + n; }
+      return -1;
+    }
+    if c0 == 't' {
+      if _streq(name, "tp") { return 4; }
+      let n: i32 = _parse_small_dec(name + 1);
+      if n >= 0 && n <= 2 { return 5 + n; }
+      if n >= 3 && n <= 6 { return 25 + n; }
+      return -1;
+    }
+    if _streq(name, "zero") { return 0; }
+    if _streq(name, "ra")   { return 1; }
+    if _streq(name, "gp")   { return 3; }
+    if _streq(name, "fp")   { return 8; }
+    return -1;
+  }
+
+  @fn rv32_parse_csr(name: *u8) -> i32 {
+    if name == null || name[0] != 'm' {
+      return -1;
+    }
+    if _streq(name, "mstatus")    { return 0x300; }
+    if _streq(name, "misa")       { return 0x301; }
+    if _streq(name, "mie")        { return 0x304; }
+    if _streq(name, "mtvec")      { return 0x305; }
+    if _streq(name, "mscratch")   { return 0x340; }
+    if _streq(name, "mepc")       { return 0x341; }
+    if _streq(name, "mcause")     { return 0x342; }
+    if _streq(name, "mtval")      { return 0x343; }
+    if _streq(name, "mip")        { return 0x344; }
+    if _streq(name, "mcycle")     { return 0xB00; }
+    if _streq(name, "minstret")   { return 0xB02; }
+    if _streq(name, "mcycleh")    { return 0xB80; }
+    if _streq(name, "minstreth")  { return 0xB82; }
+    if _streq(name, "mhartid")    { return 0xF14; }
+    if _streq(name, "meiea")      { return 0xBE0; }
+    if _streq(name, "meipa")      { return 0xBE1; }
+    if _streq(name, "meifa")      { return 0xBE2; }
+    if _streq(name, "meipra")     { return 0xBE3; }
+    if _streq(name, "meinext")    { return 0xBE4; }
+    if _streq(name, "meicontext") { return 0xBE5; }
+    return -1;
+  }
+
+  @fn rv32_parse_fence_bits(name: *u8) -> i32 {
+    if name == null || name[0] == 0 {
+      return -1;
+    }
+    let bits: u32 = 0;
+    let i: u32 = 0;
+    while name[i] != 0 {
+      let c: u8 = name[i];
+      if c == 'i'      { bits = bits | 8; }
+      else if c == 'o' { bits = bits | 4; }
+      else if c == 'r' { bits = bits | 2; }
+      else if c == 'w' { bits = bits | 1; }
+      else             { return -1; }
+      i += 1;
+    }
+    if bits == 0 {
+      return -1;
+    }
+    return bitcast(i32, bits);
+  }
+
+  // --------------------------------------------------------------------------
+  // Mnemonic Lookup
+  // --------------------------------------------------------------------------
+
+  @fn _set_mn(out: *MnemonicInfo, kind: u32, aux: u32) -> bool {
+    out.kind = kind;
+    out.aux = aux;
+    return kind != MN_NONE;
+  }
+
+  @fn _lookup_rvc(s: *u8, out: *MnemonicInfo) -> bool {
+    // `s` points past "c."
+    if _streq(s, "addi4spn") { return _set_mn(out, MN_RVC, RVC_ADDI4SPN); }
+    if _streq(s, "lw")       { return _set_mn(out, MN_RVC, RVC_LW); }
+    if _streq(s, "sw")       { return _set_mn(out, MN_RVC, RVC_SW); }
+    if _streq(s, "nop")      { return _set_mn(out, MN_RVC, RVC_NOP); }
+    if _streq(s, "addi")     { return _set_mn(out, MN_RVC, RVC_ADDI); }
+    if _streq(s, "jal")      { return _set_mn(out, MN_RVC, RVC_JAL); }
+    if _streq(s, "li")       { return _set_mn(out, MN_RVC, RVC_LI); }
+    if _streq(s, "addi16sp") { return _set_mn(out, MN_RVC, RVC_ADDI16SP); }
+    if _streq(s, "lui")      { return _set_mn(out, MN_RVC, RVC_LUI); }
+    if _streq(s, "srli")     { return _set_mn(out, MN_RVC, RVC_SRLI); }
+    if _streq(s, "srai")     { return _set_mn(out, MN_RVC, RVC_SRAI); }
+    if _streq(s, "andi")     { return _set_mn(out, MN_RVC, RVC_ANDI); }
+    if _streq(s, "sub")      { return _set_mn(out, MN_RVC, RVC_SUB); }
+    if _streq(s, "xor")      { return _set_mn(out, MN_RVC, RVC_XOR); }
+    if _streq(s, "or")       { return _set_mn(out, MN_RVC, RVC_OR); }
+    if _streq(s, "and")      { return _set_mn(out, MN_RVC, RVC_AND); }
+    if _streq(s, "j")        { return _set_mn(out, MN_RVC, RVC_J); }
+    if _streq(s, "beqz")     { return _set_mn(out, MN_RVC, RVC_BEQZ); }
+    if _streq(s, "bnez")     { return _set_mn(out, MN_RVC, RVC_BNEZ); }
+    if _streq(s, "slli")     { return _set_mn(out, MN_RVC, RVC_SLLI); }
+    if _streq(s, "lwsp")     { return _set_mn(out, MN_RVC, RVC_LWSP); }
+    if _streq(s, "jr")       { return _set_mn(out, MN_RVC, RVC_JR); }
+    if _streq(s, "mv")       { return _set_mn(out, MN_RVC, RVC_MV); }
+    if _streq(s, "ebreak")   { return _set_mn(out, MN_RVC, RVC_EBREAK); }
+    if _streq(s, "jalr")     { return _set_mn(out, MN_RVC, RVC_JALR); }
+    if _streq(s, "add")      { return _set_mn(out, MN_RVC, RVC_ADD); }
+    if _streq(s, "swsp")     { return _set_mn(out, MN_RVC, RVC_SWSP); }
+    return _set_mn(out, MN_NONE, 0);
+  }
+
+  @fn _lookup_amo(name: *u8, out: *MnemonicInfo) -> bool {
+    let n: u32 = _strlen(name);
+    let base_len: u32 = n;
+    let aq: u32 = 0;
+    let rl: u32 = 0;
+    if n > 5 && _streq(name + (n - 5), ".aqrl") {
+      base_len = n - 5;
+      aq = 1;
+      rl = 1;
+    } else if n > 3 && _streq(name + (n - 3), ".aq") {
+      base_len = n - 3;
+      aq = 1;
+    } else if n > 3 && _streq(name + (n - 3), ".rl") {
+      base_len = n - 3;
+      rl = 1;
+    }
+
+    let f5: u32 = 0xFF;
+    let is_lr: u32 = 0;
+    if _streq_n(name, base_len, "lr.w")           { f5 = 0x02; is_lr = 1; }
+    else if _streq_n(name, base_len, "sc.w")      { f5 = 0x03; }
+    else if _streq_n(name, base_len, "amoswap.w") { f5 = 0x01; }
+    else if _streq_n(name, base_len, "amoadd.w")  { f5 = 0x00; }
+    else if _streq_n(name, base_len, "amoxor.w")  { f5 = 0x04; }
+    else if _streq_n(name, base_len, "amoand.w")  { f5 = 0x0C; }
+    else if _streq_n(name, base_len, "amoor.w")   { f5 = 0x08; }
+    else if _streq_n(name, base_len, "amomin.w")  { f5 = 0x10; }
+    else if _streq_n(name, base_len, "amomax.w")  { f5 = 0x14; }
+    else if _streq_n(name, base_len, "amominu.w") { f5 = 0x18; }
+    else if _streq_n(name, base_len, "amomaxu.w") { f5 = 0x1C; }
+
+    if f5 == 0xFF {
+      return _set_mn(out, MN_NONE, 0);
+    }
+    return _set_mn(out, MN_AMO, (is_lr << 8) | (f5 << 2) | (aq << 1) | rl);
+  }
+
+  @fn rv32_lookup_mnemonic(name: *u8, out: *MnemonicInfo) -> bool {
+    if name == null || out == null || name[0] == 0 {
+      return false;
+    }
+    out.kind = MN_NONE;
+    out.aux = 0;
+
+    let c0: u8 = name[0];
+    if c0 == 'c' {
+      if name[1] == '.' {
+        return _lookup_rvc(name + 2, out);
+      }
+      if _streq(name, "call")   { return _set_mn(out, MN_CALL, 0); }
+      if _streq(name, "csrrw")  { return _set_mn(out, MN_CSR_REG, 0x1); }
+      if _streq(name, "csrrs")  { return _set_mn(out, MN_CSR_REG, 0x2); }
+      if _streq(name, "csrrc")  { return _set_mn(out, MN_CSR_REG, 0x3); }
+      if _streq(name, "csrrwi") { return _set_mn(out, MN_CSR_IMM, 0x5); }
+      if _streq(name, "csrrsi") { return _set_mn(out, MN_CSR_IMM, 0x6); }
+      if _streq(name, "csrrci") { return _set_mn(out, MN_CSR_IMM, 0x7); }
+      if _streq(name, "csrr")   { return _set_mn(out, MN_CSR_PSEUDO, CSRP_CSRR); }
+      if _streq(name, "csrw")   { return _set_mn(out, MN_CSR_PSEUDO, CSRP_CSRW); }
+      if _streq(name, "csrs")   { return _set_mn(out, MN_CSR_PSEUDO, CSRP_CSRS); }
+      if _streq(name, "csrc")   { return _set_mn(out, MN_CSR_PSEUDO, CSRP_CSRC); }
+      if _streq(name, "csrwi")  { return _set_mn(out, MN_CSR_PSEUDO, CSRP_CSRWI); }
+      if _streq(name, "csrsi")  { return _set_mn(out, MN_CSR_PSEUDO, CSRP_CSRSI); }
+      if _streq(name, "csrci")  { return _set_mn(out, MN_CSR_PSEUDO, CSRP_CSRCI); }
+      return false;
+    }
+
+    if c0 == 'a' {
+      if _streq(name, "add")   { return _set_mn(out, MN_R, 0x0000); }
+      if _streq(name, "addi")  { return _set_mn(out, MN_I_ALU, 0x0); }
+      if _streq(name, "and")   { return _set_mn(out, MN_R, 0x0007); }
+      if _streq(name, "andi")  { return _set_mn(out, MN_I_ALU, 0x7); }
+      if _streq(name, "auipc") { return _set_mn(out, MN_AUIPC, 0); }
+      return _lookup_amo(name, out);
+    }
+
+    if c0 == 'b' {
+      if _streq(name, "beq")  { return _set_mn(out, MN_BRANCH, 0x0); }
+      if _streq(name, "bne")  { return _set_mn(out, MN_BRANCH, 0x1); }
+      if _streq(name, "blt")  { return _set_mn(out, MN_BRANCH, 0x4); }
+      if _streq(name, "bge")  { return _set_mn(out, MN_BRANCH, 0x5); }
+      if _streq(name, "bltu") { return _set_mn(out, MN_BRANCH, 0x6); }
+      if _streq(name, "bgeu") { return _set_mn(out, MN_BRANCH, 0x7); }
+      if _streq(name, "beqz") { return _set_mn(out, MN_PSEUDO_BZ, PBZ_BEQZ); }
+      if _streq(name, "bnez") { return _set_mn(out, MN_PSEUDO_BZ, PBZ_BNEZ); }
+      if _streq(name, "blez") { return _set_mn(out, MN_PSEUDO_BZ, PBZ_BLEZ); }
+      if _streq(name, "bgez") { return _set_mn(out, MN_PSEUDO_BZ, PBZ_BGEZ); }
+      if _streq(name, "bltz") { return _set_mn(out, MN_PSEUDO_BZ, PBZ_BLTZ); }
+      if _streq(name, "bgtz") { return _set_mn(out, MN_PSEUDO_BZ, PBZ_BGTZ); }
+      if _streq(name, "bgt")  { return _set_mn(out, MN_PSEUDO_BR, 0x4); }
+      if _streq(name, "ble")  { return _set_mn(out, MN_PSEUDO_BR, 0x5); }
+      if _streq(name, "bgtu") { return _set_mn(out, MN_PSEUDO_BR, 0x6); }
+      if _streq(name, "bleu") { return _set_mn(out, MN_PSEUDO_BR, 0x7); }
+      return false;
+    }
+
+    if c0 == 's' {
+      if _streq(name, "sub")   { return _set_mn(out, MN_R, 0x2000); }
+      if _streq(name, "sll")   { return _set_mn(out, MN_R, 0x0001); }
+      if _streq(name, "slt")   { return _set_mn(out, MN_R, 0x0002); }
+      if _streq(name, "sltu")  { return _set_mn(out, MN_R, 0x0003); }
+      if _streq(name, "srl")   { return _set_mn(out, MN_R, 0x0005); }
+      if _streq(name, "sra")   { return _set_mn(out, MN_R, 0x2005); }
+      if _streq(name, "slti")  { return _set_mn(out, MN_I_ALU, 0x2); }
+      if _streq(name, "sltiu") { return _set_mn(out, MN_I_ALU, 0x3); }
+      if _streq(name, "slli")  { return _set_mn(out, MN_I_SHIFT, 0x0001); }
+      if _streq(name, "srli")  { return _set_mn(out, MN_I_SHIFT, 0x0005); }
+      if _streq(name, "srai")  { return _set_mn(out, MN_I_SHIFT, 0x2005); }
+      if _streq(name, "sb")    { return _set_mn(out, MN_STORE, 0x0); }
+      if _streq(name, "sh")    { return _set_mn(out, MN_STORE, 0x1); }
+      if _streq(name, "sw")    { return _set_mn(out, MN_STORE, 0x2); }
+      if _streq(name, "seqz")  { return _set_mn(out, MN_PSEUDO_RR, PRR_SEQZ); }
+      if _streq(name, "snez")  { return _set_mn(out, MN_PSEUDO_RR, PRR_SNEZ); }
+      if _streq(name, "sltz")  { return _set_mn(out, MN_PSEUDO_RR, PRR_SLTZ); }
+      if _streq(name, "sgtz")  { return _set_mn(out, MN_PSEUDO_RR, PRR_SGTZ); }
+      return _lookup_amo(name, out);
+    }
+
+    if c0 == 'l' {
+      if _streq(name, "lw")  { return _set_mn(out, MN_LOAD, 0x2); }
+      if _streq(name, "lb")  { return _set_mn(out, MN_LOAD, 0x0); }
+      if _streq(name, "lh")  { return _set_mn(out, MN_LOAD, 0x1); }
+      if _streq(name, "lbu") { return _set_mn(out, MN_LOAD, 0x4); }
+      if _streq(name, "lhu") { return _set_mn(out, MN_LOAD, 0x5); }
+      if _streq(name, "lui") { return _set_mn(out, MN_LUI, 0); }
+      if _streq(name, "li")  { return _set_mn(out, MN_LI, 0); }
+      if _streq(name, "la")  { return _set_mn(out, MN_LA, 0); }
+      return _lookup_amo(name, out);
+    }
+
+    if c0 == 'm' {
+      if _streq(name, "mv")     { return _set_mn(out, MN_PSEUDO_RR, PRR_MV); }
+      if _streq(name, "mul")    { return _set_mn(out, MN_R, 0x0100); }
+      if _streq(name, "mulh")   { return _set_mn(out, MN_R, 0x0101); }
+      if _streq(name, "mulhsu") { return _set_mn(out, MN_R, 0x0102); }
+      if _streq(name, "mulhu")  { return _set_mn(out, MN_R, 0x0103); }
+      if _streq(name, "mret")   { return _set_mn(out, MN_SYS_FIXED, 0x3020_0073); }
+      return false;
+    }
+
+    if c0 == 'j' {
+      if _streq(name, "j")    { return _set_mn(out, MN_PSEUDO_J, 0); }
+      if _streq(name, "jr")   { return _set_mn(out, MN_PSEUDO_J, 1); }
+      if _streq(name, "jal")  { return _set_mn(out, MN_JAL, 0); }
+      if _streq(name, "jalr") { return _set_mn(out, MN_JALR, 0); }
+      return false;
+    }
+
+    if c0 == 'r' {
+      if _streq(name, "ret")  { return _set_mn(out, MN_PSEUDO_0, 1); }
+      if _streq(name, "rem")  { return _set_mn(out, MN_R, 0x0106); }
+      if _streq(name, "remu") { return _set_mn(out, MN_R, 0x0107); }
+      return false;
+    }
+
+    if c0 == 'n' {
+      if _streq(name, "nop") { return _set_mn(out, MN_PSEUDO_0, 0); }
+      if _streq(name, "not") { return _set_mn(out, MN_PSEUDO_RR, PRR_NOT); }
+      if _streq(name, "neg") { return _set_mn(out, MN_PSEUDO_RR, PRR_NEG); }
+      return false;
+    }
+
+    if c0 == 'd' {
+      if _streq(name, "div")  { return _set_mn(out, MN_R, 0x0104); }
+      if _streq(name, "divu") { return _set_mn(out, MN_R, 0x0105); }
+      return false;
+    }
+
+    if c0 == 'x' {
+      if _streq(name, "xor")  { return _set_mn(out, MN_R, 0x0004); }
+      if _streq(name, "xori") { return _set_mn(out, MN_I_ALU, 0x4); }
+      return false;
+    }
+
+    if c0 == 'o' {
+      if _streq(name, "or")  { return _set_mn(out, MN_R, 0x0006); }
+      if _streq(name, "ori") { return _set_mn(out, MN_I_ALU, 0x6); }
+      return false;
+    }
+
+    if c0 == 'e' {
+      if _streq(name, "ecall")  { return _set_mn(out, MN_SYS_FIXED, 0x0000_0073); }
+      if _streq(name, "ebreak") { return _set_mn(out, MN_SYS_FIXED, 0x0010_0073); }
+      return false;
+    }
+
+    if c0 == 'f' {
+      if _streq(name, "fence")   { return _set_mn(out, MN_FENCE, 0); }
+      if _streq(name, "fence.i") { return _set_mn(out, MN_FENCE_I, 0); }
+      return false;
+    }
+
+    if c0 == 't' {
+      if _streq(name, "tail") { return _set_mn(out, MN_TAIL, 0); }
+      return false;
+    }
+
+    if c0 == 'w' {
+      if _streq(name, "wfi") { return _set_mn(out, MN_SYS_FIXED, 0x1050_0073); }
+      return false;
+    }
+
+    return false;
+  }
+
+  // --------------------------------------------------------------------------
+  // 64-bit Range & Encoding Helpers
+  // --------------------------------------------------------------------------
+
+  @fn _in_srange(lo: u32, hi: u32, min_s: i32, max_s: i32) -> bool {
+    if hi == 0 {
+      return max_s >= 0 && lo <= bitcast(u32, max_s);
+    }
+    if hi == 0xFFFF_FFFF {
+      return min_s < 0 && lo >= bitcast(u32, min_s);
+    }
+    return false;
+  }
+
+  @fn _in_urange(lo: u32, hi: u32, min_u: u32, max_u: u32) -> bool {
+    return hi == 0 && lo >= min_u && lo <= max_u;
+  }
+
+  // True iff `(lo, hi)` is in `[-0x8000_0000, 0xFFFF_FFFF]`.
+  @fn _in_i32_or_u32(lo: u32, hi: u32) -> bool {
+    if hi == 0 {
+      return true;
+    }
+    if hi == 0xFFFF_FFFF && lo >= 0x8000_0000 {
+      return true;
+    }
+    return false;
+  }
+
+  @fn _sub_pc(t_lo: u32, t_hi: u32, pc: u32, out_lo: *u32, out_hi: *u32) {
+    let borrow: u32 = 0;
+    if t_lo < pc {
+      borrow = 1;
+    }
+    *out_lo = t_lo - pc;
+    *out_hi = t_hi - borrow;
+  }
+
+  @fn _split_hi_lo(v32: u32, out_hi20: *u32, out_lo12: *u32) {
+    *out_hi20 = ((v32 + 0x800) >> 12) & 0xFFFFF;
+    *out_lo12 = v32 & 0xFFF;
+  }
+
+  @fn _put16(out: *RvEncoded, w: u32) -> bool {
+    out.bytes[0] = trunc(u8, w & 0xFF);
+    out.bytes[1] = trunc(u8, (w >> 8) & 0xFF);
+    out.len = 2;
+    out.err = 0;
+    return true;
+  }
+
+  @fn _put32(out: *RvEncoded, w: u32) -> bool {
+    out.bytes[0] = trunc(u8, w & 0xFF);
+    out.bytes[1] = trunc(u8, (w >> 8) & 0xFF);
+    out.bytes[2] = trunc(u8, (w >> 16) & 0xFF);
+    out.bytes[3] = trunc(u8, (w >> 24) & 0xFF);
+    out.len = 4;
+    out.err = 0;
+    return true;
+  }
+
+  @fn _put64(out: *RvEncoded, w0: u32, w1: u32) -> bool {
+    out.bytes[0] = trunc(u8, w0 & 0xFF);
+    out.bytes[1] = trunc(u8, (w0 >> 8) & 0xFF);
+    out.bytes[2] = trunc(u8, (w0 >> 16) & 0xFF);
+    out.bytes[3] = trunc(u8, (w0 >> 24) & 0xFF);
+    out.bytes[4] = trunc(u8, w1 & 0xFF);
+    out.bytes[5] = trunc(u8, (w1 >> 8) & 0xFF);
+    out.bytes[6] = trunc(u8, (w1 >> 16) & 0xFF);
+    out.bytes[7] = trunc(u8, (w1 >> 24) & 0xFF);
+    out.len = 8;
+    out.err = 0;
+    return true;
+  }
+
+  @fn _fail(out: *RvEncoded, code: u32) -> bool {
+    out.len = 0;
+    out.err = code;
+    return false;
+  }
+
+  @fn _enc_r(opcode: u32, rd: u32, f3: u32, rs1: u32, rs2: u32, f7: u32) -> u32 {
+    return (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | opcode;
+  }
+
+  @fn _enc_i(opcode: u32, rd: u32, f3: u32, rs1: u32, imm12: u32) -> u32 {
+    return ((imm12 & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | opcode;
+  }
+
+  @fn _enc_s(opcode: u32, f3: u32, rs1: u32, rs2: u32, imm12: u32) -> u32 {
+    let imm: u32 = imm12 & 0xFFF;
+    return (((imm >> 5) & 0x7F) << 25) | (rs2 << 20) | (rs1 << 15) |
+           (f3 << 12) | ((imm & 0x1F) << 7) | opcode;
+  }
+
+  @fn _enc_u(opcode: u32, rd: u32, imm20: u32) -> u32 {
+    return ((imm20 & 0xFFFFF) << 12) | (rd << 7) | opcode;
+  }
+
+  @fn _enc_b_checked(
+    f3: u32,
+    rs1: u32,
+    rs2: u32,
+    t_lo: u32,
+    t_hi: u32,
+    pc: u32,
+    out: *RvEncoded,
+  ) -> bool {
+    let olo: u32 = 0;
+    let ohi: u32 = 0;
+    _sub_pc(t_lo, t_hi, pc, &olo, &ohi);
+    if (olo & 1) != 0 || !_in_srange(olo, ohi, -4096, 4094) {
+      return _fail(out, errs::ERR_E608);
+    }
+    let imm: u32 = olo & 0x1FFF;
+    let b12: u32 = (imm >> 12) & 1;
+    let b11: u32 = (imm >> 11) & 1;
+    let b10_5: u32 = (imm >> 5) & 0x3F;
+    let b4_1: u32 = (imm >> 1) & 0xF;
+    return _put32(
+      out,
+      (b12 << 31) | (b10_5 << 25) | (rs2 << 20) | (rs1 << 15) |
+      (f3 << 12) | (b4_1 << 8) | (b11 << 7) | 0x63,
+    );
+  }
+
+  @fn _enc_j_checked(
+    rd: u32,
+    t_lo: u32,
+    t_hi: u32,
+    pc: u32,
+    out: *RvEncoded,
+  ) -> bool {
+    let olo: u32 = 0;
+    let ohi: u32 = 0;
+    _sub_pc(t_lo, t_hi, pc, &olo, &ohi);
+    if (olo & 1) != 0 || !_in_srange(olo, ohi, -1048576, 1048574) {
+      return _fail(out, errs::ERR_E608);
+    }
+    let imm: u32 = olo & 0x1F_FFFF;
+    let b20: u32 = (imm >> 20) & 1;
+    let b19_12: u32 = (imm >> 12) & 0xFF;
+    let b11: u32 = (imm >> 11) & 1;
+    let b10_1: u32 = (imm >> 1) & 0x3FF;
+    return _put32(
+      out,
+      (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12) | (rd << 7) | 0x6F,
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Instruction Sizing (Pass C1)
+  // --------------------------------------------------------------------------
+
+  // Returns byte size (2, 4, or 8) on success, or 0 with `*out_err` set.
+  @fn rv32_insn_size(
+    insn: *RvInsn,
+    pc: u32,
+    norvc: bool,
+    out_err: *u32,
+  ) -> u32 {
+    if out_err != null {
+      *out_err = 0;
+    }
+    if insn == null || insn.info.kind == MN_NONE {
+      if out_err != null { *out_err = errs::ERR_E604; }
+      return 0;
+    }
+    if (pc & 1) != 0 {
+      if out_err != null { *out_err = errs::ERR_E606; }
+      return 0;
+    }
+    let k: u32 = insn.info.kind;
+    if k == MN_RVC {
+      if norvc {
+        if out_err != null { *out_err = errs::ERR_E607; }
+        return 0;
+      }
+      return 2;
+    }
+    if k == MN_LA || k == MN_CALL || k == MN_TAIL {
+      return 8;
+    }
+    if k == MN_LI {
+      if insn.op_count != 2 {
+        if out_err != null { *out_err = errs::ERR_E605; }
+        return 0;
+      }
+      if insn.ops[1].kind == OP_UNKNOWN {
+        return 8;
+      }
+      if insn.ops[1].kind != OP_IMM {
+        if out_err != null { *out_err = errs::ERR_E605; }
+        return 0;
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if !_in_i32_or_u32(lo, hi) {
+        if out_err != null { *out_err = errs::ERR_E609; }
+        return 0;
+      }
+      let s32: i32 = bitcast(i32, lo);
+      if s32 >= -2048 && s32 <= 2047 {
+        return 4;
+      }
+      if (lo & 0xFFF) == 0 {
+        return 4;
+      }
+      return 8;
+    }
+    return 4;
+  }
+
+  // --------------------------------------------------------------------------
+  // RV32C Encoder
+  // --------------------------------------------------------------------------
+
+  @fn _encode_rvc(insn: *RvInsn, pc: u32, out: *RvEncoded) -> bool {
+    let sub: u32 = insn.info.aux;
+    let n: u32 = insn.op_count;
+
+    if sub == RVC_NOP {
+      if n != 0 { return _fail(out, errs::ERR_E605); }
+      return _put16(out, 0x0001);
+    }
+    if sub == RVC_EBREAK {
+      if n != 0 { return _fail(out, errs::ERR_E605); }
+      return _put16(out, 0x9002);
+    }
+    if sub == RVC_ADDI4SPN {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG || insn.ops[2].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      if rd < 8 || rd > 15 || insn.ops[1].reg != 2 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[2].val_lo;
+      let hi: u32 = insn.ops[2].val_hi;
+      if !_in_urange(lo, hi, 4, 1020) || (lo & 3) != 0 {
+        return _fail(out, errs::ERR_E609);
+      }
+      let b5_4: u32 = (lo >> 4) & 3;
+      let b9_6: u32 = (lo >> 6) & 0xF;
+      let b2: u32 = (lo >> 2) & 1;
+      let b3: u32 = (lo >> 3) & 1;
+      return _put16(out, (b5_4 << 11) | (b9_6 << 7) | (b2 << 6) | (b3 << 5) | ((rd - 8) << 2));
+    }
+    if sub == RVC_LW || sub == RVC_SW {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_MEM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let r: u32 = insn.ops[0].reg;
+      let base: u32 = insn.ops[1].reg;
+      if r < 8 || r > 15 || base < 8 || base > 15 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if !insn.ops[1].has_off { lo = 0; hi = 0; }
+      if !_in_urange(lo, hi, 0, 124) || (lo & 3) != 0 {
+        return _fail(out, errs::ERR_E609);
+      }
+      let f3: u32 = 0b010;
+      if sub == RVC_SW { f3 = 0b110; }
+      let b5_3: u32 = (lo >> 3) & 7;
+      let b2: u32 = (lo >> 2) & 1;
+      let b6: u32 = (lo >> 6) & 1;
+      return _put16(
+        out,
+        (f3 << 13) | (b5_3 << 10) | ((base - 8) << 7) | (b2 << 6) | (b6 << 5) | ((r - 8) << 2),
+      );
+    }
+    if sub == RVC_ADDI {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if rd == 0 || (lo == 0 && hi == 0) || !_in_srange(lo, hi, -32, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put16(out, (((lo >> 5) & 1) << 12) | (rd << 7) | ((lo & 0x1F) << 2) | 0b01);
+    }
+    if sub == RVC_JAL || sub == RVC_J {
+      if n != 1 || insn.ops[0].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let olo: u32 = 0;
+      let ohi: u32 = 0;
+      _sub_pc(insn.ops[0].val_lo, insn.ops[0].val_hi, pc, &olo, &ohi);
+      if (olo & 1) != 0 || !_in_srange(olo, ohi, -2048, 2046) {
+        return _fail(out, errs::ERR_E608);
+      }
+      let o: u32 = olo & 0xFFF;
+      let bits: u32 =
+        (((o >> 11) & 1) << 12) |
+        (((o >> 4) & 1) << 11) |
+        (((o >> 8) & 3) << 9) |
+        (((o >> 10) & 1) << 8) |
+        (((o >> 6) & 1) << 7) |
+        (((o >> 7) & 1) << 6) |
+        (((o >> 1) & 7) << 3) |
+        (((o >> 5) & 1) << 2);
+      let f3: u32 = 0b001;
+      if sub == RVC_J { f3 = 0b101; }
+      return _put16(out, (f3 << 13) | bits | 0b01);
+    }
+    if sub == RVC_LI {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if rd == 0 || !_in_srange(lo, hi, -32, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put16(out, (0b010 << 13) | (((lo >> 5) & 1) << 12) | (rd << 7) | ((lo & 0x1F) << 2) | 0b01);
+    }
+    if sub == RVC_ADDI16SP {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM || insn.ops[0].reg != 2 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if (lo == 0 && hi == 0) || (lo & 15) != 0 || !_in_srange(lo, hi, -512, 496) {
+        return _fail(out, errs::ERR_E609);
+      }
+      let o: u32 = lo & 0x3FF;
+      return _put16(
+        out,
+        (0b011 << 13) |
+        (((o >> 9) & 1) << 12) |
+        (2 << 7) |
+        (((o >> 4) & 1) << 6) |
+        (((o >> 6) & 1) << 5) |
+        (((o >> 7) & 3) << 3) |
+        (((o >> 5) & 1) << 2) |
+        0b01,
+      );
+    }
+    if sub == RVC_LUI {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      if rd == 0 || rd == 2 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      // Accept signed -32..-1, 1..31, or 20-bit unsigned 0xFFFE0..0xFFFFF
+      if hi == 0 && lo >= 0xFFFE0 && lo <= 0xFFFFF {
+        lo = lo - 0x10_0000;
+        hi = 0xFFFF_FFFF;
+      }
+      if (lo == 0 && hi == 0) || !_in_srange(lo, hi, -32, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put16(out, (0b011 << 13) | (((lo >> 5) & 1) << 12) | (rd << 7) | ((lo & 0x1F) << 2) | 0b01);
+    }
+    if sub == RVC_SRLI || sub == RVC_SRAI {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      if rd < 8 || rd > 15 { return _fail(out, errs::ERR_E605); }
+      let lo: u32 = insn.ops[1].val_lo;
+      if !_in_urange(lo, insn.ops[1].val_hi, 1, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      let f2: u32 = 0;
+      if sub == RVC_SRAI { f2 = 1; }
+      return _put16(out, (0b100 << 13) | (f2 << 10) | ((rd - 8) << 7) | (lo << 2) | 0b01);
+    }
+    if sub == RVC_ANDI {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      if rd < 8 || rd > 15 { return _fail(out, errs::ERR_E605); }
+      let lo: u32 = insn.ops[1].val_lo;
+      if !_in_srange(lo, insn.ops[1].val_hi, -32, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put16(
+        out,
+        (0b100 << 13) | (((lo >> 5) & 1) << 12) | (0b10 << 10) | ((rd - 8) << 7) | ((lo & 0x1F) << 2) | 0b01,
+      );
+    }
+    if sub == RVC_SUB || sub == RVC_XOR || sub == RVC_OR || sub == RVC_AND {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let rs2: u32 = insn.ops[1].reg;
+      if rd < 8 || rd > 15 || rs2 < 8 || rs2 > 15 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let f2: u32 = sub - RVC_SUB;
+      return _put16(out, (0b100 << 13) | (0b11 << 10) | ((rd - 8) << 7) | (f2 << 5) | ((rs2 - 8) << 2) | 0b01);
+    }
+    if sub == RVC_BEQZ || sub == RVC_BNEZ {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rs1: u32 = insn.ops[0].reg;
+      if rs1 < 8 || rs1 > 15 { return _fail(out, errs::ERR_E605); }
+      let olo: u32 = 0;
+      let ohi: u32 = 0;
+      _sub_pc(insn.ops[1].val_lo, insn.ops[1].val_hi, pc, &olo, &ohi);
+      if (olo & 1) != 0 || !_in_srange(olo, ohi, -256, 254) {
+        return _fail(out, errs::ERR_E608);
+      }
+      let o: u32 = olo & 0x1FF;
+      let f3: u32 = 0b110;
+      if sub == RVC_BNEZ { f3 = 0b111; }
+      return _put16(
+        out,
+        (f3 << 13) |
+        (((o >> 8) & 1) << 12) |
+        (((o >> 3) & 3) << 10) |
+        ((rs1 - 8) << 7) |
+        (((o >> 6) & 3) << 5) |
+        (((o >> 1) & 3) << 3) |
+        (((o >> 5) & 1) << 2) |
+        0b01,
+      );
+    }
+    if sub == RVC_SLLI {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let lo: u32 = insn.ops[1].val_lo;
+      if rd == 0 || !_in_urange(lo, insn.ops[1].val_hi, 1, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put16(out, (rd << 7) | (lo << 2) | 0b10);
+    }
+    if sub == RVC_LWSP {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_MEM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      if rd == 0 || insn.ops[1].reg != 2 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if !insn.ops[1].has_off { lo = 0; hi = 0; }
+      if !_in_urange(lo, hi, 0, 252) || (lo & 3) != 0 {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put16(
+        out,
+        (0b010 << 13) | (((lo >> 5) & 1) << 12) | (rd << 7) |
+        (((lo >> 2) & 7) << 4) | (((lo >> 6) & 3) << 2) | 0b10,
+      );
+    }
+    if sub == RVC_SWSP {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_MEM {
+        return _fail(out, errs::ERR_E605);
+      }
+      if insn.ops[1].reg != 2 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if !insn.ops[1].has_off { lo = 0; hi = 0; }
+      if !_in_urange(lo, hi, 0, 252) || (lo & 3) != 0 {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put16(
+        out,
+        (0b110 << 13) | (((lo >> 2) & 0xF) << 9) | (((lo >> 6) & 3) << 7) |
+        (insn.ops[0].reg << 2) | 0b10,
+      );
+    }
+    if sub == RVC_JR || sub == RVC_JALR {
+      if n != 1 || insn.ops[0].kind != OP_REG || insn.ops[0].reg == 0 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let b12: u32 = 0;
+      if sub == RVC_JALR { b12 = 1; }
+      return _put16(out, (0b100 << 13) | (b12 << 12) | (insn.ops[0].reg << 7) | 0b10);
+    }
+    if sub == RVC_MV || sub == RVC_ADD {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let rs2: u32 = insn.ops[1].reg;
+      if rd == 0 || rs2 == 0 {
+        return _fail(out, errs::ERR_E605);
+      }
+      let b12: u32 = 0;
+      if sub == RVC_ADD { b12 = 1; }
+      return _put16(out, (0b100 << 13) | (b12 << 12) | (rd << 7) | (rs2 << 2) | 0b10);
+    }
+    return _fail(out, errs::ERR_E604);
+  }
+
+  // --------------------------------------------------------------------------
+  // Main Instruction Encoder (Pass C2)
+  // --------------------------------------------------------------------------
+
+  @fn rv32_encode(
+    insn: *RvInsn,
+    pc: u32,
+    norvc: bool,
+    expected_size: u32,
+    out: *RvEncoded,
+  ) -> bool {
+    if out == null {
+      return false;
+    }
+    if insn == null || insn.info.kind == MN_NONE {
+      return _fail(out, errs::ERR_E604);
+    }
+    if (pc & 1) != 0 {
+      return _fail(out, errs::ERR_E606);
+    }
+    let k: u32 = insn.info.kind;
+    let aux: u32 = insn.info.aux;
+    let n: u32 = insn.op_count;
+
+    if k == MN_RVC {
+      if norvc { return _fail(out, errs::ERR_E607); }
+      return _encode_rvc(insn, pc, out);
+    }
+
+    if k == MN_R {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG || insn.ops[2].kind != OP_REG {
+        return _fail(out, errs::ERR_E605);
+      }
+      return _put32(out, _enc_r(0x33, insn.ops[0].reg, aux & 7, insn.ops[1].reg, insn.ops[2].reg, aux >> 8));
+    }
+
+    if k == MN_I_ALU {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG || insn.ops[2].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      if !_in_srange(insn.ops[2].val_lo, insn.ops[2].val_hi, -2048, 2047) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put32(out, _enc_i(0x13, insn.ops[0].reg, aux, insn.ops[1].reg, insn.ops[2].val_lo));
+    }
+
+    if k == MN_I_SHIFT {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG || insn.ops[2].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      if !_in_urange(insn.ops[2].val_lo, insn.ops[2].val_hi, 0, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      let imm: u32 = ((aux >> 8) << 5) | insn.ops[2].val_lo;
+      return _put32(out, _enc_i(0x13, insn.ops[0].reg, aux & 7, insn.ops[1].reg, imm));
+    }
+
+    if k == MN_LUI || k == MN_AUIPC {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      if !_in_urange(insn.ops[1].val_lo, insn.ops[1].val_hi, 0, 0xFFFFF) {
+        return _fail(out, errs::ERR_E609);
+      }
+      let opc: u32 = 0x37;
+      if k == MN_AUIPC { opc = 0x17; }
+      return _put32(out, _enc_u(opc, insn.ops[0].reg, insn.ops[1].val_lo));
+    }
+
+    if k == MN_LOAD {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_MEM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if !insn.ops[1].has_off { lo = 0; hi = 0; }
+      if !_in_srange(lo, hi, -2048, 2047) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put32(out, _enc_i(0x03, insn.ops[0].reg, aux, insn.ops[1].reg, lo));
+    }
+
+    if k == MN_STORE {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_MEM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if !insn.ops[1].has_off { lo = 0; hi = 0; }
+      if !_in_srange(lo, hi, -2048, 2047) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put32(out, _enc_s(0x23, aux, insn.ops[1].reg, insn.ops[0].reg, lo));
+    }
+
+    if k == MN_BRANCH {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG || insn.ops[2].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      return _enc_b_checked(aux, insn.ops[0].reg, insn.ops[1].reg, insn.ops[2].val_lo, insn.ops[2].val_hi, pc, out);
+    }
+
+    if k == MN_JAL {
+      if n == 1 && insn.ops[0].kind == OP_IMM {
+        return _enc_j_checked(1, insn.ops[0].val_lo, insn.ops[0].val_hi, pc, out);
+      }
+      if n == 2 && insn.ops[0].kind == OP_REG && insn.ops[1].kind == OP_IMM {
+        return _enc_j_checked(insn.ops[0].reg, insn.ops[1].val_lo, insn.ops[1].val_hi, pc, out);
+      }
+      return _fail(out, errs::ERR_E605);
+    }
+
+    if k == MN_JALR {
+      if n == 1 && insn.ops[0].kind == OP_REG {
+        return _put32(out, _enc_i(0x67, 1, 0, insn.ops[0].reg, 0));
+      }
+      if n == 2 && insn.ops[0].kind == OP_REG && insn.ops[1].kind == OP_MEM {
+        let lo: u32 = insn.ops[1].val_lo;
+        let hi: u32 = insn.ops[1].val_hi;
+        if !insn.ops[1].has_off { lo = 0; hi = 0; }
+        if !_in_srange(lo, hi, -2048, 2047) {
+          return _fail(out, errs::ERR_E609);
+        }
+        return _put32(out, _enc_i(0x67, insn.ops[0].reg, 0, insn.ops[1].reg, lo));
+      }
+      if n == 3 && insn.ops[0].kind == OP_REG && insn.ops[1].kind == OP_REG && insn.ops[2].kind == OP_IMM {
+        if !_in_srange(insn.ops[2].val_lo, insn.ops[2].val_hi, -2048, 2047) {
+          return _fail(out, errs::ERR_E609);
+        }
+        return _put32(out, _enc_i(0x67, insn.ops[0].reg, 0, insn.ops[1].reg, insn.ops[2].val_lo));
+      }
+      return _fail(out, errs::ERR_E605);
+    }
+
+    if k == MN_FENCE {
+      if n == 0 {
+        return _put32(out, _enc_i(0x0F, 0, 0, 0, 0xFF));
+      }
+      if n == 2 && insn.ops[0].kind == OP_FENCE && insn.ops[1].kind == OP_FENCE {
+        let p: u32 = insn.ops[0].reg;
+        let s: u32 = insn.ops[1].reg;
+        if p == 0 || p > 15 || s == 0 || s > 15 {
+          return _fail(out, errs::ERR_E605);
+        }
+        return _put32(out, _enc_i(0x0F, 0, 0, 0, (p << 4) | s));
+      }
+      return _fail(out, errs::ERR_E605);
+    }
+
+    if k == MN_FENCE_I {
+      if n != 0 { return _fail(out, errs::ERR_E605); }
+      return _put32(out, _enc_i(0x0F, 0, 1, 0, 0));
+    }
+
+    if k == MN_SYS_FIXED {
+      if n != 0 { return _fail(out, errs::ERR_E605); }
+      return _put32(out, aux);
+    }
+
+    if k == MN_AMO {
+      let f7: u32 = aux & 0x7F;
+      if (aux >> 8) != 0 {
+        // lr.w rd, (rs1)
+        if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_MEM || insn.ops[1].has_off {
+          return _fail(out, errs::ERR_E605);
+        }
+        return _put32(out, _enc_r(0x2F, insn.ops[0].reg, 0x2, insn.ops[1].reg, 0, f7));
+      }
+      // amo*.w / sc.w rd, rs2, (rs1)
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG || insn.ops[2].kind != OP_MEM || insn.ops[2].has_off {
+        return _fail(out, errs::ERR_E605);
+      }
+      return _put32(out, _enc_r(0x2F, insn.ops[0].reg, 0x2, insn.ops[2].reg, insn.ops[1].reg, f7));
+    }
+
+    if k == MN_CSR_REG {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM || insn.ops[2].kind != OP_REG {
+        return _fail(out, errs::ERR_E605);
+      }
+      if !_in_urange(insn.ops[1].val_lo, insn.ops[1].val_hi, 0, 0xFFF) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put32(out, _enc_i(0x73, insn.ops[0].reg, aux, insn.ops[2].reg, insn.ops[1].val_lo));
+    }
+
+    if k == MN_CSR_IMM {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM || insn.ops[2].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      if !_in_urange(insn.ops[1].val_lo, insn.ops[1].val_hi, 0, 0xFFF) ||
+         !_in_urange(insn.ops[2].val_lo, insn.ops[2].val_hi, 0, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put32(out, _enc_i(0x73, insn.ops[0].reg, aux, insn.ops[2].val_lo, insn.ops[1].val_lo));
+    }
+
+    if k == MN_CSR_PSEUDO {
+      if n != 2 { return _fail(out, errs::ERR_E605); }
+      if aux == CSRP_CSRR {
+        if insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+          return _fail(out, errs::ERR_E605);
+        }
+        if !_in_urange(insn.ops[1].val_lo, insn.ops[1].val_hi, 0, 0xFFF) {
+          return _fail(out, errs::ERR_E609);
+        }
+        return _put32(out, _enc_i(0x73, insn.ops[0].reg, 0x2, 0, insn.ops[1].val_lo));
+      }
+      if insn.ops[0].kind != OP_IMM { return _fail(out, errs::ERR_E605); }
+      if !_in_urange(insn.ops[0].val_lo, insn.ops[0].val_hi, 0, 0xFFF) {
+        return _fail(out, errs::ERR_E609);
+      }
+      let csr: u32 = insn.ops[0].val_lo;
+      if aux <= CSRP_CSRC {
+        if insn.ops[1].kind != OP_REG { return _fail(out, errs::ERR_E605); }
+        return _put32(out, _enc_i(0x73, 0, aux, insn.ops[1].reg, csr));
+      }
+      if insn.ops[1].kind != OP_IMM { return _fail(out, errs::ERR_E605); }
+      if !_in_urange(insn.ops[1].val_lo, insn.ops[1].val_hi, 0, 31) {
+        return _fail(out, errs::ERR_E609);
+      }
+      return _put32(out, _enc_i(0x73, 0, aux + 1, insn.ops[1].val_lo, csr));
+    }
+
+    if k == MN_PSEUDO_0 {
+      if n != 0 { return _fail(out, errs::ERR_E605); }
+      if aux == 0 { return _put32(out, _enc_i(0x13, 0, 0, 0, 0)); }
+      return _put32(out, _enc_i(0x67, 0, 0, 1, 0));
+    }
+
+    if k == MN_PSEUDO_RR {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let rs: u32 = insn.ops[1].reg;
+      if aux == PRR_MV   { return _put32(out, _enc_i(0x13, rd, 0x0, rs, 0)); }
+      if aux == PRR_NOT  { return _put32(out, _enc_i(0x13, rd, 0x4, rs, 0xFFF)); }
+      if aux == PRR_NEG  { return _put32(out, _enc_r(0x33, rd, 0x0, 0, rs, 0x20)); }
+      if aux == PRR_SEQZ { return _put32(out, _enc_i(0x13, rd, 0x3, rs, 1)); }
+      if aux == PRR_SNEZ { return _put32(out, _enc_r(0x33, rd, 0x3, 0, rs, 0x00)); }
+      if aux == PRR_SLTZ { return _put32(out, _enc_r(0x33, rd, 0x2, rs, 0, 0x00)); }
+      return _put32(out, _enc_r(0x33, rd, 0x2, 0, rs, 0x00));
+    }
+
+    if k == MN_PSEUDO_J {
+      if aux == 0 {
+        if n != 1 || insn.ops[0].kind != OP_IMM { return _fail(out, errs::ERR_E605); }
+        return _enc_j_checked(0, insn.ops[0].val_lo, insn.ops[0].val_hi, pc, out);
+      }
+      if n != 1 || insn.ops[0].kind != OP_REG { return _fail(out, errs::ERR_E605); }
+      return _put32(out, _enc_i(0x67, 0, 0, insn.ops[0].reg, 0));
+    }
+
+    if k == MN_PSEUDO_BZ {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rs: u32 = insn.ops[0].reg;
+      let tlo: u32 = insn.ops[1].val_lo;
+      let thi: u32 = insn.ops[1].val_hi;
+      if aux == PBZ_BEQZ { return _enc_b_checked(0x0, rs, 0, tlo, thi, pc, out); }
+      if aux == PBZ_BNEZ { return _enc_b_checked(0x1, rs, 0, tlo, thi, pc, out); }
+      if aux == PBZ_BLEZ { return _enc_b_checked(0x5, 0, rs, tlo, thi, pc, out); }
+      if aux == PBZ_BGEZ { return _enc_b_checked(0x5, rs, 0, tlo, thi, pc, out); }
+      if aux == PBZ_BLTZ { return _enc_b_checked(0x4, rs, 0, tlo, thi, pc, out); }
+      return _enc_b_checked(0x4, 0, rs, tlo, thi, pc, out);
+    }
+
+    if k == MN_PSEUDO_BR {
+      if n != 3 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_REG || insn.ops[2].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      return _enc_b_checked(aux, insn.ops[1].reg, insn.ops[0].reg, insn.ops[2].val_lo, insn.ops[2].val_hi, pc, out);
+    }
+
+    if k == MN_LI {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let lo: u32 = insn.ops[1].val_lo;
+      let hi: u32 = insn.ops[1].val_hi;
+      if !_in_i32_or_u32(lo, hi) {
+        return _fail(out, errs::ERR_E609);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let hi20: u32 = 0;
+      let lo12: u32 = 0;
+      _split_hi_lo(lo, &hi20, &lo12);
+      if expected_size == 4 {
+        let s32: i32 = bitcast(i32, lo);
+        if s32 >= -2048 && s32 <= 2047 {
+          return _put32(out, _enc_i(0x13, rd, 0, 0, lo));
+        }
+        return _put32(out, _enc_u(0x37, rd, hi20));
+      }
+      return _put64(out, _enc_u(0x37, rd, hi20), _enc_i(0x13, rd, 0, rd, lo12));
+    }
+
+    if k == MN_LA {
+      if n != 2 || insn.ops[0].kind != OP_REG || insn.ops[1].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let rd: u32 = insn.ops[0].reg;
+      let hi20: u32 = 0;
+      let lo12: u32 = 0;
+      _split_hi_lo(insn.ops[1].val_lo - pc, &hi20, &lo12);
+      return _put64(out, _enc_u(0x17, rd, hi20), _enc_i(0x13, rd, 0, rd, lo12));
+    }
+
+    if k == MN_CALL {
+      if n != 1 || insn.ops[0].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let hi20: u32 = 0;
+      let lo12: u32 = 0;
+      _split_hi_lo(insn.ops[0].val_lo - pc, &hi20, &lo12);
+      return _put64(out, _enc_u(0x17, 1, hi20), _enc_i(0x67, 1, 0, 1, lo12));
+    }
+
+    if k == MN_TAIL {
+      if n != 1 || insn.ops[0].kind != OP_IMM {
+        return _fail(out, errs::ERR_E605);
+      }
+      let hi20: u32 = 0;
+      let lo12: u32 = 0;
+      _split_hi_lo(insn.ops[0].val_lo - pc, &hi20, &lo12);
+      return _put64(out, _enc_u(0x17, 6, hi20), _enc_i(0x67, 0, 0, 6, lo12));
+    }
+
+    return _fail(out, errs::ERR_E604);
+  }
+}
+
+@use code::*
