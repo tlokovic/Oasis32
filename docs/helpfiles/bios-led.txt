@@ -1,8 +1,8 @@
 BIOS-LED (BIOS Status LED Services, 0x70-0x7F)
 ==============================================
 
-Block constant: BIOS_BLK_LED (0x70) in include/abi/bios_abi.h.
-Device constants in include/abi/devices.h:
+Block constant: BIOS_BLK_LED (0x70) in lib/bios/bios.mw.
+Device constants in lib/bios/devices.mw:
   LED_RED = 0, LED_GREEN = 1, LED_BLUE = 2, LED_COUNT = 3.
 
 Oasis32 provides three software-controllable status LEDs indexed 0..2. All

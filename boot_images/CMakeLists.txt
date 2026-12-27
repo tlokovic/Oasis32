@@ -1,5 +1,5 @@
 # Oasis32 Standalone Bootable Images (`boot_images/`)
-# All targets under boot_images/ link strictly against the public ABI (`oasis32_abi`).
+# All targets under boot_images/ use only the public BIOS ABI (`lib/bios/`).
 
 add_subdirectory(hello_world)
 add_subdirectory(churn_vram)

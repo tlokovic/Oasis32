@@ -1000,28 +1000,32 @@ class TestCmakeTargets(unittest.TestCase):
                 "index-2026-01-01T00-00-01-0001.json",
                 [
                     {
-                        "name": "_legacy_dos_bundle-oasis32-boot",
+                        "name": "dos_bundle-obt",
                         "type": "UTILITY",
-                        "paths": {"build": "disks/dos", "source": "disks/dos"},
+                        "paths": {"build": "dos", "source": "dos"},
                         "sources": [
-                            {"path": "build/disks/dos/CMakeFiles/_legacy_dos_bundle-oasis32-boot", "isGenerated": True},
-                            {"path": "build/disks/dos/CMakeFiles/_legacy_dos_bundle-oasis32-boot.rule", "isGenerated": True},
-                            {"path": "build/disks/dos/_legacy_dos.oasis32-boot.rule", "isGenerated": True},
+                            {"path": "build/dos/CMakeFiles/dos_bundle-obt", "isGenerated": True},
+                            {"path": "build/dos/CMakeFiles/dos_bundle-obt.rule", "isGenerated": True},
+                            {"path": "build/dos/dos.obt.rule", "isGenerated": True},
                         ],
                     },
                     {
-                        "name": "_legacy_dos_kernel_only-oasis32-boot",
-                        "type": "EXECUTABLE",
-                        "paths": {"build": "disks/dos", "source": "disks/dos"},
-                        "artifacts": [{"path": "disks/dos/_legacy_dos_kernel_only-oasis32-boot.elf"}],
+                        "name": "dos_kernel_only-obt",
+                        "type": "UTILITY",
+                        "paths": {"build": "dos", "source": "dos"},
+                        "sources": [
+                            {"path": "build/dos/dos_kernel.obt.rule", "isGenerated": True},
+                        ],
                     },
                     {
-                        "name": "_legacy_hello_world-oasis32-boot",
-                        "type": "EXECUTABLE",
-                        "paths": {"build": "disks/hello_world", "source": "disks/hello_world"},
-                        "artifacts": [{"path": "disks/hello_world/_legacy_hello_world-oasis32-boot.elf"}],
+                        "name": "hello_world-obt",
+                        "type": "UTILITY",
+                        "paths": {"build": "boot_images/hello_world", "source": "boot_images/hello_world"},
+                        "sources": [
+                            {"path": "build/boot_images/hello_world/hello_world.obt.rule", "isGenerated": True},
+                        ],
                     },
-                    ("_legacy_oasis32_strings", "STATIC_LIBRARY"),
+                    ("bios", "UTILITY"),
                 ],
             )
             changed, targets = watcher.poll()
@@ -1029,25 +1033,25 @@ class TestCmakeTargets(unittest.TestCase):
             self.assertEqual(
                 [(t.name, t.target_type, t.is_sendable) for t in targets],
                 [
-                    ("_legacy_dos_bundle-oasis32-boot", "utility", True),
-                    ("_legacy_dos_kernel_only-oasis32-boot", "executable", False),
-                    ("_legacy_hello_world-oasis32-boot", "executable", True),
-                    ("_legacy_oasis32_strings", "static library", False),
+                    ("bios", "utility", False),
+                    ("dos_bundle-obt", "utility", True),
+                    ("dos_kernel_only-obt", "utility", False),
+                    ("hello_world-obt", "utility", True),
                 ],
             )
             self.assertEqual(
-                targets[0].send_output,
-                os.path.normpath(os.path.join(repo.build_dir, "disks", "dos", "_legacy_dos.oasis32-boot")),
+                targets[1].send_output,
+                os.path.normpath(os.path.join(repo.build_dir, "dos", "dos.obt")),
             )
             self.assertEqual(
-                targets[2].send_output,
+                targets[3].send_output,
                 os.path.normpath(
-                    os.path.join(repo.build_dir, "disks", "hello_world", "_legacy_hello_world.oasis32-boot")
+                    os.path.join(repo.build_dir, "boot_images", "hello_world", "hello_world.obt")
                 ),
             )
             self.assertEqual(
-                targets[0].format_label(),
-                "[Oasis32] _legacy_dos_bundle-oasis32-boot (utility)",
+                targets[1].format_label(),
+                "[Oasis32] dos_bundle-obt (utility)",
             )
 
             # Unchanged poll -> changed=False
@@ -1060,17 +1064,17 @@ class TestCmakeTargets(unittest.TestCase):
                 "index-2026-01-01T00-00-02-0002.json",
                 [
                     {
-                        "name": "dos_bundle-oasis32-boot",
+                        "name": "dos_bundle-obt",
                         "type": "UTILITY",
                         "sources": [
-                            {"path": "build/disks/dos/dos.oasis32-boot.rule", "isGenerated": True}
+                            {"path": "build/dos/dos.obt.rule", "isGenerated": True}
                         ],
                     },
                     {
-                        "name": "new_app-oasis32-exe",
+                        "name": "new_app-oex",
                         "type": "UTILITY",
                         "sources": [
-                            {"path": "build/disks/new_app/new_app.oasis32-exe.rule", "isGenerated": True}
+                            {"path": "build/apps/new_app/new_app.oex.rule", "isGenerated": True}
                         ],
                     },
                 ],
@@ -1079,7 +1083,7 @@ class TestCmakeTargets(unittest.TestCase):
             self.assertTrue(changed)
             self.assertEqual(
                 [t.name for t in targets],
-                ["dos_bundle-oasis32-boot", "new_app-oasis32-exe"],
+                ["dos_bundle-obt", "new_app-oex"],
             )
 
             # 4. Removing reply/ -> watcher clears targets
@@ -1097,28 +1101,28 @@ class TestCmakeTargets(unittest.TestCase):
                 source_dir=tmp,
                 build_dir=os.path.join(tmp, "build"),
             )
-            abs_out = os.path.join(tmp, "external_build", "itty_installer.oasis32-exe")
+            abs_out = os.path.join(tmp, "external_build", "itty_installer.oex")
             self._write_file_api_reply(
                 repo.build_dir,
                 "index-2026-01-01T00-00-01-0001.json",
                 [
-                    # Midway KERNEL_ONLY utility -> excluded by _kernel.oasis32-boot
+                    # KERNEL_ONLY utility -> excluded by _kernel.obt
                     {
-                        "name": "dos_kernel_only-oasis32-boot",
+                        "name": "dos_kernel_only-obt",
                         "type": "UTILITY",
                         "sources": [
-                            {"path": "build/disks/dos/dos_kernel.oasis32-boot.rule", "isGenerated": True}
+                            {"path": "build/dos/dos_kernel.obt.rule", "isGenerated": True}
                         ],
                     },
-                    # Midway bundle -> sendable
+                    # DOS bundle -> sendable
                     {
-                        "name": "dos_bundle-oasis32-boot",
+                        "name": "dos_bundle-obt",
                         "type": "UTILITY",
                         "sources": [
-                            {"path": "build/disks/dos/dos.oasis32-boot.rule", "isGenerated": True}
+                            {"path": "build/dos/dos.obt.rule", "isGenerated": True}
                         ],
                     },
-                    # Midway BIOS -> .bin/.uf2 only, not sendable
+                    # BIOS -> .bin/.uf2 only, not sendable
                     {
                         "name": "bios",
                         "type": "UTILITY",
@@ -1127,21 +1131,9 @@ class TestCmakeTargets(unittest.TestCase):
                             {"path": "build/bios/bios.uf2.rule", "isGenerated": True},
                         ],
                     },
-                    # Legacy BIOS executable -> not sendable
-                    {
-                        "name": "_legacy_bios",
-                        "type": "EXECUTABLE",
-                        "artifacts": [{"path": "bios/legacy/_legacy_bios.elf"}],
-                    },
-                    # Legacy DOS executable using paths.build fallback
-                    {
-                        "name": "_legacy_cat-oasis32-exe",
-                        "type": "EXECUTABLE",
-                        "paths": {"build": "disks/dos/install/cat"},
-                    },
                     # Out-of-tree absolute generated source path
                     {
-                        "name": "itty_installer-oasis32-exe",
+                        "name": "itty_installer-oex",
                         "type": "UTILITY",
                         "sources": [{"path": abs_out, "isGenerated": True}],
                     },
@@ -1151,24 +1143,16 @@ class TestCmakeTargets(unittest.TestCase):
             assert targets is not None
             by_name = {t.name: t for t in targets}
 
-            self.assertFalse(by_name["dos_kernel_only-oasis32-boot"].is_sendable)
-            self.assertTrue(by_name["dos_bundle-oasis32-boot"].is_sendable)
+            self.assertFalse(by_name["dos_kernel_only-obt"].is_sendable)
+            self.assertTrue(by_name["dos_bundle-obt"].is_sendable)
             self.assertEqual(
-                by_name["dos_bundle-oasis32-boot"].send_output,
-                os.path.normpath(os.path.join(repo.build_dir, "disks", "dos", "dos.oasis32-boot")),
+                by_name["dos_bundle-obt"].send_output,
+                os.path.normpath(os.path.join(repo.build_dir, "dos", "dos.obt")),
             )
             self.assertFalse(by_name["bios"].is_sendable)
-            self.assertFalse(by_name["_legacy_bios"].is_sendable)
-            self.assertTrue(by_name["_legacy_cat-oasis32-exe"].is_sendable)
+            self.assertTrue(by_name["itty_installer-oex"].is_sendable)
             self.assertEqual(
-                by_name["_legacy_cat-oasis32-exe"].send_output,
-                os.path.normpath(
-                    os.path.join(repo.build_dir, "disks", "dos", "install", "cat", "_legacy_cat.oasis32-exe")
-                ),
-            )
-            self.assertTrue(by_name["itty_installer-oasis32-exe"].is_sendable)
-            self.assertEqual(
-                by_name["itty_installer-oasis32-exe"].send_output,
+                by_name["itty_installer-oex"].send_output,
                 os.path.normpath(abs_out),
             )
 

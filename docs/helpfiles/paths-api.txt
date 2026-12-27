@@ -1,7 +1,7 @@
 PATHS-API (lib/path RISC-V Library API)
 =======================================
 
-Library: oasis32_path (lib/path/, public header lib/path/include/path.h).
+Library: oasis32_path (lib/path/, public header lib/path.mw).
 Dependencies: oasis32_abi only (zero SD or OAFS dependency).
 State: zero global .data or .bss; fixed stack frames (<= 320 B); re-entrant.
 Calling convention: RISC-V ILP32 (a0-a3 inputs, a0 status/len/cursor, a1
@@ -23,7 +23,7 @@ See `help paths` for path syntax, normalization, and resolution semantics.
 
   Error Constant           Value   Meaning
   -----------------------  ------  ------------------------------------------
-  ERR_OK                   0       Success (from bios_abi.h)
+  ERR_OK                   0       Success (from lib/bios/bios.mw)
   ERR_INVALID_ARG          -2      NULL ptr, empty path, non-printable char,
                                    non-absolute base_abs/root_abs, or
                                    dst_size == 0

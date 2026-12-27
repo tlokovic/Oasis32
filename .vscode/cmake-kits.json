@@ -1,6 +1,0 @@
-[
-    {
-        "name": "Oasis32 RISC-V",
-        "toolchainFile": "${workspaceFolder}/cmake/riscv32_toolchain.cmake"
-    }
-]

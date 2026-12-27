@@ -21,12 +21,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 
-SENDABLE_OUTPUT_EXTS = (".obt", ".oex", ".oasis32-boot", ".oasis32-exe")
+SENDABLE_OUTPUT_EXTS = (".obt", ".oex")
 EXCLUDED_OUTPUT_SUFFIXES = (
     "_kernel.obt",
     "_kernel_only.obt",
-    "_kernel.oasis32-boot",
-    "_kernel_only.oasis32-boot",
 )
 
 
@@ -259,8 +257,8 @@ def _resolve_utility_send_output(repo: CmakeRepo, t_data: dict[str, object]) -> 
 
     With Ninja (and Visual Studio/Xcode) generators, CMake File API lists
     `add_custom_command(OUTPUT ...)` entries in `sources[]` with a `.rule`
-    suffix (e.g. `build/disks/dos/dos.oasis32-boot.rule`); strip `.rule` when
-    present so both `.rule` and bare output paths are handled.
+    suffix (e.g. `build/dos/dos.obt.rule`); strip `.rule` when present so
+    both `.rule` and bare output paths are handled.
     """
     sources = t_data.get("sources")
     if not isinstance(sources, list):
@@ -281,58 +279,6 @@ def _resolve_utility_send_output(repo: CmakeRepo, t_data: dict[str, object]) -> 
         if _is_sendable_filename(abs_path):
             return abs_path
     return None
-
-
-def _resolve_executable_send_output(
-    repo: CmakeRepo,
-    name: str,
-    t_data: dict[str, object],
-    claimed_outputs: set[str],
-) -> str | None:
-    """Resolve legacy gas/ld EXECUTABLE POST_BUILD output via target name & build dir."""
-    if name.endswith("-oasis32-boot"):
-        base = name[: -len("-oasis32-boot")]
-        ext = ".oasis32-boot"
-    elif name.endswith("-oasis32-exe"):
-        base = name[: -len("-oasis32-exe")]
-        ext = ".oasis32-exe"
-    else:
-        return None
-    if not base:
-        return None
-
-    out_dir: str | None = None
-    artifacts = t_data.get("artifacts")
-    if isinstance(artifacts, list):
-        for art in artifacts:
-            if not isinstance(art, dict):
-                continue
-            art_path = art.get("path")
-            if isinstance(art_path, str) and art_path:
-                abs_art = os.path.normpath(
-                    art_path if os.path.isabs(art_path) else os.path.join(repo.build_dir, art_path)
-                )
-                out_dir = os.path.dirname(abs_art)
-                break
-
-    if out_dir is None:
-        paths = t_data.get("paths")
-        if isinstance(paths, dict):
-            build_rel = paths.get("build")
-            if isinstance(build_rel, str) and build_rel:
-                out_dir = os.path.normpath(
-                    build_rel if os.path.isabs(build_rel) else os.path.join(repo.build_dir, build_rel)
-                )
-
-    if not out_dir:
-        return None
-
-    candidate = os.path.normpath(os.path.join(out_dir, f"{base}{ext}"))
-    if not _is_sendable_filename(candidate):
-        return None
-    if os.path.normcase(candidate) in claimed_outputs:
-        return None
-    return candidate
 
 
 def read_targets_from_reply(
@@ -422,26 +368,9 @@ def read_targets_from_reply(
 
         parsed_entries.append((name, raw_type, t_data))
 
-    # Resolve UTILITY targets first so bundle targets claim their output paths
-    # (preventing KERNEL_ONLY EXECUTABLE targets like `dos-oasis32-boot` from
-    # aliasing the bundle's `<base>.oasis32-boot` output).
-    utility_outputs: dict[str, str | None] = {}
-    claimed_outputs: set[str] = set()
-    for name, raw_type, t_data in parsed_entries:
-        if raw_type == "UTILITY":
-            out_path = _resolve_utility_send_output(repo, t_data)
-            utility_outputs[name] = out_path
-            if out_path is not None:
-                claimed_outputs.add(os.path.normcase(out_path))
-
     targets: list[CmakeTarget] = []
     for name, raw_type, t_data in parsed_entries:
-        if raw_type == "UTILITY":
-            send_output = utility_outputs.get(name)
-        elif raw_type == "EXECUTABLE":
-            send_output = _resolve_executable_send_output(repo, name, t_data, claimed_outputs)
-        else:
-            send_output = None
+        send_output = _resolve_utility_send_output(repo, t_data) if raw_type == "UTILITY" else None
 
         targets.append(
             CmakeTarget(

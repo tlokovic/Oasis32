@@ -22,7 +22,7 @@ and component iteration with zero disk coupling.
   (0x20..0x7E). Control bytes (0x01..0x1F, 0x7F) and high-bit bytes
   (0x80..0xFF) are rejected with ERR_INVALID_ARG.
 - Case sensitivity: path components are case-sensitive.
-- Maximum lengths (lib/path/include/path.h):
+- Maximum lengths (lib/path.mw):
     PATH_MAX                = 255  (PATH_BUF_SIZE = 256 including NUL)
     PATH_COMPONENT_MAX      = 47   (PATH_COMPONENT_BUF_SIZE = 48 including NUL)
 - Redundant and trailing slashes: consecutive mid-path slashes (/a///b,

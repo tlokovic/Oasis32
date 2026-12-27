@@ -8,8 +8,6 @@ close second, runtime third, and code reuse a distant fourth.
 
 **Completed-item hygiene:** Keep `[x]` items only while actively working on related subsystems or when they provide useful ramp-up context for upcoming tasks. Prune them once they stop adding orientation value—completed items burn context, go stale quickly, and obscure where we're heading.
 
-**Legacy `gas`/`ld` freeze:** Do not port new features or behavior changes back to the legacy `gas`/`ld` (`.S`/`.ld.S`) implementations—the Midway versions are now authoritative and intentionally allowed to diverge. Keep the legacy targets building as a read-only reference until `RETIRE_GAS_LD` deletes them.
-
 *(For completed test-suite architecture and conventions, see `boot_images/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
 
 *(Current baseline: flagless `mwa.py`/`mwc.py`, static `@output` (`[E415]`/`[E416]`/`[E417]`/`[E501]`), strict 4-way `@import`/`@incbin`/`@output` paths (`./`/`../`, `//` via `ROOT`, `/`, bare via `MIDWAY_PATH` or `/lib` -> `/dos/lib`), and `<root>/build/<rel_dir>` parallel build trees are live. `Oasis32/lib/` mirrors `/dos/lib/` 1-to-1 with `bios_syscalls`/`dos_syscalls` merged into `lib/bios/bios.mw` and `lib/dos/dos.mw`, 2-space indent across all `.mw` files, unified extensions (`.oex`, `.obt`, `.ofont`, `.opack`, `.cq`, `.mw`) with zero translation, host Oasis-CLI mirrors in `tools/oasis_cli/` (`bin_to_uf2.py`, `mkdos.py` reading `dos/dos.manifest`) registered in `tools/run_cq.py::OASIS_CLI_REGISTRY`, and live `//test_unit.cq` running `unit_tests.oex` via `rv32_sim.py`'s `ecall_handler`.)*
@@ -26,12 +24,14 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 All Midway targets (BIOS, DOS, tools, `test_suite`, `unit_tests`, `apps`, `itty`) are live on hardware and 100% free of RISC-V GCC/binutils and Pico SDK (`picotool`) dependencies. Retire the frozen legacy toolchain before `OASIS32_NATIVE_MIDWAY_PREPWORK` for a clean, zero-external-toolchain repo:
 
-- [ ] **Tag the final legacy snapshot first (`git tag legacy-gas-ld-final`):**
+- [x] **Tag the final legacy snapshot first (`git tag legacy-gas-ld-final`):**
   - Preserves effortless read-only reference access (`git show legacy-gas-ld-final:bios/legacy/src/sd.S` or `git worktree add ../oasis32-legacy legacy-gas-ld-final`) without cluttering the working tree or search/context scans.
-- [ ] **Remove legacy `gas`/`ld` sources and CMake plumbing:**
-  - Remove `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`, `lib/*/CMakeLists.txt`, `lib/CMakeLists.txt`, legacy `.S`/`.ld.S` sources across `boot_images/`, `apps/`, and `itty/oasis32/`, plus `_legacy_*` CMake targets, `riscv32_toolchain.cmake`, `cmake/gen_size_report.py`, `cmake/patch_image_crc.py`, and `_oasis32_resolve_picotool` (fold `cmake/pack_boot_bundle.py` OAFS helpers into `tools/oasis_cli/mkdos.py` if deleting `pack_boot_bundle.py`).
-  - Update `docs/Building.md`, `TASKS.md` (legacy freeze note + `.S` refs in `DECOMPOSITION`), and `Oasis32.code-workspace` to drop RISC-V GCC/binutils and Pico SDK prerequisites.
-  - Update README.md.
+- [x] **Remove legacy `gas`/`ld` sources and CMake plumbing:**
+  - Remove `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`, `lib/*/CMakeLists.txt`, `lib/CMakeLists.txt`, legacy `.S`/`.ld.S` sources across `boot_images/`, `apps/`, and `itty/oasis32/`, plus `_legacy_*` CMake targets, `riscv32_toolchain.cmake`, `cmake/gen_size_report.py`, `cmake/patch_image_crc.py`, and `_oasis32_resolve_picotool`.
+  - Switch root `CMakeLists.txt` to `project(Oasis32 LANGUAGES NONE)` (zero C/ASM compiler requirement), keep minimal `cmake/oasis32.cmake` for `cmake_targets.py` repo discovery, and fold `cmake/pack_boot_bundle.py` OAFS helpers into `tools/oasis_cli/mkdos.py` (deleting `pack_boot_bundle.py`).
+  - Drop legacy `.oasis32-boot`/`.oasis32-exe` handling and `_legacy_*` fixtures from `tools/cmake_targets.py` and `tools/test_oasis_term.py`.
+  - Remove `terminal.integrated.env.*` Pico SDK / toolchain overrides from `Oasis32.code-workspace` (relying on system `cmake` and `ninja` on `PATH`), and update `docs/Building.md`, `TASKS.md` (legacy freeze note + `.S` refs in `DECOMPOSITION`), and top-level `README.md`.
+  - Double-check no references to "legacy", ".h", ".S", "gas", "ld", "linker scripts", except where the reference helps to explain the current behavior.
 
 ---
 
@@ -249,7 +249,7 @@ Short-term feature and tooling additions:
 
 ### OAXF Suggested Path & Interactive `dl`
 - [ ] **Extend OAXF protocol with optional suggested path & `OAXF_CTRL_WAIT` (`lib/oaxf/`, `tools/oaxf_*.py`, `docs/helpfiles/oaxf-protocol.txt`, `docs/helpfiles/oaxf-api.txt`):**
-  - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`oaxf_rx.S`).
+  - Allocate a Start Packet flag bit (e.g., `OAXF_FLAG_HAS_PATH = 0x0001`) to carry an optional suggested destination path (relative or absolute); keep `flags == 0` 100% wire-compatible with v1 / BIOS bootloader (`bios/private/oaxf_rx.mw`).
   - Add non-terminal `OAXF_CTRL_WAIT` control byte so receivers can keep the sender's 5-second control timeout alive while waiting on interactive user prompts without losing dead-link detection.
   - Update `lib/oaxf`, `tools/oaxf_core.py`, `tools/oaxf_send.py`, `tools/oaxf_recv.py`, `tools/oasis_term.py`, `ul`, and tests/docs.
 - [ ] **Optional `<path>` and interactive prompts in `dl` (`dos/tools/dl/`, `docs/helpfiles/dl.txt`):**
@@ -329,58 +329,57 @@ Code drift, doc/code mismatches, naming inconsistencies, and small non-behaviora
 
 ## DECOMPOSITION: Subsystem Decomposition & Testability (Opportunistic)
 
-Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.S`, and `syscall.S` over already-stable BIOS/UI code):
+Pull from these incrementally when actively modifying a subsystem (prioritizing active layers like `lib/oafs`, `lib/oaxf`, `launch.mw`, and `syscall.mw` over already-stable BIOS/UI code):
 
 ### `lib/oaxf` (Currently ZERO Automated Tests — Planned `oaxf_test` Tier 1 Suite)
-- [ ] **Unit-test `_oaxf_crc16_update` (`oaxf_internal.S:41-70`)** — standard vectors, incremental chaining, `len == 0`, upper-16-bit masking.
-- [ ] **Add pure framing + link-time I/O mock seam for self-contained RAM tests:**
+- [ ] **Unit-test `oaxf_crc16_update` (`lib/oaxf/oaxf.mw`)** — standard vectors, incremental chaining, `len == 0`, upper-16-bit masking.
+- [ ] **Add pure framing + mockable I/O seam for self-contained RAM tests:**
   - Extract pure Start/Data packet encode/validate helpers (`"OAXF"` magic, `flags`, `pkt_len` bounds, CRC).
-  - Isolate the ~3 UART/timer primitives (`tx_buf`, `rx_byte_timeout`, `time_us`) into `oaxf_io_bios.S` so `test_suite` can link a RAM-backed `oaxf_io_mock.S` instead—zero runtime overhead in DOS, while enabling scripted-byte-stream tests of multi-chunk transfers, 0-byte transfers, CRC → NAK → retry recovery, 16-bit `seq` wrap-around, timeouts, and peer cancels without a host-side script.
+  - Isolate the ~3 UART/timer primitives (`tx_buf`, `rx_byte_timeout`, `time_us`) behind a swappable I/O seam so `test_suite` / `unit_tests` can run scripted-byte-stream tests of multi-chunk transfers, 0-byte transfers, CRC → NAK → retry recovery, 16-bit `seq` wrap-around, timeouts, and peer cancels without a host-side script.
 - [ ] **Decide on `bios/private/oaxf_rx.mw` duplication:** `oaxf_rx.mw` is a near line-for-line duplicate of `lib/oaxf` and already uses only public `ecall`s. Either (a) add `oaxf_recv_begin_with_byte0` to `lib/oaxf` and share it, or (b) keep separate for BIOS/user build-boundary purity and share wire-format test vectors.
-- [ ] **Drop unnecessary `ra` save/restore** on `ecall`-only leaf functions (`_oaxf_tx_buf`, `_oaxf_rx_byte_timeout`).
+- [ ] **Drop unnecessary `ra` save/restore** on `ecall`-only leaf functions (`oaxf_tx_buf`, `oaxf_rx_byte_timeout`).
 
 ### `lib/oafs` (SD-Only Integration Tests; No Isolated Pure Unit Tests)
 - [ ] **Extract pure validators & math for RAM-only unit testing:**
-  - `_oafs_validate_superblock` from `oafs_disk_open` (`oafs_disk.S:82-120`).
-  - `_oafs_validate_block_header` from `_oafs_read_block` (`oafs_internal.S:213-244`).
-  - Unit-test existing `_oafs_validate_copy_str` (`oafs_internal.S:542-608`).
-  - Isolate `oafs_file_seek` signed/unsigned target, wrap, and clamping math (`oafs_file.S:684-756, 798-808`).
+  - `validate_superblock` from `oafs_disk_open` (`lib/oafs/oafs_disk.mw`).
+  - `validate_block_header` from `read_block` (`lib/oafs/oafs_internal.mw`).
+  - Unit-test existing `validate_copy_str` (`lib/oafs/oafs_internal.mw`).
+  - Isolate `oafs_file_seek` signed/unsigned target, wrap, and clamping math (`lib/oafs/oafs_file.mw`).
 - [ ] **Deduplicate internal invariants:**
-  - Canonical Cursor Invariant check (copied 3× in `oafs_file.S:308-320, 466-481, 892-904`).
+  - Canonical Cursor Invariant check (copied 3× in `lib/oafs/oafs_file.mw`).
   - LBA range check (`data_lba <= lba < first_unchained_lba`, repeated ~8×).
 - [ ] **Optional block-device ops seam / mock backend:** Allows fault injection (`OAFS_ERR_CORRUPT`, `ERR_IO`, `ERR_NO_DEVICE`) without wearing or corrupting a physical SD card.
-- [ ] **Minor cleanups:** Remove redundant double `_oafs_validate_copy_str` call in `oafs_disk_set_label` (`oafs_disk.S:383-401`); evaluate replacing private `_oafs_streq` (`oafs_internal.S:622-640`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `_oafs_cache_read`/`_flush` when logging is disabled.
+- [ ] **Minor cleanups:** Remove redundant double `validate_copy_str` call in `oafs_disk_set_label` (`lib/oafs/oafs_disk.mw`); evaluate replacing private `streq` (`lib/oafs/oafs_internal.mw`) with `lib/strings:str_eq`; drop unnecessary `ra` save/restore on `cache_read`/`flush` when logging is disabled.
 
 ### `dos/private` (Tight 64 KB RAM Budget)
-- [ ] **Export syscall validators as zero-cost internal testable seams (`syscall.S:38-77`)** — `dos_validate_ro_cstr` and `dos_validate_exe_buf` are already pure leaves; unit-test wrap-around, `size == 0`, and `DOS_EXE_RAM_BASE - 1` boundaries.
-- [ ] **Unit-test `dos_crc32_update` (`launch.S:44-64`)** — already a pure leaf.
+- [ ] **Export syscall validators as zero-cost internal testable seams (`dos/private/syscall.mw`)** — `dos_validate_ro_cstr` and `dos_validate_exe_buf` are already pure leaves; unit-test wrap-around, `size == 0`, and `DOS_EXE_RAM_BASE - 1` boundaries.
+- [ ] **Unit-test `dos_crc32_update` (`dos/private/launch.mw`)** — already a pure leaf.
 - [ ] **Separate pure state mutations from VRAM rendering in interactive UI components:**
-  - `prompt.S`: line-editor insert/backspace/delete + 16-entry circular history, duplicate suppression, draft save/restore, and busy/response prompt state.
-  - `console.S`: 200-row scrollback ring buffer, pending-wrap (`col == 80`) semantics, and scroll-pinning math.
-  - `ui.S:dos_ui_render_sep` (L46–123): pure 80-byte separator line formatter with left-truncation (`"..."`) testable with buffer canaries.
+  - `dos/private/prompt.mw`: line-editor insert/backspace/delete + 16-entry circular history, duplicate suppression, draft save/restore, and busy/response prompt state.
+  - `dos/private/console.mw`: scrollback ring buffer, pending-wrap (`col == 80`) semantics, and scroll-pinning math.
+  - `dos/private/ui.mw` (`dos_ui_render_sep`): pure 80-byte separator line formatter with left-truncation (`"..."`) testable with buffer canaries.
 - [ ] **Code-size & duplication cleanups inside DOS:**
-  - Replace `prompt.S:dos_streq` (L44–58) and `dos_strcpy_len` (L23–38) with `lib/strings` (`str_eq`, `str_copy`, already linked).
-  - Deduplicate `cmd_format`/`cmd_unformat` `"yes"` confirmation and `dos_console_render` row-copy loop (`console.S:219-224` & `251-256`).
-  - Remove dead/duplicate `.rodata` strings (`cmd.S` unused `str_unknown_cmd`; `disk.S`/`ui.S` duplicates).
-  - Lower-priority pure seams: `cmd_format` flag parser and `dos_disk_poll` 5-state transition logic (`disk.S:167-253`).
+  - Replace `prompt.mw:dos_streq` and `dos_strcpy_len` with `lib/strings` (`str_eq`, `str_copy`, already linked).
+  - Deduplicate `cmd_format`/`cmd_unformat` `"yes"` confirmation and `dos_console_render` row-copy loop (`console.mw`).
+  - Remove dead/duplicate `.rodata` strings (`cmd.mw` unused `str_unknown_cmd`; `disk.mw`/`ui.mw` duplicates).
+  - Lower-priority pure seams: `cmd_format` flag parser and `dos_disk_poll` 5-state transition logic (`disk.mw`).
 
 ### `bios/private` (Currently ZERO Automated Tests)
-- [ ] **`input.S` — Extract HID protocol & diff state machines:**
-  - Extract pure `hid_feed_byte(state_ptr, byte)` from `input_uart1_irq_handler` (L193–275) so the UART1 ISR becomes a thin FIFO-drain loop.
-  - Decouple `hid_process_kbd` (L319–490) from direct `TIMER0_BASE` MMIO pokes (return repeat action for ISR glue to apply) and pass `state_ptr` in `a0`.
-  - Pass `a0 = state_ptr` to `hid_process_mouse` (L497–597, already 100% pure) and export as an internal testable seam.
-  - Unit-test `input_kbd_keycode_to_ascii` (L923–957, already a pure leaf).
-- [ ] **`bootloader.S` — Unit-test existing pure leaves & clean up duplication:**
-  - Unit-test `boot_validate_header` (L996–1038), `boot_crc32` (L1076–1100), and `boot_memmove` (L1106–1131).
-  - Replace 7 inline 8-instruction byte-copy loops with `boot_memmove`.
-  - Remove dead unreferenced functions `boot_probe_sd` (L192–236) and `boot_serial_read_buf` (L1185–1230).
+- [ ] **`bios/private/input.mw` — Extract HID protocol & diff state machines:**
+  - Extract pure `hid_feed_byte(state_ptr, byte)` from `input_uart1_irq_handler` so the UART1 ISR becomes a thin FIFO-drain loop.
+  - Decouple `hid_process_kbd` from direct `TIMER0_BASE` MMIO pokes (return repeat action for ISR glue to apply) and pass `state_ptr` in `a0`.
+  - Pass `a0 = state_ptr` to `hid_process_mouse` (already 100% pure) and export as an internal testable seam.
+  - Unit-test `input_kbd_keycode_to_ascii` (already a pure leaf).
+- [ ] **`bios/private/bootloader.mw` — Unit-test existing pure leaves & clean up duplication:**
+  - Unit-test `boot_validate_header`, `boot_crc32`, and `boot_memmove`.
+  - Replace inline byte-copy loops with `boot_memmove`.
+  - Remove dead unreferenced functions `boot_probe_sd` and `boot_serial_read_buf`.
   - Consider factoring the shared arbitrary-chunk 32-byte header / sector accumulator between `boot_from_serial` and `boot_write_sd`.
-- [ ] **`video.S` — Test pure sprite blitter in-place:**
-  - `core1_draw_sprite_list` (L757–907) and `core1_rev16_pair_t6` (L915–949) are 100% pure with high clipping/flip/blend edge-case density. Test them in-place via a small trampoline that initializes pinned `s5`/`s11` and fake buffers—**do not** change their calling convention.
+- [ ] **`bios/private/video.mw` — Test pure sprite blitter in-place:**
+  - `core1_draw_sprite_list` and `core1_rev16_pair_t6` are 100% pure with high clipping/flip/blend edge-case density. Test them in-place via a small trampoline that initializes pinned `s5`/`s11` and fake buffers—**do not** change their calling convention.
 - [ ] **Minor BIOS cleanups:**
-  - Consolidate identical `main.S:boot_text_puts` (L318–337) and `bootloader.S:boot_dvi_puts` (L1327–1345).
-  - Add missing `.type`/`.size` directives to internal helpers in `oaxf_rx.S`.
-  - Low priority: `text.S` 80×60 console state machine (`text_putc`, `text_scroll_up`/`down`) could be decoupled from hardcoded buffer addresses if we ever want isolated tests.
+  - Consolidate identical `main.mw:boot_text_puts` and `bootloader.mw:boot_dvi_puts`.
+  - Low priority: `text.mw` 80×60 console state machine (`text_putc`, `text_scroll_up`/`down`) could be decoupled from hardcoded buffer addresses if we ever want isolated tests.
 
 ---
 

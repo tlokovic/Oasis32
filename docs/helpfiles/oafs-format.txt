@@ -137,7 +137,7 @@ Filename and Tombstone Rules:
   verify a directory has zero active entries before deleting it.
 
 
-6. SUMMARY OF CONSTANTS (lib/oafs/include/oafs.h)
+6. SUMMARY OF CONSTANTS (lib/oafs.mw)
 -------------------------------------------------
 
   OAFS_MAGIC                0x5346_414F  ASCII "OAFS"

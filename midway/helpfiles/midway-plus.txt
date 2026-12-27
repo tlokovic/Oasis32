@@ -384,7 +384,7 @@ Normative error codes [E###] are cataloged in `help midway-errors`.
         @inst oaex_v1_file(app, main::entry)
     }
 
-    @output "hello.oasis32-exe" exe_file
+    @output "hello.oex" exe_file
 
 SEE ALSO
 --------

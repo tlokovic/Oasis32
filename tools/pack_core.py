@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import BinaryIO, Callable, Iterable, Iterator
 
 # ---------------------------------------------------------------------------
-# Format Constants (matches lib/pack/include/pack_format.h)
+# Format Constants (matches lib/pack.mw)
 # ---------------------------------------------------------------------------
 PACK_HEADER_MAGIC = 0x4B50414F      # ASCII "OAPK" little-endian
 PACK_FORMAT_VERSION = 1
@@ -346,7 +346,7 @@ def create_pack(
     unpack_at_root: bool = False,
     sfx_stub_path: str | None = None,
 ) -> PackHeader:
-    """Create a `.pack` (or self-extracting `.oasis32-exe`) from `src_dir`."""
+    """Create an `.opack` (or self-extracting `.oex`) from `src_dir`."""
     if not os.path.isdir(src_dir):
         raise PackError(f"source is not an existing directory: {src_dir}")
     if is_same_or_inside(src_dir, out_path):

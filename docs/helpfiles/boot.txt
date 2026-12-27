@@ -63,8 +63,8 @@ CPU and Registers:
 Memory State:
 - [load_addr, load_addr + payload_size) holds the verified payload bytes.
 - All other User SRAM bytes are unspecified.
-- _start is responsible for zeroing [__bss_start, __bss_end) before using
-  uninitialized globals (both symbols are 4-byte aligned in boot_image.ld.S).
+- The entry point is responsible for zeroing its BSS range (if any) before
+  using uninitialized globals.
 
 Peripheral and BIOS Handoff State:
 

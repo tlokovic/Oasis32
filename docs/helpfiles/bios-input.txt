@@ -1,9 +1,9 @@
 BIOS-INPUT (BIOS Keyboard and Mouse Services, 0x30-0x3F)
 ========================================================
 
-Block constant: BIOS_BLK_INPUT (0x30) in include/abi/bios_abi.h.
-Event and modifier constants: include/abi/devices.h.
-Keycode constants: include/abi/keycodes.h.
+Block constant: BIOS_BLK_INPUT (0x30) in lib/bios/bios.mw.
+Event and modifier constants: lib/bios/devices.mw.
+Keycode constants: lib/bios/keycodes.mw.
 See `help bios` for the ecall register contract and standard error codes.
 
 
@@ -152,7 +152,7 @@ BIOS_MOUSE_SET_POS (a7 = 0x3F)
 5. KEYCODES AND MODIFIER BITMASK
 --------------------------------
 
-Modifier Bitmask (include/abi/devices.h):
+Modifier Bitmask (lib/bios/devices.mw):
 
   Bit  Mask  Constant        Key                Bit  Mask  Constant
   ---  ----  --------------  -----------------  ---  ----  --------------

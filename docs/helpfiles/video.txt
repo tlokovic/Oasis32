@@ -6,7 +6,7 @@ OASIS32 VIDEO SUBSYSTEM AND DISPLAY PROGRAMMING
 
 Oasis32 drives a fixed 640x480 @ 60 Hz 1-bit monochrome display
 (VIDEO_WIDTH = 640, VIDEO_HEIGHT = 480, VIDEO_REFRESH_HZ = 60 in
-include/abi/devices.h). Scanout and compositing run autonomously with zero
+lib/bios/devices.mw). Scanout and compositing run autonomously with zero
 CPU overhead by reading the 56 KB Public Video RAM block (`help memmap`).
 
 There is no mode switching between text and graphics. On every active

@@ -1,8 +1,8 @@
 BIOS-DISK (BIOS Disk Block Storage Services, 0x40-0x4F)
 =======================================================
 
-Block constant: BIOS_BLK_DISK (0x40) in include/abi/bios_abi.h.
-Device constants in include/abi/devices.h: DISK_SECTOR_SIZE = 512,
+Block constant: BIOS_BLK_DISK (0x40) in lib/bios/bios.mw.
+Device constants in lib/bios/devices.mw: DISK_SECTOR_SIZE = 512,
 DISK_STATUS_*. See `help bios` for the ecall register contract and standard
 error codes.
 

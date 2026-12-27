@@ -1,7 +1,7 @@
 oafs-api ("Oasis Filesystem", lib/oafs RISC-V Library API)
 ==========================================================
 
-Library: oasis32_oafs (lib/oafs/, public header lib/oafs/include/oafs.h).
+Library: oasis32_oafs (lib/oafs/, public header lib/oafs.mw).
 Write-through: every mutating call flushes modified sectors synchronously
 before returning (no unmount or close call is required). Callers own
 BIOS_DISK_INIT and hot-swap recovery (`help bios-disk`).
@@ -46,7 +46,7 @@ Aliasing rules (multiple readers OR single writer):
 
   Constant            Value  Meaning
   ------------------  -----  ------------------------------------------------
-  ERR_OK                  0  Success (from bios_abi.h)
+  ERR_OK                  0  Success (from lib/bios/bios.mw)
   ERR_INVALID_ARG        -2  Bad pointer/align, filename/label, flags, whence
   ERR_IO                 -5  BIOS_DISK_READ or BIOS_DISK_WRITE failed
   ERR_NO_DEVICE          -6  No disk seated or disk not initialized
@@ -60,7 +60,7 @@ Aliasing rules (multiple readers OR single writer):
   OAFS_ERR_READ_ONLY    -23  Mutating call on volume with READONLY flag set
 
 
-3. VOLUME AND DISK FUNCTIONS (oafs_disk.S)
+3. VOLUME AND DISK FUNCTIONS (lib/oafs.mw)
 ------------------------------------------
 
 Handles marked (out) take uninitialized storage initialized on ERR_OK.
@@ -98,7 +98,7 @@ oafs_disk_stat_space
             a2 = unchained_blocks, a3 = free_list_blocks
 
 
-4. FILE STREAM FUNCTIONS (oafs_file.S)
+4. FILE STREAM FUNCTIONS (lib/oafs.mw)
 --------------------------------------
 
 oafs_file_open_root
@@ -144,7 +144,7 @@ oafs_file_truncate
   Notes:    Truncates file at file->cursor and frees any trailing blocks.
 
 
-5. DIRECTORY FUNCTIONS (oafs_dir.S)
+5. DIRECTORY FUNCTIONS (lib/oafs.mw)
 -----------------------------------
 
 Iteration (tombstones skipped automatically):
@@ -186,7 +186,7 @@ oafs_dir_set_type
   Outputs:  a0 = ERR_OK or < 0
 
 
-6. DEBUG LOGGING (oafs_log.S)
+6. DEBUG LOGGING (lib/oafs.mw)
 -----------------------------
 
 oafs_set_log_level

@@ -72,7 +72,7 @@ the `"ITBC"` bytecode blob:
   PC-relative (`auipc` + `addi`) and is never relaxed to `zero`-relative.
 - Never place absolute symbol addresses (`.word sym`) in `.rodata`/`.data`;
   use PC-relative loads or base-relative offsets (`.word sym - _imod_base`).
-- Keep `.bss` and `.got` empty (enforced by `imod.ld.S` and `verify_imod.py`).
+- Keep `.bss` and `.got` empty (enforced by `verify_imod.py`).
 - Hardware and OS services are invoked directly via `ecall` (`help bios`,
   `help dos-abi`).
 

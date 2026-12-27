@@ -1,7 +1,7 @@
 glob-api ("wildcard globbing", lib/glob RISC-V Library API)
 ===========================================================
 
-Library: oasis32_glob (lib/glob/, public header lib/glob/include/glob.h).
+Library: oasis32_glob (lib/glob/, public header lib/glob/).
 Depends strictly on public libraries (`oasis32_oafs`, `oasis32_path`,
 `oasis32_strings`) with zero `.data` or `.bss`. Calling convention: RISC-V
 ILP32 (`a0`-`a3` inputs, `a0` primary status, secondary outputs in `a1`-`a3`
@@ -38,7 +38,7 @@ or move yielded entries between `glob_next` calls without invalidating the
 iterator.
 
 
-3. PURE MATCHING FUNCTIONS (glob_match.S)
+3. PURE MATCHING FUNCTIONS (glob_match.mw)
 -----------------------------------------
 
 glob_has_wildcard
@@ -53,7 +53,7 @@ glob_match
             zero recursion). Returns 0 if either pointer is NULL.
 
 
-4. OAFS PULL ITERATOR (glob_walk.S)
+4. OAFS PULL ITERATOR (glob_walk.mw)
 -----------------------------------
 
 glob_open

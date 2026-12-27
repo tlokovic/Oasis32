@@ -2,7 +2,7 @@ ITTY DOS MODULE (`imp "dos";`)
 ==============================
 
 Oasis32-specific module for cooperative DOS shell and UI integration over
-the resident DOS ABI (`help dos-abi`, `lib/dos/include/dos_abi.h`). Not
+the resident DOS ABI (`help dos-abi`, `lib/dos/dos.mw`). Not
 available on the Python host interpreter.
 
 Console output (`DOS_CONSOLE_PUTS`) is provided by `std.print`, and current

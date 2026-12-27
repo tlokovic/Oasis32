@@ -1,7 +1,7 @@
 draw-api ("2D drawing", lib/draw RISC-V Library API)
 ====================================================
 
-Library: oasis32_draw (lib/draw/, public header lib/draw/include/draw.h).
+Library: oasis32_draw (lib/draw/, public header lib/draw.mw).
 Pure RV32IMAC user-space static library with zero BIOS/DOS dependencies and
 zero `.data`/`.bss`. Each routine lives in its own `.text.<name>` section so
 `--gc-sections` strips unused primitives. Calling convention: RISC-V ILP32
@@ -49,7 +49,7 @@ rendering or unit tests.
   combine the pattern with existing pixels using `ctx->blend` (`OPAQUE`,
   `OR`, or `XOR`), replicating the 8-bit row byte across 32-bit interior
   words (`pat * 0x01010101`).
-  Convenience CP437 constants in `draw.h`:
+  Convenience CP437 constants in `lib/draw.mw`:
     DRAW_GLYPH_BLACK    (0x00)   DRAW_GLYPH_WHITE    (0xDB)
     DRAW_GLYPH_DITHER25 (0xB0)   DRAW_GLYPH_DITHER50 (0xB1)
     DRAW_GLYPH_DITHER75 (0xB2)

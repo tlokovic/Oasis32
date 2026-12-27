@@ -1,7 +1,7 @@
 BIOS-TIME (BIOS Monotonic Timer Services, 0x50-0x5F)
 ====================================================
 
-Block constant: BIOS_BLK_TIME (0x50) in include/abi/bios_abi.h.
+Block constant: BIOS_BLK_TIME (0x50) in lib/bios/bios.mw.
 See `help bios` for the ecall register contract.
 
 Oasis32 maintains a free-running 64-bit monotonic 1 MHz (1 us resolution)

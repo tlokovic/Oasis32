@@ -1,7 +1,7 @@
 oaxf-api ("Oasis Transfer", lib/oaxf RISC-V Library API)
 ========================================================
 
-Library: oasis32_oaxf (lib/oaxf/, public header lib/oaxf/include/oaxf.h).
+Library: oasis32_oaxf (lib/oaxf/, public header lib/oaxf.mw).
 Layered on BIOS_SERIAL_TRY_READ, BIOS_SERIAL_WRITE, and BIOS_TIME_US.
 State: zero library-owned global/.bss state; callers supply a 16-byte
 oaxf_session context. Calling convention: RISC-V ILP32 (a0-a2 inputs,
@@ -40,7 +40,7 @@ oaxf_session Layout (OAXF_SESSION_SIZE = 16 B, 4-byte aligned, opaque):
 
   Constant            Value  Meaning
   ------------------  -----  ------------------------------------------------
-  ERR_OK                  0  Success (from bios_abi.h)
+  ERR_OK                  0  Success (from lib/bios/bios.mw)
   ERR_INVALID_ARG        -2  NULL/unaligned sess, NULL buf, bad len, or wrong
                              session direction/state
   ERR_EMPTY              -3  No byte available yet (oaxf_recv_try_begin)

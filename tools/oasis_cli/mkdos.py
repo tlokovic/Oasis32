@@ -10,6 +10,7 @@ DOS kernel (`dos_kernel.obt`, LBA 0..super_lba-1) with a freshly generated
 read-only OasisFS v1 install volume, and writes `dos.obt`.
 
 Mirrors the future native Oasis32 `mkdos.oex` (`SELF_HOST_DOS`).
+Reference: docs/helpfiles/dos.txt, docs/helpfiles/oafs-format.txt
 """
 
 from __future__ import annotations
@@ -17,27 +18,169 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import glob as glob_mod
-import os
 import shlex
 import struct
 import sys
 from pathlib import Path
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_CMAKE_DIR = str(_REPO_ROOT / "cmake")
-if _CMAKE_DIR not in sys.path:
-    sys.path.insert(0, _CMAKE_DIR)
+SECTOR_SIZE = 512
+BOOT_HEADER_MAGIC = 0x3233414F  # "OA32" (little-endian)
+BOOT_HEADER_SIZE = 32
 
-from pack_boot_bundle import (  # noqa: E402
-    BOOT_HEADER_MAGIC,
-    BOOT_HEADER_SIZE,
-    SECTOR_SIZE,
-    DirNode,
-    assign_lbas,
-    build_superblock,
-    emit_node_sectors,
-    split_abs_path,
-)
+OAFS_MAGIC = 0x5346414F  # "OAFS" (little-endian)
+OAFS_VERSION = 1
+OAFS_SUPER_FLAG_READONLY = 1 << 0
+OAFS_BLOCK_DATA_SIZE = 496
+OAFS_ENTRY_SIZE = 64
+OAFS_NAME_MAX_LEN = 47
+OAFS_LABEL_MAX_LEN = 31
+OAFS_FLAG_USED = 1 << 0
+OAFS_FLAG_DIR = 1 << 1
+
+
+class DirNode:
+    def __init__(self, name: str):
+        self.name = name
+        self.children: dict[str, "DirNode | FileNode"] = {}
+        self.head_lba: int = 0
+        self.block_count: int = 0
+
+    def ensure_dir(self, parts: list[str]) -> "DirNode":
+        cur = self
+        for part in parts:
+            validate_name(part)
+            if part in cur.children:
+                child = cur.children[part]
+                if not isinstance(child, DirNode):
+                    raise ValueError(f"path conflict: '{part}' is already a file")
+                cur = child
+            else:
+                node = DirNode(part)
+                cur.children[part] = node
+                cur = node
+        return cur
+
+    def add_file(self, parts: list[str], data: bytes) -> None:
+        if not parts:
+            raise ValueError("file path cannot be '/'")
+        parent = self.ensure_dir(parts[:-1])
+        leaf = parts[-1]
+        validate_name(leaf)
+        if leaf in parent.children:
+            raise ValueError(f"duplicate entry '{'/'.join(parts)}'")
+        parent.children[leaf] = FileNode(leaf, data)
+
+
+class FileNode:
+    def __init__(self, name: str, data: bytes):
+        self.name = name
+        self.data = data
+        self.head_lba: int = 0
+        self.block_count: int = 0
+
+
+def validate_name(name: str) -> None:
+    raw = name.encode("ascii")
+    if not (1 <= len(raw) <= OAFS_NAME_MAX_LEN):
+        raise ValueError(f"invalid OAFS filename length: {name!r}")
+    for b in raw:
+        if b < 0x20 or b > 0x7E or b == 0x2F:
+            raise ValueError(f"invalid OAFS filename character in {name!r}")
+
+
+def split_abs_path(path: str) -> list[str]:
+    if not path.startswith("/"):
+        raise ValueError(f"manifest path must be absolute (start with '/'): {path!r}")
+    parts = [p for p in path.split("/") if p]
+    for p in parts:
+        if p in (".", ".."):
+            raise ValueError(
+                f"manifest path must be normalized (no '.' or '..'): {path!r}"
+            )
+    return parts
+
+
+def blocks_needed(byte_len: int) -> int:
+    if byte_len == 0:
+        return 1
+    return (byte_len + OAFS_BLOCK_DATA_SIZE - 1) // OAFS_BLOCK_DATA_SIZE
+
+
+def assign_lbas(node: DirNode | FileNode, next_lba: int) -> int:
+    if isinstance(node, DirNode):
+        stream_len = len(node.children) * OAFS_ENTRY_SIZE
+        cnt = blocks_needed(stream_len)
+        node.head_lba = next_lba
+        node.block_count = cnt
+        next_lba += cnt
+        for name in sorted(node.children.keys()):
+            next_lba = assign_lbas(node.children[name], next_lba)
+        return next_lba
+    cnt = blocks_needed(len(node.data))
+    node.head_lba = next_lba
+    node.block_count = cnt
+    return next_lba + cnt
+
+
+def pack_chain(head_lba: int, payload: bytes) -> list[bytes]:
+    cnt = blocks_needed(len(payload))
+    tail_lba = head_lba + cnt - 1
+    sectors: list[bytes] = []
+    for i in range(cnt):
+        prev_lba = tail_lba if i == 0 else (head_lba + i - 1)
+        next_lba = 0 if i == cnt - 1 else (head_lba + i + 1)
+        file_offset = i * OAFS_BLOCK_DATA_SIZE
+        chunk = payload[file_offset : file_offset + OAFS_BLOCK_DATA_SIZE]
+        hdr = struct.pack("<IIII", prev_lba, next_lba, file_offset, len(chunk))
+        sec = hdr + chunk + bytes(OAFS_BLOCK_DATA_SIZE - len(chunk))
+        assert len(sec) == SECTOR_SIZE
+        sectors.append(sec)
+    return sectors
+
+
+def emit_node_sectors(node: DirNode | FileNode, out_sectors: list[bytes]) -> None:
+    if isinstance(node, DirNode):
+        entries = bytearray()
+        for name in sorted(node.children.keys()):
+            child = node.children[name]
+            flags = OAFS_FLAG_USED | (OAFS_FLAG_DIR if isinstance(child, DirNode) else 0)
+            name_bytes = name.encode("ascii")
+            entry = (
+                struct.pack("<IIII", flags, child.head_lba, 0, 0)
+                + name_bytes
+                + bytes(48 - len(name_bytes))
+            )
+            assert len(entry) == OAFS_ENTRY_SIZE
+            entries.extend(entry)
+        out_sectors.extend(pack_chain(node.head_lba, bytes(entries)))
+        for name in sorted(node.children.keys()):
+            emit_node_sectors(node.children[name], out_sectors)
+    else:
+        out_sectors.extend(pack_chain(node.head_lba, node.data))
+
+
+def build_superblock(
+    sector_count: int,
+    root_dir_lba: int,
+    first_unchained_lba: int,
+    label: str,
+) -> bytes:
+    lbl_bytes = label.encode("ascii")
+    if len(lbl_bytes) > OAFS_LABEL_MAX_LEN:
+        raise ValueError(f"volume label too long (max {OAFS_LABEL_MAX_LEN}): {label!r}")
+    hdr = struct.pack(
+        "<IIIIIII",
+        OAFS_MAGIC,
+        OAFS_VERSION,
+        OAFS_SUPER_FLAG_READONLY,
+        sector_count,
+        root_dir_lba,
+        0,  # free_list_lba
+        first_unchained_lba,
+    )
+    sb = hdr + lbl_bytes + bytes(32 - len(lbl_bytes)) + bytes(452)
+    assert len(sb) == SECTOR_SIZE
+    return sb
 
 
 def _find_root(start_dir: Path) -> Path | None:

@@ -8,11 +8,9 @@
 #   - oasis32_add_midway_boot(<base_name> <entry.mw> [KERNEL_ONLY] [DEPENDS ...])
 #       -> target `<base_name>-obt` (or `<base_name>_kernel_only-obt`
 #          when `KERNEL_ONLY` is set, emitting `<base_name>_kernel.obt`
-#          so `oasis32_add_install_bundle` can wrap it)
+#          for `tools/oasis_cli/mkdos.py` to bundle)
 #   - oasis32_add_midway_bios(<target_name> <entry.mw> [DEPENDS ...])
 #       -> target `<target_name>` emitting `<target_name>.bin` and `<target_name>.uf2`
-# When `midway` is absent, all helpers are graceful no-ops so gas/ld builds
-# continue working unchanged.
 # =============================================================================
 
 include_guard(GLOBAL)
@@ -24,18 +22,17 @@ set(OASIS32_MIDWAY_OPT "size" CACHE STRING
     "Midway Plus optimization level (size or basic)")
 
 set(_OASIS32_MW_PLUS "${MIDWAY_DIR}/python/mwc.py")
-if (EXISTS "${_OASIS32_MW_PLUS}")
-    set(OASIS32_HAS_MIDWAY TRUE)
-    file(GLOB _OASIS32_MW_COMPILER_SRCS CONFIGURE_DEPENDS
-        "${MIDWAY_DIR}/python/*.py"
-        "${MIDWAY_DIR}/python/midway_core/*.py"
-        "${MIDWAY_DIR}/python/midway_plus/*.py"
-    )
-    if (NOT Python3_EXECUTABLE)
-        find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    endif()
-else()
-    set(OASIS32_HAS_MIDWAY FALSE)
+if (NOT EXISTS "${_OASIS32_MW_PLUS}")
+    message(FATAL_ERROR "Midway Plus compiler not found at ${_OASIS32_MW_PLUS}")
+endif()
+set(OASIS32_HAS_MIDWAY TRUE)
+file(GLOB _OASIS32_MW_COMPILER_SRCS CONFIGURE_DEPENDS
+    "${MIDWAY_DIR}/python/*.py"
+    "${MIDWAY_DIR}/python/midway_core/*.py"
+    "${MIDWAY_DIR}/python/midway_plus/*.py"
+)
+if (NOT Python3_EXECUTABLE)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
 endif()
 
 set(_OASIS32_MW_ABI_FILES

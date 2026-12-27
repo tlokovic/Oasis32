@@ -42,12 +42,12 @@ Stack, Pointer, and Concurrency Rules:
 Except for the four services noted below, every BIOS service returns a signed
 32-bit integer in a0:
 - a0 >= 0: success. Secondary outputs in a1-a5 are valid only when a0 >= 0.
-- a0 < 0: error or non-blocking status (ERR_* in include/abi/bios_abi.h).
+- a0 < 0: error or non-blocking status (ERR_* in lib/bios/bios.mw).
   When a0 < 0, a1-a5 are unspecified.
 
 Callers can test success or failure with a single branch (bltz a0 / bgez a0).
 
-Standard Error Codes (include/abi/bios_abi.h):
+Standard Error Codes (lib/bios/bios.mw):
 
   Constant         Value  Meaning and Typical Causes
   ---------------  -----  ---------------------------------------------------
@@ -131,7 +131,7 @@ available. Always exit an OS handler via ret, never a privileged return.
 5. QUICK REFERENCE CARD (ABI 0.1.0)
 -----------------------------------
 
-Mode: NB = Non-Blocking, B = Blocking. All constants in include/abi/bios_abi.h.
+Mode: NB = Non-Blocking, B = Blocking. All constants in lib/bios/bios.mw.
 
   a7    Service                        Inputs -> Outputs (Mode)
   ----  -----------------------------  --------------------------------------

@@ -2,13 +2,13 @@ textbuf-api ("text buffer", lib/textbuf RISC-V Library API)
 ===========================================================
 
 Library: oasis32_textbuf (lib/textbuf/, public header
-lib/textbuf/include/textbuf.h). Zero global state (`.data`/`.bss`), zero
+lib/textbuf/textbuf.mw). Zero global state (`.data`/`.bss`), zero
 `malloc`, and zero BIOS/OS dependencies. Calling convention: RISC-V ILP32
 (`a0`-`a4` inputs, `a0` primary status/result, secondary output in `a1`
 where noted; `s0`-`s11`/`sp`/`gp`/`tp` preserved).
 
 Error codes reuse `ERR_OK` (0), `ERR_INVALID_ARG` (-2), and `ERR_IO` (-5)
-from `abi/bios_abi.h` (see `help bios`), plus:
+from `lib/bios/bios.mw` (see `help bios`), plus:
   TBUF_ERR_NO_SPACE  (-16)   Text buffer capacity exceeded
   TBUF_UNDO_EMPTY    (1)     No complete batch available on Undo or Redo
 

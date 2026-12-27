@@ -1,7 +1,7 @@
 rand-api ("PRNG", lib/rand RISC-V Library API)
 ==============================================
 
-Library: oasis32_rand (lib/rand/, public header lib/rand/include/rand.h).
+Library: oasis32_rand (lib/rand/, public header lib/rand.mw).
 Pure RV32IMAC user-space static library with zero BIOS/DOS dependencies and
 zero `.data`/`.bss`. Each routine lives in its own `.text.<name>` section so
 `--gc-sections` strips unused functions. Calling convention: RISC-V ILP32

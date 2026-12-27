@@ -42,9 +42,9 @@ Top-Level Address Map:
   Public Video RAM  0x2007_2000-0x2007_FFFF   57,344    0x0000_E000  R/W/X
   Reserved (High)   0x2008_0000-0xFFFF_FFFF  --         --           None
 
-BIOS-defined memory-map constants are defined in include/abi/memory_map.h;
+BIOS-defined memory-map constants are defined in lib/bios/bios.mw;
 DOS-specific constants (such as DOS_EXE_RAM_BASE) are defined in
-lib/dos/include/dos_abi.h. Programs should reference these constants rather
+lib/dos/dos.mw. Programs should reference these constants rather
 than hardcoding raw addresses.
 
 
@@ -65,7 +65,7 @@ for standalone programs or an operating system.
 
 Standalone Program Layout:
 
-Programs linked with include/ld/boot_image.ld.S organize User SRAM from low
+Standard boot images (`lib/bios/oa32.mw`) organize User SRAM from low
 to high addresses, with the stack growing downward from the top:
 
   0x2007_2000  -- USER_STACK_TOP (= VIDEO_RAM_BASE) --
@@ -165,7 +165,7 @@ is divided with no interior padding into seven fixed buffers scanned out at
   SPRITE_OAM  0x2007_E3C0-0x2007_E43F       128  0x0000_0080   64 B
   SPRITE_PAT  0x2007_E440-0x2007_FFFF     7,104  0x0000_1BC0   64 B
 
-Roles and Symbolic Constants (include/abi/memory_map.h):
+Roles and Symbolic Constants (lib/bios/bios.mw):
 
 - FRAMEBUF (VIDEO_FRAMEBUF_BASE/END/SIZE):
   640x480 1 bpp bitmap framebuffer (80 bytes per scanline).
@@ -204,42 +204,10 @@ Access Rules and Concurrency:
 See `help video` for complete layout and programming details for each buffer.
 
 
-4. LINKING AGAINST THE MEMORY MAP
----------------------------------
-
-Public headers under include/abi/ contain only #define integer expressions
-and C-style comments (no GAS .equ directives, C types, or U/UL suffixes), so
-the same headers can be #include'd by both RISC-V .S files and preprocessed
-.ld.S linker script templates.
-
-The standard linker script include/ld/boot_image.ld.S links standalone boot
-images at USER_RAM_BASE (0x2000_0000) and synthesizes the 32-byte boot header
-in a .boot_header section at USER_RAM_BASE - 32 (0x1FFF_FFE0). Startup code
-should live in .section .text.entry, "ax" with a .global _start label. The
-.bss section is marked NOLOAD, so _start must zero [__bss_start, __bss_end)
-before reading uninitialized globals (see `help boot-format`).
-
-Exported Linker Symbols (boot_image.ld.S):
-
-  Symbol           Value / Alignment             Purpose
-  ---------------  ----------------------------  ---------------------------
-  __payload_start  USER_RAM_BASE (0x2000_0000)   Start of loaded payload.
-  __payload_end    End of .data (4-byte align)   Exclusive end of payload.
-  __payload_size   __payload_end -               Loaded payload byte length.
-                   __payload_start
-  __bss_start      Start of .bss (4-byte align)  Start of .bss to zero.
-  __bss_end        End of .bss (4-byte align)    End of .bss / heap base.
-  __stack_top      USER_STACK_TOP (0x2007_2000)  Initial 16-byte aligned sp.
-
-Programs with specialized layouts may use a custom linker script as long as
-they respect User SRAM bounds and the boot header format
-(`help boot-format`).
-
-
-5. MIDWAY UNIFIED `memmap` LAYOUT PATTERN
+4. MIDWAY UNIFIED `memmap` LAYOUT PATTERN
 -----------------------------------------
 
-Midway programs replace linker scripts with a single virtual `memmap` scope
+Midway programs declare memory layout in a single virtual `memmap` scope
 that acts as both the memory-map diagram and the single source of truth for
 emitted bytes and compile-time bounds checks.
 

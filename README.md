@@ -26,7 +26,7 @@ Oasis32 comes with a complete [on-system ASCII reference manual](docs/helpfiles/
 * **`OasisFS` & `Oasis32 DOS`:** Custom hierarchical filesystem (`lib/oafs`) paired with a split-pane resident DOS shell (`dos/`), file/disk utilities, fullscreen text editor (`ed`), live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
 * **Fullscreen Text Editor (`ed`):** Interactive 80×60 editor (`dos/tools/ed`, [`help ed`](docs/helpfiles/ed.txt)), featuring selection, copy/cut/paste, text search, batched multiple undo/redo, command bar with history, and `--readonly` mode (which also powers `help`).
 * **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`tools/oasis_term.py`](docs/OasisTerm.md)) with auto-reconnect, one-click CMake **Build & Send**, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so standalone `tools/oaxf_send.py` invocations coexist seamlessly with an open terminal.
-* **Built-In Automated Testing:** On-device two-tier test suite ([`boot_images/test_suite`](boot_images/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS` integration tests, plus host-side Python unit tests for `oaxf_core` and `oasis_term`.
+* **Built-In Automated Testing:** On-device three-tier test suite ([`boot_images/test_suite`](boot_images/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS`/DOS integration tests, plus host-side Python unit tests and RV32 simulator suites (`python3 tools/run_all_tests.py`).
 
 ## Video Capabilities
 
@@ -43,32 +43,30 @@ A second Hazard3 core acts as a dedicated video coprocessor driving a 640×480 @
 For components and details on the physical build, see [`docs/internal/Hardware.md`](docs/internal/Hardware.md).
 
 ### Host-Side Software
-Currently all Oasis32 programs (and the BIOS itself) are cross-assembled from a modern host. You will need:
+All Oasis32 programs, libraries, DOS, and the BIOS are assembled by the in-repo **Midway** (`midway/`) RISC-V assembler/compiler with zero external compiler or Pico SDK dependencies. You will need:
 
-* **RISC-V 32-bit GCC Toolchain** (`riscv32-pico-elf-gcc` or `riscv32-unknown-elf-gcc`, plus `objcopy` and `objdump`; Hazard3 RP2350 support is required to build the BIOS)
-* **CMake** (3.20+) and **Ninja**
-* **`picotool`** (for converting `oasis32_bios.elf` into a flashable `.uf2` image)
-* **Python 3** (with stdlib `tkinter`; used by build/packaging scripts in `cmake/` and the desktop serial console `tools/oasis_term.py`)
+* **Python 3** (3.10+, with stdlib `tkinter`; runs the Midway compiler `midway/python/mwc.py`, packaging/UF2 tools, test runners, and desktop serial console `tools/oasis_term.py`)
+* **CMake** (3.20+) and **Ninja** *(for incremental builds and IDE / `oasis_term.py` **Build & Send** discovery)*
 * **`pyserial`** (required for `tools/oasis_term.py` and `tools/oaxf_*.py`; install with `pip install pyserial`)
 * **`tkinterdnd2`** *(optional)* — enables drag-and-drop file sending in `tools/oasis_term.py` (install with `pip install tkinterdnd2`; right-click **Send file...** works without it)
 
-The easiest way to get the compiler, CMake, Ninja, and `picotool` is to install the **Raspberry Pi Pico extension** in VS Code or Antigravity IDE—it installs those tools automatically under `~/.pico-sdk/`, where `cmake/riscv32_toolchain.cmake` and `cmake/oasis32.cmake` pick them up automatically. Because Oasis32 is baremetal RISC-V assembly, it does not actually link to the Pico SDK libraries, it just uses the toolchain.
-
 ## Project Structure
 
-The repository is organized around subsystem `public/` vs. `private/` boundaries (enforced by `-I` include paths). Legacy `gas`/`ld` implementations coexist under `bios/legacy*`, `dos/legacy*`, and `lib/*/src` until retired:
+The repository is organized around subsystem `public/` vs. `private/` boundaries, with `lib/` mirroring Oasis32's on-device `/dos/lib/` library tree 1-to-1:
 
 ```text
 Oasis32/
 ├── apps/                   # Standalone DOS-hosted applications (golfpaint)
-├── bios/                   # Flash-resident BIOS (public/ ABI, private/ impl, legacy/)
+├── bios/                   # Flash-resident BIOS (`private/` implementation)
 ├── boot_images/            # Standalone bootable images (demos, test_suite)
-├── cmake/                  # Host-side CMake build helpers & Python image/packaging utilities
+├── cmake/                  # Host-side CMake Midway helpers & build utilities
 ├── docs/                   # Public ASCII helpfiles/, host guides, and internal/ hardware docs
-├── dos/                    # Oasis32 DOS (public/ ABI, private/ kernel, tools/, legacy*/)
+├── dos/                    # Oasis32 DOS (`private/` kernel, `tools/`, `dos.manifest`)
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
-├── lib/                    # OS-agnostic reusable RISC-V libraries & test harness
-└── tools/                  # Host-side desktop serial console (`oasis_term.py`), OAXF tools & tests
+├── itty/                   # Itty scripting language (Python reference + Oasis32 VM/compiler)
+├── lib/                    # Reusable Midway RISC-V libraries, BIOS/DOS ABIs & test harness
+├── midway/                 # In-repo RV32IMAC_Zifencei assembler (Midway Core & Midway Plus)
+└── tools/                  # Host serial console (`oasis_term.py`), OAXF/OAFS/CLI tools & tests
 ```
 
 ## Documentation

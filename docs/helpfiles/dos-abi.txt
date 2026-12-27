@@ -4,8 +4,8 @@ OASIS32 DOS ABI AND EXECUTABLE RUNTIME
 Oasis32 DOS exposes resident OS syscalls via the BIOS ecall extension hook
 (a7 >= 0x0100; `help bios`) and loads returning user programs in the
 executable format (`help exe-format`, magic "OAEX"). Public constants live in
-lib/dos/include/dos_abi.h, and the executable linker script template is
-lib/dos/ld/dos_exe.ld.S.
+lib/dos/dos.mw, and the executable packaging template (`oaex_v1_file`) is in
+lib/dos/oaex.mw.
 
 
 1. ENTRY AND EXIT CONTRACT

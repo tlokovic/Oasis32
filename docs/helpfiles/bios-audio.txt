@@ -1,8 +1,8 @@
 BIOS-AUDIO (BIOS Piezo Audio Services, 0x60-0x6F)
 =================================================
 
-Block constant: BIOS_BLK_AUDIO (0x60) in include/abi/bios_abi.h.
-Device constants in include/abi/devices.h:
+Block constant: BIOS_BLK_AUDIO (0x60) in lib/bios/bios.mw.
+Device constants in lib/bios/devices.mw:
   AUDIO_FREQ_OFF = 0, AUDIO_FREQ_MIN = 16, AUDIO_FREQ_MAX = 20000.
 
 Oasis32 includes a single-channel piezo buzzer driven by a 50%-duty-cycle

@@ -150,7 +150,7 @@ volume and verifying that CWD still exists, falling back to "/" if not).
 5. STANDARD /tmp CONVENTIONS (/tmp/cmdqueue, /tmp/error, /tmp/clipboard)
 ------------------------------------------------------------------------
 
-- /tmp/cmdqueue (DOS_CMDQUEUE_PATH in lib/dos/include/dos_abi.h): Any DOS
+- /tmp/cmdqueue (DOS_CMDQUEUE_PATH in lib/dos/dos.mw): Any DOS
   executable can chain follow-up commands by prepending '\n'-terminated
   command lines (<= 127 chars each) here (use `dos_cmdq_prepend` in
   `dos_util`):
@@ -171,11 +171,11 @@ volume and verifying that CWD still exists, falling back to "/" if not).
     scripts compose cleanly. On failure, CWD remains in the failing directory.
   * Safety: stale /tmp/cmdqueue files are cleared on boot/mount, and pressing
     Esc between queued steps aborts and clears the queue.
-- /tmp/error (DOS_ERROR_LOG_PATH in lib/dos/include/dos_abi.h): Compilers and
+- /tmp/error (DOS_ERROR_LOG_PATH in lib/dos/dos.mw): Compilers and
   programs can write their most recent diagnostic or backtrace here. Any line
   ending with `at <file>:<line>` can be opened directly in `ed` via the `er`
   error browser (`help er`).
-- /tmp/clipboard (DOS_CLIPBOARD_PATH in lib/dos/include/dos_abi.h): Shared
+- /tmp/clipboard (DOS_CLIPBOARD_PATH in lib/dos/dos.mw): Shared
   raw-byte clipboard file used by `ed` (`c`, `x`, `v`) for cross-file cut and
   paste and directly accessible by any DOS tool or program.
 

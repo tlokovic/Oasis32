@@ -2,7 +2,7 @@ ITTY KEYCODES MODULE (`imp key "keycodes";`)
 ============================================
 
 Oasis32-specific, compile-time-only constant module exporting all keycode
-constants from `include/abi/keycodes.h` (0 B runtime RAM overhead). Not
+constants from `lib/bios/keycodes.mw` (0 B runtime RAM overhead). Not
 available on the Python host interpreter.
 
 Because constants resolve directly to integer literals at compile time,

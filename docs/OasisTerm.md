@@ -21,7 +21,7 @@ python tools/oasis_term.py [--port COM3] [--baud N] [--proxy-port 15668]
 | Option | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
 | `--port` | `OASIS32_PORT` | Auto-detect | Serial device override. When omitted, auto-detects a single Silicon Labs CP2102N USB-to-UART bridge (VID `0x10C4`, PID `0xEA60`). |
-| `--baud` | — | `921600` (`BIOS_SERIAL_BAUD`) | Serial baud rate (read from `include/abi/bios_abi.h`). Framing is fixed at 8N1, no flow control. |
+| `--baud` | — | `921600` (`SERIAL_BAUD`) | Serial baud rate (read from `lib/bios/bios.mw`). Framing is fixed at 8N1, no flow control. |
 | `--proxy-port` | `OASIS32_PROXY_PORT` | `15668` | Loopback TCP port (`127.0.0.1`) for `oaxf_send.py` delegation. Set to `0` to disable the proxy. |
 
 ## Connection & Auto-Reconnect
@@ -79,7 +79,7 @@ The bottom status bar displays:
 
 When launched inside the Oasis32 repository (and optional sibling `itty/oasis32`), `oasis_term.py` passively watches CMake File API (`codemodel-v2`) replies and populates the left-hand **Build Targets** panel with two groups:
 
-- **`Build & Send (N)`:** Every target whose resolved output is a sendable Oasis32 image (`.oasis32-boot` or `.oasis32-exe`, excluding `*_kernel.oasis32-boot` intermediates). Clicking a target builds it via `cmake --build` and, on success, transmits the resolved output file directly over `oasis_term.py`'s open serial connection (if disconnected or busy, the build still completes and a notice is logged).
+- **`Build & Send (N)`:** Every target whose resolved output is a sendable Oasis32 image (`.obt` or `.oex`, excluding `*_kernel.obt` intermediates). Clicking a target builds it via `cmake --build` and, on success, transmits the resolved output file directly over `oasis_term.py`'s open serial connection (if disconnected or busy, the build still completes and a notice is logged).
 - **`All Targets (N)`:** Every configured CMake target (build only).
 
 ### Standalone `oaxf_send.py` Coexistence (TCP Proxy)

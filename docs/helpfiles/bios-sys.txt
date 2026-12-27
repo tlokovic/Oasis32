@@ -1,7 +1,7 @@
 BIOS-SYS (BIOS System Control Services, 0x00-0x0F)
 ==================================================
 
-Block constant: BIOS_BLK_SYS (0x00) in include/abi/bios_abi.h.
+Block constant: BIOS_BLK_SYS (0x00) in lib/bios/bios.mw.
 See `help bios` for the ecall register contract and standard error codes.
 
 

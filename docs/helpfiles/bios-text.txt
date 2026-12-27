@@ -1,8 +1,8 @@
 BIOS-TEXT (BIOS Text Console Services, 0x80-0x8F)
 =================================================
 
-Block constant: BIOS_BLK_TEXT (0x80) in include/abi/bios_abi.h.
-Device constants in include/abi/devices.h:
+Block constant: BIOS_BLK_TEXT (0x80) in lib/bios/bios.mw.
+Device constants in lib/bios/devices.mw:
   VIDEO_TEXT_COLS = 80, VIDEO_TEXT_ROWS = 60,
   TEXT_ATTR_NORMAL = 0x00, TEXT_ATTR_REVERSE = 0x01.
 

@@ -116,10 +116,10 @@ class PackCoreTests(unittest.TestCase):
                 self.assertEqual(f.read(), bytes(range(256)) * 300)
 
             # Self-extracting mode
-            stub = os.path.join(tmp, "unpack.oasis32-exe")
+            stub = os.path.join(tmp, "unpack.oex")
             with open(stub, "wb") as f:
                 f.write(_make_fake_oaex())
-            sfx = os.path.join(tmp, "installer.oasis32-exe")
+            sfx = os.path.join(tmp, "installer.oex")
             rc = oasis32_pack.main(["-x", stub, src, sfx])
             self.assertEqual(rc, 0)
 

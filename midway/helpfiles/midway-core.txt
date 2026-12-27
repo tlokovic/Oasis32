@@ -639,7 +639,7 @@ identical output (`help midway-plus`). Normative error codes referenced as
         @inst oaex_v1_file(app, main::entry)
     }
 
-    @output "hello.oasis32-exe" exe_file
+    @output "hello.oex" exe_file
 
 SEE ALSO
 --------

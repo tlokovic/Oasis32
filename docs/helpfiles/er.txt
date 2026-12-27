@@ -41,7 +41,7 @@ CONTROLS
 ERROR LOG FORMAT (`/tmp/error`)
 -------------------------------
 Programs that record diagnostics for `er` should write plain text lines to
-`/tmp/error` (`DOS_ERROR_LOG_PATH` in `lib/dos/include/dos_abi.h`). Any line
+`/tmp/error` (`DOS_ERROR_LOG_PATH` in `lib/dos/dos.mw`). Any line
 ending with `at <file>:<line>` is navigable by pressing Enter:
 
   - `at` must appear at the start of the line or after a space or tab,

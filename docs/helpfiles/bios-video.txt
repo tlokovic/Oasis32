@@ -1,7 +1,7 @@
 BIOS-VIDEO (BIOS Video Services, 0x20-0x2F)
 ===========================================
 
-Block constant: BIOS_BLK_VIDEO (0x20) in include/abi/bios_abi.h.
+Block constant: BIOS_BLK_VIDEO (0x20) in lib/bios/bios.mw.
 See `help video` for the display architecture, Public Video RAM layout, and
 60 Hz tear-free pacing patterns.
 

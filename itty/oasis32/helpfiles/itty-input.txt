@@ -2,7 +2,7 @@ ITTY INPUT MODULE (`imp "input";`)
 ==================================
 
 Oasis32-specific, zero-allocation keyboard and mouse module over
-`BIOS_BLK_INPUT` (`help bios-input`, `include/abi/devices.h`). Not available
+`BIOS_BLK_INPUT` (`help bios-input`, `lib/bios/devices.mw`). Not available
 on the Python host interpreter.
 
 Functions that return structured events populate caller-owned `map` or `vec`
