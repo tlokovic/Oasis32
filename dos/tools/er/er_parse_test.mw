@@ -8,9 +8,9 @@
 // Mirrors all test cases from `disks/dos/install/er/er_parse_test.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-str  @import "strings/strings.mw"
-th   @import "test_harness/test_harness.mw"
+bios @import "//lib/bios/bios.mw"
+str  @import "//lib/strings.mw"
+th   @import "//lib/test_harness/test_harness.mw"
 erp  @import "./er_parse.mw"
 
 bss @at ? @align 4 {

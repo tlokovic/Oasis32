@@ -60,7 +60,7 @@ Prerequisite for `REORGANIZE_REPO_AROUND_MIDWAY` and `OASIS32_NATIVE_MIDWAY`: ma
 
 Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic repository layout (`bios/`, `dos/`, `lib/`, `boot_images/`, `apps/`, `midway/`, `itty/`, `docs/internal/`):
 
-- [ ] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate Oasis32 + `itty/oasis32` to strict `@import` paths + `ROOT`:**
+- [x] **Mirror `/dos/lib/` in `Oasis32/lib/` & migrate Oasis32 + `itty/oasis32` to strict `@import` paths + `ROOT`:**
   - Add `ROOT` tag file at repo root and move `bios/public/*` -> `lib/bios/*` and `dos/public/*` -> `lib/dos/*` so `Oasis32/lib/` is a 1-to-1 mirror of on-device `/dos/lib/` (single `MIDWAY_PATH` root on host, zero path remapping when packaging).
   - Flatten single-file libraries directly under `lib/` (`draw.mw`, `font.mw`, `heap.mw`, `oafs.mw`, `oaxf.mw`, `pack.mw`, `path.mw`, `rand.mw`, `stack.mw`, `strings.mw`, keeping `*_test.mw` alongside them in the repo); keep multi-file libraries in subdirectories (`lib/bios/`, `lib/dos/`, `lib/glob/`, `lib/textbuf/`, `lib/test_harness/`).
   - Adopt the strict import conventions across `Oasis32` and `itty/oasis32`:

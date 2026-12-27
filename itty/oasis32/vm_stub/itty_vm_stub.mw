@@ -13,10 +13,10 @@
 // open OasisFS and best-effort write `/tmp/error`.
 // ============================================================================
 
-dos      @import "dos.mw"
-oaex     @import "oaex.mw"
-oafs_lib @import "oafs/oafs.mw"
-str_lib  @import "strings/strings.mw"
+dos      @import "dos/dos.mw"
+oaex     @import "dos/oaex.mw"
+oafs_lib @import "oafs.mw"
+str_lib  @import "strings.mw"
 
 hdr_vm   @import "../core/include/itty_vm.mw"
 @use hdr_vm::*

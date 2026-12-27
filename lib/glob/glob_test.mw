@@ -13,8 +13,8 @@
 //      backtracking
 // ============================================================================
 
-th   @import "test_harness/test_harness.mw"
-glob @import "glob/glob_match.mw"
+th   @import "../test_harness/test_harness.mw"
+glob @import "./glob_match.mw"
 
 code @at ? @align 4 {
     // High-bit byte vectors (0x80..0xFF) to verify unsigned byte comparisons

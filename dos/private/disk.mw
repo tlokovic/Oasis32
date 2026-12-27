@@ -16,17 +16,17 @@
 // Reference: docs/DOS.md §7, docs/Paths.md §6, docs/Filesystem.md §9
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-dos  @import "dos.mw"
-kc   @import "keycodes.mw"
+bios @import "//lib/bios/bios.mw"
+bsys @import "//lib/bios/bios_syscalls.mw"
+dev  @import "//lib/bios/devices.mw"
+dos  @import "//lib/dos/dos.mw"
+kc   @import "//lib/bios/keycodes.mw"
 defs @import "./dos_defs.mw"
 con  @import "./console.mw"
 ui   @import "./ui.mw"
-oafs @import "oafs/oafs.mw"
-path @import "path/path.mw"
-str  @import "strings/strings.mw"
+oafs @import "//lib/oafs.mw"
+path @import "//lib/path.mw"
+str  @import "//lib/strings.mw"
 du   @import "./dos_kernel_util.mw"
 
 bss @at ? @align 4 {

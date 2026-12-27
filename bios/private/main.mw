@@ -23,10 +23,10 @@
 // Flash-resident BIOS strings are printed via a local BIOS_TEXT_PUTC loop.
 // ============================================================================
 
-bios       @import "bios.mw"
-bsys       @import "bios_syscalls.mw"
-dev        @import "devices.mw"
-keys       @import "keycodes.mw"
+bios       @import "//lib/bios/bios.mw"
+bsys       @import "//lib/bios/bios_syscalls.mw"
+dev        @import "//lib/bios/devices.mw"
+keys       @import "//lib/bios/keycodes.mw"
 tune       @import "./startup_tune.mw"
 bg         @import "./boot_menu_background.mw"
 bootloader @import "./bootloader.mw"

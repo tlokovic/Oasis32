@@ -30,8 +30,8 @@
 //     §5.3 (Launching Core 1), §12.6.10 (DMA), §12.11.7 (HSTX)
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
 regs @import "./rp2350_regs.mw"
 pins @import "./oasis32_pins.mw"
 cfg  @import "./bios_config.mw"

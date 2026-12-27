@@ -26,11 +26,11 @@ err @import "./itty_err.mw"
 @use err::itty_err_name
 parse @import "./itty_parse.mw"
 @use parse::comp_parse_module
-path_lib @import "path/path.mw"
+path_lib @import "path.mw"
 @use path_lib::PATH_SEP
 @use path_lib::PATH_BUF_SIZE
 @use path_lib::path_resolve
-str_lib @import "strings/strings.mw"
+str_lib @import "strings.mw"
 @use str_lib::str_len
 @use str_lib::str_eq
 @use str_lib::str_copy

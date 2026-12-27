@@ -7,10 +7,10 @@
 // Mirrors `disks/dos/install/ed/ed_ui.h` and `ed_ui.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
-keys @import "keycodes.mw"
-str  @import "strings/strings.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
+keys @import "//lib/bios/keycodes.mw"
+str  @import "//lib/strings.mw"
 cfg  @import "./ed_config.mw"
 
 @const ED_UI_COLS            = 80

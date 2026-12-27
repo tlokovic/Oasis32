@@ -9,18 +9,18 @@
 // Reference: disks/golfpaint/README.md
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-dos  @import "dos.mw"
-dsys @import "dos_syscalls.mw"
-key  @import "keycodes.mw"
-oaex @import "oaex.mw"
+bios @import "bios/bios.mw"
+bsys @import "bios/bios_syscalls.mw"
+dev  @import "bios/devices.mw"
+dos  @import "dos/dos.mw"
+dsys @import "dos/dos_syscalls.mw"
+key  @import "bios/keycodes.mw"
+oaex @import "dos/oaex.mw"
 
-draw @import "draw/draw.mw"
-oafs @import "oafs/oafs.mw"
-path @import "path/path.mw"
-str  @import "strings/strings.mw"
+draw @import "draw.mw"
+oafs @import "oafs.mw"
+path @import "path.mw"
+str  @import "strings.mw"
 
 sfr  @import "./sprite_fb_repulsion.mw"
 bp   @import "./ball_physics.mw"

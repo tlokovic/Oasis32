@@ -7,7 +7,7 @@
 // Reference: docs/helpfiles/gfp-format.txt
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "bios/bios.mw"
 
 // ----------------------------------------------------------------------------
 // On-Disk Header Constants (40 bytes = 0x28)

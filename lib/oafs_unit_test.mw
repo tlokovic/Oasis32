@@ -12,8 +12,8 @@
 //     (bit 2, bit 31, combined with DIR), and unterminated `name[47] != 0`.
 // ============================================================================
 
-th   @import "test_harness/test_harness.mw"
-oafs @import "oafs/oafs.mw"
+th   @import "./test_harness/test_harness.mw"
+oafs @import "./oafs.mw"
 
 bss @at ? @align 4 {
     oafs_ut_entry {

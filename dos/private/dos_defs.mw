@@ -12,8 +12,8 @@
 // Reference: docs/helpfiles/dos.txt, docs/helpfiles/dos-abi.txt
 // ============================================================================
 
-dev  @import "devices.mw"
-dos  @import "dos.mw"
+dev  @import "//lib/bios/devices.mw"
+dos  @import "//lib/dos/dos.mw"
 
 // ----------------------------------------------------------------------------
 // Oasis32 DOS Version (packed 24-bit: (major << 16) | (minor << 8) | patch)

@@ -8,11 +8,11 @@
 // Returns 0 on all-pass, 1 on any failure.
 // ============================================================================
 
-dos        @import "dos.mw"
-oaex       @import "oaex.mw"
-str_lib    @import "strings/strings.mw"
-path_lib   @import "path/path.mw"
-oafs_lib   @import "oafs/oafs.mw"
+dos        @import "dos/dos.mw"
+oaex       @import "dos/oaex.mw"
+str_lib    @import "strings.mw"
+path_lib   @import "path.mw"
+oafs_lib   @import "oafs.mw"
 glob_m     @import "glob/glob_match.mw"
 glob_w     @import "glob/glob_walk.mw"
 th         @import "test_harness/test_harness.mw"

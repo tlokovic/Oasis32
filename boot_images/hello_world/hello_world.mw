@@ -3,8 +3,8 @@
 // ============================================================================
 // Coexists with `hello_world.S`. Strictly uses public BIOS ABI (`bios.mw`, `oa32.mw`).
 
-bios @import "bios.mw"
-oa32 @import "oa32.mw"
+bios @import "bios/bios.mw"
+oa32 @import "bios/oa32.mw"
 
 @const HELLO_COL = 2
 @const HELLO_ROW = 2

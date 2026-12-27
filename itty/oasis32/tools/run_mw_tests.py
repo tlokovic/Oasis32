@@ -63,8 +63,8 @@ SUITES: tuple[SuiteSpec, ...] = (
         test_file="ittytest/itty_compile_test.mw",
         entry="test_itty_compile_unit",
         oasis_deps=(
-            "strings/strings.mw",
-            "path/path.mw",
+            "strings.mw",
+            "path.mw",
         ),
         itty_deps=(
             "core/src/itty_err.mw",
@@ -80,8 +80,8 @@ SUITES: tuple[SuiteSpec, ...] = (
         test_file="ittytest/itty_vm_test.mw",
         entry="test_itty_vm_unit",
         oasis_deps=(
-            "strings/strings.mw",
-            "path/path.mw",
+            "strings.mw",
+            "path.mw",
         ),
         itty_deps=(
             "core/src/itty_err.mw",
@@ -103,7 +103,7 @@ SUITES: tuple[SuiteSpec, ...] = (
         name="itty_imod",
         test_file="ittytest/itty_imod_test.mw",
         entry="test_itty_imod_unit",
-        oasis_deps=("strings/strings.mw",),
+        oasis_deps=("strings.mw",),
         itty_deps=(
             "core/src/itty_err.mw",
             "core/src/itty_arith.mw",
@@ -192,41 +192,33 @@ def run_suite(
 ) -> tuple[bool, str, str]:
     """Compile and execute one (suite, opt_mode) pair."""
     wrapper_src = _generate_wrapper(suite, itty_oasis_root)
-    search_dirs = [
-        oasis_root / "bios" / "public",
-        oasis_root / "dos" / "public",
-        oasis_root / "lib",
-        itty_oasis_root / "core" / "include",
-        itty_oasis_root / "core" / "src",
-    ]
 
     with tempfile.TemporaryDirectory(prefix=f"mw_itty_{suite.name}_") as tmp:
         tmp_dir = Path(tmp)
         try:
             for imod_rel in suite.pre_imods:
+                from midway_core.paths import default_out_dir
                 imod_src = (itty_oasis_root / imod_rel).resolve()
-                icomp = PlusCompiler(search_dirs=search_dirs, opt_mode=opt_mode)
+                icomp = PlusCompiler(opt_mode=opt_mode)
                 icore_src = icomp.compile_to_core(imod_src)
                 icore_path = tmp_dir / f"{imod_src.stem}.core.mw"
                 icore_path.write_bytes(icore_src.encode("cp437"))
-                iasm = Assembler(search_dirs=[tmp_dir, *search_dirs], out_dir=tmp_dir)
+                iasm = Assembler(out_dir=default_out_dir(imod_src.parent))
                 iouts, _ = iasm.assemble(icore_path)
                 for out_path, data in iouts.items():
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
                     out_path.write_bytes(data)
 
             entry_path = tmp_dir / f"{suite.name}_host.mw"
             entry_path.write_bytes(wrapper_src.encode("cp437"))
 
-            compiler = PlusCompiler(search_dirs=[tmp_dir, *search_dirs], opt_mode=opt_mode)
+            compiler = PlusCompiler(opt_mode=opt_mode)
             core_src = compiler.compile_to_core(entry_path)
 
             core_path = tmp_dir / f"{suite.name}_host.core.mw"
             core_path.write_bytes(core_src.encode("cp437"))
 
-            asm = Assembler(
-                search_dirs=[tmp_dir, *search_dirs],
-                out_dir=tmp_dir,
-            )
+            asm = Assembler(out_dir=tmp_dir)
             outputs, _ = asm.assemble(core_path)
         except MidwayError as exc:
             return False, f"[FAIL] {suite.name} (--opt {opt_mode}): compile error", exc.format()

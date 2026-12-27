@@ -17,7 +17,7 @@
 // Reference: lib/strings/include/strings.h, lib/strings/src/strings.S
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "./bios/bios.mw"
 
 // ----------------------------------------------------------------------------
 // String-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)

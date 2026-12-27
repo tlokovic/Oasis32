@@ -11,9 +11,9 @@
 //     versions, non-zero reserved bytes, and 16-byte buffer canaries.
 // ============================================================================
 
-bios @import "bios.mw"
-th   @import "test_harness/test_harness.mw"
-font @import "font/font.mw"
+bios @import "./bios/bios.mw"
+th   @import "./test_harness/test_harness.mw"
+font @import "./font.mw"
 
 @const FONT_TEST_BUF_SIZE = font::FONT_FILE_SIZE + 4
 

@@ -16,9 +16,9 @@
 //   7. 16-byte buffer canaries around slab, read_buf, and oracle
 // ============================================================================
 
-bios @import "bios.mw"
-th   @import "test_harness/test_harness.mw"
-gb   @import "textbuf/gapbuf.mw"
+bios @import "../bios/bios.mw"
+th   @import "../test_harness/test_harness.mw"
+gb   @import "./gapbuf.mw"
 
 @const GB_TEST_CAP   = 64
 @const GB_FUZZ_ITERS = 250

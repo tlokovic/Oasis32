@@ -19,11 +19,11 @@
 //            docs/helpfiles/glob-api.txt
 // ============================================================================
 
-bios       @import "bios.mw"
-oafs       @import "oafs/oafs.mw"
-path       @import "path/path.mw"
-str        @import "strings/strings.mw"
-glob_match @import "glob/glob_match.mw"
+bios       @import "../bios/bios.mw"
+oafs       @import "../oafs.mw"
+path       @import "../path.mw"
+str        @import "../strings.mw"
+glob_match @import "./glob_match.mw"
 
 // ----------------------------------------------------------------------------
 // Internal Context State Flags (`GlobCtx.flags`)

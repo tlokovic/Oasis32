@@ -13,8 +13,8 @@
 //   setjmp/longjmp unwinding on `test_fail`.
 // ============================================================================
 
-bios @import "bios.mw"
-dos  @import "dos.mw"
+bios @import "bios/bios.mw"
+dos  @import "dos/dos.mw"
 th   @import "test_harness/test_harness.mw"
 
 bss @at ? @align 4 {

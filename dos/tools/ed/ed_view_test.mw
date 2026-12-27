@@ -8,10 +8,10 @@
 // Mirrors all test cases from `disks/dos/install/ed/ed_view_test.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
-tbuf @import "textbuf/textbuf.mw"
-th   @import "test_harness/test_harness.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
+tbuf @import "//lib/textbuf/textbuf.mw"
+th   @import "//lib/test_harness/test_harness.mw"
 ev   @import "./ed_view.mw"
 
 @const ED_UT_TEXT_CAP = 256

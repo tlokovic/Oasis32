@@ -8,11 +8,11 @@
 // Mirrors all test cases from `disks/dos/install/ed/ed_ui_test.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
-keys @import "keycodes.mw"
-str  @import "strings/strings.mw"
-th   @import "test_harness/test_harness.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
+keys @import "//lib/bios/keycodes.mw"
+str  @import "//lib/strings.mw"
+th   @import "//lib/test_harness/test_harness.mw"
 cfg  @import "./ed_config.mw"
 eu   @import "./ed_ui.mw"
 

@@ -2,11 +2,11 @@
 // Oasis32 Public DOS Utility Library (`dos_util.mw`) — Tier 1 Pure Unit Tests
 // ============================================================================
 
-bios @import "bios.mw"
-oafs @import "oafs/oafs.mw"
-path @import "path/path.mw"
-glob @import "glob/glob_match.mw"
-th   @import "test_harness/test_harness.mw"
+bios @import "../bios/bios.mw"
+oafs @import "../oafs.mw"
+path @import "../path.mw"
+glob @import "../glob/glob_match.mw"
+th   @import "../test_harness/test_harness.mw"
 du   @import "./dos_util.mw"
 
 bss @at ? @align 4 {

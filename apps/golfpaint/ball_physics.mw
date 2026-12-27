@@ -15,7 +15,7 @@
 // Reference: disks/golfpaint/README.md §5
 // ============================================================================
 
-draw @import "draw/draw.mw"
+draw @import "draw.mw"
 sfr  @import "./sprite_fb_repulsion.mw"
 
 // ----------------------------------------------------------------------------

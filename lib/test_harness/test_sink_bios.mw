@@ -7,8 +7,8 @@
 //   - `fail_exit`: lights Red LED and halts forever
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
+bios @import "../bios/bios.mw"
+dev  @import "../bios/devices.mw"
 
 code @at ? @align 4 {
     puts:

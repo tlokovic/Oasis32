@@ -223,6 +223,26 @@ if (OASIS32_HAS_MIDWAY)
         unpack-oasis32-exe
     )
 
+    set(_DOS_MW_INSTALL_DIRS
+        ${_DOS_INSTALL_DIRS}
+        /dos/lib
+        /dos/lib/bios
+        /dos/lib/dos
+        /dos/lib/glob
+        /dos/lib/textbuf
+    )
+    set(_DOS_MW_INSTALL_TEXT_FILES
+        ${_DOS_INSTALL_TEXT_FILES}
+    )
+    file(GLOB_RECURSE _DOS_LIB_MW_FILES CONFIGURE_DEPENDS "${OASIS32_ROOT}/lib/*.mw")
+    foreach(_lib_mw IN LISTS _DOS_LIB_MW_FILES)
+        file(RELATIVE_PATH _lib_rel "${OASIS32_ROOT}/lib" "${_lib_mw}")
+        if (_lib_rel MATCHES "^test_harness/" OR _lib_rel MATCHES "_test\\.mw$")
+            continue()
+        endif()
+        list(APPEND _DOS_MW_INSTALL_TEXT_FILES "/dos/lib/${_lib_rel}|${_lib_mw}")
+    endforeach()
+
     oasis32_add_midway_boot(dos
         private/dos_main.mw
         KERNEL_ONLY
@@ -233,9 +253,9 @@ if (OASIS32_HAS_MIDWAY)
         SUPER_LBA 128
         MAX_END_LBA 65536
         LABEL "DOS_INSTALL"
-        DIRS ${_DOS_INSTALL_DIRS}
+        DIRS ${_DOS_MW_INSTALL_DIRS}
         FILES ${_DOS_INSTALL_FILES}
-        TEXT_FILES ${_DOS_INSTALL_TEXT_FILES}
+        TEXT_FILES ${_DOS_MW_INSTALL_TEXT_FILES}
         GLOB_TEXT_FILES ${_DOS_INSTALL_GLOB_TEXT_FILES}
         DEPENDS ${_DOS_INSTALL_DEPENDS}
     )

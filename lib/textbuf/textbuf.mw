@@ -14,9 +14,9 @@
 // Reference: lib/textbuf/include/textbuf.h, lib/textbuf/src/textbuf.S
 // ============================================================================
 
-bios   @import "bios.mw"
-gapbuf @import "textbuf/gapbuf.mw"
-opring @import "textbuf/opring.mw"
+bios   @import "../bios/bios.mw"
+gapbuf @import "./gapbuf.mw"
+opring @import "./opring.mw"
 
 // ----------------------------------------------------------------------------
 // Status / Error Codes

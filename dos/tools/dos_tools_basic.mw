@@ -16,14 +16,14 @@
 // Reference: lib/dos/include/dos_tools.h, docs/helpfiles/{ls,cat,mkdir,rmdir,touch}.txt
 // ============================================================================
 
-bios       @import "bios.mw"
-dev        @import "devices.mw"
-oafs       @import "oafs/oafs.mw"
-path       @import "path/path.mw"
-str        @import "strings/strings.mw"
-glob_match @import "glob/glob_match.mw"
-glob_walk  @import "glob/glob_walk.mw"
-dos_util   @import "dos_util.mw"
+bios       @import "//lib/bios/bios.mw"
+dev        @import "//lib/bios/devices.mw"
+oafs       @import "//lib/oafs.mw"
+path       @import "//lib/path.mw"
+str        @import "//lib/strings.mw"
+glob_match @import "//lib/glob/glob_match.mw"
+glob_walk  @import "//lib/glob/glob_walk.mw"
+dos_util   @import "//lib/dos/dos_util.mw"
 
 // ----------------------------------------------------------------------------
 // Internal Constants for `dos_tool_cat`

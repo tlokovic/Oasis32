@@ -14,7 +14,7 @@
 // Reference: rp2350-datasheet.pdf §12.1.8 (UART0), pp. 883-895
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "//lib/bios/bios.mw"
 regs @import "./rp2350_regs.mw"
 pins @import "./oasis32_pins.mw"
 cfg  @import "./bios_config.mw"

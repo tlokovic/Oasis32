@@ -11,9 +11,9 @@
 // Reference: docs/helpfiles/cls.txt, docs/helpfiles/dos-abi.txt
 // ============================================================================
 
-dos  @import "dos.mw"
-dsys @import "dos_syscalls.mw"
-oaex @import "oaex.mw"
+dos  @import "//lib/dos/dos.mw"
+dsys @import "//lib/dos/dos_syscalls.mw"
+oaex @import "//lib/dos/oaex.mw"
 
 main @at ? @align 4 {
     @fn entry(argc: u32, argv: **u8) -> i32 {

@@ -25,9 +25,9 @@
 //   9. Guarded buffer canary checks
 // ============================================================================
 
-bios @import "bios.mw"
-th   @import "test_harness/test_harness.mw"
-opr  @import "textbuf/opring.mw"
+bios @import "../bios/bios.mw"
+th   @import "../test_harness/test_harness.mw"
+opr  @import "./opring.mw"
 
 @const OR_TEST_CAP = 48
 @const OR_BIG_CAP  = 300

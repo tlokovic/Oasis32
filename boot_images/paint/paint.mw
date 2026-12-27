@@ -5,9 +5,9 @@
 // Coexists with `paint_demo.S`.
 // ============================================================================
 
-bios  @import "bios.mw"
-bsys  @import "bios_syscalls.mw"
-oa32  @import "oa32.mw"
+bios  @import "bios/bios.mw"
+bsys  @import "bios/bios_syscalls.mw"
+oa32  @import "bios/oa32.mw"
 paint @import "./paint_core.mw"
 
 main @at ? @align 4 {

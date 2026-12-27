@@ -127,6 +127,7 @@ itty_add_imod(_legacy_test_imod
 )
 itty_add_midway_imod(test_imod
     ittytest/test_imod.mw
+    OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/ittytest"
 )
 
 set_source_files_properties(ittytest/itty_imod_test.S PROPERTIES
@@ -156,8 +157,7 @@ target_link_libraries(_legacy_ittytest-oasis32-exe PRIVATE
 # Midway test runner (embeds test_imod.imod via @incbin)
 oasis32_add_midway_executable(ittytest
     ittytest/ittytest.mw
-    INCLUDE_DIRS "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/test_imod.imod"
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/ittytest/test_imod.imod"
 )
 if (TARGET ittytest-oasis32-exe)
     add_dependencies(ittytest-oasis32-exe test_imod-imod)

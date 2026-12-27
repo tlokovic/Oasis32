@@ -9,10 +9,10 @@
 // `keycodes.mw`).
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-key  @import "keycodes.mw"
+bios @import "bios/bios.mw"
+bsys @import "bios/bios_syscalls.mw"
+dev  @import "bios/devices.mw"
+key  @import "bios/keycodes.mw"
 
 @const BRUSH_COUNT          = 8
 @const BRUSH_DEFAULT        = 3                 // Middle-sized 7x7 brush

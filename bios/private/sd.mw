@@ -18,8 +18,8 @@
 //   - rp2350-datasheet.pdf §12.3.5 (PL022 SPI0, p. 958)
 // ============================================================================
 
-bios   @import "bios.mw"
-dev    @import "devices.mw"
+bios   @import "//lib/bios/bios.mw"
+dev    @import "//lib/bios/devices.mw"
 regs   @import "./rp2350_regs.mw"
 pins   @import "./oasis32_pins.mw"
 cfg    @import "./bios_config.mw"

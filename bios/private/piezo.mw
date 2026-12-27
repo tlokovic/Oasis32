@@ -12,8 +12,8 @@
 //   - rp2350-datasheet.pdf §9.11.1 (IO_BANK0), §9.11.3 (PADS_BANK0)
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
 regs @import "./rp2350_regs.mw"
 pins @import "./oasis32_pins.mw"
 cfg  @import "./bios_config.mw"

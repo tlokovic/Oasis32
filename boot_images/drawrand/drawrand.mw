@@ -13,14 +13,14 @@
 // Coexists with `drawrand.S`. Strictly uses public BIOS/lib ABIs.
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-key  @import "keycodes.mw"
-oa32 @import "oa32.mw"
+bios @import "bios/bios.mw"
+bsys @import "bios/bios_syscalls.mw"
+dev  @import "bios/devices.mw"
+key  @import "bios/keycodes.mw"
+oa32 @import "bios/oa32.mw"
 
-draw @import "draw/draw.mw"
-rand @import "rand/rand.mw"
+draw @import "draw.mw"
+rand @import "rand.mw"
 
 @const DRAWRAND_SLOW_DELAY_US = 250000
 

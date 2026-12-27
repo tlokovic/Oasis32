@@ -11,11 +11,11 @@
 // `OAEX` header, and writes the standalone DOS executable to OasisFS.
 // ============================================================================
 
-dos        @import "dos.mw"
-oaex       @import "oaex.mw"
-oafs_lib   @import "oafs/oafs.mw"
-path_lib   @import "path/path.mw"
-str_lib    @import "strings/strings.mw"
+dos        @import "dos/dos.mw"
+oaex       @import "dos/oaex.mw"
+oafs_lib   @import "oafs.mw"
+path_lib   @import "path.mw"
+str_lib    @import "strings.mw"
 
 hdr_comp   @import "../core/include/itty_comp.mw"
 @use hdr_comp::*

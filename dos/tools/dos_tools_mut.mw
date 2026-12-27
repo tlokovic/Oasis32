@@ -15,13 +15,13 @@
 //            docs/helpfiles/rm.txt, docs/helpfiles/cp.txt, docs/helpfiles/mv.txt
 // ============================================================================
 
-bios       @import "bios.mw"
-oafs       @import "oafs/oafs.mw"
-path       @import "path/path.mw"
-str        @import "strings/strings.mw"
-glob_match @import "glob/glob_match.mw"
-glob_walk  @import "glob/glob_walk.mw"
-dos_util   @import "dos_util.mw"
+bios       @import "//lib/bios/bios.mw"
+oafs       @import "//lib/oafs.mw"
+path       @import "//lib/path.mw"
+str        @import "//lib/strings.mw"
+glob_match @import "//lib/glob/glob_match.mw"
+glob_walk  @import "//lib/glob/glob_walk.mw"
+dos_util   @import "//lib/dos/dos_util.mw"
 
 // ----------------------------------------------------------------------------
 // Recursion Limits & Internal Status Sentinels

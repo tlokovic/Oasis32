@@ -18,11 +18,11 @@
 // Coexists with `video_disable.S`. Strictly uses public BIOS ABI.
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-key  @import "keycodes.mw"
-oa32 @import "oa32.mw"
+bios @import "bios/bios.mw"
+bsys @import "bios/bios_syscalls.mw"
+dev  @import "bios/devices.mw"
+key  @import "bios/keycodes.mw"
+oa32 @import "bios/oa32.mw"
 
 main @at ? @align 4 {
     // ------------------------------------------------------------------------

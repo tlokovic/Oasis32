@@ -99,10 +99,10 @@ endfunction()
 # Midway PIC `.imod` Native Extension Module Build Helper
 # =============================================================================
 # Usage:
-#   itty_add_midway_imod(<name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
+#   itty_add_midway_imod(<name> <entry.mw> [OUT_DIR <dir>] [DEPENDS ...])
 #
 # Produces:
-#   - Target `<name>-imod` emitting `${CMAKE_CURRENT_BINARY_DIR}/<name>.imod`
+#   - Target `<name>-imod` emitting `<out_dir>/<name>.imod`
 #     and verifying the `"IMOD"` header & alignment via `verify_imod.py --raw`.
 # =============================================================================
 function(itty_add_midway_imod NAME ENTRY_MW)
@@ -110,25 +110,19 @@ function(itty_add_midway_imod NAME ENTRY_MW)
         return()
     endif()
 
-    cmake_parse_arguments(MW "" "" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+    cmake_parse_arguments(MW "" "OUT_DIR" "DEPENDS" ${ARGN})
 
     get_filename_component(_entry_abs "${ENTRY_MW}" ABSOLUTE
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     set(_imod_name   "${NAME}.imod")
-    set(_out_imod    "${CMAKE_CURRENT_BINARY_DIR}/${_imod_name}")
+    if (MW_OUT_DIR)
+        set(_out_dir "${MW_OUT_DIR}")
+    else()
+        set(_out_dir "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
+    set(_out_imod    "${_out_dir}/${_imod_name}")
     set(_out_dep     "${_out_imod}.d")
     set(_target_name "${NAME}-imod")
-
-    set(_inc_flags
-        -I "${OASIS32_ROOT}/bios/public"
-        -I "${OASIS32_ROOT}/dos/public"
-        -I "${OASIS32_ROOT}/lib"
-    )
-    foreach(_dir IN LISTS MW_INCLUDE_DIRS)
-        get_filename_component(_dir_abs "${_dir}" ABSOLUTE
-            BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-        list(APPEND _inc_flags -I "${_dir_abs}")
-    endforeach()
 
     set(_extra_deps "")
     foreach(_d IN LISTS MW_DEPENDS)
@@ -140,9 +134,8 @@ function(itty_add_midway_imod NAME ENTRY_MW)
     add_custom_command(
         OUTPUT "${_out_imod}"
         COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
-            ${_inc_flags}
             --opt "${OASIS32_MIDWAY_OPT}"
-            --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
+            --out-dir "${_out_dir}"
             --depfile "${_out_dep}"
             --depfile-target "${_out_imod}"
             "${_entry_abs}"

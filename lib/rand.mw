@@ -17,7 +17,7 @@
 //   +0x0C  s[3]
 //
 // Usage:
-//   rand @import "rand/rand.mw"
+//   rand @import "./rand.mw"
 //   ... inside an anchored scope: `@place rand::code`
 //   ... call `rand::seed`, `rand::next_u32`, `rand::range`
 //

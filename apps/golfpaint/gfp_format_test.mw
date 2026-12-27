@@ -5,7 +5,7 @@
 // host `tools/run_mw_tests.py` (`rv32_sim.py`) and `disks/test_suite/mw_test_suite.mw`.
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "bios/bios.mw"
 gfp  @import "./gfp_format.mw"
 th   @import "test_harness/test_harness.mw"
 

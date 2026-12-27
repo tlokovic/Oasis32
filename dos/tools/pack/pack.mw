@@ -13,17 +13,17 @@
 // Reference: docs/helpfiles/pack.txt, docs/helpfiles/pack-format.txt
 // ============================================================================
 
-bios       @import "bios.mw"
-dev        @import "devices.mw"
-dos        @import "dos.mw"
-dsys       @import "dos_syscalls.mw"
-oaex       @import "oaex.mw"
-oafs       @import "oafs/oafs.mw"
-pack       @import "pack/pack.mw"
-path       @import "path/path.mw"
-str        @import "strings/strings.mw"
-glob_match @import "glob/glob_match.mw"
-du         @import "dos_util.mw"
+bios       @import "//lib/bios/bios.mw"
+dev        @import "//lib/bios/devices.mw"
+dos        @import "//lib/dos/dos.mw"
+dsys       @import "//lib/dos/dos_syscalls.mw"
+oaex       @import "//lib/dos/oaex.mw"
+oafs       @import "//lib/oafs.mw"
+pack       @import "//lib/pack.mw"
+path       @import "//lib/path.mw"
+str        @import "//lib/strings.mw"
+glob_match @import "//lib/glob/glob_match.mw"
+du         @import "//lib/dos/dos_util.mw"
 
 @const PACK_MAX_DEPTH = 16
 

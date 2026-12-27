@@ -15,11 +15,11 @@
 // Coexists with `hardware_demo.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-key  @import "keycodes.mw"
-oa32 @import "oa32.mw"
+bios @import "bios/bios.mw"
+bsys @import "bios/bios_syscalls.mw"
+dev  @import "bios/devices.mw"
+key  @import "bios/keycodes.mw"
+oa32 @import "bios/oa32.mw"
 
 @const DEMO_LED_INTERVAL_US     = 1000000
 @const DEMO_PIEZO_PERIOD_US     = 10000000      // 100 ms @ 1 kHz every 10 s

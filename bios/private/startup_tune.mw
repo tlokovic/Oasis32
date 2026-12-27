@@ -9,8 +9,8 @@
 //   - play_startup_tune()
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
 
 @use bios::*
 @use dev::*

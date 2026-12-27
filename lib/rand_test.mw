@@ -17,8 +17,8 @@
 //   8. Pre- and post-buffer 16-byte canaries
 // ============================================================================
 
-th   @import "test_harness/test_harness.mw"
-rand @import "rand/rand.mw"
+th   @import "./test_harness/test_harness.mw"
+rand @import "./rand.mw"
 
 bss @at ? @align 4 {
     rng_test_st1 {

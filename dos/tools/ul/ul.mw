@@ -13,15 +13,15 @@
 // Reference: docs/helpfiles/ul.txt, docs/helpfiles/oaxf-api.txt
 // ============================================================================
 
-bios @import "bios.mw"
-dos  @import "dos.mw"
-dsys @import "dos_syscalls.mw"
-oaex @import "oaex.mw"
-oafs @import "oafs/oafs.mw"
-oaxf @import "oaxf/oaxf.mw"
-path @import "path/path.mw"
-str  @import "strings/strings.mw"
-du   @import "dos_util.mw"
+bios @import "//lib/bios/bios.mw"
+dos  @import "//lib/dos/dos.mw"
+dsys @import "//lib/dos/dos_syscalls.mw"
+oaex @import "//lib/dos/oaex.mw"
+oafs @import "//lib/oafs.mw"
+oaxf @import "//lib/oaxf.mw"
+path @import "//lib/path.mw"
+str  @import "//lib/strings.mw"
+du   @import "//lib/dos/dos_util.mw"
 
 main @at ? @align 4 {
     @fn print_u32(val: u32) {

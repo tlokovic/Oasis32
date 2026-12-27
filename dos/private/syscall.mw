@@ -24,17 +24,17 @@
 // Reference: docs/DOS.md §6 & §7.3
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dos  @import "dos.mw"
+bios @import "//lib/bios/bios.mw"
+bsys @import "//lib/bios/bios_syscalls.mw"
+dos  @import "//lib/dos/dos.mw"
 defs @import "./dos_defs.mw"
 con  @import "./console.mw"
 pr   @import "./prompt.mw"
 ui   @import "./ui.mw"
 dsk  @import "./disk.mw"
-oafs @import "oafs/oafs.mw"
-path @import "path/path.mw"
-str  @import "strings/strings.mw"
+oafs @import "//lib/oafs.mw"
+path @import "//lib/path.mw"
+str  @import "//lib/strings.mw"
 
 @const PUBLIC_RAM_END = bios::memmap::vram::end
 

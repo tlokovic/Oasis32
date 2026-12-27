@@ -21,7 +21,7 @@
 //   - internal/docs/ExecutionModel.md §3, §5
 // ============================================================================
 
-bios  @import "bios.mw"
+bios  @import "//lib/bios/bios.mw"
 regs  @import "./rp2350_regs.mw"
 ram   @import "./bios_ram.mw"
 sys   @import "./sys.mw"

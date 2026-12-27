@@ -21,7 +21,7 @@
 //     (caught by BIOS `trap_fault` on hardware or `rv32_sim` on host).
 //
 // Usage:
-//   stk @import "stack/stack.mw"
+//   stk @import "./stack.mw"
 //   ... in `app`: `@place stk::code`
 //   ... in `bss`: `@place stk::bss`
 //   ... at startup: `stk::set_bounds(memmap::stack::start, memmap::stack::end);`

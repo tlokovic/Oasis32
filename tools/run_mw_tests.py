@@ -33,7 +33,6 @@ class SuiteSpec:
     dep_bss: tuple[str, ...] = ()   # Subset of `deps` that also define a `bss` scope
     dep_extra_code: tuple[tuple[str, str], ...] = ()  # Extra `(dep_rel, scope)` placements
     has_bss: bool = True            # Whether `test_file` defines a `bss` scope
-    include_dirs: tuple[str, ...] = ()
     max_steps: int = 1_000_000
 
 
@@ -43,37 +42,36 @@ SUITES: tuple[SuiteSpec, ...] = (
         name="sd_csd",
         test_file="bios/private/sd_csd_test.mw",
         deps=("bios/private/sd_csd.mw",),
-        include_dirs=("bios/private",),
     ),
     SuiteSpec(
         name="rand",
-        test_file="lib/rand/rand_test.mw",
-        deps=("lib/rand/rand.mw",),
+        test_file="lib/rand_test.mw",
+        deps=("lib/rand.mw",),
     ),
     SuiteSpec(
         name="strings",
-        test_file="lib/strings/strings_test.mw",
-        deps=("lib/strings/strings.mw",),
+        test_file="lib/strings_test.mw",
+        deps=("lib/strings.mw",),
     ),
     SuiteSpec(
         name="path",
-        test_file="lib/path/path_test.mw",
-        deps=("lib/path/path.mw", "lib/strings/strings.mw"),
+        test_file="lib/path_test.mw",
+        deps=("lib/path.mw", "lib/strings.mw"),
     ),
     SuiteSpec(
         name="font",
-        test_file="lib/font/font_test.mw",
-        deps=("lib/font/font.mw",),
+        test_file="lib/font_test.mw",
+        deps=("lib/font.mw",),
     ),
     SuiteSpec(
         name="pack",
-        test_file="lib/pack/pack_test.mw",
-        deps=("lib/pack/pack.mw",),
+        test_file="lib/pack_test.mw",
+        deps=("lib/pack.mw",),
     ),
     SuiteSpec(
         name="draw",
-        test_file="lib/draw/draw_test.mw",
-        deps=("lib/draw/draw.mw",),
+        test_file="lib/draw_test.mw",
+        deps=("lib/draw.mw",),
         max_steps=5_000_000,
     ),
     SuiteSpec(
@@ -102,54 +100,51 @@ SUITES: tuple[SuiteSpec, ...] = (
     ),
     SuiteSpec(
         name="oafs",
-        test_file="lib/oafs/oafs_unit_test.mw",
-        deps=("lib/oafs/oafs.mw",),
-        dep_extra_code=(("lib/oafs/oafs.mw", "extra"),),
+        test_file="lib/oafs_unit_test.mw",
+        deps=("lib/oafs.mw",),
+        dep_extra_code=(("lib/oafs.mw", "extra"),),
     ),
     SuiteSpec(
         name="dos_util",
-        test_file="dos/public/dos_util_test.mw",
+        test_file="lib/dos/dos_util_test.mw",
         deps=(
-            "lib/strings/strings.mw",
-            "lib/path/path.mw",
+            "lib/strings.mw",
+            "lib/path.mw",
             "lib/glob/glob_match.mw",
-            "lib/oafs/oafs.mw",
-            "dos/public/dos_util.mw",
+            "lib/oafs.mw",
+            "lib/dos/dos_util.mw",
         ),
         dep_extra_code=(
-            ("lib/oafs/oafs.mw", "extra"),
-            ("dos/public/dos_util.mw", "core"),
+            ("lib/oafs.mw", "extra"),
+            ("lib/dos/dos_util.mw", "core"),
         ),
     ),
     SuiteSpec(
         name="dos_kernel_util",
         test_file="dos/private/dos_kernel_util_test.mw",
         deps=("dos/private/dos_kernel_util.mw",),
-        include_dirs=("dos/private",),
     ),
     SuiteSpec(
         name="stack",
-        test_file="lib/stack/stack_test.mw",
-        deps=("lib/stack/stack.mw",),
-        dep_bss=("lib/stack/stack.mw",),
+        test_file="lib/stack_test.mw",
+        deps=("lib/stack.mw",),
+        dep_bss=("lib/stack.mw",),
     ),
     SuiteSpec(
         name="heap",
-        test_file="lib/heap/heap_test.mw",
-        deps=("lib/stack/stack.mw", "lib/heap/heap.mw"),
-        dep_bss=("lib/stack/stack.mw", "lib/heap/heap.mw"),
+        test_file="lib/heap_test.mw",
+        deps=("lib/stack.mw", "lib/heap.mw"),
+        dep_bss=("lib/stack.mw", "lib/heap.mw"),
     ),
     SuiteSpec(
         name="er_parse",
         test_file="dos/tools/er/er_parse_test.mw",
-        deps=("lib/strings/strings.mw", "dos/tools/er/er_parse.mw"),
-        include_dirs=("dos/tools/er",),
+        deps=("lib/strings.mw", "dos/tools/er/er_parse.mw"),
     ),
     SuiteSpec(
         name="ed_state",
         test_file="dos/tools/ed/ed_state_test.mw",
         deps=("dos/tools/ed/ed_state.mw",),
-        include_dirs=("dos/tools/ed",),
     ),
     SuiteSpec(
         name="ed_view",
@@ -160,36 +155,31 @@ SUITES: tuple[SuiteSpec, ...] = (
             "lib/textbuf/textbuf.mw",
             "dos/tools/ed/ed_view.mw",
         ),
-        include_dirs=("dos/tools/ed",),
         max_steps=3_000_000,
     ),
     SuiteSpec(
         name="ed_ui",
         test_file="dos/tools/ed/ed_ui_test.mw",
-        deps=("lib/strings/strings.mw", "dos/tools/ed/ed_ui.mw"),
-        include_dirs=("dos/tools/ed",),
+        deps=("lib/strings.mw", "dos/tools/ed/ed_ui.mw"),
     ),
     SuiteSpec(
         name="gfp_format",
         test_file="apps/golfpaint/gfp_format_test.mw",
         deps=("apps/golfpaint/gfp_format.mw",),
-        include_dirs=("apps/golfpaint",),
     ),
     SuiteSpec(
         name="sprite_fb_repulsion",
         test_file="apps/golfpaint/sprite_fb_repulsion_test.mw",
         deps=("apps/golfpaint/sprite_fb_repulsion.mw",),
-        include_dirs=("apps/golfpaint",),
     ),
     SuiteSpec(
         name="ball_physics",
         test_file="apps/golfpaint/ball_physics_test.mw",
         deps=(
-            "lib/draw/draw.mw",
+            "lib/draw.mw",
             "apps/golfpaint/sprite_fb_repulsion.mw",
             "apps/golfpaint/ball_physics.mw",
         ),
-        include_dirs=("apps/golfpaint",),
         max_steps=5_000_000,
     ),
 )
@@ -263,12 +253,6 @@ def run_suite(
     Returns `(passed, summary_line, diagnostic_log)`.
     """
     wrapper_src = _generate_wrapper(suite, oasis_root)
-    search_dirs = [
-        oasis_root / "bios" / "public",
-        oasis_root / "dos" / "public",
-        oasis_root / "lib",
-        *(oasis_root / d for d in suite.include_dirs),
-    ]
 
     with tempfile.TemporaryDirectory(prefix=f"mw_host_{suite.name}_") as tmp:
         tmp_dir = Path(tmp)
@@ -276,16 +260,13 @@ def run_suite(
         entry_path.write_bytes(wrapper_src.encode("cp437"))
 
         try:
-            compiler = PlusCompiler(search_dirs=search_dirs, opt_mode=opt_mode)
+            compiler = PlusCompiler(opt_mode=opt_mode)
             core_src = compiler.compile_to_core(entry_path)
 
             core_path = tmp_dir / f"{suite.name}_host.core.mw"
             core_path.write_bytes(core_src.encode("cp437"))
 
-            asm = Assembler(
-                search_dirs=[tmp_dir, *search_dirs],
-                out_dir=tmp_dir,
-            )
+            asm = Assembler(out_dir=tmp_dir)
             outputs, _ = asm.assemble(core_path)
         except MidwayError as exc:
             return False, f"[FAIL] {suite.name} (--opt {opt_mode}): compile error", exc.format()

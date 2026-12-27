@@ -10,7 +10,7 @@
 // Reference: docs/helpfiles/dos-abi.txt, docs/helpfiles/exe-format.txt
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "../bios/bios.mw"
 
 // --- Public Memory Map (Transient Program Area for DOS Executables) ---
 // Hosted DOS executables load inside `dos::memmap::tpa` with downward-growing

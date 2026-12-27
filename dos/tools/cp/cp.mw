@@ -7,14 +7,14 @@
 // Reference: docs/helpfiles/cp.txt
 // ============================================================================
 
-dos        @import "dos.mw"
-oaex       @import "oaex.mw"
-str        @import "strings/strings.mw"
-path       @import "path/path.mw"
-oafs       @import "oafs/oafs.mw"
-glob_match @import "glob/glob_match.mw"
-glob_walk  @import "glob/glob_walk.mw"
-du         @import "dos_util.mw"
+dos        @import "//lib/dos/dos.mw"
+oaex       @import "//lib/dos/oaex.mw"
+str        @import "//lib/strings.mw"
+path       @import "//lib/path.mw"
+oafs       @import "//lib/oafs.mw"
+glob_match @import "//lib/glob/glob_match.mw"
+glob_walk  @import "//lib/glob/glob_walk.mw"
+du         @import "//lib/dos/dos_util.mw"
 tools      @import "../dos_tools_mut.mw"
 
 main @at ? @align 4 {

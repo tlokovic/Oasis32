@@ -10,9 +10,9 @@
 // `glob_shim`) so callers only `@place` the shims they actually use.
 // ============================================================================
 
-bios      @import "bios.mw"
-oafs_lib  @import "oafs/oafs.mw"
-path_lib  @import "path/path.mw"
+bios      @import "bios/bios.mw"
+oafs_lib  @import "oafs.mw"
+path_lib  @import "path.mw"
 glob_lib  @import "glob/glob_walk.mw"
 
 // ----------------------------------------------------------------------------

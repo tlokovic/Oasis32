@@ -17,7 +17,7 @@
 // Reference: lib/textbuf/include/gapbuf.h, lib/textbuf/src/gapbuf.S
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "../bios/bios.mw"
 
 // ----------------------------------------------------------------------------
 // Library-Specific Error Codes

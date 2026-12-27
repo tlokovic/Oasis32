@@ -20,9 +20,9 @@
 //  11. Automatic stk::check() guard invoked inside heap::alloc() / heap::free()
 // ============================================================================
 
-th   @import "test_harness/test_harness.mw"
-stk  @import "stack/stack.mw"
-heap @import "heap/heap.mw"
+th   @import "./test_harness/test_harness.mw"
+stk  @import "./stack.mw"
+heap @import "./heap.mw"
 
 @const ARENA_SIZE = 256
 

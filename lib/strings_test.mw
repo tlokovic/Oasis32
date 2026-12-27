@@ -15,9 +15,9 @@
 //        adjacent concatenation, nullable out params, bounds & errors)
 // ============================================================================
 
-bios @import "bios.mw"
-th   @import "test_harness/test_harness.mw"
-str  @import "strings/strings.mw"
+bios @import "./bios/bios.mw"
+th   @import "./test_harness/test_harness.mw"
+str  @import "./strings.mw"
 
 bss @at ? @align 4 {
     stest_buf {

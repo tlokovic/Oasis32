@@ -8,9 +8,9 @@
 // Mirrors all test cases from `disks/dos/install/ed/ed_state_test.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-path @import "path/path.mw"
-th   @import "test_harness/test_harness.mw"
+bios @import "//lib/bios/bios.mw"
+path @import "//lib/path.mw"
+th   @import "//lib/test_harness/test_harness.mw"
 es   @import "./ed_state.mw"
 
 bss @at ? @align 4 {

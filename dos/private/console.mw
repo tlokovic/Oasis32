@@ -24,10 +24,10 @@
 // Reference: docs/DOS.md §5.1
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "//lib/bios/bios.mw"
 defs @import "./dos_defs.mw"
-str  @import "strings/strings.mw"
-du   @import "dos_util.mw"
+str  @import "//lib/strings.mw"
+du   @import "//lib/dos/dos_util.mw"
 
 bss @at ? @align 4 {
     @align 4

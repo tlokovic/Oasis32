@@ -31,7 +31,7 @@
 // Mirrors `lib/textbuf/include/opring.h` and `lib/textbuf/src/opring.S`.
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "../bios/bios.mw"
 
 // ----------------------------------------------------------------------------
 // Error Codes (BIOS ERR_* occupies -1..-6; textbuf errors start at -16)

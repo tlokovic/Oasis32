@@ -9,14 +9,14 @@
 // Reference: docs/DOS.md §5
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-kc   @import "keycodes.mw"
+bios @import "//lib/bios/bios.mw"
+bsys @import "//lib/bios/bios_syscalls.mw"
+dev  @import "//lib/bios/devices.mw"
+kc   @import "//lib/bios/keycodes.mw"
 defs @import "./dos_defs.mw"
 con  @import "./console.mw"
 pr   @import "./prompt.mw"
-str  @import "strings/strings.mw"
+str  @import "//lib/strings.mw"
 
 bss @at ? @align 4 {
     @align 4

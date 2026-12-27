@@ -11,8 +11,8 @@
 // Reference: docs/helpfiles/font-format.txt
 // ============================================================================
 
-bios    @import "bios.mw"
-devices @import "devices.mw"
+bios    @import "./bios/bios.mw"
+devices @import "./bios/devices.mw"
 
 // --- 8-byte ".font" v1 header ---
 @const FONT_HEADER_MAGIC        = 0x544E_4F46   // ASCII "FONT" little-endian

@@ -33,8 +33,8 @@
 //   - internal/docs/VideoArchitecture.md §2-§3
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
 ram  @import "./bios_ram.mw"
 
 @use bios::*

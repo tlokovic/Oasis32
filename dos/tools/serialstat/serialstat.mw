@@ -11,12 +11,12 @@
 // Reference: docs/helpfiles/serialstat.txt, docs/helpfiles/bios-serial.txt
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dos  @import "dos.mw"
-dsys @import "dos_syscalls.mw"
-oaex @import "oaex.mw"
-str  @import "strings/strings.mw"
+bios @import "//lib/bios/bios.mw"
+bsys @import "//lib/bios/bios_syscalls.mw"
+dos  @import "//lib/dos/dos.mw"
+dsys @import "//lib/dos/dos_syscalls.mw"
+oaex @import "//lib/dos/oaex.mw"
+str  @import "//lib/strings.mw"
 
 main @at ? @align 4 {
     @fn print_row(label: *u8, value: u32) {

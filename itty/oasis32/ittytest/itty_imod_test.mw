@@ -33,7 +33,7 @@ code @at ? @align 4 {
 
     @align 16
     _test_imod_bin_start:
-        @incbin "test_imod.imod"
+        @incbin "//build/itty/oasis32/ittytest/test_imod.imod"
     _test_imod_bin_end:
 
     // Helper: build a 1-module ITBC blob at `imod_test_blob` with bytecode at

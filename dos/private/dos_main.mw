@@ -17,17 +17,17 @@
 // Reference: docs/DOS.md §5, §7, §8, docs/helpfiles/memmap.txt
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dos  @import "dos.mw"
-oa32 @import "oa32.mw"
+bios @import "//lib/bios/bios.mw"
+bsys @import "//lib/bios/bios_syscalls.mw"
+dos  @import "//lib/dos/dos.mw"
+oa32 @import "//lib/bios/oa32.mw"
 defs @import "./dos_defs.mw"
 
 // Shared Midway Plus libraries
-str  @import "strings/strings.mw"
-path @import "path/path.mw"
-oafs @import "oafs/oafs.mw"
-du   @import "dos_util.mw"
+str  @import "//lib/strings.mw"
+path @import "//lib/path.mw"
+oafs @import "//lib/oafs.mw"
+du   @import "//lib/dos/dos_util.mw"
 dku  @import "./dos_kernel_util.mw"
 
 // Resident DOS kernel modules (strict DAG)

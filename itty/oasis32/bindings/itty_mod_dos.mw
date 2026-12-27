@@ -18,9 +18,9 @@
  * ============================================================================
  */
 
-bios     @import "bios.mw"
-dev      @import "devices.mw"
-dos      @import "dos.mw"
+bios     @import "bios/bios.mw"
+dev      @import "bios/devices.mw"
+dos      @import "dos/dos.mw"
 @use dev::*
 hdr_vm   @import "../core/include/itty_vm.mw"
 @use hdr_vm::*

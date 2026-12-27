@@ -18,8 +18,8 @@
 //   - Callers must `@place heap::code` + `stk::code` and `heap::bss` + `stk::bss`.
 //
 // Usage:
-//   stk  @import "stack/stack.mw"
-//   heap @import "heap/heap.mw"
+//   stk  @import "./stack.mw"
+//   heap @import "./heap.mw"
 //   ... at startup: `heap::init(memmap::heap::start, memmap::heap::end);`
 //   ... allocate:   `let n = heap::new(Node);` / `let arr = heap::new(u32, cnt);`
 //   ... free:       `heap::free(n);` (implicit `*T -> *void`)
@@ -27,7 +27,7 @@
 // Reference: docs/helpfiles/heap-api.txt
 // ============================================================================
 
-stk @import "stack/stack.mw"
+stk @import "./stack.mw"
 
 @const OK              = 0
 @const ERR_OOM         = 1      // allocation failed in fatal heap::alloc()

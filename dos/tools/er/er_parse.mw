@@ -9,8 +9,8 @@
 // Mirrors `disks/dos/install/er/er_parse.h` and `er_parse.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-str  @import "strings/strings.mw"
+bios @import "//lib/bios/bios.mw"
+str  @import "//lib/strings.mw"
 
 // Maximum command length (excluding '\n') accepted by DOS `/tmp/cmdqueue`
 @const ER_CMD_MAX_LEN = 127

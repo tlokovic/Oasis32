@@ -15,7 +15,7 @@
 // Reference: internal/docs/MemoryMap.md §2.2-§2.3
 // ============================================================================
 
-bios      @import "bios.mw"
+bios      @import "//lib/bios/bios.mw"
 flash_cfg @import "./bios_flash.mw"
 
 // ============================================================================

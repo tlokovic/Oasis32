@@ -16,12 +16,12 @@
 //   Phase 10 — O(1) cross-directory `oafs_dir_move`
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
-th   @import "test_harness/test_harness.mw"
-str  @import "strings/strings.mw"
-path @import "path/path.mw"
-oafs @import "oafs/oafs.mw"
+bios @import "./bios/bios.mw"
+dev  @import "./bios/devices.mw"
+th   @import "./test_harness/test_harness.mw"
+str  @import "./strings.mw"
+path @import "./path.mw"
+oafs @import "./oafs.mw"
 
 @const OAFS_TEST_SUPER_LBA = 2048
 @const OAFS_TEST_ROOT_LBA  = 2049

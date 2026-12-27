@@ -7,7 +7,7 @@
 // Mirrors `internal/bios/include/bios_config.h`.
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "//lib/bios/bios.mw"
 
 // --- Oasis32 System ROM / BIOS Version (returned by bios::SYS_VERSION) ---
 @const BIOS_VERSION_MAJOR           = 0

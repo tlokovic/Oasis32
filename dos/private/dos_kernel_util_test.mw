@@ -2,11 +2,11 @@
 // Oasis32 DOS Kernel Utilities (`dos_kernel_util.mw`) — Tier 1 Pure Unit Tests
 // ============================================================================
 
-bios @import "bios.mw"
-dos  @import "dos.mw"
-oa32 @import "oa32.mw"
-oaex @import "oaex.mw"
-th   @import "test_harness/test_harness.mw"
+bios @import "//lib/bios/bios.mw"
+dos  @import "//lib/dos/dos.mw"
+oa32 @import "//lib/bios/oa32.mw"
+oaex @import "//lib/dos/oaex.mw"
+th   @import "//lib/test_harness/test_harness.mw"
 dku  @import "./dos_kernel_util.mw"
 
 bss @at ? @align 4 {

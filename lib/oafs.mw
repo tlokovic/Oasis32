@@ -60,8 +60,8 @@
 // Reference: docs/helpfiles/oafs-format.txt, docs/helpfiles/oafs-api.txt
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
+bios @import "./bios/bios.mw"
+dev  @import "./bios/devices.mw"
 
 // ----------------------------------------------------------------------------
 // Public On-Disk Format & Geometry Constants (`help oafs-format`)

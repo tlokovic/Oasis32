@@ -18,19 +18,19 @@
 //     pointer, and row-59 hint/status bar with "Save? (y/n)" prompt on Esc.
 // ============================================================================
 
-bios     @import "bios.mw"
-bsys     @import "bios_syscalls.mw"
-dev      @import "devices.mw"
-dos      @import "dos.mw"
-dsys     @import "dos_syscalls.mw"
-keys     @import "keycodes.mw"
-oaex     @import "oaex.mw"
+bios     @import "//lib/bios/bios.mw"
+bsys     @import "//lib/bios/bios_syscalls.mw"
+dev      @import "//lib/bios/devices.mw"
+dos      @import "//lib/dos/dos.mw"
+dsys     @import "//lib/dos/dos_syscalls.mw"
+keys     @import "//lib/bios/keycodes.mw"
+oaex     @import "//lib/dos/oaex.mw"
 
-font     @import "font/font.mw"
-oafs     @import "oafs/oafs.mw"
-path     @import "path/path.mw"
-str      @import "strings/strings.mw"
-du       @import "dos_util.mw"
+font     @import "//lib/font.mw"
+oafs     @import "//lib/oafs.mw"
+path     @import "//lib/path.mw"
+str      @import "//lib/strings.mw"
+du       @import "//lib/dos/dos_util.mw"
 
 // --- 80x60 UI Geometry Constants ---
 @const PICKER_BOX_X        = 13

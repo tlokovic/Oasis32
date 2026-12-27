@@ -12,7 +12,7 @@
 //   - internal/docs/ExecutionModel.md §5.2 (OS ecall extension hook)
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "//lib/bios/bios.mw"
 regs @import "./rp2350_regs.mw"
 cfg  @import "./bios_config.mw"
 ram  @import "./bios_ram.mw"

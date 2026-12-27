@@ -25,7 +25,7 @@
 //            docs/helpfiles/paths.txt, docs/helpfiles/paths-api.txt
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "./bios/bios.mw"
 
 // ----------------------------------------------------------------------------
 // Path Geometry & Limits (aligned with OasisFS v1 `OAFS_NAME_MAX_LEN`)

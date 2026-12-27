@@ -28,12 +28,12 @@
 // Reference: lib/dos/src/dos_tools_test.S
 // ============================================================================
 
-bios     @import "bios.mw"
-oafs     @import "oafs/oafs.mw"
-path     @import "path/path.mw"
-str      @import "strings/strings.mw"
-th       @import "test_harness/test_harness.mw"
-du       @import "dos_util.mw"
+bios     @import "//lib/bios/bios.mw"
+oafs     @import "//lib/oafs.mw"
+path     @import "//lib/path.mw"
+str      @import "//lib/strings.mw"
+th       @import "//lib/test_harness/test_harness.mw"
+du       @import "//lib/dos/dos_util.mw"
 dt_basic @import "./dos_tools_basic.mw"
 dt_mut   @import "./dos_tools_mut.mw"
 

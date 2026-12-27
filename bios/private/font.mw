@@ -16,7 +16,7 @@
 //   - include/abi/memory_map.h (memmap::vram::font_ram = 0x2007B600, 2,048 B)
 // ============================================================================
 
-bios @import "bios.mw"
+bios @import "//lib/bios/bios.mw"
 @use bios::*
 
 code @at ? @align 4 {

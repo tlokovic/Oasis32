@@ -14,13 +14,13 @@
 //   8.  Error handling: NULL ctx & undersized output buffer (literal & wild)
 // ============================================================================
 
-bios @import "bios.mw"
-th   @import "test_harness/test_harness.mw"
-str  @import "strings/strings.mw"
-path @import "path/path.mw"
-oafs @import "oafs/oafs.mw"
-gm   @import "glob/glob_match.mw"
-gw   @import "glob/glob_walk.mw"
+bios @import "../bios/bios.mw"
+th   @import "../test_harness/test_harness.mw"
+str  @import "../strings.mw"
+path @import "../path.mw"
+oafs @import "../oafs.mw"
+gm   @import "./glob_match.mw"
+gw   @import "./glob_walk.mw"
 
 @const GLOB_TEST_SUPER_LBA = 2048
 @const GLOB_TEST_SECTORS   = 128

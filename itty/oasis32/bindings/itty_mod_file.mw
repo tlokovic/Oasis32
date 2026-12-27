@@ -9,15 +9,15 @@
  * ============================================================================
  */
 
-bios     @import "bios.mw"
-dev      @import "devices.mw"
-dos      @import "dos.mw"
+bios     @import "bios/bios.mw"
+dev      @import "bios/devices.mw"
+dos      @import "dos/dos.mw"
 @use dev::*
 hdr_vm   @import "../core/include/itty_vm.mw"
 @use hdr_vm::*
-oafs_lib @import "oafs/oafs.mw"
-path_lib @import "path/path.mw"
-str_lib  @import "strings/strings.mw"
+oafs_lib @import "oafs.mw"
+path_lib @import "path.mw"
+str_lib  @import "strings.mw"
 shim     @import "../core/src/itty_abi_shim.mw"
 @use oafs_lib::OAFS_SEEK_SET
 @use oafs_lib::OAFS_SEEK_CUR

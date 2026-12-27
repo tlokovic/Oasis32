@@ -10,9 +10,9 @@
 // Coexists with `churn_vram.S`. Strictly uses public BIOS ABI.
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-oa32 @import "oa32.mw"
+bios @import "bios/bios.mw"
+bsys @import "bios/bios_syscalls.mw"
+oa32 @import "bios/oa32.mw"
 
 main @at ? @align 4 {
     // Tight register-resident xorshift32 VRAM flood loop (never returns).

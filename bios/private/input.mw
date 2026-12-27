@@ -30,9 +30,9 @@
 //   - hazard3-manual.pdf §4.8.1 (h3.meiea, pp. 53-54)
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
-keys @import "keycodes.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
+keys @import "//lib/bios/keycodes.mw"
 regs @import "./rp2350_regs.mw"
 pins @import "./oasis32_pins.mw"
 cfg  @import "./bios_config.mw"

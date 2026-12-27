@@ -3,13 +3,13 @@
 # =============================================================================
 # Uses the in-repo `midway/` directory (`${OASIS32_ROOT}/midway`).
 # When `midway/python/mwc.py` is present, provides:
-#   - oasis32_add_midway_executable(<base_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
+#   - oasis32_add_midway_executable(<base_name> <entry.mw> [DEPENDS ...])
 #       -> target `<base_name>-oasis32-exe`
-#   - oasis32_add_midway_boot(<base_name> <entry.mw> [KERNEL_ONLY] [INCLUDE_DIRS ...] [DEPENDS ...])
+#   - oasis32_add_midway_boot(<base_name> <entry.mw> [KERNEL_ONLY] [DEPENDS ...])
 #       -> target `<base_name>-oasis32-boot` (or `<base_name>_kernel_only-oasis32-boot`
 #          when `KERNEL_ONLY` is set, emitting `<base_name>_kernel.oasis32-boot`
 #          so `oasis32_add_install_bundle` can wrap it)
-#   - oasis32_add_midway_bios(<target_name> <entry.mw> [INCLUDE_DIRS ...] [DEPENDS ...])
+#   - oasis32_add_midway_bios(<target_name> <entry.mw> [DEPENDS ...])
 #       -> target `<target_name>` emitting `<target_name>.bin` and `<target_name>.uf2`
 # When `midway` is absent, all helpers are graceful no-ops so gas/ld builds
 # continue working unchanged.
@@ -39,15 +39,15 @@ else()
 endif()
 
 set(_OASIS32_MW_ABI_FILES
-    "${OASIS32_ROOT}/bios/public/bios.mw"
-    "${OASIS32_ROOT}/bios/public/bios_syscalls.mw"
-    "${OASIS32_ROOT}/bios/public/devices.mw"
-    "${OASIS32_ROOT}/bios/public/keycodes.mw"
-    "${OASIS32_ROOT}/bios/public/oa32.mw"
-    "${OASIS32_ROOT}/dos/public/dos.mw"
-    "${OASIS32_ROOT}/dos/public/dos_syscalls.mw"
-    "${OASIS32_ROOT}/dos/public/dos_util.mw"
-    "${OASIS32_ROOT}/dos/public/oaex.mw"
+    "${OASIS32_ROOT}/lib/bios/bios.mw"
+    "${OASIS32_ROOT}/lib/bios/bios_syscalls.mw"
+    "${OASIS32_ROOT}/lib/bios/devices.mw"
+    "${OASIS32_ROOT}/lib/bios/keycodes.mw"
+    "${OASIS32_ROOT}/lib/bios/oa32.mw"
+    "${OASIS32_ROOT}/lib/dos/dos.mw"
+    "${OASIS32_ROOT}/lib/dos/dos_syscalls.mw"
+    "${OASIS32_ROOT}/lib/dos/dos_util.mw"
+    "${OASIS32_ROOT}/lib/dos/oaex.mw"
 )
 
 function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
@@ -55,7 +55,7 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
         return()
     endif()
 
-    cmake_parse_arguments(MW "KERNEL_ONLY" "" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+    cmake_parse_arguments(MW "KERNEL_ONLY" "" "DEPENDS" ${ARGN})
 
     get_filename_component(_entry_abs "${ENTRY_MW}" ABSOLUTE
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -69,17 +69,6 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
     set(_out_img "${CMAKE_CURRENT_BINARY_DIR}/${_img_name}")
     set(_out_dep "${_out_img}.d")
 
-    set(_inc_flags
-        -I "${OASIS32_ROOT}/bios/public"
-        -I "${OASIS32_ROOT}/dos/public"
-        -I "${OASIS32_ROOT}/lib"
-    )
-    foreach(_dir IN LISTS MW_INCLUDE_DIRS)
-        get_filename_component(_dir_abs "${_dir}" ABSOLUTE
-            BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-        list(APPEND _inc_flags -I "${_dir_abs}")
-    endforeach()
-
     set(_extra_deps "")
     foreach(_d IN LISTS MW_DEPENDS)
         get_filename_component(_d_abs "${_d}" ABSOLUTE
@@ -90,7 +79,6 @@ function(_oasis32_add_midway_image BASE_NAME EXT ENTRY_MW)
     add_custom_command(
         OUTPUT "${_out_img}"
         COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
-            ${_inc_flags}
             --opt "${OASIS32_MIDWAY_OPT}"
             --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
             --depfile "${_out_dep}"
@@ -124,22 +112,13 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
         return()
     endif()
 
-    cmake_parse_arguments(MW "" "" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+    cmake_parse_arguments(MW "" "" "DEPENDS" ${ARGN})
 
     get_filename_component(_entry_abs "${ENTRY_MW}" ABSOLUTE
         BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     set(_out_bin "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}.bin")
     set(_out_uf2 "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}.uf2")
     set(_out_dep "${_out_bin}.d")
-
-    set(_inc_flags
-        -I "${OASIS32_ROOT}/bios/public"
-    )
-    foreach(_dir IN LISTS MW_INCLUDE_DIRS)
-        get_filename_component(_dir_abs "${_dir}" ABSOLUTE
-            BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-        list(APPEND _inc_flags -I "${_dir_abs}")
-    endforeach()
 
     set(_extra_deps "")
     foreach(_d IN LISTS MW_DEPENDS)
@@ -151,7 +130,6 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
     add_custom_command(
         OUTPUT "${_out_bin}"
         COMMAND ${Python3_EXECUTABLE} "${_OASIS32_MW_PLUS}"
-            ${_inc_flags}
             --opt "${OASIS32_MIDWAY_OPT}"
             --out-dir "${CMAKE_CURRENT_BINARY_DIR}"
             --depfile "${_out_dep}"

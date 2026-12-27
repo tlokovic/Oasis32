@@ -27,20 +27,20 @@
 // Reference: docs/DOS.md §4, docs/helpfiles/boot-format.txt, exe-format.txt
 // ============================================================================
 
-bios @import "bios.mw"
-bsys @import "bios_syscalls.mw"
-dev  @import "devices.mw"
-dos  @import "dos.mw"
-oa32 @import "oa32.mw"
-oaex @import "oaex.mw"
+bios @import "//lib/bios/bios.mw"
+bsys @import "//lib/bios/bios_syscalls.mw"
+dev  @import "//lib/bios/devices.mw"
+dos  @import "//lib/dos/dos.mw"
+oa32 @import "//lib/bios/oa32.mw"
+oaex @import "//lib/dos/oaex.mw"
 defs @import "./dos_defs.mw"
 con  @import "./console.mw"
 pr   @import "./prompt.mw"
 ui   @import "./ui.mw"
 dsk  @import "./disk.mw"
-oafs @import "oafs/oafs.mw"
-path @import "path/path.mw"
-str  @import "strings/strings.mw"
+oafs @import "//lib/oafs.mw"
+path @import "//lib/path.mw"
+str  @import "//lib/strings.mw"
 du   @import "./dos_kernel_util.mw"
 
 @const DOS_TRAMP_BASE           = 0x2007_E440               // VIDEO_SPRITE_PAT_BASE

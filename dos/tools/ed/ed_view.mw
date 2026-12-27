@@ -7,9 +7,9 @@
 // Mirrors `disks/dos/install/ed/ed_view.h` and `ed_view.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
-tbuf @import "textbuf/textbuf.mw"
+bios @import "//lib/bios/bios.mw"
+dev  @import "//lib/bios/devices.mw"
+tbuf @import "//lib/textbuf/textbuf.mw"
 
 // Default fullscreen geometry (80x60 text mode: 58 edit rows + status + cmd)
 @const ED_VIEW_DEFAULT_ROWS = 58

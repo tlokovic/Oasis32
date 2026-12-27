@@ -5,13 +5,13 @@
 // Strictly uses public BIOS + DOS ABIs. Zero global `.data` or `.bss`.
 // ============================================================================
 
-bios @import "bios.mw"
-dev  @import "devices.mw"
+bios @import "../bios/bios.mw"
+dev  @import "../bios/devices.mw"
 dos  @import "./dos.mw"
-oafs @import "oafs/oafs.mw"
-path @import "path/path.mw"
-str  @import "strings/strings.mw"
-glob @import "glob/glob_match.mw"
+oafs @import "../oafs.mw"
+path @import "../path.mw"
+str  @import "../strings.mw"
+glob @import "../glob/glob_match.mw"
 
 // ----------------------------------------------------------------------------
 // DOS Executable Header Magic (ASCII "OAEX" little-endian)

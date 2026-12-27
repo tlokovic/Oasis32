@@ -11,10 +11,10 @@
  */
 
 
-dos       @import "dos.mw"
-oafs_lib  @import "oafs/oafs.mw"
-path_lib  @import "path/path.mw"
-str_lib   @import "strings/strings.mw"
+dos       @import "dos/dos.mw"
+oafs_lib  @import "oafs.mw"
+path_lib  @import "path.mw"
+str_lib   @import "strings.mw"
 glob_w    @import "glob/glob_walk.mw"
 th        @import "test_harness/test_harness.mw"
 hdr_vm    @import "../core/include/itty_vm.mw"

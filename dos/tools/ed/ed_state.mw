@@ -8,8 +8,8 @@
 // Mirrors `disks/dos/install/ed/ed_state.h` and `ed_state.S`.
 // ============================================================================
 
-bios @import "bios.mw"
-path @import "path/path.mw"
+bios @import "//lib/bios/bios.mw"
+path @import "//lib/path.mw"
 
 @const ED_STATE_MAGIC       = 0x5453_4445   // ASCII "EDST" little-endian
 @const ED_STATE_VERSION     = 1
