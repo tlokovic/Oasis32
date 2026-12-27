@@ -1,0 +1,3224 @@
+// ============================================================================
+// Midway Oasis32 Assembler — Streaming Core Engine (`mwa/core_asm.mw`)
+// ============================================================================
+// Pure, hardware-free, zero-BSS `@at ?` implementation of the Midway Core
+// 3-pass streaming assembler (Pass C0: module graph & static index; Pass C1:
+// layout & sizing; Pass C2: emission, `@assert`, and `@crc32` back-patching).
+//
+// Uses a pluggable `FileOps` seam with save-offset / close / reopen-at-offset
+// streaming so at most ONE read handle is open at any time and source text
+// never occupies TPA RAM.
+// ============================================================================
+
+bufio  @import "bufio.mw"
+path   @import "path.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+paths  @import "../common/paths.mw"
+rv32   @import "./rv32.mw"
+expr   @import "./expr.mw"
+
+@const ID_NONE: u32 = 0xFFFF_FFFF
+
+// Scope layout kinds
+@const SC_NAMESPACE: u32 = 0
+@const SC_ANCHORED:  u32 = 1
+@const SC_PENDING:   u32 = 2
+
+// `@at` clause kinds
+@const AT_NONE:      u32 = 0
+@const AT_PENDING:   u32 = 1
+@const AT_START:     u32 = 2
+@const AT_START_END: u32 = 3
+@const AT_END_ONLY:  u32 = 4
+
+// Symbol kinds
+@const SYM_SCOPE:    u32 = 1
+@const SYM_LABEL:    u32 = 2
+@const SYM_CONST:    u32 = 3
+@const SYM_TMPL:     u32 = 4
+@const SYM_IMPORT:   u32 = 5
+@const SYM_PLACE:    u32 = 6
+@const SYM_DISPLACE: u32 = 7
+@const SYM_ALIAS:    u32 = 8
+
+// Evaluation tiers
+@const TIER_PURE:    u32 = 0
+@const TIER_LAYOUT:  u32 = 1
+@const TIER_FINAL:   u32 = 2
+
+// Template argument kinds
+@const ARG_EXPR:     u32 = 0
+@const ARG_PURE_INT: u32 = 1
+@const ARG_STR:      u32 = 2
+@const ARG_REG:      u32 = 3
+
+// Limits
+@const MAX_TMPL_PARAMS:   u32 = 12
+@const MAX_INST_DEPTH:    u32 = 256
+@const MAX_EXP_STEPS:     u32 = 50000
+@const READ_BUF_CAP:      u32 = 256
+@const WRITE_BUF_CAP:     u32 = 256
+@const STR_SCRATCH_CAP:   u32 = 512
+
+// --- Pluggable File Provider Seam ---
+@type OpenReadFn   = fn(*void, *u8, u32, *bufio::BufReader, *u8, u32) -> i32
+@type CloseReadFn  = fn(*void, i32)
+@type FileSizeFn   = fn(*void, *u8, *u32) -> bool
+@type OpenWriteFn  = fn(*void, *u8, *bufio::BufWriter, *u8, u32) -> i32
+@type PatchWriteFn = fn(*void, i32, u32, *u8, u32) -> bool
+@type CloseWriteFn = fn(*void, i32) -> bool
+
+@struct FileOps {
+  ctx:         *void,
+  is_file:     paths::IsFileFn,
+  open_read:   OpenReadFn,
+  close_read:  CloseReadFn,
+  file_size:   FileSizeFn,
+  open_write:  OpenWriteFn,
+  patch_write: PatchWriteFn,
+  close_write: CloseWriteFn,
+}
+
+// --- Source location span for seek/re-open ---
+@struct SrcSpan {
+  phys_file: u32,
+  byte_off:  u32,
+  line:      u32,
+  log_file:  u32,
+  pinned:    bool,
+}
+
+// --- Saved stream checkpoint (for single-handle save/close/reopen) ---
+@struct StreamPos {
+  phys_file:   u32,   // InternId of canonical file path
+  byte_off:    u32,
+  line:        u32,
+  log_file:    u32,
+  line_pinned: bool,
+  last_was_nl: bool,
+  last_nl_fid: u32,
+  last_nl_ln:  u32,
+}
+
+// --- Core Compiler Tables ---
+@struct Scope {
+  id:            u32,
+  parent:        u32,
+  module_id:     u32,
+  name_id:       u32,
+  kind:          u32,
+  at_kind:       u32,
+  resolved:      bool,
+  laid_out:      bool,
+  laying_out:    bool,
+  placed:        bool,
+  has_start:     bool,
+  has_end:       bool,
+  has_fixed_end: bool,
+  has_align:     bool,
+  start:         u32,
+  end:           u32,
+  fixed_end:     u32,
+  align_val:     u32,
+  phys_file:     u32,
+  body_off:      u32,
+  body_line:     u32,
+  body_log_file: u32,
+  body_pinned:   bool,
+  at_off:        u32,
+  at_line:       u32,
+  at_log_file:   u32,
+  at_pinned:     bool,
+  align_off:     u32,
+  align_line:    u32,
+  align_log_file: u32,
+  align_pinned:  bool,
+  first_sym:     u32,
+  last_sym:      u32,
+  first_child:   u32,
+  last_child:    u32,
+  next_sibling:  u32,
+}
+
+@struct Symbol {
+  name_id:    u32,
+  kind:       u32,
+  next:       u32,
+  scope_id:   u32,
+  target_id:  u32,
+  phys_file:  u32,
+  expr_off:   u32,
+  line:       u32,
+  log_file:   u32,
+  pinned:     bool,
+  has_val:    bool,
+  is_pure:    bool,
+  evaluating: bool,
+  val_lo:     u32,
+  val_hi:     u32,
+}
+
+@struct TmplDef {
+  def_scope:     u32,
+  param_count:   u32,
+  params:        *u32,
+  phys_file:     u32,
+  body_off:      u32,
+  body_line:     u32,
+  body_log_file: u32,
+  body_pinned:   bool,
+}
+
+@struct UsePending {
+  scope_id:  u32,
+  alias_id:  u32,
+  rooted:    bool,
+  wildcard:  bool,
+  count:     u32,
+  parts:     [u32; 16],
+  line:      u32,
+  log_file:  u32,
+  done:      bool,
+}
+
+@struct OutputSpec {
+  out_path_id: u32,
+  scope_id:    u32,
+  phys_file:   u32,
+  path_off:    u32,
+  line:        u32,
+  log_file:    u32,
+  pinned:      bool,
+}
+
+@struct AssertSpec {
+  scope_id:  u32,
+  phys_file: u32,
+  expr_off:  u32,
+  line:      u32,
+  log_file:  u32,
+  pinned:    bool,
+}
+
+@struct CrcSite {
+  file_off:   u32,
+  target_id:  u32,   // Scope id OR negative/tagged displace sym id
+  is_disp:    bool,
+  crc:        u32,
+  active:     bool,
+  seen:       bool,
+  line:       u32,
+  log_file:   u32,
+}
+
+@struct BoundArg {
+  kind:        u32,
+  val_lo:      u32,
+  val_hi:      u32,
+  str_id:      u32,   // InternId for ARG_STR or ARG_REG
+  phys_file:   u32,
+  expr_off:    u32,
+  line:        u32,
+  log_file:    u32,
+  pinned:      bool,
+  caller_env:  *EvalEnv,
+}
+
+@struct EvalEnv {
+  scope_id:    u32,
+  tmpl_id:     u32,   // ID_NONE if not in template
+  tmpl_scope:  u32,   // definition scope of template (ID_NONE if not in template)
+  arg_count:   u32,
+  args:        *BoundArg,
+  parent:      *EvalEnv,
+}
+
+@struct CoreAsm {
+  arena:        *arena::Arena,
+  intern:       *intern::InternTable,
+  err:          *errs::MwError,
+  fops:         *FileOps,
+
+  // Table capacities & arrays (allocated from arena)
+  scopes:       *Scope,
+  scope_cap:    u32,
+  scope_count:  u32,
+
+  syms:         *Symbol,
+  sym_cap:      u32,
+  sym_count:    u32,
+
+  tmpls:        *TmplDef,
+  tmpl_cap:     u32,
+  tmpl_count:   u32,
+
+  uses:         *UsePending,
+  use_cap:      u32,
+  use_count:    u32,
+
+  outputs:      *OutputSpec,
+  output_cap:   u32,
+  output_count: u32,
+
+  asserts:      *AssertSpec,
+  assert_cap:   u32,
+  assert_count: u32,
+
+  modules:      *u32,   // module_id -> root scope_id
+  mod_paths:    *u32,   // module_id -> canonical phys_file InternId
+  mod_cap:      u32,
+  mod_count:    u32,
+
+  // Recorded `li` sizes during C1 (one byte per `li` in emission order)
+  li_sizes:     *u8,
+  li_cap:       u32,
+  li_count:     u32,
+  li_cursor:    u32,
+
+  // Active `@crc32` sites during C2 of one `@output`
+  crcs:         *CrcSite,
+  crc_cap:      u32,
+  crc_count:    u32,
+
+  // Single active read stream + lexer + expression cursor
+  read_handle:  i32,
+  read_phys:    u32,
+  reader:       bufio::BufReader,
+  read_buf:     *u8,
+  str_buf:      *u8,
+  lex:          lexer::Lexer,
+  ec:           expr::ExprCursor,
+
+  // Active output writer during C2
+  write_handle: i32,
+  writer:       bufio::BufWriter,
+  write_buf:    *u8,
+  out_pos:      u32,
+
+  // Active evaluation context
+  cur_env:      *EvalEnv,
+  cur_tier:     u32,
+  allow_defer:  bool,
+  norvc:        bool,
+  inst_depth:   u32,
+  exp_steps:    u32,
+
+  // Pre-interned reserved member names
+  id_start:     u32,
+  id_end:       u32,
+  id_size:      u32,
+}
+
+code @at ? @align 4 {
+
+  // --------------------------------------------------------------------------
+  // Helpers & Initialization
+  // --------------------------------------------------------------------------
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  @fn _is_pow2(v: u32) -> bool {
+    return v != 0 && (v & (v - 1)) == 0;
+  }
+
+  @fn _align_up(v: u32, al: u32) -> u32 {
+    let m: u32 = al - 1;
+    return (v + m) & (~m);
+  }
+
+  @fn _crc32_byte(crc: u32, b: u8) -> u32 {
+    let c: u32 = crc ^ zext(u32, b);
+    let i: u32 = 0;
+    while i < 8 {
+      if (c & 1) != 0 {
+        c = (c >> 1) ^ 0xEDB8_8320;
+      } else {
+        c = c >> 1;
+      }
+      i += 1;
+    }
+    return c;
+  }
+
+  @fn _err(a: *CoreAsm, code: u32, log_file: u32, line: u32) -> bool {
+    errs::err_set(a.err, code, log_file, line);
+    return false;
+  }
+
+  @fn _err_cur(a: *CoreAsm, code: u32) -> bool {
+    return _err(a, code, a.ec.cur.file_id, a.ec.cur.line);
+  }
+
+  @fn asm_init(
+    a: *CoreAsm,
+    ar: *arena::Arena,
+    it: *intern::InternTable,
+    err: *errs::MwError,
+    fops: *FileOps,
+    max_scopes: u32,
+    max_syms: u32,
+  ) -> bool {
+    if a == null || ar == null || it == null || err == null || fops == null {
+      return false;
+    }
+    a.arena = ar;
+    a.intern = it;
+    a.err = err;
+    a.fops = fops;
+
+    a.scope_cap = max_scopes;
+    a.scope_count = 0;
+    a.scopes = bitcast(*Scope, arena::arena_alloc(ar, max_scopes * sizeof(Scope), 4));
+
+    a.sym_cap = max_syms;
+    a.sym_count = 0;
+    a.syms = bitcast(*Symbol, arena::arena_alloc(ar, max_syms * sizeof(Symbol), 4));
+
+    a.tmpl_cap = max_scopes / 2;
+    if a.tmpl_cap < 16 { a.tmpl_cap = 16; }
+    a.tmpl_count = 0;
+    a.tmpls = bitcast(*TmplDef, arena::arena_alloc(ar, a.tmpl_cap * sizeof(TmplDef), 4));
+
+    a.use_cap = max_syms / 2;
+    if a.use_cap < 32 { a.use_cap = 32; }
+    a.use_count = 0;
+    a.uses = bitcast(*UsePending, arena::arena_alloc(ar, a.use_cap * sizeof(UsePending), 4));
+
+    a.output_cap = 16;
+    a.output_count = 0;
+    a.outputs = bitcast(*OutputSpec, arena::arena_alloc(ar, a.output_cap * sizeof(OutputSpec), 4));
+
+    a.assert_cap = 64;
+    a.assert_count = 0;
+    a.asserts = bitcast(*AssertSpec, arena::arena_alloc(ar, a.assert_cap * sizeof(AssertSpec), 4));
+
+    a.mod_cap = 64;
+    a.mod_count = 0;
+    a.modules = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
+    a.mod_paths = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
+
+    a.li_cap = 512;
+    a.li_count = 0;
+    a.li_cursor = 0;
+    a.li_sizes = bitcast(*u8, arena::arena_alloc(ar, a.li_cap, 1));
+
+    a.crc_cap = 16;
+    a.crc_count = 0;
+    a.crcs = bitcast(*CrcSite, arena::arena_alloc(ar, a.crc_cap * sizeof(CrcSite), 4));
+
+    a.read_buf = bitcast(*u8, arena::arena_alloc(ar, READ_BUF_CAP, 4));
+    a.write_buf = bitcast(*u8, arena::arena_alloc(ar, WRITE_BUF_CAP, 4));
+    a.str_buf = bitcast(*u8, arena::arena_alloc(ar, STR_SCRATCH_CAP, 4));
+
+    if a.scopes == null || a.syms == null || a.tmpls == null ||
+       a.uses == null || a.outputs == null || a.asserts == null ||
+       a.modules == null || a.mod_paths == null || a.li_sizes == null ||
+       a.crcs == null || a.read_buf == null || a.write_buf == null ||
+       a.str_buf == null {
+      return false;
+    }
+
+    a.read_handle = -1;
+    a.read_phys = intern::INTERN_NONE;
+    a.write_handle = -1;
+    a.out_pos = 0;
+    a.cur_env = null;
+    a.cur_tier = TIER_PURE;
+    a.allow_defer = false;
+    a.norvc = false;
+    a.inst_depth = 0;
+    a.exp_steps = 0;
+
+    a.id_start = intern::intern_cstr(it, "start");
+    a.id_end = intern::intern_cstr(it, "end");
+    a.id_size = intern::intern_cstr(it, "size");
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Single-Handle Stream Open / Close / Save / Restore
+  // --------------------------------------------------------------------------
+
+  @fn _close_stream(a: *CoreAsm) {
+    if a.read_handle >= 0 {
+      let fn_ptr: CloseReadFn = a.fops.close_read;
+      fn_ptr(a.fops.ctx, a.read_handle);
+      a.read_handle = -1;
+    }
+  }
+
+  @fn _save_pos(a: *CoreAsm, out: *StreamPos) {
+    out.phys_file = a.read_phys;
+    out.byte_off = a.ec.cur.byte_off;
+    out.line = a.ec.cur.line;
+    out.log_file = a.ec.cur.file_id;
+    out.line_pinned = a.lex.line_pinned;
+    out.last_was_nl = a.lex.last_was_nl;
+    out.last_nl_fid = a.lex.last_nl_file;
+    out.last_nl_ln = a.lex.last_nl_line;
+  }
+
+  @fn _open_at(
+    a: *CoreAsm,
+    phys_file: u32,
+    byte_off: u32,
+    line: u32,
+    log_file: u32,
+    pinned: bool,
+  ) -> bool {
+    _close_stream(a);
+    let path_s: *u8 = intern::intern_str(a.intern, phys_file);
+    if path_s == null {
+      return false;
+    }
+    let fn_ptr: OpenReadFn = a.fops.open_read;
+    let h: i32 = fn_ptr(a.fops.ctx, path_s, byte_off, &a.reader, a.read_buf, READ_BUF_CAP);
+    if h < 0 {
+      return false;
+    }
+    a.read_handle = h;
+    a.read_phys = phys_file;
+    lexer::lex_init(&a.lex, &a.reader, a.intern, a.err, log_file, a.str_buf, STR_SCRATCH_CAP);
+    a.lex.line = line;
+    a.lex.byte_off = byte_off;
+    a.lex.line_pinned = pinned;
+    expr::expr_cursor_init(&a.ec, &a.lex, _resolve_cb, bitcast(*void, a));
+    return true;
+  }
+
+  @fn _restore_pos(a: *CoreAsm, pos: *StreamPos) -> bool {
+    if !_open_at(a, pos.phys_file, pos.byte_off, pos.line, pos.log_file, pos.line_pinned) {
+      return false;
+    }
+    a.lex.last_was_nl = pos.last_was_nl;
+    a.lex.last_nl_file = pos.last_nl_fid;
+    a.lex.last_nl_line = pos.last_nl_ln;
+    return true;
+  }
+
+  @fn _next_tok(a: *CoreAsm) {
+    if a.ec.cur.kind != lexer::TOK_EOF && a.ec.cur.kind != lexer::TOK_ERROR {
+      lexer::lex_next(&a.lex, &a.ec.cur);
+    }
+  }
+
+  @fn _skip_nl(a: *CoreAsm) {
+    while a.ec.cur.kind == lexer::TOK_NEWLINE || a.ec.cur.kind == lexer::TOK_SEMI {
+      _next_tok(a);
+    }
+  }
+
+  @fn _is_stmt_end(k: u32) -> bool {
+    return k == lexer::TOK_NEWLINE || k == lexer::TOK_SEMI ||
+           k == lexer::TOK_RBRACE || k == lexer::TOK_EOF;
+  }
+
+  @fn _expect_stmt_end(a: *CoreAsm) -> bool {
+    let k: u32 = a.ec.cur.kind;
+    if k == lexer::TOK_NEWLINE || k == lexer::TOK_SEMI {
+      _next_tok(a);
+      return true;
+    }
+    if k == lexer::TOK_RBRACE || k == lexer::TOK_EOF {
+      return true;
+    }
+    return _err_cur(a, errs::ERR_E200);
+  }
+
+  // Skip tokens until matching `}` (assuming `{` was already consumed).
+  // When `ban_static` is true, rejects static decls (`[E501]`).
+  @fn _skip_block(a: *CoreAsm, ban_static: bool) -> bool {
+    let depth: u32 = 1;
+    while depth > 0 {
+      let k: u32 = a.ec.cur.kind;
+      if k == lexer::TOK_EOF {
+        return _err_cur(a, errs::ERR_E201);
+      }
+      if k == lexer::TOK_ERROR {
+        return false;
+      }
+      if k == lexer::TOK_LBRACE {
+        depth += 1;
+      } else if k == lexer::TOK_RBRACE {
+        depth -= 1;
+      } else if ban_static && k == lexer::TOK_DIR {
+        let d: u32 = a.ec.cur.val_lo;
+        if d == lexer::DIR_IMPORT || d == lexer::DIR_OUTPUT ||
+           d == lexer::DIR_USE || d == lexer::DIR_CONST || d == lexer::DIR_TMPL {
+          return _err_cur(a, errs::ERR_E501);
+        }
+      }
+      _next_tok(a);
+    }
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Scope & Symbol Table Operations
+  // --------------------------------------------------------------------------
+
+  @fn _is_reserved_member(a: *CoreAsm, name_id: u32) -> bool {
+    return name_id == a.id_start || name_id == a.id_end || name_id == a.id_size;
+  }
+
+  @fn _alloc_scope(a: *CoreAsm, parent: u32, mod_id: u32, name_id: u32, kind: u32) -> u32 {
+    if a.scope_count >= a.scope_cap {
+      _err_cur(a, errs::ERR_E200);
+      return ID_NONE;
+    }
+    let id: u32 = a.scope_count;
+    a.scope_count += 1;
+    let sc: *Scope = a.scopes + id;
+    sc.id = id;
+    sc.parent = parent;
+    sc.module_id = mod_id;
+    sc.name_id = name_id;
+    sc.kind = kind;
+    sc.at_kind = AT_NONE;
+    sc.resolved = (kind == SC_ANCHORED);
+    sc.laid_out = false;
+    sc.laying_out = false;
+    sc.placed = false;
+    sc.has_start = false;
+    sc.has_end = false;
+    sc.has_fixed_end = false;
+    sc.has_align = false;
+    sc.start = 0;
+    sc.end = 0;
+    sc.fixed_end = 0;
+    sc.align_val = 1;
+    sc.phys_file = intern::INTERN_NONE;
+    sc.body_off = 0;
+    sc.body_line = 1;
+    sc.body_log_file = intern::INTERN_NONE;
+    sc.body_pinned = false;
+    sc.at_off = 0;
+    sc.align_off = 0;
+    sc.first_sym = ID_NONE;
+    sc.last_sym = ID_NONE;
+    sc.first_child = ID_NONE;
+    sc.last_child = ID_NONE;
+    sc.next_sibling = ID_NONE;
+
+    if parent != ID_NONE {
+      let p: *Scope = a.scopes + parent;
+      if p.first_child == ID_NONE {
+        p.first_child = id;
+      } else {
+        let prev: *Scope = a.scopes + p.last_child;
+        prev.next_sibling = id;
+      }
+      p.last_child = id;
+    }
+    return id;
+  }
+
+  @fn _find_sym_in(a: *CoreAsm, scope_id: u32, name_id: u32) -> u32 {
+    if scope_id == ID_NONE || name_id == intern::INTERN_NONE {
+      return ID_NONE;
+    }
+    let sc: *Scope = a.scopes + scope_id;
+    let sid: u32 = sc.first_sym;
+    while sid != ID_NONE {
+      let sym: *Symbol = a.syms + sid;
+      if sym.name_id == name_id {
+        return sid;
+      }
+      sid = sym.next;
+    }
+    return ID_NONE;
+  }
+
+  @fn _add_sym(
+    a: *CoreAsm,
+    scope_id: u32,
+    name_id: u32,
+    kind: u32,
+    target_id: u32,
+    log_file: u32,
+    line: u32,
+    dup_code: u32,
+  ) -> u32 {
+    if _is_reserved_member(a, name_id) {
+      _err(a, errs::ERR_E303, log_file, line);
+      return ID_NONE;
+    }
+    if _find_sym_in(a, scope_id, name_id) != ID_NONE {
+      _err(a, dup_code, log_file, line);
+      return ID_NONE;
+    }
+    if a.sym_count >= a.sym_cap {
+      _err(a, errs::ERR_E200, log_file, line);
+      return ID_NONE;
+    }
+    let sid: u32 = a.sym_count;
+    a.sym_count += 1;
+    let sym: *Symbol = a.syms + sid;
+    sym.name_id = name_id;
+    sym.kind = kind;
+    sym.next = ID_NONE;
+    sym.scope_id = scope_id;
+    sym.target_id = target_id;
+    sym.phys_file = intern::INTERN_NONE;
+    sym.expr_off = 0;
+    sym.line = line;
+    sym.log_file = log_file;
+    sym.pinned = false;
+    sym.has_val = false;
+    sym.is_pure = false;
+    sym.evaluating = false;
+    sym.val_lo = 0;
+    sym.val_hi = 0;
+
+    let sc: *Scope = a.scopes + scope_id;
+    if sc.first_sym == ID_NONE {
+      sc.first_sym = sid;
+    } else {
+      let prev: *Symbol = a.syms + sc.last_sym;
+      prev.next = sid;
+    }
+    sc.last_sym = sid;
+    return sid;
+  }
+
+  @fn _deref_alias(a: *CoreAsm, sid: u32) -> u32 {
+    let cur: u32 = sid;
+    let guard: u32 = 0;
+    while cur != ID_NONE && guard < 32 {
+      let sym: *Symbol = a.syms + cur;
+      if sym.kind != SYM_ALIAS {
+        return cur;
+      }
+      cur = sym.target_id;
+      guard += 1;
+    }
+    return cur;
+  }
+
+  @fn _scope_root(a: *CoreAsm, scope_id: u32) -> u32 {
+    let sc: *Scope = a.scopes + scope_id;
+    return a.modules[sc.module_id];
+  }
+
+  // Find a leading identifier in `env` (respecting `rooted` and template scope).
+  @fn _lookup_leading(a: *CoreAsm, name_id: u32, rooted: bool, env: *EvalEnv) -> u32 {
+    if rooted {
+      let base: u32 = env.scope_id;
+      if env.tmpl_scope != ID_NONE {
+        base = env.tmpl_scope;
+      }
+      return _deref_alias(a, _find_sym_in(a, _scope_root(a, base), name_id));
+    }
+    if env.tmpl_scope != ID_NONE {
+      let s0: u32 = _find_sym_in(a, env.scope_id, name_id);
+      if s0 != ID_NONE {
+        return _deref_alias(a, s0);
+      }
+      let sc_id: u32 = env.tmpl_scope;
+      while sc_id != ID_NONE {
+        let s1: u32 = _find_sym_in(a, sc_id, name_id);
+        if s1 != ID_NONE {
+          return _deref_alias(a, s1);
+        }
+        let sc: *Scope = a.scopes + sc_id;
+        sc_id = sc.parent;
+      }
+      return ID_NONE;
+    }
+    let sc_id: u32 = env.scope_id;
+    while sc_id != ID_NONE {
+      let s: u32 = _find_sym_in(a, sc_id, name_id);
+      if s != ID_NONE {
+        return _deref_alias(a, s);
+      }
+      let sc: *Scope = a.scopes + sc_id;
+      sc_id = sc.parent;
+    }
+    return ID_NONE;
+  }
+
+  @fn _find_tmpl_param(a: *CoreAsm, env: *EvalEnv, name_id: u32) -> *BoundArg {
+    if env == null || env.tmpl_id == ID_NONE {
+      return null;
+    }
+    let td: *TmplDef = a.tmpls + env.tmpl_id;
+    let i: u32 = 0;
+    while i < td.param_count {
+      if td.params[i] == name_id {
+        return env.args + i;
+      }
+      i += 1;
+    }
+    return null;
+  }
+
+  // Evaluate a saved expression span in `env`.
+  @fn _eval_span(
+    a: *CoreAsm,
+    sp: *SrcSpan,
+    env: *EvalEnv,
+    tier: u32,
+    allow_defer: bool,
+    o_lo: *u32,
+    o_hi: *u32,
+  ) -> u32 {
+    let saved: StreamPos;
+    let had_stream: bool = (a.read_handle >= 0);
+    if had_stream {
+      _save_pos(a, &saved);
+    }
+    let prev_env: *EvalEnv = a.cur_env;
+    let prev_tier: u32 = a.cur_tier;
+    let prev_defer: bool = a.allow_defer;
+
+    a.cur_env = env;
+    a.cur_tier = tier;
+    a.allow_defer = allow_defer;
+
+    let rc: u32 = expr::RES_ERR;
+    if _open_at(a, sp.phys_file, sp.byte_off, sp.line, sp.log_file, sp.pinned) {
+      rc = expr::expr_eval(&a.ec, o_lo, o_hi);
+    }
+
+    a.cur_env = prev_env;
+    a.cur_tier = prev_tier;
+    a.allow_defer = prev_defer;
+    if had_stream {
+      _restore_pos(a, &saved);
+    } else {
+      _close_stream(a);
+    }
+    return rc;
+  }
+
+  @fn _eval_scope_prop(
+    a: *CoreAsm,
+    sc_id: u32,
+    prop_id: u32,
+    shift: i32,
+    log_file: u32,
+    line: u32,
+    o_lo: *u32,
+    o_hi: *u32,
+  ) -> u32 {
+    let sc: *Scope = a.scopes + sc_id;
+    if sc.kind == SC_NAMESPACE {
+      _err(a, errs::ERR_E306, log_file, line);
+      return expr::RES_ERR;
+    }
+    if a.cur_tier == TIER_PURE {
+      if a.allow_defer { return expr::RES_DEFERRED; }
+      _err(a, errs::ERR_E502, log_file, line);
+      return expr::RES_ERR;
+    }
+    if !sc.resolved {
+      _err(a, errs::ERR_E305, log_file, line);
+      return expr::RES_ERR;
+    }
+    if prop_id == a.id_start {
+      if !sc.has_start {
+        if a.allow_defer { return expr::RES_DEFERRED; }
+        _err(a, errs::ERR_E601, log_file, line);
+        return expr::RES_ERR;
+      }
+      *o_lo = sc.start + bitcast(u32, shift);
+      *o_hi = 0;
+      return expr::RES_OK;
+    }
+    if prop_id == a.id_end {
+      let has_e: bool = sc.has_end || sc.has_fixed_end;
+      if !has_e {
+        if a.allow_defer { return expr::RES_DEFERRED; }
+        _err(a, errs::ERR_E601, log_file, line);
+        return expr::RES_ERR;
+      }
+      let ev: u32 = sc.fixed_end;
+      if sc.has_end { ev = sc.end; }
+      *o_lo = ev + bitcast(u32, shift);
+      *o_hi = 0;
+      return expr::RES_OK;
+    }
+    // `::size` never shifts across @displace!
+    let has_e: bool = sc.has_end || sc.has_fixed_end;
+    if !sc.has_start || !has_e {
+      if a.allow_defer { return expr::RES_DEFERRED; }
+      _err(a, errs::ERR_E601, log_file, line);
+      return expr::RES_ERR;
+    }
+    let ev: u32 = sc.fixed_end;
+    if sc.has_end { ev = sc.end; }
+    *o_lo = ev - sc.start;
+    *o_hi = 0;
+    return expr::RES_OK;
+  }
+
+  // Symbol-resolution callback invoked by `expr::expr_eval`.
+  @fn _resolve_cb(ctx: *void, p: *expr::ExprPath, o_lo: *u32, o_hi: *u32) -> u32 {
+    let a: *CoreAsm = bitcast(*CoreAsm, ctx);
+    let env: *EvalEnv = a.cur_env;
+    let first: u32 = p.parts[0];
+    let shift: i32 = 0;
+    let cur_sym: u32 = ID_NONE;
+
+    // 1. Check template parameters when unrooted
+    if !p.rooted {
+      let arg: *BoundArg = _find_tmpl_param(a, env, first);
+      if arg != null {
+        if p.count == 1 {
+          if arg.kind == ARG_STR || arg.kind == ARG_REG {
+            _err(a, errs::ERR_E505, p.file_id, p.line);
+            return expr::RES_ERR;
+          }
+          if arg.kind == ARG_PURE_INT {
+            *o_lo = arg.val_lo;
+            *o_hi = arg.val_hi;
+            return expr::RES_OK;
+          }
+          let asp: SrcSpan = SrcSpan {
+            phys_file: arg.phys_file, byte_off: arg.expr_off,
+            line: arg.line, log_file: arg.log_file, pinned: arg.pinned,
+          };
+          return _eval_span(
+            a, &asp, arg.caller_env, a.cur_tier, a.allow_defer, o_lo, o_hi,
+          );
+        }
+        // Multi-part path starting at a scope parameter: parse param as path
+        if arg.kind != ARG_EXPR {
+          _err(a, errs::ERR_E505, p.file_id, p.line);
+          return expr::RES_ERR;
+        }
+        let sub_sym: u32 = ID_NONE;
+        let sub_shift: i32 = 0;
+        let psp: SrcSpan = SrcSpan {
+          phys_file: arg.phys_file, byte_off: arg.expr_off,
+          line: arg.line, log_file: arg.log_file, pinned: arg.pinned,
+        };
+        let rc_p: u32 = _resolve_span_to_sym(
+          a, &psp, arg.caller_env, &sub_sym, &sub_shift,
+        );
+        if rc_p != expr::RES_OK {
+          return rc_p;
+        }
+        cur_sym = sub_sym;
+        shift = sub_shift;
+      }
+    }
+
+    if cur_sym == ID_NONE {
+      cur_sym = _lookup_leading(a, first, p.rooted, env);
+      if cur_sym == ID_NONE {
+        if a.allow_defer { return expr::RES_DEFERRED; }
+        _err(a, errs::ERR_E301, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+    }
+
+    // 2. Walk remaining `::` segments
+    let idx: u32 = 1;
+    while idx < p.count {
+      let seg: u32 = p.parts[idx];
+      idx += 1;
+
+      let sym: *Symbol = a.syms + cur_sym;
+      let sc_id: u32 = ID_NONE;
+      if sym.kind == SYM_SCOPE || sym.kind == SYM_IMPORT || sym.kind == SYM_PLACE {
+        sc_id = sym.target_id;
+      } else if sym.kind == SYM_DISPLACE {
+        if a.cur_tier == TIER_PURE {
+          if a.allow_defer { return expr::RES_DEFERRED; }
+          _err(a, errs::ERR_E502, p.file_id, p.line);
+          return expr::RES_ERR;
+        }
+        let tsc: *Scope = a.scopes + sym.target_id;
+        if !sym.has_val || !tsc.has_start {
+          if a.allow_defer { return expr::RES_DEFERRED; }
+          _err(a, errs::ERR_E601, p.file_id, p.line);
+          return expr::RES_ERR;
+        }
+        shift += bitcast(i32, sym.val_lo - tsc.start);
+        sc_id = sym.target_id;
+      } else {
+        _err(a, errs::ERR_E301, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+
+      if idx == p.count && _is_reserved_member(a, seg) {
+        return _eval_scope_prop(a, sc_id, seg, shift, p.file_id, p.line, o_lo, o_hi);
+      }
+
+      cur_sym = _deref_alias(a, _find_sym_in(a, sc_id, seg));
+      if cur_sym == ID_NONE {
+        if a.allow_defer { return expr::RES_DEFERRED; }
+        let sc_chk: *Scope = a.scopes + sc_id;
+        if sc_chk.kind == SC_PENDING && !sc_chk.resolved {
+          _err(a, errs::ERR_E305, p.file_id, p.line);
+          return expr::RES_ERR;
+        }
+        _err(a, errs::ERR_E301, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+    }
+
+    // 3. Extract value from final symbol
+    let fsym: *Symbol = a.syms + cur_sym;
+    if fsym.kind == SYM_CONST {
+      if fsym.has_val && fsym.is_pure {
+        *o_lo = fsym.val_lo;
+        *o_hi = fsym.val_hi;
+        return expr::RES_OK;
+      }
+      if fsym.evaluating {
+        _err(a, errs::ERR_E310, fsym.log_file, fsym.line);
+        return expr::RES_ERR;
+      }
+      fsym.evaluating = true;
+      let cenv: EvalEnv = EvalEnv {
+        scope_id: fsym.scope_id,
+        tmpl_id: ID_NONE,
+        tmpl_scope: ID_NONE,
+        arg_count: 0,
+        args: null,
+        parent: null,
+      };
+      let v_lo: u32 = 0;
+      let v_hi: u32 = 0;
+      let csp: SrcSpan = SrcSpan {
+        phys_file: fsym.phys_file, byte_off: fsym.expr_off,
+        line: fsym.line, log_file: fsym.log_file, pinned: fsym.pinned,
+      };
+      let rc: u32 = _eval_span(
+        a, &csp, &cenv, a.cur_tier, a.allow_defer, &v_lo, &v_hi,
+      );
+      fsym.evaluating = false;
+      if rc == expr::RES_OK && a.cur_tier == TIER_PURE {
+        fsym.has_val = true;
+        fsym.is_pure = true;
+        fsym.val_lo = v_lo;
+        fsym.val_hi = v_hi;
+      }
+      if rc == expr::RES_OK {
+        *o_lo = v_lo;
+        *o_hi = v_hi;
+      }
+      return rc;
+    }
+
+    if fsym.kind == SYM_LABEL {
+      if a.cur_tier == TIER_PURE {
+        if a.allow_defer { return expr::RES_DEFERRED; }
+        _err(a, errs::ERR_E502, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+      let lsc: *Scope = a.scopes + fsym.scope_id;
+      if !lsc.resolved {
+        _err(a, errs::ERR_E305, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+      if !fsym.has_val {
+        if a.allow_defer { return expr::RES_DEFERRED; }
+        _err(a, errs::ERR_E601, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+      *o_lo = fsym.val_lo + bitcast(u32, shift);
+      *o_hi = 0;
+      return expr::RES_OK;
+    }
+
+    if fsym.kind == SYM_SCOPE || fsym.kind == SYM_IMPORT ||
+       fsym.kind == SYM_PLACE || fsym.kind == SYM_DISPLACE {
+      _err(a, errs::ERR_E304, p.file_id, p.line);
+      return expr::RES_ERR;
+    }
+
+    _err(a, errs::ERR_E301, p.file_id, p.line);
+    return expr::RES_ERR;
+  }
+
+  // Parse a `::`-separated path from current cursor into `out`.
+  @fn _parse_path_cur(a: *CoreAsm, out: *expr::ExprPath) -> bool {
+    out.rooted = false;
+    out.count = 0;
+    out.line = a.ec.cur.line;
+    out.file_id = a.ec.cur.file_id;
+    if a.ec.cur.kind == lexer::TOK_COLONCOLON {
+      out.rooted = true;
+      _next_tok(a);
+    }
+    if a.ec.cur.kind != lexer::TOK_IDENT {
+      return _err_cur(a, errs::ERR_E200);
+    }
+    out.parts[0] = a.ec.cur.val_lo;
+    out.count = 1;
+    _next_tok(a);
+    while a.ec.cur.kind == lexer::TOK_COLONCOLON {
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_IDENT || out.count >= expr::PATH_MAX_PARTS {
+        return _err_cur(a, errs::ERR_E200);
+      }
+      out.parts[out.count] = a.ec.cur.val_lo;
+      out.count += 1;
+      _next_tok(a);
+    }
+    return true;
+  }
+
+  // Resolve an `ExprPath` to its final `Symbol` id (tracking @displace shift).
+  @fn _resolve_path_to_sym(
+    a: *CoreAsm,
+    p: *expr::ExprPath,
+    env: *EvalEnv,
+    out_sym: *u32,
+    out_shift: *i32,
+  ) -> u32 {
+    let shift: i32 = 0;
+    let cur_sym: u32 = ID_NONE;
+    if !p.rooted {
+      let arg: *BoundArg = _find_tmpl_param(a, env, p.parts[0]);
+      if arg != null {
+        if arg.kind != ARG_EXPR {
+          _err(a, errs::ERR_E505, p.file_id, p.line);
+          return expr::RES_ERR;
+        }
+        let asp: SrcSpan = SrcSpan {
+          phys_file: arg.phys_file, byte_off: arg.expr_off,
+          line: arg.line, log_file: arg.log_file, pinned: arg.pinned,
+        };
+        let rc: u32 = _resolve_span_to_sym(
+          a, &asp, arg.caller_env, &cur_sym, &shift,
+        );
+        if rc != expr::RES_OK { return rc; }
+      }
+    }
+    if cur_sym == ID_NONE {
+      cur_sym = _lookup_leading(a, p.parts[0], p.rooted, env);
+      if cur_sym == ID_NONE {
+        _err(a, errs::ERR_E301, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+    }
+    let idx: u32 = 1;
+    while idx < p.count {
+      let sym: *Symbol = a.syms + cur_sym;
+      let sc_id: u32 = ID_NONE;
+      if sym.kind == SYM_SCOPE || sym.kind == SYM_IMPORT || sym.kind == SYM_PLACE {
+        sc_id = sym.target_id;
+      } else if sym.kind == SYM_DISPLACE {
+        let tsc: *Scope = a.scopes + sym.target_id;
+        if !sym.has_val || !tsc.has_start {
+          _err(a, errs::ERR_E601, p.file_id, p.line);
+          return expr::RES_ERR;
+        }
+        shift += bitcast(i32, sym.val_lo - tsc.start);
+        sc_id = sym.target_id;
+      } else {
+        _err(a, errs::ERR_E301, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+      cur_sym = _deref_alias(a, _find_sym_in(a, sc_id, p.parts[idx]));
+      if cur_sym == ID_NONE {
+        _err(a, errs::ERR_E301, p.file_id, p.line);
+        return expr::RES_ERR;
+      }
+      idx += 1;
+    }
+    *out_sym = cur_sym;
+    *out_shift = shift;
+    return expr::RES_OK;
+  }
+
+  @fn _resolve_span_to_sym(
+    a: *CoreAsm,
+    sp: *SrcSpan,
+    env: *EvalEnv,
+    out_sym: *u32,
+    out_shift: *i32,
+  ) -> u32 {
+    let saved: StreamPos;
+    let had_stream: bool = (a.read_handle >= 0);
+    if had_stream { _save_pos(a, &saved); }
+    let rc: u32 = expr::RES_ERR;
+    if _open_at(a, sp.phys_file, sp.byte_off, sp.line, sp.log_file, sp.pinned) {
+      let p: expr::ExprPath;
+      if _parse_path_cur(a, &p) {
+        rc = _resolve_path_to_sym(a, &p, env, out_sym, out_shift);
+      }
+    }
+    if had_stream { _restore_pos(a, &saved); } else { _close_stream(a); }
+    return rc;
+  }
+
+  // --------------------------------------------------------------------------
+  // Pass C0 — Module Graph & Static Indexing
+  // --------------------------------------------------------------------------
+
+  @fn _find_module(a: *CoreAsm, phys_file: u32) -> u32 {
+    let i: u32 = 0;
+    while i < a.mod_count {
+      if a.mod_paths[i] == phys_file {
+        return a.modules[i];
+      }
+      i += 1;
+    }
+    return ID_NONE;
+  }
+
+  // Skip an expression at current cursor without evaluating (for Pass C0).
+  @fn _skip_expr_c0(a: *CoreAsm) -> bool {
+    let prev_env: *EvalEnv = a.cur_env;
+    let prev_defer: bool = a.allow_defer;
+    a.cur_env = null;
+    a.allow_defer = true;
+    // Use expr_eval's syntax walker with a null-deferring check?
+    // Simpler: skip balanced tokens until statement/clause delimiter!
+    let paren: u32 = 0;
+    loop {
+      let k: u32 = a.ec.cur.kind;
+      if k == lexer::TOK_ERROR { return false; }
+      if k == lexer::TOK_EOF { break; }
+      if k == lexer::TOK_LPAREN {
+        paren += 1;
+      } else if k == lexer::TOK_RPAREN {
+        if paren == 0 { break; }
+        paren -= 1;
+      } else if paren == 0 {
+        if k == lexer::TOK_NEWLINE || k == lexer::TOK_SEMI ||
+           k == lexer::TOK_LBRACE || k == lexer::TOK_RBRACE ||
+           k == lexer::TOK_DOTDOT || k == lexer::TOK_COMMA ||
+           k == lexer::TOK_DIR {
+          break;
+        }
+      }
+      _next_tok(a);
+    }
+    a.cur_env = prev_env;
+    a.allow_defer = prev_defer;
+    return true;
+  }
+
+  @fn _c0_parse_scope_header_and_index(
+    a: *CoreAsm,
+    parent_sc: u32,
+    mod_id: u32,
+    name_id: u32,
+    name_log: u32,
+    name_line: u32,
+  ) -> bool {
+    let psc: *Scope = a.scopes + parent_sc;
+    let at_kind: u32 = AT_NONE;
+    let at_off: u32 = 0;
+    let at_line: u32 = 1;
+    let at_log: u32 = name_log;
+    let at_pin: bool = false;
+
+    if a.ec.cur.kind == lexer::TOK_DIR && a.ec.cur.val_lo == lexer::DIR_AT {
+      let d_log: u32 = a.ec.cur.file_id;
+      let d_line: u32 = a.ec.cur.line;
+      _next_tok(a);
+      at_off = a.ec.cur.byte_off;
+      at_line = a.ec.cur.line;
+      at_log = a.ec.cur.file_id;
+      at_pin = a.lex.line_pinned;
+
+      if a.ec.cur.kind == lexer::TOK_QUESTION {
+        if psc.kind != SC_NAMESPACE || name_id == intern::INTERN_NONE {
+          return _err(a, errs::ERR_E401, d_log, d_line);
+        }
+        at_kind = AT_PENDING;
+        _next_tok(a);
+      } else {
+        if psc.kind == SC_PENDING {
+          return _err(a, errs::ERR_E402, d_log, d_line);
+        }
+        if a.ec.cur.kind == lexer::TOK_DOTDOT {
+          if psc.kind != SC_ANCHORED {
+            return _err(a, errs::ERR_E403, d_log, d_line);
+          }
+          at_kind = AT_END_ONLY;
+          _next_tok(a);
+          if !_skip_expr_c0(a) { return false; }
+        } else {
+          if psc.kind == SC_NAMESPACE && name_id == intern::INTERN_NONE {
+            return _err(a, errs::ERR_E403, d_log, d_line);
+          }
+          if !_skip_expr_c0(a) { return false; }
+          if a.ec.cur.kind == lexer::TOK_DOTDOT {
+            _next_tok(a);
+            if a.ec.cur.kind != lexer::TOK_LBRACE &&
+               !(a.ec.cur.kind == lexer::TOK_DIR && a.ec.cur.val_lo == lexer::DIR_ALIGN) {
+              at_kind = AT_START_END;
+              if !_skip_expr_c0(a) { return false; }
+            } else {
+              at_kind = AT_START;
+            }
+          } else {
+            at_kind = AT_START;
+          }
+        }
+      }
+    }
+
+    let has_align: bool = false;
+    let al_off: u32 = 0;
+    let al_line: u32 = 1;
+    let al_log: u32 = name_log;
+    let al_pin: bool = false;
+    if a.ec.cur.kind == lexer::TOK_DIR && a.ec.cur.val_lo == lexer::DIR_ALIGN {
+      _next_tok(a);
+      has_align = true;
+      al_off = a.ec.cur.byte_off;
+      al_line = a.ec.cur.line;
+      al_log = a.ec.cur.file_id;
+      al_pin = a.lex.line_pinned;
+      if !_skip_expr_c0(a) { return false; }
+    }
+
+    if a.ec.cur.kind != lexer::TOK_LBRACE {
+      return _err_cur(a, errs::ERR_E200);
+    }
+
+    let kind: u32 = psc.kind;
+    if at_kind == AT_PENDING {
+      kind = SC_PENDING;
+    } else if at_kind != AT_NONE {
+      kind = SC_ANCHORED;
+    }
+
+    let child_id: u32 = _alloc_scope(a, parent_sc, mod_id, name_id, kind);
+    if child_id == ID_NONE { return false; }
+    let csc: *Scope = a.scopes + child_id;
+    csc.at_kind = at_kind;
+    csc.at_off = at_off;
+    csc.at_line = at_line;
+    csc.at_log_file = at_log;
+    csc.at_pinned = at_pin;
+    csc.has_align = has_align;
+    csc.align_off = al_off;
+    csc.align_line = al_line;
+    csc.align_log_file = al_log;
+    csc.align_pinned = al_pin;
+    csc.phys_file = a.read_phys;
+
+    if name_id != intern::INTERN_NONE {
+      if _add_sym(a, parent_sc, name_id, SYM_SCOPE, child_id, name_log, name_line, errs::ERR_E302) == ID_NONE {
+        return false;
+      }
+    }
+
+    _next_tok(a); // consume '{'
+    csc.body_off = a.ec.cur.byte_off;
+    csc.body_line = a.ec.cur.line;
+    csc.body_log_file = a.ec.cur.file_id;
+    csc.body_pinned = a.lex.line_pinned;
+
+    if !_c0_index_block(a, child_id, mod_id, false, false) {
+      return false;
+    }
+    if a.ec.cur.kind != lexer::TOK_RBRACE {
+      return _err_cur(a, errs::ERR_E201);
+    }
+    _next_tok(a);
+    return true;
+  }
+
+  @fn _c0_parse_use(a: *CoreAsm, scope_id: u32, alias_id: u32, log_file: u32, line: u32) -> bool {
+    _next_tok(a); // consume @use
+    if a.use_count >= a.use_cap {
+      return _err(a, errs::ERR_E200, log_file, line);
+    }
+    let u: *UsePending = a.uses + a.use_count;
+    u.scope_id = scope_id;
+    u.alias_id = alias_id;
+    u.rooted = false;
+    u.wildcard = false;
+    u.count = 0;
+    u.line = line;
+    u.log_file = log_file;
+    u.done = false;
+
+    if a.ec.cur.kind == lexer::TOK_COLONCOLON {
+      u.rooted = true;
+      _next_tok(a);
+    }
+    if a.ec.cur.kind != lexer::TOK_IDENT {
+      return _err_cur(a, errs::ERR_E200);
+    }
+    u.parts[0] = a.ec.cur.val_lo;
+    u.count = 1;
+    _next_tok(a);
+    while a.ec.cur.kind == lexer::TOK_COLONCOLON {
+      _next_tok(a);
+      if a.ec.cur.kind == lexer::TOK_STAR {
+        u.wildcard = true;
+        _next_tok(a);
+        break;
+      }
+      if a.ec.cur.kind != lexer::TOK_IDENT || u.count >= expr::PATH_MAX_PARTS {
+        return _err_cur(a, errs::ERR_E200);
+      }
+      u.parts[u.count] = a.ec.cur.val_lo;
+      u.count += 1;
+      _next_tok(a);
+    }
+    if u.wildcard && alias_id != intern::INTERN_NONE {
+      return _err(a, errs::ERR_E200, log_file, line);
+    }
+    if !_expect_stmt_end(a) { return false; }
+    a.use_count += 1;
+    return true;
+  }
+
+  @fn _c0_dir_stmt(
+    a: *CoreAsm,
+    scope_id: u32,
+    mod_id: u32,
+    is_top: bool,
+    is_entry: bool,
+  ) -> bool {
+    let sc: *Scope = a.scopes + scope_id;
+    let d: u32 = a.ec.cur.val_lo;
+    let d_log: u32 = a.ec.cur.file_id;
+    let d_line: u32 = a.ec.cur.line;
+
+    if d == lexer::DIR_AT {
+      return _c0_parse_scope_header_and_index(a, scope_id, mod_id, intern::INTERN_NONE, d_log, d_line);
+    }
+
+    if d == lexer::DIR_CONST {
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_IDENT { return _err_cur(a, errs::ERR_E200); }
+      let cname: u32 = a.ec.cur.val_lo;
+      let clog: u32 = a.ec.cur.file_id;
+      let cline: u32 = a.ec.cur.line;
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_EQ { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      let sid: u32 = _add_sym(a, scope_id, cname, SYM_CONST, ID_NONE, clog, cline, errs::ERR_E302);
+      if sid == ID_NONE { return false; }
+      let sym: *Symbol = a.syms + sid;
+      sym.phys_file = a.read_phys;
+      sym.expr_off = a.ec.cur.byte_off;
+      sym.line = a.ec.cur.line;
+      sym.log_file = a.ec.cur.file_id;
+      sym.pinned = a.lex.line_pinned;
+      if !_skip_expr_c0(a) { return false; }
+      return _expect_stmt_end(a);
+    }
+
+    if d == lexer::DIR_TMPL {
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_IDENT { return _err_cur(a, errs::ERR_E200); }
+      let tname: u32 = a.ec.cur.val_lo;
+      let tlog: u32 = a.ec.cur.file_id;
+      let tline: u32 = a.ec.cur.line;
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_LPAREN { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      let pbuf: [u32; 12];
+      let pcnt: u32 = 0;
+      if a.ec.cur.kind != lexer::TOK_RPAREN {
+        loop {
+          if a.ec.cur.kind != lexer::TOK_IDENT || pcnt >= MAX_TMPL_PARAMS {
+            return _err_cur(a, errs::ERR_E200);
+          }
+          pbuf[pcnt] = a.ec.cur.val_lo;
+          pcnt += 1;
+          _next_tok(a);
+          if a.ec.cur.kind == lexer::TOK_COMMA {
+            _next_tok(a);
+          } else {
+            break;
+          }
+        }
+      }
+      if a.ec.cur.kind != lexer::TOK_RPAREN { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      if a.tmpl_count >= a.tmpl_cap { return _err(a, errs::ERR_E200, tlog, tline); }
+      let tid: u32 = a.tmpl_count;
+      a.tmpl_count += 1;
+      let td: *TmplDef = a.tmpls + tid;
+      td.def_scope = scope_id;
+      td.param_count = pcnt;
+      td.params = null;
+      if pcnt > 0 {
+        td.params = bitcast(*u32, arena::arena_alloc(a.arena, pcnt * 4, 4));
+        let pi: u32 = 0;
+        while pi < pcnt { td.params[pi] = pbuf[pi]; pi += 1; }
+      }
+      td.phys_file = a.read_phys;
+      td.body_off = a.ec.cur.byte_off;
+      td.body_line = a.ec.cur.line;
+      td.body_log_file = a.ec.cur.file_id;
+      td.body_pinned = a.lex.line_pinned;
+      if _add_sym(a, scope_id, tname, SYM_TMPL, tid, tlog, tline, errs::ERR_E302) == ID_NONE {
+        return false;
+      }
+      return _skip_block(a, true);
+    }
+
+    if d == lexer::DIR_USE {
+      return _c0_parse_use(a, scope_id, intern::INTERN_NONE, d_log, d_line);
+    }
+
+    if d == lexer::DIR_OUTPUT {
+      if !is_top { return _err(a, errs::ERR_E202, d_log, d_line); }
+      if !is_entry { return _err(a, errs::ERR_E415, d_log, d_line); }
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_STR { return _err_cur(a, errs::ERR_E200); }
+      let entry_dir: [u8; path::PATH_BUF_SIZE];
+      let phys_s: *u8 = intern::intern_str(a.intern, a.read_phys);
+      if path::path_parent(phys_s, entry_dir, path::PATH_BUF_SIZE) < 0 {
+        entry_dir[0] = '/'; entry_dir[1] = 0;
+      }
+      let out_abs: [u8; path::PATH_BUF_SIZE];
+      if !paths::mw_resolve_output(a.ec.cur.str_ptr, entry_dir, a.fops.is_file, a.fops.ctx, out_abs, path::PATH_BUF_SIZE) {
+        return _err(a, errs::ERR_E417, d_log, d_line);
+      }
+      let out_id: u32 = intern::intern_cstr(a.intern, out_abs);
+      let oi: u32 = 0;
+      while oi < a.output_count {
+        if a.outputs[oi].out_path_id == out_id {
+          return _err(a, errs::ERR_E413, d_log, d_line);
+        }
+        oi += 1;
+      }
+      _next_tok(a);
+      if a.output_count >= a.output_cap { return _err(a, errs::ERR_E200, d_log, d_line); }
+      let os: *OutputSpec = a.outputs + a.output_count;
+      os.out_path_id = out_id;
+      os.scope_id = scope_id;
+      os.phys_file = a.read_phys;
+      os.path_off = a.ec.cur.byte_off;
+      os.line = a.ec.cur.line;
+      os.log_file = a.ec.cur.file_id;
+      os.pinned = a.lex.line_pinned;
+      a.output_count += 1;
+      let tmp_p: expr::ExprPath;
+      if !_parse_path_cur(a, &tmp_p) { return false; }
+      return _expect_stmt_end(a);
+    }
+
+    if d == lexer::DIR_IF {
+      _next_tok(a);
+      if !_skip_expr_c0(a) { return false; }
+      if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      if !_skip_block(a, true) { return false; }
+      loop {
+        _skip_nl(a);
+        if a.ec.cur.kind == lexer::TOK_DIR && a.ec.cur.val_lo == lexer::DIR_ELIF {
+          _next_tok(a);
+          if !_skip_expr_c0(a) { return false; }
+          if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+          _next_tok(a);
+          if !_skip_block(a, true) { return false; }
+          continue;
+        }
+        if a.ec.cur.kind == lexer::TOK_DIR && a.ec.cur.val_lo == lexer::DIR_ELSE {
+          _next_tok(a);
+          if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+          _next_tok(a);
+          if !_skip_block(a, true) { return false; }
+        }
+        break;
+      }
+      return true;
+    }
+
+    if d == lexer::DIR_NORVC {
+      if sc.kind == SC_NAMESPACE { return _err(a, errs::ERR_E202, d_log, d_line); }
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      if !_c0_index_block(a, scope_id, mod_id, false, false) { return false; }
+      if a.ec.cur.kind != lexer::TOK_RBRACE { return _err_cur(a, errs::ERR_E201); }
+      _next_tok(a);
+      return true;
+    }
+
+    if d == lexer::DIR_ASSERT && is_top {
+      _next_tok(a);
+      if a.assert_count < a.assert_cap {
+        let aspec: *AssertSpec = a.asserts + a.assert_count;
+        aspec.scope_id = scope_id;
+        aspec.phys_file = a.read_phys;
+        aspec.expr_off = a.ec.cur.byte_off;
+        aspec.line = a.ec.cur.line;
+        aspec.log_file = a.ec.cur.file_id;
+        aspec.pinned = a.lex.line_pinned;
+        a.assert_count += 1;
+      }
+      while !_is_stmt_end(a.ec.cur.kind) { _next_tok(a); }
+      return true;
+    }
+
+    if sc.kind == SC_NAMESPACE && d != lexer::DIR_INST && d != lexer::DIR_ASSERT {
+      return _err(a, errs::ERR_E202, d_log, d_line);
+    }
+    while !_is_stmt_end(a.ec.cur.kind) { _next_tok(a); }
+    return true;
+  }
+
+  @fn _c0_index_block(
+    a: *CoreAsm,
+    scope_id: u32,
+    mod_id: u32,
+    is_top: bool,
+    is_entry: bool,
+  ) -> bool {
+    let sc: *Scope = a.scopes + scope_id;
+    loop {
+      _skip_nl(a);
+      let k: u32 = a.ec.cur.kind;
+      if k == lexer::TOK_EOF || k == lexer::TOK_RBRACE {
+        return true;
+      }
+      if k == lexer::TOK_ERROR {
+        return false;
+      }
+
+      if k == lexer::TOK_LBRACE {
+        if !_c0_parse_scope_header_and_index(a, scope_id, mod_id, intern::INTERN_NONE, a.ec.cur.file_id, a.ec.cur.line) {
+          return false;
+        }
+        continue;
+      }
+
+      if k == lexer::TOK_DIR {
+        if !_c0_dir_stmt(a, scope_id, mod_id, is_top, is_entry) { return false; }
+        continue;
+      }
+
+      // Leading identifier: could be `name {`, `name @at`, `name @import`, `name @use`, `name @place`, `name @displace`, `name:`, or instruction!
+      if k == lexer::TOK_IDENT {
+        let name_id: u32 = a.ec.cur.val_lo;
+        let nlog: u32 = a.ec.cur.file_id;
+        let nline: u32 = a.ec.cur.line;
+        _next_tok(a);
+        let nk: u32 = a.ec.cur.kind;
+
+        if nk == lexer::TOK_LBRACE {
+          if !_c0_parse_scope_header_and_index(a, scope_id, mod_id, name_id, nlog, nline) {
+            return false;
+          }
+          continue;
+        }
+        if nk == lexer::TOK_DIR {
+          let nd: u32 = a.ec.cur.val_lo;
+          if nd == lexer::DIR_AT || nd == lexer::DIR_ALIGN {
+            if !_c0_parse_scope_header_and_index(a, scope_id, mod_id, name_id, nlog, nline) {
+              return false;
+            }
+            continue;
+          }
+          if nd == lexer::DIR_IMPORT {
+            if !is_top { return _err(a, errs::ERR_E202, nlog, nline); }
+            _next_tok(a);
+            if a.ec.cur.kind != lexer::TOK_STR { return _err_cur(a, errs::ERR_E200); }
+            let cur_dir: [u8; path::PATH_BUF_SIZE];
+            let phys_s: *u8 = intern::intern_str(a.intern, a.read_phys);
+            if path::path_parent(phys_s, cur_dir, path::PATH_BUF_SIZE) < 0 {
+              cur_dir[0] = '/'; cur_dir[1] = 0;
+            }
+            let imp_abs: [u8; path::PATH_BUF_SIZE];
+            if !paths::mw_resolve_input(a.ec.cur.str_ptr, cur_dir, a.fops.is_file, a.fops.ctx, imp_abs, path::PATH_BUF_SIZE) {
+              return _err(a, errs::ERR_E309, nlog, nline);
+            }
+            _next_tok(a);
+            if !_expect_stmt_end(a) { return false; }
+
+            let imp_phys: u32 = intern::intern_cstr(a.intern, imp_abs);
+            let target_root: u32 = _find_module(a, imp_phys);
+            if target_root == ID_NONE {
+              let saved: StreamPos;
+              _save_pos(a, &saved);
+              target_root = _c0_load_module(a, imp_phys, false);
+              if target_root == ID_NONE { return false; }
+              if !_restore_pos(a, &saved) { return false; }
+            }
+            if _add_sym(a, scope_id, name_id, SYM_IMPORT, target_root, nlog, nline, errs::ERR_E302) == ID_NONE {
+              return false;
+            }
+            continue;
+          }
+          if nd == lexer::DIR_USE {
+            if !_c0_parse_use(a, scope_id, name_id, nlog, nline) { return false; }
+            continue;
+          }
+          if nd == lexer::DIR_PLACE || nd == lexer::DIR_DISPLACE {
+            if sc.kind == SC_NAMESPACE { return _err(a, errs::ERR_E202, nlog, nline); }
+            while !_is_stmt_end(a.ec.cur.kind) { _next_tok(a); }
+            continue;
+          }
+          return _err_cur(a, errs::ERR_E200);
+        }
+
+        if nk == lexer::TOK_COLON {
+          if sc.kind == SC_NAMESPACE { return _err(a, errs::ERR_E202, nlog, nline); }
+          _next_tok(a);
+          continue;
+        }
+
+        // Otherwise: RV32 instruction (invalid in namespace)
+        if sc.kind == SC_NAMESPACE {
+          return _err(a, errs::ERR_E202, nlog, nline);
+        }
+        while !_is_stmt_end(a.ec.cur.kind) { _next_tok(a); }
+        continue;
+      }
+
+      return _err_cur(a, errs::ERR_E200);
+    }
+  }
+
+  @fn _c0_load_module(a: *CoreAsm, phys_file: u32, is_entry: bool) -> u32 {
+    if a.mod_count >= a.mod_cap {
+      _err(a, errs::ERR_E200, phys_file, 1);
+      return ID_NONE;
+    }
+    let mod_id: u32 = a.mod_count;
+    let root_sc: u32 = _alloc_scope(a, ID_NONE, mod_id, intern::INTERN_NONE, SC_NAMESPACE);
+    if root_sc == ID_NONE { return ID_NONE; }
+    a.modules[mod_id] = root_sc;
+    a.mod_paths[mod_id] = phys_file;
+    a.mod_count += 1;
+
+    if !_open_at(a, phys_file, 0, 1, phys_file, false) {
+      _err(a, errs::ERR_E309, phys_file, 1);
+      return ID_NONE;
+    }
+    if !_c0_index_block(a, root_sc, mod_id, true, is_entry) {
+      return ID_NONE;
+    }
+    _close_stream(a);
+    return root_sc;
+  }
+
+  @fn _c0_resolve_uses(a: *CoreAsm) -> bool {
+    let remaining: u32 = a.use_count;
+    let pass: u32 = 0;
+    while remaining > 0 && pass < 32 {
+      let progress: bool = false;
+      let i: u32 = 0;
+      while i < a.use_count {
+        let u: *UsePending = a.uses + i;
+        if u.done {
+          i += 1;
+          continue;
+        }
+        let env: EvalEnv = EvalEnv {
+          scope_id: u.scope_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
+          arg_count: 0, args: null, parent: null,
+        };
+        let p: expr::ExprPath;
+        p.rooted = u.rooted;
+        p.count = u.count;
+        let k: u32 = 0;
+        while k < u.count { p.parts[k] = u.parts[k]; k += 1; }
+        p.line = u.line;
+        p.file_id = u.log_file;
+
+        // Try resolving without recording E301 yet on early passes
+        let cur_sym: u32 = _lookup_leading(a, p.parts[0], p.rooted, &env);
+        let idx: u32 = 1;
+        while cur_sym != ID_NONE && idx < p.count {
+          let sym: *Symbol = a.syms + cur_sym;
+          if sym.kind == SYM_SCOPE || sym.kind == SYM_IMPORT || sym.kind == SYM_PLACE {
+            cur_sym = _deref_alias(a, _find_sym_in(a, sym.target_id, p.parts[idx]));
+          } else {
+            cur_sym = ID_NONE;
+          }
+          idx += 1;
+        }
+
+        if cur_sym != ID_NONE {
+          let tsym: *Symbol = a.syms + cur_sym;
+          if u.wildcard {
+            let tsc_id: u32 = ID_NONE;
+            if tsym.kind == SYM_SCOPE || tsym.kind == SYM_IMPORT || tsym.kind == SYM_PLACE {
+              tsc_id = tsym.target_id;
+            } else {
+              return _err(a, errs::ERR_E307, u.log_file, u.line);
+            }
+            let tsc: *Scope = a.scopes + tsc_id;
+            let m: u32 = tsc.first_sym;
+            while m != ID_NONE {
+              let ms: *Symbol = a.syms + m;
+              if _add_sym(a, u.scope_id, ms.name_id, SYM_ALIAS, m, u.log_file, u.line, errs::ERR_E308) == ID_NONE {
+                return false;
+              }
+              m = ms.next;
+            }
+          } else {
+            let aname: u32 = u.alias_id;
+            if aname == intern::INTERN_NONE {
+              aname = u.parts[u.count - 1];
+            }
+            if _add_sym(a, u.scope_id, aname, SYM_ALIAS, cur_sym, u.log_file, u.line, errs::ERR_E308) == ID_NONE {
+              return false;
+            }
+          }
+          u.done = true;
+          remaining -= 1;
+          progress = true;
+        }
+        i += 1;
+      }
+      if !progress {
+        break;
+      }
+      pass += 1;
+    }
+
+    if remaining > 0 {
+      let i: u32 = 0;
+      while i < a.use_count {
+        if !a.uses[i].done {
+          return _err(a, errs::ERR_E307, a.uses[i].log_file, a.uses[i].line);
+        }
+        i += 1;
+      }
+    }
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Shared Statement Helpers (Data, Bits, Insn Parsing, @inst)
+  // --------------------------------------------------------------------------
+
+  @fn _count_bits_str(s: *u8, len: u32, out_bytes: *u32) -> bool {
+    let bits: u32 = 0;
+    let i: u32 = 0;
+    while i < len {
+      let c: u8 = s[i];
+      if c == '.' || c == '#' {
+        bits += 1;
+      } else if c != ' ' && c != '\t' && c != '_' {
+        return false;
+      }
+      i += 1;
+    }
+    if bits == 0 || (bits & 7) != 0 {
+      return false;
+    }
+    *out_bytes = bits >> 3;
+    return true;
+  }
+
+  @fn _emit_byte(a: *CoreAsm, b: u8) -> bool {
+    let i: u32 = 0;
+    while i < a.crc_count {
+      if a.crcs[i].active {
+        a.crcs[i].crc = _crc32_byte(a.crcs[i].crc, b);
+      }
+      i += 1;
+    }
+    if bufio::putc(&a.writer, b) < 0 {
+      return false;
+    }
+    a.out_pos += 1;
+    return true;
+  }
+
+  @fn _emit_zeros(a: *CoreAsm, n: u32) -> bool {
+    let i: u32 = 0;
+    while i < n {
+      if !_emit_byte(a, 0) { return false; }
+      i += 1;
+    }
+    return true;
+  }
+
+  @fn _emit_bits_str(a: *CoreAsm, s: *u8, len: u32, msb: bool) -> bool {
+    let acc: u32 = 0;
+    let bit_idx: u32 = 0;
+    let i: u32 = 0;
+    while i < len {
+      let c: u8 = s[i];
+      if c == '.' || c == '#' {
+        if c == '#' {
+          if msb {
+            acc = acc | (1 << (7 - bit_idx));
+          } else {
+            acc = acc | (1 << bit_idx);
+          }
+        }
+        bit_idx += 1;
+        if bit_idx == 8 {
+          if !_emit_byte(a, trunc(u8, acc)) { return false; }
+          acc = 0;
+          bit_idx = 0;
+        }
+      }
+      i += 1;
+    }
+    return true;
+  }
+
+  // Resolve a string expression (TOK_STR or `@tmpl` string param), copying
+  // bytes + NUL into `dst[0..dst_cap]` BEFORE advancing the lexer so `str_buf`
+  // cannot be clobbered by lookahead.
+  @fn _eval_str_cur(
+    a: *CoreAsm,
+    env: *EvalEnv,
+    dst: *u8,
+    dst_cap: u32,
+    out_len: *u32,
+  ) -> bool {
+    let sp: *u8 = null;
+    let sl: u32 = 0;
+    if a.ec.cur.kind == lexer::TOK_STR {
+      sp = a.ec.cur.str_ptr;
+      sl = a.ec.cur.val_hi;
+    } else if a.ec.cur.kind == lexer::TOK_IDENT {
+      let arg: *BoundArg = _find_tmpl_param(a, env, a.ec.cur.val_lo);
+      if arg == null {
+        return _err_cur(a, errs::ERR_E200);
+      }
+      if arg.kind != ARG_STR {
+        return _err_cur(a, errs::ERR_E505);
+      }
+      sp = intern::intern_str(a.intern, arg.str_id);
+      sl = intern::intern_len(a.intern, arg.str_id);
+    } else {
+      return _err_cur(a, errs::ERR_E200);
+    }
+    if sl >= dst_cap {
+      return _err_cur(a, errs::ERR_E200);
+    }
+    let i: u32 = 0;
+    while i < sl {
+      dst[i] = sp[i];
+      i += 1;
+    }
+    dst[sl] = 0;
+    *out_len = sl;
+    _next_tok(a);
+    return true;
+  }
+
+  @fn _resolve_reg_ident(a: *CoreAsm, env: *EvalEnv, name_id: u32) -> i32 {
+    let s: *u8 = intern::intern_str(a.intern, name_id);
+    if s != null {
+      let r: i32 = rv32::rv32_parse_reg(s);
+      if r >= 0 { return r; }
+    }
+    let arg: *BoundArg = _find_tmpl_param(a, env, name_id);
+    if arg != null && arg.kind == ARG_REG {
+      let rs: *u8 = intern::intern_str(a.intern, arg.str_id);
+      if rs != null {
+        return rv32::rv32_parse_reg(rs);
+      }
+    }
+    return -1;
+  }
+
+  // Parse a single RV32 operand at current cursor into `op`.
+  @fn _parse_rv_operand(
+    a: *CoreAsm,
+    mn_kind: u32,
+    env: *EvalEnv,
+    tier: u32,
+    allow_defer: bool,
+    op: *rv32::RvOperand,
+  ) -> bool {
+    op.kind = rv32::OP_NONE;
+    op.reg = 0;
+    op.val_lo = 0;
+    op.val_hi = 0;
+    op.has_off = false;
+
+    // 1. Bare `(rs1)` memory operand (RV32A)
+    if a.ec.cur.kind == lexer::TOK_LPAREN {
+      let saved: StreamPos;
+      _save_pos(a, &saved);
+      _next_tok(a);
+      if a.ec.cur.kind == lexer::TOK_IDENT {
+        let r: i32 = _resolve_reg_ident(a, env, a.ec.cur.val_lo);
+        if r >= 0 {
+          _next_tok(a);
+          if a.ec.cur.kind == lexer::TOK_RPAREN {
+            _next_tok(a);
+            if a.ec.cur.kind == lexer::TOK_COMMA || _is_stmt_end(a.ec.cur.kind) {
+              op.kind = rv32::OP_MEM;
+              op.reg = bitcast(u32, r);
+              op.has_off = false;
+              return true;
+            }
+          }
+        }
+      }
+      if !_restore_pos(a, &saved) { return false; }
+    }
+
+    // 2. Single identifier that is a register, CSR name, or fence bits
+    if a.ec.cur.kind == lexer::TOK_IDENT {
+      let id: u32 = a.ec.cur.val_lo;
+      let s: *u8 = intern::intern_str(a.intern, id);
+      let r: i32 = _resolve_reg_ident(a, env, id);
+      if r >= 0 {
+        // Peek ahead: only treat as register if followed by `,` or stmt end
+        let saved: StreamPos;
+        _save_pos(a, &saved);
+        _next_tok(a);
+        if a.ec.cur.kind == lexer::TOK_COMMA || _is_stmt_end(a.ec.cur.kind) {
+          op.kind = rv32::OP_REG;
+          op.reg = bitcast(u32, r);
+          return true;
+        }
+        if !_restore_pos(a, &saved) { return false; }
+      }
+      if mn_kind == rv32::MN_FENCE && s != null {
+        let fb: i32 = rv32::rv32_parse_fence_bits(s);
+        if fb > 0 {
+          _next_tok(a);
+          op.kind = rv32::OP_FENCE;
+          op.reg = bitcast(u32, fb);
+          return true;
+        }
+      }
+      if (mn_kind == rv32::MN_CSR_REG || mn_kind == rv32::MN_CSR_IMM || mn_kind == rv32::MN_CSR_PSEUDO) && s != null {
+        let csr: i32 = rv32::rv32_parse_csr(s);
+        if csr >= 0 {
+          let saved: StreamPos;
+          _save_pos(a, &saved);
+          _next_tok(a);
+          if a.ec.cur.kind == lexer::TOK_COMMA || _is_stmt_end(a.ec.cur.kind) {
+            op.kind = rv32::OP_IMM;
+            op.val_lo = bitcast(u32, csr);
+            op.val_hi = 0;
+            return true;
+          }
+          if !_restore_pos(a, &saved) { return false; }
+        }
+      }
+    }
+
+    // 3. Expression operand (possibly followed by `(rs1)` for `offset(rs1)`)
+    let prev_env: *EvalEnv = a.cur_env;
+    let prev_tier: u32 = a.cur_tier;
+    let prev_def: bool = a.allow_defer;
+    a.cur_env = env;
+    a.cur_tier = tier;
+    a.allow_defer = allow_defer;
+    let lo: u32 = 0;
+    let hi: u32 = 0;
+    let rc: u32 = expr::expr_eval(&a.ec, &lo, &hi);
+    a.cur_env = prev_env;
+    a.cur_tier = prev_tier;
+    a.allow_defer = prev_def;
+
+    if rc == expr::RES_ERR {
+      return false;
+    }
+
+    if a.ec.cur.kind == lexer::TOK_LPAREN {
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_IDENT {
+        return _err_cur(a, errs::ERR_E605);
+      }
+      let br: i32 = _resolve_reg_ident(a, env, a.ec.cur.val_lo);
+      if br < 0 {
+        return _err_cur(a, errs::ERR_E604);
+      }
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_RPAREN {
+        return _err_cur(a, errs::ERR_E200);
+      }
+      _next_tok(a);
+      op.kind = rv32::OP_MEM;
+      op.reg = bitcast(u32, br);
+      op.val_lo = lo;
+      op.val_hi = hi;
+      op.has_off = true;
+      return true;
+    }
+
+    if rc == expr::RES_DEFERRED {
+      op.kind = rv32::OP_UNKNOWN;
+    } else {
+      op.kind = rv32::OP_IMM;
+      op.val_lo = lo;
+      op.val_hi = hi;
+    }
+    return true;
+  }
+
+  // Parse and execute `@inst name(args...)` in either Pass C1 (`emit=false`) or C2 (`emit=true`).
+  @fn _exec_inst(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool) -> bool {
+    let ilog: u32 = a.ec.cur.file_id;
+    let iline: u32 = a.ec.cur.line;
+    _next_tok(a); // consume @inst
+    let p: expr::ExprPath;
+    if !_parse_path_cur(a, &p) { return false; }
+
+    let tsym_id: u32 = ID_NONE;
+    let dummy_sh: i32 = 0;
+    if _resolve_path_to_sym(a, &p, env, &tsym_id, &dummy_sh) != expr::RES_OK {
+      return false;
+    }
+    let tsym: *Symbol = a.syms + tsym_id;
+    if tsym.kind != SYM_TMPL {
+      return _err(a, errs::ERR_E503, p.file_id, p.line);
+    }
+    let td: *TmplDef = a.tmpls + tsym.target_id;
+
+    if a.ec.cur.kind != lexer::TOK_LPAREN {
+      return _err_cur(a, errs::ERR_E200);
+    }
+    _next_tok(a);
+
+    let args: [BoundArg; 12];
+    let acnt: u32 = 0;
+    if a.ec.cur.kind != lexer::TOK_RPAREN {
+      loop {
+        if acnt >= MAX_TMPL_PARAMS {
+          return _err(a, errs::ERR_E504, ilog, iline);
+        }
+        let ba: *BoundArg = &args[acnt];
+        ba.kind = ARG_EXPR;
+        ba.val_lo = 0;
+        ba.val_hi = 0;
+        ba.str_id = intern::INTERN_NONE;
+        ba.phys_file = a.read_phys;
+        ba.expr_off = a.ec.cur.byte_off;
+        ba.line = a.ec.cur.line;
+        ba.log_file = a.ec.cur.file_id;
+        ba.pinned = a.lex.line_pinned;
+        ba.caller_env = env;
+
+        if a.ec.cur.kind == lexer::TOK_STR {
+          ba.kind = ARG_STR;
+          ba.str_id = intern::intern_bytes(a.intern, a.ec.cur.str_ptr, a.ec.cur.val_hi);
+          _next_tok(a);
+        } else {
+          // Check for single-token register or string param pass-through
+          let handled: bool = false;
+          if a.ec.cur.kind == lexer::TOK_IDENT {
+            let iid: u32 = a.ec.cur.val_lo;
+            let saved: StreamPos;
+            _save_pos(a, &saved);
+            _next_tok(a);
+            if a.ec.cur.kind == lexer::TOK_COMMA || a.ec.cur.kind == lexer::TOK_RPAREN {
+              let r: i32 = _resolve_reg_ident(a, env, iid);
+              if r >= 0 {
+                ba.kind = ARG_REG;
+                ba.str_id = iid;
+                let pa: *BoundArg = _find_tmpl_param(a, env, iid);
+                if pa != null && pa.kind == ARG_REG { ba.str_id = pa.str_id; }
+                handled = true;
+              } else {
+                let pa: *BoundArg = _find_tmpl_param(a, env, iid);
+                if pa != null && pa.kind == ARG_STR {
+                  ba.kind = ARG_STR;
+                  ba.str_id = pa.str_id;
+                  handled = true;
+                }
+              }
+            }
+            if !handled {
+              if !_restore_pos(a, &saved) { return false; }
+            }
+          }
+          if !handled {
+            // Try eager pure-constant evaluation; otherwise keep expression span
+            let prev_env: *EvalEnv = a.cur_env;
+            let prev_tier: u32 = a.cur_tier;
+            let prev_def: bool = a.allow_defer;
+            a.cur_env = env;
+            a.cur_tier = TIER_PURE;
+            a.allow_defer = true;
+            let vlo: u32 = 0;
+            let vhi: u32 = 0;
+            let rc: u32 = expr::expr_eval(&a.ec, &vlo, &vhi);
+            a.cur_env = prev_env;
+            a.cur_tier = prev_tier;
+            a.allow_defer = prev_def;
+            if rc == expr::RES_OK {
+              ba.kind = ARG_PURE_INT;
+              ba.val_lo = vlo;
+              ba.val_hi = vhi;
+            } else {
+              // Reset any error from pure attempt (e.g. scope name E304 for scope param!)
+              errs::err_clear(a.err);
+              if !_open_at(a, ba.phys_file, ba.expr_off, ba.line, ba.log_file, ba.pinned) {
+                return false;
+              }
+              if !_skip_expr_c0(a) { return false; }
+            }
+          }
+        }
+
+        acnt += 1;
+        if a.ec.cur.kind == lexer::TOK_COMMA {
+          _next_tok(a);
+        } else {
+          break;
+        }
+      }
+    }
+
+    if a.ec.cur.kind != lexer::TOK_RPAREN {
+      return _err_cur(a, errs::ERR_E200);
+    }
+    _next_tok(a);
+    if !_expect_stmt_end(a) { return false; }
+
+    if acnt != td.param_count {
+      return _err(a, errs::ERR_E504, ilog, iline);
+    }
+
+    a.exp_steps += 1;
+    if a.inst_depth >= MAX_INST_DEPTH || a.exp_steps > MAX_EXP_STEPS {
+      return _err(a, errs::ERR_E506, ilog, iline);
+    }
+
+    let saved: StreamPos;
+    _save_pos(a, &saved);
+
+    let tenv: EvalEnv = EvalEnv {
+      scope_id: env.scope_id,
+      tmpl_id: tsym.target_id,
+      tmpl_scope: td.def_scope,
+      arg_count: acnt,
+      args: &args[0],
+      parent: env,
+    };
+
+    a.inst_depth += 1;
+    let ok: bool = false;
+    if _open_at(a, td.phys_file, td.body_off, td.body_line, td.body_log_file, td.body_pinned) {
+      ok = _run_block(a, &tenv, pc, emit);
+    }
+    a.inst_depth -= 1;
+
+    if !ok { return false; }
+    return _restore_pos(a, &saved);
+  }
+
+  // --------------------------------------------------------------------------
+  // Unified Pass C1 (Layout) & Pass C2 (Emission) Block Walker
+  // --------------------------------------------------------------------------
+
+  @fn _eval_cur_i64(
+    a: *CoreAsm,
+    env: *EvalEnv,
+    tier: u32,
+    allow_defer: bool,
+    o_lo: *u32,
+    o_hi: *u32,
+  ) -> u32 {
+    let prev_env: *EvalEnv = a.cur_env;
+    let prev_tier: u32 = a.cur_tier;
+    let prev_def: bool = a.allow_defer;
+    a.cur_env = env;
+    a.cur_tier = tier;
+    a.allow_defer = allow_defer;
+    let rc: u32 = expr::expr_eval(&a.ec, o_lo, o_hi);
+    a.cur_env = prev_env;
+    a.cur_tier = prev_tier;
+    a.allow_defer = prev_def;
+    return rc;
+  }
+
+  // Lay out a single scope (`Pass C1`).
+  @fn _layout_scope(a: *CoreAsm, sc_id: u32, parent_pc: u32) -> bool {
+    let sc: *Scope = a.scopes + sc_id;
+    if sc.laid_out {
+      return true;
+    }
+    if sc.laying_out {
+      return _err(a, errs::ERR_E414, sc.body_log_file, sc.body_line);
+    }
+    sc.laying_out = true;
+
+    let penv: EvalEnv = EvalEnv {
+      scope_id: sc.parent, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
+      arg_count: 0, args: null, parent: null,
+    };
+    if sc.parent == ID_NONE {
+      penv.scope_id = sc_id;
+    }
+
+    let cur_pc: u32 = parent_pc;
+
+    // 1. Evaluate `@at` clause if present
+    if sc.at_kind == AT_START || sc.at_kind == AT_START_END || sc.at_kind == AT_END_ONLY {
+      let saved: StreamPos;
+      let had: bool = (a.read_handle >= 0);
+      if had { _save_pos(a, &saved); }
+      if !_open_at(a, sc.phys_file, sc.at_off, sc.at_line, sc.at_log_file, sc.at_pinned) {
+        return false;
+      }
+      if sc.at_kind == AT_END_ONLY {
+        _next_tok(a); // consume '..'
+        let elo: u32 = 0;
+        let ehi: u32 = 0;
+        if _eval_cur_i64(a, &penv, TIER_LAYOUT, false, &elo, &ehi) != expr::RES_OK {
+          return false;
+        }
+        sc.fixed_end = elo;
+        sc.has_fixed_end = true;
+      } else {
+        let slo: u32 = 0;
+        let shi: u32 = 0;
+        if _eval_cur_i64(a, &penv, TIER_LAYOUT, false, &slo, &shi) != expr::RES_OK {
+          return false;
+        }
+        if sc.parent != ID_NONE {
+          let psc: *Scope = a.scopes + sc.parent;
+          if psc.kind == SC_ANCHORED && slo < parent_pc {
+            return _err(a, errs::ERR_E406, sc.at_log_file, sc.at_line);
+          }
+        }
+        cur_pc = slo;
+        if sc.at_kind == AT_START_END {
+          if a.ec.cur.kind == lexer::TOK_DOTDOT { _next_tok(a); }
+          let elo: u32 = 0;
+          let ehi: u32 = 0;
+          if _eval_cur_i64(a, &penv, TIER_LAYOUT, false, &elo, &ehi) != expr::RES_OK {
+            return false;
+          }
+          if elo < cur_pc {
+            return _err(a, errs::ERR_E404, sc.at_log_file, sc.at_line);
+          }
+          sc.fixed_end = elo;
+          sc.has_fixed_end = true;
+        }
+      }
+      if had { _restore_pos(a, &saved); } else { _close_stream(a); }
+    }
+
+    // 2. Evaluate optional scope `@align`
+    if sc.has_align {
+      let alo: u32 = 0;
+      let ahi: u32 = 0;
+      let alsp: SrcSpan = SrcSpan {
+        phys_file: sc.phys_file, byte_off: sc.align_off,
+        line: sc.align_line, log_file: sc.align_log_file, pinned: sc.align_pinned,
+      };
+      if _eval_span(a, &alsp, &penv, TIER_LAYOUT, false, &alo, &ahi) != expr::RES_OK {
+        return false;
+      }
+      if ahi != 0 || !_is_pow2(alo) {
+        return _err(a, errs::ERR_E407, sc.align_log_file, sc.align_line);
+      }
+      sc.align_val = alo;
+      cur_pc = _align_up(cur_pc, alo);
+    }
+
+    sc.start = cur_pc;
+    sc.has_start = true;
+    sc.resolved = true;
+
+    // 3. Stream body statements
+    let saved_b: StreamPos;
+    let had_b: bool = (a.read_handle >= 0);
+    if had_b { _save_pos(a, &saved_b); }
+    if !_open_at(a, sc.phys_file, sc.body_off, sc.body_line, sc.body_log_file, sc.body_pinned) {
+      return false;
+    }
+
+    let benv: EvalEnv = EvalEnv {
+      scope_id: sc_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
+      arg_count: 0, args: null, parent: null,
+    };
+    let ok: bool = _run_block(a, &benv, &cur_pc, false);
+    if had_b { _restore_pos(a, &saved_b); } else { _close_stream(a); }
+    if !ok { return false; }
+
+    if sc.has_fixed_end {
+      if cur_pc > sc.fixed_end {
+        return _err(a, errs::ERR_E404, sc.body_log_file, sc.body_line);
+      }
+      sc.end = sc.fixed_end;
+    } else {
+      sc.end = cur_pc;
+    }
+    sc.has_end = true;
+    sc.laying_out = false;
+    sc.laid_out = true;
+    return true;
+  }
+
+  // Emit a single resolved scope (`Pass C2`).
+  @fn _emit_scope(a: *CoreAsm, sc_id: u32, disp_sym: u32) -> bool {
+    let sc: *Scope = a.scopes + sc_id;
+
+    // Toggle matching `@crc32` accumulators ON (and reject nested/self [E611])
+    let ci: u32 = 0;
+    while ci < a.crc_count {
+      let cs: *CrcSite = a.crcs + ci;
+      let hit: bool = false;
+      if cs.is_disp && disp_sym != ID_NONE && cs.target_id == disp_sym { hit = true; }
+      if !cs.is_disp && cs.target_id == sc_id { hit = true; }
+      if hit {
+        if cs.active {
+          return _err(a, errs::ERR_E611, cs.log_file, cs.line);
+        }
+        cs.active = true;
+        cs.seen = true;
+      }
+      ci += 1;
+    }
+
+    let saved: StreamPos;
+    let had: bool = (a.read_handle >= 0);
+    if had { _save_pos(a, &saved); }
+    if !_open_at(a, sc.phys_file, sc.body_off, sc.body_line, sc.body_log_file, sc.body_pinned) {
+      return false;
+    }
+
+    let cur_pc: u32 = sc.start;
+    let benv: EvalEnv = EvalEnv {
+      scope_id: sc_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
+      arg_count: 0, args: null, parent: null,
+    };
+    let ok: bool = _run_block(a, &benv, &cur_pc, true);
+    if had { _restore_pos(a, &saved); } else { _close_stream(a); }
+    if !ok { return false; }
+
+    // Trailing padding up to `sc.end` (for `@at ..<end>`)
+    if sc.end > cur_pc {
+      if !_emit_zeros(a, sc.end - cur_pc) { return false; }
+    }
+
+    // Toggle matching `@crc32` accumulators OFF
+    ci = 0;
+    while ci < a.crc_count {
+      let cs: *CrcSite = a.crcs + ci;
+      let hit: bool = false;
+      if cs.is_disp && disp_sym != ID_NONE && cs.target_id == disp_sym { hit = true; }
+      if !cs.is_disp && cs.target_id == sc_id { hit = true; }
+      if hit {
+        cs.active = false;
+      }
+      ci += 1;
+    }
+    return true;
+  }
+
+  // Find child scope matching `body_off` (for nested scopes in Pass C1/C2).
+  @fn _find_child_by_off(a: *CoreAsm, parent_id: u32, phys: u32, body_off: u32) -> u32 {
+    let p: *Scope = a.scopes + parent_id;
+    let cid: u32 = p.first_child;
+    while cid != ID_NONE {
+      let c: *Scope = a.scopes + cid;
+      if c.phys_file == phys && c.body_off == body_off {
+        return cid;
+      }
+      cid = c.next_sibling;
+    }
+    return ID_NONE;
+  }
+
+  // Handle a directive statement inside `_run_block`.
+  @fn _run_dir_stmt(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool, tier: u32) -> bool {
+    let d: u32 = a.ec.cur.val_lo;
+    let d_log: u32 = a.ec.cur.file_id;
+    let d_line: u32 = a.ec.cur.line;
+
+    // Skip Stratum-1 declarations already indexed in Pass C0
+    if d == lexer::DIR_CONST || d == lexer::DIR_USE || d == lexer::DIR_OUTPUT {
+      while !_is_stmt_end(a.ec.cur.kind) { _next_tok(a); }
+      return true;
+    }
+    if d == lexer::DIR_TMPL {
+      while a.ec.cur.kind != lexer::TOK_LBRACE && a.ec.cur.kind != lexer::TOK_EOF {
+        _next_tok(a);
+      }
+      if a.ec.cur.kind == lexer::TOK_LBRACE {
+        _next_tok(a);
+        return _skip_block(a, false);
+      }
+      return true;
+    }
+
+    // Anonymous `@at` scope
+    if d == lexer::DIR_AT {
+      while a.ec.cur.kind != lexer::TOK_LBRACE && a.ec.cur.kind != lexer::TOK_EOF {
+        _next_tok(a);
+      }
+      if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      let cid: u32 = _find_child_by_off(a, env.scope_id, a.read_phys, a.ec.cur.byte_off);
+      if !_skip_block(a, false) { return false; }
+      if cid != ID_NONE {
+        let csc: *Scope = a.scopes + cid;
+        if !emit {
+          if !_layout_scope(a, cid, *pc) { return false; }
+          *pc = csc.end;
+        } else {
+          if csc.start > *pc {
+            if !_emit_zeros(a, csc.start - *pc) { return false; }
+          }
+          if !_emit_scope(a, cid, ID_NONE) { return false; }
+          *pc = csc.end;
+        }
+      }
+      return true;
+    }
+
+    if d == lexer::DIR_ALIGN {
+      _next_tok(a);
+      let alo: u32 = 0;
+      let ahi: u32 = 0;
+      if _eval_cur_i64(a, env, TIER_LAYOUT, false, &alo, &ahi) != expr::RES_OK {
+        return false;
+      }
+      if ahi != 0 || !_is_pow2(alo) {
+        return _err(a, errs::ERR_E407, d_log, d_line);
+      }
+      if !_expect_stmt_end(a) { return false; }
+      let next_pc: u32 = _align_up(*pc, alo);
+      if emit && next_pc > *pc {
+        if !_emit_zeros(a, next_pc - *pc) { return false; }
+      }
+      *pc = next_pc;
+      return true;
+    }
+
+    if d == lexer::DIR_NORVC {
+      _next_tok(a);
+      if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      let prev_nr: bool = a.norvc;
+      a.norvc = true;
+      let ok: bool = _run_block(a, env, pc, emit);
+      a.norvc = prev_nr;
+      if !ok { return false; }
+      if a.ec.cur.kind != lexer::TOK_RBRACE { return _err_cur(a, errs::ERR_E201); }
+      _next_tok(a);
+      return true;
+    }
+
+    // Data directives: @u8/@i8/@u16/@i16/@u32/@i32
+    if d >= lexer::DIR_U8 && d <= lexer::DIR_I32 {
+      _next_tok(a);
+      let width: u32 = 1;
+      if d == lexer::DIR_U16 || d == lexer::DIR_I16 { width = 2; }
+      else if d == lexer::DIR_U32 || d == lexer::DIR_I32 { width = 4; }
+      loop {
+        let ilog: u32 = a.ec.cur.file_id;
+        let iline: u32 = a.ec.cur.line;
+        let vlo: u32 = 0;
+        let vhi: u32 = 0;
+        let rc: u32 = _eval_cur_i64(a, env, tier, !emit, &vlo, &vhi);
+        if rc == expr::RES_ERR { return false; }
+        if emit {
+          let ok_r: bool = true;
+          if d == lexer::DIR_U8  { ok_r = (vhi == 0 && vlo <= 0xFF); }
+          else if d == lexer::DIR_I8  { ok_r = ((vhi == 0 && vlo <= 127) || (vhi == 0xFFFF_FFFF && vlo >= 0xFFFF_FF80)); }
+          else if d == lexer::DIR_U16 { ok_r = (vhi == 0 && vlo <= 0xFFFF); }
+          else if d == lexer::DIR_I16 { ok_r = ((vhi == 0 && vlo <= 32767) || (vhi == 0xFFFF_FFFF && vlo >= 0xFFFF_8000)); }
+          else if d == lexer::DIR_U32 { ok_r = (vhi == 0); }
+          else { ok_r = ((vhi == 0 && vlo <= 0x7FFF_FFFF) || (vhi == 0xFFFF_FFFF && vlo >= 0x8000_0000)); }
+          if !ok_r { return _err(a, errs::ERR_E609, ilog, iline); }
+
+          let bi: u32 = 0;
+          while bi < width {
+            if !_emit_byte(a, trunc(u8, (vlo >> (bi * 8)) & 0xFF)) { return false; }
+            bi += 1;
+          }
+        }
+        *pc += width;
+        if a.ec.cur.kind == lexer::TOK_COMMA {
+          _next_tok(a);
+        } else {
+          break;
+        }
+      }
+      return _expect_stmt_end(a);
+    }
+
+    if d == lexer::DIR_TEXT {
+      _next_tok(a);
+      let sbuf: [u8; 256];
+      let sl: u32 = 0;
+      if !_eval_str_cur(a, env, sbuf, 256, &sl) { return false; }
+      if !_expect_stmt_end(a) { return false; }
+      if emit {
+        let si: u32 = 0;
+        while si < sl {
+          if !_emit_byte(a, sbuf[si]) { return false; }
+          si += 1;
+        }
+      }
+      *pc += sl;
+      return true;
+    }
+
+    if d == lexer::DIR_BITS || d == lexer::DIR_BITS_MSB {
+      let is_msb: bool = (d == lexer::DIR_BITS_MSB);
+      _next_tok(a);
+      let sbuf: [u8; 256];
+      let sl: u32 = 0;
+      if !_eval_str_cur(a, env, sbuf, 256, &sl) { return false; }
+      if !_expect_stmt_end(a) { return false; }
+      let nbytes: u32 = 0;
+      if !_count_bits_str(sbuf, sl, &nbytes) {
+        return _err(a, errs::ERR_E613, d_log, d_line);
+      }
+      if emit {
+        if !_emit_bits_str(a, sbuf, sl, is_msb) { return false; }
+      }
+      *pc += nbytes;
+      return true;
+    }
+
+    if d == lexer::DIR_FILL {
+      _next_tok(a);
+      let clo: u32 = 0;
+      let chi: u32 = 0;
+      if _eval_cur_i64(a, env, TIER_LAYOUT, false, &clo, &chi) != expr::RES_OK {
+        return false;
+      }
+      if (chi >> 31) != 0 || chi != 0 {
+        return _err(a, errs::ERR_E408, d_log, d_line);
+      }
+      if a.ec.cur.kind != lexer::TOK_COMMA { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      let vlo: u32 = 0;
+      let vhi: u32 = 0;
+      let vrc: u32 = _eval_cur_i64(a, env, tier, !emit, &vlo, &vhi);
+      if vrc == expr::RES_ERR { return false; }
+      if !_expect_stmt_end(a) { return false; }
+      if emit {
+        if vhi != 0 || vlo > 255 {
+          return _err(a, errs::ERR_E609, d_log, d_line);
+        }
+        let fi: u32 = 0;
+        let bv: u8 = trunc(u8, vlo);
+        while fi < clo {
+          if !_emit_byte(a, bv) { return false; }
+          fi += 1;
+        }
+      }
+      *pc += clo;
+      return true;
+    }
+
+    if d == lexer::DIR_INCBIN {
+      _next_tok(a);
+      let sbuf: [u8; path::PATH_BUF_SIZE];
+      let sl: u32 = 0;
+      if !_eval_str_cur(a, env, sbuf, path::PATH_BUF_SIZE, &sl) { return false; }
+      if !_expect_stmt_end(a) { return false; }
+      let cur_dir: [u8; path::PATH_BUF_SIZE];
+      let phys_s: *u8 = intern::intern_str(a.intern, a.read_phys);
+      if path::path_parent(phys_s, cur_dir, path::PATH_BUF_SIZE) < 0 {
+        cur_dir[0] = '/'; cur_dir[1] = 0;
+      }
+      let bin_abs: [u8; path::PATH_BUF_SIZE];
+      if !paths::mw_resolve_input(sbuf, cur_dir, a.fops.is_file, a.fops.ctx, bin_abs, path::PATH_BUF_SIZE) {
+        return _err(a, errs::ERR_E612, d_log, d_line);
+      }
+      let fsz: u32 = 0;
+      let fs_fn: FileSizeFn = a.fops.file_size;
+      if !fs_fn(a.fops.ctx, bin_abs, &fsz) {
+        return _err(a, errs::ERR_E612, d_log, d_line);
+      }
+      if emit && fsz > 0 {
+        let saved: StreamPos;
+        _save_pos(a, &saved);
+        _close_stream(a);
+        let br: bufio::BufReader;
+        let or_fn: OpenReadFn = a.fops.open_read;
+        let h: i32 = or_fn(a.fops.ctx, bin_abs, 0, &br, a.read_buf, READ_BUF_CAP);
+        if h < 0 { return _err(a, errs::ERR_E612, d_log, d_line); }
+        let bi: u32 = 0;
+        while bi < fsz {
+          let ch: i32 = bufio::getc(&br);
+          if ch < 0 { break; }
+          if !_emit_byte(a, trunc(u8, bitcast(u32, ch))) { return false; }
+          bi += 1;
+        }
+        let cr_fn: CloseReadFn = a.fops.close_read;
+        cr_fn(a.fops.ctx, h);
+        if !_restore_pos(a, &saved) { return false; }
+      }
+      *pc += fsz;
+      return true;
+    }
+
+    if d == lexer::DIR_CRC32 {
+      _next_tok(a);
+      let p: expr::ExprPath;
+      if !_parse_path_cur(a, &p) { return false; }
+      if !_expect_stmt_end(a) { return false; }
+      if emit {
+        let tsym_id: u32 = ID_NONE;
+        let dsh: i32 = 0;
+        if _resolve_path_to_sym(a, &p, env, &tsym_id, &dsh) != expr::RES_OK {
+          return false;
+        }
+        let tsym: *Symbol = a.syms + tsym_id;
+        let is_disp: bool = false;
+        let tid: u32 = ID_NONE;
+        if tsym.kind == SYM_SCOPE || tsym.kind == SYM_PLACE {
+          tid = tsym.target_id;
+        } else if tsym.kind == SYM_DISPLACE {
+          is_disp = true;
+          tid = tsym_id;
+        } else {
+          return _err(a, errs::ERR_E610, d_log, d_line);
+        }
+        if !is_disp && tid == env.scope_id {
+          return _err(a, errs::ERR_E611, d_log, d_line);
+        }
+        if a.crc_count >= a.crc_cap {
+          return _err(a, errs::ERR_E200, d_log, d_line);
+        }
+        let cs: *CrcSite = a.crcs + a.crc_count;
+        cs.file_off = a.out_pos;
+        cs.target_id = tid;
+        cs.is_disp = is_disp;
+        cs.crc = 0xFFFF_FFFF;
+        cs.active = false;
+        cs.seen = false;
+        cs.line = d_line;
+        cs.log_file = d_log;
+        a.crc_count += 1;
+        if !_emit_zeros(a, 4) { return false; }
+      }
+      *pc += 4;
+      return true;
+    }
+
+    if d == lexer::DIR_PLACE {
+      _next_tok(a);
+      return _exec_place(a, env, intern::INTERN_NONE, d_log, d_line, pc, emit);
+    }
+
+    if d == lexer::DIR_DISPLACE {
+      _next_tok(a);
+      return _exec_displace(a, env, intern::INTERN_NONE, d_log, d_line, pc, emit);
+    }
+
+    if d == lexer::DIR_INST {
+      return _exec_inst(a, env, pc, emit);
+    }
+
+    if d == lexer::DIR_IF {
+      return _exec_if(a, env, pc, emit);
+    }
+
+    if d == lexer::DIR_ASSERT {
+      _next_tok(a);
+      if !emit {
+        while !_is_stmt_end(a.ec.cur.kind) { _next_tok(a); }
+        return true;
+      }
+      let alo: u32 = 0;
+      let ahi: u32 = 0;
+      if _eval_cur_i64(a, env, TIER_FINAL, false, &alo, &ahi) != expr::RES_OK {
+        return false;
+      }
+      if a.ec.cur.kind == lexer::TOK_COMMA {
+        _next_tok(a);
+        let sbuf: [u8; 256];
+        let sl: u32 = 0;
+        if !_eval_str_cur(a, env, sbuf, 256, &sl) { return false; }
+      }
+      if !_expect_stmt_end(a) { return false; }
+      if alo == 0 && ahi == 0 {
+        return _err(a, errs::ERR_E614, d_log, d_line);
+      }
+      return true;
+    }
+
+    return _err(a, errs::ERR_E202, d_log, d_line);
+  }
+
+  // Handle an identifier-led statement (label, named scope, named place/displace, or RV32 insn).
+  @fn _run_ident_stmt(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool, tier: u32) -> bool {
+    let name_id: u32 = a.ec.cur.val_lo;
+    let nlog: u32 = a.ec.cur.file_id;
+    let nline: u32 = a.ec.cur.line;
+    _next_tok(a);
+    let nk: u32 = a.ec.cur.kind;
+
+    // Label `name:`
+    if nk == lexer::TOK_COLON {
+      _next_tok(a);
+      if !emit {
+        let sid: u32 = _add_sym(a, env.scope_id, name_id, SYM_LABEL, ID_NONE, nlog, nline, errs::ERR_E302);
+        if sid == ID_NONE { return false; }
+        let sym: *Symbol = a.syms + sid;
+        sym.has_val = true;
+        sym.val_lo = *pc;
+        sym.val_hi = 0;
+      }
+      return true;
+    }
+
+    // Named nested scope `name {` / `name @at` / `name @align`
+    if nk == lexer::TOK_LBRACE ||
+       (nk == lexer::TOK_DIR && (a.ec.cur.val_lo == lexer::DIR_AT || a.ec.cur.val_lo == lexer::DIR_ALIGN)) {
+      while a.ec.cur.kind != lexer::TOK_LBRACE && a.ec.cur.kind != lexer::TOK_EOF {
+        _next_tok(a);
+      }
+      if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      let cid: u32 = _find_child_by_off(a, env.scope_id, a.read_phys, a.ec.cur.byte_off);
+      if !_skip_block(a, false) { return false; }
+      if cid != ID_NONE {
+        let csc: *Scope = a.scopes + cid;
+        if !emit {
+          if !_layout_scope(a, cid, *pc) { return false; }
+          *pc = csc.end;
+        } else {
+          if csc.start > *pc {
+            if !_emit_zeros(a, csc.start - *pc) { return false; }
+          }
+          if !_emit_scope(a, cid, ID_NONE) { return false; }
+          *pc = csc.end;
+        }
+      }
+      return true;
+    }
+
+    if nk == lexer::TOK_DIR {
+      let nd: u32 = a.ec.cur.val_lo;
+      if nd == lexer::DIR_IMPORT || nd == lexer::DIR_USE {
+        while !_is_stmt_end(a.ec.cur.kind) { _next_tok(a); }
+        return true;
+      }
+      if nd == lexer::DIR_PLACE {
+        _next_tok(a);
+        return _exec_place(a, env, name_id, nlog, nline, pc, emit);
+      }
+      if nd == lexer::DIR_DISPLACE {
+        _next_tok(a);
+        return _exec_displace(a, env, name_id, nlog, nline, pc, emit);
+      }
+      return _err_cur(a, errs::ERR_E200);
+    }
+
+    // Otherwise: RV32 instruction!
+    let mn_s: *u8 = intern::intern_str(a.intern, name_id);
+    let insn: rv32::RvInsn;
+    if !rv32::rv32_lookup_mnemonic(mn_s, &insn.info) {
+      return _err(a, errs::ERR_E604, nlog, nline);
+    }
+    insn.op_count = 0;
+    let oi: u32 = 0;
+    while oi < 3 {
+      insn.ops[oi].kind = rv32::OP_NONE;
+      oi += 1;
+    }
+    if !_is_stmt_end(a.ec.cur.kind) {
+      loop {
+        if insn.op_count >= 3 {
+          return _err(a, errs::ERR_E605, nlog, nline);
+        }
+        if !_parse_rv_operand(a, insn.info.kind, env, tier, !emit, &insn.ops[insn.op_count]) {
+          return false;
+        }
+        insn.op_count += 1;
+        if a.ec.cur.kind == lexer::TOK_COMMA {
+          _next_tok(a);
+        } else {
+          break;
+        }
+      }
+    }
+    if !_expect_stmt_end(a) { return false; }
+
+    if !emit {
+      let rerr: u32 = 0;
+      let sz: u32 = rv32::rv32_insn_size(&insn, *pc, a.norvc, &rerr);
+      if sz == 0 {
+        return _err(a, rerr, nlog, nline);
+      }
+      if insn.info.kind == rv32::MN_LI {
+        if a.li_count < a.li_cap {
+          a.li_sizes[a.li_count] = trunc(u8, sz);
+        }
+        a.li_count += 1;
+      }
+      *pc += sz;
+    } else {
+      let exp_sz: u32 = 4;
+      if insn.info.kind == rv32::MN_RVC { exp_sz = 2; }
+      else if insn.info.kind == rv32::MN_LA || insn.info.kind == rv32::MN_CALL || insn.info.kind == rv32::MN_TAIL { exp_sz = 8; }
+      else if insn.info.kind == rv32::MN_LI {
+        if a.li_cursor < a.li_cap {
+          exp_sz = zext(u32, a.li_sizes[a.li_cursor]);
+        }
+        a.li_cursor += 1;
+      }
+      let enc: rv32::RvEncoded;
+      if !rv32::rv32_encode(&insn, *pc, a.norvc, exp_sz, &enc) {
+        return _err(a, enc.err, nlog, nline);
+      }
+      let bi: u32 = 0;
+      while bi < enc.len {
+        if !_emit_byte(a, enc.bytes[bi]) { return false; }
+        bi += 1;
+      }
+      *pc += enc.len;
+    }
+    return true;
+  }
+
+  // Core statement loop shared by Pass C1 (`emit=false`) and Pass C2 (`emit=true`).
+  @fn _run_block(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool) -> bool {
+    let tier: u32 = TIER_LAYOUT;
+    if emit { tier = TIER_FINAL; }
+
+    loop {
+      _skip_nl(a);
+      let k: u32 = a.ec.cur.kind;
+      if k == lexer::TOK_EOF || k == lexer::TOK_RBRACE {
+        return true;
+      }
+      if k == lexer::TOK_ERROR {
+        return false;
+      }
+
+      if k == lexer::TOK_LBRACE {
+        _next_tok(a);
+        let cid: u32 = _find_child_by_off(a, env.scope_id, a.read_phys, a.ec.cur.byte_off);
+        if !_skip_block(a, false) { return false; }
+        if cid != ID_NONE {
+          let csc: *Scope = a.scopes + cid;
+          if !emit {
+            if !_layout_scope(a, cid, *pc) { return false; }
+            *pc = csc.end;
+          } else {
+            if csc.start > *pc {
+              if !_emit_zeros(a, csc.start - *pc) { return false; }
+            }
+            if !_emit_scope(a, cid, ID_NONE) { return false; }
+            *pc = csc.end;
+          }
+        }
+        continue;
+      }
+
+      if k == lexer::TOK_DIR {
+        if !_run_dir_stmt(a, env, pc, emit, tier) { return false; }
+        continue;
+      }
+
+      if k == lexer::TOK_IDENT {
+        if !_run_ident_stmt(a, env, pc, emit, tier) { return false; }
+        continue;
+      }
+
+      return _err_cur(a, errs::ERR_E200);
+    }
+  }
+
+  @fn _exec_place(
+    a: *CoreAsm,
+    env: *EvalEnv,
+    site_name: u32,
+    log_file: u32,
+    line: u32,
+    pc: *u32,
+    emit: bool,
+  ) -> bool {
+    let p: expr::ExprPath;
+    if !_parse_path_cur(a, &p) { return false; }
+    if !_expect_stmt_end(a) { return false; }
+
+    let tsym_id: u32 = ID_NONE;
+    let dsh: i32 = 0;
+    if _resolve_path_to_sym(a, &p, env, &tsym_id, &dsh) != expr::RES_OK {
+      return false;
+    }
+    let tsym: *Symbol = a.syms + tsym_id;
+    if tsym.kind != SYM_SCOPE {
+      return _err(a, errs::ERR_E409, log_file, line);
+    }
+    let tsc: *Scope = a.scopes + tsym.target_id;
+    if tsc.kind != SC_PENDING || tsc.at_kind != AT_PENDING {
+      return _err(a, errs::ERR_E409, log_file, line);
+    }
+
+    if !emit {
+      if tsc.placed {
+        return _err(a, errs::ERR_E410, log_file, line);
+      }
+      tsc.placed = true;
+      if site_name != intern::INTERN_NONE {
+        if _add_sym(a, env.scope_id, site_name, SYM_PLACE, tsym.target_id, log_file, line, errs::ERR_E302) == ID_NONE {
+          return false;
+        }
+      }
+      if !_layout_scope(a, tsym.target_id, *pc) { return false; }
+      *pc = tsc.end;
+    } else {
+      if tsc.start > *pc {
+        if !_emit_zeros(a, tsc.start - *pc) { return false; }
+      }
+      if !_emit_scope(a, tsym.target_id, ID_NONE) { return false; }
+      *pc = tsc.end;
+    }
+    return true;
+  }
+
+  @fn _exec_displace(
+    a: *CoreAsm,
+    env: *EvalEnv,
+    site_name: u32,
+    log_file: u32,
+    line: u32,
+    pc: *u32,
+    emit: bool,
+  ) -> bool {
+    let p: expr::ExprPath;
+    if !_parse_path_cur(a, &p) { return false; }
+    if !_expect_stmt_end(a) { return false; }
+
+    let tsym_id: u32 = ID_NONE;
+    let dsh: i32 = 0;
+    if _resolve_path_to_sym(a, &p, env, &tsym_id, &dsh) != expr::RES_OK {
+      return false;
+    }
+    let tsym: *Symbol = a.syms + tsym_id;
+    if tsym.kind != SYM_SCOPE && tsym.kind != SYM_PLACE {
+      return _err(a, errs::ERR_E411, log_file, line);
+    }
+    let tsc_id: u32 = tsym.target_id;
+    let tsc: *Scope = a.scopes + tsc_id;
+    if tsc.kind == SC_NAMESPACE || !tsc.resolved {
+      return _err(a, errs::ERR_E411, log_file, line);
+    }
+
+    if !emit {
+      if !tsc.laid_out {
+        if !_layout_scope(a, tsc_id, 0) { return false; }
+      }
+      if site_name != intern::INTERN_NONE {
+        let sid: u32 = _add_sym(a, env.scope_id, site_name, SYM_DISPLACE, tsc_id, log_file, line, errs::ERR_E302);
+        if sid == ID_NONE { return false; }
+        let ds: *Symbol = a.syms + sid;
+        ds.has_val = true;
+        ds.val_lo = *pc;
+        ds.val_hi = 0;
+      }
+      *pc += (tsc.end - tsc.start);
+    } else {
+      let dsid: u32 = ID_NONE;
+      if site_name != intern::INTERN_NONE {
+        dsid = _find_sym_in(a, env.scope_id, site_name);
+      }
+      if !_emit_scope(a, tsc_id, dsid) { return false; }
+      *pc += (tsc.end - tsc.start);
+    }
+    return true;
+  }
+
+  @fn _exec_if(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool) -> bool {
+    let taken: bool = false;
+    _next_tok(a); // consume @if
+    loop {
+      let clo: u32 = 0;
+      let chi: u32 = 0;
+      if !taken {
+        if _eval_cur_i64(a, env, TIER_PURE, false, &clo, &chi) != expr::RES_OK {
+          return false;
+        }
+      } else {
+        if !_skip_expr_c0(a) { return false; }
+      }
+      if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+      _next_tok(a);
+      if !taken && (clo != 0 || chi != 0) {
+        taken = true;
+        if !_run_block(a, env, pc, emit) { return false; }
+        if a.ec.cur.kind != lexer::TOK_RBRACE { return _err_cur(a, errs::ERR_E201); }
+        _next_tok(a);
+      } else {
+        if !_skip_block(a, false) { return false; }
+      }
+
+      let saved: StreamPos;
+      _save_pos(a, &saved);
+      _skip_nl(a);
+      if a.ec.cur.kind == lexer::TOK_DIR && a.ec.cur.val_lo == lexer::DIR_ELIF {
+        _next_tok(a);
+        continue;
+      }
+      if a.ec.cur.kind == lexer::TOK_DIR && a.ec.cur.val_lo == lexer::DIR_ELSE {
+        _next_tok(a);
+        if a.ec.cur.kind != lexer::TOK_LBRACE { return _err_cur(a, errs::ERR_E200); }
+        _next_tok(a);
+        if !taken {
+          taken = true;
+          if !_run_block(a, env, pc, emit) { return false; }
+          if a.ec.cur.kind != lexer::TOK_RBRACE { return _err_cur(a, errs::ERR_E201); }
+          _next_tok(a);
+        } else {
+          if !_skip_block(a, false) { return false; }
+        }
+        return true;
+      }
+      return _restore_pos(a, &saved);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Top-Level Entry Point (`asm_assemble`)
+  // --------------------------------------------------------------------------
+
+  @fn asm_assemble(a: *CoreAsm, entry_abs_path: *u8) -> bool {
+    if a == null || entry_abs_path == null {
+      return false;
+    }
+    let entry_id: u32 = intern::intern_cstr(a.intern, entry_abs_path);
+
+    // --- Pass C0: Module graph & static index ---
+    if _c0_load_module(a, entry_id, true) == ID_NONE {
+      return false;
+    }
+    if a.output_count == 0 {
+      return _err(a, errs::ERR_E416, entry_id, 1);
+    }
+    if !_c0_resolve_uses(a) {
+      return false;
+    }
+
+    // --- Pass C1: Layout all top-level anchored scopes ---
+    let mi: u32 = 0;
+    while mi < a.mod_count {
+      let root_sc: *Scope = a.scopes + a.modules[mi];
+      let cid: u32 = root_sc.first_child;
+      while cid != ID_NONE {
+        let c: *Scope = a.scopes + cid;
+        if c.kind == SC_ANCHORED && !c.laid_out {
+          if !_layout_scope(a, cid, 0) {
+            return false;
+          }
+        }
+        cid = c.next_sibling;
+      }
+      mi += 1;
+    }
+
+    // --- Pass C2a: Evaluate top-level `@assert`s ---
+    let ai: u32 = 0;
+    while ai < a.assert_count {
+      let aspec: *AssertSpec = a.asserts + ai;
+      let aenv: EvalEnv = EvalEnv {
+        scope_id: aspec.scope_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
+        arg_count: 0, args: null, parent: null,
+      };
+      let vlo: u32 = 0;
+      let vhi: u32 = 0;
+      let asp: SrcSpan = SrcSpan {
+        phys_file: aspec.phys_file, byte_off: aspec.expr_off,
+        line: aspec.line, log_file: aspec.log_file, pinned: aspec.pinned,
+      };
+      if _eval_span(a, &asp, &aenv, TIER_FINAL, false, &vlo, &vhi) != expr::RES_OK {
+        return false;
+      }
+      if vlo == 0 && vhi == 0 {
+        return _err(a, errs::ERR_E614, aspec.log_file, aspec.line);
+      }
+      ai += 1;
+    }
+
+    // --- Pass C2b: Emit each `@output` & back-patch `@crc32` ---
+    let oi: u32 = 0;
+    while oi < a.output_count {
+      let os: *OutputSpec = a.outputs + oi;
+      let oenv: EvalEnv = EvalEnv {
+        scope_id: os.scope_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
+        arg_count: 0, args: null, parent: null,
+      };
+      let tsym_id: u32 = ID_NONE;
+      let dsh: i32 = 0;
+      let osp: SrcSpan = SrcSpan {
+        phys_file: os.phys_file, byte_off: os.path_off,
+        line: os.line, log_file: os.log_file, pinned: os.pinned,
+      };
+      if _resolve_span_to_sym(a, &osp, &oenv, &tsym_id, &dsh) != expr::RES_OK {
+        return false;
+      }
+      let tsym: *Symbol = a.syms + tsym_id;
+      if tsym.kind != SYM_SCOPE && tsym.kind != SYM_PLACE {
+        return _err(a, errs::ERR_E412, os.log_file, os.line);
+      }
+      let tsc: *Scope = a.scopes + tsym.target_id;
+      if tsc.kind == SC_NAMESPACE || !tsc.resolved || !tsc.laid_out {
+        return _err(a, errs::ERR_E412, os.log_file, os.line);
+      }
+
+      let out_s: *u8 = intern::intern_str(a.intern, os.out_path_id);
+      let ow_fn: OpenWriteFn = a.fops.open_write;
+      let wh: i32 = ow_fn(a.fops.ctx, out_s, &a.writer, a.write_buf, WRITE_BUF_CAP);
+      if wh < 0 {
+        return _err(a, errs::ERR_E417, os.log_file, os.line);
+      }
+      a.write_handle = wh;
+      a.out_pos = 0;
+      a.crc_count = 0;
+      a.li_cursor = 0;
+
+      if !_emit_scope(a, tsym.target_id, ID_NONE) {
+        let cw_fn: CloseWriteFn = a.fops.close_write;
+        cw_fn(a.fops.ctx, wh);
+        a.write_handle = -1;
+        return false;
+      }
+
+      if bufio::flush(&a.writer) < 0 {
+        let cw_fn: CloseWriteFn = a.fops.close_write;
+        cw_fn(a.fops.ctx, wh);
+        a.write_handle = -1;
+        return false;
+      }
+
+      // Back-patch all `@crc32` placeholders
+      let ci: u32 = 0;
+      while ci < a.crc_count {
+        let cs: *CrcSite = a.crcs + ci;
+        if !cs.seen {
+          let cw_fn: CloseWriteFn = a.fops.close_write;
+          cw_fn(a.fops.ctx, wh);
+          a.write_handle = -1;
+          return _err(a, errs::ERR_E610, cs.log_file, cs.line);
+        }
+        let final_crc: u32 = cs.crc ^ 0xFFFF_FFFF;
+        let patch: [u8; 4];
+        patch[0] = trunc(u8, final_crc & 0xFF);
+        patch[1] = trunc(u8, (final_crc >> 8) & 0xFF);
+        patch[2] = trunc(u8, (final_crc >> 16) & 0xFF);
+        patch[3] = trunc(u8, (final_crc >> 24) & 0xFF);
+        let pw_fn: PatchWriteFn = a.fops.patch_write;
+        if !pw_fn(a.fops.ctx, wh, cs.file_off, patch, 4) {
+          let cw_fn: CloseWriteFn = a.fops.close_write;
+          cw_fn(a.fops.ctx, wh);
+          a.write_handle = -1;
+          return false;
+        }
+        ci += 1;
+      }
+
+      let cw_fn: CloseWriteFn = a.fops.close_write;
+      if !cw_fn(a.fops.ctx, wh) {
+        a.write_handle = -1;
+        return false;
+      }
+      a.write_handle = -1;
+      oi += 1;
+    }
+
+    _close_stream(a);
+    return true;
+  }
+}
+
+@use code::*

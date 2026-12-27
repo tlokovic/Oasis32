@@ -86,6 +86,23 @@ SUITES: tuple[SuiteSpec, ...] = (
             "mwa/expr.mw",
         ),
     ),
+    SuiteSpec(
+        name="mw_core_asm",
+        test_file="tests/core_asm_test.mw",
+        entry="test_core_asm_unit",
+        oasis_deps=("bufio.mw", "path.mw"),
+        mw_deps=(
+            "common/arena.mw",
+            "common/intern.mw",
+            "common/errors.mw",
+            "common/lexer.mw",
+            "common/paths.mw",
+            "mwa/rv32.mw",
+            "mwa/expr.mw",
+            "mwa/core_asm.mw",
+        ),
+        max_steps=10_000_000,
+    ),
 )
 
 

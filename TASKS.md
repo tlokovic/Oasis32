@@ -52,10 +52,9 @@ hardware, and self-host with bit-for-bit verification.
 - [x] **Compile-time expression parser & 64-bit evaluator (`midway/oasis32/mwa/expr.mw`):**
   - Implemented zero-AST streaming recursive-descent parser & 64-bit signed evaluator over `common/lexer.mw` (12 precedence levels, short-circuit `&&`/`||`/`?:`, truncating 64-bit `/` and `%`, arithmetic `>>`, pluggable `ResolveFn` with `RES_OK`/`RES_DEFERRED`/`RES_ERR`, `E602`/`E603` checks).
   - Added Tier-1 RV32 unit test suite (`midway/oasis32/tests/expr_test.mw`, 8/8 `midway-mw` passing across `--opt size` and `--opt basic`).
-- [ ] **Midway Core assembler engine (`midway/oasis32/common/paths.mw`, `midway/oasis32/mwa/core_asm.mw`):**
-  - Pluggable file-provider seam (in-memory files for Tier-1 RAM tests; OAFS `lib/bufio` `(file_id, byte_offset)` seek/re-open pool for `mwa.oex`).
-  - Pass C0 (`@import` graph, `ROOT` + 4-way path resolution, Stratum-1 scopes/`@const`/`@tmpl`/`@use`, `@if` elaboration), Pass C1 (layout/sizing of anchored + `@place`d `@at ?` scopes, `@displace`, `@align`, `@fill`, `@bits`, `@incbin`, `@crc32`), Pass C2 (streaming emission to `BufWriter`, `@crc32` back-patching, `@assert`).
-  - Tier-1 RV32 unit tests covering multi-module, templates, `@place`/`@displace`, and `@crc32`.
+- [x] **Midway Core assembler engine (`midway/oasis32/common/paths.mw`, `midway/oasis32/mwa/core_asm.mw`):**
+  - Implemented 4-way path + `ROOT` parallel `build/` tree resolver (`common/paths.mw` on `lib/path.mw`) and single-handle streaming 3-pass Core engine (`mwa/core_asm.mw`: Pass C0 `@import` graph + static index, Pass C1 layout/sizing of anchored + `@place`d `@at ?` scopes + `@displace`/`@tmpl`/`@inst`/`@if`, Pass C2 streaming emission + `@assert` + `@crc32` back-patching) over pluggable `FileOps`.
+  - Added Tier-1 RV32 unit test suite (`midway/oasis32/tests/core_asm_test.mw`) covering paths, basic assembly, multi-module `@import`/`@use`, `@place`/`@displace`, `@tmpl`/`@inst`, `@if`, `@incbin`, `@crc32`, and `E305`/`E410`/`E416`/`E501`/`E614` errors (10/10 `midway-mw` passing across `--opt size` and `--opt basic`).
 - [ ] **`mwa.oex` CLI, OAFS integration, bundling & Layer 2 `.mwtest` gate:**
   - Flagless `mwa <entry.mw>` entry point using OAFS `lib/bufio`, `ROOT` walking, and `/lib/midway/errors.txt` -> `/dos/lib/midway/errors.txt` fallback.
   - Bundle `mwa.oex` into `/dos/bin/mwa.oex` (via `dos/dos.manifest`), `errors.txt` into `/dos/lib/midway/errors.txt`, and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`; add `midway/oasis32/CMakeLists.txt`.
