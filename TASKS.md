@@ -80,13 +80,26 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
 - [x] **Optional BIOS/DOS Midway module consolidations:**
   - Merged `bios_syscalls.mw` into `lib/bios/bios.mw` and `dos_syscalls.mw` into `lib/dos/dos.mw` (updating all call sites and `cmake/midway.cmake`).
   - Evaluated `bios_flash.mw`, `bios_config.mw`, and `bios_ram.mw`: kept `bios_flash.mw` and `bios_config.mw` as-is (clean shared-constants boundaries); `bios_ram.mw` already uses typed driver `@static`s.
-- [ ] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`cmake/bin_to_uf2.py` or Midway UF2 output):**
-  - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`).
+---
+
+## HOST_OASIS_TOOL_CONSISTENCY: Oasis-Style Host Build Tools & Shared Manifests
+
+Keep host-side Python build tools aligned with the Oasis32 CLI surface and declarative manifest files so CMake shrinks to a trivial invoker and the exact same build recipes (`.cq` / future `.p`) work identically on Windows and Oasis32.
+
+- **Organization convention:** Keep Midway tools in `midway/python/`, place all other host-side Oasis32 command mirrors in `tools/oasis_cli/` (`bin_to_uf2.py`, `mkdos.py`, etc.), keep host-only companions/CI helpers in `tools/`, and use a single command dispatch table in `tools/run_cq.py` as the authoritative registry of mirrored commands.
+
+- [x] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`tools/oasis_cli/bin_to_uf2.py`):**
+  - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`) using a clean Oasis-style CLI (`bin_to_uf2 <in.bin> <out.uf2>`, wired into `tools/run_cq.py` and `cmake/midway.cmake`).
   - Spec (`rp2350-datasheet.pdf` §5.5.2–§5.5.3, Table 469, pp. 365–366; Appendix D.2.1 RP2350-E10, pp. 1351–1352; standard Microsoft 512-byte UF2 block layout):
     - 512-byte little-endian blocks: `magicStart0 = 0x0A324655`, `magicStart1 = 0x9E5D5157`, `magicEnd = 0x0AB16F30`.
     - Payload blocks: `flags = 0x00002000` (`UF2_FLAG_FAMILY_ID_PRESENT`, with `UF2_FLAG_NOT_MAIN_FLASH = 0`), `targetAddr = 0x10000000 + blockNo * 256` (256-byte aligned in `0x10000000..0x12000000`), `payloadSize = 256` (zero-pad final partial block), `familyID = 0xE48BFF5A` (`rp2350_riscv`).
     - Prepend 1 RP2350-E10 `--abs-block` compatibility block for A2 silicon with partition tables: `familyID = 0xE48BFF57` (`absolute`), `blockNo = 0`, `numBlocks = 2`, `payloadSize = 256`, targeting end of Flash, tagged with `UF2_EXTENSION_RP2_IGNORE_BLOCK` (`0x9957E304`) so RP2350 A3+ ignores it.
-  - Verify output byte-for-byte against `picotool uf2 convert ... --family rp2350-riscv --platform rp2350 --abs-block` on `bios.bin`, plus unit tests.
+  - Verified byte-for-byte identical against `picotool uf2 convert ... --family rp2350-riscv --platform rp2350 --abs-block` on `bios.bin` (134,144 B / 262 blocks), plus unit tests (`tools/test_bin_to_uf2.py`).
+- [x] **Declarative `dos/dos.manifest` & `mkdos.py` (mirroring future Oasis32 `mkdos.oex`):**
+  - Moved the DOS install-volume directory/file list out of `dos/CMakeLists.txt` into a plain declarative `dos/dos.manifest` (using `//` repo-root paths so both host and Oasis32 read the exact same manifest).
+  - Created `tools/oasis_cli/mkdos.py` with an Oasis-style CLI (`mkdos <manifest>`), wired into `tools/run_cq.py` and `dos/CMakeLists.txt`, keeping it as the fast host implementation + bit-for-bit oracle for future native `mkdos.oex` (`SELF_HOST_DOS`).
+- [x] **Make `bmp_to_fb.py` a one-time host conversion (remove from build graph):**
+  - Checked in the generated `bios/private/boot_menu_background.bin` alongside `boot_menu_background.bmp`, added a regeneration comment in `bios/private/boot_menu_background.mw`, switched its `@incbin` to `"./boot_menu_background.bin"`, and removed the `bmp_to_fb.py` build step from `bios/CMakeLists.txt` so no Oasis32-side BMP converter is needed.
 
 ---
 

@@ -142,14 +142,13 @@ function(oasis32_add_midway_bios TARGET_NAME ENTRY_MW)
         VERBATIM
     )
 
-    _oasis32_resolve_picotool(_picotool)
+    set(_bin_to_uf2 "${OASIS32_ROOT}/tools/oasis_cli/bin_to_uf2.py")
 
     add_custom_command(
         OUTPUT "${_out_uf2}"
-        COMMAND ${_picotool} uf2 convert --quiet
-            "${_out_bin}" -t bin "${_out_uf2}" -o 0x10000000
-            --family rp2350-riscv --platform rp2350 --abs-block
-        DEPENDS "${_out_bin}"
+        COMMAND ${Python3_EXECUTABLE} "${_bin_to_uf2}"
+            "${_out_bin}" "${_out_uf2}"
+        DEPENDS "${_out_bin}" "${_bin_to_uf2}"
         COMMENT "Converting ${TARGET_NAME}.bin to ${TARGET_NAME}.uf2"
         VERBATIM
     )

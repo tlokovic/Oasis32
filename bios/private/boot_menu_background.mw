@@ -2,15 +2,18 @@
 // Oasis32 BIOS — Embedded Boot Menu Background (640x480 1 bpp)
 // ============================================================================
 // Embeds `boot_menu_background.bin` (38,400 bytes, top-down, LSB-left, 1=white)
-// generated at build time from `internal/bios/assets/boot_menu_background.bmp`
-// by `cmake/bmp_to_fb.py`.
+// checked in alongside `boot_menu_background.bmp`.
+//
+// To regenerate after editing `boot_menu_background.bmp`:
+//   python cmake/bmp_to_fb.py bios/private/boot_menu_background.bmp \
+//       bios/private/boot_menu_background.bin
 //
 // Placed in XIP Flash `rodata` (4-byte aligned for word-copy into `vram::fb`
-// by `internal/bios/src/main.mw`).
+// by `bios/private/main.mw`).
 // ============================================================================
 
 rodata @at ? @align 4 {
   @align 4
   bios_boot_menu_bg_fb:
-    @incbin "//build/bios/boot_menu_background.bin"
+    @incbin "./boot_menu_background.bin"
 }

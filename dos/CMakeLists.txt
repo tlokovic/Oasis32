@@ -175,29 +175,6 @@ oasis32_add_install_bundle(
 # Midway DOS Kernel (`dos_kernel_only-obt` + `dos_bundle-obt`)
 # -----------------------------------------------------------------------------
 if (OASIS32_HAS_MIDWAY)
-    set(_DOS_INSTALL_FILES
-        "/dos/bin/cat.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/cat/cat.oex"
-        "/dos/bin/cls.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/cls/cls.oex"
-        "/dos/bin/cp.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/cp/cp.oex"
-        "/dos/bin/df.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/df/df.oex"
-        "/dos/bin/dl.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/dl/dl.oex"
-        "/dos/bin/ed.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/ed/ed.oex"
-        "/dos/bin/er.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/er/er.oex"
-        "/dos/bin/font.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/font/font.oex"
-        "/dos/bin/fontedit.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/fontedit/fontedit.oex"
-        "/dos/bin/help.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/help/help.oex"
-        "/dos/bin/ls.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/ls/ls.oex"
-        "/dos/bin/mkdir.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/mkdir/mkdir.oex"
-        "/dos/bin/mv.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/mv/mv.oex"
-        "/dos/bin/pack.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/pack/pack.oex"
-        "/dos/bin/rm.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/rm/rm.oex"
-        "/dos/bin/rmdir.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/rmdir/rmdir.oex"
-        "/dos/bin/serialstat.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/serialstat/serialstat.oex"
-        "/dos/bin/serialterm.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/serialterm/serialterm.oex"
-        "/dos/bin/touch.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/touch/touch.oex"
-        "/dos/bin/ul.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/ul/ul.oex"
-        "/dos/bin/unpack.oex|${CMAKE_CURRENT_BINARY_DIR}/tools/unpack/unpack.oex"
-    )
     set(_DOS_INSTALL_DEPENDS
         dos_audit_helpfiles
         cat-oex
@@ -223,41 +200,36 @@ if (OASIS32_HAS_MIDWAY)
         unpack-oex
     )
 
-    set(_DOS_MW_INSTALL_DIRS
-        ${_DOS_INSTALL_DIRS}
-        /dos/lib
-        /dos/lib/bios
-        /dos/lib/dos
-        /dos/lib/glob
-        /dos/lib/textbuf
-    )
-    set(_DOS_MW_INSTALL_TEXT_FILES
-        ${_DOS_INSTALL_TEXT_FILES}
-    )
-    file(GLOB_RECURSE _DOS_LIB_MW_FILES CONFIGURE_DEPENDS "${OASIS32_ROOT}/lib/*.mw")
-    foreach(_lib_mw IN LISTS _DOS_LIB_MW_FILES)
-        file(RELATIVE_PATH _lib_rel "${OASIS32_ROOT}/lib" "${_lib_mw}")
-        if (_lib_rel MATCHES "^test_harness/" OR _lib_rel MATCHES "_test\\.mw$")
-            continue()
-        endif()
-        list(APPEND _DOS_MW_INSTALL_TEXT_FILES "/dos/lib/${_lib_rel}|${_lib_mw}")
-    endforeach()
-
     oasis32_add_midway_boot(dos
         private/dos_main.mw
         KERNEL_ONLY
     )
 
-    oasis32_add_install_bundle(
-        TARGET dos
-        EXT obt
-        SUPER_LBA 128
-        MAX_END_LBA 65536
-        LABEL "DOS_INSTALL"
-        DIRS ${_DOS_MW_INSTALL_DIRS}
-        FILES ${_DOS_INSTALL_FILES}
-        TEXT_FILES ${_DOS_MW_INSTALL_TEXT_FILES}
-        GLOB_TEXT_FILES ${_DOS_INSTALL_GLOB_TEXT_FILES}
-        DEPENDS ${_DOS_INSTALL_DEPENDS}
+    set(_mkdos_script "${OASIS32_ROOT}/tools/oasis_cli/mkdos.py")
+    set(_dos_manifest "${CMAKE_CURRENT_SOURCE_DIR}/dos.manifest")
+    set(_dos_kernel_obt "${CMAKE_CURRENT_BINARY_DIR}/dos_kernel.obt")
+    set(_dos_bundle_obt "${CMAKE_CURRENT_BINARY_DIR}/dos.obt")
+    file(GLOB_RECURSE _DOS_LIB_MW_FILES CONFIGURE_DEPENDS "${OASIS32_ROOT}/lib/*.mw")
+
+    add_custom_command(
+        OUTPUT "${_dos_bundle_obt}"
+        COMMAND ${Python3_EXECUTABLE} "${_mkdos_script}"
+            "${_dos_manifest}"
+            --kernel "${_dos_kernel_obt}"
+            --output "${_dos_bundle_obt}"
+        DEPENDS
+            dos_kernel_only-obt
+            "${_mkdos_script}"
+            "${_dos_manifest}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/private/banner.txt"
+            ${DOS_HELPFILES}
+            ${_DOS_LIB_MW_FILES}
+            ${_DOS_INSTALL_DEPENDS}
+        COMMENT "Packing dos.obt via mkdos.py (dos/dos.manifest)"
+        VERBATIM
+    )
+
+    add_custom_target(dos_bundle-obt ALL
+        DEPENDS "${_dos_bundle_obt}"
     )
 endif()

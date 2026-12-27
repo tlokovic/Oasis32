@@ -51,6 +51,18 @@ OAEX_HEADER_SIZE = 32
 OAEX_MAGIC = b"OAEX"
 OEX_MAX_STEPS = 20_000_000
 
+# Authoritative registry of host-side Python mirrors of Oasis32 CLI commands
+# (paths relative to repo root). Midway tools live in `midway/python/`;
+# other Oasis32 CLI mirrors live in `tools/oasis_cli/` (plus existing `pack`/`unpack`).
+OASIS_CLI_REGISTRY: dict[str, tuple[str, ...]] = {
+    "mwc":        ("midway", "python", "mwc.py"),
+    "mwa":        ("midway", "python", "mwa.py"),
+    "bin_to_uf2": ("tools", "oasis_cli", "bin_to_uf2.py"),
+    "mkdos":      ("tools", "oasis_cli", "mkdos.py"),
+    "pack":       ("tools", "oasis32_pack.py"),
+    "unpack":     ("tools", "oasis32_unpack.py"),
+}
+
 
 class CqError(Exception):
     """Raised on path-resolution, syntax, or command-dispatch failure."""
@@ -168,10 +180,10 @@ class CqRunner:
         for item in reversed(block):
             self.queue.appendleft(item)
 
-    def _run_midway(self, tool_names: tuple[str, ...], args: list[str]) -> int:
-        tool_path = _find_midway_tool(self.repo_root, tool_names)
-        if tool_path is None:
-            self.stderr.write(f"error: Midway tool not found ({'/'.join(tool_names)})\n")
+    def _run_oasis_cli(self, script_parts: tuple[str, ...], args: list[str]) -> int:
+        tool_path = self.repo_root.joinpath(*script_parts)
+        if not tool_path.is_file():
+            self.stderr.write(f"error: Oasis32 CLI mirror not found ({tool_path})\n")
             return 1
 
         resolved_args: list[str] = []
@@ -424,11 +436,8 @@ class CqRunner:
             shutil.move(str(src), str(dst))
             return 0
 
-        if cmd == "mwc":
-            return self._run_midway(("mwc.py",), args)
-
-        if cmd == "mwa":
-            return self._run_midway(("mwa.py",), args)
+        if cmd in OASIS_CLI_REGISTRY:
+            return self._run_oasis_cli(OASIS_CLI_REGISTRY[cmd], args)
 
         # Basename `.oex` or `.cq` invocation (matches Oasis32 DOS `.oex` -> `.cq` order)
         if not cmd.endswith(".oex") and not cmd.endswith(".cq"):
