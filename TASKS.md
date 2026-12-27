@@ -10,54 +10,13 @@ close second, runtime third, and code reuse a distant fourth.
 
 *(For completed test-suite architecture and conventions, see `boot_images/test_suite/README.md`; for on-system docs conventions, see `AGENTS.md`.)*
 
-*(Current baseline: flagless `mwa.py`/`mwc.py`, static `@output` (`[E415]`/`[E416]`/`[E417]`/`[E501]`), strict 4-way `@import`/`@incbin`/`@output` paths (`./`/`../`, `//` via `ROOT`, `/`, bare via `MIDWAY_PATH` or `/lib` -> `/dos/lib`), and `<root>/build/<rel_dir>` parallel build trees are live. `Oasis32/lib/` mirrors `/dos/lib/` 1-to-1 with `bios_syscalls`/`dos_syscalls` merged into `lib/bios/bios.mw` and `lib/dos/dos.mw`, 2-space indent across all `.mw` files, unified extensions (`.oex`, `.obt`, `.ofont`, `.opack`, `.cq`, `.mw`) with zero translation, host Oasis-CLI mirrors in `tools/oasis_cli/` (`bin_to_uf2.py`, `mkdos.py` reading `dos/dos.manifest`) registered in `tools/run_cq.py::OASIS_CLI_REGISTRY`, and live `//test_unit.cq` running `unit_tests.oex` via `rv32_sim.py`'s `ecall_handler`.)*
+*(Current baseline: legacy `gas`/`ld` retired and tagged `legacy-gas-ld-final`; zero external compilers (`project(Oasis32 LANGUAGES NONE)`). Flagless `mwa.py`/`mwc.py` with `--map`/`--size` layout/slack reports, static `@output` (`[E415]`/`[E416]`/`[E417]`/`[E501]`), strict 4-way `@import`/`@incbin`/`@output` paths (`./`/`../`, `//` via `ROOT`, `/`, bare via `MIDWAY_PATH` or `/lib` -> `/dos/lib`), and `<root>/build/<rel_dir>` parallel build trees are live. Spec locked for native parser: only the 33 RV32 registers reserved in outer layer (mnemonics/CSRs unreserved), zero `@` sigils in expressions (bare `sizeof`/`alignof`/`offsetof` everywhere, `@pc` removed), `@text` only, contextual untyped shift LHS (`1 << n`), and by-value struct copy (`a = b`, `let a = b`, nested literal fields; pass/return-by-value remains `[E707]`). `Oasis32/lib/` mirrors `/dos/lib/` 1-to-1 (`lib/bios/bios.mw`, `lib/dos/dos.mw`, `lib/bufio.mw`), 2-space indent across `.mw`, unified extensions (`.oex`, `.obt`, `.ofont`, `.opack`, `.cq`, `.mw`), host Oasis-CLI mirrors in `tools/oasis_cli/` (`bin_to_uf2.py`, `mkdos.py`), `//test_unit.cq` (24 Tier-1 suites), and `tools/dos_sim.py` (`VirtualOafsDisk` + `DosSim` headless DOS-CLI `.oex` runner with `/tmp/cmdqueue` chaining).)*
 
 ## BUGS: Known & Latent Bugs
 
 Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 *(None currently.)*
-
----
-
-## RETIRE_GAS_LD: Retire Legacy `gas`/`ld` Toolchain
-
-All Midway targets (BIOS, DOS, tools, `test_suite`, `unit_tests`, `apps`, `itty`) are live on hardware and 100% free of RISC-V GCC/binutils and Pico SDK (`picotool`) dependencies. Retire the frozen legacy toolchain before `OASIS32_NATIVE_MIDWAY_PREPWORK` for a clean, zero-external-toolchain repo:
-
-- [x] **Tag the final legacy snapshot first (`git tag legacy-gas-ld-final`):**
-  - Preserves effortless read-only reference access (`git show legacy-gas-ld-final:bios/legacy/src/sd.S` or `git worktree add ../oasis32-legacy legacy-gas-ld-final`) without cluttering the working tree or search/context scans.
-- [x] **Remove legacy `gas`/`ld` sources and CMake plumbing:**
-  - Remove `bios/legacy*`, `dos/legacy*`, `lib/*/include`, `lib/*/src`, `lib/*/CMakeLists.txt`, `lib/CMakeLists.txt`, legacy `.S`/`.ld.S` sources across `boot_images/`, `apps/`, and `itty/oasis32/`, plus `_legacy_*` CMake targets, `riscv32_toolchain.cmake`, `cmake/gen_size_report.py`, `cmake/patch_image_crc.py`, and `_oasis32_resolve_picotool`.
-  - Switch root `CMakeLists.txt` to `project(Oasis32 LANGUAGES NONE)` (zero C/ASM compiler requirement), keep minimal `cmake/oasis32.cmake` for `cmake_targets.py` repo discovery, and fold `cmake/pack_boot_bundle.py` OAFS helpers into `tools/oasis_cli/mkdos.py` (deleting `pack_boot_bundle.py`).
-  - Drop legacy `.oasis32-boot`/`.oasis32-exe` handling and `_legacy_*` fixtures from `tools/cmake_targets.py` and `tools/test_oasis_term.py`.
-  - Remove `terminal.integrated.env.*` Pico SDK / toolchain overrides from `Oasis32.code-workspace` (relying on system `cmake` and `ninja` on `PATH`), and update `docs/Building.md`, `TASKS.md` (legacy freeze note + `.S` refs in `DECOMPOSITION`), and top-level `README.md`.
-  - Double-check no references to "legacy", ".h", ".S", "gas", "ld", "linker scripts", except where the reference helps to explain the current behavior.
-
----
-
-## OASIS32_NATIVE_MIDWAY_PREPWORK: Pre-Flight Prep for Native Compiler
-
-Targeted front-loading before writing native `mwa`/`mwc` in Midway (keeping `--opt size` backend optimizations and larger language features deferred until after Stage 3 self-hosting so the bootstrap floor stays lean):
-
-- [x] **Layout map & size report (`--map` / `--size` in `mwa.py` & `mwc.py`):**
-  - Track `content_end` (pre-trailing-pad `pc`) on every resolved layout scope in `midway_core/assembler.py` so bounded `@at start..end` windows automatically report `used`, `capacity`, and `slack` with zero target-specific hardcoding.
-  - Add host-only `--map [FILE]` (indented scope tree + per-scope label/symbol address table with byte spans) and `--size [FILE]` (`@output` sizes + bounded scope budgets/slack + top child scopes by size; stdout when `FILE` is omitted or `-`) to `mwa.py` and `mwc.py`.
-  - Wire CMake (`cmake/midway.cmake`, `itty/oasis32/cmake/imod.cmake`) to emit `.map` and `.size.txt` quietly alongside every `.obt`/`.oex`/`.bin`/`.imod` artifact, plus unit tests in `tools/test_midway_reports.py`.
-- [x] **Lock down lexer/parser spec ergonomics before writing a second parser (spec, `.mwtest`, Python `mwc`/`mwa`, existing `.mw` updates):**
-  - **Reserve only registers in the outer layer:** Unreserve all RV32 mnemonics (`sub`, `or`, `sh`, `mv`, `div`, `rem`, etc.) and CSR names (`mtvec`, `time`, `cycle`, etc.) in outer declaration positions; keep only the 33 RV32 register names reserved in the outer layer (so `@tmpl` register args stay unambiguous), and zero ISA words reserved inside `@fn` or `@struct` fields.
-  - **Zero `@` sigils in expression context:** Unify `@sizeof`/`@alignof`/`@offsetof` to bare `sizeof`/`alignof`/`offsetof` everywhere (outer layer + `@fn`), and **drop `@pc` entirely** (0 uses across Oasis32; `@` is strictly for directives/declarations, never expressions).
-  - **Keep `@text` only:** No `@cstr`/`@textz` directive in Core (explicit `\0` in `@text "...\0"`; `@fn` string literals remain auto-NUL).
-  - **Fix untyped shift LHS inference (`1 << n` / `1 >> n`):** Infer untyped shift LHS from contextual `expected` integer type instead of shift-amount `rty`, requiring an explicit type (`[E811]`) when no contextual integer type is present.
-- [x] **Implement by-value struct assignment (`a = b`):**
-  - Support `a = b;` (`*p = *q`, `arr[i] = x`, `s.sub = x`), `let a: S = b;` / `let a = b;`, and nested struct-value field initializers in struct literals (`Outer { sub: x, .. }`) for identical `TStruct` types (mismatched types -> `[E702]`, pass/return-by-value remains `[E707]`).
-  - Lower via aligned `lw`/`sw` (`lhu`/`sh`, `lbu`/`sb`) unrolled copy when `size / align <= 4` and a compact 6-instruction loop when `size / align > 4` in both `fn_codegen.py` and `fn_codegen_o1.py`.
-- [x] **Build & unit-test `lib/bufio`:** Pure/mockable buffered streaming reader/writer (`BufReader`/`BufWriter` in `lib/bufio.mw`, matching `oafs_file_read`/`oafs_file_write` directly and supporting zero-callback RAM buffers via `*_init_mem`, with Tier-1 tests in `lib/bufio_test.mw` and docs in `docs/helpfiles/bufio-api.txt`).
-- [x] **Extend headless DOS-CLI `ecall` shim in `rv32_sim.py` (host-side runner for real `.oex` binaries in `tools/dos_sim.py`):**
-  - Build on the existing `ecall_handler` + `use_out_buf=False` hook in `midway/python/rv32_sim.py` and `OAEX` loader (`CONSOLE_PUTS` + `SYS_YIELD`) in `tools/run_cq.py` to add the remaining ~5 headless DOS-CLI syscalls — **not** a full Oasis32 hardware emulator (zero video, Core 1, HID, UART, timers, interrupts, or MMIO; all other `ecall`s/MMIO still trap):
-    - `dos::GET_CWD` (`0x0130`), `dos::SET_CWD` (`0x0131`), plus `OAEX` `argc`/`argv` stack packing below `0x2007_2000`.
-    - `bios::DISK_GET_INFO`, `bios::DISK_READ`, `bios::DISK_WRITE` backed by an in-memory `bytearray` OAFS disk image populated/inspected via `tools/oafs_tool.py` (no Python OAFS re-implementation — executes the binary's own linked `lib/oafs`).
-  - Support `/tmp/cmdqueue` continuation loop so two-stage `mwc.oex` -> `mwa.oex` runs end-to-end inside a 392 KB TPA on host.
-  - *(Optional follow-on unlocked by this shim: run Tier-2/Tier-3 SD tests `oafs_sd_test`, `glob_sd_test`, and `dos_tools_test` on host against a disposable in-memory OAFS disk with zero SD card wear, and bit-for-bit cross-check future `mkdos.oex` vs. `tools/oasis_cli/mkdos.py`.)*
 
 ---
 
@@ -68,12 +27,17 @@ front-end (`mwc.oex`) in Midway itself, cross-compile via Python Midway, deploy
 with `/dos/lib/midway/errors.txt`, pass the shared `.mwtest` suites on host and
 hardware, and self-host with bit-for-bit verification.
 
+### Architecture & TPA Budget (392 KB per stage)
+- **Two single-executable stages chained via `/tmp/cmdqueue`:** `mwc.oex` (~50–70 KB code) keeps outer declarations in RAM and lowers **one `@fn` body at a time** into `/tmp/<name>.core.mw` via `lib/bufio::BufWriter` (rewinding its per-function arena after each function), then prepends `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue`. `mwa.oex` (~40–60 KB code) streams `.core.mw` in passes via `lib/bufio::BufReader` (keeping scopes, symbols, and fixups in RAM rather than a full instruction AST). Each stage gets the full 392 KB TPA (`>200 KB` headroom); `/tmp/cmdqueue` chaining remains an escape hatch if post-self-hosting passes ever warrant splitting.
+- **Keep the bootstrap floor lean:** Defer `--opt size` backend optimizations and larger language features (`MIDWAY_POLISH`) until after Stage 3 bit-for-bit self-hosting; native `mwc.oex` can emit the compact 6-instruction loop unconditionally for by-value struct copies.
+
 ### Testing & Bit-for-Bit Self-Hosting Strategy
-1. **Layer 1 — Tier-1 RAM unit tests (instant TDD):** Test pure compiler modules (`lexer`, `parser`, `expr`, `layout`, `encoder`, `lowerer`, `lib/bufio`) in `rv32_sim.py` with zero `ecall`s against in-memory buffers, enforcing 16-byte `sp`, callee-saved sentinels, and OOB/unaligned traps.
-2. **Layer 2 — Host-side end-to-end execution via the headless DOS-CLI `ecall` shim:** Run the real compiled `mwa.oex` and `mwc.oex` binaries inside `rv32_sim.py` against a virtual OAFS disk image (`tools/oafs_tool.py`) to:
-   - Execute the full shared `midway/tests/*.mwtest` conformance suites through the real RV32 binaries (exercising CLI parsing, `ROOT` walking, `lib/oafs` + `lib/bufio` streaming, `/tmp/cmdqueue` chaining, and the 392 KB TPA ceiling).
+1. **Layer 1 — Tier-1 RAM unit tests (instant TDD):** Test pure compiler modules (`lexer`, `parser`, `expr`, `layout`, `encoder`, `lowerer`) in `rv32_sim.py` with zero `ecall`s using `lib/bufio::reader_init_mem` / `writer_init_mem`, enforcing 16-byte `sp`, callee-saved sentinels, and OOB/unaligned traps.
+2. **Layer 2 — Host-side end-to-end execution via `tools/dos_sim.py` (`VirtualOafsDisk` + `DosSim`):** Run the real compiled `mwa.oex` and `mwc.oex` binaries inside `rv32_sim.py` against a sparse in-memory OAFS disk (executing their own linked `lib/oafs` + `lib/bufio` RV32 code and `/tmp/cmdqueue` chaining) to:
+   - Execute the full shared `midway/tests/*.mwtest` conformance suites through the real RV32 binaries (exercising CLI parsing, `ROOT` walking, streaming I/O, `/tmp/cmdqueue`, and the 392 KB TPA ceiling).
    - Cross-check outputs on real Oasis32 targets (`hello_world.mw`, `ed.mw`, `dos_main.mw`, `bios_main.mw`) byte-for-byte against `mwc.py`/`mwa.py`.
-   - Automate Stage 1 -> Stage 2 bit-for-bit self-hosting on host: `mwc.py` compiles `mwc.mw`/`mwa.mw` -> `mwc1.oex`/`mwa1.oex`; run `mwc1.oex` -> `mwa1.oex` in `rv32_sim.py` on `mwc.mw`/`mwa.mw` -> `mwc2.oex`/`mwa2.oex`; assert `mwc1 == mwc2` and `mwa1 == mwa2` byte-for-byte (fast enough for milestone/on-demand runs in pure-Python `rv32_sim.py`, while Layer 1 keeps day-to-day TDD instant).
+   - Automate Stage 1 -> Stage 2 bit-for-bit self-hosting on host: `mwc.py` compiles `mwc.mw`/`mwa.mw` -> `mwc1.oex`/`mwa1.oex`; run `mwc1.oex` -> `mwa1.oex` in `DosSim` on `mwc.mw`/`mwa.mw` -> `mwc2.oex`/`mwa2.oex`; assert `mwc1 == mwc2` and `mwa1 == mwa2` byte-for-byte.
+   - *(Optional follow-on unlocked by `tools/dos_sim.py`: run Tier-2/3 SD tests and cross-check future `mkdos.oex` vs. `tools/oasis_cli/mkdos.py` on host with zero SD card wear.)*
 3. **Layer 3 — Real Oasis32 hardware sign-off:** Run the `.mwtest` suites and self-hosting `.cq` script on real RP2350 hardware + SD card as the authoritative milestone gate (no manual copying of artifacts back to the host for diffing).
 
 ### Tasks
