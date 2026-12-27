@@ -73,6 +73,19 @@ SUITES: tuple[SuiteSpec, ...] = (
         ),
         has_bss=False,
     ),
+    SuiteSpec(
+        name="mw_expr",
+        test_file="tests/expr_test.mw",
+        entry="test_expr_unit",
+        oasis_deps=("bufio.mw",),
+        mw_deps=(
+            "common/arena.mw",
+            "common/intern.mw",
+            "common/errors.mw",
+            "common/lexer.mw",
+            "mwa/expr.mw",
+        ),
+    ),
 )
 
 

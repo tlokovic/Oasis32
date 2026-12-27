@@ -1,0 +1,745 @@
+// ============================================================================
+// Midway Oasis32 Assembler — Compile-Time Expression Evaluator (`mwa/expr.mw`)
+// ============================================================================
+// Zero-AST, zero-BSS streaming recursive-descent parser & 64-bit signed
+// evaluator over `common/lexer.mw` tokens. Matches Midway Core precedence
+// (12 levels), short-circuit `&&`/`||`/`?:`, truncating 64-bit `/` and `%`
+// (`E602`), arithmetic `>>` and `<<` with 0..63 range checks (`E603`), and
+// pluggable symbol-path resolution (`RES_OK`, `RES_DEFERRED`, `RES_ERR`).
+// ============================================================================
+
+lexer @import "../common/lexer.mw"
+errs  @import "../common/errors.mw"
+
+@const PATH_MAX_PARTS: u32 = 16
+
+@const RES_OK:       u32 = 0
+@const RES_DEFERRED: u32 = 1
+@const RES_ERR:      u32 = 2
+
+@struct ExprPath {
+  rooted:  bool,
+  count:   u32,
+  parts:   [u32; 16],
+  line:    u32,
+  file_id: u32,
+}
+
+@type ResolveFn = fn(*void, *ExprPath, *u32, *u32) -> u32
+
+@struct ExprCursor {
+  lex:      *lexer::Lexer,
+  cur:      lexer::Token,
+  resolve:  ResolveFn,
+  ctx:      *void,
+  deferred: bool,
+  failed:   bool,
+}
+
+code @at ? @align 4 {
+
+  // --------------------------------------------------------------------------
+  // 64-bit Signed Two's-Complement Arithmetic Helpers
+  // --------------------------------------------------------------------------
+
+  @fn i64_add(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32, o_lo: *u32, o_hi: *u32) {
+    let lo: u32 = a_lo + b_lo;
+    let carry: u32 = 0;
+    if lo < a_lo { carry = 1; }
+    *o_lo = lo;
+    *o_hi = a_hi + b_hi + carry;
+  }
+
+  @fn i64_sub(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32, o_lo: *u32, o_hi: *u32) {
+    let borrow: u32 = 0;
+    if a_lo < b_lo { borrow = 1; }
+    *o_lo = a_lo - b_lo;
+    *o_hi = a_hi - b_hi - borrow;
+  }
+
+  @fn i64_neg(a_lo: u32, a_hi: u32, o_lo: *u32, o_hi: *u32) {
+    i64_sub(0, 0, a_lo, a_hi, o_lo, o_hi);
+  }
+
+  @fn i64_mul(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32, o_lo: *u32, o_hi: *u32) {
+    let a0: u32 = a_lo & 0xFFFF;
+    let a1: u32 = a_lo >> 16;
+    let b0: u32 = b_lo & 0xFFFF;
+    let b1: u32 = b_lo >> 16;
+    let p0: u32 = a0 * b0;
+    let p1: u32 = a0 * b1;
+    let p2: u32 = a1 * b0;
+    let p3: u32 = a1 * b1;
+    let mid: u32 = (p0 >> 16) + (p1 & 0xFFFF) + (p2 & 0xFFFF);
+    let lo_hi: u32 = p3 + (p1 >> 16) + (p2 >> 16) + (mid >> 16);
+    *o_lo = a_lo * b_lo;
+    *o_hi = lo_hi + a_lo * b_hi + a_hi * b_lo;
+  }
+
+  @fn _udivmod64(
+    n_lo: u32, n_hi: u32,
+    d_lo: u32, d_hi: u32,
+    q_lo: *u32, q_hi: *u32,
+    r_lo: *u32, r_hi: *u32,
+  ) {
+    if n_hi == 0 && d_hi == 0 {
+      *q_lo = n_lo / d_lo;
+      *q_hi = 0;
+      *r_lo = n_lo % d_lo;
+      *r_hi = 0;
+      return;
+    }
+    let ql: u32 = 0;
+    let qh: u32 = 0;
+    let rl: u32 = 0;
+    let rh: u32 = 0;
+    let i: u32 = 64;
+    while i > 0 {
+      i -= 1;
+      // Shift remainder left by 1 and pull in bit `i` of dividend
+      rh = (rh << 1) | (rl >> 31);
+      rl = rl << 1;
+      let bit: u32 = 0;
+      if i >= 32 {
+        bit = (n_hi >> (i - 32)) & 1;
+      } else {
+        bit = (n_lo >> i) & 1;
+      }
+      rl = rl | bit;
+
+      // If r >= d: r -= d, set bit `i` of q
+      let ge: bool = false;
+      if rh > d_hi {
+        ge = true;
+      } else if rh == d_hi && rl >= d_lo {
+        ge = true;
+      }
+      if ge {
+        i64_sub(rl, rh, d_lo, d_hi, &rl, &rh);
+        if i >= 32 {
+          qh = qh | (1 << (i - 32));
+        } else {
+          ql = ql | (1 << i);
+        }
+      }
+    }
+    *q_lo = ql;
+    *q_hi = qh;
+    *r_lo = rl;
+    *r_hi = rh;
+  }
+
+  @fn i64_divmod_trunc(
+    a_lo: u32, a_hi: u32,
+    b_lo: u32, b_hi: u32,
+    is_rem: bool,
+    o_lo: *u32, o_hi: *u32,
+  ) -> bool {
+    if b_lo == 0 && b_hi == 0 {
+      return false;
+    }
+    let a_neg: bool = (a_hi >> 31) != 0;
+    let b_neg: bool = (b_hi >> 31) != 0;
+    let ua_lo: u32 = a_lo;
+    let ua_hi: u32 = a_hi;
+    let ub_lo: u32 = b_lo;
+    let ub_hi: u32 = b_hi;
+    if a_neg { i64_neg(ua_lo, ua_hi, &ua_lo, &ua_hi); }
+    if b_neg { i64_neg(ub_lo, ub_hi, &ub_lo, &ub_hi); }
+
+    let ql: u32 = 0;
+    let qh: u32 = 0;
+    let rl: u32 = 0;
+    let rh: u32 = 0;
+    _udivmod64(ua_lo, ua_hi, ub_lo, ub_hi, &ql, &qh, &rl, &rh);
+
+    if is_rem {
+      if a_neg { i64_neg(rl, rh, &rl, &rh); }
+      *o_lo = rl;
+      *o_hi = rh;
+    } else {
+      if a_neg != b_neg { i64_neg(ql, qh, &ql, &qh); }
+      *o_lo = ql;
+      *o_hi = qh;
+    }
+    return true;
+  }
+
+  @fn i64_shl(a_lo: u32, a_hi: u32, s_lo: u32, s_hi: u32, o_lo: *u32, o_hi: *u32) -> bool {
+    if s_hi != 0 || s_lo >= 64 {
+      return false;
+    }
+    if s_lo == 0 {
+      *o_lo = a_lo;
+      *o_hi = a_hi;
+    } else if s_lo < 32 {
+      *o_hi = (a_hi << s_lo) | (a_lo >> (32 - s_lo));
+      *o_lo = a_lo << s_lo;
+    } else {
+      *o_hi = a_lo << (s_lo - 32);
+      *o_lo = 0;
+    }
+    return true;
+  }
+
+  @fn i64_shr_arith(a_lo: u32, a_hi: u32, s_lo: u32, s_hi: u32, o_lo: *u32, o_hi: *u32) -> bool {
+    if s_hi != 0 || s_lo >= 64 {
+      return false;
+    }
+    let sign_mask: u32 = 0;
+    if (a_hi >> 31) != 0 {
+      sign_mask = 0xFFFF_FFFF;
+    }
+    if s_lo == 0 {
+      *o_lo = a_lo;
+      *o_hi = a_hi;
+    } else if s_lo < 32 {
+      let sh: u32 = s_lo;
+      let fill: u32 = sign_mask << (32 - sh);
+      *o_lo = (a_lo >> sh) | (a_hi << (32 - sh));
+      *o_hi = (a_hi >> sh) | fill;
+    } else if s_lo == 32 {
+      *o_lo = a_hi;
+      *o_hi = sign_mask;
+    } else {
+      let sh: u32 = s_lo - 32;
+      let fill: u32 = sign_mask << (32 - sh);
+      *o_lo = (a_hi >> sh) | fill;
+      *o_hi = sign_mask;
+    }
+    return true;
+  }
+
+  // Signed 64-bit comparison: returns -1 if a < b, 0 if a == b, 1 if a > b.
+  @fn i64_cmp_signed(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32) -> i32 {
+    let ahi_s: i32 = bitcast(i32, a_hi);
+    let bhi_s: i32 = bitcast(i32, b_hi);
+    if ahi_s < bhi_s { return -1; }
+    if ahi_s > bhi_s { return 1; }
+    if a_lo < b_lo { return -1; }
+    if a_lo > b_lo { return 1; }
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+  // Cursor Helpers
+  // --------------------------------------------------------------------------
+
+  @fn expr_cursor_init(
+    ec: *ExprCursor,
+    lex: *lexer::Lexer,
+    resolve: ResolveFn,
+    ctx: *void,
+  ) {
+    ec.lex = lex;
+    ec.resolve = resolve;
+    ec.ctx = ctx;
+    ec.deferred = false;
+    ec.failed = false;
+    lexer::lex_next(lex, &ec.cur);
+  }
+
+  @fn _advance(ec: *ExprCursor) {
+    if ec.cur.kind != lexer::TOK_EOF && ec.cur.kind != lexer::TOK_ERROR {
+      lexer::lex_next(ec.lex, &ec.cur);
+    }
+    if ec.cur.kind == lexer::TOK_ERROR {
+      ec.failed = true;
+    }
+  }
+
+  @fn _err(ec: *ExprCursor, code: u32, fid: u32, line: u32) {
+    errs::err_set(ec.lex.err, code, fid, line);
+    ec.failed = true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Recursive-Descent Expression Parser & Streaming Evaluator
+  // --------------------------------------------------------------------------
+
+  @fn _parse_path(ec: *ExprCursor, out: *ExprPath) -> bool {
+    out.rooted = false;
+    out.count = 0;
+    out.line = ec.cur.line;
+    out.file_id = ec.cur.file_id;
+
+    if ec.cur.kind == lexer::TOK_COLONCOLON {
+      out.rooted = true;
+      _advance(ec);
+    }
+    if ec.cur.kind != lexer::TOK_IDENT {
+      _err(ec, errs::ERR_E200, ec.cur.file_id, ec.cur.line);
+      return false;
+    }
+    out.parts[0] = ec.cur.val_lo;
+    out.count = 1;
+    _advance(ec);
+
+    while ec.cur.kind == lexer::TOK_COLONCOLON {
+      _advance(ec);
+      if ec.cur.kind != lexer::TOK_IDENT {
+        _err(ec, errs::ERR_E200, ec.cur.file_id, ec.cur.line);
+        return false;
+      }
+      if out.count >= PATH_MAX_PARTS {
+        _err(ec, errs::ERR_E200, ec.cur.file_id, ec.cur.line);
+        return false;
+      }
+      out.parts[out.count] = ec.cur.val_lo;
+      out.count += 1;
+      _advance(ec);
+    }
+    return true;
+  }
+
+  @fn _parse_primary(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let k: u32 = ec.cur.kind;
+    if k == lexer::TOK_INT {
+      if eval {
+        *o_lo = ec.cur.val_lo;
+        *o_hi = ec.cur.val_hi;
+      }
+      _advance(ec);
+      return true;
+    }
+    if k == lexer::TOK_STR {
+      let fid: u32 = ec.cur.file_id;
+      let ln: u32 = ec.cur.line;
+      _advance(ec);
+      if eval {
+        _err(ec, errs::ERR_E505, fid, ln);
+        return false;
+      }
+      return true;
+    }
+    if k == lexer::TOK_IDENT || k == lexer::TOK_COLONCOLON {
+      let path: ExprPath;
+      if !_parse_path(ec, &path) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        if ec.resolve == null {
+          _err(ec, errs::ERR_E301, path.file_id, path.line);
+          return false;
+        }
+        let fn_ptr: ResolveFn = ec.resolve;
+        let rc: u32 = fn_ptr(ec.ctx, &path, o_lo, o_hi);
+        if rc == RES_DEFERRED {
+          ec.deferred = true;
+          return true;
+        }
+        if rc != RES_OK {
+          ec.failed = true;
+          return false;
+        }
+      }
+      return true;
+    }
+    if k == lexer::TOK_LPAREN {
+      _advance(ec);
+      if !_parse_ternary(ec, eval, o_lo, o_hi) {
+        return false;
+      }
+      if ec.cur.kind != lexer::TOK_RPAREN {
+        let code: u32 = errs::ERR_E200;
+        if ec.cur.kind == lexer::TOK_EOF { code = errs::ERR_E201; }
+        _err(ec, code, ec.cur.file_id, ec.cur.line);
+        return false;
+      }
+      _advance(ec);
+      return true;
+    }
+    if k == lexer::TOK_EOF {
+      _err(ec, errs::ERR_E201, ec.cur.file_id, ec.cur.line);
+      return false;
+    }
+    if k == lexer::TOK_ERROR {
+      ec.failed = true;
+      return false;
+    }
+    _err(ec, errs::ERR_E200, ec.cur.file_id, ec.cur.line);
+    return false;
+  }
+
+  @fn _parse_unary(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let k: u32 = ec.cur.kind;
+    if k == lexer::TOK_PLUS || k == lexer::TOK_MINUS ||
+       k == lexer::TOK_TILDE || k == lexer::TOK_BANG {
+      _advance(ec);
+      let v_lo: u32 = 0;
+      let v_hi: u32 = 0;
+      if !_parse_unary(ec, eval, &v_lo, &v_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        if k == lexer::TOK_PLUS {
+          *o_lo = v_lo;
+          *o_hi = v_hi;
+        } else if k == lexer::TOK_MINUS {
+          i64_neg(v_lo, v_hi, o_lo, o_hi);
+        } else if k == lexer::TOK_TILDE {
+          *o_lo = ~v_lo;
+          *o_hi = ~v_hi;
+        } else {
+          if v_lo == 0 && v_hi == 0 {
+            *o_lo = 1;
+          } else {
+            *o_lo = 0;
+          }
+          *o_hi = 0;
+        }
+      }
+      return true;
+    }
+    return _parse_primary(ec, eval, o_lo, o_hi);
+  }
+
+  @fn _parse_mul(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_unary(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    loop {
+      let op: u32 = ec.cur.kind;
+      if op != lexer::TOK_STAR && op != lexer::TOK_SLASH && op != lexer::TOK_PERCENT {
+        break;
+      }
+      let op_fid: u32 = ec.cur.file_id;
+      let op_line: u32 = ec.cur.line;
+      _advance(ec);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      if !_parse_unary(ec, eval && !ec.deferred, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        if op == lexer::TOK_STAR {
+          i64_mul(l_lo, l_hi, r_lo, r_hi, &l_lo, &l_hi);
+        } else {
+          if !i64_divmod_trunc(l_lo, l_hi, r_lo, r_hi, op == lexer::TOK_PERCENT, &l_lo, &l_hi) {
+            _err(ec, errs::ERR_E602, op_fid, op_line);
+            return false;
+          }
+        }
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_add(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_mul(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    loop {
+      let op: u32 = ec.cur.kind;
+      if op != lexer::TOK_PLUS && op != lexer::TOK_MINUS {
+        break;
+      }
+      _advance(ec);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      if !_parse_mul(ec, eval && !ec.deferred, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        if op == lexer::TOK_PLUS {
+          i64_add(l_lo, l_hi, r_lo, r_hi, &l_lo, &l_hi);
+        } else {
+          i64_sub(l_lo, l_hi, r_lo, r_hi, &l_lo, &l_hi);
+        }
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_shift(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_add(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    loop {
+      let op: u32 = ec.cur.kind;
+      if op != lexer::TOK_SHL && op != lexer::TOK_SHR {
+        break;
+      }
+      let op_fid: u32 = ec.cur.file_id;
+      let op_line: u32 = ec.cur.line;
+      _advance(ec);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      if !_parse_add(ec, eval && !ec.deferred, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        let ok: bool = false;
+        if op == lexer::TOK_SHL {
+          ok = i64_shl(l_lo, l_hi, r_lo, r_hi, &l_lo, &l_hi);
+        } else {
+          ok = i64_shr_arith(l_lo, l_hi, r_lo, r_hi, &l_lo, &l_hi);
+        }
+        if !ok {
+          _err(ec, errs::ERR_E603, op_fid, op_line);
+          return false;
+        }
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_bitand(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_shift(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    while ec.cur.kind == lexer::TOK_AMP {
+      _advance(ec);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      if !_parse_shift(ec, eval && !ec.deferred, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        l_lo = l_lo & r_lo;
+        l_hi = l_hi & r_hi;
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_bitxor(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_bitand(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    while ec.cur.kind == lexer::TOK_CARET {
+      _advance(ec);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      if !_parse_bitand(ec, eval && !ec.deferred, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        l_lo = l_lo ^ r_lo;
+        l_hi = l_hi ^ r_hi;
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_bitor(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_bitxor(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    while ec.cur.kind == lexer::TOK_PIPE {
+      _advance(ec);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      if !_parse_bitxor(ec, eval && !ec.deferred, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        l_lo = l_lo | r_lo;
+        l_hi = l_hi | r_hi;
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_cmp(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_bitor(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    loop {
+      let op: u32 = ec.cur.kind;
+      if op != lexer::TOK_EQEQ && op != lexer::TOK_NEQ &&
+         op != lexer::TOK_LT && op != lexer::TOK_LE &&
+         op != lexer::TOK_GT && op != lexer::TOK_GE {
+        break;
+      }
+      _advance(ec);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      if !_parse_bitor(ec, eval && !ec.deferred, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        let c: i32 = i64_cmp_signed(l_lo, l_hi, r_lo, r_hi);
+        let res: bool = false;
+        if op == lexer::TOK_EQEQ      { res = (c == 0); }
+        else if op == lexer::TOK_NEQ  { res = (c != 0); }
+        else if op == lexer::TOK_LT   { res = (c < 0); }
+        else if op == lexer::TOK_LE   { res = (c <= 0); }
+        else if op == lexer::TOK_GT   { res = (c > 0); }
+        else                          { res = (c >= 0); }
+        l_lo = zext(u32, res);
+        l_hi = 0;
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_and(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_cmp(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    while ec.cur.kind == lexer::TOK_ANDAND {
+      _advance(ec);
+      let l_true: bool = (l_lo != 0 || l_hi != 0);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      // Short-circuit: skip evaluating RHS if LHS is already false (or deferred)
+      if !_parse_cmp(ec, eval && !ec.deferred && l_true, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        if l_true && (r_lo != 0 || r_hi != 0) {
+          l_lo = 1;
+        } else {
+          l_lo = 0;
+        }
+        l_hi = 0;
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_or(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let l_lo: u32 = 0;
+    let l_hi: u32 = 0;
+    if !_parse_and(ec, eval, &l_lo, &l_hi) {
+      return false;
+    }
+    while ec.cur.kind == lexer::TOK_OROR {
+      _advance(ec);
+      let l_true: bool = (l_lo != 0 || l_hi != 0);
+      let r_lo: u32 = 0;
+      let r_hi: u32 = 0;
+      // Short-circuit: skip evaluating RHS if LHS is already true (or deferred)
+      if !_parse_and(ec, eval && !ec.deferred && !l_true, &r_lo, &r_hi) {
+        return false;
+      }
+      if eval && !ec.deferred {
+        if l_true || (r_lo != 0 || r_hi != 0) {
+          l_lo = 1;
+        } else {
+          l_lo = 0;
+        }
+        l_hi = 0;
+      }
+    }
+    if eval && !ec.deferred {
+      *o_lo = l_lo;
+      *o_hi = l_hi;
+    }
+    return true;
+  }
+
+  @fn _parse_ternary(ec: *ExprCursor, eval: bool, o_lo: *u32, o_hi: *u32) -> bool {
+    let c_lo: u32 = 0;
+    let c_hi: u32 = 0;
+    if !_parse_or(ec, eval, &c_lo, &c_hi) {
+      return false;
+    }
+    if ec.cur.kind == lexer::TOK_QUESTION {
+      _advance(ec);
+      let cond_true: bool = (c_lo != 0 || c_hi != 0);
+      let eval_now: bool = eval && !ec.deferred;
+      let t_lo: u32 = 0;
+      let t_hi: u32 = 0;
+      if !_parse_ternary(ec, eval_now && cond_true, &t_lo, &t_hi) {
+        return false;
+      }
+      if ec.cur.kind != lexer::TOK_COLON {
+        let code: u32 = errs::ERR_E200;
+        if ec.cur.kind == lexer::TOK_EOF { code = errs::ERR_E201; }
+        _err(ec, code, ec.cur.file_id, ec.cur.line);
+        return false;
+      }
+      _advance(ec);
+      let e_lo: u32 = 0;
+      let e_hi: u32 = 0;
+      if !_parse_ternary(ec, eval_now && !cond_true, &e_lo, &e_hi) {
+        return false;
+      }
+      if eval_now && !ec.deferred {
+        if cond_true {
+          *o_lo = t_lo;
+          *o_hi = t_hi;
+        } else {
+          *o_lo = e_lo;
+          *o_hi = e_hi;
+        }
+      }
+      return true;
+    }
+    if eval && !ec.deferred {
+      *o_lo = c_lo;
+      *o_hi = c_hi;
+    }
+    return true;
+  }
+
+  // Evaluate a single expression starting at `ec.cur`.
+  // Returns `RES_OK`, `RES_DEFERRED` (forward ref), or `RES_ERR` (error set).
+  @fn expr_eval(ec: *ExprCursor, o_lo: *u32, o_hi: *u32) -> u32 {
+    ec.deferred = false;
+    ec.failed = false;
+    let lo: u32 = 0;
+    let hi: u32 = 0;
+    if !_parse_ternary(ec, true, &lo, &hi) || ec.failed {
+      return RES_ERR;
+    }
+    if ec.deferred {
+      return RES_DEFERRED;
+    }
+    *o_lo = lo;
+    *o_hi = hi;
+    return RES_OK;
+  }
+}
+
+@use code::*

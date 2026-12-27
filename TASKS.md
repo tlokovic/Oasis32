@@ -49,8 +49,9 @@ hardware, and self-host with bit-for-bit verification.
 - [x] **RV32IMAC_Zifencei instruction table & encoder (`midway/oasis32/mwa/rv32.mw`):**
   - Implemented pure, zero-BSS register/CSR/fence/mnemonic lookup, `rv32_insn_size()`, and `rv32_encode()` covering RV32IMAC_Zifencei, Zicsr, M-mode, Hazard3 Xh3irq CSRs, pseudoinstructions, `@norvc` (`E607`), alignment (`E606`), and range checks (`E608`/`E609`).
   - Added Tier-1 RV32 unit test suite (`midway/oasis32/tests/rv32_test.mw`) cross-checking 79 golden encodings from `midway/python/midway_core/rv32.py` plus `E604`–`E609` error paths (6/6 `midway-mw` passing).
-- [ ] **Compile-time expression parser & 64-bit evaluator (`midway/oasis32/mwa/expr.mw`):**
-  - Pure Pratt/precedence-climbing parser + 64-bit evaluator over the token stream with symbol-lookup callback, `E601`/`E602`/`E603` checks, and Tier-1 RV32 unit tests.
+- [x] **Compile-time expression parser & 64-bit evaluator (`midway/oasis32/mwa/expr.mw`):**
+  - Implemented zero-AST streaming recursive-descent parser & 64-bit signed evaluator over `common/lexer.mw` (12 precedence levels, short-circuit `&&`/`||`/`?:`, truncating 64-bit `/` and `%`, arithmetic `>>`, pluggable `ResolveFn` with `RES_OK`/`RES_DEFERRED`/`RES_ERR`, `E602`/`E603` checks).
+  - Added Tier-1 RV32 unit test suite (`midway/oasis32/tests/expr_test.mw`, 8/8 `midway-mw` passing across `--opt size` and `--opt basic`).
 - [ ] **Midway Core assembler engine (`midway/oasis32/common/paths.mw`, `midway/oasis32/mwa/core_asm.mw`):**
   - Pluggable file-provider seam (in-memory files for Tier-1 RAM tests; OAFS `lib/bufio` `(file_id, byte_offset)` seek/re-open pool for `mwa.oex`).
   - Pass C0 (`@import` graph, `ROOT` + 4-way path resolution, Stratum-1 scopes/`@const`/`@tmpl`/`@use`, `@if` elaboration), Pass C1 (layout/sizing of anchored + `@place`d `@at ?` scopes, `@displace`, `@align`, `@fill`, `@bits`, `@incbin`, `@crc32`), Pass C2 (streaming emission to `BufWriter`, `@crc32` back-patching, `@assert`).
