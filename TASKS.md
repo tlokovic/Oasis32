@@ -67,7 +67,7 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
 - [ ] **Live dual-target `.cq` unit-test runner (`unit_tests.mw`, `//test_unit.cq`, `tools/run_cq.py`):**
   - Exercise `.cq` scripts live right after flagless `mwc` + `ROOT` land (preventing bit-rot and proving the exact on-device test workflow on host).
   - Add a DOS-runnable `unit_tests.oasis32-exe` linking the hardware-free Tier-1 `*_test.mw` suites with `test_sink_dos.mw` (runnable directly under Oasis32 DOS without rebooting into `test_suite.boot`).
-  - Teach `tools/run_cq.py` to execute `.oasis32-exe` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0100`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
+  - Teach `tools/run_cq.py` to execute `.oasis32-exe` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0110`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
   - Check in a live `//test_unit.cq` (`mwc` + run `//build/.../unit_tests.oasis32-exe`) and wire `python tools/run_cq.py test_unit.cq` into `tools/run_all_tests.py`.
 - [ ] **Optional BIOS/DOS Midway module consolidations:**
   - Evaluate merging `bios_syscalls.mw` into `lib/bios/bios.mw` and `dos_syscalls.mw` into `lib/dos/dos.mw`.
@@ -82,12 +82,39 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
 
 ---
 
+## OASIS32_NATIVE_MIDWAY_PREPWORK: Pre-Flight Prep for Native Compiler
+
+Targeted front-loading before writing native `mwa`/`mwc` in Midway (keeping `--opt size` backend optimizations and larger language features deferred until after Stage 3 self-hosting so the bootstrap floor stays lean):
+
+- [ ] **Layout map & size report (`--map` / `--size` in `mwa.py`):** Emit scope addresses, byte sizes, and RAM slack summary (bringing build-report parity with `gas`/`ld`'s `.map`/`.size.txt` and tracking native `mwa`/`mwc` TPA budget with zero bootstrap tax).
+- [ ] **Lock down lexer/parser spec ergonomics before writing a second parser:**
+  - Decide whether RV32 mnemonics and CSR names (`sub`, `sh`, `or`, `mtvec`, etc.) need to be globally reserved in outer declaration positions, or only registers (registers must stay reserved so `@tmpl` register arguments remain unambiguous).
+  - Decide whether a NUL-terminated Core string directive (e.g. `@cstr`) is worth adding, or if Midway Plus's auto-NUL `@fn` strings suffice.
+  - Evaluate unifying `@sizeof`/`sizeof` & `@offsetof`/`offsetof` sigils and smoothing narrow-integer shift/bit-mask ergonomics (e.g. untyped `1 << n` inference).
+- [ ] **Evaluate / implement by-value struct assignment (`a = b`):** Lowers to a fixed-size word/byte copy — small bootstrap cost in `mwc`, high readability payoff when manipulating compiler value structs (`Token`, `Span`, `ExprVal`, `SymEntry`).
+- [ ] **Build & unit-test `lib/bufio`:** Pure/mockable buffered streaming reader/writer (wrapping `lib/oafs` on Oasis32 and RAM buffers in Tier-1 tests) to serve as the streaming I/O foundation for native `mwa`/`mwc`.
+- [ ] **Headless DOS-CLI `ecall` shim for `rv32_sim.py` (host-side runner for real `.oasis32-exe` binaries):**
+  - Add an optional `ecall_handler` hook to `midway/python/rv32_sim.py` and a small host runner (sharing `OAEX` loading / `argc`/`argv` setup with `tools/run_cq.py`) that emulates **only** the ~7 headless DOS-CLI syscalls — **not** a full Oasis32 hardware emulator (zero video, Core 1, HID, UART, timers, interrupts, or MMIO; all other `ecall`s/MMIO still trap):
+    - `dos::CONSOLE_PUTS` (`0x0110`), `dos::GET_CWD` (`0x0130`), `dos::SET_CWD` (`0x0131`), `dos::SYS_YIELD` (`0x0100`).
+    - `bios::DISK_GET_INFO`, `bios::DISK_READ`, `bios::DISK_WRITE` backed by an in-memory `bytearray` OAFS disk image populated/inspected via `tools/oafs_tool.py` (no Python OAFS re-implementation — executes the binary's own linked `lib/oafs`).
+  - Support `/tmp/cmdqueue` continuation loop so two-stage `mwc` -> `mwa` runs end-to-end inside a 392 KB TPA on host.
+
+---
+
 ## OASIS32_NATIVE_MIDWAY: Native Oasis32 Compiler & Self-Hosting (`midway/oasis32/`)
 
 Write the native Oasis32 Midway Core assembler (`mwa`) and Midway Plus
 front-end (`mwc`) in Midway itself, cross-compile via Python Midway, deploy
-with `/lib/midway/errors.txt`, pass the shared `.mwtest` suites on hardware,
-and self-host on Oasis32.
+with `/lib/midway/errors.txt`, pass the shared `.mwtest` suites on host and
+hardware, and self-host with bit-for-bit verification.
+
+### Testing & Bit-for-Bit Self-Hosting Strategy
+1. **Layer 1 — Tier-1 RAM unit tests (instant TDD):** Test pure compiler modules (`lexer`, `parser`, `expr`, `layout`, `encoder`, `lowerer`, `lib/bufio`) in `rv32_sim.py` with zero `ecall`s against in-memory buffers, enforcing 16-byte `sp`, callee-saved sentinels, and OOB/unaligned traps.
+2. **Layer 2 — Host-side end-to-end execution via the headless DOS-CLI `ecall` shim:** Run the real compiled `mwa.oasis32-exe` and `mwc.oasis32-exe` binaries inside `rv32_sim.py` against a virtual OAFS disk image (`tools/oafs_tool.py`) to:
+   - Execute the full shared `midway/tests/*.mwtest` conformance suites through the real RV32 binaries (exercising CLI parsing, `ROOT` walking, `lib/oafs` + `lib/bufio` streaming, `/tmp/cmdqueue` chaining, and the 392 KB TPA ceiling).
+   - Cross-check outputs on real Oasis32 targets (`hello_world.mw`, `ed.mw`, `dos_main.mw`, `bios_main.mw`) byte-for-byte against `mwc.py`/`mwa.py`.
+   - Automate Stage 1 -> Stage 2 bit-for-bit self-hosting on host: `mwc.py` compiles `mwc.mw`/`mwa.mw` -> `mwc1`/`mwa1`; run `mwc1` -> `mwa1` in `rv32_sim.py` on `mwc.mw`/`mwa.mw` -> `mwc2`/`mwa2`; assert `mwc1 == mwc2` and `mwa1 == mwa2` byte-for-byte (fast enough for milestone/on-demand runs in pure-Python `rv32_sim.py`, while Layer 1 keeps day-to-day TDD instant).
+3. **Layer 3 — Real Oasis32 hardware sign-off:** Run the `.mwtest` suites and self-hosting `.cq` script on real RP2350 hardware + SD card as the authoritative milestone gate (no manual copying of artifacts back to the host for diffing).
 
 ### Tasks
 - [ ] **Native Midway Core (`mwa`) & `.mwtest` runner on Oasis32:**
@@ -238,10 +265,7 @@ Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
   (`mtime` on host, `mtime_seq` from `OAFS_WRITE_SEQ` on Oasis32) — gives
   plain `.cq` build/test scripts most of the speed of an incremental build
   system without requiring `BUILD_GRAPH_PROCESSING`.
-- [ ] **Layout map & size report (`--map` / `--size`):** Emit scope addresses,
-  byte sizes, and RAM slack summary from `midway/python/mw_core.py` (bringing
-  build-report parity with `gas`/`ld`'s `.map` and `.size.txt`).
-- [ ] **Monotonic shrinking, RVC compression & `--opt size` codegen tightening (reclaiming 64 KB DOS headroom):**
+- [ ] **Monotonic shrinking, RVC compression & `--opt size` codegen tightening (reclaiming 64 KB DOS headroom; defer until post-self-hosting):**
   - Pass C1 monotonic shrinking for forward `li` across Python and Oasis32;
     evaluate opt-in RVC auto-compression for hand-written Core assembly
     (beyond `@fn` codegen's direct `c.*` emission).
@@ -254,20 +278,10 @@ Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
     -> `bne t3, t1`) and emit `c.li rd, -1` for `0xFFFF_FFFF`.
   - Evaluate whole-program (cross-scope) static string literal deduplication
     beyond the existing per-scope `str_pool` dedup under `--opt size`.
-- [ ] **Spec ergonomics follow-ups:**
-  - Decide whether RV32 mnemonics and CSR names (`sub`, `sh`, `or`, `mtvec`,
-    etc.) need to be globally reserved in outer declaration positions, or
-    only registers (registers must stay reserved so `@tmpl` register
-    arguments remain unambiguous).
-  - Decide whether a NUL-terminated Core string directive (e.g. `@cstr`) is
-    worth adding, or if Midway Plus's auto-NUL `@fn` strings suffice.
+- [ ] **Deferred language ergonomics (post-self-hosting):**
   - Support array literal initializers (`[1, 2, 3]`) for inner `@fn` `static`
     (and optionally stack `let`) declarations, matching outer `@static`.
-  - Support by-value struct assignment (`a = b`, lowering to word/byte copy)
-    and evaluate by-value struct passing/returning.
-  - Evaluate unifying `@sizeof`/`sizeof` & `@offsetof`/`offsetof` sigils and
-    smoothing narrow-integer shift/bit-mask ergonomics (e.g. untyped `1 << n`
-    inference).
+  - Evaluate by-value struct passing/returning.
 
 ---
 
