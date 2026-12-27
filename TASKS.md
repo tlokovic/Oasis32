@@ -28,9 +28,10 @@ with `/dos/lib/midway/errors.txt`, pass the shared `.mwtest` suites on host and
 hardware, and self-host with bit-for-bit verification.
 
 ### Architecture & TPA Budget (392 KB per stage)
-- **Two single-executable stages chained via `/tmp/cmdqueue`:** `mwc.oex` (~50–70 KB code) keeps outer declarations in RAM and lowers **one `@fn` body at a time** into `/tmp/<name>.core.mw` via `lib/bufio::BufWriter` (rewinding its per-function arena after each function), then prepends `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue`. `mwa.oex` (~40–60 KB code) streams `.core.mw` in passes via `lib/bufio::BufReader` (keeping scopes, symbols, and fixups in RAM rather than a full instruction AST). Each stage gets the full 392 KB TPA (`>200 KB` headroom); `/tmp/cmdqueue` chaining remains an escape hatch if post-self-hosting passes ever warrant splitting.
+- **Two single-executable stages chained via `/tmp/cmdqueue`:** `mwc.oex` (~50–70 KB code) keeps outer declarations in RAM and lowers **one `@fn` body at a time** into `/tmp/<name>.core.mw` via `lib/bufio::BufWriter` (rewinding its per-function arena after each function), then prepends `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue`. `mwa.oex` (~40–60 KB code) streams `.core.mw` in passes via `lib/bufio::BufReader` over `(file_id, byte_offset)` seek/re-open with a small pool of `BufReader` slots (keeping source text out of TPA RAM so large builds — DOS, Midway, Itty, Lagoon — fit comfortably; only scopes, symbols, and fixups live in RAM). Each stage gets the full 392 KB TPA (`>200 KB` headroom); `/tmp/cmdqueue` chaining remains an escape hatch if post-self-hosting passes ever warrant splitting.
+- **Directory layout & code sharing:** Structure `midway/oasis32/` with shared `common/` modules (`arena.mw`, `intern.mw`, `errors.mw`, `lexer.mw`, `paths.mw`), `mwa/`, `mwc/`, `tests/`, and `tools/run_mw_tests.py` (wired into `tools/run_all_tests.py`) so `mwc` reuses foundational modules directly.
 - **Implementation style:** Prefer Midway Plus `@fn` (typed structs, readable control flow, easier maintenance) as the default; drop down to `@asm_fn` or raw assembly only where it makes a substantial difference in code size, performance, or low-level control.
-- **Keep the bootstrap floor lean:** Defer `--opt size` backend optimizations and larger language features (`MIDWAY_POLISH`) until after Stage 3 bit-for-bit self-hosting; native `mwc.oex` can emit the compact 6-instruction loop unconditionally for by-value struct copies.
+- **Keep the bootstrap floor lean:** Start with flagless `mwa <entry.mw>` / `mwc <entry.mw>` (defer `--map`, `--size`, `--emit-expanded`, `--emit-core`, `-I`, `--out-dir`, `--opt size` backend optimizations, and larger language features in `MIDWAY_POLISH` until after Stage 3 bit-for-bit self-hosting); native `mwc.oex` can emit the compact 6-instruction loop unconditionally for by-value struct copies.
 
 ### Testing & Bit-for-Bit Self-Hosting Strategy
 1. **Layer 1 — Tier-1 RAM unit tests (instant TDD):** Test pure compiler modules (`lexer`, `parser`, `expr`, `layout`, `encoder`, `lowerer`) in `rv32_sim.py` with zero `ecall`s using `lib/bufio::reader_init_mem` / `writer_init_mem`, enforcing 16-byte `sp`, callee-saved sentinels, and OOB/unaligned traps.
@@ -42,25 +43,29 @@ hardware, and self-host with bit-for-bit verification.
 3. **Layer 3 — Real Oasis32 hardware sign-off:** Run the `.mwtest` suites and self-hosting `.cq` script on real RP2350 hardware + SD card as the authoritative milestone gate (no manual copying of artifacts back to the host for diffing).
 
 ### Tasks
-- [ ] **Native Midway Core (`mwa`) & `.mwtest` runner on Oasis32:**
-  - Streaming OAFS multi-pass implementation using `lib/bufio` (single shared
-    `oafs_disk` per writable volume) within the 392 KB TPA.
-  - Bundle `mwa.oex` into `/dos/bin/mwa.oex` (via `dos/dos.manifest`), `errors.txt`
-    into `/dos/lib/midway/errors.txt` (with `/lib/midway/errors.txt` checked
-    first so user-volume `/bin/mwa.oex` overrides work without reinstalling DOS),
-    and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`.
-  - Keep `mwtest.oex` runner and `*.mwtest` suites out of `/dos/` (deployable on
-    demand to the user volume like `ittytest.oex`).
-  - Add `midway/oasis32/CMakeLists.txt` (or `.mw`/`.p` targets) to build `mwa.oex`/`mwc.oex` within Oasis32.
-  - Run all Midway Core `.mwtest` suites on host (Layer 2 shim) and natively on Oasis32 hardware.
+- [x] **Midway Core foundations & streaming lexer (`midway/oasis32/common/`):**
+  - Implemented bump arena (`arena.mw`), FNV-1a string-interning table (`intern.mw`), error state + `/lib/midway/errors.txt` sidecar lookup (`errors.mw`), and streaming `lib/bufio::BufReader` Midway Core lexer (`lexer.mw`: `E101`–`E106`, `@line`/`@bigline`, statement terminators, CP437 strings/chars, 64-bit ints with `_` validation).
+  - Added Tier-1 RV32 unit tests (`midway/oasis32/tests/{common_test,lexer_test}.mw`) + `midway/oasis32/tools/run_mw_tests.py` and wired `midway-mw` into `tools/run_all_tests.py` (4/4 passing across `--opt size` and `--opt basic`).
+- [ ] **RV32IMAC_Zifencei instruction table & encoder (`midway/oasis32/mwa/rv32.mw`):**
+  - Pure register/CSR/mnemonic lookup, `insn_size()`, and `encode_insn()` covering RV32IMAC_Zifencei, M-mode, Hazard3 Xh3irq CSRs, pseudo-instructions, `@norvc` (`E607`), alignment (`E606`), and range checks (`E608`/`E609`).
+  - Tier-1 RV32 unit tests cross-checked against golden encodings from `midway/python/midway_core/rv32.py`.
+- [ ] **Compile-time expression parser & 64-bit evaluator (`midway/oasis32/mwa/expr.mw`):**
+  - Pure Pratt/precedence-climbing parser + 64-bit evaluator over the token stream with symbol-lookup callback, `E601`/`E602`/`E603` checks, and Tier-1 RV32 unit tests.
+- [ ] **Midway Core assembler engine (`midway/oasis32/common/paths.mw`, `midway/oasis32/mwa/core_asm.mw`):**
+  - Pluggable file-provider seam (in-memory files for Tier-1 RAM tests; OAFS `lib/bufio` `(file_id, byte_offset)` seek/re-open pool for `mwa.oex`).
+  - Pass C0 (`@import` graph, `ROOT` + 4-way path resolution, Stratum-1 scopes/`@const`/`@tmpl`/`@use`, `@if` elaboration), Pass C1 (layout/sizing of anchored + `@place`d `@at ?` scopes, `@displace`, `@align`, `@fill`, `@bits`, `@incbin`, `@crc32`), Pass C2 (streaming emission to `BufWriter`, `@crc32` back-patching, `@assert`).
+  - Tier-1 RV32 unit tests covering multi-module, templates, `@place`/`@displace`, and `@crc32`.
+- [ ] **`mwa.oex` CLI, OAFS integration, bundling & Layer 2 `.mwtest` gate:**
+  - Flagless `mwa <entry.mw>` entry point using OAFS `lib/bufio`, `ROOT` walking, and `/lib/midway/errors.txt` -> `/dos/lib/midway/errors.txt` fallback.
+  - Bundle `mwa.oex` into `/dos/bin/mwa.oex` (via `dos/dos.manifest`), `errors.txt` into `/dos/lib/midway/errors.txt`, and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`; add `midway/oasis32/CMakeLists.txt`.
+  - Run all Midway Core `.mwtest` suites through real `mwa.oex` in `tools/dos_sim.py` and byte-for-byte cross-check real Oasis32 targets against `mwa.py`.
+- [ ] **Native `mwtest.oex` runner & Layer 3 hardware sign-off:**
+  - Keep `mwtest.oex` runner and `*.mwtest` suites out of `/dos/` (deployable on demand to the user volume like `ittytest.oex`).
+  - Run all Midway Core `.mwtest` suites natively on Oasis32 hardware.
 - [ ] **Native Midway Plus (`mwc`) & self-hosting bootstrap:**
-  - Implement `mwc.oex` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to
-    `mwa.oex` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
-  - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (shadowable by `/bin/mwc.oex` during
-    iteration and self-hosting so `rm /bin/mwc.oex` falls back to known-good
-    `/dos/bin/mwc.oex`).
-  - Verify Midway Plus `.mwtest` suites and bit-for-bit self-hosting (Layer 2
-    host shim + Layer 3 Oasis32 hardware sign-off).
+  - Implement `mwc.oex` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to `mwa.oex` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
+  - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (shadowable by `/bin/mwc.oex` during iteration and self-hosting so `rm /bin/mwc.oex` falls back to known-good `/dos/bin/mwc.oex`).
+  - Verify Midway Plus `.mwtest` suites and bit-for-bit self-hosting (Layer 2 host shim + Layer 3 Oasis32 hardware sign-off).
 
 ---
 

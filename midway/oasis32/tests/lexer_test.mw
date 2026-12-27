@@ -1,0 +1,381 @@
+// ============================================================================
+// Midway Oasis32 Common — Tier-1 Unit Tests (`lexer.mw`)
+// ============================================================================
+// Pure hardware-free `@at ?` suite testing every Midway Core lexical rule:
+//   1. Directives (all 29), identifiers, dotted RV32 mnemonics vs `..`
+//   2. 64-bit integer literals (dec, hex, bin, `_` separators, E105)
+//   3. Strings, chars, escapes (`\0\b\t\n\r\\\xHH\"\'`, CP437, E101/E102/E104)
+//   4. Comments (`//`, single/multi-line `/* */`, E103)
+//   5. `@line` and `@bigline` remapping, line pinning, and errors
+//   6. All 1- and 2-char operators and E106 on unexpected chars
+//   7. Streaming over a tiny 3-byte `BufReader` callback buffer
+// ============================================================================
+
+bufio  @import "bufio.mw"
+th     @import "test_harness/test_harness.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+
+@struct TinyStream {
+  src: *u8,
+  len: u32,
+  pos: u32,
+}
+
+bss @at ? @align 4 {
+  @static arena_mem: [u8; 4096]
+  @static str_buf:   [u8; 256]
+  @static tiny_buf:  [u8; 3]
+}
+
+code @at ? @align 4 {
+  @use bss::*
+
+  @static EXP_DIRS: [u32; 27] = [
+    lexer::DIR_AT, lexer::DIR_ALIGN, lexer::DIR_NORVC,
+    lexer::DIR_U8, lexer::DIR_I8, lexer::DIR_U16, lexer::DIR_I16,
+    lexer::DIR_U32, lexer::DIR_I32, lexer::DIR_TEXT,
+    lexer::DIR_BITS, lexer::DIR_BITS_MSB, lexer::DIR_INCBIN,
+    lexer::DIR_FILL, lexer::DIR_CONST, lexer::DIR_PLACE,
+    lexer::DIR_DISPLACE, lexer::DIR_TMPL, lexer::DIR_INST,
+    lexer::DIR_IF, lexer::DIR_ELIF, lexer::DIR_ELSE,
+    lexer::DIR_USE, lexer::DIR_CRC32, lexer::DIR_OUTPUT,
+    lexer::DIR_IMPORT, lexer::DIR_ASSERT,
+  ]
+
+  @static EXP_OPS: [u32; 31] = [
+    lexer::TOK_COLONCOLON, lexer::TOK_DOTDOT, lexer::TOK_SHL, lexer::TOK_SHR,
+    lexer::TOK_EQEQ, lexer::TOK_NEQ, lexer::TOK_LE, lexer::TOK_GE,
+    lexer::TOK_ANDAND, lexer::TOK_OROR,
+    lexer::TOK_LBRACE, lexer::TOK_RBRACE, lexer::TOK_LPAREN, lexer::TOK_RPAREN,
+    lexer::TOK_COMMA, lexer::TOK_COLON, lexer::TOK_SEMI, lexer::TOK_QUESTION,
+    lexer::TOK_EQ, lexer::TOK_PLUS, lexer::TOK_MINUS, lexer::TOK_STAR,
+    lexer::TOK_SLASH, lexer::TOK_PERCENT, lexer::TOK_TILDE, lexer::TOK_BANG,
+    lexer::TOK_AMP, lexer::TOK_CARET, lexer::TOK_PIPE, lexer::TOK_LT,
+    lexer::TOK_GT,
+  ]
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 {
+      n += 1;
+    }
+    return n;
+  }
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] {
+        return false;
+      }
+      if a[i] == 0 {
+        return true;
+      }
+      i += 1;
+    }
+  }
+
+  @fn _tiny_read(ctx: *void, dst: *u8, len: u32) -> i32 {
+    let ts: *TinyStream = bitcast(*TinyStream, ctx);
+    if ts.pos >= ts.len {
+      return 0;
+    }
+    let n: u32 = ts.len - ts.pos;
+    if len < n {
+      n = len;
+    }
+    if n > 2 {
+      n = 2;
+    }
+    let i: u32 = 0;
+    while i < n {
+      dst[i] = ts.src[ts.pos + i];
+      i += 1;
+    }
+    ts.pos += n;
+    return bitcast(i32, n);
+  }
+
+  @fn _expect_err(src: *u8, exp_code: u32, exp_line: u32, tag: *u8) {
+    let a: arena::Arena;
+    let it: intern::InternTable;
+    let e: errs::MwError;
+    let r: bufio::BufReader;
+    let lx: lexer::Lexer;
+    let tok: lexer::Token;
+
+    arena::arena_init(&a, arena_mem, 4096);
+    intern::intern_init(&it, &a, 64, 128);
+    errs::err_clear(&e);
+    let fid: u32 = intern::intern_cstr(&it, "t.mw");
+    bufio::reader_init_mem(&r, src, _cstr_len(src));
+    lexer::lex_init(&lx, &r, &it, &e, fid, str_buf, 256);
+
+    loop {
+      let k: u32 = lexer::lex_next(&lx, &tok);
+      if k == lexer::TOK_ERROR || k == lexer::TOK_EOF {
+        break;
+      }
+    }
+    th::assert_eq_u32(e.code, exp_code, tag);
+    th::assert_eq_u32(e.line, exp_line, tag);
+  }
+
+  @fn test_idents_and_dirs() {
+    let a: arena::Arena;
+    let it: intern::InternTable;
+    let e: errs::MwError;
+    let r: bufio::BufReader;
+    let lx: lexer::Lexer;
+    let tok: lexer::Token;
+
+    arena::arena_init(&a, arena_mem, 4096);
+    intern::intern_init(&it, &a, 128, 256);
+    errs::err_clear(&e);
+    let fid: u32 = intern::intern_cstr(&it, "a.mw");
+
+    let src: *u8 = "fence.i c.addi lr.w.aqrl foo..bar\n@at @align @norvc @u8 @i8 @u16 @i16 @u32 @i32 @text\n@bits @bits_msb @incbin @fill @const @place @displace\n@tmpl @inst @if @elif @else @use @crc32 @output @import @assert";
+    bufio::reader_init_mem(&r, src, _cstr_len(src));
+    lexer::lex_init(&lx, &r, &it, &e, fid, str_buf, 256);
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_fence");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, tok.val_lo), "fence.i")), 1, "id_fence_s");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_caddi");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, tok.val_lo), "c.addi")), 1, "id_caddi_s");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_lrw");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, tok.val_lo), "lr.w.aqrl")), 1, "id_lrw_s");
+
+    // Pushback test: `foo..bar` -> IDENT("foo"), DOTDOT, IDENT("bar")
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_foo");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, tok.val_lo), "foo")), 1, "id_foo_s");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_DOTDOT, "op_dotdot");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_bar");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, tok.val_lo), "bar")), 1, "id_bar_s");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "nl1");
+
+    // Verify all 27 non-line Core directives
+    let idx: u32 = 0;
+    while idx < 27 {
+      let k: u32 = lexer::lex_next(&lx, &tok);
+      if k == lexer::TOK_NEWLINE {
+        continue;
+      }
+      th::assert_eq_u32(k, lexer::TOK_DIR, "dir_kind");
+      th::assert_eq_u32(tok.val_lo, EXP_DIRS[idx], "dir_id");
+      idx += 1;
+    }
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_EOF, "dirs_eof");
+    th::assert_eq_u32(zext(u32, errs::err_has(&e)), 0, "dirs_noerr");
+  }
+
+  @fn test_numbers() {
+    let a: arena::Arena;
+    let it: intern::InternTable;
+    let e: errs::MwError;
+    let r: bufio::BufReader;
+    let lx: lexer::Lexer;
+    let tok: lexer::Token;
+
+    arena::arena_init(&a, arena_mem, 4096);
+    intern::intern_init(&it, &a, 64, 128);
+    errs::err_clear(&e);
+    let fid: u32 = intern::intern_cstr(&it, "n.mw");
+
+    let src: *u8 = "0 010 1_000 0x2001_0000 0XDEAD_BEEF_CAFE_BABE 0b1010_0101 18446744073709551615";
+    bufio::reader_init_mem(&r, src, _cstr_len(src));
+    lexer::lex_init(&lx, &r, &it, &e, fid, str_buf, 256);
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "n0");
+    th::assert_eq_u32(tok.val_lo, 0, "n0_lo");
+    th::assert_eq_u32(tok.val_hi, 0, "n0_hi");
+
+    // Leading zero is decimal (010 == 10, no octal)
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "n10");
+    th::assert_eq_u32(tok.val_lo, 10, "n10_lo");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "n1000");
+    th::assert_eq_u32(tok.val_lo, 1000, "n1000_lo");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "nhex32");
+    th::assert_eq_u32(tok.val_lo, 0x2001_0000, "nhex32_lo");
+    th::assert_eq_u32(tok.val_hi, 0, "nhex32_hi");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "nhex64");
+    th::assert_eq_u32(tok.val_lo, 0xCAFE_BABE, "nhex64_lo");
+    th::assert_eq_u32(tok.val_hi, 0xDEAD_BEEF, "nhex64_hi");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "nbin");
+    th::assert_eq_u32(tok.val_lo, 0xA5, "nbin_lo");
+    th::assert_eq_u32(tok.val_hi, 0, "nbin_hi");
+
+    // u64 max in decimal: 18446744073709551615 == 0xFFFF_FFFF_FFFF_FFFF
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "nu64max");
+    th::assert_eq_u32(tok.val_lo, 0xFFFF_FFFF, "nu64max_lo");
+    th::assert_eq_u32(tok.val_hi, 0xFFFF_FFFF, "nu64max_hi");
+
+    // E105 invalid numeric literals
+    _expect_err("0x", errs::ERR_E105, 1, "e105_0x");
+    _expect_err("0b", errs::ERR_E105, 1, "e105_0b");
+    _expect_err("0x_1", errs::ERR_E105, 1, "e105_lead_us");
+    _expect_err("1_", errs::ERR_E105, 1, "e105_trail_us");
+    _expect_err("1__0", errs::ERR_E105, 1, "e105_dbl_us");
+    _expect_err("0b102", errs::ERR_E105, 1, "e105_bad_bin");
+    _expect_err("12a", errs::ERR_E105, 1, "e105_bad_dec");
+  }
+
+  @fn test_strings_chars_comments() {
+    let a: arena::Arena;
+    let it: intern::InternTable;
+    let e: errs::MwError;
+    let r: bufio::BufReader;
+    let lx: lexer::Lexer;
+    let tok: lexer::Token;
+
+    arena::arena_init(&a, arena_mem, 4096);
+    intern::intern_init(&it, &a, 64, 128);
+    errs::err_clear(&e);
+    let fid: u32 = intern::intern_cstr(&it, "s.mw");
+
+    let src: *u8 = "\"a\\0\\b\\t\\n\\r\\\\\\\"\\xFE\" 'A' '\\'' '\\x1B'\nx /* single */ y /* multi\nline */ z // trailing comment\r\nw";
+    bufio::reader_init_mem(&r, src, _cstr_len(src));
+    lexer::lex_init(&lx, &r, &it, &e, fid, str_buf, 256);
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_STR, "str_tok");
+    th::assert_eq_u32(tok.val_hi, 9, "str_len");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[0]), 'a', "str_0");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[1]), 0x00, "str_1");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[2]), 0x08, "str_2");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[3]), 0x09, "str_3");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[4]), 0x0A, "str_4");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[5]), 0x0D, "str_5");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[6]), 0x5C, "str_6");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[7]), '"', "str_7");
+    th::assert_eq_u32(zext(u32, tok.str_ptr[8]), 0xFE, "str_8");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "ch_A");
+    th::assert_eq_u32(tok.val_lo, 65, "ch_A_val");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "ch_sq");
+    th::assert_eq_u32(tok.val_lo, 39, "ch_sq_val");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_INT, "ch_esc");
+    th::assert_eq_u32(tok.val_lo, 0x1B, "ch_esc_val");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "s_nl1");
+
+    // Single-line /* */ acts as space; multi-line /* */ emits NEWLINE
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_x");
+    th::assert_eq_u32(tok.line, 2, "x_line2");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_y");
+    th::assert_eq_u32(tok.line, 2, "y_line2");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "cmt_nl");
+    th::assert_eq_u32(tok.line, 3, "cmt_nl_line3");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_z");
+    th::assert_eq_u32(tok.line, 3, "z_line3");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "crlf_nl");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "id_w");
+    th::assert_eq_u32(tok.line, 4, "w_line4");
+
+    // Error cases E101, E102, E103, E104, E106, E200
+    _expect_err("\"unterminated\n", errs::ERR_E101, 1, "e101_nl");
+    _expect_err("''", errs::ERR_E102, 1, "e102_empty");
+    _expect_err("'ab'", errs::ERR_E102, 1, "e102_multi");
+    _expect_err("\n/* unterminated", errs::ERR_E103, 2, "e103_blk");
+    _expect_err("\"\\q\"", errs::ERR_E104, 1, "e104_bad_esc");
+    _expect_err("\"\\x1\"", errs::ERR_E104, 1, "e104_short_hex");
+    _expect_err("\"\\'\"", errs::ERR_E104, 1, "e104_sq_in_str");
+    _expect_err("'\\\"'", errs::ERR_E104, 1, "e104_dq_in_ch");
+    _expect_err("$", errs::ERR_E106, 1, "e106_dollar");
+    _expect_err("@bogus", errs::ERR_E200, 1, "e200_dir");
+  }
+
+  @fn test_line_and_bigline() {
+    let a: arena::Arena;
+    let it: intern::InternTable;
+    let e: errs::MwError;
+    let r: bufio::BufReader;
+    let lx: lexer::Lexer;
+    let tok: lexer::Token;
+
+    arena::arena_init(&a, arena_mem, 4096);
+    intern::intern_init(&it, &a, 64, 128);
+    errs::err_clear(&e);
+    let fid: u32 = intern::intern_cstr(&it, "orig.mw");
+
+    let src: *u8 = "@line 100 \"gen.mw\"\na\nb\n@bigline 50 // pinned\nc\nd\n@line 7\ne";
+    bufio::reader_init_mem(&r, src, _cstr_len(src));
+    lexer::lex_init(&lx, &r, &it, &e, fid, str_buf, 256);
+
+    // @line emits NEWLINE at original loc, then remaps subsequent tokens
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "ln_nl");
+    th::assert_eq_u32(tok.line, 1, "ln_nl_line");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "ln_a");
+    th::assert_eq_u32(tok.line, 100, "ln_a_100");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, tok.file_id), "gen.mw")), 1, "ln_a_file");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "ln_a_nl");
+
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "ln_b");
+    th::assert_eq_u32(tok.line, 101, "ln_b_101");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "ln_b_nl");
+
+    // @bigline pins line to 50 across multiple newlines
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "bln_nl");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "bln_c");
+    th::assert_eq_u32(tok.line, 50, "bln_c_50");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "bln_c_nl");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "bln_d");
+    th::assert_eq_u32(tok.line, 50, "bln_d_50");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "bln_d_nl");
+
+    // @line unpins and keeps current file ("gen.mw")
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_NEWLINE, "unpin_nl");
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_IDENT, "unpin_e");
+    th::assert_eq_u32(tok.line, 7, "unpin_e_7");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, tok.file_id), "gen.mw")), 1, "unpin_file");
+
+    _expect_err("@line 0\n", errs::ERR_E200, 1, "e200_line0");
+    _expect_err("@line 5 extra\n", errs::ERR_E200, 1, "e200_line_extra");
+  }
+
+  @fn test_ops_and_tiny_stream() {
+    let a: arena::Arena;
+    let it: intern::InternTable;
+    let e: errs::MwError;
+    let r: bufio::BufReader;
+    let lx: lexer::Lexer;
+    let tok: lexer::Token;
+
+    arena::arena_init(&a, arena_mem, 4096);
+    intern::intern_init(&it, &a, 64, 128);
+    errs::err_clear(&e);
+    let fid: u32 = intern::intern_cstr(&it, "ops.mw");
+
+    // Stream through a 3-byte BufReader with max 2-byte callback reads!
+    let src: *u8 = ":: .. << >> == != <= >= && || { } ( ) , : ; ? = + - * / % ~ ! & ^ | < >";
+    let ts: TinyStream = TinyStream { src: src, len: _cstr_len(src), pos: 0 };
+    bufio::reader_init(&r, _tiny_read, bitcast(*void, &ts), tiny_buf, 3);
+    lexer::lex_init(&lx, &r, &it, &e, fid, str_buf, 256);
+
+    let i: u32 = 0;
+    while i < 31 {
+      th::assert_eq_u32(lexer::lex_next(&lx, &tok), EXP_OPS[i], "op_tok");
+      i += 1;
+    }
+    th::assert_eq_u32(lexer::lex_next(&lx, &tok), lexer::TOK_EOF, "ops_eof");
+    th::assert_eq_u32(zext(u32, errs::err_has(&e)), 0, "ops_noerr");
+  }
+
+  @fn test_lexer_unit() {
+    test_idents_and_dirs();
+    test_numbers();
+    test_strings_chars_comments();
+    test_line_and_bigline();
+    test_ops_and_tiny_stream();
+    th::test_pass("midway_lexer");
+  }
+}
+
+@use code::*

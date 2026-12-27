@@ -1,0 +1,93 @@
+// ============================================================================
+// Midway Oasis32 Common — Bump Arena Allocator (`midway/oasis32/common/arena.mw`)
+// ============================================================================
+// Hardware-free, zero-BSS bump allocator over a caller-supplied memory region.
+// Supports power-of-two alignment, mark/rewind (for per-function scratch in
+// `mwc`), and overflow-safe bounds checks.
+// ============================================================================
+
+@struct Arena {
+  base: *u8,
+  cap:  u32,
+  used: u32,
+}
+
+code @at ? @align 4 {
+
+  @fn arena_init(a: *Arena, base: *u8, cap: u32) -> bool {
+    if a == null || (cap > 0 && base == null) {
+      return false;
+    }
+    a.base = base;
+    a.cap = cap;
+    a.used = 0;
+    return true;
+  }
+
+  @fn arena_alloc(a: *Arena, size: u32, align: u32) -> *void {
+    if a == null {
+      return null;
+    }
+    let al: u32 = align;
+    if al == 0 {
+      al = 1;
+    }
+    // Require power-of-two alignment.
+    if (al & (al - 1)) != 0 {
+      return null;
+    }
+    let mask: u32 = al - 1;
+    // Guard against u32 wrap-around during alignment rounding.
+    if a.used > 0xFFFF_FFFF - mask {
+      return null;
+    }
+    let off: u32 = (a.used + mask) & (~mask);
+    if off > a.cap || size > a.cap - off {
+      return null;
+    }
+    a.used = off + size;
+    return bitcast(*void, a.base + off);
+  }
+
+  @fn arena_alloc_zero(a: *Arena, size: u32, align: u32) -> *void {
+    let p: *void = arena_alloc(a, size, align);
+    if p == null {
+      return null;
+    }
+    let b: *u8 = bitcast(*u8, p);
+    let i: u32 = 0;
+    while i < size {
+      b[i] = 0;
+      i += 1;
+    }
+    return p;
+  }
+
+  @fn arena_mark(a: *Arena) -> u32 {
+    if a == null {
+      return 0;
+    }
+    return a.used;
+  }
+
+  @fn arena_rewind(a: *Arena, mark: u32) {
+    if a != null && mark <= a.used {
+      a.used = mark;
+    }
+  }
+
+  @fn arena_reset(a: *Arena) {
+    if a != null {
+      a.used = 0;
+    }
+  }
+
+  @fn arena_remaining(a: *Arena) -> u32 {
+    if a == null {
+      return 0;
+    }
+    return a.cap - a.used;
+  }
+}
+
+@use code::*

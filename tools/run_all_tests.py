@@ -6,10 +6,11 @@ pass/fail summary:
   1. tools          — Host Python tool unit tests (`tools/test_*.py`)
   2. midway         — Midway Core/Plus `.mwtest` conformance suite
   3. midway-self    — `mw_test.py --self-test` harness verification
-  4. oasis32-mw     — Oasis32 Tier-1 RV32 sim suites (`tools/run_mw_tests.py`)
-  5. cq-unit        — Dual-target `.cq` unit-test runner (`test_unit.cq`)
-  6. itty-py        — Itty Python reference `.ittytest` conformance suite
-  7. itty-mw        — Itty Tier-1 RV32 sim suites (`itty/oasis32/tools/run_mw_tests.py`)
+  4. midway-mw      — Midway Oasis32 Tier-1 RV32 sim suites (`midway/oasis32/tools/run_mw_tests.py`)
+  5. oasis32-mw     — Oasis32 Tier-1 RV32 sim suites (`tools/run_mw_tests.py`)
+  6. cq-unit        — Dual-target `.cq` unit-test runner (`test_unit.cq`)
+  7. itty-py        — Itty Python reference `.ittytest` conformance suite
+  8. itty-mw        — Itty Tier-1 RV32 sim suites (`itty/oasis32/tools/run_mw_tests.py`)
 
 Usage:
   python tools/run_all_tests.py                 # run all suites
@@ -53,6 +54,12 @@ def build_steps(repo_root: Path, *, fast: bool) -> list[TestStep]:
             name="midway-self",
             description="Midway test runner self-test",
             argv=(py, str(repo_root / "midway" / "python" / "mw_test.py"), "--self-test"),
+        ),
+        TestStep(
+            name="midway-mw",
+            description="Midway Oasis32 Tier-1 RV32 sim suites",
+            argv=(py, str(repo_root / "midway" / "oasis32" / "tools" / "run_mw_tests.py")),
+            fast_extra=("--opt", "size"),
         ),
         TestStep(
             name="oasis32-mw",
