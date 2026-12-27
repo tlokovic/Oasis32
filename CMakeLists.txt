@@ -6,6 +6,7 @@ project(Oasis32 LANGUAGES NONE)
 include(cmake/oasis32.cmake)
 
 add_subdirectory(bios)
+add_subdirectory(midway/oasis32)
 add_subdirectory(dos)
 add_subdirectory(boot_images)
 add_subdirectory(apps)

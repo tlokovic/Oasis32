@@ -24,6 +24,7 @@ DIR /dos/lib
 DIR /dos/lib/bios
 DIR /dos/lib/dos
 DIR /dos/lib/glob
+DIR /dos/lib/midway
 DIR /dos/lib/textbuf
 
 # Installed DOS utilities (`/dos/bin/*.oex`)
@@ -40,6 +41,7 @@ FILE /dos/bin/help.oex       //build/dos/tools/help/help.oex
 FILE /dos/bin/ls.oex         //build/dos/tools/ls/ls.oex
 FILE /dos/bin/mkdir.oex      //build/dos/tools/mkdir/mkdir.oex
 FILE /dos/bin/mv.oex         //build/dos/tools/mv/mv.oex
+FILE /dos/bin/mwa.oex        //build/midway/oasis32/mwa/mwa.oex
 FILE /dos/bin/pack.oex       //build/dos/tools/pack/pack.oex
 FILE /dos/bin/rm.oex         //build/dos/tools/rm/rm.oex
 FILE /dos/bin/rmdir.oex      //build/dos/tools/rmdir/rmdir.oex
@@ -51,5 +53,7 @@ FILE /dos/bin/unpack.oex     //build/dos/tools/unpack/unpack.oex
 
 # Assets, helpfiles, and system Midway libraries (CRLF -> LF normalized)
 TEXTFILE /dos/assets/banner.txt //dos/private/banner.txt
+TEXTFILE /dos/lib/midway/errors.txt //midway/errors.txt
+TEXTFILE /dos/helpfiles/midway-oasis32.txt //midway/oasis32/helpfiles/midway-oasis32.txt
 TEXTGLOB /dos/helpfiles         //docs/helpfiles/*.txt
 TEXTTREE /dos/lib               //lib *.mw !*_test.mw !test_harness/*

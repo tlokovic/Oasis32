@@ -55,10 +55,10 @@ hardware, and self-host with bit-for-bit verification.
 - [x] **Midway Core assembler engine (`midway/oasis32/common/paths.mw`, `midway/oasis32/mwa/core_asm.mw`):**
   - Implemented 4-way path + `ROOT` parallel `build/` tree resolver (`common/paths.mw` on `lib/path.mw`) and single-handle streaming 3-pass Core engine (`mwa/core_asm.mw`: Pass C0 `@import` graph + static index, Pass C1 layout/sizing of anchored + `@place`d `@at ?` scopes + `@displace`/`@tmpl`/`@inst`/`@if`, Pass C2 streaming emission + `@assert` + `@crc32` back-patching) over pluggable `FileOps`.
   - Added Tier-1 RV32 unit test suite (`midway/oasis32/tests/core_asm_test.mw`) covering paths, basic assembly, multi-module `@import`/`@use`, `@place`/`@displace`, `@tmpl`/`@inst`, `@if`, `@incbin`, `@crc32`, and `E305`/`E410`/`E416`/`E501`/`E614` errors (10/10 `midway-mw` passing across `--opt size` and `--opt basic`).
-- [ ] **`mwa.oex` CLI, OAFS integration, bundling & Layer 2 `.mwtest` gate:**
-  - Flagless `mwa <entry.mw>` entry point using OAFS `lib/bufio`, `ROOT` walking, and `/lib/midway/errors.txt` -> `/dos/lib/midway/errors.txt` fallback.
-  - Bundle `mwa.oex` into `/dos/bin/mwa.oex` (via `dos/dos.manifest`), `errors.txt` into `/dos/lib/midway/errors.txt`, and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`; add `midway/oasis32/CMakeLists.txt`.
-  - Run all Midway Core `.mwtest` suites through real `mwa.oex` in `tools/dos_sim.py` and byte-for-byte cross-check real Oasis32 targets against `mwa.py`.
+- [x] **`mwa.oex` CLI, OAFS integration, bundling & Layer 2 `.mwtest` gate:**
+  - Implemented flagless `mwa <entry.mw>` (`midway/oasis32/mwa/mwa.mw`, ~109 KB on disk with 196 KB compiler arena + ~88 KB stack in 392 KB TPA) using OAFS `lib/bufio` with same-file seek caching, `ROOT` walking, and `/lib/midway/errors.txt` -> `/dos/lib/midway/errors.txt` sidecar fallback.
+  - Bundled `mwa.oex` into `/dos/bin/mwa.oex` (via `dos/dos.manifest` + `dos/CMakeLists.txt`), `errors.txt` into `/dos/lib/midway/errors.txt`, and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`; added `midway/oasis32/CMakeLists.txt`.
+  - Added `midway/oasis32/tools/run_mwa_conformance.py`: **137/137** shared Midway Core `.mwtest` conformance tests pass on real compiled RV32 `mwa.oex` in `tools/dos_sim.py`, and real Oasis32 `cls.mw` matches `mwa.py` byte-for-byte.
 - [ ] **Native `mwtest.oex` runner & Layer 3 hardware sign-off:**
   - Keep `mwtest.oex` runner and `*.mwtest` suites out of `/dos/` (deployable on demand to the user volume like `ittytest.oex`).
   - Run all Midway Core `.mwtest` suites natively on Oasis32 hardware.

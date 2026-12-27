@@ -1,22 +1,40 @@
 MIDWAY ON OASIS32 (mwa, mwc)
 ============================
 
-[Draft placeholder -- to be completed when Stage 3 native Oasis32 binaries
-are implemented.]
+Native Oasis32 executables for the Midway RV32IMAC_Zifencei assembler (`mwa`)
+and Midway Plus compiler (`mwc`, planned).
 
 TOOLS
 -----
-  mwa <entry.mw> [options]   Midway Core assembler
-  mwc <entry.mw> [options]   Midway Plus compiler (lowers to Core + runs mwa)
+  mwa <entry.mw>   Assemble a Midway Core entry file and emit its @output
+                   binaries. Flagless by design: all paths, layout, and
+                   output targets are declared inside the .mw source.
 
-OPTIONS (PLANNED)
------------------
-  --emit-expanded   Dump @if-free, @tmpl-free expanded Midway source
-  --emit-core       Dump lowered Midway Core (.core.mw) assembly (mwc only)
+PATH RESOLUTION
+---------------
+  `mwa` resolves `@import`, `@incbin`, and `@output` using Midway's 4-way
+  rules:
+    //<path>       Relative to the nearest enclosing `ROOT` tag file.
+    /<path>        Filesystem-absolute path.
+    ./ or ../      Strictly relative to the containing file's directory.
+    <bare>         `@import`/`@incbin`: searches `/lib` then `/dos/lib`.
+                   `@output`: writes to `<root>/build/<rel_dir>/<path>` if
+                   `ROOT` is found, else next to `<entry.mw>`.
 
 SYSTEM FILES
 ------------
-  /lib/midway/errors.txt   Error message text catalog (loaded only on error)
+  /dos/bin/mwa.oex            Bundled Midway Core assembler (shadowable by
+                              `/bin/mwa.oex` on the user volume).
+  /lib/midway/errors.txt      User-volume error text override (checked first).
+  /dos/lib/midway/errors.txt  Bundled error catalog (scanned only on error so
+                              message strings consume zero resident TPA RAM).
+
+MEMORY & STREAMING
+------------------
+  `mwa` runs inside the 392 KB DOS TPA and streams source files from OasisFS
+  using a single buffered read handle (`lib/bufio`) with same-file seek
+  caching. Source text never occupies TPA RAM; only scopes, symbols, and
+  fixups live in the compiler arena.
 
 SEE ALSO
 --------

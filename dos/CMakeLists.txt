@@ -60,6 +60,7 @@ set(_DOS_INSTALL_DEPENDS
     ls-oex
     mkdir-oex
     mv-oex
+    mwa-oex
     pack-oex
     rm-oex
     rmdir-oex
@@ -92,6 +93,8 @@ add_custom_command(
         "${_mkdos_script}"
         "${_dos_manifest}"
         "${CMAKE_CURRENT_SOURCE_DIR}/private/banner.txt"
+        "${OASIS32_ROOT}/midway/errors.txt"
+        "${OASIS32_ROOT}/midway/oasis32/helpfiles/midway-oasis32.txt"
         ${DOS_HELPFILES}
         ${_DOS_LIB_MW_FILES}
         ${_DOS_INSTALL_DEPENDS}
