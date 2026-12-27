@@ -3,17 +3,17 @@ ittyc ("itty compiler", DOS installed tool)
 
 USAGE
 -----
-  ittyc <src.ity> [out_exe]
+  ittyc <src.ity> [out.oex]
 
 DESCRIPTION
 -----------
 Compiles an Itty source program (and all reachable user module imports) into
-a standalone Oasis32 DOS executable.
+a standalone Oasis32 DOS executable (.oex).
 
-If `out_exe` is omitted, `src.ity` must end in `.ity` and the output path is
-derived by stripping that extension. Relative paths are resolved against the
-current DOS working directory; `imp` paths inside source files are resolved
-relative to the importing file's directory.
+If `out.oex` is omitted, `src.ity` must end in `.ity` and the output path is
+derived by replacing `.ity` with `.oex`. Relative paths are resolved against
+the current DOS working directory; `imp` paths inside source files are
+resolved relative to the importing file's directory.
 
 The generated executable bundles the compact Itty bytecode VM runtime stub
 (loaded from `/lib/itty/vm_stub.bin`), the compiled bytecode image, and only

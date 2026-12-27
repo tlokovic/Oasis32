@@ -2,8 +2,8 @@
 // ittyc — Standalone Itty Compiler for Oasis32 DOS
 // ============================================================================
 // Usage:
-//   ittyc <src.ity> <out_exe>    Compile <src.ity> to DOS executable <out_exe>
-//   ittyc <src.ity>              Compile <src.ity> to <src> (strips ".ity")
+//   ittyc <src.ity> <out.oex>    Compile <src.ity> to DOS executable <out.oex>
+//   ittyc <src.ity>              Compile <src.ity> to <src>.oex (replaces ".ity")
 //
 // Reads `/lib/itty/vm_stub.bin` from OasisFS, compiles `<src.ity>` (and all
 // reachable imports) into an `"ITBC"` bytecode blob, appends it to the
@@ -110,7 +110,7 @@ main @at ? @align 4 {
     li      t0, 3
     beq     s0, t0, Lc_explicit_out
 
-    // argc == 2: strip trailing ".ity" from ittyc_src_abs
+    // argc == 2: replace trailing ".ity" with ".oex" in ittyc_out_abs
     la      a0, ittyc_src_abs
     call    str_lib::str_len
     li      t0, 5
@@ -133,7 +133,15 @@ main @at ? @align 4 {
     addi    t3, t3, 1
     j       Lc_strip_cpy
   Lc_strip_nul:
-    sb      zero, 0(t3)
+    li      t4, '.'
+    sb      t4, 0(t3)
+    li      t4, 'o'
+    sb      t4, 1(t3)
+    li      t4, 'e'
+    sb      t4, 2(t3)
+    li      t4, 'x'
+    sb      t4, 3(t3)
+    sb      zero, 4(t3)
     j       Lc_open_disk
 
   Lc_explicit_out:
