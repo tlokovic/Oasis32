@@ -29,6 +29,7 @@ hardware, and self-host with bit-for-bit verification.
 
 ### Architecture & TPA Budget (392 KB per stage)
 - **Two single-executable stages chained via `/tmp/cmdqueue`:** `mwc.oex` (~50–70 KB code) keeps outer declarations in RAM and lowers **one `@fn` body at a time** into `/tmp/<name>.core.mw` via `lib/bufio::BufWriter` (rewinding its per-function arena after each function), then prepends `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue`. `mwa.oex` (~40–60 KB code) streams `.core.mw` in passes via `lib/bufio::BufReader` (keeping scopes, symbols, and fixups in RAM rather than a full instruction AST). Each stage gets the full 392 KB TPA (`>200 KB` headroom); `/tmp/cmdqueue` chaining remains an escape hatch if post-self-hosting passes ever warrant splitting.
+- **Implementation style:** Prefer Midway Plus `@fn` (typed structs, readable control flow, easier maintenance) as the default; drop down to `@asm_fn` or raw assembly only where it makes a substantial difference in code size, performance, or low-level control.
 - **Keep the bootstrap floor lean:** Defer `--opt size` backend optimizations and larger language features (`MIDWAY_POLISH`) until after Stage 3 bit-for-bit self-hosting; native `mwc.oex` can emit the compact 6-instruction loop unconditionally for by-value struct copies.
 
 ### Testing & Bit-for-Bit Self-Hosting Strategy
