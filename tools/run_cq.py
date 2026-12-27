@@ -33,13 +33,23 @@ import argparse
 import os
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
+import zlib
 from collections import deque
 from pathlib import Path
 from typing import TextIO
 
 MAX_QUEUE_STEPS = 10_000
+DOS_TPA_BASE = 0x2001_0000
+DOS_TPA_SIZE = 392 * 1024
+DOS_TPA_END = DOS_TPA_BASE + DOS_TPA_SIZE
+DOS_SYSCALL_SYS_YIELD = 0x0100
+DOS_SYSCALL_CONSOLE_PUTS = 0x0110
+OAEX_HEADER_SIZE = 32
+OAEX_MAGIC = b"OAEX"
+OEX_MAX_STEPS = 20_000_000
 
 
 class CqError(Exception):
@@ -179,6 +189,74 @@ class CqRunner:
         proc = subprocess.run(cmd, cwd=str(self.cwd))
         return proc.returncode
 
+    def _run_oex(self, oex_path: Path, args: list[str]) -> int:
+        """Execute a Tier-1 OAEX `.oex` binary in `rv32_sim.py` (`CONSOLE_PUTS` only)."""
+        if self.dry_run:
+            return 0
+        if not oex_path.is_file():
+            self.stderr.write(f"Not found: {oex_path}\n")
+            return 1
+        data = oex_path.read_bytes()
+        if len(data) <= OAEX_HEADER_SIZE:
+            self.stderr.write(f"Invalid executable (size mismatch): {oex_path}\n")
+            return 1
+        magic, load_addr, entry_addr, payload_size, expected_crc = struct.unpack_from(
+            "<4sIIII", data, 0
+        )
+        if magic != OAEX_MAGIC:
+            self.stderr.write(f"Invalid executable (bad magic): {oex_path}\n")
+            return 1
+        if payload_size == 0 or OAEX_HEADER_SIZE + payload_size > len(data):
+            self.stderr.write(f"Invalid executable (payload size mismatch): {oex_path}\n")
+            return 1
+        if load_addr < DOS_TPA_BASE or load_addr + payload_size > DOS_TPA_END:
+            self.stderr.write(f"Invalid executable (load range outside TPA): {oex_path}\n")
+            return 1
+        payload = data[OAEX_HEADER_SIZE : OAEX_HEADER_SIZE + payload_size]
+        actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            self.stderr.write(f"Invalid executable (CRC-32 mismatch): {oex_path}\n")
+            return 1
+
+        midway_py = str(self.repo_root / "midway" / "python")
+        if midway_py not in sys.path:
+            sys.path.insert(0, midway_py)
+        from rv32_sim import SimTrap, run_rv32
+
+        def _handle_ecall(regs: list[int], mem: bytearray, base: int) -> bool:
+            if regs[17] == DOS_SYSCALL_SYS_YIELD:
+                regs[10] = 0
+                return True
+            if regs[17] != DOS_SYSCALL_CONSOLE_PUTS:
+                return False
+            addr = regs[10]
+            if addr < base or addr >= base + len(mem):
+                raise SimTrap(f"CONSOLE_PUTS OOB pointer 0x{addr:08X}")
+            off = addr - base
+            end = mem.find(b"\x00", off)
+            if end == -1:
+                raise SimTrap(f"CONSOLE_PUTS unterminated string at 0x{addr:08X}")
+            self.stdout.write(bytes(mem[off:end]).decode("cp437", errors="replace"))
+            regs[10] = 0
+            return True
+
+        image = bytes(load_addr - DOS_TPA_BASE) + payload
+        try:
+            res = run_rv32(
+                image,
+                DOS_TPA_BASE,
+                entry_addr=entry_addr,
+                ram_size=DOS_TPA_SIZE,
+                max_steps=OEX_MAX_STEPS,
+                ecall_handler=_handle_ecall,
+                use_out_buf=False,
+            )
+        except SimTrap as exc:
+            self.stderr.write(f"RV32 trap in {oex_path.name}: {exc}\n")
+            return 1
+
+        return 0 if res.ret_i32 == 0 else (res.ret_i32 & 0xFF or 1)
+
     def _dispatch_line(self, line: str) -> int:
         try:
             tokens = shlex.split(line, posix=True)
@@ -198,6 +276,11 @@ class CqRunner:
             script_path = resolve_path(self.cwd, cmd)
             self._expand_cq(script_path)
             return 0
+
+        # Explicit `.oex` DOS executable (headless Tier-1 RV32 sim)
+        if cmd.endswith(".oex"):
+            oex_path = resolve_path(self.cwd, cmd)
+            return self._run_oex(oex_path, args)
 
         if cmd == "cd":
             if len(args) > 1:
@@ -347,8 +430,11 @@ class CqRunner:
         if cmd == "mwa":
             return self._run_midway(("mwa.py",), args)
 
-        # Basename `.cq` script invocation (e.g. `./sub` or `//test_unit`)
-        if not cmd.endswith(".cq"):
+        # Basename `.oex` or `.cq` invocation (matches Oasis32 DOS `.oex` -> `.cq` order)
+        if not cmd.endswith(".oex") and not cmd.endswith(".cq"):
+            cand_oex = resolve_path(self.cwd, cmd + ".oex")
+            if cand_oex.is_file():
+                return self._run_oex(cand_oex, args)
             cand_cq = resolve_path(self.cwd, cmd + ".cq")
             if cand_cq.is_file():
                 if args:

@@ -837,36 +837,8 @@ code @at ? @align 4 {
       return 1;
     }
 
-    // 5. Load payload directly into [load_addr, load_addr + payload_size)
-    let dst: *u8 = u32_to_ptr(*u8, info.load_addr);
-    let rem: u32 = info.payload_size;
-    while rem != 0 {
-      let n: i32 = oafs::oafs_file_read(&bss::launch_file, dst, rem);
-      if n <= 0 {
-        con::dos_print_err(bios::ERR_IO);
-        return 1;
-      }
-      let nu: u32 = bitcast(u32, n);
-      dst += nu;
-      rem -= nu;
-    }
-
-    // Verify IEEE 802.3 CRC-32 over [load_addr, load_addr + payload_size)
-    let crc: u32 = dos_crc32_update(
-      0xFFFF_FFFF,
-      u32_to_ptr(*u8, info.load_addr),
-      info.payload_size
-    ) ^ 0xFFFF_FFFF;
-    if crc != info.crc32 {
-      con::dos_console_puts("Invalid executable (CRC-32 mismatch).\n");
-      return 1;
-    }
-
-    // 6. Synchronize instruction fetch, enter busy prompt, and invoke
-    dos_fence_i();
-    con::bss::dos_enter_enabled = 0;
-
-    // Default busy spinner label = basename(argv[0])
+    // 5. Enter busy prompt, then stream payload & incremental CRC-32 in 4 KB
+    //    chunks so large `.oex` loads animate the spinner instead of stalling.
     let base_p: *u8 = argv_out.argv_table[0];
     let scan_p: *u8 = base_p;
     while *scan_p != 0 {
@@ -876,6 +848,37 @@ code @at ? @align 4 {
       scan_p += 1;
     }
     pr::dos_busy_enter(base_p);
+
+    let dst: *u8 = u32_to_ptr(*u8, info.load_addr);
+    let rem: u32 = info.payload_size;
+    let crc: u32 = 0xFFFF_FFFF;
+    while rem != 0 {
+      let chunk: u32 = 4096;
+      if chunk > rem {
+        chunk = rem;
+      }
+      let n: i32 = oafs::oafs_file_read(&bss::launch_file, dst, chunk);
+      if n <= 0 {
+        pr::dos_busy_exit();
+        con::dos_print_err(bios::ERR_IO);
+        return 1;
+      }
+      let nu: u32 = bitcast(u32, n);
+      crc = dos_crc32_update(crc, dst, nu);
+      dst += nu;
+      rem -= nu;
+      pr::dos_busy_tick();
+    }
+
+    if (crc ^ 0xFFFF_FFFF) != info.crc32 {
+      pr::dos_busy_exit();
+      con::dos_console_puts("Invalid executable (CRC-32 mismatch).\n");
+      return 1;
+    }
+
+    // 6. Synchronize instruction fetch and invoke
+    dos_fence_i();
+    con::bss::dos_enter_enabled = 0;
 
     let exit_code: i32 = dos_exe_invoke(argc, argv_out.argv_table, argv_out.user_sp, info.entry_addr);
 

@@ -15,6 +15,7 @@ Strictly for executing portable `@LEVEL plus` (and `@LEVEL core`) compiler tests
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 RET_SENTINEL = 0xFFFF_FFF0
 DEFAULT_RAM_SIZE = 0x10000  # 64 KB
@@ -77,6 +78,8 @@ def run_rv32(
     *,
     ram_size: int = DEFAULT_RAM_SIZE,
     max_steps: int = DEFAULT_MAX_STEPS,
+    ecall_handler: Callable[[list[int], bytearray, int], bool] | None = None,
+    use_out_buf: bool = True,
 ) -> SimResult:
     """Execute a flat RV32IMC binary image and return its exit value & stdout."""
     load_addr = _u32(load_addr)
@@ -92,9 +95,11 @@ def run_rv32(
     mem = bytearray(min_ram)
     mem[: len(image)] = image
     ram_end = load_addr + min_ram
-    out_buf_addr = ram_end - OUT_BUF_SIZE
+    out_buf_addr = (ram_end - OUT_BUF_SIZE) if use_out_buf else ram_end
 
     def _read_partial_stdout() -> bytes:
+        if not use_out_buf:
+            return b""
         out_off = out_buf_addr - load_addr
         raw_len = (
             mem[out_off]
@@ -113,6 +118,8 @@ def run_rv32(
             out_buf_addr=out_buf_addr,
             entry=entry,
             max_steps=max_steps,
+            ecall_handler=ecall_handler,
+            use_out_buf=use_out_buf,
         )
     except SimTrap as exc:
         if not exc.stdout:
@@ -128,6 +135,8 @@ def _exec_rv32(
     out_buf_addr: int,
     entry: int,
     max_steps: int,
+    ecall_handler: Callable[[list[int], bytearray, int], bool] | None = None,
+    use_out_buf: bool = True,
 ) -> SimResult:
     regs = [0] * 32
     initial_sp = out_buf_addr & ~0xF
@@ -583,7 +592,10 @@ def _exec_rv32(
 
         elif opcode == 0x73:  # SYSTEM
             if insn == 0x00000073:  # ecall
-                raise SimTrap(f"unsupported ecall a7=0x{regs[17]:X} at pc=0x{pc:08X}")
+                if ecall_handler is not None and ecall_handler(regs, mem, load_addr):
+                    pass
+                else:
+                    raise SimTrap(f"unsupported ecall a7=0x{regs[17]:X} at pc=0x{pc:08X}")
             elif insn == 0x00100073:  # ebreak
                 raise SimTrap(f"ebreak at pc=0x{pc:08X}")
             else:
@@ -607,13 +619,16 @@ def _exec_rv32(
                 f"expected 0x{sentinels[idx]:08X}, got 0x{regs[idx]:08X}"
             )
 
-    out_len = read_u32(out_buf_addr, RET_SENTINEL)
-    if out_len > OUT_BUF_MAX_LEN:
-        raise SimTrap(
-            f"output capture buffer length {out_len} exceeds max {OUT_BUF_MAX_LEN}"
-        )
-    out_off = out_buf_addr - load_addr
-    stdout = bytes(mem[out_off + 4 : out_off + 4 + out_len])
+    if use_out_buf:
+        out_len = read_u32(out_buf_addr, RET_SENTINEL)
+        if out_len > OUT_BUF_MAX_LEN:
+            raise SimTrap(
+                f"output capture buffer length {out_len} exceeds max {OUT_BUF_MAX_LEN}"
+            )
+        out_off = out_buf_addr - load_addr
+        stdout = bytes(mem[out_off + 4 : out_off + 4 + out_len])
+    else:
+        stdout = b""
 
     return SimResult(
         ret_u32=regs[10],

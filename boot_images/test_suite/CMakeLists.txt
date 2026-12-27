@@ -75,10 +75,13 @@ target_link_libraries(_legacy_test_suite-oasis32-boot PRIVATE
 )
 
 # -----------------------------------------------------------------------------
-# Midway Test Suite (`test_suite-oasis32-boot`) & Host Runner (`host_tests`)
+# Midway Test Suite (`test_suite-obt`), DOS Unit Tests (`unit_tests-oex`), & Host Runner
 # -----------------------------------------------------------------------------
 oasis32_add_midway_boot(test_suite
     test_suite.mw
+)
+oasis32_add_midway_executable(unit_tests
+    unit_tests.mw
 )
 
 if (OASIS32_HAS_MIDWAY)

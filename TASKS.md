@@ -72,7 +72,7 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
 - [x] **Unify file extensions across host and Oasis32 (zero extension translation):**
   - Unified bespoke extensions on both host and OasisFS: `.oex` (OAEX DOS executables), `.obt` (OA32 boot images), `.ofont` (fonts), `.opack` (pack archives), `.cq` (command queues), `.mw` (Midway source).
   - Updated `dos/private/launch.mw` and `tools/run_cq.py` so `.oex` and `.cq` can be invoked by full name (`foo.oex`, `bar.cq`) or basename (`foo`, `bar`, trying `.oex` then `.cq`), and updated `dos/private/cmd.mw`, `font.mw`, `fontedit.mw`, `pack.mw`, `unpack.mw`, Midway `@output`s, CMake Midway helpers, `dos/CMakeLists.txt`, `itty/oasis32/CMakeLists.txt`, `tools/cmake_targets.py`, `docs/helpfiles/`, and `AGENTS.md`.
-- [ ] **Live dual-target `.cq` unit-test runner (`unit_tests.mw`, `//test_unit.cq`, `tools/run_cq.py`):**
+- [x] **Live dual-target `.cq` unit-test runner (`unit_tests.mw`, `//test_unit.cq`, `tools/run_cq.py`):**
   - Exercise `.cq` scripts live right after flagless `mwc` + `ROOT` land (preventing bit-rot and proving the exact on-device test workflow on host).
   - Add a DOS-runnable `unit_tests.oex` linking the hardware-free Tier-1 `*_test.mw` suites with `test_sink_dos.mw` (runnable directly under Oasis32 DOS without rebooting into `test_suite.obt`).
   - Teach `tools/run_cq.py` to execute `.oex` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0110`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
