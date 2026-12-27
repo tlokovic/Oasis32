@@ -125,14 +125,22 @@ hardware, and self-host with bit-for-bit verification.
 - [ ] **Native Midway Core (`mwa`) & `.mwtest` runner on Oasis32:**
   - Streaming OAFS multi-pass implementation using `lib/bufio` (single shared
     `oafs_disk` per writable volume) within the 392 KB TPA.
-  - Package `/lib/midway/errors.txt` and `midway/oasis32/helpfiles/midway-oasis32.txt`.
+  - Bundle `mwa` into `/dos/bin/mwa`, `errors.txt` into
+    `/dos/lib/midway/errors.txt` (with `/lib/midway/errors.txt` checked
+    first so user-volume `/bin/mwa` overrides work without reinstalling DOS),
+    and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`.
+  - Keep `mwtest` runner and `*.mwtest` suites out of `/dos/` (deployable on
+    demand to the user volume like `ittytest`).
   - Add `midway/oasis32/CMakeLists.txt` (or `.mw`/`.p` targets) to build `mwa`/`mwc` within Oasis32.
-  - Run all Midway Core `.mwtest` suites natively on Oasis32 hardware.
+  - Run all Midway Core `.mwtest` suites on host (Layer 2 shim) and natively on Oasis32 hardware.
 - [ ] **Native Midway Plus (`mwc`) & self-hosting bootstrap:**
   - Implement `mwc` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to
     `mwa` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
-  - Verify Midway Plus `.mwtest` suites and self-host (`mwc` compiling itself
-    on Oasis32 with bit-for-bit identical output).
+  - Bundle `mwc` into `/dos/bin/mwc` (shadowable by `/bin/mwc` during
+    iteration and self-hosting so `rm /bin/mwc` falls back to known-good
+    `/dos/bin/mwc`).
+  - Verify Midway Plus `.mwtest` suites and bit-for-bit self-hosting (Layer 2
+    host shim + Layer 3 Oasis32 hardware sign-off).
 
 ---
 
