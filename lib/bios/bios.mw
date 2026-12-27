@@ -21,30 +21,30 @@
 
 // --- Public Hardware & ABI Structs ---
 @struct VideoCtrl {
-    flags:    u32,              // VIDEO_CTRL_* bitmask (LATCH_OAM, layer disables)
-    reserved: [u32; 15],        // Future scroll/cursor fields (64 B total)
+  flags:    u32,              // VIDEO_CTRL_* bitmask (LATCH_OAM, layer disables)
+  reserved: [u32; 15],        // Future scroll/cursor fields (64 B total)
 }
 
 @struct SpriteOam {
-    x:        i16,              // Screen X (-15..639)
-    y:        i16,              // Screen Y (-15..479)
-    pat:      u8,               // Pattern index (0..110)
-    flags:    u8,               // SPRITE_FLAG_* & SPRITE_BLEND_* bits
-    reserved: u16,
+  x:        i16,              // Screen X (-15..639)
+  y:        i16,              // Screen Y (-15..479)
+  pat:      u8,               // Pattern index (0..110)
+  flags:    u8,               // SPRITE_FLAG_* & SPRITE_BLEND_* bits
+  reserved: u16,
 }
 
 @struct SpritePat {
-    pixels: [u8; 32],           // 16x16 1 bpp pixel plane (32 bytes)
-    mask:   [u8; 32],           // 16x16 1 bpp mask plane (32 bytes)
+  pixels: [u8; 32],           // 16x16 1 bpp pixel plane (32 bytes)
+  mask:   [u8; 32],           // 16x16 1 bpp mask plane (32 bytes)
 }
 
 @struct SerialStats {
-    rx_bytes:     u32,          // Total RX bytes
-    tx_bytes:     u32,          // Total TX bytes
-    rx_overrun:   u32,          // PL011 overrun error count
-    rx_framing:   u32,          // PL011 framing error count
-    rx_break:     u32,          // PL011 break error count
-    boot_retries: u32,          // BIOS OAXF boot retries
+  rx_bytes:     u32,          // Total RX bytes
+  tx_bytes:     u32,          // Total TX bytes
+  rx_overrun:   u32,          // PL011 overrun error count
+  rx_framing:   u32,          // PL011 framing error count
+  rx_break:     u32,          // PL011 break error count
+  boot_retries: u32,          // BIOS OAXF boot retries
 }
 
 @assert @sizeof(VideoCtrl) == 64,   "VideoCtrl must be 64 bytes"
@@ -54,27 +54,27 @@
 
 // --- Public Memory Map ---
 memmap {
-    // Contiguous User SRAM; user_ram::end is the initial empty stack top
-    // (16-byte aligned per RV32 ILP32 psABI, growing downward).
-    user_ram @at 0x2000_0000..0x2007_2000 @align 16 {}
+  // Contiguous User SRAM; user_ram::end is the initial empty stack top
+  // (16-byte aligned per RV32 ILP32 psABI, growing downward).
+  user_ram @at 0x2000_0000..0x2007_2000 @align 16 {}
 
-    // Public Video Memory Block, continuously scanned by the Video Coprocessor.
-    vram @at 0x2007_2000..0x2008_0000 @align 16 {
-        // 640x480 @ 1 bpp monochrome framebuffer (80 B/line x 480)
-        @static framebuf:   [u8; 38400]
-        // 256 glyphs x 8 bytes, glyph-major: FONT_RAM[ch * 8 + row]
-        @static font_ram:   [u8; 2048]
-        // 80x60 character overlay grid: TEXT_BUF[row * 80 + col]
-        @static text_buf:   [u8; 4800]
-        // 80x60 per-cell text attributes: TEXT_ATTR[row * 80 + col]
-        @static text_attr:  [u8; 4800]
-        // Public video control/status block (LATCH_OAM, layer disables)
-        @static ctrl:       VideoCtrl
-        // 16 simultaneous hardware sprite slots (slot 0 = mouse cursor)
-        @static sprite_oam: [SpriteOam; 16]
-        // 111 masked 16x16 2-plane sprite patterns (32 B px + 32 B mask each)
-        @static sprite_pat: [SpritePat; 111]
-    }
+  // Public Video Memory Block, continuously scanned by the Video Coprocessor.
+  vram @at 0x2007_2000..0x2008_0000 @align 16 {
+    // 640x480 @ 1 bpp monochrome framebuffer (80 B/line x 480)
+    @static framebuf:   [u8; 38400]
+    // 256 glyphs x 8 bytes, glyph-major: FONT_RAM[ch * 8 + row]
+    @static font_ram:   [u8; 2048]
+    // 80x60 character overlay grid: TEXT_BUF[row * 80 + col]
+    @static text_buf:   [u8; 4800]
+    // 80x60 per-cell text attributes: TEXT_ATTR[row * 80 + col]
+    @static text_attr:  [u8; 4800]
+    // Public video control/status block (LATCH_OAM, layer disables)
+    @static ctrl:       VideoCtrl
+    // 16 simultaneous hardware sprite slots (slot 0 = mouse cursor)
+    @static sprite_oam: [SpriteOam; 16]
+    // 111 masked 16x16 2-plane sprite patterns (32 B px + 32 B mask each)
+    @static sprite_pat: [SpritePat; 111]
+  }
 }
 
 @assert memmap::user_ram::size == 456 * 1024, "User SRAM must be 456 KB"

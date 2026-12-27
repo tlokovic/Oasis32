@@ -11,25 +11,25 @@ oa32  @import "bios/oa32.mw"
 paint @import "./paint_core.mw"
 
 main @at ? @align 4 {
-    @fn _start() {
-        paint::paint_run();
-        bsys::sys_reboot();
-    }
+  @fn _start() {
+    paint::paint_run();
+    bsys::sys_reboot();
+  }
 }
 
 memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
-    app {
-        @place main
-        @place paint::code
-        @place bsys::code
-        @align 4
-    }
-    stack @at ..bios::memmap::user_ram::end {}
+  app {
+    @place main
+    @place paint::code
+    @place bsys::code
+    @align 4
+  }
+  stack @at ..bios::memmap::user_ram::end {}
 }
 @assert memmap::stack::size >= 4 * 1024, "Need >= 4 KB stack"
 
 boot @at 0 {
-    @inst oa32::boot_file(memmap::app, main::_start)
+  @inst oa32::boot_file(memmap::app, main::_start)
 }
 
 @output "paint.oasis32-boot" boot

@@ -30,421 +30,421 @@ draw_lib @import "draw.mw"
 
 imod @at 0 @align 4 {
 
+  @align 4
+  _imod_hdr:
+    @u32   IMOD_MAGIC
+    @u16   ITTY_MOD_DRAW
+    @u16   5
+    @u32   imod::size
+    @u32   0                       /* init_off */
+    @u32   0                       /* state_size */
+    @u32   itty_bi_draw_pixel
+    @u32   itty_bi_draw_get_pixel
+    @u32   itty_bi_draw_line
+    @u32   itty_bi_draw_rectfill
+    @u32   itty_bi_draw_trifill
+
+  @align 4
+  _draw_ctx:
+    @u32   bios::memmap::vram::framebuf
+    @u32   bios::memmap::vram::font_ram
+    @u32   DRAW_BLEND_OPAQUE
+
+  /* ----------------------------------------------------------------------------
+   * Internal leaf validators:
+   *   _draw_coord(a0 = val)            -> (a0 = raw_i32 in [-16384..16383], a1 = err)
+   *   _draw_dim(a0 = val, a1 = min)    -> (a0 = raw_i32 in [min..16383], a1 = err)
+   *   _draw_pat(a0 = val)              -> (a0 = raw_u8  in [0..255], a1 = err)
+   *   _draw_bool(a0 = val)             -> (a0 = 0|1, a1 = err)
+   * ---------------------------------------------------------------------------- */
     @align 4
-    _imod_hdr:
-        @u32   IMOD_MAGIC
-        @u16   ITTY_MOD_DRAW
-        @u16   5
-        @u32   imod::size
-        @u32   0                       /* init_off */
-        @u32   0                       /* state_size */
-        @u32   itty_bi_draw_pixel
-        @u32   itty_bi_draw_get_pixel
-        @u32   itty_bi_draw_line
-        @u32   itty_bi_draw_rectfill
-        @u32   itty_bi_draw_trifill
 
+  _draw_coord:
+    andi    t0, a0, 1
+    bnez    t0, Ldv_type
+    srai    a0, a0, 1
+    li      t0, DRAW_COORD_MIN
+    sub     t1, a0, t0
+    li      t2, (DRAW_COORD_MAX - DRAW_COORD_MIN)
+    bgtu    t1, t2, Ldv_dom
+    li      a1, ITTY_ERR_OK
+    ret
+
+  _draw_dim:
+    andi    t0, a0, 1
+    bnez    t0, Ldv_type
+    srai    a0, a0, 1
+    blt     a0, a1, Ldv_dom
+    li      t0, DRAW_COORD_MAX
+    bgt     a0, t0, Ldv_dom
+    li      a1, ITTY_ERR_OK
+    ret
+
+  _draw_pat:
+    andi    t0, a0, 1
+    bnez    t0, Ldv_type
+    srai    a0, a0, 1
+    li      t0, 255
+    bgtu    a0, t0, Ldv_dom
+    li      a1, ITTY_ERR_OK
+    ret
+
+  _draw_bool:
+    li      t0, ITTY_VAL_FALSE
+    beq     a0, t0, Ldv_bfalse
+    li      t0, ITTY_VAL_TRUE
+    beq     a0, t0, Ldv_btrue
+  Ldv_type:
+    li      a0, 0
+    li      a1, ITTY_ERR_TYPE
+    ret
+  Ldv_dom:
+    li      a0, 0
+    li      a1, ITTY_ERR_DOMAIN
+    ret
+  Ldv_bfalse:
+    li      a0, 0
+    li      a1, ITTY_ERR_OK
+    ret
+  Ldv_btrue:
+    li      a0, 1
+    li      a1, ITTY_ERR_OK
+    ret
+
+
+  /* ----------------------------------------------------------------------------
+   * 0: pixel(x, y, on) -> null
+   * ---------------------------------------------------------------------------- */
     @align 4
-    _draw_ctx:
-        @u32   bios::memmap::vram::framebuf
-        @u32   bios::memmap::vram::font_ram
-        @u32   DRAW_BLEND_OPAQUE
+  itty_bi_draw_pixel:
+    li      t0, 3
+    bne     a3, t0, Lpx_call
 
-    /* ----------------------------------------------------------------------------
-     * Internal leaf validators:
-     *   _draw_coord(a0 = val)            -> (a0 = raw_i32 in [-16384..16383], a1 = err)
-     *   _draw_dim(a0 = val, a1 = min)    -> (a0 = raw_i32 in [min..16383], a1 = err)
-     *   _draw_pat(a0 = val)              -> (a0 = raw_u8  in [0..255], a1 = err)
-     *   _draw_bool(a0 = val)             -> (a0 = 0|1, a1 = err)
-     * ---------------------------------------------------------------------------- */
-        @align 4
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    mv      s0, a2                  /* args */
 
-    _draw_coord:
-        andi    t0, a0, 1
-        bnez    t0, Ldv_type
-        srai    a0, a0, 1
-        li      t0, DRAW_COORD_MIN
-        sub     t1, a0, t0
-        li      t2, (DRAW_COORD_MAX - DRAW_COORD_MIN)
-        bgtu    t1, t2, Ldv_dom
-        li      a1, ITTY_ERR_OK
-        ret
+    lw      a0, 0(s0)
+    call    _draw_coord
+    bnez    a1, Lpx_err
+    mv      s1, a0                  /* x */
 
-    _draw_dim:
-        andi    t0, a0, 1
-        bnez    t0, Ldv_type
-        srai    a0, a0, 1
-        blt     a0, a1, Ldv_dom
-        li      t0, DRAW_COORD_MAX
-        bgt     a0, t0, Ldv_dom
-        li      a1, ITTY_ERR_OK
-        ret
+    lw      a0, 4(s0)
+    call    _draw_coord
+    bnez    a1, Lpx_err
+    mv      s2, a0                  /* y */
 
-    _draw_pat:
-        andi    t0, a0, 1
-        bnez    t0, Ldv_type
-        srai    a0, a0, 1
-        li      t0, 255
-        bgtu    a0, t0, Ldv_dom
-        li      a1, ITTY_ERR_OK
-        ret
+    lw      a0, 8(s0)
+    call    _draw_bool
+    bnez    a1, Lpx_err
+    mv      a3, a0                  /* on */
 
-    _draw_bool:
-        li      t0, ITTY_VAL_FALSE
-        beq     a0, t0, Ldv_bfalse
-        li      t0, ITTY_VAL_TRUE
-        beq     a0, t0, Ldv_btrue
-    Ldv_type:
-        li      a0, 0
-        li      a1, ITTY_ERR_TYPE
-        ret
-    Ldv_dom:
-        li      a0, 0
-        li      a1, ITTY_ERR_DOMAIN
-        ret
-    Ldv_bfalse:
-        li      a0, 0
-        li      a1, ITTY_ERR_OK
-        ret
-    Ldv_btrue:
-        li      a0, 1
-        li      a1, ITTY_ERR_OK
-        ret
+    la      a0, _draw_ctx
+    mv      a1, s1
+    mv      a2, s2
+    call    draw_lib::draw_pixel
+
+    li      a0, ITTY_VAL_NULL
+    li      a1, ITTY_ERR_OK
+    j       Lpx_ret
+  Lpx_err:
+    li      a0, 0
+  Lpx_ret:
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+  Lpx_call:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+    ret
 
 
-    /* ----------------------------------------------------------------------------
-     * 0: pixel(x, y, on) -> null
-     * ---------------------------------------------------------------------------- */
-        @align 4
-    itty_bi_draw_pixel:
-        li      t0, 3
-        bne     a3, t0, Lpx_call
+  /* ----------------------------------------------------------------------------
+   * 1: get_pixel(x, y) -> bool
+   * ---------------------------------------------------------------------------- */
+    @align 4
+  itty_bi_draw_get_pixel:
+    li      t0, 2
+    bne     a3, t0, Lgp_call
 
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        sw      s2, 16(sp)
-        mv      s0, a2                  /* args */
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0,  8(sp)
+    sw      s1,  4(sp)
+    mv      s0, a2                  /* args */
 
-        lw      a0, 0(s0)
-        call    _draw_coord
-        bnez    a1, Lpx_err
-        mv      s1, a0                  /* x */
+    lw      a0, 0(s0)
+    call    _draw_coord
+    bnez    a1, Lgp_err
+    mv      s1, a0                  /* x */
 
-        lw      a0, 4(s0)
-        call    _draw_coord
-        bnez    a1, Lpx_err
-        mv      s2, a0                  /* y */
+    lw      a0, 4(s0)
+    call    _draw_coord
+    bnez    a1, Lgp_err
+    mv      a2, a0                  /* y */
 
-        lw      a0, 8(s0)
-        call    _draw_bool
-        bnez    a1, Lpx_err
-        mv      a3, a0                  /* on */
+    la      a0, _draw_ctx
+    mv      a1, s1
+    call    draw_lib::draw_get_pixel          /* a0 = 0 | 1 */
 
-        la      a0, _draw_ctx
-        mv      a1, s1
-        mv      a2, s2
-        call    draw_lib::draw_pixel
-
-        li      a0, ITTY_VAL_NULL
-        li      a1, ITTY_ERR_OK
-        j       Lpx_ret
-    Lpx_err:
-        li      a0, 0
-    Lpx_ret:
-        lw      s2, 16(sp)
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
-    Lpx_call:
-        li      a0, 0
-        li      a1, ITTY_ERR_CALL
-        ret
+    slli    a0, a0, 3
+    addi    a0, a0, ITTY_VAL_FALSE
+    li      a1, ITTY_ERR_OK
+    j       Lgp_ret
+  Lgp_err:
+    li      a0, 0
+  Lgp_ret:
+    lw      s1,  4(sp)
+    lw      s0,  8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+  Lgp_call:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+    ret
 
 
-    /* ----------------------------------------------------------------------------
-     * 1: get_pixel(x, y) -> bool
-     * ---------------------------------------------------------------------------- */
-        @align 4
-    itty_bi_draw_get_pixel:
-        li      t0, 2
-        bne     a3, t0, Lgp_call
+  /* ----------------------------------------------------------------------------
+   * 2: line(x1, y1, x2, y2, width, pattern_glyph) -> null
+   * ---------------------------------------------------------------------------- */
+    @align 4
+  itty_bi_draw_line:
+    li      t0, 6
+    bne     a3, t0, Lln_call
 
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
-        sw      s0,  8(sp)
-        sw      s1,  4(sp)
-        mv      s0, a2                  /* args */
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4,  8(sp)
+    sw      s5,  4(sp)
+    mv      s0, a2                  /* args */
 
-        lw      a0, 0(s0)
-        call    _draw_coord
-        bnez    a1, Lgp_err
-        mv      s1, a0                  /* x */
+    lw      a0, 0(s0)
+    call    _draw_coord
+    bnez    a1, Lln_err
+    mv      s1, a0                  /* x1 */
 
-        lw      a0, 4(s0)
-        call    _draw_coord
-        bnez    a1, Lgp_err
-        mv      a2, a0                  /* y */
+    lw      a0, 4(s0)
+    call    _draw_coord
+    bnez    a1, Lln_err
+    mv      s2, a0                  /* y1 */
 
-        la      a0, _draw_ctx
-        mv      a1, s1
-        call    draw_lib::draw_get_pixel          /* a0 = 0 | 1 */
+    lw      a0, 8(s0)
+    call    _draw_coord
+    bnez    a1, Lln_err
+    mv      s3, a0                  /* x2 */
 
-        slli    a0, a0, 3
-        addi    a0, a0, ITTY_VAL_FALSE
-        li      a1, ITTY_ERR_OK
-        j       Lgp_ret
-    Lgp_err:
-        li      a0, 0
-    Lgp_ret:
-        lw      s1,  4(sp)
-        lw      s0,  8(sp)
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
-    Lgp_call:
-        li      a0, 0
-        li      a1, ITTY_ERR_CALL
-        ret
+    lw      a0, 12(s0)
+    call    _draw_coord
+    bnez    a1, Lln_err
+    mv      s4, a0                  /* y2 */
 
+    lw      a0, 16(s0)
+    li      a1, 1
+    call    _draw_dim
+    bnez    a1, Lln_err
+    mv      s5, a0                  /* width */
 
-    /* ----------------------------------------------------------------------------
-     * 2: line(x1, y1, x2, y2, width, pattern_glyph) -> null
-     * ---------------------------------------------------------------------------- */
-        @align 4
-    itty_bi_draw_line:
-        li      t0, 6
-        bne     a3, t0, Lln_call
+    lw      a0, 20(s0)
+    call    _draw_pat
+    bnez    a1, Lln_err
+    mv      a6, a0                  /* glyph */
 
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        sw      s2, 16(sp)
-        sw      s3, 12(sp)
-        sw      s4,  8(sp)
-        sw      s5,  4(sp)
-        mv      s0, a2                  /* args */
+    la      a0, _draw_ctx
+    mv      a1, s1
+    mv      a2, s2
+    mv      a3, s3
+    mv      a4, s4
+    mv      a5, s5
+    call    draw_lib::draw_line
 
-        lw      a0, 0(s0)
-        call    _draw_coord
-        bnez    a1, Lln_err
-        mv      s1, a0                  /* x1 */
-
-        lw      a0, 4(s0)
-        call    _draw_coord
-        bnez    a1, Lln_err
-        mv      s2, a0                  /* y1 */
-
-        lw      a0, 8(s0)
-        call    _draw_coord
-        bnez    a1, Lln_err
-        mv      s3, a0                  /* x2 */
-
-        lw      a0, 12(s0)
-        call    _draw_coord
-        bnez    a1, Lln_err
-        mv      s4, a0                  /* y2 */
-
-        lw      a0, 16(s0)
-        li      a1, 1
-        call    _draw_dim
-        bnez    a1, Lln_err
-        mv      s5, a0                  /* width */
-
-        lw      a0, 20(s0)
-        call    _draw_pat
-        bnez    a1, Lln_err
-        mv      a6, a0                  /* glyph */
-
-        la      a0, _draw_ctx
-        mv      a1, s1
-        mv      a2, s2
-        mv      a3, s3
-        mv      a4, s4
-        mv      a5, s5
-        call    draw_lib::draw_line
-
-        li      a0, ITTY_VAL_NULL
-        li      a1, ITTY_ERR_OK
-        j       Lln_ret
-    Lln_err:
-        li      a0, 0
-    Lln_ret:
-        lw      s5,  4(sp)
-        lw      s4,  8(sp)
-        lw      s3, 12(sp)
-        lw      s2, 16(sp)
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
-    Lln_call:
-        li      a0, 0
-        li      a1, ITTY_ERR_CALL
-        ret
+    li      a0, ITTY_VAL_NULL
+    li      a1, ITTY_ERR_OK
+    j       Lln_ret
+  Lln_err:
+    li      a0, 0
+  Lln_ret:
+    lw      s5,  4(sp)
+    lw      s4,  8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+  Lln_call:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+    ret
 
 
-    /* ----------------------------------------------------------------------------
-     * 3: rectfill(x, y, w, h, pattern_glyph) -> null
-     * ---------------------------------------------------------------------------- */
-        @align 4
-    itty_bi_draw_rectfill:
-        li      t0, 5
-        bne     a3, t0, Lrf_call
+  /* ----------------------------------------------------------------------------
+   * 3: rectfill(x, y, w, h, pattern_glyph) -> null
+   * ---------------------------------------------------------------------------- */
+    @align 4
+  itty_bi_draw_rectfill:
+    li      t0, 5
+    bne     a3, t0, Lrf_call
 
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        sw      s2, 16(sp)
-        sw      s3, 12(sp)
-        sw      s4,  8(sp)
-        mv      s0, a2                  /* args */
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    sw      s2, 16(sp)
+    sw      s3, 12(sp)
+    sw      s4,  8(sp)
+    mv      s0, a2                  /* args */
 
-        lw      a0, 0(s0)
-        call    _draw_coord
-        bnez    a1, Lrf_err
-        mv      s1, a0                  /* x */
+    lw      a0, 0(s0)
+    call    _draw_coord
+    bnez    a1, Lrf_err
+    mv      s1, a0                  /* x */
 
-        lw      a0, 4(s0)
-        call    _draw_coord
-        bnez    a1, Lrf_err
-        mv      s2, a0                  /* y */
+    lw      a0, 4(s0)
+    call    _draw_coord
+    bnez    a1, Lrf_err
+    mv      s2, a0                  /* y */
 
-        lw      a0, 8(s0)
-        li      a1, 0
-        call    _draw_dim
-        bnez    a1, Lrf_err
-        mv      s3, a0                  /* w */
+    lw      a0, 8(s0)
+    li      a1, 0
+    call    _draw_dim
+    bnez    a1, Lrf_err
+    mv      s3, a0                  /* w */
 
-        lw      a0, 12(s0)
-        li      a1, 0
-        call    _draw_dim
-        bnez    a1, Lrf_err
-        mv      s4, a0                  /* h */
+    lw      a0, 12(s0)
+    li      a1, 0
+    call    _draw_dim
+    bnez    a1, Lrf_err
+    mv      s4, a0                  /* h */
 
-        lw      a0, 16(s0)
-        call    _draw_pat
-        bnez    a1, Lrf_err
-        mv      a5, a0                  /* glyph */
+    lw      a0, 16(s0)
+    call    _draw_pat
+    bnez    a1, Lrf_err
+    mv      a5, a0                  /* glyph */
 
-        la      a0, _draw_ctx
-        mv      a1, s1
-        mv      a2, s2
-        mv      a3, s3
-        mv      a4, s4
-        call    draw_lib::draw_rectfill
+    la      a0, _draw_ctx
+    mv      a1, s1
+    mv      a2, s2
+    mv      a3, s3
+    mv      a4, s4
+    call    draw_lib::draw_rectfill
 
-        li      a0, ITTY_VAL_NULL
-        li      a1, ITTY_ERR_OK
-        j       Lrf_ret
-    Lrf_err:
-        li      a0, 0
-    Lrf_ret:
-        lw      s4,  8(sp)
-        lw      s3, 12(sp)
-        lw      s2, 16(sp)
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
-    Lrf_call:
-        li      a0, 0
-        li      a1, ITTY_ERR_CALL
-        ret
+    li      a0, ITTY_VAL_NULL
+    li      a1, ITTY_ERR_OK
+    j       Lrf_ret
+  Lrf_err:
+    li      a0, 0
+  Lrf_ret:
+    lw      s4,  8(sp)
+    lw      s3, 12(sp)
+    lw      s2, 16(sp)
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
+  Lrf_call:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+    ret
 
 
-    /* ----------------------------------------------------------------------------
-     * 4: trifill(x1, y1, x2, y2, x3, y3, pattern_glyph) -> null
-     * ---------------------------------------------------------------------------- */
-        @align 4
-    itty_bi_draw_trifill:
-        li      t0, 7
-        bne     a3, t0, Ltf_call
+  /* ----------------------------------------------------------------------------
+   * 4: trifill(x1, y1, x2, y2, x3, y3, pattern_glyph) -> null
+   * ---------------------------------------------------------------------------- */
+    @align 4
+  itty_bi_draw_trifill:
+    li      t0, 7
+    bne     a3, t0, Ltf_call
 
-        addi    sp, sp, -48
-        sw      ra, 44(sp)
-        sw      s0, 40(sp)
-        sw      s1, 36(sp)
-        sw      s2, 32(sp)
-        sw      s3, 28(sp)
-        sw      s4, 24(sp)
-        sw      s5, 20(sp)
-        sw      s6, 16(sp)
-        mv      s0, a2                  /* args */
+    addi    sp, sp, -48
+    sw      ra, 44(sp)
+    sw      s0, 40(sp)
+    sw      s1, 36(sp)
+    sw      s2, 32(sp)
+    sw      s3, 28(sp)
+    sw      s4, 24(sp)
+    sw      s5, 20(sp)
+    sw      s6, 16(sp)
+    mv      s0, a2                  /* args */
 
-        lw      a0, 0(s0)
-        call    _draw_coord
-        bnez    a1, Ltf_err
-        mv      s1, a0                  /* x1 */
+    lw      a0, 0(s0)
+    call    _draw_coord
+    bnez    a1, Ltf_err
+    mv      s1, a0                  /* x1 */
 
-        lw      a0, 4(s0)
-        call    _draw_coord
-        bnez    a1, Ltf_err
-        mv      s2, a0                  /* y1 */
+    lw      a0, 4(s0)
+    call    _draw_coord
+    bnez    a1, Ltf_err
+    mv      s2, a0                  /* y1 */
 
-        lw      a0, 8(s0)
-        call    _draw_coord
-        bnez    a1, Ltf_err
-        mv      s3, a0                  /* x2 */
+    lw      a0, 8(s0)
+    call    _draw_coord
+    bnez    a1, Ltf_err
+    mv      s3, a0                  /* x2 */
 
-        lw      a0, 12(s0)
-        call    _draw_coord
-        bnez    a1, Ltf_err
-        mv      s4, a0                  /* y2 */
+    lw      a0, 12(s0)
+    call    _draw_coord
+    bnez    a1, Ltf_err
+    mv      s4, a0                  /* y2 */
 
-        lw      a0, 16(s0)
-        call    _draw_coord
-        bnez    a1, Ltf_err
-        mv      s5, a0                  /* x3 */
+    lw      a0, 16(s0)
+    call    _draw_coord
+    bnez    a1, Ltf_err
+    mv      s5, a0                  /* x3 */
 
-        lw      a0, 20(s0)
-        call    _draw_coord
-        bnez    a1, Ltf_err
-        mv      s6, a0                  /* y3 */
+    lw      a0, 20(s0)
+    call    _draw_coord
+    bnez    a1, Ltf_err
+    mv      s6, a0                  /* y3 */
 
-        lw      a0, 24(s0)
-        call    _draw_pat
-        bnez    a1, Ltf_err
-        mv      a7, a0                  /* glyph */
+    lw      a0, 24(s0)
+    call    _draw_pat
+    bnez    a1, Ltf_err
+    mv      a7, a0                  /* glyph */
 
-        la      a0, _draw_ctx
-        mv      a1, s1
-        mv      a2, s2
-        mv      a3, s3
-        mv      a4, s4
-        mv      a5, s5
-        mv      a6, s6
-        call    draw_lib::draw_trifill
+    la      a0, _draw_ctx
+    mv      a1, s1
+    mv      a2, s2
+    mv      a3, s3
+    mv      a4, s4
+    mv      a5, s5
+    mv      a6, s6
+    call    draw_lib::draw_trifill
 
-        li      a0, ITTY_VAL_NULL
-        li      a1, ITTY_ERR_OK
-        j       Ltf_ret
-    Ltf_err:
-        li      a0, 0
-    Ltf_ret:
-        lw      s6, 16(sp)
-        lw      s5, 20(sp)
-        lw      s4, 24(sp)
-        lw      s3, 28(sp)
-        lw      s2, 32(sp)
-        lw      s1, 36(sp)
-        lw      s0, 40(sp)
-        lw      ra, 44(sp)
-        addi    sp, sp, 48
-        ret
-    Ltf_call:
-        li      a0, 0
-        li      a1, ITTY_ERR_CALL
-        ret
-    @place draw_lib::code
-    @align 16
+    li      a0, ITTY_VAL_NULL
+    li      a1, ITTY_ERR_OK
+    j       Ltf_ret
+  Ltf_err:
+    li      a0, 0
+  Ltf_ret:
+    lw      s6, 16(sp)
+    lw      s5, 20(sp)
+    lw      s4, 24(sp)
+    lw      s3, 28(sp)
+    lw      s2, 32(sp)
+    lw      s1, 36(sp)
+    lw      s0, 40(sp)
+    lw      ra, 44(sp)
+    addi    sp, sp, 48
+    ret
+  Ltf_call:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+    ret
+  @place draw_lib::code
+  @align 16
 }
 
 @output "draw.imod" imod

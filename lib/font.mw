@@ -29,54 +29,54 @@ devices @import "./bios/devices.mw"
 @const FONT_FILE_SIZE           = FONT_HEADER_SIZE + FONT_DATA_SIZE                               // 2056
 
 code @at ? @align 4 {
-    // ------------------------------------------------------------------------
-    // font_validate_buf(buf: *u8, len: u32) -> i32
-    //
-    // Validates that `[buf, buf + len)` is a well-formed `.font` v1 image:
-    //   - buf != null
-    //   - len == FONT_FILE_SIZE (2056)
-    //   - bytes [0..3] == 'F', 'O', 'N', 'T'
-    //   - byte  [4]    == FONT_FORMAT_VERSION (1)
-    //   - bytes [5..7] == 0, 0, 0
-    // Returns `ERR_OK` (0) on success, `ERR_INVALID_ARG` (-2) otherwise.
-    // ------------------------------------------------------------------------
-    @fn font_validate_buf(buf: *u8, len: u32) -> i32 {
-        if buf == null || len != FONT_FILE_SIZE {
-            return bios::ERR_INVALID_ARG;
-        }
-        if buf[0] != 'F' || buf[1] != 'O' || buf[2] != 'N' || buf[3] != 'T' {
-            return bios::ERR_INVALID_ARG;
-        }
-        if buf[FONT_HEADER_OFF_VERSION] != FONT_FORMAT_VERSION {
-            return bios::ERR_INVALID_ARG;
-        }
-        if (buf[5] | buf[6] | buf[7]) != 0 {
-            return bios::ERR_INVALID_ARG;
-        }
-        return bios::ERR_OK;
+  // ------------------------------------------------------------------------
+  // font_validate_buf(buf: *u8, len: u32) -> i32
+  //
+  // Validates that `[buf, buf + len)` is a well-formed `.font` v1 image:
+  //   - buf != null
+  //   - len == FONT_FILE_SIZE (2056)
+  //   - bytes [0..3] == 'F', 'O', 'N', 'T'
+  //   - byte  [4]    == FONT_FORMAT_VERSION (1)
+  //   - bytes [5..7] == 0, 0, 0
+  // Returns `ERR_OK` (0) on success, `ERR_INVALID_ARG` (-2) otherwise.
+  // ------------------------------------------------------------------------
+  @fn font_validate_buf(buf: *u8, len: u32) -> i32 {
+    if buf == null || len != FONT_FILE_SIZE {
+      return bios::ERR_INVALID_ARG;
     }
+    if buf[0] != 'F' || buf[1] != 'O' || buf[2] != 'N' || buf[3] != 'T' {
+      return bios::ERR_INVALID_ARG;
+    }
+    if buf[FONT_HEADER_OFF_VERSION] != FONT_FORMAT_VERSION {
+      return bios::ERR_INVALID_ARG;
+    }
+    if (buf[5] | buf[6] | buf[7]) != 0 {
+      return bios::ERR_INVALID_ARG;
+    }
+    return bios::ERR_OK;
+  }
 
-    // ------------------------------------------------------------------------
-    // font_write_header(dst: *u8) -> i32
-    //
-    // Writes the 8-byte `.font` v1 header ("FONT", version=1, reserved=0,0,0)
-    // to `dst` using strictly byte-wise stores (safe for unaligned buffers).
-    // Returns `ERR_OK` (0) on success, `ERR_INVALID_ARG` (-2) if dst == null.
-    // ------------------------------------------------------------------------
-    @fn font_write_header(dst: *u8) -> i32 {
-        if dst == null {
-            return bios::ERR_INVALID_ARG;
-        }
-        dst[0] = 'F';
-        dst[1] = 'O';
-        dst[2] = 'N';
-        dst[3] = 'T';
-        dst[FONT_HEADER_OFF_VERSION] = FONT_FORMAT_VERSION;
-        dst[5] = 0;
-        dst[6] = 0;
-        dst[7] = 0;
-        return bios::ERR_OK;
+  // ------------------------------------------------------------------------
+  // font_write_header(dst: *u8) -> i32
+  //
+  // Writes the 8-byte `.font` v1 header ("FONT", version=1, reserved=0,0,0)
+  // to `dst` using strictly byte-wise stores (safe for unaligned buffers).
+  // Returns `ERR_OK` (0) on success, `ERR_INVALID_ARG` (-2) if dst == null.
+  // ------------------------------------------------------------------------
+  @fn font_write_header(dst: *u8) -> i32 {
+    if dst == null {
+      return bios::ERR_INVALID_ARG;
     }
+    dst[0] = 'F';
+    dst[1] = 'O';
+    dst[2] = 'N';
+    dst[3] = 'T';
+    dst[FONT_HEADER_OFF_VERSION] = FONT_FORMAT_VERSION;
+    dst[5] = 0;
+    dst[6] = 0;
+    dst[7] = 0;
+    return bios::ERR_OK;
+  }
 }
 
 @use code::*

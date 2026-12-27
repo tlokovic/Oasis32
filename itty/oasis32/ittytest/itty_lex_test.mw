@@ -19,360 +19,360 @@ lex @import "../core/src/itty_lex.mw"
 @use lex::itty_lex_next
 
 bss @at ? @align 16 {
+  @align 16
+  lex_test_ctx:
+    @fill ITTY_LEX_CTX_SIZE, 0
+  lex_test_tok:
+    @fill ITTY_TOK_SIZE, 0
     @align 16
-    lex_test_ctx:
-        @fill ITTY_LEX_CTX_SIZE, 0
-    lex_test_tok:
-        @fill ITTY_TOK_SIZE, 0
-        @align 16
-        @fill th::TEST_CANARY_SIZE, 0
-    lex_test_strbuf:
-        @fill 32, 0
-        @fill th::TEST_CANARY_SIZE, 0
+    @fill th::TEST_CANARY_SIZE, 0
+  lex_test_strbuf:
+    @fill 32, 0
+    @fill th::TEST_CANARY_SIZE, 0
 
-    /* Helper: _lex_expect_err(a0 = src_ptr, a1 = src_end, a2 = exp_err, a3 = lbl) */
+  /* Helper: _lex_expect_err(a0 = src_ptr, a1 = src_end, a2 = exp_err, a3 = lbl) */
 }
 
 code @at ? @align 4 {
-    @use bss::*
+  @use bss::*
 
-        @align 4
-    _lex_expect_err:
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
-        mv      s0, a2                  /* exp_err */
-        mv      s1, a3                  /* label */
+    @align 4
+  _lex_expect_err:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
+    mv      s0, a2                  /* exp_err */
+    mv      s1, a3                  /* label */
 
-        sub     a2, a1, a0              /* src_len = src_end - src_ptr */
-        mv      a1, a0                  /* src_ptr */
-        la      a0, lex_test_ctx
-        la      a3, lex_test_strbuf
-        li      a4, 32
-        @inst th::call_abi(itty_lex_init)
+    sub     a2, a1, a0              /* src_len = src_end - src_ptr */
+    mv      a1, a0                  /* src_ptr */
+    la      a0, lex_test_ctx
+    la      a3, lex_test_strbuf
+    li      a4, 32
+    @inst th::call_abi(itty_lex_init)
 
-        la      a0, lex_test_ctx
-        la      a1, lex_test_tok
-        @inst th::call_abi(itty_lex_next)
-        beq     a0, s0, Lee_ok
-        mv      a1, a0
-        mv      a2, s0
-        mv      a0, s1
-        j       test_fail
-    Lee_ok:
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
+    la      a0, lex_test_ctx
+    la      a1, lex_test_tok
+    @inst th::call_abi(itty_lex_next)
+    beq     a0, s0, Lee_ok
+    mv      a1, a0
+    mv      a2, s0
+    mv      a0, s1
+    j       test_fail
+  Lee_ok:
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
 
-    test_itty_lex_unit:
-        addi    sp, sp, -32
-        sw      ra, 28(sp)
-        sw      s0, 24(sp)
-        sw      s1, 20(sp)
+  test_itty_lex_unit:
+    addi    sp, sp, -32
+    sw      ra, 28(sp)
+    sw      s0, 24(sp)
+    sw      s1, 20(sp)
 
-        la      a0, lex_test_strbuf
-        li      a1, 32
-        call    test_canary_init
+    la      a0, lex_test_strbuf
+    li      a1, 32
+    call    test_canary_init
 
-        la      s0, lex_test_ctx
-        la      s1, lex_test_tok
+    la      s0, lex_test_ctx
+    la      s1, lex_test_tok
 
-        /* 1. Keywords, punctuation, IDs, comments, and (line, col) tracking */
-        mv      a0, s0
-        la      a1, src_tokens
-        la      a2, src_tokens_end
-        sub     a2, a2, a1
-        la      a3, lex_test_strbuf
-        li      a4, 32
-        @inst th::call_abi(itty_lex_init)
+    /* 1. Keywords, punctuation, IDs, comments, and (line, col) tracking */
+    mv      a0, s0
+    la      a1, src_tokens
+    la      a2, src_tokens_end
+    sub     a2, a2, a1
+    la      a3, lex_test_strbuf
+    li      a4, 32
+    @inst th::call_abi(itty_lex_init)
 
-        /* "imp" at 1:1 */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        @inst th::assert_eq_imm(a0, ITTY_ERR_OK, lbl_t1_ok)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_IMP, lbl_t1_kw)
-        lw      t0, ITTY_TOK_OFF_LINE(s1); @inst th::assert_eq_imm(t0, 1, lbl_t1_ln)
-        lw      t0, ITTY_TOK_OFF_COL(s1);  @inst th::assert_eq_imm(t0, 1, lbl_t1_col)
+    /* "imp" at 1:1 */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    @inst th::assert_eq_imm(a0, ITTY_ERR_OK, lbl_t1_ok)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_IMP, lbl_t1_kw)
+    lw      t0, ITTY_TOK_OFF_LINE(s1); @inst th::assert_eq_imm(t0, 1, lbl_t1_ln)
+    lw      t0, ITTY_TOK_OFF_COL(s1);  @inst th::assert_eq_imm(t0, 1, lbl_t1_col)
 
-        /* "fun" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_FUN, lbl_kw_fun)
-        /* "var" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_VAR, lbl_kw_var)
-        /* "ret" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_RET, lbl_kw_ret)
-        /* "if" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_IF, lbl_kw_if)
-        /* "else" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_ELSE, lbl_kw_else)
-        /* "while" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_WHILE, lbl_kw_while)
-        /* "true" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_TRUE, lbl_kw_true)
-        /* "false" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_FALSE, lbl_kw_false)
-        /* "null" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_NULL, lbl_kw_null)
-        /* "break" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_BREAK, lbl_kw_break)
-        /* "continue" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_CONTINUE, lbl_kw_continue)
-        /* "for" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_FOR, lbl_kw_for)
-        /* "in" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_IN, lbl_kw_in)
-        /* "by" */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_BY, lbl_kw_by)
-        /* ".." */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_DOTDOT, lbl_dotdot)
+    /* "fun" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_FUN, lbl_kw_fun)
+    /* "var" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_VAR, lbl_kw_var)
+    /* "ret" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_RET, lbl_kw_ret)
+    /* "if" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_IF, lbl_kw_if)
+    /* "else" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_ELSE, lbl_kw_else)
+    /* "while" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_WHILE, lbl_kw_while)
+    /* "true" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_TRUE, lbl_kw_true)
+    /* "false" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_FALSE, lbl_kw_false)
+    /* "null" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_NULL, lbl_kw_null)
+    /* "break" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_BREAK, lbl_kw_break)
+    /* "continue" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_CONTINUE, lbl_kw_continue)
+    /* "for" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_FOR, lbl_kw_for)
+    /* "in" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_IN, lbl_kw_in)
+    /* "by" */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_KW_BY, lbl_kw_by)
+    /* ".." */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_DOTDOT, lbl_dotdot)
 
-        /* Punctuation: ( ) { } , ; = on line 2 after comment */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_LPAREN, lbl_lp)
-        lw      t0, ITTY_TOK_OFF_LINE(s1); @inst th::assert_eq_imm(t0, 2, lbl_lp_ln)
-        lw      t0, ITTY_TOK_OFF_COL(s1);  @inst th::assert_eq_imm(t0, 3, lbl_lp_col)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_RPAREN, lbl_rp)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_LCURLY, lbl_lc)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_RCURLY, lbl_rc)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_COMMA, lbl_cm)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_DOT, lbl_dot)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_SEMI, lbl_sm)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_EQUAL, lbl_eq)
+    /* Punctuation: ( ) { } , ; = on line 2 after comment */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_LPAREN, lbl_lp)
+    lw      t0, ITTY_TOK_OFF_LINE(s1); @inst th::assert_eq_imm(t0, 2, lbl_lp_ln)
+    lw      t0, ITTY_TOK_OFF_COL(s1);  @inst th::assert_eq_imm(t0, 3, lbl_lp_col)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_RPAREN, lbl_rp)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_LCURLY, lbl_lc)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_RCURLY, lbl_rc)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_COMMA, lbl_cm)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_DOT, lbl_dot)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_SEMI, lbl_sm)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_EQUAL, lbl_eq)
 
-        /* Prefix-of-keyword IDs: "ifx" (len 3), "_var" (len 4), "while1" (len 6) */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_ID, lbl_id1)
-        lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 3, lbl_id1_len)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_ID, lbl_id2)
-        lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 4, lbl_id2_len)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_ID, lbl_id3)
-        lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 6, lbl_id3_len)
+    /* Prefix-of-keyword IDs: "ifx" (len 3), "_var" (len 4), "while1" (len 6) */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_ID, lbl_id1)
+    lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 3, lbl_id1_len)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_ID, lbl_id2)
+    lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 4, lbl_id2_len)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_ID, lbl_id3)
+    lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 6, lbl_id3_len)
 
-        /* EOF */
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_EOF, lbl_eof1)
+    /* EOF */
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_EOF, lbl_eof1)
 
-        /* 2. Unsigned integer edge values: 0, 007, 1073741823, 1073741824 (len=1) */
-        mv      a0, s0
-        la      a1, src_ints
-        la      a2, src_ints_end
-        sub     a2, a2, a1
-        la      a3, lex_test_strbuf
-        li      a4, 32
-        @inst th::call_abi(itty_lex_init)
+    /* 2. Unsigned integer edge values: 0, 007, 1073741823, 1073741824 (len=1) */
+    mv      a0, s0
+    la      a1, src_ints
+    la      a2, src_ints_end
+    sub     a2, a2, a1
+    la      a3, lex_test_strbuf
+    li      a4, 32
+    @inst th::call_abi(itty_lex_init)
 
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, 0, lbl_i_0)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, (7 << 1), lbl_i_007)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, ITTY_FIX_MAX, lbl_i_max)
-        lw      t0, ITTY_TOK_OFF_LEN(s1); @inst th::assert_eq_imm(t0, 0, lbl_i_n0)
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, ITTY_FIX_MIN, lbl_i_min)
-        lw      t0, ITTY_TOK_OFF_LEN(s1); @inst th::assert_eq_imm(t0, 1, lbl_i_n007)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, 0, lbl_i_0)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, (7 << 1), lbl_i_007)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, ITTY_FIX_MAX, lbl_i_max)
+    lw      t0, ITTY_TOK_OFF_LEN(s1); @inst th::assert_eq_imm(t0, 0, lbl_i_n0)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    lw      t0, ITTY_TOK_OFF_VAL(s1); @inst th::assert_eq_imm(t0, ITTY_FIX_MIN, lbl_i_min)
+    lw      t0, ITTY_TOK_OFF_LEN(s1); @inst th::assert_eq_imm(t0, 1, lbl_i_n007)
 
-        /* 3. String escapes + embedded \x00 + high CP437 bytes */
-        mv      a0, s0
-        la      a1, src_str_esc
-        la      a2, src_str_esc_end
-        sub     a2, a2, a1
-        la      a3, lex_test_strbuf
-        li      a4, 32
-        @inst th::call_abi(itty_lex_init)
+    /* 3. String escapes + embedded \x00 + high CP437 bytes */
+    mv      a0, s0
+    la      a1, src_str_esc
+    la      a2, src_str_esc_end
+    sub     a2, a2, a1
+    la      a3, lex_test_strbuf
+    li      a4, 32
+    @inst th::call_abi(itty_lex_init)
 
-        mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
-        @inst th::assert_eq_imm(a0, ITTY_ERR_OK, lbl_str_ok)
-        lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_STR, lbl_str_kind)
-        lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 12, lbl_str_len)
-        lw      t1, ITTY_TOK_OFF_VAL(s1)
-        lbu     t0,  0(t1); @inst th::assert_eq_imm(t0, 0x22, lbl_sb0)
-        lbu     t0,  1(t1); @inst th::assert_eq_imm(t0, 0x5C, lbl_sb1)
-        lbu     t0,  2(t1); @inst th::assert_eq_imm(t0, 0x0A, lbl_sb2)
-        lbu     t0,  3(t1); @inst th::assert_eq_imm(t0, 0x0D, lbl_sb3)
-        lbu     t0,  4(t1); @inst th::assert_eq_imm(t0, 0x09, lbl_sb4)
-        lbu     t0,  5(t1); @inst th::assert_eq_imm(t0, 0x08, lbl_sb5)
-        lbu     t0,  6(t1); @inst th::assert_eq_imm(t0, 0x00, lbl_sb6)
-        lbu     t0,  7(t1); @inst th::assert_eq_imm(t0, 0x0A, lbl_sb7)
-        lbu     t0,  8(t1); @inst th::assert_eq_imm(t0, 0x7F, lbl_sb8)
-        lbu     t0,  9(t1); @inst th::assert_eq_imm(t0, 0x80, lbl_sb9)
-        lbu     t0, 10(t1); @inst th::assert_eq_imm(t0, 0xAB, lbl_sb10)
-        lbu     t0, 11(t1); @inst th::assert_eq_imm(t0, 0xFF, lbl_sb11)
+    mv      a0, s0; mv a1, s1; @inst th::call_abi(itty_lex_next)
+    @inst th::assert_eq_imm(a0, ITTY_ERR_OK, lbl_str_ok)
+    lw      t0, ITTY_TOK_OFF_KIND(s1); @inst th::assert_eq_imm(t0, TOK_STR, lbl_str_kind)
+    lw      t0, ITTY_TOK_OFF_LEN(s1);  @inst th::assert_eq_imm(t0, 12, lbl_str_len)
+    lw      t1, ITTY_TOK_OFF_VAL(s1)
+    lbu     t0,  0(t1); @inst th::assert_eq_imm(t0, 0x22, lbl_sb0)
+    lbu     t0,  1(t1); @inst th::assert_eq_imm(t0, 0x5C, lbl_sb1)
+    lbu     t0,  2(t1); @inst th::assert_eq_imm(t0, 0x0A, lbl_sb2)
+    lbu     t0,  3(t1); @inst th::assert_eq_imm(t0, 0x0D, lbl_sb3)
+    lbu     t0,  4(t1); @inst th::assert_eq_imm(t0, 0x09, lbl_sb4)
+    lbu     t0,  5(t1); @inst th::assert_eq_imm(t0, 0x08, lbl_sb5)
+    lbu     t0,  6(t1); @inst th::assert_eq_imm(t0, 0x00, lbl_sb6)
+    lbu     t0,  7(t1); @inst th::assert_eq_imm(t0, 0x0A, lbl_sb7)
+    lbu     t0,  8(t1); @inst th::assert_eq_imm(t0, 0x7F, lbl_sb8)
+    lbu     t0,  9(t1); @inst th::assert_eq_imm(t0, 0x80, lbl_sb9)
+    lbu     t0, 10(t1); @inst th::assert_eq_imm(t0, 0xAB, lbl_sb10)
+    lbu     t0, 11(t1); @inst th::assert_eq_imm(t0, 0xFF, lbl_sb11)
 
-        /* 4. Error cases (ERR_LEX & ERR_RESOURCE) */
-        la a0, err_int_pos;    la a1, err_int_pos_end;    li a2, ITTY_ERR_LEX;      la a3, lbl_e_ipos;   call _lex_expect_err
-        la a0, err_int_neg;    la a1, err_int_neg_end;    li a2, ITTY_ERR_LEX;      la a3, lbl_e_ineg;   call _lex_expect_err
-        la a0, err_int_huge;   la a1, err_int_huge_end;   li a2, ITTY_ERR_LEX;      la a3, lbl_e_ihuge;  call _lex_expect_err
-        la a0, err_minus_sp;   la a1, err_minus_sp_end;   li a2, ITTY_ERR_LEX;      la a3, lbl_e_msp;    call _lex_expect_err
-        la a0, err_minus_id;   la a1, err_minus_id_end;   li a2, ITTY_ERR_LEX;      la a3, lbl_e_mid;    call _lex_expect_err
-        la a0, err_esc_0;      la a1, err_esc_0_end;      li a2, ITTY_ERR_LEX;      la a3, lbl_e_e0;     call _lex_expect_err
-        la a0, err_esc_X;      la a1, err_esc_X_end;      li a2, ITTY_ERR_LEX;      la a3, lbl_e_eX;     call _lex_expect_err
-        la a0, err_esc_short;  la a1, err_esc_short_end;  li a2, ITTY_ERR_LEX;      la a3, lbl_e_eshort; call _lex_expect_err
-        la a0, err_esc_badhex; la a1, err_esc_badhex_end; li a2, ITTY_ERR_LEX;      la a3, lbl_e_ehex;   call _lex_expect_err
-        la a0, err_str_lf;     la a1, err_str_lf_end;     li a2, ITTY_ERR_LEX;      la a3, lbl_e_slf;    call _lex_expect_err
-        la a0, err_str_unterm; la a1, err_str_unterm_end; li a2, ITTY_ERR_LEX;      la a3, lbl_e_sunt;   call _lex_expect_err
-        la a0, err_slash;      la a1, err_slash_end;      li a2, ITTY_ERR_LEX;      la a3, lbl_e_slash;  call _lex_expect_err
-        la a0, err_plus;       la a1, err_plus_end;       li a2, ITTY_ERR_LEX;      la a3, lbl_e_plus;   call _lex_expect_err
-        la a0, err_high_byte;  la a1, err_high_byte_end;  li a2, ITTY_ERR_LEX;      la a3, lbl_e_hi;     call _lex_expect_err
-        la a0, err_str_oom;    la a1, err_str_oom_end;    li a2, ITTY_ERR_RESOURCE; la a3, lbl_e_soom;   call _lex_expect_err
+    /* 4. Error cases (ERR_LEX & ERR_RESOURCE) */
+    la a0, err_int_pos;    la a1, err_int_pos_end;    li a2, ITTY_ERR_LEX;      la a3, lbl_e_ipos;   call _lex_expect_err
+    la a0, err_int_neg;    la a1, err_int_neg_end;    li a2, ITTY_ERR_LEX;      la a3, lbl_e_ineg;   call _lex_expect_err
+    la a0, err_int_huge;   la a1, err_int_huge_end;   li a2, ITTY_ERR_LEX;      la a3, lbl_e_ihuge;  call _lex_expect_err
+    la a0, err_minus_sp;   la a1, err_minus_sp_end;   li a2, ITTY_ERR_LEX;      la a3, lbl_e_msp;    call _lex_expect_err
+    la a0, err_minus_id;   la a1, err_minus_id_end;   li a2, ITTY_ERR_LEX;      la a3, lbl_e_mid;    call _lex_expect_err
+    la a0, err_esc_0;      la a1, err_esc_0_end;      li a2, ITTY_ERR_LEX;      la a3, lbl_e_e0;     call _lex_expect_err
+    la a0, err_esc_X;      la a1, err_esc_X_end;      li a2, ITTY_ERR_LEX;      la a3, lbl_e_eX;     call _lex_expect_err
+    la a0, err_esc_short;  la a1, err_esc_short_end;  li a2, ITTY_ERR_LEX;      la a3, lbl_e_eshort; call _lex_expect_err
+    la a0, err_esc_badhex; la a1, err_esc_badhex_end; li a2, ITTY_ERR_LEX;      la a3, lbl_e_ehex;   call _lex_expect_err
+    la a0, err_str_lf;     la a1, err_str_lf_end;     li a2, ITTY_ERR_LEX;      la a3, lbl_e_slf;    call _lex_expect_err
+    la a0, err_str_unterm; la a1, err_str_unterm_end; li a2, ITTY_ERR_LEX;      la a3, lbl_e_sunt;   call _lex_expect_err
+    la a0, err_slash;      la a1, err_slash_end;      li a2, ITTY_ERR_LEX;      la a3, lbl_e_slash;  call _lex_expect_err
+    la a0, err_plus;       la a1, err_plus_end;       li a2, ITTY_ERR_LEX;      la a3, lbl_e_plus;   call _lex_expect_err
+    la a0, err_high_byte;  la a1, err_high_byte_end;  li a2, ITTY_ERR_LEX;      la a3, lbl_e_hi;     call _lex_expect_err
+    la a0, err_str_oom;    la a1, err_str_oom_end;    li a2, ITTY_ERR_RESOURCE; la a3, lbl_e_soom;   call _lex_expect_err
 
-        /* Verify decode buffer canaries untouched */
-        la      a0, lex_test_strbuf
-        li      a1, 32
-        la      a2, lbl_lex_canary
-        call    test_canary_check
+    /* Verify decode buffer canaries untouched */
+    la      a0, lex_test_strbuf
+    li      a1, 32
+    la      a2, lbl_lex_canary
+    call    test_canary_check
 
-        la      a0, lbl_lex_suite
-        call    test_pass
+    la      a0, lbl_lex_suite
+    call    test_pass
 
-        lw      s1, 20(sp)
-        lw      s0, 24(sp)
-        lw      ra, 28(sp)
-        addi    sp, sp, 32
-        ret
+    lw      s1, 20(sp)
+    lw      s0, 24(sp)
+    lw      ra, 28(sp)
+    addi    sp, sp, 32
+    ret
 
-    src_tokens:
-        @text "imp fun var ret if else while true false null break continue for in by .. // comment \x80\xff\n  (){},.;= ifx _var while1"
-    src_tokens_end:
+  src_tokens:
+    @text "imp fun var ret if else while true false null break continue for in by .. // comment \x80\xff\n  (){},.;= ifx _var while1"
+  src_tokens_end:
 
-    src_ints:
-        @text "0 007 1073741823 1073741824"
-    src_ints_end:
+  src_ints:
+    @text "0 007 1073741823 1073741824"
+  src_ints_end:
 
-    src_str_esc:
-        @text "\"\\\"\\\\\\n\\r\\t\\b\\x00\\x0a\\x7f\\x80\\xaB\\xFf\""
-    src_str_esc_end:
+  src_str_esc:
+    @text "\"\\\"\\\\\\n\\r\\t\\b\\x00\\x0a\\x7f\\x80\\xaB\\xFf\""
+  src_str_esc_end:
 
-    err_int_pos:    @text "1073741825"
-    err_int_pos_end:
-    err_int_neg:    @text "2147483648"
-    err_int_neg_end:
-    err_int_huge:   @text "99999999999999999999"
-    err_int_huge_end:
-    err_minus_sp:   @text "& 1"
-    err_minus_sp_end:
-    err_minus_id:   @text "| x"
-    err_minus_id_end:
-    err_esc_0:      @text "\"\\0\""
-    err_esc_0_end:
-    err_esc_X:      @text "\"\\X41\""
-    err_esc_X_end:
-    err_esc_short:  @text "\"\\x4\""
-    err_esc_short_end:
-    err_esc_badhex: @text "\"\\xGG\""
-    err_esc_badhex_end:
-    err_str_lf:     @text "\"a\nb\""
-    err_str_lf_end:
-    err_str_unterm: @text "\"abc"
-    err_str_unterm_end:
-    err_slash:      @text "@"
-    err_slash_end:
-    err_plus:       @text "^"
-    err_plus_end:
-    err_high_byte:  @u8 0x80
-    err_high_byte_end:
-    err_str_oom:    @text "\"012345678901234567890123456789012\""  /* 33 bytes > 32 cap */
-    err_str_oom_end:
+  err_int_pos:    @text "1073741825"
+  err_int_pos_end:
+  err_int_neg:    @text "2147483648"
+  err_int_neg_end:
+  err_int_huge:   @text "99999999999999999999"
+  err_int_huge_end:
+  err_minus_sp:   @text "& 1"
+  err_minus_sp_end:
+  err_minus_id:   @text "| x"
+  err_minus_id_end:
+  err_esc_0:      @text "\"\\0\""
+  err_esc_0_end:
+  err_esc_X:      @text "\"\\X41\""
+  err_esc_X_end:
+  err_esc_short:  @text "\"\\x4\""
+  err_esc_short_end:
+  err_esc_badhex: @text "\"\\xGG\""
+  err_esc_badhex_end:
+  err_str_lf:     @text "\"a\nb\""
+  err_str_lf_end:
+  err_str_unterm: @text "\"abc"
+  err_str_unterm_end:
+  err_slash:      @text "@"
+  err_slash_end:
+  err_plus:       @text "^"
+  err_plus_end:
+  err_high_byte:  @u8 0x80
+  err_high_byte_end:
+  err_str_oom:    @text "\"012345678901234567890123456789012\""  /* 33 bytes > 32 cap */
+  err_str_oom_end:
 
-    lbl_lex_suite:  @text "itty_lex\0"
-    lbl_t1_ok:      @text "lex_t1_ok\0"
-    lbl_t1_kw:      @text "lex_t1_kw\0"
-    lbl_t1_ln:      @text "lex_t1_ln\0"
-    lbl_t1_col:     @text "lex_t1_col\0"
-    lbl_kw_fun:     @text "lex_kw_fun\0"
-    lbl_kw_var:     @text "lex_kw_var\0"
-    lbl_kw_ret:     @text "lex_kw_ret\0"
-    lbl_kw_if:      @text "lex_kw_if\0"
-    lbl_kw_else:    @text "lex_kw_else\0"
-    lbl_kw_while:   @text "lex_kw_while\0"
-    lbl_kw_true:    @text "lex_kw_true\0"
-    lbl_kw_false:   @text "lex_kw_false\0"
-    lbl_kw_null:    @text "lex_kw_null\0"
-    lbl_kw_break:   @text "lex_kw_break\0"
-    lbl_kw_continue:@text "lex_kw_continue\0"
-    lbl_kw_for:     @text "lex_kw_for\0"
-    lbl_kw_in:      @text "lex_kw_in\0"
-    lbl_kw_by:      @text "lex_kw_by\0"
-    lbl_dotdot:     @text "lex_dotdot\0"
-    lbl_lp:         @text "lex_lp\0"
-    lbl_lp_ln:      @text "lex_lp_ln\0"
-    lbl_lp_col:     @text "lex_lp_col\0"
-    lbl_rp:         @text "lex_rp\0"
-    lbl_lc:         @text "lex_lc\0"
-    lbl_rc:         @text "lex_rc\0"
-    lbl_cm:         @text "lex_cm\0"
-    lbl_dot:        @text "lex_dot\0"
-    lbl_sm:         @text "lex_sm\0"
-    lbl_eq:         @text "lex_eq\0"
-    lbl_id1:        @text "lex_id1\0"
-    lbl_id1_len:    @text "lex_id1_len\0"
-    lbl_id2:        @text "lex_id2\0"
-    lbl_id2_len:    @text "lex_id2_len\0"
-    lbl_id3:        @text "lex_id3\0"
-    lbl_id3_len:    @text "lex_id3_len\0"
-    lbl_eof1:       @text "lex_eof1\0"
-    lbl_i_0:        @text "lex_i_0\0"
-    lbl_i_n0:       @text "lex_i_n0\0"
-    lbl_i_007:      @text "lex_i_007\0"
-    lbl_i_n007:     @text "lex_i_n007\0"
-    lbl_i_max:      @text "lex_i_max\0"
-    lbl_i_min:      @text "lex_i_min\0"
-    lbl_str_ok:     @text "lex_str_ok\0"
-    lbl_str_kind:   @text "lex_str_kind\0"
-    lbl_str_len:    @text "lex_str_len\0"
-    lbl_sb0:        @text "lex_sb0\0"
-    lbl_sb1:        @text "lex_sb1\0"
-    lbl_sb2:        @text "lex_sb2\0"
-    lbl_sb3:        @text "lex_sb3\0"
-    lbl_sb4:        @text "lex_sb4\0"
-    lbl_sb5:        @text "lex_sb5\0"
-    lbl_sb6:        @text "lex_sb6\0"
-    lbl_sb7:        @text "lex_sb7\0"
-    lbl_sb8:        @text "lex_sb8\0"
-    lbl_sb9:        @text "lex_sb9\0"
-    lbl_sb10:       @text "lex_sb10\0"
-    lbl_sb11:       @text "lex_sb11\0"
-    lbl_e_ipos:     @text "lex_e_ipos\0"
-    lbl_e_ineg:     @text "lex_e_ineg\0"
-    lbl_e_ihuge:    @text "lex_e_ihuge\0"
-    lbl_e_msp:      @text "lex_e_msp\0"
-    lbl_e_mid:      @text "lex_e_mid\0"
-    lbl_e_e0:       @text "lex_e_e0\0"
-    lbl_e_eX:       @text "lex_e_eX\0"
-    lbl_e_eshort:   @text "lex_e_eshort\0"
-    lbl_e_ehex:     @text "lex_e_ehex\0"
-    lbl_e_slf:      @text "lex_e_slf\0"
-    lbl_e_sunt:     @text "lex_e_sunt\0"
-    lbl_e_slash:    @text "lex_e_slash\0"
-    lbl_e_plus:     @text "lex_e_plus\0"
-    lbl_e_hi:       @text "lex_e_hi\0"
-    lbl_e_soom:     @text "lex_e_soom\0"
-    lbl_lex_canary: @text "lex_strbuf_canary\0"
+  lbl_lex_suite:  @text "itty_lex\0"
+  lbl_t1_ok:      @text "lex_t1_ok\0"
+  lbl_t1_kw:      @text "lex_t1_kw\0"
+  lbl_t1_ln:      @text "lex_t1_ln\0"
+  lbl_t1_col:     @text "lex_t1_col\0"
+  lbl_kw_fun:     @text "lex_kw_fun\0"
+  lbl_kw_var:     @text "lex_kw_var\0"
+  lbl_kw_ret:     @text "lex_kw_ret\0"
+  lbl_kw_if:      @text "lex_kw_if\0"
+  lbl_kw_else:    @text "lex_kw_else\0"
+  lbl_kw_while:   @text "lex_kw_while\0"
+  lbl_kw_true:    @text "lex_kw_true\0"
+  lbl_kw_false:   @text "lex_kw_false\0"
+  lbl_kw_null:    @text "lex_kw_null\0"
+  lbl_kw_break:   @text "lex_kw_break\0"
+  lbl_kw_continue:@text "lex_kw_continue\0"
+  lbl_kw_for:     @text "lex_kw_for\0"
+  lbl_kw_in:      @text "lex_kw_in\0"
+  lbl_kw_by:      @text "lex_kw_by\0"
+  lbl_dotdot:     @text "lex_dotdot\0"
+  lbl_lp:         @text "lex_lp\0"
+  lbl_lp_ln:      @text "lex_lp_ln\0"
+  lbl_lp_col:     @text "lex_lp_col\0"
+  lbl_rp:         @text "lex_rp\0"
+  lbl_lc:         @text "lex_lc\0"
+  lbl_rc:         @text "lex_rc\0"
+  lbl_cm:         @text "lex_cm\0"
+  lbl_dot:        @text "lex_dot\0"
+  lbl_sm:         @text "lex_sm\0"
+  lbl_eq:         @text "lex_eq\0"
+  lbl_id1:        @text "lex_id1\0"
+  lbl_id1_len:    @text "lex_id1_len\0"
+  lbl_id2:        @text "lex_id2\0"
+  lbl_id2_len:    @text "lex_id2_len\0"
+  lbl_id3:        @text "lex_id3\0"
+  lbl_id3_len:    @text "lex_id3_len\0"
+  lbl_eof1:       @text "lex_eof1\0"
+  lbl_i_0:        @text "lex_i_0\0"
+  lbl_i_n0:       @text "lex_i_n0\0"
+  lbl_i_007:      @text "lex_i_007\0"
+  lbl_i_n007:     @text "lex_i_n007\0"
+  lbl_i_max:      @text "lex_i_max\0"
+  lbl_i_min:      @text "lex_i_min\0"
+  lbl_str_ok:     @text "lex_str_ok\0"
+  lbl_str_kind:   @text "lex_str_kind\0"
+  lbl_str_len:    @text "lex_str_len\0"
+  lbl_sb0:        @text "lex_sb0\0"
+  lbl_sb1:        @text "lex_sb1\0"
+  lbl_sb2:        @text "lex_sb2\0"
+  lbl_sb3:        @text "lex_sb3\0"
+  lbl_sb4:        @text "lex_sb4\0"
+  lbl_sb5:        @text "lex_sb5\0"
+  lbl_sb6:        @text "lex_sb6\0"
+  lbl_sb7:        @text "lex_sb7\0"
+  lbl_sb8:        @text "lex_sb8\0"
+  lbl_sb9:        @text "lex_sb9\0"
+  lbl_sb10:       @text "lex_sb10\0"
+  lbl_sb11:       @text "lex_sb11\0"
+  lbl_e_ipos:     @text "lex_e_ipos\0"
+  lbl_e_ineg:     @text "lex_e_ineg\0"
+  lbl_e_ihuge:    @text "lex_e_ihuge\0"
+  lbl_e_msp:      @text "lex_e_msp\0"
+  lbl_e_mid:      @text "lex_e_mid\0"
+  lbl_e_e0:       @text "lex_e_e0\0"
+  lbl_e_eX:       @text "lex_e_eX\0"
+  lbl_e_eshort:   @text "lex_e_eshort\0"
+  lbl_e_ehex:     @text "lex_e_ehex\0"
+  lbl_e_slf:      @text "lex_e_slf\0"
+  lbl_e_sunt:     @text "lex_e_sunt\0"
+  lbl_e_slash:    @text "lex_e_slash\0"
+  lbl_e_plus:     @text "lex_e_plus\0"
+  lbl_e_hi:       @text "lex_e_hi\0"
+  lbl_e_soom:     @text "lex_e_soom\0"
+  lbl_lex_canary: @text "lex_strbuf_canary\0"
 }
 
 @use code::test_itty_lex_unit

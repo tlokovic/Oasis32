@@ -25,87 +25,87 @@
 // ============================================================================
 
 @struct RandState {
-    s: [u32; 4],
+  s: [u32; 4],
 }
 
 @assert @sizeof(RandState) == 16, "RandState must be 16 bytes"
 
 code @at ? @align 4 {
-    // ------------------------------------------------------------------------
-    // seed(st: *RandState, seed32: u32)
-    //
-    // Initializes 16-byte `RandState` via four bijective SplitMix32 (Weyl +
-    // MurmurHash3 fmix32) steps so even adjacent or zero seeds produce a
-    // well-mixed, non-zero xoshiro128++ state.
-    // ------------------------------------------------------------------------
-    @fn seed(st: *RandState, seed32: u32) {
-        let x: u32 = seed32;
-        for let i: u32 = 0; i < 4; i += 1 {
-            x += 0x9E37_79B9;                     // golden-ratio Weyl increment
-            let z: u32 = (x ^ (x >> 16)) * 0x85EB_CA6B;   // MurmurHash3 fmix32 mul 1
-            z = (z ^ (z >> 13)) * 0xC2B2_AE35;            // MurmurHash3 fmix32 mul 2
-            st.s[i] = z ^ (z >> 16);
-        }
+  // ------------------------------------------------------------------------
+  // seed(st: *RandState, seed32: u32)
+  //
+  // Initializes 16-byte `RandState` via four bijective SplitMix32 (Weyl +
+  // MurmurHash3 fmix32) steps so even adjacent or zero seeds produce a
+  // well-mixed, non-zero xoshiro128++ state.
+  // ------------------------------------------------------------------------
+  @fn seed(st: *RandState, seed32: u32) {
+    let x: u32 = seed32;
+    for let i: u32 = 0; i < 4; i += 1 {
+      x += 0x9E37_79B9;                     // golden-ratio Weyl increment
+      let z: u32 = (x ^ (x >> 16)) * 0x85EB_CA6B;   // MurmurHash3 fmix32 mul 1
+      z = (z ^ (z >> 13)) * 0xC2B2_AE35;            // MurmurHash3 fmix32 mul 2
+      st.s[i] = z ^ (z >> 16);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // next_u32(st: *RandState) -> u32
+  //
+  // Canonical Blackman & Vigna xoshiro128++ step (period 2^128 - 1).
+  // ------------------------------------------------------------------------
+  @fn next_u32(st: *RandState) -> u32 {
+    let s0: u32 = st.s[0];
+    let s1: u32 = st.s[1];
+    let s2: u32 = st.s[2];
+    let s3: u32 = st.s[3];
+
+    // result = rotl(s[0] + s[3], 7) + s[0]
+    let sum: u32 = s0 + s3;
+    let result: u32 = ((sum << 7) | (sum >> 25)) + s0;
+
+    // Advance xoshiro128++ state
+    let t: u32 = s1 << 9;
+    s2 ^= s0;
+    s3 ^= s1;
+    s1 ^= s2;
+    s0 ^= s3;
+    s2 ^= t;
+
+    // s[3] = rotl(s[3], 11)
+    s3 = (s3 << 11) | (s3 >> 21);
+
+    st.s[0] = s0;
+    st.s[1] = s1;
+    st.s[2] = s2;
+    st.s[3] = s3;
+
+    return result;
+  }
+
+  // ------------------------------------------------------------------------
+  // range(st: *RandState, lo: i32, hi: i32) -> i32
+  //
+  // Returns a uniformly distributed signed int32 in half-open [lo, hi)
+  // using unsigned rejection sampling (zero modulo bias).
+  // If hi <= lo (signed), returns lo immediately without advancing state.
+  // ------------------------------------------------------------------------
+  @fn range(st: *RandState, lo: i32, hi: i32) -> i32 {
+    if hi <= lo {
+      return lo;
     }
 
-    // ------------------------------------------------------------------------
-    // next_u32(st: *RandState) -> u32
-    //
-    // Canonical Blackman & Vigna xoshiro128++ step (period 2^128 - 1).
-    // ------------------------------------------------------------------------
-    @fn next_u32(st: *RandState) -> u32 {
-        let s0: u32 = st.s[0];
-        let s1: u32 = st.s[1];
-        let s2: u32 = st.s[2];
-        let s3: u32 = st.s[3];
+    let lo_u: u32 = bitcast(u32, lo);
+    let hi_u: u32 = bitcast(u32, hi);
+    let span: u32 = hi_u - lo_u;             // (uint32_t)hi - (uint32_t)lo (>= 1)
+    let threshold: u32 = (0 - span) % span;  // (2^32 - span) % span
 
-        // result = rotl(s[0] + s[3], 7) + s[0]
-        let sum: u32 = s0 + s3;
-        let result: u32 = ((sum << 7) | (sum >> 25)) + s0;
-
-        // Advance xoshiro128++ state
-        let t: u32 = s1 << 9;
-        s2 ^= s0;
-        s3 ^= s1;
-        s1 ^= s2;
-        s0 ^= s3;
-        s2 ^= t;
-
-        // s[3] = rotl(s[3], 11)
-        s3 = (s3 << 11) | (s3 >> 21);
-
-        st.s[0] = s0;
-        st.s[1] = s1;
-        st.s[2] = s2;
-        st.s[3] = s3;
-
-        return result;
+    loop {
+      let r: u32 = next_u32(st);
+      if r >= threshold {
+        return bitcast(i32, lo_u + (r % span));
+      }
     }
-
-    // ------------------------------------------------------------------------
-    // range(st: *RandState, lo: i32, hi: i32) -> i32
-    //
-    // Returns a uniformly distributed signed int32 in half-open [lo, hi)
-    // using unsigned rejection sampling (zero modulo bias).
-    // If hi <= lo (signed), returns lo immediately without advancing state.
-    // ------------------------------------------------------------------------
-    @fn range(st: *RandState, lo: i32, hi: i32) -> i32 {
-        if hi <= lo {
-            return lo;
-        }
-
-        let lo_u: u32 = bitcast(u32, lo);
-        let hi_u: u32 = bitcast(u32, hi);
-        let span: u32 = hi_u - lo_u;             // (uint32_t)hi - (uint32_t)lo (>= 1)
-        let threshold: u32 = (0 - span) % span;  // (2^32 - span) % span
-
-        loop {
-            let r: u32 = next_u32(st);
-            if r >= threshold {
-                return bitcast(i32, lo_u + (r % span));
-            }
-        }
-    }
+  }
 }
 
 @use code::*

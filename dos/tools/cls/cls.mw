@@ -16,28 +16,28 @@ dsys @import "//lib/dos/dos_syscalls.mw"
 oaex @import "//lib/dos/oaex.mw"
 
 main @at ? @align 4 {
-    @fn entry(argc: u32, argv: **u8) -> i32 {
-        if argc != 1 {
-            dsys::console_puts("Usage: cls\n");
-            return 1;
-        }
-        dsys::console_clear();
-        return 0;
+  @fn entry(argc: u32, argv: **u8) -> i32 {
+    if argc != 1 {
+      dsys::console_puts("Usage: cls\n");
+      return 1;
     }
+    dsys::console_clear();
+    return 0;
+  }
 }
 
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
-    app {
-        @place main
-        @place dsys::code
-        @align 4
-    }
-    stack @at ..dos::memmap::tpa::end {}
+  app {
+    @place main
+    @place dsys::code
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
 }
 @assert memmap::stack::size >= 16 * 1024, "cls: need >= 16 KB stack"
 
 exe @at 0 {
-    @inst oaex::exe_file(memmap::app, main::entry)
+  @inst oaex::exe_file(memmap::app, main::entry)
 }
 
 @output "cls.oasis32-exe" exe

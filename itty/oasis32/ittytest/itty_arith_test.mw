@@ -26,250 +26,250 @@ arith @import "../core/src/itty_arith.mw"
 
 code @at ? @align 4 {
 
-        @align 4
-    test_itty_arith_unit:
-        addi    sp, sp, -16
-        sw      ra, 12(sp)
+    @align 4
+  test_itty_arith_unit:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
 
-        /* --- add --- */
-        li      a0, (10 << 1)
-        li      a1, (32 << 1)
-        @inst th::call_abi(itty_arith_add)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_add_ok)
-        @inst th::assert_eq_imm(a0, (42 << 1), lbl_add_val)
+    /* --- add --- */
+    li      a0, (10 << 1)
+    li      a1, (32 << 1)
+    @inst th::call_abi(itty_arith_add)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_add_ok)
+    @inst th::assert_eq_imm(a0, (42 << 1), lbl_add_val)
 
-        li      a0, ITTY_FIX_MAX
-        li      a1, ITTY_FIX_ONE
-        @inst th::call_abi(itty_arith_add)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_add_ovf_pos)
+    li      a0, ITTY_FIX_MAX
+    li      a1, ITTY_FIX_ONE
+    @inst th::call_abi(itty_arith_add)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_add_ovf_pos)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, ITTY_FIX_NEG_ONE
-        @inst th::call_abi(itty_arith_add)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_add_ovf_neg)
+    li      a0, ITTY_FIX_MIN
+    li      a1, ITTY_FIX_NEG_ONE
+    @inst th::call_abi(itty_arith_add)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_add_ovf_neg)
 
-        /* --- sub --- */
-        li      a0, (10 << 1)
-        li      a1, (17 << 1)
-        @inst th::call_abi(itty_arith_sub)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_sub_ok)
-        @inst th::assert_eq_imm(a0, ((-7) << 1), lbl_sub_val)
+    /* --- sub --- */
+    li      a0, (10 << 1)
+    li      a1, (17 << 1)
+    @inst th::call_abi(itty_arith_sub)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_sub_ok)
+    @inst th::assert_eq_imm(a0, ((-7) << 1), lbl_sub_val)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, ITTY_FIX_ONE
-        @inst th::call_abi(itty_arith_sub)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_sub_ovf_neg)
+    li      a0, ITTY_FIX_MIN
+    li      a1, ITTY_FIX_ONE
+    @inst th::call_abi(itty_arith_sub)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_sub_ovf_neg)
 
-        li      a0, ITTY_FIX_MAX
-        li      a1, ITTY_FIX_NEG_ONE
-        @inst th::call_abi(itty_arith_sub)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_sub_ovf_pos)
+    li      a0, ITTY_FIX_MAX
+    li      a1, ITTY_FIX_NEG_ONE
+    @inst th::call_abi(itty_arith_sub)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_sub_ovf_pos)
 
-        /* --- neg --- */
-        li      a0, (42 << 1)
-        @inst th::call_abi(itty_arith_neg)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_neg_ok)
-        @inst th::assert_eq_imm(a0, ((-42) << 1), lbl_neg_val)
+    /* --- neg --- */
+    li      a0, (42 << 1)
+    @inst th::call_abi(itty_arith_neg)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_neg_ok)
+    @inst th::assert_eq_imm(a0, ((-42) << 1), lbl_neg_val)
 
-        li      a0, ITTY_FIX_MIN
-        @inst th::call_abi(itty_arith_neg)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_neg_min)
+    li      a0, ITTY_FIX_MIN
+    @inst th::call_abi(itty_arith_neg)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_neg_min)
 
-        /* --- mul --- */
-        li      a0, (32768 << 1)
-        li      a1, ((-32768) << 1)
-        @inst th::call_abi(itty_arith_mul)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mul_min_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_MIN, lbl_mul_min_val)
+    /* --- mul --- */
+    li      a0, (32768 << 1)
+    li      a1, ((-32768) << 1)
+    @inst th::call_abi(itty_arith_mul)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mul_min_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_MIN, lbl_mul_min_val)
 
-        li      a0, (32768 << 1)
-        li      a1, (32768 << 1)
-        @inst th::call_abi(itty_arith_mul)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_mul_ovf1)
+    li      a0, (32768 << 1)
+    li      a1, (32768 << 1)
+    @inst th::call_abi(itty_arith_mul)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_mul_ovf1)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, ITTY_FIX_NEG_ONE
-        @inst th::call_abi(itty_arith_mul)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_mul_ovf2)
+    li      a0, ITTY_FIX_MIN
+    li      a1, ITTY_FIX_NEG_ONE
+    @inst th::call_abi(itty_arith_mul)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_mul_ovf2)
 
-        /* --- div & mod (truncation toward zero) --- */
-        li      a0, ((-7) << 1)
-        li      a1, (2 << 1)
-        @inst th::call_abi(itty_arith_div)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_div_ok)
-        @inst th::assert_eq_imm(a0, ((-3) << 1), lbl_div_neg_pos)
+    /* --- div & mod (truncation toward zero) --- */
+    li      a0, ((-7) << 1)
+    li      a1, (2 << 1)
+    @inst th::call_abi(itty_arith_div)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_div_ok)
+    @inst th::assert_eq_imm(a0, ((-3) << 1), lbl_div_neg_pos)
 
-        li      a0, ((-7) << 1)
-        li      a1, (2 << 1)
-        @inst th::call_abi(itty_arith_mod)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mod_ok)
-        @inst th::assert_eq_imm(a0, ((-1) << 1), lbl_mod_neg_pos)
+    li      a0, ((-7) << 1)
+    li      a1, (2 << 1)
+    @inst th::call_abi(itty_arith_mod)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mod_ok)
+    @inst th::assert_eq_imm(a0, ((-1) << 1), lbl_mod_neg_pos)
 
-        li      a0, (7 << 1)
-        li      a1, ((-2) << 1)
-        @inst th::call_abi(itty_arith_mod)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mod_pos_neg_ok)
-        @inst th::assert_eq_imm(a0, (1 << 1), lbl_mod_pos_neg)
+    li      a0, (7 << 1)
+    li      a1, ((-2) << 1)
+    @inst th::call_abi(itty_arith_mod)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mod_pos_neg_ok)
+    @inst th::assert_eq_imm(a0, (1 << 1), lbl_mod_pos_neg)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, ITTY_FIX_NEG_ONE
-        @inst th::call_abi(itty_arith_div)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_div_min_neg1)
+    li      a0, ITTY_FIX_MIN
+    li      a1, ITTY_FIX_NEG_ONE
+    @inst th::call_abi(itty_arith_div)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_div_min_neg1)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, ITTY_FIX_NEG_ONE
-        @inst th::call_abi(itty_arith_mod)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mod_min_neg1_ok)
-        @inst th::assert_eq_imm(a0, 0, lbl_mod_min_neg1_val)
+    li      a0, ITTY_FIX_MIN
+    li      a1, ITTY_FIX_NEG_ONE
+    @inst th::call_abi(itty_arith_mod)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_mod_min_neg1_ok)
+    @inst th::assert_eq_imm(a0, 0, lbl_mod_min_neg1_val)
 
-        li      a0, (1 << 1)
-        li      a1, 0
-        @inst th::call_abi(itty_arith_div)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_div_zero)
+    li      a0, (1 << 1)
+    li      a1, 0
+    @inst th::call_abi(itty_arith_div)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_div_zero)
 
-        li      a0, (1 << 1)
-        li      a1, 0
-        @inst th::call_abi(itty_arith_mod)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_mod_zero)
+    li      a0, (1 << 1)
+    li      a1, 0
+    @inst th::call_abi(itty_arith_mod)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_mod_zero)
 
-        /* --- muldiv (64-bit intermediate) --- */
-        li      a0, ITTY_FIX_MAX
-        li      a1, (2 << 1)
-        li      a2, (2 << 1)
-        @inst th::call_abi(itty_arith_muldiv)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md1_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_MAX, lbl_md1_val)
+    /* --- muldiv (64-bit intermediate) --- */
+    li      a0, ITTY_FIX_MAX
+    li      a1, (2 << 1)
+    li      a2, (2 << 1)
+    @inst th::call_abi(itty_arith_muldiv)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md1_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_MAX, lbl_md1_val)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, ITTY_FIX_MIN
-        li      a2, ITTY_FIX_MIN
-        @inst th::call_abi(itty_arith_muldiv)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md2_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_MIN, lbl_md2_val)
+    li      a0, ITTY_FIX_MIN
+    li      a1, ITTY_FIX_MIN
+    li      a2, ITTY_FIX_MIN
+    @inst th::call_abi(itty_arith_muldiv)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md2_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_MIN, lbl_md2_val)
 
-        li      a0, ((-7) << 1)
-        li      a1, (3 << 1)
-        li      a2, (2 << 1)
-        @inst th::call_abi(itty_arith_muldiv)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md3_ok)
-        @inst th::assert_eq_imm(a0, ((-10) << 1), lbl_md3_val)
+    li      a0, ((-7) << 1)
+    li      a1, (3 << 1)
+    li      a2, (2 << 1)
+    @inst th::call_abi(itty_arith_muldiv)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md3_ok)
+    @inst th::assert_eq_imm(a0, ((-10) << 1), lbl_md3_val)
 
-        li      a0, 0
-        li      a1, (5 << 1)
-        li      a2, ((-3) << 1)
-        @inst th::call_abi(itty_arith_muldiv)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md_zero_ok)
-        @inst th::assert_eq_imm(a0, 0, lbl_md_zero_val)
+    li      a0, 0
+    li      a1, (5 << 1)
+    li      a2, ((-3) << 1)
+    @inst th::call_abi(itty_arith_muldiv)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_md_zero_ok)
+    @inst th::assert_eq_imm(a0, 0, lbl_md_zero_val)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, ITTY_FIX_NEG_ONE
-        li      a2, ITTY_FIX_ONE
-        @inst th::call_abi(itty_arith_muldiv)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_md_ovf)
+    li      a0, ITTY_FIX_MIN
+    li      a1, ITTY_FIX_NEG_ONE
+    li      a2, ITTY_FIX_ONE
+    @inst th::call_abi(itty_arith_muldiv)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_md_ovf)
 
-        li      a0, ITTY_FIX_ONE
-        li      a1, ITTY_FIX_ONE
-        li      a2, 0
-        @inst th::call_abi(itty_arith_muldiv)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_md_div0)
+    li      a0, ITTY_FIX_ONE
+    li      a1, ITTY_FIX_ONE
+    li      a2, 0
+    @inst th::call_abi(itty_arith_muldiv)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_md_div0)
 
-        /* --- shifts (0..30) --- */
-        li      a0, ITTY_FIX_ONE
-        li      a1, (30 << 1)
-        @inst th::call_abi(itty_arith_shl)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shl30_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_MIN, lbl_shl30_val)
+    /* --- shifts (0..30) --- */
+    li      a0, ITTY_FIX_ONE
+    li      a1, (30 << 1)
+    @inst th::call_abi(itty_arith_shl)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shl30_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_MIN, lbl_shl30_val)
 
-        li      a0, ITTY_FIX_ONE
-        li      a1, (31 << 1)
-        @inst th::call_abi(itty_arith_shl)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_shl31_err)
+    li      a0, ITTY_FIX_ONE
+    li      a1, (31 << 1)
+    @inst th::call_abi(itty_arith_shl)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_shl31_err)
 
-        li      a0, ITTY_FIX_ONE
-        li      a1, ITTY_FIX_NEG_ONE
-        @inst th::call_abi(itty_arith_shl)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_shl_neg_err)
+    li      a0, ITTY_FIX_ONE
+    li      a1, ITTY_FIX_NEG_ONE
+    @inst th::call_abi(itty_arith_shl)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_DOMAIN, lbl_shl_neg_err)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, (30 << 1)
-        @inst th::call_abi(itty_arith_shr_s)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shrs30_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_NEG_ONE, lbl_shrs30_val)
+    li      a0, ITTY_FIX_MIN
+    li      a1, (30 << 1)
+    @inst th::call_abi(itty_arith_shr_s)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shrs30_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_NEG_ONE, lbl_shrs30_val)
 
-        li      a0, ITTY_FIX_MIN
-        li      a1, (30 << 1)
-        @inst th::call_abi(itty_arith_shr_u)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shru30_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_ONE, lbl_shru30_val)
+    li      a0, ITTY_FIX_MIN
+    li      a1, (30 << 1)
+    @inst th::call_abi(itty_arith_shr_u)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shru30_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_ONE, lbl_shru30_val)
 
-        li      a0, ITTY_FIX_NEG_ONE
-        li      a1, ITTY_FIX_ONE
-        @inst th::call_abi(itty_arith_shr_u)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shru_neg1_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_MAX, lbl_shru_neg1_val)
+    li      a0, ITTY_FIX_NEG_ONE
+    li      a1, ITTY_FIX_ONE
+    @inst th::call_abi(itty_arith_shr_u)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shru_neg1_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_MAX, lbl_shru_neg1_val)
 
-        li      a0, ITTY_FIX_NEG_ONE
-        li      a1, 0
-        @inst th::call_abi(itty_arith_shr_u)
-        @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shru_0_ok)
-        @inst th::assert_eq_imm(a0, ITTY_FIX_NEG_ONE, lbl_shru_0_val)
+    li      a0, ITTY_FIX_NEG_ONE
+    li      a1, 0
+    @inst th::call_abi(itty_arith_shr_u)
+    @inst th::assert_eq_imm(a1, ITTY_ERR_OK, lbl_shru_0_ok)
+    @inst th::assert_eq_imm(a0, ITTY_FIX_NEG_ONE, lbl_shru_0_val)
 
-        la      a0, lbl_arith_suite
-        call    test_pass
+    la      a0, lbl_arith_suite
+    call    test_pass
 
-        lw      ra, 12(sp)
-        addi    sp, sp, 16
-        ret
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
 
-    lbl_arith_suite:        @text "itty_arith\0"
-    lbl_add_ok:             @text "add_ok\0"
-    lbl_add_val:            @text "add_val\0"
-    lbl_add_ovf_pos:        @text "add_ovf_pos\0"
-    lbl_add_ovf_neg:        @text "add_ovf_neg\0"
-    lbl_sub_ok:             @text "sub_ok\0"
-    lbl_sub_val:            @text "sub_val\0"
-    lbl_sub_ovf_neg:        @text "sub_ovf_neg\0"
-    lbl_sub_ovf_pos:        @text "sub_ovf_pos\0"
-    lbl_neg_ok:             @text "neg_ok\0"
-    lbl_neg_val:            @text "neg_val\0"
-    lbl_neg_min:            @text "neg_min\0"
-    lbl_mul_min_ok:         @text "mul_min_ok\0"
-    lbl_mul_min_val:        @text "mul_min_val\0"
-    lbl_mul_ovf1:           @text "mul_ovf1\0"
-    lbl_mul_ovf2:           @text "mul_ovf2\0"
-    lbl_div_ok:             @text "div_ok\0"
-    lbl_div_neg_pos:        @text "div_neg_pos\0"
-    lbl_mod_ok:             @text "mod_ok\0"
-    lbl_mod_neg_pos:        @text "mod_neg_pos\0"
-    lbl_mod_pos_neg_ok:     @text "mod_pos_neg_ok\0"
-    lbl_mod_pos_neg:        @text "mod_pos_neg\0"
-    lbl_div_min_neg1:       @text "div_min_neg1\0"
-    lbl_mod_min_neg1_ok:    @text "mod_min_neg1_ok\0"
-    lbl_mod_min_neg1_val:   @text "mod_min_neg1_val\0"
-    lbl_div_zero:           @text "div_zero\0"
-    lbl_mod_zero:           @text "mod_zero\0"
-    lbl_md1_ok:             @text "md1_ok\0"
-    lbl_md1_val:            @text "md1_val\0"
-    lbl_md2_ok:             @text "md2_ok\0"
-    lbl_md2_val:            @text "md2_val\0"
-    lbl_md3_ok:             @text "md3_ok\0"
-    lbl_md3_val:            @text "md3_val\0"
-    lbl_md_zero_ok:         @text "md_zero_ok\0"
-    lbl_md_zero_val:        @text "md_zero_val\0"
-    lbl_md_ovf:             @text "md_ovf\0"
-    lbl_md_div0:            @text "md_div0\0"
-    lbl_shl30_ok:           @text "shl30_ok\0"
-    lbl_shl30_val:          @text "shl30_val\0"
-    lbl_shl31_err:          @text "shl31_err\0"
-    lbl_shl_neg_err:        @text "shl_neg_err\0"
-    lbl_shrs30_ok:          @text "shrs30_ok\0"
-    lbl_shrs30_val:         @text "shrs30_val\0"
-    lbl_shru30_ok:          @text "shru30_ok\0"
-    lbl_shru30_val:         @text "shru30_val\0"
-    lbl_shru_neg1_ok:       @text "shru_neg1_ok\0"
-    lbl_shru_neg1_val:      @text "shru_neg1_val\0"
-    lbl_shru_0_ok:          @text "shru_0_ok\0"
-    lbl_shru_0_val:         @text "shru_0_val\0"
+  lbl_arith_suite:        @text "itty_arith\0"
+  lbl_add_ok:             @text "add_ok\0"
+  lbl_add_val:            @text "add_val\0"
+  lbl_add_ovf_pos:        @text "add_ovf_pos\0"
+  lbl_add_ovf_neg:        @text "add_ovf_neg\0"
+  lbl_sub_ok:             @text "sub_ok\0"
+  lbl_sub_val:            @text "sub_val\0"
+  lbl_sub_ovf_neg:        @text "sub_ovf_neg\0"
+  lbl_sub_ovf_pos:        @text "sub_ovf_pos\0"
+  lbl_neg_ok:             @text "neg_ok\0"
+  lbl_neg_val:            @text "neg_val\0"
+  lbl_neg_min:            @text "neg_min\0"
+  lbl_mul_min_ok:         @text "mul_min_ok\0"
+  lbl_mul_min_val:        @text "mul_min_val\0"
+  lbl_mul_ovf1:           @text "mul_ovf1\0"
+  lbl_mul_ovf2:           @text "mul_ovf2\0"
+  lbl_div_ok:             @text "div_ok\0"
+  lbl_div_neg_pos:        @text "div_neg_pos\0"
+  lbl_mod_ok:             @text "mod_ok\0"
+  lbl_mod_neg_pos:        @text "mod_neg_pos\0"
+  lbl_mod_pos_neg_ok:     @text "mod_pos_neg_ok\0"
+  lbl_mod_pos_neg:        @text "mod_pos_neg\0"
+  lbl_div_min_neg1:       @text "div_min_neg1\0"
+  lbl_mod_min_neg1_ok:    @text "mod_min_neg1_ok\0"
+  lbl_mod_min_neg1_val:   @text "mod_min_neg1_val\0"
+  lbl_div_zero:           @text "div_zero\0"
+  lbl_mod_zero:           @text "mod_zero\0"
+  lbl_md1_ok:             @text "md1_ok\0"
+  lbl_md1_val:            @text "md1_val\0"
+  lbl_md2_ok:             @text "md2_ok\0"
+  lbl_md2_val:            @text "md2_val\0"
+  lbl_md3_ok:             @text "md3_ok\0"
+  lbl_md3_val:            @text "md3_val\0"
+  lbl_md_zero_ok:         @text "md_zero_ok\0"
+  lbl_md_zero_val:        @text "md_zero_val\0"
+  lbl_md_ovf:             @text "md_ovf\0"
+  lbl_md_div0:            @text "md_div0\0"
+  lbl_shl30_ok:           @text "shl30_ok\0"
+  lbl_shl30_val:          @text "shl30_val\0"
+  lbl_shl31_err:          @text "shl31_err\0"
+  lbl_shl_neg_err:        @text "shl_neg_err\0"
+  lbl_shrs30_ok:          @text "shrs30_ok\0"
+  lbl_shrs30_val:         @text "shrs30_val\0"
+  lbl_shru30_ok:          @text "shru30_ok\0"
+  lbl_shru30_val:         @text "shru30_val\0"
+  lbl_shru_neg1_ok:       @text "shru_neg1_ok\0"
+  lbl_shru_neg1_val:      @text "shru_neg1_val\0"
+  lbl_shru_0_ok:          @text "shru_0_ok\0"
+  lbl_shru_0_val:         @text "shru_0_val\0"
 }
 
 @use code::test_itty_arith_unit

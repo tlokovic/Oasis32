@@ -16,7 +16,7 @@ bios @import "../bios/bios.mw"
 // Hosted DOS executables load inside `dos::memmap::tpa` with downward-growing
 // user stack starting at `tpa::end`.
 memmap {
-    tpa @at 0x2001_0000..bios::memmap::user_ram::end @align 16 {}
+  tpa @at 0x2001_0000..bios::memmap::user_ram::end @align 16 {}
 }
 
 @assert memmap::tpa::size == 392 * 1024, "DOS TPA must be 392 KB"

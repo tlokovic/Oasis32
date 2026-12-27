@@ -40,135 +40,135 @@ cmd  @import "./cmd.mw"
 sys  @import "./syscall.mw"
 
 main_bss @at ? @align 4 {
-    @align 4
-    @static dos_cmd_submit_buf: [u8; defs::DOS_CMD_BUF_SIZE]
+  @align 4
+  @static dos_cmd_submit_buf: [u8; defs::DOS_CMD_BUF_SIZE]
 }
 
 main @at ? {
-    // ========================================================================
-    // Entry Point (`USER_RAM_BASE` = 0x2000_0000)
-    //   0. Switch to private DOS OS stack at `dos::EXE_RAM_BASE` (0x2001_0000)
-    //   1. Zero `.bss` (`[ram_bss::start, ram_bss::end)`)
-    //   2. Jump to `dos_main`
-    // ========================================================================
-    entry:
-        li      sp, memmap::stack::end
-        la      t0, memmap::bss::start
-        la      t1, memmap::bss::end
-    bss_zero:
-        bgeu    t0, t1, bss_done
-        sw      zero, 0(t0)
-        addi    t0, t0, 4
-        j       bss_zero
-    bss_done:
-        j       dos_main
+  // ========================================================================
+  // Entry Point (`USER_RAM_BASE` = 0x2000_0000)
+  //   0. Switch to private DOS OS stack at `dos::EXE_RAM_BASE` (0x2001_0000)
+  //   1. Zero `.bss` (`[ram_bss::start, ram_bss::end)`)
+  //   2. Jump to `dos_main`
+  // ========================================================================
+  entry:
+    li      sp, memmap::stack::end
+    la      t0, memmap::bss::start
+    la      t1, memmap::bss::end
+  bss_zero:
+    bgeu    t0, t1, bss_done
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    j       bss_zero
+  bss_done:
+    j       dos_main
 
-    // ========================================================================
-    // Main Interactive 60 Hz Shell Loop
-    // ========================================================================
-    @fn dos_main() {
-        // Initialize split-pane UI, register OS ecall dispatcher, mount disk
-        ui::dos_ui_init();
-        bsys::sys_set_os_ecall_handler(bitcast(*void, sys::dos_ecall_handler));
-        dsk::dos_disk_init();
-        cmd::dos_print_banner();
+  // ========================================================================
+  // Main Interactive 60 Hz Shell Loop
+  // ========================================================================
+  @fn dos_main() {
+    // Initialize split-pane UI, register OS ecall dispatcher, mount disk
+    ui::dos_ui_init();
+    bsys::sys_set_os_ecall_handler(bitcast(*void, sys::dos_ecall_handler));
+    dsk::dos_disk_init();
+    cmd::dos_print_banner();
 
-        loop {
-            dsk::dos_disk_poll();
+    loop {
+      dsk::dos_disk_poll();
 
-            let cmd_len: u32 = ui::dos_poll_ui(&main_bss::dos_cmd_submit_buf[0]);
-            if cmd_len == 0 {
-                bsys::video_wait_vsync();
-                continue;
-            }
+      let cmd_len: u32 = ui::dos_poll_ui(&main_bss::dos_cmd_submit_buf[0]);
+      if cmd_len == 0 {
+        bsys::video_wait_vsync();
+        continue;
+      }
 
-            // Split interactive semicolon-separated commands eagerly into `/tmp/cmdqueue`
-            let split_buf: [u8; defs::DOS_CMD_BUF_SIZE];
-            let split_len: u32 = 0;
-            let split_rc: i32 = dku::dos_cmdq_split_semi(
-                &main_bss::dos_cmd_submit_buf[0],
-                &split_buf[0],
-                defs::DOS_CMD_BUF_SIZE,
-                &split_len
-            );
+      // Split interactive semicolon-separated commands eagerly into `/tmp/cmdqueue`
+      let split_buf: [u8; defs::DOS_CMD_BUF_SIZE];
+      let split_len: u32 = 0;
+      let split_rc: i32 = dku::dos_cmdq_split_semi(
+        &main_bss::dos_cmd_submit_buf[0],
+        &split_buf[0],
+        defs::DOS_CMD_BUF_SIZE,
+        &split_len
+      );
 
-            let exec_status: u32 = 0;
-            if split_rc == dku::DOS_CMDQ_SPLIT_SINGLE {
-                exec_status = cmd::dos_cmd_exec(&main_bss::dos_cmd_submit_buf[0]);
-            } else if split_rc == dku::DOS_CMDQ_SPLIT_MULTI {
-                if dsk::dos_cmdq_write(&split_buf[0], split_len) != 0 {
-                    continue;
-                }
-                exec_status = 0;    // pop and run queued steps below
-            } else {
-                continue;           // empty/ws-only around ';' -> quiet no-op
-            }
-
-            // Drain `/tmp/cmdqueue` after command completes (abort on non-zero or Esc)
-            loop {
-                if exec_status != 0 {
-                    dsk::dos_cmdq_clear();
-                    break;
-                }
-                let pop_rc: i32 = dsk::dos_cmdq_pop(&main_bss::dos_cmd_submit_buf[0]);
-                if pop_rc <= 0 {
-                    break;
-                }
-                if dsk::dos_cmdq_check_esc() != 0 {
-                    con::dos_console_puts("Command queue aborted (Esc).\n");
-                    dsk::dos_cmdq_clear();
-                    break;
-                }
-                exec_status = cmd::dos_cmd_exec(&main_bss::dos_cmd_submit_buf[0]);
-            }
+      let exec_status: u32 = 0;
+      if split_rc == dku::DOS_CMDQ_SPLIT_SINGLE {
+        exec_status = cmd::dos_cmd_exec(&main_bss::dos_cmd_submit_buf[0]);
+      } else if split_rc == dku::DOS_CMDQ_SPLIT_MULTI {
+        if dsk::dos_cmdq_write(&split_buf[0], split_len) != 0 {
+          continue;
         }
+        exec_status = 0;    // pop and run queued steps below
+      } else {
+        continue;           // empty/ws-only around ';' -> quiet no-op
+      }
+
+      // Drain `/tmp/cmdqueue` after command completes (abort on non-zero or Esc)
+      loop {
+        if exec_status != 0 {
+          dsk::dos_cmdq_clear();
+          break;
+        }
+        let pop_rc: i32 = dsk::dos_cmdq_pop(&main_bss::dos_cmd_submit_buf[0]);
+        if pop_rc <= 0 {
+          break;
+        }
+        if dsk::dos_cmdq_check_esc() != 0 {
+          con::dos_console_puts("Command queue aborted (Esc).\n");
+          dsk::dos_cmdq_clear();
+          break;
+        }
+        exec_status = cmd::dos_cmd_exec(&main_bss::dos_cmd_submit_buf[0]);
+      }
     }
+  }
 }
 
 // ============================================================================
 // Resident DOS Memory Map (64 KB ceiling: 0x2000_0000..0x2001_0000)
 // ============================================================================
 memmap @at bios::memmap::user_ram::start..dos::memmap::tpa::start {
-    // Emitted resident payload (code + rodata + relocated VRAM trampoline)
-    app {
-        @place main
-        @place bsys::code
-        @place str::code
-        @place path::code
-        @place oafs::code
-        @place du::core
-    @place dku::code
-        @place con::code
-        @place pr::code
-        @place ui::code
-        @place dsk::code
-        @place lch::code
-        @place lch::tramp_img
-        @place cmd::code
-        @place sys::code
-        @align 4
-    }
+  // Emitted resident payload (code + rodata + relocated VRAM trampoline)
+  app {
+    @place main
+    @place bsys::code
+    @place str::code
+    @place path::code
+    @place oafs::code
+    @place du::core
+  @place dku::code
+    @place con::code
+    @place pr::code
+    @place ui::code
+    @place dsk::code
+    @place lch::code
+    @place lch::tramp_img
+    @place cmd::code
+    @place sys::code
+    @align 4
+  }
 
-    // Virtual BSS region immediately following emitted payload (zeroed at startup)
-    bss @align 4 {
-        @place main_bss
-        @place con::bss
-        @place pr::bss
-        @place ui::bss
-        @place dsk::bss
-        @place lch::bss
-        @place sys::bss
-        @align 4
-    }
+  // Virtual BSS region immediately following emitted payload (zeroed at startup)
+  bss @align 4 {
+    @place main_bss
+    @place con::bss
+    @place pr::bss
+    @place ui::bss
+    @place dsk::bss
+    @place lch::bss
+    @place sys::bss
+    @align 4
+  }
 
-    // Resident OS stack (grows downward from memmap::stack::end == 0x2001_0000)
-    stack @at ..dos::memmap::tpa::start {}
+  // Resident OS stack (grows downward from memmap::stack::end == 0x2001_0000)
+  stack @at ..dos::memmap::tpa::start {}
 }
 
 @assert memmap::stack::size >= defs::DOS_MIN_STACK_SIZE, "Oasis32 DOS exceeded 64 KB resident RAM ceiling (< 4 KB stack headroom)"
 
 boot @at 0 {
-    @inst oa32::boot_file(memmap::app, main::entry)
+  @inst oa32::boot_file(memmap::app, main::entry)
 }
 
 @output "dos_kernel.oasis32-boot" boot

@@ -36,11 +36,11 @@
 @const BOOT_HEADER_LBA0_PAYLOAD_MAX = 480
 
 @tmpl boot_file(app, entry) {
-    @text "OA32"
-    @u32 app::start
-    @u32 entry
-    @u32 app::size
-    @crc32 body
-    @fill 12, 0
-    body @displace app
+  @text "OA32"
+  @u32 app::start
+  @u32 entry
+  @u32 app::size
+  @crc32 body
+  @fill 12, 0
+  body @displace app
 }

@@ -19,11 +19,11 @@
 @const HEADER_SIZE = 32
 
 @tmpl exe_file(app, entry) {
-    @text "OAEX"
-    @u32 app::start
-    @u32 entry
-    @u32 app::size
-    @crc32 body
-    @fill 12, 0
-    body @displace app
+  @text "OAEX"
+  @u32 app::start
+  @u32 entry
+  @u32 app::size
+  @crc32 body
+  @fill 12, 0
+  body @displace app
 }

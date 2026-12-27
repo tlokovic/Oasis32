@@ -99,14 +99,14 @@ dos  @import "//lib/dos/dos.mw"
 // loads any executable payload into `dos::memmap::tpa::start`.
 // ----------------------------------------------------------------------------
 tpa_scratch @at dos::memmap::tpa::start..dos::memmap::tpa::end {
-    inst_scratch @at dos::memmap::tpa::start..(dos::memmap::tpa::start + 0x4000) {}
-    argv_buf     @at (dos::memmap::tpa::start + 0x4000) {
-        @static data: [u8; DOS_MAX_ARGS * DOS_ARG_BUF_SIZE]
-    }
-    io_buf       @at (dos::memmap::tpa::start + 0x4400) {
-        @static data: [u8; 516]
-    }
-    cmdq_buf     @at (dos::memmap::tpa::start + 0x5000)..(dos::memmap::tpa::start + 0x15000) {}
+  inst_scratch @at dos::memmap::tpa::start..(dos::memmap::tpa::start + 0x4000) {}
+  argv_buf     @at (dos::memmap::tpa::start + 0x4000) {
+    @static data: [u8; DOS_MAX_ARGS * DOS_ARG_BUF_SIZE]
+  }
+  io_buf       @at (dos::memmap::tpa::start + 0x4400) {
+    @static data: [u8; 516]
+  }
+  cmdq_buf     @at (dos::memmap::tpa::start + 0x5000)..(dos::memmap::tpa::start + 0x15000) {}
 }
 
 @const DOS_TPA_ARGV_BUF             = tpa_scratch::argv_buf::start

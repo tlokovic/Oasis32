@@ -60,631 +60,631 @@
 // Drawing Context Layout (`DrawCtx`, 12 bytes, 4-byte aligned)
 // ----------------------------------------------------------------------------
 @struct DrawCtx {
-    fb_base:   *u8,                 // 4-byte aligned, 38,400 B framebuffer
-    font_base: *u8,                 // 2,048 B, 256 x 8 B glyph-major font
-    blend:     u32 = 0,             // DRAW_BLEND_* (default OPAQUE)
+  fb_base:   *u8,                 // 4-byte aligned, 38,400 B framebuffer
+  font_base: *u8,                 // 2,048 B, 256 x 8 B glyph-major font
+  blend:     u32 = 0,             // DRAW_BLEND_* (default OPAQUE)
 }
 @assert @sizeof(DrawCtx) == 12
 
 code @at ? @align 4 {
-    // ========================================================================
-    // Public: draw_isqrt(n) -> floor(sqrt(n))
-    //
-    // Unsigned 32-bit integer square root. Restoring bit-by-bit algorithm over
-    // all 16 pairs of bits (exact for all u32 in [0, 0xFFFFFFFF], returning
-    // 0..65535).
-    // ========================================================================
-    @fn draw_isqrt(n: u32) -> u32 {
-        let rem: u32 = n;
-        let res: u32 = 0;
-        let bit: u32 = 0x4000_0000;         // 1 << 30
+  // ========================================================================
+  // Public: draw_isqrt(n) -> floor(sqrt(n))
+  //
+  // Unsigned 32-bit integer square root. Restoring bit-by-bit algorithm over
+  // all 16 pairs of bits (exact for all u32 in [0, 0xFFFFFFFF], returning
+  // 0..65535).
+  // ========================================================================
+  @fn draw_isqrt(n: u32) -> u32 {
+    let rem: u32 = n;
+    let res: u32 = 0;
+    let bit: u32 = 0x4000_0000;         // 1 << 30
 
-        while bit != 0 {
-            let t: u32 = res + bit;
-            res >>= 1;
-            if rem >= t {
-                rem -= t;
-                res += bit;
-            }
-            bit >>= 2;
-        }
-        return res;
+    while bit != 0 {
+      let t: u32 = res + bit;
+      res >>= 1;
+      if rem >= t {
+        rem -= t;
+        res += bit;
+      }
+      bit >>= 2;
+    }
+    return res;
+  }
+
+  // ========================================================================
+  // Public: draw_pixel(ctx, x, y, on)
+  //
+  // Sets pixel (x, y) to 1 if `on != 0`, else 0. Always opaque (ignores
+  // `ctx.blend`). Clips silently outside [0..639] x [0..479].
+  // ========================================================================
+  @fn draw_pixel(ctx: *DrawCtx, x: i32, y: i32, on: u32) {
+    let ux: u32 = bitcast(u32, x);
+    let uy: u32 = bitcast(u32, y);
+    if ux >= DRAW_WIDTH || uy >= DRAW_HEIGHT {
+      return;
     }
 
-    // ========================================================================
-    // Public: draw_pixel(ctx, x, y, on)
-    //
-    // Sets pixel (x, y) to 1 if `on != 0`, else 0. Always opaque (ignores
-    // `ctx.blend`). Clips silently outside [0..639] x [0..479].
-    // ========================================================================
-    @fn draw_pixel(ctx: *DrawCtx, x: i32, y: i32, on: u32) {
+    let byte_off: u32 = uy * DRAW_STRIDE_BYTES + (ux >> 3);
+    let p: *u8 = ctx.fb_base + byte_off;
+    let one: u32 = 1;
+    let bit_mask: u8 = trunc(u8, one << (ux & 7));
+
+    if on != 0 {
+      *p |= bit_mask;
+    } else {
+      *p &= ~bit_mask;
+    }
+  }
+
+  // ========================================================================
+  // Public: draw_get_pixel(ctx, x, y) -> 0 or 1
+  //
+  // Returns pixel value at (x, y), or 0 if out of bounds.
+  // ========================================================================
+  @fn draw_get_pixel(ctx: *DrawCtx, x: i32, y: i32) -> u32 {
+    let ux: u32 = bitcast(u32, x);
+    let uy: u32 = bitcast(u32, y);
+    if ux >= DRAW_WIDTH || uy >= DRAW_HEIGHT {
+      return 0;
+    }
+
+    let byte_off: u32 = uy * DRAW_STRIDE_BYTES + (ux >> 3);
+    let b: u32 = zext(u32, ctx.fb_base[byte_off]);
+    return (b >> (ux & 7)) & 1;
+  }
+
+  // ========================================================================
+  // Public: draw_hline(ctx, x0, x1, y, glyph)
+  //
+  // Fills half-open [x0, x1) on scanline `y` with screen-aligned 8x8 glyph
+  // pattern, blasting 32-bit aligned interior words (`pat8 * 0x01010101`).
+  // Requires 4-byte-aligned `ctx.fb_base`. Honors `ctx.blend` (unknown
+  // values fall back to DRAW_BLEND_OPAQUE).
+  // ========================================================================
+  @asm_fn draw_hline(ctx: *DrawCtx, x0: i32, x1: i32, y: i32, glyph: u32) {
+    // Clip y to [0, 480)
+    li      t0, DRAW_HEIGHT
+    bgeu    a3, t0, Ldh_ret
+
+    // Clamp x0 = max(x0, 0), x1 = min(x1, 640)
+    bgez    a1, Ldh_x0_ok
+    li      a1, 0
+  Ldh_x0_ok:
+    li      t0, DRAW_WIDTH
+    ble     a2, t0, Ldh_x1_ok
+    mv      a2, t0
+  Ldh_x1_ok:
+    bge     a1, a2, Ldh_ret             // empty or reversed span
+
+    // Look up 8-bit scanline pattern: font[(glyph & 0xFF) * 8 + (y & 7)]
+    lw      t0, @offsetof(DrawCtx, font_base)(a0)
+    andi    t1, a4, 0xFF
+    slli    t1, t1, 3
+    andi    t2, a3, 7
+    add     t1, t1, t2
+    add     t0, t0, t1
+    lbu     t1, 0(t0)                   // pat8
+    li      t2, 0x0101_0101
+    mul     t1, t1, t2                  // t1 = pat32
+
+    // Compute row_base = fb_base + y * 80 (4-byte aligned)
+    lw      t0, @offsetof(DrawCtx, fb_base)(a0)
+    li      t2, DRAW_STRIDE_BYTES
+    mul     t2, a3, t2
+    add     t0, t0, t2                  // t0 = row_base
+
+    // First and last word indices: w0 = x0 >> 5, w1 = (x1 - 1) >> 5
+    srli    t2, a1, 5                   // w0
+    addi    t3, a2, -1
+    srli    t3, t3, 5                   // w1
+
+    // first_mask = 0xFFFFFFFF << (x0 & 31)
+    li      t6, -1
+    sll     t4, t6, a1                  // t4 = first_mask
+
+    // last_mask = 0xFFFFFFFF >> ((-x1) & 31)
+    neg     t5, a2
+    srl     t5, t6, t5                  // t5 = last_mask
+
+    // Word addresses: addr = row_base + (w0 << 2), end = row_base + (w1 << 2)
+    slli    t2, t2, 2
+    add     t2, t0, t2                  // t2 = first word addr
+    slli    t3, t3, 2
+    add     t3, t0, t3                  // t3 = last word addr
+
+    // Dispatch once per scanline on ctx.blend (unknown falls back to OPAQUE)
+    lw      t0, @offsetof(DrawCtx, blend)(a0)
+    li      t6, DRAW_BLEND_OR
+    beq     t0, t6, Ldh_or
+    li      t6, DRAW_BLEND_XOR
+    beq     t0, t6, Ldh_xor
+
+    // DRAW_BLEND_OPAQUE: dst = (dst & ~mask) | (pat32 & mask)
+    beq     t2, t3, Ldh_single_word
+
+    // Multi-word span: masked first word
+    lw      t6, 0(t2)
+    xor     t0, t6, t1
+    and     t0, t0, t4
+    xor     t6, t6, t0
+    sw      t6, 0(t2)
+
+    // Interior full 32-bit words
+    addi    t2, t2, 4
+    bgeu    t2, t3, Ldh_last_word
+  Ldh_interior:
+    sw      t1, 0(t2)
+    addi    t2, t2, 4
+    bltu    t2, t3, Ldh_interior
+
+  Ldh_last_word:
+    lw      t6, 0(t3)
+    xor     t0, t6, t1
+    and     t0, t0, t5
+    xor     t6, t6, t0
+    sw      t6, 0(t3)
+    ret
+
+  Ldh_single_word:
+    and     t4, t4, t5
+    lw      t6, 0(t2)
+    xor     t0, t6, t1
+    and     t0, t0, t4
+    xor     t6, t6, t0
+    sw      t6, 0(t2)
+    ret
+
+    // DRAW_BLEND_OR: dst |= (pat32 & mask)
+  Ldh_or:
+    beqz    t1, Ldh_ret
+    beq     t2, t3, Ldh_or_single
+
+    and     t0, t1, t4
+    lw      t6, 0(t2)
+    or      t6, t6, t0
+    sw      t6, 0(t2)
+
+    addi    t2, t2, 4
+    bgeu    t2, t3, Ldh_or_last
+  Ldh_or_interior:
+    lw      t6, 0(t2)
+    or      t6, t6, t1
+    sw      t6, 0(t2)
+    addi    t2, t2, 4
+    bltu    t2, t3, Ldh_or_interior
+
+  Ldh_or_last:
+    and     t0, t1, t5
+    lw      t6, 0(t3)
+    or      t6, t6, t0
+    sw      t6, 0(t3)
+    ret
+
+  Ldh_or_single:
+    and     t4, t4, t5
+    and     t0, t1, t4
+    lw      t6, 0(t2)
+    or      t6, t6, t0
+    sw      t6, 0(t2)
+    ret
+
+    // DRAW_BLEND_XOR: dst ^= (pat32 & mask)
+  Ldh_xor:
+    beqz    t1, Ldh_ret
+    beq     t2, t3, Ldh_xor_single
+
+    and     t0, t1, t4
+    lw      t6, 0(t2)
+    xor     t6, t6, t0
+    sw      t6, 0(t2)
+
+    addi    t2, t2, 4
+    bgeu    t2, t3, Ldh_xor_last
+  Ldh_xor_interior:
+    lw      t6, 0(t2)
+    xor     t6, t6, t1
+    sw      t6, 0(t2)
+    addi    t2, t2, 4
+    bltu    t2, t3, Ldh_xor_interior
+
+  Ldh_xor_last:
+    and     t0, t1, t5
+    lw      t6, 0(t3)
+    xor     t6, t6, t0
+    sw      t6, 0(t3)
+    ret
+
+  Ldh_xor_single:
+    and     t4, t4, t5
+    and     t0, t1, t4
+    lw      t6, 0(t2)
+    xor     t6, t6, t0
+    sw      t6, 0(t2)
+
+  Ldh_ret:
+    ret
+  }
+
+  // ========================================================================
+  // Public: draw_rectfill(ctx, x, y, w, h, glyph)
+  //
+  // Fills [x, x+w) x [y, y+h) with screen-aligned 8x8 glyph pattern via
+  // `draw_hline`. Clips silently to [0..639] x [0..479].
+  // ========================================================================
+  @fn draw_rectfill(ctx: *DrawCtx, x: i32, y: i32, w: i32, h: i32, glyph: u32) {
+    if w <= 0 || h <= 0 {
+      return;
+    }
+
+    // Compute half-open bounds [x0, x1) x [y0, y1) and pre-clip
+    let x0: i32 = x;
+    let x1: i32 = x + w;
+    if x0 < 0 {
+      x0 = 0;
+    }
+    if x1 > DRAW_WIDTH {
+      x1 = DRAW_WIDTH;
+    }
+    if x0 >= x1 {
+      return;
+    }
+
+    let y0: i32 = y;
+    let y1: i32 = y + h;
+    if y0 < 0 {
+      y0 = 0;
+    }
+    if y1 > DRAW_HEIGHT {
+      y1 = DRAW_HEIGHT;
+    }
+    if y0 >= y1 {
+      return;
+    }
+
+    let y_cur: i32 = y0;
+    while y_cur < y1 {
+      draw_hline(ctx, x0, x1, y_cur, glyph);
+      y_cur += 1;
+    }
+  }
+
+  // ========================================================================
+  // Public: draw_trifill(ctx, x1, y1, x2, y2, x3, y3, glyph)
+  //
+  // Filled triangle with exact integer top-left fill rule:
+  //   - Scanlines y in [y_min, y_max) (top edge included, bottom excluded).
+  //   - For each non-horizontal edge (xa, ya) -> (xb, yb) with ya < yb:
+  //       x(y) = xa + ceil((xb - xa) * (y - ya) / (yb - ya))
+  //   - Draws half-open span [min(xA, xB), max(xA, xB)) via `draw_hline`.
+  //
+  // Adjacent triangles sharing an edge with identical opposing vertices
+  // produce zero gaps and zero overlapping pixels on every scanline.
+  // ========================================================================
+  @asm_fn draw_trifill(
+    ctx: *DrawCtx,
+    x1: i32, y1: i32,
+    x2: i32, y2: i32,
+    x3: i32, y3: i32,
+    glyph: u32
+  ) {
+    // Sort 3 vertices by y ascending: (a1,a2) <= (a3,a4) <= (a5,a6)
+    ble     a2, a4, Ldtf_s1_ok
+    mv      t0, a1; mv a1, a3; mv a3, t0
+    mv      t0, a2; mv a2, a4; mv a4, t0
+  Ldtf_s1_ok:
+    ble     a4, a6, Ldtf_s2_ok
+    mv      t0, a3; mv a3, a5; mv a5, t0
+    mv      t0, a4; mv a4, a6; mv a6, t0
+  Ldtf_s2_ok:
+    ble     a2, a4, Ldtf_s3_ok
+    mv      t0, a1; mv a1, a3; mv a3, t0
+    mv      t0, a2; mv a2, a4; mv a4, t0
+  Ldtf_s3_ok:
+
+    // Early reject: zero height or completely outside [0, 480)
+    beq     a2, a6, Ldtf_ret
+    li      t0, DRAW_HEIGHT
+    bge     a2, t0, Ldtf_ret
+    blez    a6, Ldtf_ret
+
+    // Save callee-saved registers (13 regs = 52 B -> 64 B frame)
+    addi    sp, sp, -64
+    sw      ra, 60(sp)
+    sw      s0, 56(sp)
+    sw      s1, 52(sp)
+    sw      s2, 48(sp)
+    sw      s3, 44(sp)
+    sw      s4, 40(sp)
+    sw      s5, 36(sp)
+    sw      s6, 32(sp)
+    sw      s7, 28(sp)
+    sw      s8, 24(sp)
+    sw      s9, 20(sp)
+    sw      s10, 16(sp)
+    sw      s11, 12(sp)
+
+    mv      s0, a0                      // ctx
+    mv      s1, a1                      // x0
+    mv      s2, a2                      // y0
+    mv      s3, a3                      // x1
+    mv      s4, a4                      // y1
+    mv      s5, a5                      // x2
+    mv      s6, a6                      // y2
+    mv      s7, a7                      // glyph
+    sub     s10, s5, s1                 // dx_long = x2 - x0
+    sub     s11, s6, s2                 // dy_long = y2 - y0 (> 0)
+
+    // Upper half: y in [max(y0, 0), min(y1, 480))
+    mv      s8, s2
+    bgez    s8, Ldtf_u0_ok
+    li      s8, 0
+  Ldtf_u0_ok:
+    mv      s9, s4
+    li      t0, DRAW_HEIGHT
+    ble     s9, t0, Ldtf_u1_ok
+    mv      s9, t0
+  Ldtf_u1_ok:
+    bge     s8, s9, Ldtf_lower
+
+  Ldtf_upper_loop:
+    // xA = x0 + ceil(dx_long * (y - y0) / dy_long)
+    sub     t0, s8, s2
+    mul     t0, s10, t0
+    blez    t0, Ldtf_ua_div
+    add     t0, t0, s11
+    addi    t0, t0, -1
+  Ldtf_ua_div:
+    div     t0, t0, s11
+    add     a1, s1, t0
+
+    // xB = x0 + ceil((x1 - x0) * (y - y0) / (y1 - y0))
+    sub     t1, s3, s1
+    sub     t2, s4, s2
+    sub     t0, s8, s2
+    mul     t0, t1, t0
+    blez    t0, Ldtf_ub_div
+    add     t0, t0, t2
+    addi    t0, t0, -1
+  Ldtf_ub_div:
+    div     t0, t0, t2
+    add     a2, s1, t0
+
+    // Order [min(xA, xB), max(xA, xB))
+    ble     a1, a2, Ldtf_u_ord
+    mv      t0, a1; mv a1, a2; mv a2, t0
+  Ldtf_u_ord:
+    mv      a0, s0
+    mv      a3, s8
+    mv      a4, s7
+    call    draw_hline
+
+    addi    s8, s8, 1
+    blt     s8, s9, Ldtf_upper_loop
+
+    // Lower half: y in [max(y1, 0), min(y2, 480))
+  Ldtf_lower:
+    mv      s8, s4
+    bgez    s8, Ldtf_l0_ok
+    li      s8, 0
+  Ldtf_l0_ok:
+    mv      s9, s6
+    li      t0, DRAW_HEIGHT
+    ble     s9, t0, Ldtf_l1_ok
+    mv      s9, t0
+  Ldtf_l1_ok:
+    bge     s8, s9, Ldtf_done
+
+  Ldtf_lower_loop:
+    // xA = x0 + ceil(dx_long * (y - y0) / dy_long)
+    sub     t0, s8, s2
+    mul     t0, s10, t0
+    blez    t0, Ldtf_la_div
+    add     t0, t0, s11
+    addi    t0, t0, -1
+  Ldtf_la_div:
+    div     t0, t0, s11
+    add     a1, s1, t0
+
+    // xB = x1 + ceil((x2 - x1) * (y - y1) / (y2 - y1))
+    sub     t1, s5, s3
+    sub     t2, s6, s4
+    sub     t0, s8, s4
+    mul     t0, t1, t0
+    blez    t0, Ldtf_lb_div
+    add     t0, t0, t2
+    addi    t0, t0, -1
+  Ldtf_lb_div:
+    div     t0, t0, t2
+    add     a2, s3, t0
+
+    // Order [min(xA, xB), max(xA, xB))
+    ble     a1, a2, Ldtf_l_ord
+    mv      t0, a1; mv a1, a2; mv a2, t0
+  Ldtf_l_ord:
+    mv      a0, s0
+    mv      a3, s8
+    mv      a4, s7
+    call    draw_hline
+
+    addi    s8, s8, 1
+    blt     s8, s9, Ldtf_lower_loop
+
+  Ldtf_done:
+    lw      s11, 12(sp)
+    lw      s10, 16(sp)
+    lw      s9, 20(sp)
+    lw      s8, 24(sp)
+    lw      s7, 28(sp)
+    lw      s6, 32(sp)
+    lw      s5, 36(sp)
+    lw      s4, 40(sp)
+    lw      s3, 44(sp)
+    lw      s2, 48(sp)
+    lw      s1, 52(sp)
+    lw      s0, 56(sp)
+    lw      ra, 60(sp)
+    addi    sp, sp, 64
+  Ldtf_ret:
+    ret
+  }
+
+  // ========================================================================
+  // Public: draw_line(ctx, x1, y1, x2, y2, width, glyph)
+  //
+  // Draws a line segment from (x1, y1) to (x2, y2) with screen-aligned 8x8
+  // glyph pattern:
+  //   - width <= 0: no-op
+  //   - width == 1: inclusive integer Bresenham line with per-pixel glyph
+  //                 pattern and `ctx.blend`
+  //   - width > 1:  butt-capped perpendicular quad via `draw_isqrt` + 2x
+  //                 `draw_trifill`; zero-length (x1==x2 && y1==y2) falls
+  //                 back to a centered `width x width` `draw_rectfill`.
+  // ========================================================================
+  @fn draw_line(
+    ctx: *DrawCtx,
+    x1: i32, y1: i32,
+    x2: i32, y2: i32,
+    width: i32,
+    glyph: u32
+  ) {
+    if width <= 0 {
+      return;
+    }
+
+    // --------------------------------------------------------------------
+    // Thin line (width == 1): inclusive patterned integer Bresenham
+    // --------------------------------------------------------------------
+    if width == 1 {
+      let fb: *u8 = ctx.fb_base;
+      let blend: u32 = ctx.blend;
+      if blend > DRAW_BLEND_XOR {
+        blend = DRAW_BLEND_OPAQUE;  // unknown falls back to OPAQUE
+      }
+      let font_glyph: *u8 = ctx.font_base + ((glyph & 0xFF) << 3);
+
+      // dx = |x2 - x1|, sx = (x1 < x2) ? 1 : -1
+      let dx: i32 = x2 - x1;
+      let sx: i32 = 1;
+      if dx < 0 {
+        dx = -dx;
+        sx = -1;
+      }
+
+      // dy = -|y2 - y1|, sy = (y1 < y2) ? 1 : -1
+      let dy: i32 = y2 - y1;
+      let sy: i32 = 1;
+      if dy < 0 {
+        sy = -1;
+      } else {
+        dy = -dy;
+      }
+
+      let err: i32 = dx + dy;
+      let x: i32 = x1;
+      let y: i32 = y1;
+      let one: u32 = 1;
+
+      loop {
+        // Clip (x, y) to [0..639] x [0..479]
         let ux: u32 = bitcast(u32, x);
         let uy: u32 = bitcast(u32, y);
-        if ux >= DRAW_WIDTH || uy >= DRAW_HEIGHT {
-            return;
-        }
+        if ux < DRAW_WIDTH && uy < DRAW_HEIGHT {
+          // Screen-aligned pattern bit at (x, y)
+          let pat_byte: u8 = font_glyph[uy & 7];
+          let bit_mask: u8 = trunc(u8, one << (ux & 7));
+          let pat_bit: u8 = pat_byte & bit_mask;
 
-        let byte_off: u32 = uy * DRAW_STRIDE_BYTES + (ux >> 3);
-        let p: *u8 = ctx.fb_base + byte_off;
-        let one: u32 = 1;
-        let bit_mask: u8 = trunc(u8, one << (ux & 7));
-
-        if on != 0 {
-            *p |= bit_mask;
-        } else {
-            *p &= ~bit_mask;
-        }
-    }
-
-    // ========================================================================
-    // Public: draw_get_pixel(ctx, x, y) -> 0 or 1
-    //
-    // Returns pixel value at (x, y), or 0 if out of bounds.
-    // ========================================================================
-    @fn draw_get_pixel(ctx: *DrawCtx, x: i32, y: i32) -> u32 {
-        let ux: u32 = bitcast(u32, x);
-        let uy: u32 = bitcast(u32, y);
-        if ux >= DRAW_WIDTH || uy >= DRAW_HEIGHT {
-            return 0;
-        }
-
-        let byte_off: u32 = uy * DRAW_STRIDE_BYTES + (ux >> 3);
-        let b: u32 = zext(u32, ctx.fb_base[byte_off]);
-        return (b >> (ux & 7)) & 1;
-    }
-
-    // ========================================================================
-    // Public: draw_hline(ctx, x0, x1, y, glyph)
-    //
-    // Fills half-open [x0, x1) on scanline `y` with screen-aligned 8x8 glyph
-    // pattern, blasting 32-bit aligned interior words (`pat8 * 0x01010101`).
-    // Requires 4-byte-aligned `ctx.fb_base`. Honors `ctx.blend` (unknown
-    // values fall back to DRAW_BLEND_OPAQUE).
-    // ========================================================================
-    @asm_fn draw_hline(ctx: *DrawCtx, x0: i32, x1: i32, y: i32, glyph: u32) {
-        // Clip y to [0, 480)
-        li      t0, DRAW_HEIGHT
-        bgeu    a3, t0, Ldh_ret
-
-        // Clamp x0 = max(x0, 0), x1 = min(x1, 640)
-        bgez    a1, Ldh_x0_ok
-        li      a1, 0
-    Ldh_x0_ok:
-        li      t0, DRAW_WIDTH
-        ble     a2, t0, Ldh_x1_ok
-        mv      a2, t0
-    Ldh_x1_ok:
-        bge     a1, a2, Ldh_ret             // empty or reversed span
-
-        // Look up 8-bit scanline pattern: font[(glyph & 0xFF) * 8 + (y & 7)]
-        lw      t0, @offsetof(DrawCtx, font_base)(a0)
-        andi    t1, a4, 0xFF
-        slli    t1, t1, 3
-        andi    t2, a3, 7
-        add     t1, t1, t2
-        add     t0, t0, t1
-        lbu     t1, 0(t0)                   // pat8
-        li      t2, 0x0101_0101
-        mul     t1, t1, t2                  // t1 = pat32
-
-        // Compute row_base = fb_base + y * 80 (4-byte aligned)
-        lw      t0, @offsetof(DrawCtx, fb_base)(a0)
-        li      t2, DRAW_STRIDE_BYTES
-        mul     t2, a3, t2
-        add     t0, t0, t2                  // t0 = row_base
-
-        // First and last word indices: w0 = x0 >> 5, w1 = (x1 - 1) >> 5
-        srli    t2, a1, 5                   // w0
-        addi    t3, a2, -1
-        srli    t3, t3, 5                   // w1
-
-        // first_mask = 0xFFFFFFFF << (x0 & 31)
-        li      t6, -1
-        sll     t4, t6, a1                  // t4 = first_mask
-
-        // last_mask = 0xFFFFFFFF >> ((-x1) & 31)
-        neg     t5, a2
-        srl     t5, t6, t5                  // t5 = last_mask
-
-        // Word addresses: addr = row_base + (w0 << 2), end = row_base + (w1 << 2)
-        slli    t2, t2, 2
-        add     t2, t0, t2                  // t2 = first word addr
-        slli    t3, t3, 2
-        add     t3, t0, t3                  // t3 = last word addr
-
-        // Dispatch once per scanline on ctx.blend (unknown falls back to OPAQUE)
-        lw      t0, @offsetof(DrawCtx, blend)(a0)
-        li      t6, DRAW_BLEND_OR
-        beq     t0, t6, Ldh_or
-        li      t6, DRAW_BLEND_XOR
-        beq     t0, t6, Ldh_xor
-
-        // DRAW_BLEND_OPAQUE: dst = (dst & ~mask) | (pat32 & mask)
-        beq     t2, t3, Ldh_single_word
-
-        // Multi-word span: masked first word
-        lw      t6, 0(t2)
-        xor     t0, t6, t1
-        and     t0, t0, t4
-        xor     t6, t6, t0
-        sw      t6, 0(t2)
-
-        // Interior full 32-bit words
-        addi    t2, t2, 4
-        bgeu    t2, t3, Ldh_last_word
-    Ldh_interior:
-        sw      t1, 0(t2)
-        addi    t2, t2, 4
-        bltu    t2, t3, Ldh_interior
-
-    Ldh_last_word:
-        lw      t6, 0(t3)
-        xor     t0, t6, t1
-        and     t0, t0, t5
-        xor     t6, t6, t0
-        sw      t6, 0(t3)
-        ret
-
-    Ldh_single_word:
-        and     t4, t4, t5
-        lw      t6, 0(t2)
-        xor     t0, t6, t1
-        and     t0, t0, t4
-        xor     t6, t6, t0
-        sw      t6, 0(t2)
-        ret
-
-        // DRAW_BLEND_OR: dst |= (pat32 & mask)
-    Ldh_or:
-        beqz    t1, Ldh_ret
-        beq     t2, t3, Ldh_or_single
-
-        and     t0, t1, t4
-        lw      t6, 0(t2)
-        or      t6, t6, t0
-        sw      t6, 0(t2)
-
-        addi    t2, t2, 4
-        bgeu    t2, t3, Ldh_or_last
-    Ldh_or_interior:
-        lw      t6, 0(t2)
-        or      t6, t6, t1
-        sw      t6, 0(t2)
-        addi    t2, t2, 4
-        bltu    t2, t3, Ldh_or_interior
-
-    Ldh_or_last:
-        and     t0, t1, t5
-        lw      t6, 0(t3)
-        or      t6, t6, t0
-        sw      t6, 0(t3)
-        ret
-
-    Ldh_or_single:
-        and     t4, t4, t5
-        and     t0, t1, t4
-        lw      t6, 0(t2)
-        or      t6, t6, t0
-        sw      t6, 0(t2)
-        ret
-
-        // DRAW_BLEND_XOR: dst ^= (pat32 & mask)
-    Ldh_xor:
-        beqz    t1, Ldh_ret
-        beq     t2, t3, Ldh_xor_single
-
-        and     t0, t1, t4
-        lw      t6, 0(t2)
-        xor     t6, t6, t0
-        sw      t6, 0(t2)
-
-        addi    t2, t2, 4
-        bgeu    t2, t3, Ldh_xor_last
-    Ldh_xor_interior:
-        lw      t6, 0(t2)
-        xor     t6, t6, t1
-        sw      t6, 0(t2)
-        addi    t2, t2, 4
-        bltu    t2, t3, Ldh_xor_interior
-
-    Ldh_xor_last:
-        and     t0, t1, t5
-        lw      t6, 0(t3)
-        xor     t6, t6, t0
-        sw      t6, 0(t3)
-        ret
-
-    Ldh_xor_single:
-        and     t4, t4, t5
-        and     t0, t1, t4
-        lw      t6, 0(t2)
-        xor     t6, t6, t0
-        sw      t6, 0(t2)
-
-    Ldh_ret:
-        ret
-    }
-
-    // ========================================================================
-    // Public: draw_rectfill(ctx, x, y, w, h, glyph)
-    //
-    // Fills [x, x+w) x [y, y+h) with screen-aligned 8x8 glyph pattern via
-    // `draw_hline`. Clips silently to [0..639] x [0..479].
-    // ========================================================================
-    @fn draw_rectfill(ctx: *DrawCtx, x: i32, y: i32, w: i32, h: i32, glyph: u32) {
-        if w <= 0 || h <= 0 {
-            return;
-        }
-
-        // Compute half-open bounds [x0, x1) x [y0, y1) and pre-clip
-        let x0: i32 = x;
-        let x1: i32 = x + w;
-        if x0 < 0 {
-            x0 = 0;
-        }
-        if x1 > DRAW_WIDTH {
-            x1 = DRAW_WIDTH;
-        }
-        if x0 >= x1 {
-            return;
-        }
-
-        let y0: i32 = y;
-        let y1: i32 = y + h;
-        if y0 < 0 {
-            y0 = 0;
-        }
-        if y1 > DRAW_HEIGHT {
-            y1 = DRAW_HEIGHT;
-        }
-        if y0 >= y1 {
-            return;
-        }
-
-        let y_cur: i32 = y0;
-        while y_cur < y1 {
-            draw_hline(ctx, x0, x1, y_cur, glyph);
-            y_cur += 1;
-        }
-    }
-
-    // ========================================================================
-    // Public: draw_trifill(ctx, x1, y1, x2, y2, x3, y3, glyph)
-    //
-    // Filled triangle with exact integer top-left fill rule:
-    //   - Scanlines y in [y_min, y_max) (top edge included, bottom excluded).
-    //   - For each non-horizontal edge (xa, ya) -> (xb, yb) with ya < yb:
-    //       x(y) = xa + ceil((xb - xa) * (y - ya) / (yb - ya))
-    //   - Draws half-open span [min(xA, xB), max(xA, xB)) via `draw_hline`.
-    //
-    // Adjacent triangles sharing an edge with identical opposing vertices
-    // produce zero gaps and zero overlapping pixels on every scanline.
-    // ========================================================================
-    @asm_fn draw_trifill(
-        ctx: *DrawCtx,
-        x1: i32, y1: i32,
-        x2: i32, y2: i32,
-        x3: i32, y3: i32,
-        glyph: u32
-    ) {
-        // Sort 3 vertices by y ascending: (a1,a2) <= (a3,a4) <= (a5,a6)
-        ble     a2, a4, Ldtf_s1_ok
-        mv      t0, a1; mv a1, a3; mv a3, t0
-        mv      t0, a2; mv a2, a4; mv a4, t0
-    Ldtf_s1_ok:
-        ble     a4, a6, Ldtf_s2_ok
-        mv      t0, a3; mv a3, a5; mv a5, t0
-        mv      t0, a4; mv a4, a6; mv a6, t0
-    Ldtf_s2_ok:
-        ble     a2, a4, Ldtf_s3_ok
-        mv      t0, a1; mv a1, a3; mv a3, t0
-        mv      t0, a2; mv a2, a4; mv a4, t0
-    Ldtf_s3_ok:
-
-        // Early reject: zero height or completely outside [0, 480)
-        beq     a2, a6, Ldtf_ret
-        li      t0, DRAW_HEIGHT
-        bge     a2, t0, Ldtf_ret
-        blez    a6, Ldtf_ret
-
-        // Save callee-saved registers (13 regs = 52 B -> 64 B frame)
-        addi    sp, sp, -64
-        sw      ra, 60(sp)
-        sw      s0, 56(sp)
-        sw      s1, 52(sp)
-        sw      s2, 48(sp)
-        sw      s3, 44(sp)
-        sw      s4, 40(sp)
-        sw      s5, 36(sp)
-        sw      s6, 32(sp)
-        sw      s7, 28(sp)
-        sw      s8, 24(sp)
-        sw      s9, 20(sp)
-        sw      s10, 16(sp)
-        sw      s11, 12(sp)
-
-        mv      s0, a0                      // ctx
-        mv      s1, a1                      // x0
-        mv      s2, a2                      // y0
-        mv      s3, a3                      // x1
-        mv      s4, a4                      // y1
-        mv      s5, a5                      // x2
-        mv      s6, a6                      // y2
-        mv      s7, a7                      // glyph
-        sub     s10, s5, s1                 // dx_long = x2 - x0
-        sub     s11, s6, s2                 // dy_long = y2 - y0 (> 0)
-
-        // Upper half: y in [max(y0, 0), min(y1, 480))
-        mv      s8, s2
-        bgez    s8, Ldtf_u0_ok
-        li      s8, 0
-    Ldtf_u0_ok:
-        mv      s9, s4
-        li      t0, DRAW_HEIGHT
-        ble     s9, t0, Ldtf_u1_ok
-        mv      s9, t0
-    Ldtf_u1_ok:
-        bge     s8, s9, Ldtf_lower
-
-    Ldtf_upper_loop:
-        // xA = x0 + ceil(dx_long * (y - y0) / dy_long)
-        sub     t0, s8, s2
-        mul     t0, s10, t0
-        blez    t0, Ldtf_ua_div
-        add     t0, t0, s11
-        addi    t0, t0, -1
-    Ldtf_ua_div:
-        div     t0, t0, s11
-        add     a1, s1, t0
-
-        // xB = x0 + ceil((x1 - x0) * (y - y0) / (y1 - y0))
-        sub     t1, s3, s1
-        sub     t2, s4, s2
-        sub     t0, s8, s2
-        mul     t0, t1, t0
-        blez    t0, Ldtf_ub_div
-        add     t0, t0, t2
-        addi    t0, t0, -1
-    Ldtf_ub_div:
-        div     t0, t0, t2
-        add     a2, s1, t0
-
-        // Order [min(xA, xB), max(xA, xB))
-        ble     a1, a2, Ldtf_u_ord
-        mv      t0, a1; mv a1, a2; mv a2, t0
-    Ldtf_u_ord:
-        mv      a0, s0
-        mv      a3, s8
-        mv      a4, s7
-        call    draw_hline
-
-        addi    s8, s8, 1
-        blt     s8, s9, Ldtf_upper_loop
-
-        // Lower half: y in [max(y1, 0), min(y2, 480))
-    Ldtf_lower:
-        mv      s8, s4
-        bgez    s8, Ldtf_l0_ok
-        li      s8, 0
-    Ldtf_l0_ok:
-        mv      s9, s6
-        li      t0, DRAW_HEIGHT
-        ble     s9, t0, Ldtf_l1_ok
-        mv      s9, t0
-    Ldtf_l1_ok:
-        bge     s8, s9, Ldtf_done
-
-    Ldtf_lower_loop:
-        // xA = x0 + ceil(dx_long * (y - y0) / dy_long)
-        sub     t0, s8, s2
-        mul     t0, s10, t0
-        blez    t0, Ldtf_la_div
-        add     t0, t0, s11
-        addi    t0, t0, -1
-    Ldtf_la_div:
-        div     t0, t0, s11
-        add     a1, s1, t0
-
-        // xB = x1 + ceil((x2 - x1) * (y - y1) / (y2 - y1))
-        sub     t1, s5, s3
-        sub     t2, s6, s4
-        sub     t0, s8, s4
-        mul     t0, t1, t0
-        blez    t0, Ldtf_lb_div
-        add     t0, t0, t2
-        addi    t0, t0, -1
-    Ldtf_lb_div:
-        div     t0, t0, t2
-        add     a2, s3, t0
-
-        // Order [min(xA, xB), max(xA, xB))
-        ble     a1, a2, Ldtf_l_ord
-        mv      t0, a1; mv a1, a2; mv a2, t0
-    Ldtf_l_ord:
-        mv      a0, s0
-        mv      a3, s8
-        mv      a4, s7
-        call    draw_hline
-
-        addi    s8, s8, 1
-        blt     s8, s9, Ldtf_lower_loop
-
-    Ldtf_done:
-        lw      s11, 12(sp)
-        lw      s10, 16(sp)
-        lw      s9, 20(sp)
-        lw      s8, 24(sp)
-        lw      s7, 28(sp)
-        lw      s6, 32(sp)
-        lw      s5, 36(sp)
-        lw      s4, 40(sp)
-        lw      s3, 44(sp)
-        lw      s2, 48(sp)
-        lw      s1, 52(sp)
-        lw      s0, 56(sp)
-        lw      ra, 60(sp)
-        addi    sp, sp, 64
-    Ldtf_ret:
-        ret
-    }
-
-    // ========================================================================
-    // Public: draw_line(ctx, x1, y1, x2, y2, width, glyph)
-    //
-    // Draws a line segment from (x1, y1) to (x2, y2) with screen-aligned 8x8
-    // glyph pattern:
-    //   - width <= 0: no-op
-    //   - width == 1: inclusive integer Bresenham line with per-pixel glyph
-    //                 pattern and `ctx.blend`
-    //   - width > 1:  butt-capped perpendicular quad via `draw_isqrt` + 2x
-    //                 `draw_trifill`; zero-length (x1==x2 && y1==y2) falls
-    //                 back to a centered `width x width` `draw_rectfill`.
-    // ========================================================================
-    @fn draw_line(
-        ctx: *DrawCtx,
-        x1: i32, y1: i32,
-        x2: i32, y2: i32,
-        width: i32,
-        glyph: u32
-    ) {
-        if width <= 0 {
-            return;
-        }
-
-        // --------------------------------------------------------------------
-        // Thin line (width == 1): inclusive patterned integer Bresenham
-        // --------------------------------------------------------------------
-        if width == 1 {
-            let fb: *u8 = ctx.fb_base;
-            let blend: u32 = ctx.blend;
-            if blend > DRAW_BLEND_XOR {
-                blend = DRAW_BLEND_OPAQUE;  // unknown falls back to OPAQUE
-            }
-            let font_glyph: *u8 = ctx.font_base + ((glyph & 0xFF) << 3);
-
-            // dx = |x2 - x1|, sx = (x1 < x2) ? 1 : -1
-            let dx: i32 = x2 - x1;
-            let sx: i32 = 1;
-            if dx < 0 {
-                dx = -dx;
-                sx = -1;
-            }
-
-            // dy = -|y2 - y1|, sy = (y1 < y2) ? 1 : -1
-            let dy: i32 = y2 - y1;
-            let sy: i32 = 1;
-            if dy < 0 {
-                sy = -1;
+          // For OR/XOR, pat_bit == 0 is a no-op -> skip mul + RMW
+          if blend == DRAW_BLEND_OPAQUE || pat_bit != 0 {
+            let p: *u8 = fb + uy * DRAW_STRIDE_BYTES + (ux >> 3);
+            if blend == DRAW_BLEND_OR {
+              *p |= pat_bit;
+            } else if blend == DRAW_BLEND_XOR {
+              *p ^= pat_bit;
             } else {
-                dy = -dy;
+              // OPAQUE: (dst & ~bit_mask) | pat_bit
+              *p = (*p & ~bit_mask) | pat_bit;
             }
-
-            let err: i32 = dx + dy;
-            let x: i32 = x1;
-            let y: i32 = y1;
-            let one: u32 = 1;
-
-            loop {
-                // Clip (x, y) to [0..639] x [0..479]
-                let ux: u32 = bitcast(u32, x);
-                let uy: u32 = bitcast(u32, y);
-                if ux < DRAW_WIDTH && uy < DRAW_HEIGHT {
-                    // Screen-aligned pattern bit at (x, y)
-                    let pat_byte: u8 = font_glyph[uy & 7];
-                    let bit_mask: u8 = trunc(u8, one << (ux & 7));
-                    let pat_bit: u8 = pat_byte & bit_mask;
-
-                    // For OR/XOR, pat_bit == 0 is a no-op -> skip mul + RMW
-                    if blend == DRAW_BLEND_OPAQUE || pat_bit != 0 {
-                        let p: *u8 = fb + uy * DRAW_STRIDE_BYTES + (ux >> 3);
-                        if blend == DRAW_BLEND_OR {
-                            *p |= pat_bit;
-                        } else if blend == DRAW_BLEND_XOR {
-                            *p ^= pat_bit;
-                        } else {
-                            // OPAQUE: (dst & ~bit_mask) | pat_bit
-                            *p = (*p & ~bit_mask) | pat_bit;
-                        }
-                    }
-                }
-
-                if x == x2 && y == y2 {
-                    break;
-                }
-                let e2: i32 = err << 1;
-                if e2 >= dy {
-                    err += dy;
-                    x += sx;
-                }
-                if e2 <= dx {
-                    err += dx;
-                    y += sy;
-                }
-            }
-            return;
+          }
         }
 
-        // --------------------------------------------------------------------
-        // Wide line (width > 1)
-        // --------------------------------------------------------------------
-        let dx: i32 = x2 - x1;
-        let dy: i32 = y2 - y1;
-        if dx == 0 && dy == 0 {
-            // Zero-length wide line: centered width x width rectfill
-            let half_w: i32 = width >> 1;
-            draw_rectfill(ctx, x1 - half_w, y1 - half_w, width, width, glyph);
-            return;
+        if x == x2 && y == y2 {
+          break;
         }
-
-        // len = draw_isqrt(dx*dx + dy*dy) (>= 1 since dx|dy != 0)
-        let len_sq: u32 = bitcast(u32, dx * dx + dy * dy);
-        let len_u: u32 = draw_isqrt(len_sq);
-        let len: i32 = bitcast(i32, len_u);
-        let half_len: i32 = bitcast(i32, len_u >> 1);
-
-        // px = round(-dy * width / len)
-        let px_num: i32 = (-dy) * width;
-        if px_num < 0 {
-            px_num -= half_len;
-        } else {
-            px_num += half_len;
+        let e2: i32 = err << 1;
+        if e2 >= dy {
+          err += dy;
+          x += sx;
         }
-        let px: i32 = px_num / len;
-
-        // py = round(dx * width / len)
-        let py_num: i32 = dx * width;
-        if py_num < 0 {
-            py_num -= half_len;
-        } else {
-            py_num += half_len;
+        if e2 <= dx {
+          err += dx;
+          y += sy;
         }
-        let py: i32 = py_num / len;
-
-        // Split full perpendicular span: h0 = floor(p / 2), h1 = p - h0
-        let hx0: i32 = px >> 1;
-        let hx1: i32 = px - hx0;
-        let hy0: i32 = py >> 1;
-        let hy1: i32 = py - hy0;
-
-        // Quad corners:
-        //   P0 = (x1 - hx0, y1 - hy0)
-        //   P1 = (x1 + hx1, y1 + hy1)
-        //   P2 = (x2 + hx1, y2 + hy1)
-        //   P3 = (x2 - hx0, y2 - hy0)
-        let p0x: i32 = x1 - hx0;
-        let p0y: i32 = y1 - hy0;
-        let p1x: i32 = x1 + hx1;
-        let p1y: i32 = y1 + hy1;
-        let p2x: i32 = x2 + hx1;
-        let p2y: i32 = y2 + hy1;
-        let p3x: i32 = x2 - hx0;
-        let p3y: i32 = y2 - hy0;
-
-        // Triangle 1: (P0, P1, P2)
-        draw_trifill(ctx, p0x, p0y, p1x, p1y, p2x, p2y, glyph);
-        // Triangle 2: (P0, P2, P3) — shares diagonal (P0, P2) exactly
-        draw_trifill(ctx, p0x, p0y, p2x, p2y, p3x, p3y, glyph);
+      }
+      return;
     }
+
+    // --------------------------------------------------------------------
+    // Wide line (width > 1)
+    // --------------------------------------------------------------------
+    let dx: i32 = x2 - x1;
+    let dy: i32 = y2 - y1;
+    if dx == 0 && dy == 0 {
+      // Zero-length wide line: centered width x width rectfill
+      let half_w: i32 = width >> 1;
+      draw_rectfill(ctx, x1 - half_w, y1 - half_w, width, width, glyph);
+      return;
+    }
+
+    // len = draw_isqrt(dx*dx + dy*dy) (>= 1 since dx|dy != 0)
+    let len_sq: u32 = bitcast(u32, dx * dx + dy * dy);
+    let len_u: u32 = draw_isqrt(len_sq);
+    let len: i32 = bitcast(i32, len_u);
+    let half_len: i32 = bitcast(i32, len_u >> 1);
+
+    // px = round(-dy * width / len)
+    let px_num: i32 = (-dy) * width;
+    if px_num < 0 {
+      px_num -= half_len;
+    } else {
+      px_num += half_len;
+    }
+    let px: i32 = px_num / len;
+
+    // py = round(dx * width / len)
+    let py_num: i32 = dx * width;
+    if py_num < 0 {
+      py_num -= half_len;
+    } else {
+      py_num += half_len;
+    }
+    let py: i32 = py_num / len;
+
+    // Split full perpendicular span: h0 = floor(p / 2), h1 = p - h0
+    let hx0: i32 = px >> 1;
+    let hx1: i32 = px - hx0;
+    let hy0: i32 = py >> 1;
+    let hy1: i32 = py - hy0;
+
+    // Quad corners:
+    //   P0 = (x1 - hx0, y1 - hy0)
+    //   P1 = (x1 + hx1, y1 + hy1)
+    //   P2 = (x2 + hx1, y2 + hy1)
+    //   P3 = (x2 - hx0, y2 - hy0)
+    let p0x: i32 = x1 - hx0;
+    let p0y: i32 = y1 - hy0;
+    let p1x: i32 = x1 + hx1;
+    let p1y: i32 = y1 + hy1;
+    let p2x: i32 = x2 + hx1;
+    let p2y: i32 = y2 + hy1;
+    let p3x: i32 = x2 - hx0;
+    let p3y: i32 = y2 - hy0;
+
+    // Triangle 1: (P0, P1, P2)
+    draw_trifill(ctx, p0x, p0y, p1x, p1y, p2x, p2y, glyph);
+    // Triangle 2: (P0, P2, P3) — shares diagonal (P0, P2) exactly
+    draw_trifill(ctx, p0x, p0y, p2x, p2y, p3x, p3y, glyph);
+  }
 }
 
 @use code::*

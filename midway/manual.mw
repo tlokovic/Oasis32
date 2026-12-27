@@ -2,11 +2,11 @@
 @const x = 56
 
 app @at 0xff {
-  @if x < 100 {
-      @text "foodle"
-  } @elif x > 200 {
-      @text "bardle"
-  } @else {
-      @text "blah"
-  }
+ @if x < 100 {
+   @text "foodle"
+ } @elif x > 200 {
+   @text "bardle"
+ } @else {
+   @text "blah"
+ }
 }

@@ -10,7 +10,7 @@
 // ============================================================================
 
 rodata @at ? @align 4 {
-    @align 4
-    bios_boot_menu_bg_fb:
-        @incbin "//build/bios/boot_menu_background.bin"
+  @align 4
+  bios_boot_menu_bg_fb:
+    @incbin "//build/bios/boot_menu_background.bin"
 }

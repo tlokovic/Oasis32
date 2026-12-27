@@ -13,81 +13,81 @@
 dos @import "./dos.mw"
 
 code @at ? @align 4 {
-    // --- 0x0100-0x010F: System / Cooperative Servicing ---
-    @asm_fn sys_yield() -> i32 {
-        li      a7, dos::SYS_YIELD
-        ecall
-        ret
-    }
+  // --- 0x0100-0x010F: System / Cooperative Servicing ---
+  @asm_fn sys_yield() -> i32 {
+    li      a7, dos::SYS_YIELD
+    ecall
+    ret
+  }
 
-    @asm_fn sys_version() -> u32 {
-        li      a7, dos::SYS_VERSION
-        ecall
-        ret
-    }
+  @asm_fn sys_version() -> u32 {
+    li      a7, dos::SYS_VERSION
+    ecall
+    ret
+  }
 
-    // --- 0x0110-0x011F: Console & Split-Pane UI ---
-    @asm_fn console_puts(cstr: *u8) -> i32 {
-        li      a7, dos::CONSOLE_PUTS
-        ecall
-        ret
-    }
+  // --- 0x0110-0x011F: Console & Split-Pane UI ---
+  @asm_fn console_puts(cstr: *u8) -> i32 {
+    li      a7, dos::CONSOLE_PUTS
+    ecall
+    ret
+  }
 
-    @asm_fn set_gui_enabled(enabled: u32) -> i32 {
-        li      a7, dos::SET_GUI_ENABLED
-        ecall
-        ret
-    }
+  @asm_fn set_gui_enabled(enabled: u32) -> i32 {
+    li      a7, dos::SET_GUI_ENABLED
+    ecall
+    ret
+  }
 
-    @asm_fn console_clear() -> i32 {
-        li      a7, dos::CONSOLE_CLEAR
-        ecall
-        ret
-    }
+  @asm_fn console_clear() -> i32 {
+    li      a7, dos::CONSOLE_CLEAR
+    ecall
+    ret
+  }
 
-    @asm_fn ui_set_busy_prompt(label: *u8) -> i32 {
-        li      a7, dos::UI_SET_BUSY_PROMPT
-        ecall
-        ret
-    }
+  @asm_fn ui_set_busy_prompt(label: *u8) -> i32 {
+    li      a7, dos::UI_SET_BUSY_PROMPT
+    ecall
+    ret
+  }
 
-    @asm_fn get_gui_enabled() -> i32 {
-        li      a7, dos::GET_GUI_ENABLED
-        ecall
-        ret
-    }
+  @asm_fn get_gui_enabled() -> i32 {
+    li      a7, dos::GET_GUI_ENABLED
+    ecall
+    ret
+  }
 
-    // --- 0x0120-0x012F: Interactive Response Input (Command Pane) ---
-    @asm_fn response_set_enabled(enabled: u32, prompt: *u8) -> i32 {
-        li      a7, dos::RESPONSE_SET_ENABLED
-        ecall
-        ret
-    }
+  // --- 0x0120-0x012F: Interactive Response Input (Command Pane) ---
+  @asm_fn response_set_enabled(enabled: u32, prompt: *u8) -> i32 {
+    li      a7, dos::RESPONSE_SET_ENABLED
+    ecall
+    ret
+  }
 
-    @asm_fn response_read(dst: *u8, size: u32) -> i32 {
-        li      a7, dos::RESPONSE_READ
-        ecall
-        ret
-    }
+  @asm_fn response_read(dst: *u8, size: u32) -> i32 {
+    li      a7, dos::RESPONSE_READ
+    ecall
+    ret
+  }
 
-    @asm_fn response_try_read(dst: *u8, size: u32) -> i32 {
-        li      a7, dos::RESPONSE_TRY_READ
-        ecall
-        ret
-    }
+  @asm_fn response_try_read(dst: *u8, size: u32) -> i32 {
+    li      a7, dos::RESPONSE_TRY_READ
+    ecall
+    ret
+  }
 
-    // --- 0x0130-0x013F: Current Working Directory ---
-    @asm_fn get_cwd(dst: *u8, size: u32) -> i32 {
-        li      a7, dos::GET_CWD
-        ecall
-        ret
-    }
+  // --- 0x0130-0x013F: Current Working Directory ---
+  @asm_fn get_cwd(dst: *u8, size: u32) -> i32 {
+    li      a7, dos::GET_CWD
+    ecall
+    ret
+  }
 
-    @asm_fn set_cwd(path: *u8) -> i32 {
-        li      a7, dos::SET_CWD
-        ecall
-        ret
-    }
+  @asm_fn set_cwd(path: *u8) -> i32 {
+    li      a7, dos::SET_CWD
+    ecall
+    ret
+  }
 }
 
 @use code::*

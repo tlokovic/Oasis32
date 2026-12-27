@@ -17,31 +17,31 @@ cfg  @import "./bios_config.mw"
 @use cfg::*
 
 code @at ? @align 4 {
-    // ------------------------------------------------------------------------
-    // timer_init(): Start 1 MHz (1 us) tick generator for TIMER0
-    // ------------------------------------------------------------------------
-    @asm_fn timer_init() {
-        li      t0, TICKS_BASE
-        li      t1, CFG_TICKS_CYCLES_1US
-        sw      t1, TICKS_TIMER0_CYCLES_OFF(t0)
-        li      t1, TICKS_CTRL_ENABLE
-        sw      t1, TICKS_TIMER0_CTRL_OFF(t0)
-        ret
-    }
+  // ------------------------------------------------------------------------
+  // timer_init(): Start 1 MHz (1 us) tick generator for TIMER0
+  // ------------------------------------------------------------------------
+  @asm_fn timer_init() {
+    li      t0, TICKS_BASE
+    li      t1, CFG_TICKS_CYCLES_1US
+    sw      t1, TICKS_TIMER0_CYCLES_OFF(t0)
+    li      t1, TICKS_CTRL_ENABLE
+    sw      t1, TICKS_TIMER0_CTRL_OFF(t0)
+    ret
+  }
 
-    // ------------------------------------------------------------------------
-    // timer_read_us() -> a0 = us_lo (u32), a1 = us_hi (u32)
-    //   Atomic, ISR-safe 64-bit read via RAWH -> RAWL -> RAWH rollover check.
-    // ------------------------------------------------------------------------
-    timer_read_us: {
-        li      t0, TIMER0_BASE
-    loop:
-        lw      a1, TIMER_RAWH_OFF(t0)
-        lw      a0, TIMER_RAWL_OFF(t0)
-        lw      t1, TIMER_RAWH_OFF(t0)
-        bne     a1, t1, loop
-        ret
-    }
+  // ------------------------------------------------------------------------
+  // timer_read_us() -> a0 = us_lo (u32), a1 = us_hi (u32)
+  //   Atomic, ISR-safe 64-bit read via RAWH -> RAWL -> RAWH rollover check.
+  // ------------------------------------------------------------------------
+  timer_read_us: {
+    li      t0, TIMER0_BASE
+  loop:
+    lw      a1, TIMER_RAWH_OFF(t0)
+    lw      a0, TIMER_RAWL_OFF(t0)
+    lw      t1, TIMER_RAWH_OFF(t0)
+    bne     a1, t1, loop
+    ret
+  }
 }
 
 @use code::*

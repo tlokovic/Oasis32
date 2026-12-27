@@ -21,137 +21,137 @@ th   @import "./test_harness/test_harness.mw"
 rand @import "./rand.mw"
 
 bss @at ? @align 4 {
-    rng_test_st1 {
-        @inst th::guarded_buf(@sizeof(rand::RandState))
-    }
-    rng_test_st2 {
-        @inst th::guarded_buf(@sizeof(rand::RandState))
-    }
+  rng_test_st1 {
+    @inst th::guarded_buf(@sizeof(rand::RandState))
+  }
+  rng_test_st2 {
+    @inst th::guarded_buf(@sizeof(rand::RandState))
+  }
 }
 
 code @at ? @align 4 {
-    @fn run() {
-        let st1_raw: *u8 = bitcast(*u8, bss::rng_test_st1::data);
-        let st2_raw: *u8 = bitcast(*u8, bss::rng_test_st2::data);
-        let st1: *rand::RandState = bitcast(*rand::RandState, st1_raw);
-        let st2: *rand::RandState = bitcast(*rand::RandState, st2_raw);
+  @fn run() {
+    let st1_raw: *u8 = bitcast(*u8, bss::rng_test_st1::data);
+    let st2_raw: *u8 = bitcast(*u8, bss::rng_test_st2::data);
+    let st1: *rand::RandState = bitcast(*rand::RandState, st1_raw);
+    let st2: *rand::RandState = bitcast(*rand::RandState, st2_raw);
 
-        // Initialize buffer canaries
-        th::test_canary_init(st1_raw, sizeof(rand::RandState));
-        th::test_canary_init(st2_raw, sizeof(rand::RandState));
+    // Initialize buffer canaries
+    th::test_canary_init(st1_raw, sizeof(rand::RandState));
+    th::test_canary_init(st2_raw, sizeof(rand::RandState));
 
-        // --------------------------------------------------------------------
-        // 1. Exact SplitMix32 + xoshiro128++ vectors for seed = 0x00000000
-        // --------------------------------------------------------------------
-        rand::seed(st1, 0);
+    // --------------------------------------------------------------------
+    // 1. Exact SplitMix32 + xoshiro128++ vectors for seed = 0x00000000
+    // --------------------------------------------------------------------
+    rand::seed(st1, 0);
 
-        th::assert_eq_u32(st1.s[0], 0x92CA_2F0E, "rand_seed(0).s0");
-        th::assert_eq_u32(st1.s[1], 0x3CD6_E3F3, "rand_seed(0).s1");
-        th::assert_eq_u32(st1.s[2], 0x1B14_7DCC, "rand_seed(0).s2");
-        th::assert_eq_u32(st1.s[3], 0x4C08_1DBF, "rand_seed(0).s3");
+    th::assert_eq_u32(st1.s[0], 0x92CA_2F0E, "rand_seed(0).s0");
+    th::assert_eq_u32(st1.s[1], 0x3CD6_E3F3, "rand_seed(0).s1");
+    th::assert_eq_u32(st1.s[2], 0x1B14_7DCC, "rand_seed(0).s2");
+    th::assert_eq_u32(st1.s[3], 0x4C08_1DBF, "rand_seed(0).s3");
 
-        th::assert_eq_u32(rand::next_u32(st1), 0xFBF0_95FD, "rng_next(0)[0]");
-        th::assert_eq_u32(rand::next_u32(st1), 0xE5AF_35AF, "rng_next(0)[1]");
-        th::assert_eq_u32(rand::next_u32(st1), 0x62CD_0A30, "rng_next(0)[2]");
-        th::assert_eq_u32(rand::next_u32(st1), 0x7F4F_AD17, "rng_next(0)[3]");
+    th::assert_eq_u32(rand::next_u32(st1), 0xFBF0_95FD, "rng_next(0)[0]");
+    th::assert_eq_u32(rand::next_u32(st1), 0xE5AF_35AF, "rng_next(0)[1]");
+    th::assert_eq_u32(rand::next_u32(st1), 0x62CD_0A30, "rng_next(0)[2]");
+    th::assert_eq_u32(rand::next_u32(st1), 0x7F4F_AD17, "rng_next(0)[3]");
 
-        // --------------------------------------------------------------------
-        // 2. Exact vectors for seed = 0x00000001 (adjacent seed independence)
-        // --------------------------------------------------------------------
-        rand::seed(st1, 1);
+    // --------------------------------------------------------------------
+    // 2. Exact vectors for seed = 0x00000001 (adjacent seed independence)
+    // --------------------------------------------------------------------
+    rand::seed(st1, 1);
 
-        th::assert_eq_u32(st1.s[0], 0x96A0_F96B, "rand_seed(1).s0");
-        th::assert_eq_u32(st1.s[3], 0x79AD_C7E7, "rand_seed(1).s3");
+    th::assert_eq_u32(st1.s[0], 0x96A0_F96B, "rand_seed(1).s0");
+    th::assert_eq_u32(st1.s[3], 0x79AD_C7E7, "rand_seed(1).s3");
 
-        th::assert_eq_u32(rand::next_u32(st1), 0xBE01_A273, "rng_next(1)[0]");
-        th::assert_eq_u32(rand::next_u32(st1), 0xE86D_F75F, "rng_next(1)[1]");
-        th::assert_eq_u32(rand::next_u32(st1), 0x1022_3812, "rng_next(1)[2]");
-        th::assert_eq_u32(rand::next_u32(st1), 0xAFD7_09CA, "rng_next(1)[3]");
+    th::assert_eq_u32(rand::next_u32(st1), 0xBE01_A273, "rng_next(1)[0]");
+    th::assert_eq_u32(rand::next_u32(st1), 0xE86D_F75F, "rng_next(1)[1]");
+    th::assert_eq_u32(rand::next_u32(st1), 0x1022_3812, "rng_next(1)[2]");
+    th::assert_eq_u32(rand::next_u32(st1), 0xAFD7_09CA, "rng_next(1)[3]");
 
-        // --------------------------------------------------------------------
-        // 3. Exact vectors for seed = 0x12345678 + independent determinism
-        // --------------------------------------------------------------------
-        rand::seed(st1, 0x1234_5678);
-        rand::seed(st2, 0x1234_5678);
+    // --------------------------------------------------------------------
+    // 3. Exact vectors for seed = 0x12345678 + independent determinism
+    // --------------------------------------------------------------------
+    rand::seed(st1, 0x1234_5678);
+    rand::seed(st2, 0x1234_5678);
 
-        th::assert_eq_u32(rand::next_u32(st1), 0x209A_E70A, "rng_next(x)[0]");
-        th::assert_eq_u32(rand::next_u32(st1), 0xB25C_3411, "rng_next(x)[1]");
+    th::assert_eq_u32(rand::next_u32(st1), 0x209A_E70A, "rng_next(x)[0]");
+    th::assert_eq_u32(rand::next_u32(st1), 0xB25C_3411, "rng_next(x)[1]");
 
-        // Second independent state produces identical sequence
-        th::assert_eq_u32(rand::next_u32(st2), 0x209A_E70A, "rng_det[0]");
-        th::assert_eq_u32(rand::next_u32(st2), 0xB25C_3411, "rng_det[1]");
-        th::assert_eq_u32(rand::next_u32(st2), 0x0737_DB6A, "rng_det[2]");
-        th::assert_eq_u32(rand::next_u32(st2), 0x57A5_1AD5, "rng_det[3]");
+    // Second independent state produces identical sequence
+    th::assert_eq_u32(rand::next_u32(st2), 0x209A_E70A, "rng_det[0]");
+    th::assert_eq_u32(rand::next_u32(st2), 0xB25C_3411, "rng_det[1]");
+    th::assert_eq_u32(rand::next_u32(st2), 0x0737_DB6A, "rng_det[2]");
+    th::assert_eq_u32(rand::next_u32(st2), 0x57A5_1AD5, "rng_det[3]");
 
-        // --------------------------------------------------------------------
-        // 4. rand::range degenerate bounds (hi <= lo returns lo, state untouched)
-        // --------------------------------------------------------------------
-        let snap_s0: u32 = st1.s[0];
+    // --------------------------------------------------------------------
+    // 4. rand::range degenerate bounds (hi <= lo returns lo, state untouched)
+    // --------------------------------------------------------------------
+    let snap_s0: u32 = st1.s[0];
 
-        th::assert_eq_i32(rand::range(st1, 5, 5), 5, "rand_range(5,5)");
-        th::assert_eq_u32(st1.s[0], snap_s0, "rand_range(5,5)_st");
+    th::assert_eq_i32(rand::range(st1, 5, 5), 5, "rand_range(5,5)");
+    th::assert_eq_u32(st1.s[0], snap_s0, "rand_range(5,5)_st");
 
-        th::assert_eq_i32(rand::range(st1, 10, 3), 10, "rand_range(10,3)");
-        th::assert_eq_u32(st1.s[0], snap_s0, "rand_range(10,3)_st");
+    th::assert_eq_i32(rand::range(st1, 10, 3), 10, "rand_range(10,3)");
+    th::assert_eq_u32(st1.s[0], snap_s0, "rand_range(10,3)_st");
 
-        // Unit span [42, 43) always returns 42
-        th::assert_eq_i32(rand::range(st1, 42, 43), 42, "rand_range(42,43)");
+    // Unit span [42, 43) always returns 42
+    th::assert_eq_i32(rand::range(st1, 42, 43), 42, "rand_range(42,43)");
 
-        // --------------------------------------------------------------------
-        // 5. rand::range [0, 640) over 256 samples (bounds + spread)
-        // --------------------------------------------------------------------
-        let spread: u32 = 0;                     // bit0=seen<320, bit1=seen>=320
-        for let i: u32 = 0; i < 256; i += 1 {
-            let v: i32 = rand::range(st1, 0, 640);
-            if v < 0 || v >= 640 {
-                th::test_fail("rand_range_pos_oob", bitcast(u32, v), 640);
-            }
-            if v < 320 {
-                spread |= 1;
-            } else {
-                spread |= 2;
-            }
-        }
-        th::assert_eq_u32(spread, 3, "rand_range_pos_spread");
-
-        // --------------------------------------------------------------------
-        // 6. rand::range [-100, 100) over 256 samples (signed bounds + spread)
-        // --------------------------------------------------------------------
-        spread = 0;                              // bit0=seen<0, bit1=seen>=0
-        for let i: u32 = 0; i < 256; i += 1 {
-            let v: i32 = rand::range(st1, -100, 100);
-            if v < -100 || v >= 100 {
-                th::test_fail("rand_range_neg_oob", bitcast(u32, v), 100);
-            }
-            if v < 0 {
-                spread |= 1;
-            } else {
-                spread |= 2;
-            }
-        }
-        th::assert_eq_u32(spread, 3, "rand_range_neg_spread");
-
-        // --------------------------------------------------------------------
-        // 7. rand::range extreme full signed span [INT32_MIN, INT32_MAX)
-        // --------------------------------------------------------------------
-        let int32_min_u: u32 = 0x8000_0000;
-        let int32_min: i32 = bitcast(i32, int32_min_u);
-        let int32_max: i32 = 0x7FFF_FFFF;
-        for let i: u32 = 0; i < 16; i += 1 {
-            let v: i32 = rand::range(st1, int32_min, int32_max);
-            if v == int32_max {
-                th::test_fail("rand_range_max_oob", bitcast(u32, v), bitcast(u32, int32_max));
-            }
-        }
-
-        // --------------------------------------------------------------------
-        // 8. Verify buffer canaries
-        // --------------------------------------------------------------------
-        th::test_canary_check(st1_raw, sizeof(rand::RandState), "rng_canary_st1");
-        th::test_canary_check(st2_raw, sizeof(rand::RandState), "rng_canary_st2");
-
-        th::test_pass("Tier 1: oasis32_rand unit tests");
+    // --------------------------------------------------------------------
+    // 5. rand::range [0, 640) over 256 samples (bounds + spread)
+    // --------------------------------------------------------------------
+    let spread: u32 = 0;                     // bit0=seen<320, bit1=seen>=320
+    for let i: u32 = 0; i < 256; i += 1 {
+      let v: i32 = rand::range(st1, 0, 640);
+      if v < 0 || v >= 640 {
+        th::test_fail("rand_range_pos_oob", bitcast(u32, v), 640);
+      }
+      if v < 320 {
+        spread |= 1;
+      } else {
+        spread |= 2;
+      }
     }
+    th::assert_eq_u32(spread, 3, "rand_range_pos_spread");
+
+    // --------------------------------------------------------------------
+    // 6. rand::range [-100, 100) over 256 samples (signed bounds + spread)
+    // --------------------------------------------------------------------
+    spread = 0;                              // bit0=seen<0, bit1=seen>=0
+    for let i: u32 = 0; i < 256; i += 1 {
+      let v: i32 = rand::range(st1, -100, 100);
+      if v < -100 || v >= 100 {
+        th::test_fail("rand_range_neg_oob", bitcast(u32, v), 100);
+      }
+      if v < 0 {
+        spread |= 1;
+      } else {
+        spread |= 2;
+      }
+    }
+    th::assert_eq_u32(spread, 3, "rand_range_neg_spread");
+
+    // --------------------------------------------------------------------
+    // 7. rand::range extreme full signed span [INT32_MIN, INT32_MAX)
+    // --------------------------------------------------------------------
+    let int32_min_u: u32 = 0x8000_0000;
+    let int32_min: i32 = bitcast(i32, int32_min_u);
+    let int32_max: i32 = 0x7FFF_FFFF;
+    for let i: u32 = 0; i < 16; i += 1 {
+      let v: i32 = rand::range(st1, int32_min, int32_max);
+      if v == int32_max {
+        th::test_fail("rand_range_max_oob", bitcast(u32, v), bitcast(u32, int32_max));
+      }
+    }
+
+    // --------------------------------------------------------------------
+    // 8. Verify buffer canaries
+    // --------------------------------------------------------------------
+    th::test_canary_check(st1_raw, sizeof(rand::RandState), "rng_canary_st1");
+    th::test_canary_check(st2_raw, sizeof(rand::RandState), "rng_canary_st2");
+
+    th::test_pass("Tier 1: oasis32_rand unit tests");
+  }
 }
 
 @use code::run
