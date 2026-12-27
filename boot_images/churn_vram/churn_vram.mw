@@ -11,7 +11,6 @@
 // ============================================================================
 
 bios @import "bios/bios.mw"
-bsys @import "bios/bios_syscalls.mw"
 oa32 @import "bios/oa32.mw"
 
 main @at ? @align 4 {
@@ -38,7 +37,7 @@ main @at ? @align 4 {
   }
 
   @fn _start() {
-    let seed: u32 = bsys::time_us() | 1;
+    let seed: u32 = bios::time_us() | 1;
     churn_loop(seed);
   }
 }
@@ -46,7 +45,7 @@ main @at ? @align 4 {
 memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
   app {
     @place main
-    @place bsys::code
+    @place bios::syscalls
     @align 4
   }
   stack @at ..bios::memmap::user_ram::end {}

@@ -14,7 +14,6 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 defs @import "./dos_defs.mw"
 con  @import "./console.mw"
 str  @import "//lib/strings.mw"
@@ -82,9 +81,9 @@ code @at ? @align 4 {
       cell = defs::DOS_PROMPT_CELLS - 1;
     }
     if cell < defs::DOS_COLS {
-      bsys::text_set_cursor_pos(cell, defs::DOS_PROMPT_ROW);
+      bios::text_set_cursor_pos(cell, defs::DOS_PROMPT_ROW);
     } else {
-      bsys::text_set_cursor_pos(cell - defs::DOS_COLS, defs::DOS_PROMPT_ROW + 1);
+      bios::text_set_cursor_pos(cell - defs::DOS_COLS, defs::DOS_PROMPT_ROW + 1);
     }
   }
 
@@ -497,7 +496,7 @@ code @at ? @align 4 {
 
     bss::dos_busy_active   = 1;
     bss::dos_busy_spin_idx = 0;
-    bss::dos_busy_last_us  = bsys::time_us();
+    bss::dos_busy_last_us  = bios::time_us();
 
     dos_busy_set_label(null);
   }
@@ -525,7 +524,7 @@ code @at ? @align 4 {
     if bss::dos_busy_active == 0 || bss::dos_resp_mode != 0 {
       return;
     }
-    let now: u32 = bsys::time_us();
+    let now: u32 = bios::time_us();
     if (now - bss::dos_busy_last_us) < defs::DOS_BUSY_SPIN_INTERVAL_US {
       return;
     }

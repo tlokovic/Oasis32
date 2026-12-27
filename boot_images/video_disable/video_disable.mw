@@ -19,7 +19,6 @@
 // ============================================================================
 
 bios @import "bios/bios.mw"
-bsys @import "bios/bios_syscalls.mw"
 dev  @import "bios/devices.mw"
 key  @import "bios/keycodes.mw"
 oa32 @import "bios/oa32.mw"
@@ -82,45 +81,45 @@ main @at ? @align 4 {
   //   banner, and enable blinking hardware cursor.
   // ------------------------------------------------------------------------
   @fn draw_text_layer() {
-    bsys::text_clear();
+    bios::text_clear();
 
     // Reverse-video title bar at (2, 2)
-    bsys::text_set_attr(dev::TEXT_ATTR_REVERSE);
-    bsys::text_set_cursor_pos(2, 2);
-    bsys::text_puts(" Oasis32 Per-Layer Video Disable Test ");
+    bios::text_set_attr(dev::TEXT_ATTR_REVERSE);
+    bios::text_set_cursor_pos(2, 2);
+    bios::text_puts(" Oasis32 Per-Layer Video Disable Test ");
 
     // Normal attribute for menu items
-    bsys::text_set_attr(dev::TEXT_ATTR_NORMAL);
+    bios::text_set_attr(dev::TEXT_ATTR_NORMAL);
 
-    bsys::text_set_cursor_pos(2, 4);
-    bsys::text_puts("1: disable bitmap");
-    bsys::text_set_cursor_pos(2, 5);
-    bsys::text_puts("2: disable low sprites");
-    bsys::text_set_cursor_pos(2, 6);
-    bsys::text_puts("3: disable text");
-    bsys::text_set_cursor_pos(2, 7);
-    bsys::text_puts("4: disable high sprites");
-    bsys::text_set_cursor_pos(2, 8);
-    bsys::text_puts("ESC: quit");
+    bios::text_set_cursor_pos(2, 4);
+    bios::text_puts("1: disable bitmap");
+    bios::text_set_cursor_pos(2, 5);
+    bios::text_puts("2: disable low sprites");
+    bios::text_set_cursor_pos(2, 6);
+    bios::text_puts("3: disable text");
+    bios::text_set_cursor_pos(2, 7);
+    bios::text_puts("4: disable high sprites");
+    bios::text_set_cursor_pos(2, 8);
+    bios::text_puts("ESC: quit");
 
     // Overlapping Layer 3 sample banner across central bitmap & sprites
-    bsys::text_set_cursor_pos(25, 34);
-    bsys::text_puts("=== LAYER 3: TEXT OVERLAY ===");
+    bios::text_set_cursor_pos(25, 34);
+    bios::text_puts("=== LAYER 3: TEXT OVERLAY ===");
 
     // Enable blinking hardware cursor at (2, 10) (30 frames = 0.5 s half-period)
-    bsys::text_set_cursor_pos(2, 10);
-    bsys::text_set_cursor_state(1, 30);
+    bios::text_set_cursor_pos(2, 10);
+    bios::text_set_cursor_state(1, 30);
   }
 
   // ------------------------------------------------------------------------
   // draw_tag(row, disabled): Helper to print [ON ] / [OFF] at col 27.
   // ------------------------------------------------------------------------
   @fn draw_tag(row: u32, disabled: u32) {
-    bsys::text_set_cursor_pos(27, row);
+    bios::text_set_cursor_pos(27, row);
     if disabled != 0 {
-      bsys::text_puts("[OFF]");
+      bios::text_puts("[OFF]");
     } else {
-      bsys::text_puts("[ON ]");
+      bios::text_puts("[ON ]");
     }
   }
 
@@ -133,7 +132,7 @@ main @at ? @align 4 {
     draw_tag(5, flags & dev::VIDEO_CTRL_DISABLE_SPRITES_BEHIND_BIT);
     draw_tag(6, flags & dev::VIDEO_CTRL_DISABLE_TEXT_BIT);
     draw_tag(7, flags & dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT);
-    bsys::text_set_cursor_pos(2, 10);
+    bios::text_set_cursor_pos(2, 10);
   }
 
   // ------------------------------------------------------------------------
@@ -150,7 +149,7 @@ main @at ? @align 4 {
     update_status_tags(flags);
 
     loop {
-      let ev: u32 = bsys::keyboard_read();
+      let ev: u32 = bios::keyboard_read();
       if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
         continue;
       }
@@ -164,7 +163,7 @@ main @at ? @align 4 {
       } else if code == key::KEY_4 {
         flags ^= dev::VIDEO_CTRL_DISABLE_SPRITES_FRONT_BIT;
       } else if code == key::KEY_ESC {
-        bsys::sys_reboot();
+        bios::sys_reboot();
       } else {
         continue;
       }
@@ -220,7 +219,7 @@ main @at ? @align 4 {
 memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
   app {
     @place main
-    @place bsys::code
+    @place bios::syscalls
     @align 4
   }
   stack @at ..bios::memmap::user_ram::end {}

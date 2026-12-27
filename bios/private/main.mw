@@ -24,7 +24,6 @@
 // ============================================================================
 
 bios       @import "//lib/bios/bios.mw"
-bsys       @import "//lib/bios/bios_syscalls.mw"
 dev        @import "//lib/bios/devices.mw"
 keys       @import "//lib/bios/keycodes.mw"
 tune       @import "./startup_tune.mw"
@@ -65,15 +64,15 @@ code @at ? @align 4 {
     //    5 px white border, record start time, play startup tune, and overlap
     //    SD probing/auto-boot with the minimum DVI lock-on hold time
     //    (SPLASH_TIME_MINIMUM_US).
-    bsys::text_set_cursor_state(0, 0);
-    bsys::text_set_attr(TEXT_ATTR_NORMAL);
-    bsys::text_clear();
+    bios::text_set_cursor_state(0, 0);
+    bios::text_set_attr(TEXT_ATTR_NORMAL);
+    bios::text_clear();
 
     boot_draw_boot_bg();
     boot_draw_version();
 
     // Record splash start timestamp before tune & SD probing
-    let splash_start: u32 = bsys::time_us();
+    let splash_start: u32 = bios::time_us();
     tune::play_startup_tune();
 
     // 2. Startup SD probing & automatic boot attempt.
@@ -91,28 +90,28 @@ code @at ? @align 4 {
       if need_redraw_bg {
         // Redraw 640x480 boot menu background + white border and BIOS version
         // when returning from a menu action (selecting an item clears the screen).
-        bsys::text_set_cursor_state(0, 0);
-        bsys::text_set_attr(TEXT_ATTR_NORMAL);
-        bsys::text_clear();
+        bios::text_set_cursor_state(0, 0);
+        bios::text_set_attr(TEXT_ATTR_NORMAL);
+        bios::text_clear();
         boot_draw_boot_bg();
         boot_draw_version();
       }
       need_redraw_bg = true;
 
       // Flush any buffered keystrokes before entering interactive menu
-      bsys::keyboard_flush();
+      bios::keyboard_flush();
 
       // Default selection to item 0 ("Boot from disk") and draw all items
       let sel: u32 = 0;
       boot_menu_draw_items(sel);
 
       // Draw navigation hint at (BOOT_MENU_ITEM_COL, BOOT_MENU_HINT_ROW)
-      bsys::text_set_cursor_pos(BOOT_MENU_ITEM_COL, BOOT_MENU_HINT_ROW);
+      bios::text_set_cursor_pos(BOOT_MENU_ITEM_COL, BOOT_MENU_HINT_ROW);
       boot_text_puts("Up/Down: Menu   Enter: Select");
 
       loop {
         // Block for next keyboard event
-        let ev: u32 = bsys::keyboard_read();
+        let ev: u32 = bios::keyboard_read();
         // Ignore key-up and typematic repeat events
         if (ev & KEY_EVENT_DOWN_BIT) == 0 {
           continue;
@@ -177,31 +176,31 @@ code @at ? @align 4 {
     while i < BOOT_MENU_ITEM_COUNT {
       // Choose TEXT_ATTR_REVERSE if i == sel, else TEXT_ATTR_NORMAL
       if i == sel {
-        bsys::text_set_attr(TEXT_ATTR_REVERSE);
+        bios::text_set_attr(TEXT_ATTR_REVERSE);
       } else {
-        bsys::text_set_attr(TEXT_ATTR_NORMAL);
+        bios::text_set_attr(TEXT_ATTR_NORMAL);
       }
       // Position cursor 1 column left of item text on row (ITEM_ROW + i)
-      bsys::text_set_cursor_pos(BOOT_MENU_ITEM_COL - 1, BOOT_MENU_ITEM_ROW + i);
+      bios::text_set_cursor_pos(BOOT_MENU_ITEM_COL - 1, BOOT_MENU_ITEM_ROW + i);
       // Leading space (left margin of highlight bar)
-      bsys::text_putc(' ');
+      bios::text_putc(' ');
 
       let s: *u8 = boot_menu_item_label(i);
       let col: u32 = 1;
       while *s != 0 {
-        bsys::text_putc(zext(u32, *s));
+        bios::text_putc(zext(u32, *s));
         s = s + 1;
         col = col + 1;
       }
       // Right-pad with spaces up to BOOT_MENU_HILITE_WIDTH columns
       while col < BOOT_MENU_HILITE_WIDTH {
-        bsys::text_putc(' ');
+        bios::text_putc(' ');
         col = col + 1;
       }
       i = i + 1;
     }
     // Restore normal text attribute
-    bsys::text_set_attr(TEXT_ATTR_NORMAL);
+    bios::text_set_attr(TEXT_ATTR_NORMAL);
   }
 
   // ------------------------------------------------------------------------
@@ -212,7 +211,7 @@ code @at ? @align 4 {
   @fn boot_text_puts(s: *u8) {
     let p: *u8 = s;
     while *p != 0 {
-      bsys::text_putc(zext(u32, *p));
+      bios::text_putc(zext(u32, *p));
       p = p + 1;
     }
   }
@@ -226,15 +225,15 @@ code @at ? @align 4 {
     let val: u32 = val_in;
     let printed: bool = false;
     if val >= 100 {
-      bsys::text_putc((val / 100) + '0');
+      bios::text_putc((val / 100) + '0');
       val = val % 100;
       printed = true;
     }
     if printed || val >= 10 {
-      bsys::text_putc((val / 10) + '0');
+      bios::text_putc((val / 10) + '0');
       val = val % 10;
     }
-    bsys::text_putc(val + '0');
+    bios::text_putc(val + '0');
   }
 
   // ------------------------------------------------------------------------
@@ -309,8 +308,8 @@ code @at ? @align 4 {
   //   cursor to 0,0), and zero-fills VIDEO_FRAMEBUF_BASE.
   // ------------------------------------------------------------------------
   @fn boot_clear_screen() {
-    bsys::text_set_attr(TEXT_ATTR_NORMAL);
-    bsys::text_clear();
+    bios::text_set_attr(TEXT_ATTR_NORMAL);
+    bios::text_clear();
     boot_clear_framebuf();
   }
 
@@ -320,15 +319,15 @@ code @at ? @align 4 {
   //   BOOT_MENU_VER_ROW) in normal polarity.
   // ------------------------------------------------------------------------
   @fn boot_draw_version() {
-    bsys::text_set_attr(TEXT_ATTR_NORMAL);
-    bsys::text_set_cursor_pos(BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW);
+    bios::text_set_attr(TEXT_ATTR_NORMAL);
+    bios::text_set_cursor_pos(BOOT_MENU_VER_COL, BOOT_MENU_VER_ROW);
     boot_text_puts("BIOS v");
 
-    let ver: u32 = bsys::sys_version();     // (maj << 16) | (min << 8) | pat
+    let ver: u32 = bios::sys_version();     // (maj << 16) | (min << 8) | pat
     boot_text_print_u8_dec((ver >> 16) & 0xFF);
-    bsys::text_putc('.');
+    bios::text_putc('.');
     boot_text_print_u8_dec((ver >> 8) & 0xFF);
-    bsys::text_putc('.');
+    bios::text_putc('.');
     boot_text_print_u8_dec(ver & 0xFF);
   }
 
@@ -338,11 +337,11 @@ code @at ? @align 4 {
   //   BOOT_SPLASH_MSG_COL..77) with spaces without disturbing the BIOS version.
   // ------------------------------------------------------------------------
   @fn boot_clear_splash_row() {
-    bsys::text_set_attr(TEXT_ATTR_NORMAL);
-    bsys::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
+    bios::text_set_attr(TEXT_ATTR_NORMAL);
+    bios::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
     let i: u32 = 0;
     while i < BOOT_SPLASH_MSG_CLEAR_COLS {
-      bsys::text_putc(' ');
+      bios::text_putc(' ');
       i = i + 1;
     }
   }
@@ -355,7 +354,7 @@ code @at ? @align 4 {
   // ------------------------------------------------------------------------
   @fn boot_splash_print_msg(msg: *u8) {
     boot_clear_splash_row();
-    bsys::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
+    bios::text_set_cursor_pos(BOOT_SPLASH_MSG_COL, BOOT_SPLASH_MSG_ROW);
     boot_text_puts(msg);
   }
 
@@ -365,7 +364,7 @@ code @at ? @align 4 {
   //   since start_us (unsigned wrap-safe 32-bit subtraction).
   // ------------------------------------------------------------------------
   @fn boot_splash_wait_min(start_us: u32) {
-    while (bsys::time_us() - start_us) < SPLASH_TIME_MINIMUM_US {
+    while (bios::time_us() - start_us) < SPLASH_TIME_MINIMUM_US {
     }
   }
 
@@ -382,7 +381,7 @@ code @at ? @align 4 {
     loop {
       // Drain any queued keyboard events, checking for KEY_F1 key-down
       loop {
-        let ev_i: i32 = bsys::keyboard_try_read();
+        let ev_i: i32 = bios::keyboard_try_read();
         if ev_i < 0 {
           break;                      // ERR_EMPTY -> check elapsed time
         }
@@ -399,7 +398,7 @@ code @at ? @align 4 {
           boot_splash_print_msg(f1_msg);
         }
       }
-      if (bsys::time_us() - start_us) >= SPLASH_TIME_MINIMUM_US {
+      if (bios::time_us() - start_us) >= SPLASH_TIME_MINIMUM_US {
         return f1_seen;
       }
     }

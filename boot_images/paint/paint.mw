@@ -6,14 +6,13 @@
 // ============================================================================
 
 bios  @import "bios/bios.mw"
-bsys  @import "bios/bios_syscalls.mw"
 oa32  @import "bios/oa32.mw"
 paint @import "./paint_core.mw"
 
 main @at ? @align 4 {
   @fn _start() {
     paint::paint_run();
-    bsys::sys_reboot();
+    bios::sys_reboot();
   }
 }
 
@@ -21,7 +20,7 @@ memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
   app {
     @place main
     @place paint::code
-    @place bsys::code
+    @place bios::syscalls
     @align 4
   }
   stack @at ..bios::memmap::user_ram::end {}

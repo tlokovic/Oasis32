@@ -16,7 +16,6 @@
 // ============================================================================
 
 bios @import "bios/bios.mw"
-bsys @import "bios/bios_syscalls.mw"
 dev  @import "bios/devices.mw"
 key  @import "bios/keycodes.mw"
 oa32 @import "bios/oa32.mw"
@@ -78,13 +77,13 @@ main @at ? @align 4 {
   // Serial Console Formatting Helpers
   // ------------------------------------------------------------------------
   @fn demo_putc(ch: u32) {
-    bsys::serial_write(ch);
+    bios::serial_write(ch);
   }
 
   @fn demo_puts(s: *u8) {
     let p: *u8 = s;
     while *p != 0 {
-      bsys::serial_write(zext(u32, *p));
+      bios::serial_write(zext(u32, *p));
       p += 1;
     }
   }
@@ -329,29 +328,29 @@ main @at ? @align 4 {
     let mods: u32 = (ev >> dev::KEY_EVENT_MOD_SHIFT) & 0xFF;
 
     if code == key::KEY_ESC {
-      bsys::sys_reboot();
+      bios::sys_reboot();
     } else if code == key::KEY_ENTER || code == key::KEY_KP_ENTER {
-      bsys::text_putc('\n');
+      bios::text_putc('\n');
     } else if code == key::KEY_BACKSPACE {
-      bsys::text_putc('\b');
+      bios::text_putc('\b');
     } else if code == key::KEY_RIGHT {
       let col: u32 = 0;
       let row: u32 = 0;
-      bsys::text_get_cursor_pos(&col, &row);
+      bios::text_get_cursor_pos(&col, &row);
       col += 1;
       if col >= dev::VIDEO_TEXT_COLS {
         col = 0;
         row += 1;
         if row >= dev::VIDEO_TEXT_ROWS {
-          bsys::text_scroll_up(1);
+          bios::text_scroll_up(1);
           row = dev::VIDEO_TEXT_ROWS - 1;
         }
       }
-      bsys::text_set_cursor_pos(col, row);
+      bios::text_set_cursor_pos(col, row);
     } else if code == key::KEY_LEFT {
       let col: u32 = 0;
       let row: u32 = 0;
-      bsys::text_get_cursor_pos(&col, &row);
+      bios::text_get_cursor_pos(&col, &row);
       if col > 0 {
         col -= 1;
       } else {
@@ -359,41 +358,41 @@ main @at ? @align 4 {
         if row > 0 {
           row -= 1;
         } else {
-          bsys::text_scroll_down(1);
+          bios::text_scroll_down(1);
           row = 0;
         }
       }
-      bsys::text_set_cursor_pos(col, row);
+      bios::text_set_cursor_pos(col, row);
     } else if code == key::KEY_DOWN {
       let col: u32 = 0;
       let row: u32 = 0;
-      bsys::text_get_cursor_pos(&col, &row);
+      bios::text_get_cursor_pos(&col, &row);
       row += 1;
       if row >= dev::VIDEO_TEXT_ROWS {
-        bsys::text_scroll_up(1);
+        bios::text_scroll_up(1);
         row = dev::VIDEO_TEXT_ROWS - 1;
       }
-      bsys::text_set_cursor_pos(col, row);
+      bios::text_set_cursor_pos(col, row);
     } else if code == key::KEY_UP {
       let col: u32 = 0;
       let row: u32 = 0;
-      bsys::text_get_cursor_pos(&col, &row);
+      bios::text_get_cursor_pos(&col, &row);
       if row > 0 {
         row -= 1;
       } else {
-        bsys::text_scroll_down(1);
+        bios::text_scroll_down(1);
         row = 0;
       }
-      bsys::text_set_cursor_pos(col, row);
+      bios::text_set_cursor_pos(col, row);
     } else {
-      let ch: i32 = bsys::keyboard_keycode_to_ascii(code, mods);
+      let ch: i32 = bios::keyboard_keycode_to_ascii(code, mods);
       if ch > 0 {
-        bsys::text_putc(bitcast(u32, ch));
+        bios::text_putc(bitcast(u32, ch));
       }
     }
   }
 
-  @fn demo_log_mouse_pos(pos: *bsys::MousePos) {
+  @fn demo_log_mouse_pos(pos: *bios::MousePos) {
     demo_puts("[MOUSE] pos=(");
     demo_print_i32_dec(pos.x);
     demo_putc(',');
@@ -429,7 +428,7 @@ main @at ? @align 4 {
   // SD Card Hot-Plug Detection & Rotating 512-B Read/Write/Verify
   // ------------------------------------------------------------------------
   @fn demo_sd_poll(sd: *SdState, now_us: u32) {
-    let st: u32 = bsys::disk_status();
+    let st: u32 = bios::disk_status();
     if (st & dev::DISK_STATUS_PRESENT) == 0 {
       if sd.present != 0 {
         sd.present = 0;
@@ -444,18 +443,18 @@ main @at ? @align 4 {
       sd.present = 1;
       sd.ready = 0;
       demo_puts("[SD] Card detected, initializing...\r\n");
-      if bsys::disk_init() < 0 {
+      if bios::disk_init() < 0 {
         demo_puts("[SD] Init FAILED\r\n");
         return;
       }
       sd.ready = 1;
       sd.lba = DEMO_SD_LBA_BASE;
       sd.iter = 0;
-      sd.next_us = bsys::time_us() + DEMO_SD_INTERVAL_US;
+      sd.next_us = bios::time_us() + DEMO_SD_INTERVAL_US;
 
       demo_puts("[SD] Ready: ");
       let sectors: u32 = 0;
-      if bsys::disk_capacity(&sectors) >= 0 {
+      if bios::disk_capacity(&sectors) >= 0 {
         demo_print_u32_dec(sectors);
         demo_puts(" blocks (");
         demo_print_u32_dec(sectors >> 11);
@@ -466,7 +465,7 @@ main @at ? @align 4 {
 
       // Probe LBA 0 for our embedded "OA32HWDEMO01" signature at +0x24
       sd.writable = 0;
-      if bsys::disk_read(0, &sd.rd_buf[0]) >= 0 {
+      if bios::disk_read(0, &sd.rd_buf[0]) >= 0 {
         let magic: *u8 = bitcast(*u8, demo_disk_magic);
         let matched: bool = true;
         for let i: u32 = 0; i < DEMO_MAGIC_LEN; i += 1 {
@@ -501,12 +500,12 @@ main @at ? @align 4 {
         sd.wr_buf[i] = trunc(u8, i ^ key_xor);
       }
 
-      let t_start: u32 = bsys::time_us();
-      if bsys::disk_write(lba, &sd.wr_buf[0]) < 0 {
+      let t_start: u32 = bios::time_us();
+      if bios::disk_write(lba, &sd.wr_buf[0]) < 0 {
         demo_puts("[SD] WRITE FAIL\r\n");
       } else {
-        let write_ms: u32 = (bsys::time_us() - t_start) / 1000;
-        if bsys::disk_read(lba, &sd.rd_buf[0]) < 0 {
+        let write_ms: u32 = (bios::time_us() - t_start) / 1000;
+        if bios::disk_read(lba, &sd.rd_buf[0]) < 0 {
           demo_puts("[SD] READ FAIL\r\n");
         } else {
           let pass: bool = true;
@@ -530,7 +529,7 @@ main @at ? @align 4 {
         }
       }
     } else {
-      if bsys::disk_read(lba, &sd.rd_buf[0]) < 0 {
+      if bios::disk_read(lba, &sd.rd_buf[0]) < 0 {
         demo_puts("[SD] READ FAIL\r\n");
       } else {
         demo_puts("[SD] RO LBA=");
@@ -547,7 +546,7 @@ main @at ? @align 4 {
     }
     sd.lba = lba;
     sd.iter = iter + 1;
-    sd.next_us = bsys::time_us() + DEMO_SD_INTERVAL_US;
+    sd.next_us = bios::time_us() + DEMO_SD_INTERVAL_US;
   }
 
   // ------------------------------------------------------------------------
@@ -556,7 +555,7 @@ main @at ? @align 4 {
   @fn hardware_demo_main() {
     // 1. Print startup splash with live BIOS_SYS_VERSION (vMAJ.MIN.PAT)
     demo_puts("\r\n========================================\r\n  Oasis32 System ROM (BIOS) v");
-    let ver: u32 = bsys::sys_version();
+    let ver: u32 = bios::sys_version();
     demo_print_u8_dec((ver >> 16) & 0xFF);
     demo_putc('.');
     demo_print_u8_dec((ver >> 8) & 0xFF);
@@ -598,8 +597,8 @@ main @at ? @align 4 {
     demo_text_write(text_col, text_row, "Oasis32");
 
     // Enable blinking hardware cursor at (0, 0), 30-frame half-period
-    bsys::text_set_cursor_pos(0, 0);
-    bsys::text_set_cursor_state(1, 30);
+    bios::text_set_cursor_pos(0, 0);
+    bios::text_set_cursor_state(1, 30);
 
     // Initialize 16x16 'R' pattern and 16 harmonic bouncing sprites
     let spr_dy: [i8; DEMO_SPR_COUNT];
@@ -607,10 +606,10 @@ main @at ? @align 4 {
     let spr_flip: u32 = 0;
 
     // 4. Snapshot initial timestamp and arm timers
-    let now: u32 = bsys::time_us();
+    let now: u32 = bios::time_us();
 
     let active_led: u32 = dev::LED_RED;
-    bsys::led_write(active_led, 1);
+    bios::led_write(active_led, 1);
     let next_led_us: u32 = now + DEMO_LED_INTERVAL_US;
 
     // Match legacy hardware_demo.S: silent at t=0, then 100 ms @ 1 kHz every 10 s
@@ -634,7 +633,7 @@ main @at ? @align 4 {
     // 5. Main cooperative loop
     loop {
       // 5a. Non-blocking serial echo
-      let rx: i32 = bsys::serial_try_read();
+      let rx: i32 = bios::serial_try_read();
       if rx >= 0 {
         let b: u32 = bitcast(u32, rx);
         demo_puts("Serial character received: dec=");
@@ -648,7 +647,7 @@ main @at ? @align 4 {
 
       // 5b. Non-blocking keyboard & mouse polling
       loop {
-        let kev: i32 = bsys::keyboard_try_read();
+        let kev: i32 = bios::keyboard_try_read();
         if kev < 0 {
           break;
         }
@@ -657,15 +656,15 @@ main @at ? @align 4 {
         demo_handle_kbd_text(ukev);
       }
 
-      let mpos: bsys::MousePos;
-      while bsys::mouse_pos_try_read(&mpos) >= 0 {
+      let mpos: bios::MousePos;
+      while bios::mouse_pos_try_read(&mpos) >= 0 {
         demo_log_mouse_pos(&mpos);
       }
 
       let mbx: i32 = 0;
       let mby: i32 = 0;
       loop {
-        let mbev: i32 = bsys::mouse_button_try_read_xy(&mbx, &mby);
+        let mbev: i32 = bios::mouse_button_try_read_xy(&mbx, &mby);
         if mbev < 0 {
           break;
         }
@@ -673,16 +672,16 @@ main @at ? @align 4 {
       }
 
       // Snapshot timestamp once per iteration
-      now = bsys::time_us();
+      now = bios::time_us();
 
       // 5c. 1-second LED cycle + sprite flip cycle
       if bitcast(i32, now - next_led_us) >= 0 {
-        bsys::led_write(active_led, 0);
+        bios::led_write(active_led, 0);
         active_led += 1;
         if active_led >= dev::LED_COUNT {
           active_led = dev::LED_RED;
         }
-        bsys::led_write(active_led, 1);
+        bios::led_write(active_led, 1);
 
         spr_flip = (spr_flip + 1) & 3;
         demo_sprites_set_flip(spr_flip);
@@ -693,12 +692,12 @@ main @at ? @align 4 {
       // 5d. Piezo 100 ms @ 1 kHz every 10 s
       if piezo_active != 0 {
         if bitcast(i32, now - piezo_stop_us) >= 0 {
-          bsys::audio_tone(dev::AUDIO_FREQ_OFF);
+          bios::audio_tone(dev::AUDIO_FREQ_OFF);
           piezo_active = 0;
         }
       } else {
         if bitcast(i32, now - next_piezo_us) >= 0 {
-          bsys::audio_tone(DEMO_PIEZO_FREQ_HZ);
+          bios::audio_tone(DEMO_PIEZO_FREQ_HZ);
           piezo_active = 1;
           piezo_stop_us = now + DEMO_PIEZO_DURATION_US;
           next_piezo_us += DEMO_PIEZO_PERIOD_US;
@@ -828,7 +827,7 @@ main @at ? @align 4 {
 memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
   app {
     @place main
-    @place bsys::code
+    @place bios::syscalls
     @align 4
   }
   stack @at ..bios::memmap::user_ram::end {}

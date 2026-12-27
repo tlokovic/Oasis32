@@ -77,9 +77,9 @@ Follow-up cleanups building on `FILE_MANAGEMENT` and the Midway-idiomatic reposi
   - Add a DOS-runnable `unit_tests.oex` linking the hardware-free Tier-1 `*_test.mw` suites with `test_sink_dos.mw` (runnable directly under Oasis32 DOS without rebooting into `test_suite.obt`).
   - Teach `tools/run_cq.py` to execute `.oex` commands by loading the `OAEX` payload in `midway/python/rv32_sim.py` and handling `dos::CONSOLE_PUTS` (`0x0110`) `ecall` for stdout while continuing to trap on all other `ecall`s/MMIO to preserve Tier-1 purity.
   - Check in a live `//test_unit.cq` (`mwc` + run `//build/.../unit_tests.oex`) and wire `python tools/run_cq.py test_unit.cq` into `tools/run_all_tests.py`.
-- [ ] **Optional BIOS/DOS Midway module consolidations:**
-  - Evaluate merging `bios_syscalls.mw` into `lib/bios/bios.mw` and `dos_syscalls.mw` into `lib/dos/dos.mw`.
-  - Absorb `bios_flash.mw` into `bios/private/bios_main.mw`, dissolve `bios_config.mw` into `clocks.mw`, and convert `bios_ram.mw` to typed driver `@static`s.
+- [x] **Optional BIOS/DOS Midway module consolidations:**
+  - Merged `bios_syscalls.mw` into `lib/bios/bios.mw` and `dos_syscalls.mw` into `lib/dos/dos.mw` (updating all call sites and `cmake/midway.cmake`).
+  - Evaluated `bios_flash.mw`, `bios_config.mw`, and `bios_ram.mw`: kept `bios_flash.mw` and `bios_config.mw` as-is (clean shared-constants boundaries); `bios_ram.mw` already uses typed driver `@static`s.
 - [ ] **Replace `picotool` with a pure-Python `.bin` → `.uf2` converter (`cmake/bin_to_uf2.py` or Midway UF2 output):**
   - Eliminates the last Pico SDK binary dependency for Midway builds (`bios.uf2`).
   - Spec (`rp2350-datasheet.pdf` §5.5.2–§5.5.3, Table 469, pp. 365–366; Appendix D.2.1 RP2350-E10, pp. 1351–1352; standard Microsoft 512-byte UF2 block layout):
@@ -460,8 +460,8 @@ When working on RAM/code-size changes, be sure to use the build-time size report
 - [ ] **Move `format`, `reinstall` (and optionally `unformat`) out of resident DOS into the install partition (~4,400–5,600 B reclaimable)**
   - Run them directly from the LBA 128 install volume (paired with a disk-swap pause convention for formatting/cloning other SD cards).
   - Moving `format` + `reinstall` reclaims ~3,440 B of `cmd.mw` code/strings plus ~972 B of `oafs::code` (`oafs_disk_format`, `oafs_disk_get_info`, `oafs_dir_read`, `oafs_file_open_lba` -> `oafs::extra`) = **~4,400 B**; also moving `unformat` reclaims another **~1,100–1,200 B**.
-- [ ] **Split `bios/public/bios_syscalls.mw` into per-subsystem scopes (~400 B reclaimable)**
-  - `bsys::code` is 528 B (40 wrappers), of which resident DOS calls 12 (~100 B).
+- [ ] **Split `lib/bios/bios.mw::syscalls` into per-subsystem scopes (~400 B reclaimable)**
+  - `bios::syscalls` is 528 B (40 wrappers), of which resident DOS calls 12 (~100 B).
 - [ ] **Revisit DOS history buffer (`dos_hist_buf`: 2,048 B = 16 × 128 B)**
   - Reducing to 8 entries saves 1,024 B.
 

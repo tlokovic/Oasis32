@@ -12,16 +12,15 @@
 // ============================================================================
 
 dos  @import "//lib/dos/dos.mw"
-dsys @import "//lib/dos/dos_syscalls.mw"
 oaex @import "//lib/dos/oaex.mw"
 
 main @at ? @align 4 {
   @fn entry(argc: u32, argv: **u8) -> i32 {
     if argc != 1 {
-      dsys::console_puts("Usage: cls\n");
+      dos::console_puts("Usage: cls\n");
       return 1;
     }
-    dsys::console_clear();
+    dos::console_clear();
     return 0;
   }
 }
@@ -29,7 +28,7 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place dsys::code
+    @place dos::code
     @align 4
   }
   stack @at ..dos::memmap::tpa::end {}

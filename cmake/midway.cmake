@@ -40,12 +40,10 @@ endif()
 
 set(_OASIS32_MW_ABI_FILES
     "${OASIS32_ROOT}/lib/bios/bios.mw"
-    "${OASIS32_ROOT}/lib/bios/bios_syscalls.mw"
     "${OASIS32_ROOT}/lib/bios/devices.mw"
     "${OASIS32_ROOT}/lib/bios/keycodes.mw"
     "${OASIS32_ROOT}/lib/bios/oa32.mw"
     "${OASIS32_ROOT}/lib/dos/dos.mw"
-    "${OASIS32_ROOT}/lib/dos/dos_syscalls.mw"
     "${OASIS32_ROOT}/lib/dos/dos_util.mw"
     "${OASIS32_ROOT}/lib/dos/oaex.mw"
 )

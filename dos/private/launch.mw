@@ -28,7 +28,6 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 dev  @import "//lib/bios/devices.mw"
 dos  @import "//lib/dos/dos.mw"
 oa32 @import "//lib/bios/oa32.mw"

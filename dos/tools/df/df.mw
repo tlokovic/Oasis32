@@ -11,7 +11,6 @@
 // ============================================================================
 
 dos        @import "//lib/dos/dos.mw"
-dsys       @import "//lib/dos/dos_syscalls.mw"
 oaex       @import "//lib/dos/oaex.mw"
 oafs       @import "//lib/oafs.mw"
 path       @import "//lib/path.mw"
@@ -22,16 +21,16 @@ du         @import "//lib/dos/dos_util.mw"
 main @at ? @align 4 {
   // Prints `<label><blocks> blocks (<blocks/2> KB)\n`.
   @fn print_stat_row(label: *u8, blocks: u32) {
-    dsys::console_puts(label);
+    dos::console_puts(label);
     du::dos_util_print_u32(blocks, du::dos_util_console_puts);
-    dsys::console_puts(" blocks (");
+    dos::console_puts(" blocks (");
     du::dos_util_print_u32(blocks >> 1, du::dos_util_console_puts);
-    dsys::console_puts(" KB)\n");
+    dos::console_puts(" KB)\n");
   }
 
   @fn entry(argc: u32, argv: **u8) -> i32 {
     if argc != 1 {
-      dsys::console_puts("Usage: df\n");
+      dos::console_puts("Usage: df\n");
       return 1;
     }
 
@@ -61,11 +60,11 @@ main @at ? @align 4 {
     let total_free: u32 = space.total_free;
 
     // Label line
-    dsys::console_puts("Volume label: ");
+    dos::console_puts("Volume label: ");
     if label_buf[0] != 0 {
-      dsys::console_puts(&label_buf[0]);
+      dos::console_puts(&label_buf[0]);
     } else {
-      dsys::console_puts("(none)");
+      dos::console_puts("(none)");
     }
     du::dos_util_putc('\n', du::dos_util_console_puts);
 
@@ -80,7 +79,7 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place dsys::code
+    @place dos::code
     @place str::code
     @place path::code
     @place glob_match::code

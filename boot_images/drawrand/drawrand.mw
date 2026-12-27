@@ -14,7 +14,6 @@
 // ============================================================================
 
 bios @import "bios/bios.mw"
-bsys @import "bios/bios_syscalls.mw"
 dev  @import "bios/devices.mw"
 key  @import "bios/keycodes.mw"
 oa32 @import "bios/oa32.mw"
@@ -48,7 +47,7 @@ main @at ? @align 4 {
 
   @fn poll_keys(vsync_on: *u32, slow_mode: *u32) {
     loop {
-      let ev: i32 = bsys::keyboard_try_read();
+      let ev: i32 = bios::keyboard_try_read();
       if ev < 0 {
         return;
       }
@@ -58,7 +57,7 @@ main @at ? @align 4 {
       }
       let code: u32 = uev & dev::KEY_EVENT_CODE_MASK;
       if code == key::KEY_ESC {
-        bsys::sys_reboot();
+        bios::sys_reboot();
       } else if code == key::KEY_V {
         *vsync_on ^= 1;
       } else if code == key::KEY_S {
@@ -75,14 +74,14 @@ main @at ? @align 4 {
       fb32[i] = 0;
     }
 
-    bsys::text_clear();
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_clear();
+    bios::text_set_cursor_state(0, 0);
 
     // 2. Print centered header (row 1) and footer (row 58)
-    bsys::text_set_cursor_pos(30, 1);
-    bsys::text_puts("Random drawing test");
-    bsys::text_set_cursor_pos(13, 58);
-    bsys::text_puts("ESC to quit, `v` to toggle VSYNC, `s` to toggle speed");
+    bios::text_set_cursor_pos(30, 1);
+    bios::text_puts("Random drawing test");
+    bios::text_set_cursor_pos(13, 58);
+    bios::text_puts("ESC to quit, `v` to toggle VSYNC, `s` to toggle speed");
 
     // 3. Initialize DrawCtx and seed PRNG from monotonic microsecond clock
     let ctx: draw::DrawCtx;
@@ -91,9 +90,9 @@ main @at ? @align 4 {
     ctx.blend = draw::DRAW_BLEND_OPAQUE;
 
     let rng: rand::RandState;
-    rand::seed(&rng, bsys::time_us());
+    rand::seed(&rng, bios::time_us());
 
-    bsys::keyboard_flush();
+    bios::keyboard_flush();
 
     let vsync_on: u32 = 1;
     let slow_mode: u32 = 0;
@@ -103,20 +102,20 @@ main @at ? @align 4 {
       poll_keys(&vsync_on, &slow_mode);
 
       if slow_mode != 0 {
-        let start_us: u32 = bsys::time_us();
+        let start_us: u32 = bios::time_us();
         loop {
           poll_keys(&vsync_on, &slow_mode);
           if slow_mode == 0 {
             break;
           }
-          if (bsys::time_us() - start_us) >= DRAWRAND_SLOW_DELAY_US {
+          if (bios::time_us() - start_us) >= DRAWRAND_SLOW_DELAY_US {
             break;
           }
         }
       }
 
       if vsync_on != 0 {
-        bsys::video_wait_vsync();
+        bios::video_wait_vsync();
       }
 
       let shape: i32 = rand::range(&rng, 0, 4);
@@ -176,7 +175,7 @@ main @at ? @align 4 {
 memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
   app {
     @place main
-    @place bsys::code
+    @place bios::syscalls
     @place draw::code
     @place rand::code
     @align 4

@@ -17,7 +17,6 @@
 
 bios @import "//lib/bios/bios.mw"
 dos  @import "//lib/dos/dos.mw"
-dsys @import "//lib/dos/dos_syscalls.mw"
 oaex @import "//lib/dos/oaex.mw"
 oafs @import "//lib/oafs.mw"
 str  @import "//lib/strings.mw"
@@ -143,21 +142,21 @@ main @at ? @align 4 {
     } else if argc == 2 {
       topic = argv[1];
     } else {
-      dsys::console_puts("Usage: help [topic]\n");
+      dos::console_puts("Usage: help [topic]\n");
       return 1;
     }
 
     let filename_buf: [u8; oafs::OAFS_NAME_BUF_SIZE];
     if help_build_filename(topic, &filename_buf[0], oafs::OAFS_NAME_BUF_SIZE) < 0 {
-      dsys::console_puts("Invalid help topic: ");
-      dsys::console_puts(topic);
-      dsys::console_puts("\nRun 'help' for the table of contents.\n");
+      dos::console_puts("Invalid help topic: ");
+      dos::console_puts(topic);
+      dos::console_puts("\nRun 'help' for the table of contents.\n");
       return 1;
     }
 
     let disk: oafs::OafsDisk;
     if oafs::oafs_disk_open(&disk, dos::USER_FS_SUPER_LBA) < 0 {
-      dsys::console_puts("Disk I/O error.\n");
+      dos::console_puts("Disk I/O error.\n");
       return 1;
     }
 
@@ -165,7 +164,7 @@ main @at ? @align 4 {
     let ed_pfx: *u8 = null;
     let found: i32 = help_try_open_in(&disk, "dos", &filename_buf[0]);
     if found < 0 {
-      dsys::console_puts("Disk I/O error.\n");
+      dos::console_puts("Disk I/O error.\n");
       return 1;
     }
     if found != 0 {
@@ -173,16 +172,16 @@ main @at ? @align 4 {
     } else {
       found = help_try_open_in(&disk, "lib", &filename_buf[0]);
       if found < 0 {
-        dsys::console_puts("Disk I/O error.\n");
+        dos::console_puts("Disk I/O error.\n");
         return 1;
       }
       if found == 0 {
         if topic == null {
-          dsys::console_puts("Helpfiles not installed. Run 'reinstall' first.\n");
+          dos::console_puts("Helpfiles not installed. Run 'reinstall' first.\n");
         } else {
-          dsys::console_puts("Help topic not found: ");
-          dsys::console_puts(topic);
-          dsys::console_puts("\nRun 'help' for the table of contents.\n");
+          dos::console_puts("Help topic not found: ");
+          dos::console_puts(topic);
+          dos::console_puts("\nRun 'help' for the table of contents.\n");
         }
         return 1;
       }
@@ -212,7 +211,7 @@ main @at ? @align 4 {
     pos += 1;
 
     if du::dos_cmdq_prepend(&disk, &cmd_buf[0], pos) < 0 {
-      dsys::console_puts("Disk I/O error.\n");
+      dos::console_puts("Disk I/O error.\n");
       return 1;
     }
     return 0;
@@ -222,7 +221,7 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place dsys::code
+    @place dos::code
     @place str::code
     @place oafs::code
     @place du::cmdq

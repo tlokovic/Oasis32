@@ -17,7 +17,6 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 dev  @import "//lib/bios/devices.mw"
 dos  @import "//lib/dos/dos.mw"
 kc   @import "//lib/bios/keycodes.mw"
@@ -111,14 +110,14 @@ code @at ? @align 4 {
   @fn dos_disk_mount_now() -> i32 {
     dos_cwd_reset_root();
 
-    let st: u32 = bsys::disk_status();
+    let st: u32 = bios::disk_status();
     if (st & dev::DISK_STATUS_PRESENT) == 0 {
       dos_disk_set_state(defs::DOS_DISK_NONE);
       return bios::ERR_NO_DEVICE;
     }
 
     if (st & dev::DISK_STATUS_READY) == 0 {
-      let rc: i32 = bsys::disk_init();
+      let rc: i32 = bios::disk_init();
       if rc < 0 {
         dos_disk_set_state(defs::DOS_DISK_ERROR);
         return rc;
@@ -154,7 +153,7 @@ code @at ? @align 4 {
   //   the non-blocking BIOS_DISK_STATUS hardware removal latch.
   // ========================================================================
   @fn dos_disk_poll() {
-    let st: u32 = bsys::disk_status();
+    let st: u32 = bios::disk_status();
     let present: u32 = st & dev::DISK_STATUS_PRESENT;
     let ready:   u32 = st & dev::DISK_STATUS_READY;
     let state:   u32 = bss::dos_disk_state;
@@ -193,7 +192,7 @@ code @at ? @align 4 {
   //   unmounted/none, resets CWD to "/", and refreshes separator bar.
   // ========================================================================
   @fn dos_disk_check_removal_nonblocking() {
-    let st: u32 = bsys::disk_status();
+    let st: u32 = bios::disk_status();
     let present: u32 = st & dev::DISK_STATUS_PRESENT;
     let ready:   u32 = st & dev::DISK_STATUS_READY;
     let state:   u32 = bss::dos_disk_state;
@@ -396,7 +395,7 @@ code @at ? @align 4 {
     let saved_cwd: [u8; path::PATH_BUF_SIZE];
     str::str_copy(&saved_cwd[0], &bss::dos_cwd_buf[0], path::PATH_BUF_SIZE);
 
-    let st: u32 = bsys::disk_status();
+    let st: u32 = bios::disk_status();
     if (st & dev::DISK_STATUS_PRESENT) == 0 {
       dos_cwd_reset_root();
       dos_disk_set_state(defs::DOS_DISK_NONE);
@@ -406,7 +405,7 @@ code @at ? @align 4 {
     if (st & dev::DISK_STATUS_READY) == 0 {
       // Card was removed/re-inserted while exe ran -> drop saved CWD & init
       was_mounted = 0;
-      if bsys::disk_init() < 0 {
+      if bios::disk_init() < 0 {
         dos_cwd_reset_root();
         dos_disk_set_state(defs::DOS_DISK_ERROR);
         return;
@@ -478,7 +477,7 @@ code @at ? @align 4 {
   @fn dos_cmdq_check_esc() -> u32 {
     let saw_esc: u32 = 0;
     loop {
-      let ev: i32 = bsys::keyboard_try_read();
+      let ev: i32 = bios::keyboard_try_read();
       if ev < 0 {
         return saw_esc;
       }

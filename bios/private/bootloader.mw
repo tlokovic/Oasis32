@@ -23,7 +23,6 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 oa32 @import "//lib/bios/oa32.mw"
 dev  @import "//lib/bios/devices.mw"
 keys @import "//lib/bios/keycodes.mw"
@@ -80,14 +79,14 @@ code @at ? @align 4 {
   // ------------------------------------------------------------------------
   @fn boot_auto_sd(splash_start: u32) {
     // 1. Check SD card presence (GP6)
-    if (bsys::disk_status() & DISK_STATUS_PRESENT) == 0 {
+    if (bios::disk_status() & DISK_STATUS_PRESENT) == 0 {
       main::boot_splash_print_msg("No disk detected, going to boot menu...");
       main::boot_splash_wait_min(splash_start);
       return;
     }
 
     // 2. Initialize SD card over SPI0
-    let init_rc: i32 = bsys::disk_init();
+    let init_rc: i32 = bios::disk_init();
     if init_rc == ERR_NO_DEVICE {
       main::boot_splash_print_msg("No disk detected, going to boot menu...");
       main::boot_splash_wait_min(splash_start);
@@ -101,7 +100,7 @@ code @at ? @align 4 {
 
     // 3. Read LBA 0 into USER_RAM_BASE
     let ram_base: *u8 = u32_to_ptr(*u8, memmap::user_ram::start);
-    if bsys::disk_read(0, ram_base) < 0 {
+    if bios::disk_read(0, ram_base) < 0 {
       main::boot_splash_wait_min(splash_start);
       main::boot_clear_screen();
       boot_fatal_error("Disk read error.");
@@ -145,19 +144,19 @@ code @at ? @align 4 {
   // ------------------------------------------------------------------------
   @fn boot_from_sd() {
     // Hide cursor and show status
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_set_cursor_state(0, 0);
     boot_dual_puts("\n\n  Booting from disk...\n");
 
     // Ensure SD card is initialized
-    if (bsys::disk_status() & DISK_STATUS_READY) == 0 {
-      if bsys::disk_init() < 0 {
+    if (bios::disk_status() & DISK_STATUS_READY) == 0 {
+      if bios::disk_init() < 0 {
         boot_fatal_error("Disk initialization failed.");
       }
     }
 
     // Read LBA 0 into USER_RAM_BASE
     let ram_base: *u8 = u32_to_ptr(*u8, memmap::user_ram::start);
-    if bsys::disk_read(0, ram_base) < 0 {
+    if bios::disk_read(0, ram_base) < 0 {
       boot_fatal_error("Disk read error.");
     }
 
@@ -216,7 +215,7 @@ code @at ? @align 4 {
         if load_addr < (memmap::user_ram::start + DISK_SECTOR_SIZE) {
           let saved: [u8; 512];
           boot_memmove(ram_base, saved, DISK_SECTOR_SIZE);
-          if bsys::disk_read(lba, ram_base) < 0 {
+          if bios::disk_read(lba, ram_base) < 0 {
             if is_auto {
               main::boot_splash_wait_min(splash_start);
               main::boot_clear_screen();
@@ -226,7 +225,7 @@ code @at ? @align 4 {
           boot_memmove(ram_base, u32_to_ptr(*u8, dst_addr), rem);
           boot_memmove(saved, ram_base, DISK_SECTOR_SIZE);
         } else {
-          if bsys::disk_read(lba, ram_base) < 0 {
+          if bios::disk_read(lba, ram_base) < 0 {
             if is_auto {
               main::boot_splash_wait_min(splash_start);
               main::boot_clear_screen();
@@ -239,7 +238,7 @@ code @at ? @align 4 {
       }
 
       // [dst_addr, dst_addr + 512) fits within User SRAM: read directly into dst_addr
-      if bsys::disk_read(lba, u32_to_ptr(*u8, dst_addr)) < 0 {
+      if bios::disk_read(lba, u32_to_ptr(*u8, dst_addr)) < 0 {
         if is_auto {
           main::boot_splash_wait_min(splash_start);
           main::boot_clear_screen();
@@ -287,7 +286,7 @@ code @at ? @align 4 {
     let st: oaxf::BootOaxfState;
     let chunk: [u8; 512];
 
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_set_cursor_state(0, 0);
     // Print UART0 prompt and mirror status on DVI display
     boot_serial_puts("\nBoot from serial (OAXF): Transmit boot image now\n");
     boot_dvi_puts("\n\n  Boot from serial (OAXF): Transmit boot image now (or ESC to cancel)...\n");
@@ -411,7 +410,7 @@ code @at ? @align 4 {
     let st: oaxf::BootOaxfState;
     let chunk: [u8; 512];
 
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_set_cursor_state(0, 0);
     // Print UART0 prompt and mirror status on DVI display
     boot_serial_puts("\nWrite disk from serial (OAXF): Transmit boot image now\n");
     boot_dvi_puts("\n\n  Write disk from serial (OAXF): Transmit boot image (or ESC to cancel)...\n");
@@ -513,14 +512,14 @@ code @at ? @align 4 {
     boot_dvi_puts("  CRC-32 verified. Writing image to disk...\n");
 
     // Initialize SD card
-    if bsys::disk_init() < 0 {
+    if bios::disk_init() < 0 {
       oaxf::boot_oaxf_cancel();
       boot_fatal_error("Disk initialization failed.");
     }
 
     // Verify ceil(total_size / 512) <= sd_capacity (when reported non-zero)
     let cap_sectors: u32 = 0;
-    if bsys::disk_capacity(&cap_sectors) >= 0 && cap_sectors != 0 {
+    if bios::disk_capacity(&cap_sectors) >= 0 && cap_sectors != 0 {
       let need_sectors: u32 = ((total_size - 1) >> 9) + 1;
       if need_sectors > cap_sectors {
         oaxf::boot_oaxf_cancel();
@@ -532,7 +531,7 @@ code @at ? @align 4 {
     let full_sectors: u32 = resident_size >> 9;
     let lba: u32 = 0;
     while lba < full_sectors {
-      if bsys::disk_write(lba, ram_base + (lba << 9)) < 0 {
+      if bios::disk_write(lba, ram_base + (lba << 9)) < 0 {
         oaxf::boot_oaxf_cancel();
         boot_fatal_error("Disk write error.");
       }
@@ -573,7 +572,7 @@ code @at ? @align 4 {
 
       if accum_len >= DISK_SECTOR_SIZE {
         // Sector accumulator full: flush to lba and advance
-        if bsys::disk_write(lba, ram_base) < 0 {
+        if bios::disk_write(lba, ram_base) < 0 {
           oaxf::boot_oaxf_cancel();
           boot_fatal_error("Disk write error.");
         }
@@ -589,15 +588,15 @@ code @at ? @align 4 {
         ram_base[p] = 0;
         p = p + 1;
       }
-      if bsys::disk_write(lba, ram_base) < 0 {
+      if bios::disk_write(lba, ram_base) < 0 {
         boot_fatal_error("Disk write error.");
       }
     }
 
     boot_dual_puts("  Boot image written successfully to disk.  Returning to boot menu...\n");
     // Pause 1 second so the success message is visible before returning
-    let t0: u32 = bsys::time_us();
-    while (bsys::time_us() - t0) < 1000000 {
+    let t0: u32 = bios::time_us();
+    while (bios::time_us() - t0) < 1000000 {
     }
   }
 
@@ -645,7 +644,7 @@ code @at ? @align 4 {
     let total_bytes: u32 = hdr.payload_size + BOOT_HEADER_SIZE + DISK_SECTOR_SIZE - 1;
     let need_sectors: u32 = total_bytes >> 9;
     let cap_sectors: u32 = 0;
-    if bsys::disk_capacity(&cap_sectors) < 0 {
+    if bios::disk_capacity(&cap_sectors) < 0 {
       return 1;                           // Capacity unavailable -> reject
     }
     if cap_sectors != 0 && need_sectors > cap_sectors { // 0 = unknown CSD -> allow
@@ -705,7 +704,7 @@ code @at ? @align 4 {
   //   Discards any stale bytes sitting in the UART0 RX FIFO.
   // ------------------------------------------------------------------------
   @fn boot_serial_drain_rx() {
-    while bsys::serial_try_read() >= 0 {
+    while bios::serial_try_read() >= 0 {
     }
   }
 
@@ -716,14 +715,14 @@ code @at ? @align 4 {
   // ------------------------------------------------------------------------
   @fn boot_serial_wait_first_byte() -> i32 {
     loop {
-      let c: i32 = bsys::serial_try_read();
+      let c: i32 = bios::serial_try_read();
       if c >= 0 {
         if c == ASCII_ESC {
           return -1;
         }
         return c;                       // Got valid byte 0
       }
-      let ev_i: i32 = bsys::keyboard_try_read();
+      let ev_i: i32 = bios::keyboard_try_read();
       if ev_i >= 0 {
         // Only act on key-down events
         let ev: u32 = bitcast(u32, ev_i);
@@ -749,26 +748,26 @@ code @at ? @align 4 {
   // ------------------------------------------------------------------------
   @fn boot_handoff_and_jump(entry_addr: u32) {
     // 1. Silence piezo buzzer and turn off all 3 status LEDs
-    bsys::audio_tone(AUDIO_FREQ_OFF);
-    bsys::led_write(LED_RED, 0);
-    bsys::led_write(LED_GREEN, 0);
-    bsys::led_write(LED_BLUE, 0);
+    bios::audio_tone(AUDIO_FREQ_OFF);
+    bios::led_write(LED_RED, 0);
+    bios::led_write(LED_GREEN, 0);
+    bios::led_write(LED_BLUE, 0);
 
     // 2. Reset OS ecall handler hook
-    bsys::sys_set_os_ecall_handler(null);
+    bios::sys_set_os_ecall_handler(null);
 
     // 3. Flush keyboard & mouse queues, center mouse (320, 240), reset repeat
-    bsys::keyboard_flush();
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
-    bsys::mouse_set_pos(320, 240);
-    bsys::keyboard_set_repeat(500, 50);
+    bios::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
+    bios::mouse_set_pos(320, 240);
+    bios::keyboard_set_repeat(500, 50);
 
     // 4. Reset Video RAM: hide cursor, reset text attr, clear TEXT_BUF/ATTR,
     //    zero FRAMEBUF/CTRL/OAM/PAT, reload default CP437 font, enable LATCH_OAM
-    bsys::text_set_cursor_state(0, 0);
-    bsys::text_set_attr(TEXT_ATTR_NORMAL);
-    bsys::text_clear();
+    bios::text_set_cursor_state(0, 0);
+    bios::text_set_attr(TEXT_ATTR_NORMAL);
+    bios::text_clear();
 
     let fb_base: u32 = ptr_to_u32(memmap::vram::framebuf);
     let fb: *u32 = u32_to_ptr(*u32, fb_base);
@@ -787,7 +786,7 @@ code @at ? @align 4 {
 
     memmap::vram::ctrl.flags = VIDEO_CTRL_LATCH_OAM_BIT;
 
-    bsys::video_reset_font();
+    bios::video_reset_font();
 
     // 5. Synchronize instruction stream, set User SRAM stack, and jump
     _boot_jump(entry_addr);
@@ -801,7 +800,7 @@ code @at ? @align 4 {
   @fn boot_dvi_puts(s: *u8) {
     let p: *u8 = s;
     while *p != 0 {
-      bsys::text_putc(zext(u32, *p));
+      bios::text_putc(zext(u32, *p));
       p = p + 1;
     }
   }
@@ -812,9 +811,9 @@ code @at ? @align 4 {
     while *p != 0 {
       let ch: u8 = *p;
       if ch == '\n' {
-        bsys::serial_write('\r');
+        bios::serial_write('\r');
       }
-      bsys::serial_write(zext(u32, ch));
+      bios::serial_write(zext(u32, ch));
       p = p + 1;
     }
   }
@@ -836,8 +835,8 @@ code @at ? @align 4 {
       } else {
         ch = nib + ('A' - 10);
       }
-      bsys::serial_write(ch);
-      bsys::text_putc(ch);
+      bios::serial_write(ch);
+      bios::text_putc(ch);
       shift = shift - 4;
     }
   }
@@ -868,7 +867,7 @@ code @at ? @align 4 {
 
   // boot_fatal_crc(exp, got): prints mismatch & halts
   @fn boot_fatal_crc(exp: u32, got: u32) {
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_set_cursor_state(0, 0);
     boot_dual_puts("\n\n  [BOOT ERROR] ");
     boot_dual_puts("CRC-32 mismatch (expected 0x");
     boot_dual_put_hex32(exp);
@@ -880,7 +879,7 @@ code @at ? @align 4 {
 
   // boot_fatal_error(msg): prints error to UART0 + DVI and halts
   @fn boot_fatal_error(msg: *u8) {
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_set_cursor_state(0, 0);
     boot_dual_puts("\n\n  [BOOT ERROR] ");
     boot_dual_puts(msg);
     boot_halt_now();
@@ -889,7 +888,7 @@ code @at ? @align 4 {
   @fn boot_halt_now() {
     boot_dual_puts("\n  System halted. Press Reset to restart.\n");
     // Turn on Red status LED as a physical fault indicator
-    bsys::led_write(LED_RED, 1);
+    bios::led_write(LED_RED, 1);
     loop {
     }
   }

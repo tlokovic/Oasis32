@@ -16,7 +16,6 @@
 bios       @import "//lib/bios/bios.mw"
 dev        @import "//lib/bios/devices.mw"
 dos        @import "//lib/dos/dos.mw"
-dsys       @import "//lib/dos/dos_syscalls.mw"
 oaex       @import "//lib/dos/oaex.mw"
 oafs       @import "//lib/oafs.mw"
 pack       @import "//lib/pack.mw"
@@ -53,9 +52,9 @@ app_bss @at ? @align 4 {
 main @at ? @align 4 {
   @fn _usage() -> i32 {
     if app_bss::is_sfx != 0 {
-      dsys::console_puts("Usage: unpack [-f | -l] [<dest_dir>]\n");
+      dos::console_puts("Usage: unpack [-f | -l] [<dest_dir>]\n");
     } else {
-      dsys::console_puts("Usage: unpack [-f | -l] <archive.opack> [<dest_dir>]\n");
+      dos::console_puts("Usage: unpack [-f | -l] <archive.opack> [<dest_dir>]\n");
     }
     return 1;
   }
@@ -70,7 +69,7 @@ main @at ? @align 4 {
     }
 
     // 1. Query DOS CWD and open user OasisFS volume
-    let rc: i32 = dsys::get_cwd(&app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
+    let rc: i32 = dos::get_cwd(&app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
     if rc < 0 {
       du::dos_util_print_err(rc, du::dos_util_console_puts);
       return 1;
@@ -97,7 +96,7 @@ main @at ? @align 4 {
 
     let exe_hdr: [u32; oaex::HEADER_SIZE / 4];
     if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &exe_hdr[0]), oaex::HEADER_SIZE) != oaex::HEADER_SIZE {
-      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+      dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
     // OAEX payload_size is at +0x0C (word index 3)
@@ -162,7 +161,7 @@ main @at ? @align 4 {
         return 1;
       }
       if (arc_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-        dsys::console_puts("Error: Archive path is a directory.\n");
+        dos::console_puts("Error: Archive path is a directory.\n");
         return 1;
       }
       rc = oafs::oafs_file_stat(&app_bss::arc_file, &app_bss::file_size, null);
@@ -179,12 +178,12 @@ main @at ? @align 4 {
       return 1;
     }
     if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::hdr), sizeof(pack::PackHeader)) != sizeof(pack::PackHeader) {
-      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+      dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
     let avail_bytes: u32 = app_bss::file_size - app_bss::archive_off;
     if pack::pack_header_validate(&app_bss::hdr, avail_bytes) != 0 {
-      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+      dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
 
@@ -198,16 +197,16 @@ main @at ? @align 4 {
       }
       let got: i32 = oafs::oafs_file_read(&app_bss::arc_file, &app_bss::io_buf[0], want);
       if got <= 0 {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       let got_u: u32 = bitcast(u32, got);
       rem -= got_u;
       crc = pack::pack_crc32_update(crc, &app_bss::io_buf[0], got_u);
-      dsys::sys_yield();
+      dos::sys_yield();
     }
     if ~crc != app_bss::hdr.payload_crc32 {
-      dsys::console_puts("Error: Archive CRC-32 mismatch.\n");
+      dos::console_puts("Error: Archive CRC-32 mismatch.\n");
       return 1;
     }
 
@@ -248,14 +247,14 @@ main @at ? @align 4 {
         du::dos_util_print_err(rc, du::dos_util_console_puts);
         return 1;
       } else if (dinfo.flags & oafs::OAFS_FLAG_DIR) == 0 {
-        dsys::console_puts("Error: Destination exists and is not a directory.\n");
+        dos::console_puts("Error: Destination exists and is not a directory.\n");
         return 1;
       }
     }
 
     // 6. Pre-flight scan pass: validate all entries & print listing
     if app_bss::flag_list != 0 && (arc_flags & pack::PACK_FLAG_UNPACK_AT_ROOT) != 0 {
-      dsys::console_puts("Archive flag: unpack_at_root (default '/')\n");
+      dos::console_puts("Archive flag: unpack_at_root (default '/')\n");
     }
 
     rc = oafs::oafs_file_seek(
@@ -274,17 +273,17 @@ main @at ? @align 4 {
 
     for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
       if scan_rem < sizeof(pack::PackEntry) {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry)) != sizeof(pack::PackEntry) {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       scan_rem -= sizeof(pack::PackEntry);
 
       if pack::pack_entry_decode(&app_bss::ent_hdr) != 0 {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       let etype: u32 = zext(u32, app_bss::ent_hdr.entry_type);
@@ -292,42 +291,42 @@ main @at ? @align 4 {
       let dsize: u32 = app_bss::ent_hdr.data_size;
 
       if scan_rem < plen {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if oafs::oafs_file_read(&app_bss::arc_file, &app_bss::rel_buf[0], plen) != bitcast(i32, plen) {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       scan_rem -= plen;
       app_bss::rel_buf[plen] = 0;
 
       if pack::pack_validate_rel_path(&app_bss::rel_buf[0], plen) != 0 {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
 
       if scan_rem < dsize {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if dsize > 0 {
         if oafs::oafs_file_seek(&app_bss::arc_file, bitcast(i32, dsize), oafs::OAFS_SEEK_CUR, null) < 0 {
-          dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+          dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
           return 1;
         }
         scan_rem -= dsize;
       }
 
       if app_bss::flag_list != 0 {
-        dsys::console_puts("  ");
-        dsys::console_puts(&app_bss::rel_buf[0]);
+        dos::console_puts("  ");
+        dos::console_puts(&app_bss::rel_buf[0]);
         if etype == pack::PACK_ENTRY_TYPE_DIR {
-          dsys::console_puts("/\n");
+          dos::console_puts("/\n");
         } else {
-          dsys::console_puts(" (");
+          dos::console_puts(" (");
           du::dos_util_print_u32(dsize, du::dos_util_console_puts);
-          dsys::console_puts(" B)\n");
+          dos::console_puts(" B)\n");
         }
       } else {
         rc = path::path_resolve(&app_bss::dest_abs[0], &app_bss::rel_buf[0], &app_bss::target_abs[0], path::PATH_BUF_SIZE);
@@ -336,7 +335,7 @@ main @at ? @align 4 {
           return 1;
         }
         if str::str_eq(&app_bss::target_abs[0], &app_bss::arc_abs[0]) != 0 {
-          dsys::console_puts("Error: Archive cannot overwrite itself.\n");
+          dos::console_puts("Error: Archive cannot overwrite itself.\n");
           return 1;
         }
 
@@ -352,12 +351,12 @@ main @at ? @align 4 {
             let is_dir: bool = (einfo.flags & oafs::OAFS_FLAG_DIR) != 0;
             if etype == pack::PACK_ENTRY_TYPE_DIR {
               if !is_dir {
-                dsys::console_puts("Error: File/directory type conflict at destination.\n");
+                dos::console_puts("Error: File/directory type conflict at destination.\n");
                 return 1;
               }
             } else {
               if is_dir {
-                dsys::console_puts("Error: File/directory type conflict at destination.\n");
+                dos::console_puts("Error: File/directory type conflict at destination.\n");
                 return 1;
               }
               overwrite = true;
@@ -366,27 +365,27 @@ main @at ? @align 4 {
         }
 
         if app_bss::flag_force == 0 {
-          dsys::console_puts("  ");
-          dsys::console_puts(&app_bss::target_abs[0]);
+          dos::console_puts("  ");
+          dos::console_puts(&app_bss::target_abs[0]);
           if etype == pack::PACK_ENTRY_TYPE_DIR {
-            dsys::console_puts("/\n");
+            dos::console_puts("/\n");
           } else if overwrite {
-            dsys::console_puts(" [OVERWRITE]\n");
+            dos::console_puts(" [OVERWRITE]\n");
           } else {
-            dsys::console_puts("\n");
+            dos::console_puts("\n");
           }
         }
       }
 
-      dsys::sys_yield();
+      dos::sys_yield();
     }
 
     if scan_rem != 0 {
-      dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+      dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
       return 1;
     }
     if entry_cnt == 0 && app_bss::flag_force == 0 {
-      dsys::console_puts("(empty archive)\n");
+      dos::console_puts("(empty archive)\n");
     }
     if app_bss::flag_list != 0 {
       return 0;
@@ -395,11 +394,11 @@ main @at ? @align 4 {
     // 7. Interactive confirmation prompt unless -f
     if app_bss::flag_force == 0 {
       if app_bss::from_root_hint != 0 {
-        dsys::console_puts("WARNING: Unpacking into root directory!\n");
+        dos::console_puts("WARNING: Unpacking into root directory!\n");
       }
-      dsys::response_set_enabled(1, "Extract? (y/n): ");
-      let rlen: i32 = dsys::response_read(&app_bss::resp_buf[0], 32);
-      dsys::response_set_enabled(0, null);
+      dos::response_set_enabled(1, "Extract? (y/n): ");
+      let rlen: i32 = dos::response_read(&app_bss::resp_buf[0], 32);
+      dos::response_set_enabled(0, null);
 
       let confirmed: bool = rlen >= 0 && (
         str::str_eq(&app_bss::resp_buf[0], "y") != 0
@@ -408,7 +407,7 @@ main @at ? @align 4 {
         || str::str_eq(&app_bss::resp_buf[0], "YES") != 0
       );
       if !confirmed {
-        dsys::console_puts("Aborted.\n");
+        dos::console_puts("Aborted.\n");
         return 0;
       }
     }
@@ -451,11 +450,11 @@ main @at ? @align 4 {
 
     for let idx: u32 = 0; idx < entry_cnt; idx += 1 {
       if oafs::oafs_file_read(&app_bss::arc_file, bitcast(*u8, &app_bss::ent_hdr), sizeof(pack::PackEntry)) != sizeof(pack::PackEntry) {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       if pack::pack_entry_decode(&app_bss::ent_hdr) != 0 {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       let etype: u32 = zext(u32, app_bss::ent_hdr.entry_type);
@@ -464,7 +463,7 @@ main @at ? @align 4 {
       let dsize: u32 = app_bss::ent_hdr.data_size;
 
       if oafs::oafs_file_read(&app_bss::arc_file, &app_bss::rel_buf[0], plen) != bitcast(i32, plen) {
-        dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+        dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
         return 1;
       }
       app_bss::rel_buf[plen] = 0;
@@ -504,7 +503,7 @@ main @at ? @align 4 {
           du::dos_util_print_err(rc, du::dos_util_console_puts);
           return 1;
         } else if (cinfo.flags & oafs::OAFS_FLAG_DIR) == 0 {
-          dsys::console_puts("Error: File/directory type conflict at destination.\n");
+          dos::console_puts("Error: File/directory type conflict at destination.\n");
           return 1;
         }
       } else {
@@ -527,7 +526,7 @@ main @at ? @align 4 {
           return 1;
         } else {
           if (cinfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
-            dsys::console_puts("Error: File/directory type conflict at destination.\n");
+            dos::console_puts("Error: File/directory type conflict at destination.\n");
             return 1;
           }
           rc = oafs::oafs_file_truncate(&app_bss::out_file);
@@ -550,7 +549,7 @@ main @at ? @align 4 {
           }
           let got: i32 = oafs::oafs_file_read(&app_bss::arc_file, &app_bss::io_buf[0], want);
           if got <= 0 {
-            dsys::console_puts("Error: Invalid or corrupt .opack archive.\n");
+            dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
             return 1;
           }
           let got_u: u32 = bitcast(u32, got);
@@ -560,16 +559,16 @@ main @at ? @align 4 {
             du::dos_util_print_err(rc, du::dos_util_console_puts);
             return 1;
           }
-          dsys::sys_yield();
+          dos::sys_yield();
         }
       }
 
-      dsys::sys_yield();
+      dos::sys_yield();
     }
 
-    dsys::console_puts("Extracted ");
+    dos::console_puts("Extracted ");
     du::dos_util_print_u32(entry_cnt, du::dos_util_console_puts);
-    dsys::console_puts(" entries.\n");
+    dos::console_puts(" entries.\n");
     return 0;
   }
 }
@@ -577,7 +576,7 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place dsys::code
+    @place dos::code
     @place str::code
     @place path::code
     @place glob_match::code

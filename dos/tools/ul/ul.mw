@@ -15,7 +15,6 @@
 
 bios @import "//lib/bios/bios.mw"
 dos  @import "//lib/dos/dos.mw"
-dsys @import "//lib/dos/dos_syscalls.mw"
 oaex @import "//lib/dos/oaex.mw"
 oafs @import "//lib/oafs.mw"
 oaxf @import "//lib/oaxf.mw"
@@ -27,39 +26,39 @@ main @at ? @align 4 {
   @fn print_u32(val: u32) {
     let dec_buf: [u8; 16];
     str::str_u32_to_dec(val, &dec_buf[0], 16);
-    dsys::console_puts(&dec_buf[0]);
+    dos::console_puts(&dec_buf[0]);
   }
 
   @fn print_err(err: i32) {
     match err {
-      oafs::OAFS_ERR_NOT_FOUND => { dsys::console_puts("Not found.\n"); }
-      oafs::OAFS_ERR_CORRUPT   => { dsys::console_puts("Filesystem corrupt.\n"); }
-      bios::ERR_NO_DEVICE      => { dsys::console_puts("No disk inserted.\n"); }
-      bios::ERR_IO             => { dsys::console_puts("Disk I/O error.\n"); }
-      path::PATH_ERR_TOO_LONG  => { dsys::console_puts("Path or name too long.\n"); }
-      _                        => { dsys::console_puts("Invalid path or argument.\n"); }
+      oafs::OAFS_ERR_NOT_FOUND => { dos::console_puts("Not found.\n"); }
+      oafs::OAFS_ERR_CORRUPT   => { dos::console_puts("Filesystem corrupt.\n"); }
+      bios::ERR_NO_DEVICE      => { dos::console_puts("No disk inserted.\n"); }
+      bios::ERR_IO             => { dos::console_puts("Disk I/O error.\n"); }
+      path::PATH_ERR_TOO_LONG  => { dos::console_puts("Path or name too long.\n"); }
+      _                        => { dos::console_puts("Invalid path or argument.\n"); }
     }
   }
 
   @fn print_oaxf_err(err: i32) {
     match err {
-      oaxf::OAXF_ERR_TIMEOUT   => { dsys::console_puts("Serial transfer timed out.\n"); }
-      oaxf::OAXF_ERR_CANCELLED => { dsys::console_puts("Serial transfer cancelled by host.\n"); }
-      oaxf::OAXF_ERR_RETRIES   => { dsys::console_puts("Serial transfer failed (too many retries).\n"); }
-      oaxf::OAXF_ERR_PROTOCOL  => { dsys::console_puts("Serial transfer protocol error.\n"); }
+      oaxf::OAXF_ERR_TIMEOUT   => { dos::console_puts("Serial transfer timed out.\n"); }
+      oaxf::OAXF_ERR_CANCELLED => { dos::console_puts("Serial transfer cancelled by host.\n"); }
+      oaxf::OAXF_ERR_RETRIES   => { dos::console_puts("Serial transfer failed (too many retries).\n"); }
+      oaxf::OAXF_ERR_PROTOCOL  => { dos::console_puts("Serial transfer protocol error.\n"); }
       _                        => { print_err(err); }
     }
   }
 
   @fn entry(argc: u32, argv: **u8) -> i32 {
     if argc != 2 {
-      dsys::console_puts("Usage: ul <path>\n");
+      dos::console_puts("Usage: ul <path>\n");
       return 1;
     }
 
     let cwd_buf: [u8; path::PATH_BUF_SIZE];
     let path_buf: [u8; path::PATH_BUF_SIZE];
-    let rc: i32 = dsys::get_cwd(&cwd_buf[0], path::PATH_BUF_SIZE);
+    let rc: i32 = dos::get_cwd(&cwd_buf[0], path::PATH_BUF_SIZE);
     if rc < 0 {
       print_err(rc);
       return 1;
@@ -104,7 +103,7 @@ main @at ? @align 4 {
         return 1;
       }
       if comp_len == 0 {
-        dsys::console_puts("Is a directory.\n");
+        dos::console_puts("Is a directory.\n");
         return 1;
       }
 
@@ -128,7 +127,7 @@ main @at ? @align 4 {
     }
 
     if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-      dsys::console_puts("Is a directory.\n");
+      dos::console_puts("Is a directory.\n");
       return 1;
     }
 
@@ -139,9 +138,9 @@ main @at ? @align 4 {
       return 1;
     }
 
-    dsys::console_puts("Sending ");
+    dos::console_puts("Sending ");
     print_u32(total_size);
-    dsys::console_puts(" bytes over serial OAXF...\n");
+    dos::console_puts(" bytes over serial OAXF...\n");
 
     let sess: oaxf::OaxfSession;
     rc = oaxf::oaxf_send_begin(&sess, total_size);
@@ -173,14 +172,14 @@ main @at ? @align 4 {
         return 1;
       }
       rem -= got_u;
-      dsys::sys_yield();
+      dos::sys_yield();
     }
 
-    dsys::console_puts("Sent ");
+    dos::console_puts("Sent ");
     print_u32(total_size);
-    dsys::console_puts(" bytes (");
+    dos::console_puts(" bytes (");
     print_u32(oaxf::oaxf_session_retries(&sess));
-    dsys::console_puts(" retries).\n");
+    dos::console_puts(" retries).\n");
     return 0;
   }
 }
@@ -188,7 +187,7 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place dsys::code
+    @place dos::code
     @place str::code
     @place path::code
     @place du::core

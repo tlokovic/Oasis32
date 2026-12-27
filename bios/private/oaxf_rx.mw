@@ -15,7 +15,6 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 oa32 @import "//lib/bios/oa32.mw"
 ram  @import "./bios_ram.mw"
 
@@ -58,7 +57,7 @@ code @at ? @align 4 {
   // Internal: _bios_oaxf_tx_byte(ch)
   // ------------------------------------------------------------------------
   @fn _bios_oaxf_tx_byte(ch: u32) {
-    bsys::serial_write(ch);
+    bios::serial_write(ch);
   }
 
   // ------------------------------------------------------------------------
@@ -68,16 +67,16 @@ code @at ? @align 4 {
     let p: *u8 = dst;
     let rem: u32 = len;
     while rem > 0 {
-      let t0: u32 = bsys::time_us();
+      let t0: u32 = bios::time_us();
       loop {
-        let c: i32 = bsys::serial_try_read();
+        let c: i32 = bios::serial_try_read();
         if c >= 0 {
           *p = trunc(u8, bitcast(u32, c));
           p = p + 1;
           rem = rem - 1;
           break;
         }
-        if (bsys::time_us() - t0) >= timeout_us {
+        if (bios::time_us() - t0) >= timeout_us {
           return -1;                  // timeout
         }
       }
@@ -90,11 +89,11 @@ code @at ? @align 4 {
   //   Discards incoming UART0 bytes until the line is idle for 50 ms.
   // ------------------------------------------------------------------------
   @fn _bios_oaxf_drain_idle() {
-    let t0: u32 = bsys::time_us();
+    let t0: u32 = bios::time_us();
     loop {
-      if bsys::serial_try_read() >= 0 {
-        t0 = bsys::time_us();           // got a byte -> reset idle timer
-      } else if (bsys::time_us() - t0) >= OAXF_DRAIN_IDLE_US {
+      if bios::serial_try_read() >= 0 {
+        t0 = bios::time_us();           // got a byte -> reset idle timer
+      } else if (bios::time_us() - t0) >= OAXF_DRAIN_IDLE_US {
         return;
       }
     }

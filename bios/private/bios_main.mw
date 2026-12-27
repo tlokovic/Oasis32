@@ -17,7 +17,7 @@
 
 flash_cfg  @import "./bios_flash.mw"
 ram        @import "./bios_ram.mw"
-bsys       @import "//lib/bios/bios_syscalls.mw"
+bios @import "//lib/bios/bios.mw"
 
 boot       @import "./boot.mw"
 clocks     @import "./clocks.mw"
@@ -59,7 +59,7 @@ flash @at ram::internal_memmap::flash::start {
   // 4. Remaining BIOS modules (code + colocated module rodata in XIP Flash)
   modules @align 4 {
     @place boot::code
-    @place bsys::code
+    @place bios::syscalls
     @place clocks::code
     @place sys::code
     @place timer::code

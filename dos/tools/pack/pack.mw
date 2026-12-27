@@ -16,7 +16,6 @@
 bios       @import "//lib/bios/bios.mw"
 dev        @import "//lib/bios/devices.mw"
 dos        @import "//lib/dos/dos.mw"
-dsys       @import "//lib/dos/dos_syscalls.mw"
 oaex       @import "//lib/dos/oaex.mw"
 oafs       @import "//lib/oafs.mw"
 pack       @import "//lib/pack.mw"
@@ -134,7 +133,7 @@ main @at ? @align 4 {
           return rc;
         }
         app_bss::entry_count += 1;
-        dsys::sys_yield();
+        dos::sys_yield();
 
         rc = _pack_dir_dfs(info.head_lba, new_rel_len, depth + 1);
         if rc < 0 {
@@ -188,7 +187,7 @@ main @at ? @align 4 {
           if rc < 0 {
             return rc;
           }
-          dsys::sys_yield();
+          dos::sys_yield();
         }
 
         app_bss::entry_count += 1;
@@ -219,20 +218,20 @@ main @at ? @align 4 {
         app_bss::is_sfx = 1;
         arg_idx += 1;
       } else {
-        dsys::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
+        dos::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
         return 1;
       }
     }
 
     if argc - arg_idx != 2 {
-      dsys::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
+      dos::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
       return 1;
     }
     let src_arg: *u8 = argv[arg_idx];
     let out_arg: *u8 = argv[arg_idx + 1];
 
     // 2. Query DOS CWD & open user OasisFS volume
-    let rc: i32 = dsys::get_cwd(&app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
+    let rc: i32 = dos::get_cwd(&app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
     if rc < 0 {
       du::dos_util_print_err(rc, du::dos_util_console_puts);
       return 1;
@@ -257,7 +256,7 @@ main @at ? @align 4 {
 
     // Reject <archive> inside <dir>'s tree (also rejects packing "/")
     if du::dos_util_path_is_same_or_ancestor(&app_bss::src_abs[0], &app_bss::out_abs[0]) != 0 {
-      dsys::console_puts("Error: Archive cannot be inside source directory.\n");
+      dos::console_puts("Error: Archive cannot be inside source directory.\n");
       return 1;
     }
 
@@ -269,7 +268,7 @@ main @at ? @align 4 {
       return 1;
     }
     if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
-      dsys::console_puts("Error: Source is not a directory.\n");
+      dos::console_puts("Error: Source is not a directory.\n");
       return 1;
     }
 
@@ -278,7 +277,7 @@ main @at ? @align 4 {
       let stub_info: oafs::OafsInfo;
       rc = du::dos_util_open_path(&app_bss::disk, "/dos/bin/unpack.oex", &app_bss::stub_file, &stub_info);
       if rc < 0 || (stub_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-        dsys::console_puts("Error: /dos/bin/unpack.oex not found (run reinstall).\n");
+        dos::console_puts("Error: /dos/bin/unpack.oex not found (run reinstall).\n");
         return 1;
       }
     }
@@ -314,7 +313,7 @@ main @at ? @align 4 {
       return 1;
     } else {
       if (out_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-        dsys::console_puts("Error: Output path is a directory.\n");
+        dos::console_puts("Error: Output path is a directory.\n");
         return 1;
       }
       rc = oafs::oafs_file_truncate(&app_bss::out_file);
@@ -379,11 +378,11 @@ main @at ? @align 4 {
     }
 
     // Print concise summary
-    dsys::console_puts("Packed ");
+    dos::console_puts("Packed ");
     du::dos_util_print_u32(app_bss::entry_count, du::dos_util_console_puts);
-    dsys::console_puts(" entries (");
+    dos::console_puts(" entries (");
     du::dos_util_print_u32(app_bss::stored_size, du::dos_util_console_puts);
-    dsys::console_puts(" B payload).\n");
+    dos::console_puts(" B payload).\n");
     return 0;
   }
 }
@@ -391,7 +390,7 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place dsys::code
+    @place dos::code
     @place str::code
     @place path::code
     @place glob_match::code

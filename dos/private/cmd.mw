@@ -14,7 +14,6 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 dev  @import "//lib/bios/devices.mw"
 dos  @import "//lib/dos/dos.mw"
 defs @import "./dos_defs.mw"
@@ -444,7 +443,7 @@ code @at ? @align 4 {
     }
 
     // 2. Verify an SD card is physically seated
-    if (bsys::disk_status() & dev::DISK_STATUS_PRESENT) == 0 {
+    if (bios::disk_status() & dev::DISK_STATUS_PRESENT) == 0 {
       con::dos_console_puts("No disk inserted.\n");
       return 1;
     }
@@ -479,13 +478,13 @@ code @at ? @align 4 {
 
     // 5. Initialize SD if needed and format OasisFS volume at LBA 65536+
     pr::dos_busy_set_label("formatting");
-    let st: u32 = bsys::disk_status();
+    let st: u32 = bios::disk_status();
     if (st & dev::DISK_STATUS_PRESENT) == 0 {
       con::dos_console_puts("No disk inserted.\n");
       return 1;
     }
     if (st & dev::DISK_STATUS_READY) == 0 {
-      let rc: i32 = bsys::disk_init();
+      let rc: i32 = bios::disk_init();
       if rc < 0 {
         con::dos_print_err(rc);
         return 1;
@@ -536,7 +535,7 @@ code @at ? @align 4 {
       return 1;
     }
 
-    if (bsys::disk_status() & dev::DISK_STATUS_PRESENT) == 0 {
+    if (bios::disk_status() & dev::DISK_STATUS_PRESENT) == 0 {
       con::dos_console_puts("No disk inserted.\n");
       return 1;
     }
@@ -550,13 +549,13 @@ code @at ? @align 4 {
       }
     }
 
-    let st: u32 = bsys::disk_status();
+    let st: u32 = bios::disk_status();
     if (st & dev::DISK_STATUS_PRESENT) == 0 {
       con::dos_console_puts("No disk inserted.\n");
       return 1;
     }
     if (st & dev::DISK_STATUS_READY) == 0 {
-      let rc: i32 = bsys::disk_init();
+      let rc: i32 = bios::disk_init();
       if rc < 0 {
         con::dos_print_err(rc);
         return 1;
@@ -574,17 +573,17 @@ code @at ? @align 4 {
 
     con::dos_console_puts("Zeroing LBA 0, 128, and 65536...\n");
 
-    let rc: i32 = bsys::disk_write(0, io_buf);
+    let rc: i32 = bios::disk_write(0, io_buf);
     if rc < 0 {
       con::dos_print_err(rc);
       return 1;
     }
-    rc = bsys::disk_write(defs::DOS_INSTALL_FS_SUPER_LBA, io_buf);
+    rc = bios::disk_write(defs::DOS_INSTALL_FS_SUPER_LBA, io_buf);
     if rc < 0 {
       con::dos_print_err(rc);
       return 1;
     }
-    rc = bsys::disk_write(dos::USER_FS_SUPER_LBA, io_buf);
+    rc = bios::disk_write(dos::USER_FS_SUPER_LBA, io_buf);
     if rc < 0 {
       con::dos_print_err(rc);
       return 1;
@@ -624,7 +623,7 @@ code @at ? @align 4 {
   // ========================================================================
   @fn cmd_restart(argc: u32) -> u32 {
     if argc == 1 {
-      bsys::sys_reboot();
+      bios::sys_reboot();
       loop {}
     }
     if argc == 2 {

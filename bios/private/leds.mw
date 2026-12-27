@@ -15,7 +15,8 @@ dev  @import "//lib/bios/devices.mw"
 regs @import "./rp2350_regs.mw"
 pins @import "./oasis32_pins.mw"
 
-@use bios::*
+@use bios::ERR_OK
+@use bios::ERR_INVALID_ARG
 @use dev::*
 @use regs::*
 @use pins::*

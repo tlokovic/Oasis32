@@ -16,17 +16,15 @@
 //   - Serial RX bytes are drained in batches before re-rendering so 921,600
 //     baud bursts never overrun the UART0 RX FIFO.
 //   - Keyboard press/repeat events translate to ASCII/CP437 and transmit via
-//     `bsys::serial_write` without local echo. `Esc` restores DOS GUI & exits.
+//     `bios::serial_write` without local echo. `Esc` restores DOS GUI & exits.
 //
 // Reference: docs/helpfiles/serialterm.txt, docs/helpfiles/bios-serial.txt
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 dev  @import "//lib/bios/devices.mw"
 keys @import "//lib/bios/keycodes.mw"
 dos  @import "//lib/dos/dos.mw"
-dsys @import "//lib/dos/dos_syscalls.mw"
 oaex @import "//lib/dos/oaex.mw"
 
 @const ST_COLS            = dev::VIDEO_TEXT_COLS       // 80
@@ -191,7 +189,7 @@ main @at ? @align 4 {
     if app_bss::sb_scroll == 0 {
       if app_bss::cursor_vis != 1 {
         app_bss::cursor_vis = 1;
-        bsys::text_set_cursor_state(1, CURSOR_BLINK_FRAMES);
+        bios::text_set_cursor_state(1, CURSOR_BLINK_FRAMES);
       }
       let cx: u32 = app_bss::sb_col;
       if cx > ST_COLS - 1 {
@@ -201,11 +199,11 @@ main @at ? @align 4 {
       if cy > ST_VIEW_ROWS - 1 {
         cy = ST_VIEW_ROWS - 1;
       }
-      bsys::text_set_cursor_pos(cx, cy);
+      bios::text_set_cursor_pos(cx, cy);
     } else {
       if app_bss::cursor_vis != 0 {
         app_bss::cursor_vis = 0;
-        bsys::text_set_cursor_state(0, 0);
+        bios::text_set_cursor_state(0, 0);
       }
     }
   }
@@ -238,25 +236,25 @@ main @at ? @align 4 {
 
   @fn entry(argc: u32, argv: **u8) -> i32 {
     if argc != 1 {
-      dsys::console_puts("Usage: serialterm\n");
+      dos::console_puts("Usage: serialterm\n");
       return 1;
     }
 
-    dsys::set_gui_enabled(0);
-    bsys::text_clear();
+    dos::set_gui_enabled(0);
+    bios::text_clear();
 
     st_sb_init();
     st_render_status_bar();
     st_render_viewport();
 
     // Flush stale keyboard events (leave serial RX untouched)
-    bsys::keyboard_flush();
+    bios::keyboard_flush();
 
     loop {
       // 1. Drain all pending serial RX bytes into scrollback before rendering
       let dirty: bool = false;
       loop {
-        let b: i32 = bsys::serial_try_read();
+        let b: i32 = bios::serial_try_read();
         if b < 0 {
           break;
         }
@@ -268,7 +266,7 @@ main @at ? @align 4 {
       }
 
       // 2. Poll keyboard for press/repeat events
-      let ev: i32 = bsys::keyboard_try_read();
+      let ev: i32 = bios::keyboard_try_read();
       if ev < 0 {
         continue;
       }
@@ -287,20 +285,20 @@ main @at ? @align 4 {
       } else if kc == keys::KEY_PAGEDOWN {
         st_scroll_down(ST_PAGE_STEP);
       } else if kc == keys::KEY_ENTER || kc == keys::KEY_KP_ENTER {
-        bsys::serial_write('\n');
+        bios::serial_write('\n');
       } else if kc == keys::KEY_BACKSPACE {
-        bsys::serial_write('\b');
+        bios::serial_write('\b');
       } else if kc == keys::KEY_TAB {
-        bsys::serial_write('\t');
+        bios::serial_write('\t');
       } else {
-        let ascii: i32 = bsys::keyboard_keycode_to_ascii(kc, mods);
+        let ascii: i32 = bios::keyboard_keycode_to_ascii(kc, mods);
         if ascii > 0 {
-          bsys::serial_write(bitcast(u32, ascii));
+          bios::serial_write(bitcast(u32, ascii));
         }
       }
     }
 
-    dsys::set_gui_enabled(1);
+    dos::set_gui_enabled(1);
     return 0;
   }
 }
@@ -308,8 +306,8 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place bsys::code
-    @place dsys::code
+    @place bios::syscalls
+    @place dos::code
     @align 4
   }
   bss @align 4 {

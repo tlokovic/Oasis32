@@ -25,7 +25,6 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 dos  @import "//lib/dos/dos.mw"
 defs @import "./dos_defs.mw"
 con  @import "./console.mw"
@@ -170,7 +169,7 @@ code @at ? @align 4 {
         if rc != bios::ERR_EMPTY {
           return rc;
         }
-        bsys::video_wait_vsync();
+        bios::video_wait_vsync();
       }
     }
 

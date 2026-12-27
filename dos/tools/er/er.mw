@@ -23,11 +23,9 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 dev  @import "//lib/bios/devices.mw"
 keys @import "//lib/bios/keycodes.mw"
 dos  @import "//lib/dos/dos.mw"
-dsys @import "//lib/dos/dos_syscalls.mw"
 oaex @import "//lib/dos/oaex.mw"
 oafs @import "//lib/oafs.mw"
 str  @import "//lib/strings.mw"
@@ -156,32 +154,32 @@ main @at ? @align 4 {
 
     // 1. Validate CLI arguments (no arguments accepted)
     if argc != 1 {
-      dsys::console_puts("usage: er\n");
+      dos::console_puts("usage: er\n");
       return 1;
     }
 
     // 2. Open user OasisFS volume and load `/tmp/error`
     if oafs::oafs_disk_open(&app_bss::disk, dos::USER_FS_SUPER_LBA) < 0 {
-      dsys::console_puts("er: disk I/O error\n");
+      dos::console_puts("er: disk I/O error\n");
       return 1;
     }
     if oafs::oafs_file_open_root(&app_bss::disk, &app_bss::dir) < 0 {
-      dsys::console_puts("er: disk I/O error\n");
+      dos::console_puts("er: disk I/O error\n");
       return 1;
     }
 
     let info: oafs::OafsInfo;
     let rc: i32 = oafs::oafs_dir_open(&app_bss::dir, &app_bss::file, "tmp", &info);
     if rc == oafs::OAFS_ERR_NOT_FOUND {
-      dsys::console_puts("er: /tmp/error not found\n");
+      dos::console_puts("er: /tmp/error not found\n");
       return 1;
     }
     if rc < 0 {
-      dsys::console_puts("er: disk I/O error\n");
+      dos::console_puts("er: disk I/O error\n");
       return 1;
     }
     if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
-      dsys::console_puts("er: /tmp/error not found\n");
+      dos::console_puts("er: /tmp/error not found\n");
       return 1;
     }
     app_bss::dir.disk     = app_bss::file.disk;
@@ -191,25 +189,25 @@ main @at ? @align 4 {
 
     rc = oafs::oafs_dir_open(&app_bss::dir, &app_bss::file, "error", &info);
     if rc == oafs::OAFS_ERR_NOT_FOUND {
-      dsys::console_puts("er: /tmp/error not found\n");
+      dos::console_puts("er: /tmp/error not found\n");
       return 1;
     }
     if rc < 0 {
-      dsys::console_puts("er: disk I/O error\n");
+      dos::console_puts("er: disk I/O error\n");
       return 1;
     }
     if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-      dsys::console_puts("er: /tmp/error not found\n");
+      dos::console_puts("er: /tmp/error not found\n");
       return 1;
     }
 
     let fsize: u32 = 0;
     if oafs::oafs_file_stat(&app_bss::file, &fsize, null) < 0 {
-      dsys::console_puts("er: disk I/O error\n");
+      dos::console_puts("er: disk I/O error\n");
       return 1;
     }
     if fsize == 0 {
-      dsys::console_puts("er: /tmp/error is empty\n");
+      dos::console_puts("er: /tmp/error is empty\n");
       return 1;
     }
 
@@ -222,7 +220,7 @@ main @at ? @align 4 {
         ER_FILE_BUF_CAP - total,
       );
       if got < 0 {
-        dsys::console_puts("er: disk I/O error\n");
+        dos::console_puts("er: disk I/O error\n");
         return 1;
       }
       if got == 0 {
@@ -231,13 +229,13 @@ main @at ? @align 4 {
       total += bitcast(u32, got);
     }
     if total == 0 {
-      dsys::console_puts("er: /tmp/error is empty\n");
+      dos::console_puts("er: /tmp/error is empty\n");
       return 1;
     }
 
     let cnt: u32 = erp::er_index_lines(&app_bss::file_buf[0], total, &app_bss::lines[0], ER_MAX_LINES);
     if cnt == 0 {
-      dsys::console_puts("er: /tmp/error is empty\n");
+      dos::console_puts("er: /tmp/error is empty\n");
       return 1;
     }
     app_bss::line_count = cnt;
@@ -258,26 +256,26 @@ main @at ? @align 4 {
     er_ensure_visible();
 
     // 3. Enter fullscreen 80x60 text mode
-    dsys::set_gui_enabled(0);
+    dos::set_gui_enabled(0);
 
     let fb: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
     for let i: u32 = 0; i < dev::VIDEO_STRIDE_WORDS * dev::VIDEO_HEIGHT; i += 1 {
       fb[i] = 0;
     }
-    bsys::text_clear();
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_clear();
+    bios::text_set_cursor_state(0, 0);
 
     let title_off: u32 = ER_STATUS_ROW * ER_COLS;
     for let c: u32 = 0; c < ER_COLS; c += 1 {
       bios::memmap::vram::text_attr[title_off + c] = dev::TEXT_ATTR_REVERSE;
     }
 
-    bsys::keyboard_flush();
+    bios::keyboard_flush();
     er_render();
 
     // 4. Interactive keyboard loop
     loop {
-      let ev_u: u32 = bsys::keyboard_read();
+      let ev_u: u32 = bios::keyboard_read();
       if (ev_u & (dev::KEY_EVENT_DOWN_BIT | dev::KEY_EVENT_REPEAT_BIT)) == 0 {
         continue;
       }
@@ -396,7 +394,7 @@ main @at ? @align 4 {
       }
     }
 
-    dsys::set_gui_enabled(1);
+    dos::set_gui_enabled(1);
     return 0;
   }
 }
@@ -404,8 +402,8 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place bsys::code
-    @place dsys::code
+    @place bios::syscalls
+    @place dos::code
     @place str::code
     @place oafs::code
     @place erp::code

@@ -19,10 +19,8 @@
 // ============================================================================
 
 bios     @import "//lib/bios/bios.mw"
-bsys     @import "//lib/bios/bios_syscalls.mw"
 dev      @import "//lib/bios/devices.mw"
 dos      @import "//lib/dos/dos.mw"
-dsys     @import "//lib/dos/dos_syscalls.mw"
 keys     @import "//lib/bios/keycodes.mw"
 oaex     @import "//lib/dos/oaex.mw"
 
@@ -216,7 +214,7 @@ main @at ? @align 4 {
     draw_glyph_grid(bitcast(*u8, app_bss::bios_ref_font), cur_glyph, REF_INT_X, REF_INT_Y);
     let gx: u32 = PICKER_INT_X + (cur_glyph & 15);
     let gy: u32 = PICKER_INT_Y + (cur_glyph >> 4);
-    bsys::text_set_cursor_pos(gx, gy);
+    bios::text_set_cursor_pos(gx, gy);
   }
 
   @fn parse_sample_lines() -> u32 {
@@ -516,29 +514,29 @@ main @at ? @align 4 {
 
     // 1. Validate CLI argument
     if argc != 2 {
-      dsys::console_puts("Usage: fontedit <file>\n");
+      dos::console_puts("Usage: fontedit <file>\n");
       return 1;
     }
 
     let cwd_buf: *u8 = bitcast(*u8, app_bss::cwd_buf);
-    if dsys::get_cwd(cwd_buf, path::PATH_BUF_SIZE) < 0 {
-      dsys::console_puts("fontedit: no disk mounted\n");
+    if dos::get_cwd(cwd_buf, path::PATH_BUF_SIZE) < 0 {
+      dos::console_puts("fontedit: no disk mounted\n");
       return 1;
     }
 
     let disk: *oafs::OafsDisk = bitcast(*oafs::OafsDisk, app_bss::disk_ctx);
     if oafs::oafs_disk_open(disk, dos::USER_FS_SUPER_LBA) < 0 {
-      dsys::console_puts("fontedit: failed to open volume\n");
+      dos::console_puts("fontedit: failed to open volume\n");
       return 1;
     }
 
     let abs_path: *u8 = bitcast(*u8, app_bss::abs_path_buf);
     if du::dos_util_resolve_path(disk, cwd_buf, argv[1], abs_path, path::PATH_BUF_SIZE) < 0 {
-      dsys::console_puts("fontedit: invalid path\n");
+      dos::console_puts("fontedit: invalid path\n");
       return 1;
     }
     if abs_path[0] == '/' && abs_path[1] == 0 {
-      dsys::console_puts("fontedit: path is a directory\n");
+      dos::console_puts("fontedit: path is a directory\n");
       return 1;
     }
 
@@ -552,7 +550,7 @@ main @at ? @align 4 {
     }
     let leaf: *u8 = abs_path + last_s + 1;
     if str::str_len(leaf) >= path::PATH_COMPONENT_BUF_SIZE {
-      dsys::console_puts("fontedit: invalid path\n");
+      dos::console_puts("fontedit: invalid path\n");
       return 1;
     }
     let tname: *u8 = bitcast(*u8, app_bss::target_name_buf);
@@ -566,7 +564,7 @@ main @at ? @align 4 {
       ti = ti + 1;
     }
     if has_font_ext(tname) == 0 {
-      dsys::console_puts("fontedit: filename must end with .ofont\n");
+      dos::console_puts("fontedit: filename must end with .ofont\n");
       return 1;
     }
 
@@ -586,15 +584,15 @@ main @at ? @align 4 {
     let pdir: *oafs::OafsFile = bitcast(*oafs::OafsFile, app_bss::parent_dir_ctx);
     let prc: i32 = open_dir_by_path(&parent_path[0], pdir);
     if prc == -200 {
-      dsys::console_puts("fontedit: invalid path\n");
+      dos::console_puts("fontedit: invalid path\n");
       return 1;
     }
     if prc == oafs::OAFS_ERR_NOT_FOUND || prc == bios::ERR_INVALID_ARG {
-      dsys::console_puts("fontedit: parent directory not found\n");
+      dos::console_puts("fontedit: parent directory not found\n");
       return 1;
     }
     if prc < 0 {
-      dsys::console_puts("fontedit: disk I/O error\n");
+      dos::console_puts("fontedit: disk I/O error\n");
       return 1;
     }
 
@@ -605,36 +603,36 @@ main @at ? @align 4 {
     let frc: i32 = oafs::oafs_dir_open(pdir, f, tname, &info);
     if frc == bios::ERR_OK {
       if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-        dsys::console_puts("fontedit: path is a directory\n");
+        dos::console_puts("fontedit: path is a directory\n");
         return 1;
       }
       let fsize: u32 = 0;
       if oafs::oafs_file_stat(f, &fsize, null) < 0 {
-        dsys::console_puts("fontedit: disk I/O error\n");
+        dos::console_puts("fontedit: disk I/O error\n");
         return 1;
       }
       if fsize != font::FONT_FILE_SIZE {
-        dsys::console_puts("fontedit: invalid .ofont file\n");
+        dos::console_puts("fontedit: invalid .ofont file\n");
         return 1;
       }
       let fbuf: *u8 = bitcast(*u8, app_bss::file_buf);
       let n: i32 = oafs::oafs_file_read(f, fbuf, font::FONT_FILE_SIZE);
       if n != font::FONT_FILE_SIZE {
-        dsys::console_puts("fontedit: disk I/O error\n");
+        dos::console_puts("fontedit: disk I/O error\n");
         return 1;
       }
       if font::font_validate_buf(fbuf, font::FONT_FILE_SIZE) < 0 {
-        dsys::console_puts("fontedit: invalid .ofont file\n");
+        dos::console_puts("fontedit: invalid .ofont file\n");
         return 1;
       }
       loaded_from_file = 1;
     } else if frc != oafs::OAFS_ERR_NOT_FOUND {
-      dsys::console_puts("fontedit: disk I/O error\n");
+      dos::console_puts("fontedit: disk I/O error\n");
       return 1;
     }
 
     // 2. Enter fullscreen 80x60 text UI (clear bitmap FB, OAM, and latch OAM)
-    dsys::set_gui_enabled(0);
+    dos::set_gui_enabled(0);
     let fb: *u32 = bitcast(*u32, &bios::memmap::vram::framebuf[0]);
     let fb_words: u32 = dev::VIDEO_STRIDE_WORDS * dev::VIDEO_HEIGHT;
     let fbi: u32 = 0;
@@ -644,9 +642,9 @@ main @at ? @align 4 {
     }
     clear_all_sprites();
     bios::memmap::vram::ctrl.flags = dev::VIDEO_CTRL_LATCH_OAM_BIT;
-    bsys::text_clear();
+    bios::text_clear();
 
-    bsys::video_reset_font();
+    bios::video_reset_font();
     let font_ram: *u8 = &bios::memmap::vram::font_ram[0];
     let ref_font: *u8 = bitcast(*u8, app_bss::bios_ref_font);
     let fi: u32 = 0;
@@ -663,12 +661,12 @@ main @at ? @align 4 {
       }
     }
 
-    bsys::keyboard_flush();
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
+    bios::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
     let mx: i32 = 0;
     let my: i32 = 0;
-    bsys::mouse_state(&mx, &my);
+    bios::mouse_state(&mx, &my);
     sprite_init(mx, my);
 
     let total_lines: u32 = parse_sample_lines();
@@ -682,14 +680,14 @@ main @at ? @align 4 {
     draw_edit_and_ref_grids(cur_glyph);
     draw_sample_pane(scroll_top, total_lines);
     draw_status_bar("", 0);
-    bsys::text_set_cursor_state(1, CURSOR_BLINK_FRAMES);
+    bios::text_set_cursor_state(1, CURSOR_BLINK_FRAMES);
 
     // 3. Main VSYNC-paced Event Loop (keyboard -> mouse buttons -> mouse pos/wheel -> OAM -> VSYNC)
     let quit: u32 = 0;
     while quit == 0 {
       // 3a. Drain keyboard events
       loop {
-        let kev: i32 = bsys::keyboard_try_read();
+        let kev: i32 = bios::keyboard_try_read();
         if kev < 0 {
           break;
         }
@@ -783,7 +781,7 @@ main @at ? @align 4 {
       loop {
         let bx: i32 = 0;
         let by: i32 = 0;
-        let bev: i32 = bsys::mouse_button_try_read_xy(&bx, &by);
+        let bev: i32 = bios::mouse_button_try_read_xy(&bx, &by);
         if bev < 0 {
           break;
         }
@@ -838,10 +836,10 @@ main @at ? @align 4 {
       }
 
       // 3c. Drain mouse position & wheel events (accumulate wheel delta)
-      let mpos: bsys::MousePos;
+      let mpos: bios::MousePos;
       let wheel_accum: i32 = 0;
       loop {
-        if bsys::mouse_pos_try_read(&mpos) < 0 {
+        if bios::mouse_pos_try_read(&mpos) < 0 {
           break;
         }
         mx = mpos.x;
@@ -890,17 +888,17 @@ main @at ? @align 4 {
       }
 
       // 3d. Sync Sprite 0 OAM position and wait for VSYNC
-      bsys::mouse_state(&mx, &my);
+      bios::mouse_state(&mx, &my);
       sprite_set_pos(mx, my);
-      bsys::video_wait_vsync();
+      bios::video_wait_vsync();
     }
 
     // 4. Clean exit (clear sprites, hide cursor, flush input queues; DOS redraws UI)
     clear_all_sprites();
-    bsys::text_set_cursor_state(0, 0);
-    bsys::keyboard_flush();
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
+    bios::text_set_cursor_state(0, 0);
+    bios::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
     return bios::ERR_OK;
   }
 }
@@ -917,8 +915,8 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place str::code
     @place du::core
     @place du::code
-    @place bsys::code
-    @place dsys::code
+    @place bios::syscalls
+    @place dos::code
     @place app_rodata
     @align 4
   }

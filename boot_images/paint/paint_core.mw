@@ -10,7 +10,6 @@
 // ============================================================================
 
 bios @import "bios/bios.mw"
-bsys @import "bios/bios_syscalls.mw"
 dev  @import "bios/devices.mw"
 key  @import "bios/keycodes.mw"
 
@@ -69,34 +68,34 @@ code @at ? @align 4 {
   }
 
   @fn draw_tool_label(tool_mode: u32) {
-    bsys::text_set_cursor_pos(LABEL_COL, LABEL_ROW);
+    bios::text_set_cursor_pos(LABEL_COL, LABEL_ROW);
     if tool_mode == TOOL_PENCIL {
-      bsys::text_puts("Pencil");
+      bios::text_puts("Pencil");
     } else {
-      bsys::text_puts("Eraser");
+      bios::text_puts("Eraser");
     }
   }
 
   @fn draw_normal_overlay(tool_mode: u32) {
-    bsys::text_set_cursor_pos(TITLE_COL, TITLE_ROW);
-    bsys::text_puts("Oasis32 Paint demo");
-    bsys::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
-    bsys::text_puts("F1 for help");
+    bios::text_set_cursor_pos(TITLE_COL, TITLE_ROW);
+    bios::text_puts("Oasis32 Paint demo");
+    bios::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
+    bios::text_puts("F1 for help");
     draw_tool_label(tool_mode);
   }
 
   @fn draw_multiline_at(start_col: u32, start_row: u32, s: *u8) {
     let row: u32 = start_row;
     let p: *u8 = s;
-    bsys::text_set_cursor_pos(start_col, row);
+    bios::text_set_cursor_pos(start_col, row);
     while *p != 0 {
       let ch: u8 = *p;
       p += 1;
       if ch == '\n' {
         row += 1;
-        bsys::text_set_cursor_pos(start_col, row);
+        bios::text_set_cursor_pos(start_col, row);
       } else {
-        bsys::text_putc(zext(u32, ch));
+        bios::text_putc(zext(u32, ch));
       }
     }
   }
@@ -104,11 +103,11 @@ code @at ? @align 4 {
   @fn show_help_screen(tool_mode: u32) {
     let ctrl: *bios::VideoCtrl = &bios::memmap::vram::ctrl;
     ctrl.flags = VIDEO_CTRL_HELP_ONLY;
-    bsys::text_clear();
+    bios::text_clear();
     draw_multiline_at(HELP_TEXT_COL, HELP_TEXT_ROW, bitcast(*u8, str_help_screen));
 
     loop {
-      let ev: u32 = bsys::keyboard_read();
+      let ev: u32 = bios::keyboard_read();
       if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
         continue;
       }
@@ -117,12 +116,12 @@ code @at ? @align 4 {
       }
     }
 
-    bsys::text_clear();
+    bios::text_clear();
     ctrl.flags = VIDEO_CTRL_NORMAL;
     draw_normal_overlay(tool_mode);
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
-    bsys::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
+    bios::keyboard_flush();
   }
 
   @fn update_cursor_sprite(cur_x: i32, cur_y: i32, brush_idx: u32) {
@@ -246,16 +245,16 @@ code @at ? @align 4 {
 
     init_brush_patterns();
 
-    bsys::text_clear();
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_clear();
+    bios::text_set_cursor_state(0, 0);
 
-    bsys::keyboard_flush();
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
+    bios::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
 
     let cur_x: i32 = 0;
     let cur_y: i32 = 0;
-    bsys::mouse_state(&cur_x, &cur_y);
+    bios::mouse_state(&cur_x, &cur_y);
 
     let brush_idx: u32 = BRUSH_DEFAULT;
     let tool_mode: u32 = TOOL_PENCIL;
@@ -271,7 +270,7 @@ code @at ? @align 4 {
 
       // 1. Drain keyboard events
       loop {
-        let ev: i32 = bsys::keyboard_try_read();
+        let ev: i32 = bios::keyboard_try_read();
         if ev < 0 {
           break;
         }
@@ -286,7 +285,7 @@ code @at ? @align 4 {
           clear_fb();
         } else if code == key::KEY_F1 {
           show_help_screen(tool_mode);
-          bsys::mouse_state(&cur_x, &cur_y);
+          bios::mouse_state(&cur_x, &cur_y);
           left_down = 0;
           last_draw_x = cur_x;
           last_draw_y = cur_y;
@@ -297,8 +296,8 @@ code @at ? @align 4 {
 
       if !skip_mouse {
         // 2. Drain mouse position & scroll-wheel events
-        let pos: bsys::MousePos;
-        while bsys::mouse_pos_try_read(&pos) >= 0 {
+        let pos: bios::MousePos;
+        while bios::mouse_pos_try_read(&pos) >= 0 {
           cur_x = pos.x;
           cur_y = pos.y;
 
@@ -323,7 +322,7 @@ code @at ? @align 4 {
         let bx: i32 = 0;
         let by: i32 = 0;
         loop {
-          let bev: i32 = bsys::mouse_button_try_read_xy(&bx, &by);
+          let bev: i32 = bios::mouse_button_try_read_xy(&bx, &by);
           if bev < 0 {
             break;
           }
@@ -353,7 +352,7 @@ code @at ? @align 4 {
 
       // 4. Update Sprite 0 cursor and pace to 60 Hz VSYNC
       update_cursor_sprite(cur_x, cur_y, brush_idx);
-      bsys::video_wait_vsync();
+      bios::video_wait_vsync();
     }
   }
 

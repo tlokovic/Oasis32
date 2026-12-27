@@ -17,7 +17,9 @@ regs @import "./rp2350_regs.mw"
 cfg  @import "./bios_config.mw"
 ram  @import "./bios_ram.mw"
 
-@use bios::*
+@use bios::ERR_OK
+@use bios::ERR_INVALID_ARG
+@use bios::memmap
 @use regs::*
 @use cfg::*
 @use ram::*

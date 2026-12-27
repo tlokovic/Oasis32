@@ -15,9 +15,7 @@
 // ============================================================================
 
 bios @import "//lib/bios/bios.mw"
-bsys @import "//lib/bios/bios_syscalls.mw"
 dos  @import "//lib/dos/dos.mw"
-dsys @import "//lib/dos/dos_syscalls.mw"
 oaex @import "//lib/dos/oaex.mw"
 oafs @import "//lib/oafs.mw"
 oaxf @import "//lib/oaxf.mw"
@@ -31,28 +29,28 @@ main @at ? @align 4 {
   @fn print_u32(val: u32) {
     let dec_buf: [u8; 16];
     str::str_u32_to_dec(val, &dec_buf[0], 16);
-    dsys::console_puts(&dec_buf[0]);
+    dos::console_puts(&dec_buf[0]);
   }
 
   @fn print_err(err: i32) {
     match err {
-      oafs::OAFS_ERR_NOT_FOUND => { dsys::console_puts("Not found.\n"); }
-      oafs::OAFS_ERR_NO_SPACE  => { dsys::console_puts("Disk full.\n"); }
-      oafs::OAFS_ERR_CORRUPT   => { dsys::console_puts("Filesystem corrupt.\n"); }
-      oafs::OAFS_ERR_READ_ONLY => { dsys::console_puts("Volume is read-only.\n"); }
-      bios::ERR_NO_DEVICE      => { dsys::console_puts("No disk inserted.\n"); }
-      bios::ERR_IO             => { dsys::console_puts("Disk I/O error.\n"); }
-      path::PATH_ERR_TOO_LONG  => { dsys::console_puts("Path or name too long.\n"); }
-      _                        => { dsys::console_puts("Invalid path or argument.\n"); }
+      oafs::OAFS_ERR_NOT_FOUND => { dos::console_puts("Not found.\n"); }
+      oafs::OAFS_ERR_NO_SPACE  => { dos::console_puts("Disk full.\n"); }
+      oafs::OAFS_ERR_CORRUPT   => { dos::console_puts("Filesystem corrupt.\n"); }
+      oafs::OAFS_ERR_READ_ONLY => { dos::console_puts("Volume is read-only.\n"); }
+      bios::ERR_NO_DEVICE      => { dos::console_puts("No disk inserted.\n"); }
+      bios::ERR_IO             => { dos::console_puts("Disk I/O error.\n"); }
+      path::PATH_ERR_TOO_LONG  => { dos::console_puts("Path or name too long.\n"); }
+      _                        => { dos::console_puts("Invalid path or argument.\n"); }
     }
   }
 
   @fn print_oaxf_err(err: i32) {
     match err {
-      oaxf::OAXF_ERR_TIMEOUT   => { dsys::console_puts("Serial transfer timed out.\n"); }
-      oaxf::OAXF_ERR_CANCELLED => { dsys::console_puts("Serial transfer cancelled by host.\n"); }
-      oaxf::OAXF_ERR_RETRIES   => { dsys::console_puts("Serial transfer failed (too many retries).\n"); }
-      oaxf::OAXF_ERR_PROTOCOL  => { dsys::console_puts("Serial transfer protocol error.\n"); }
+      oaxf::OAXF_ERR_TIMEOUT   => { dos::console_puts("Serial transfer timed out.\n"); }
+      oaxf::OAXF_ERR_CANCELLED => { dos::console_puts("Serial transfer cancelled by host.\n"); }
+      oaxf::OAXF_ERR_RETRIES   => { dos::console_puts("Serial transfer failed (too many retries).\n"); }
+      oaxf::OAXF_ERR_PROTOCOL  => { dos::console_puts("Serial transfer protocol error.\n"); }
       _                        => { print_err(err); }
     }
   }
@@ -111,13 +109,13 @@ main @at ? @align 4 {
 
   @fn entry(argc: u32, argv: **u8) -> i32 {
     if argc != 2 {
-      dsys::console_puts("Usage: dl <path>\n");
+      dos::console_puts("Usage: dl <path>\n");
       return 1;
     }
 
     let cwd_buf: [u8; path::PATH_BUF_SIZE];
     let path_buf: [u8; path::PATH_BUF_SIZE];
-    let rc: i32 = dsys::get_cwd(&cwd_buf[0], path::PATH_BUF_SIZE);
+    let rc: i32 = dos::get_cwd(&cwd_buf[0], path::PATH_BUF_SIZE);
     if rc < 0 {
       print_err(rc);
       return 1;
@@ -154,7 +152,7 @@ main @at ? @align 4 {
         return 1;
       }
       if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
-        dsys::console_puts("Is a directory.\n");
+        dos::console_puts("Is a directory.\n");
         return 1;
       }
       existed = true;
@@ -163,21 +161,21 @@ main @at ? @align 4 {
         print_err(rc);
         return 1;
       }
-      dsys::console_puts("Note: '");
-      dsys::console_puts(&path_buf[0]);
-      dsys::console_puts("' exists and will be overwritten.\n");
+      dos::console_puts("Note: '");
+      dos::console_puts(&path_buf[0]);
+      dos::console_puts("' exists and will be overwritten.\n");
     }
 
     // Drain stale UART0 RX bytes before prompting
-    while bsys::serial_try_read() >= 0 {
+    while bios::serial_try_read() >= 0 {
     }
 
-    dsys::console_puts("Ready to receive '");
-    dsys::console_puts(&path_buf[0]);
-    dsys::console_puts("' from serial OAXF...\nStart transmitting now, or enter 'cancel' to cancel.\n");
+    dos::console_puts("Ready to receive '");
+    dos::console_puts(&path_buf[0]);
+    dos::console_puts("' from serial OAXF...\nStart transmitting now, or enter 'cancel' to cancel.\n");
 
     // Enable cooperative cancel prompt while waiting for Start Packet
-    dsys::response_set_enabled(1, "dl> ");
+    dos::response_set_enabled(1, "dl> ");
 
     let sess: oaxf::OaxfSession;
     let total_size: u32 = 0;
@@ -189,23 +187,23 @@ main @at ? @align 4 {
         break;
       }
       if rc != bios::ERR_EMPTY {
-        dsys::response_set_enabled(0, null);
+        dos::response_set_enabled(0, null);
         print_oaxf_err(rc);
         return 1;
       }
 
-      let rlen: i32 = dsys::response_try_read(&resp_buf[0], RESP_BUF_SIZE);
+      let rlen: i32 = dos::response_try_read(&resp_buf[0], RESP_BUF_SIZE);
       if rlen >= 0 {
         str::str_tolower(&resp_buf[0]);
         if str::str_eq(&resp_buf[0], "cancel") != 0 {
-          dsys::response_set_enabled(0, null);
-          dsys::console_puts("Download cancelled.\n");
+          dos::response_set_enabled(0, null);
+          dos::console_puts("Download cancelled.\n");
           return 0;
         }
       }
     }
 
-    dsys::response_set_enabled(0, null);
+    dos::response_set_enabled(0, null);
 
     // Pre-check disk space (overflow-safe for all u32 total_size)
     let blocks_needed: u32 = 1;
@@ -223,17 +221,17 @@ main @at ? @align 4 {
     let available: u32 = space.total_free + existing_blocks;
     if blocks_needed > available {
       oaxf::oaxf_recv_cancel(&sess);
-      dsys::console_puts("Disk full (need ");
+      dos::console_puts("Disk full (need ");
       print_u32(blocks_needed);
-      dsys::console_puts(" blocks, ");
+      dos::console_puts(" blocks, ");
       print_u32(available);
-      dsys::console_puts(" available).\n");
+      dos::console_puts(" available).\n");
       return 1;
     }
 
-    dsys::console_puts("Receiving ");
+    dos::console_puts("Receiving ");
     print_u32(total_size);
-    dsys::console_puts(" bytes...\n");
+    dos::console_puts(" bytes...\n");
 
     if existed {
       rc = oafs::oafs_file_seek(&file, 0, oafs::OAFS_SEEK_SET, null);
@@ -280,14 +278,14 @@ main @at ? @align 4 {
         print_err(rc);
         return 1;
       }
-      dsys::sys_yield();
+      dos::sys_yield();
     }
 
-    dsys::console_puts("Received ");
+    dos::console_puts("Received ");
     print_u32(total_size);
-    dsys::console_puts(" bytes (");
+    dos::console_puts(" bytes (");
     print_u32(oaxf::oaxf_session_retries(&sess));
-    dsys::console_puts(" retries).\n");
+    dos::console_puts(" retries).\n");
     return 0;
   }
 }
@@ -295,8 +293,8 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place bsys::code
-    @place dsys::code
+    @place bios::syscalls
+    @place dos::code
     @place str::code
     @place path::code
     @place du::core

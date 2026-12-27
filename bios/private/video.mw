@@ -38,7 +38,10 @@ cfg  @import "./bios_config.mw"
 ram  @import "./bios_ram.mw"
 font @import "./font.mw"
 
-@use bios::*
+@use bios::memmap
+@use bios::VideoCtrl
+@use bios::SpriteOam
+@use bios::SpritePat
 @use dev::*
 @use regs::*
 @use pins::*

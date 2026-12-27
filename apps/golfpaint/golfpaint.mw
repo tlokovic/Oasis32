@@ -10,10 +10,8 @@
 // ============================================================================
 
 bios @import "bios/bios.mw"
-bsys @import "bios/bios_syscalls.mw"
 dev  @import "bios/devices.mw"
 dos  @import "dos/dos.mw"
-dsys @import "dos/dos_syscalls.mw"
 key  @import "bios/keycodes.mw"
 oaex @import "dos/oaex.mw"
 
@@ -222,7 +220,7 @@ main @at ? @align 4 {
     g.tune_ptr = null;
     if g.bip_active != 0 {
       g.bip_active = 0;
-      bsys::audio_tone(dev::AUDIO_FREQ_OFF);
+      bios::audio_tone(dev::AUDIO_FREQ_OFF);
     }
   }
 
@@ -230,8 +228,8 @@ main @at ? @align 4 {
     let g: *AppState = &gp_bss::app_state;
     g.tune_ptr = null;
     g.bip_dur_us = BIP_DURATION_US;
-    bsys::audio_tone(freq_hz);
-    g.bip_start_us = bsys::time_us();
+    bios::audio_tone(freq_hz);
+    g.bip_start_us = bios::time_us();
     g.bip_active = 1;
   }
 
@@ -244,8 +242,8 @@ main @at ? @align 4 {
       return;
     }
     g.bip_dur_us = dur_ms * 1000;
-    bsys::audio_tone(zext(u32, notes.freq_hz));
-    g.bip_start_us = bsys::time_us();
+    bios::audio_tone(zext(u32, notes.freq_hz));
+    g.bip_start_us = bios::time_us();
     g.bip_active = 1;
   }
 
@@ -254,7 +252,7 @@ main @at ? @align 4 {
     if g.bip_active == 0 {
       return;
     }
-    let now: u32 = bsys::time_us();
+    let now: u32 = bios::time_us();
     if (now - g.bip_start_us) < g.bip_dur_us {
       return;
     }
@@ -394,7 +392,7 @@ main @at ? @align 4 {
 
   @fn clouds_init() {
     let g: *AppState = &gp_bss::app_state;
-    let seed: u32 = g.rng_state ^ bsys::time_us();
+    let seed: u32 = g.rng_state ^ bios::time_us();
     if seed == 0 {
       seed = 0x6D2B_79F5;
     }
@@ -480,23 +478,23 @@ main @at ? @align 4 {
   @fn draw_mode_hud() {
     let g: *AppState = &gp_bss::app_state;
     let buf: [u8; 80];
-    bsys::text_clear();
+    bios::text_clear();
 
     if g.game_mode == MODE_TEST {
-      bsys::text_set_cursor_pos(28, TITLE_ROW);
-      bsys::text_puts("Oasis32 GolfPaint [TEST]");
-      bsys::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
-      bsys::text_puts("F1 for help");
+      bios::text_set_cursor_pos(28, TITLE_ROW);
+      bios::text_puts("Oasis32 GolfPaint [TEST]");
+      bios::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
+      bios::text_puts("F1 for help");
       return;
     }
 
     if g.game_mode == MODE_PLAY {
       if !is_course_playable() {
-        bsys::text_set_cursor_pos(19, 28);
-        bsys::text_puts("Course needs Tee and Pin (press M to edit)");
+        bios::text_set_cursor_pos(19, 28);
+        bios::text_puts("Course needs Tee and Pin (press M to edit)");
       } else if g.play_won != 0 {
-        bsys::text_set_cursor_pos(33, 28);
-        bsys::text_puts("`r` to restart");
+        bios::text_set_cursor_pos(33, 28);
+        bios::text_puts("`r` to restart");
       }
       let p: *u8 = str_append(&buf[0], "Par: ");
       p = fmt_opt_u32(g.course_meta.par, p);
@@ -507,17 +505,17 @@ main @at ? @align 4 {
       p = fmt_opt_u32(g.course_meta.best, p);
       *p = 0;
       let len: u32 = bitcast(u32, p - &buf[0]);
-      bsys::text_set_cursor_pos((dev::VIDEO_TEXT_COLS - len) >> 1, STROKES_ROW);
-      bsys::text_puts(&buf[0]);
+      bios::text_set_cursor_pos((dev::VIDEO_TEXT_COLS - len) >> 1, STROKES_ROW);
+      bios::text_puts(&buf[0]);
       return;
     }
 
     // MODE_EDIT
-    bsys::text_set_cursor_pos(28, TITLE_ROW);
-    bsys::text_puts("Oasis32 GolfPaint [EDIT]");
+    bios::text_set_cursor_pos(28, TITLE_ROW);
+    bios::text_puts("Oasis32 GolfPaint [EDIT]");
     if g.course_dirty != 0 {
-      bsys::text_set_cursor_pos(54, TITLE_ROW);
-      bsys::text_puts("[Modified]");
+      bios::text_set_cursor_pos(54, TITLE_ROW);
+      bios::text_puts("[Modified]");
     }
     let p: *u8 = str_append(&buf[0], "Par: ");
     p = fmt_opt_u32(g.course_meta.par, p);
@@ -525,11 +523,11 @@ main @at ? @align 4 {
     p = fmt_opt_u32(g.course_meta.best, p);
     *p = 0;
     let len: u32 = bitcast(u32, p - &buf[0]);
-    bsys::text_set_cursor_pos((dev::VIDEO_TEXT_COLS - len) >> 1, STROKES_ROW);
-    bsys::text_puts(&buf[0]);
+    bios::text_set_cursor_pos((dev::VIDEO_TEXT_COLS - len) >> 1, STROKES_ROW);
+    bios::text_puts(&buf[0]);
 
-    bsys::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
-    bsys::text_puts("F1 for help");
+    bios::text_set_cursor_pos(HELP_HINT_COL, HELP_HINT_ROW);
+    bios::text_puts("F1 for help");
   }
 
   @fn clear_status_row() {
@@ -545,8 +543,8 @@ main @at ? @align 4 {
   @fn show_status_msg(msg: *u8) {
     let g: *AppState = &gp_bss::app_state;
     clear_status_row();
-    bsys::text_set_cursor_pos(STATUS_COL, STATUS_ROW);
-    bsys::text_puts(msg);
+    bios::text_set_cursor_pos(STATUS_COL, STATUS_ROW);
+    bios::text_puts(msg);
     g.status_timer_frames = STATUS_TIMEOUT_FRAMES;
   }
 
@@ -569,10 +567,10 @@ main @at ? @align 4 {
     bip_stop();
     g.pending_best_save = 0;
 
-    bsys::text_set_cursor_pos(36, 28);
-    bsys::text_set_attr(dev::TEXT_ATTR_REVERSE);
-    bsys::text_puts(" SAVING ");
-    bsys::text_set_attr(dev::TEXT_ATTR_NORMAL);
+    bios::text_set_cursor_pos(36, 28);
+    bios::text_set_attr(dev::TEXT_ATTR_REVERSE);
+    bios::text_puts(" SAVING ");
+    bios::text_set_attr(dev::TEXT_ATTR_NORMAL);
 
     let rc: i32 = gfp::gfp_hdr_encode(&g.course_meta, &g.gfp_hdr_buf);
     if rc >= 0 {
@@ -609,13 +607,13 @@ main @at ? @align 4 {
   @fn prompt_save_on_exit() -> bool {
     let g: *AppState = &gp_bss::app_state;
     clear_status_row();
-    bsys::text_set_cursor_pos(STATUS_COL, STATUS_ROW);
-    bsys::text_set_attr(dev::TEXT_ATTR_REVERSE);
-    bsys::text_puts(" Unsaved changes! Save? (y/n, Esc=cancel) ");
-    bsys::text_set_attr(dev::TEXT_ATTR_NORMAL);
+    bios::text_set_cursor_pos(STATUS_COL, STATUS_ROW);
+    bios::text_set_attr(dev::TEXT_ATTR_REVERSE);
+    bios::text_puts(" Unsaved changes! Save? (y/n, Esc=cancel) ");
+    bios::text_set_attr(dev::TEXT_ATTR_NORMAL);
 
     loop {
-      let ev: u32 = bsys::keyboard_read();
+      let ev: u32 = bios::keyboard_read();
       if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
         continue;
       }
@@ -719,15 +717,15 @@ main @at ? @align 4 {
   @fn draw_multiline_at(start_col: u32, start_row: u32, s: *u8) {
     let row: u32 = start_row;
     let p: *u8 = s;
-    bsys::text_set_cursor_pos(start_col, row);
+    bios::text_set_cursor_pos(start_col, row);
     while *p != 0 {
       let ch: u8 = *p;
       p += 1;
       if ch == '\n' {
         row += 1;
-        bsys::text_set_cursor_pos(start_col, row);
+        bios::text_set_cursor_pos(start_col, row);
       } else {
-        bsys::text_putc(zext(u32, ch));
+        bios::text_putc(zext(u32, ch));
       }
     }
   }
@@ -735,11 +733,11 @@ main @at ? @align 4 {
   @fn show_help_screen() {
     let ctrl: *bios::VideoCtrl = &bios::memmap::vram::ctrl;
     ctrl.flags = VIDEO_CTRL_HELP_ONLY;
-    bsys::text_clear();
+    bios::text_clear();
     draw_multiline_at(HELP_TEXT_COL, HELP_TEXT_ROW, bitcast(*u8, str_help_screen));
 
     loop {
-      let ev: u32 = bsys::keyboard_read();
+      let ev: u32 = bios::keyboard_read();
       if (ev & dev::KEY_EVENT_DOWN_BIT) == 0 || (ev & dev::KEY_EVENT_REPEAT_BIT) != 0 {
         continue;
       }
@@ -748,12 +746,12 @@ main @at ? @align 4 {
       }
     }
 
-    bsys::text_clear();
+    bios::text_clear();
     ctrl.flags = VIDEO_CTRL_NORMAL;
     draw_mode_hud();
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
-    bsys::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
+    bios::keyboard_flush();
   }
 
   // ------------------------------------------------------------------------
@@ -911,23 +909,23 @@ main @at ? @align 4 {
 
     // 1. Validate CLI: `golfpaint <file.gfp>`
     if argc != 2 {
-      dsys::console_puts("Usage: golfpaint <file.gfp>\n");
+      dos::console_puts("Usage: golfpaint <file.gfp>\n");
       return 1;
     }
-    if dsys::get_cwd(&g.cwd_buf[0], path::PATH_BUF_SIZE) < 0 {
-      dsys::console_puts("golfpaint: no disk mounted\n");
+    if dos::get_cwd(&g.cwd_buf[0], path::PATH_BUF_SIZE) < 0 {
+      dos::console_puts("golfpaint: no disk mounted\n");
       return 1;
     }
     if path::path_resolve(&g.cwd_buf[0], argv[1], &g.abs_path_buf[0], path::PATH_BUF_SIZE) < 0 {
-      dsys::console_puts("golfpaint: invalid path\n");
+      dos::console_puts("golfpaint: invalid path\n");
       return 1;
     }
     if oafs::oafs_disk_open(&g.disk_ctx, dos::USER_FS_SUPER_LBA) < 0 {
-      dsys::console_puts("golfpaint: failed to open volume\n");
+      dos::console_puts("golfpaint: failed to open volume\n");
       return 1;
     }
     if oafs::oafs_file_open_root(&g.disk_ctx, &g.parent_dir_ctx) < 0 {
-      dsys::console_puts("golfpaint: disk I/O error\n");
+      dos::console_puts("golfpaint: disk I/O error\n");
       return 1;
     }
 
@@ -940,11 +938,11 @@ main @at ? @align 4 {
         cursor, &g.target_name_buf[0], path::PATH_COMPONENT_BUF_SIZE, &next_cur, &comp_len
       );
       if prc == bios::ERR_EMPTY || comp_len == 0 {
-        dsys::console_puts("golfpaint: path is a directory\n");
+        dos::console_puts("golfpaint: path is a directory\n");
         return 1;
       }
       if prc < 0 {
-        dsys::console_puts("golfpaint: invalid path\n");
+        dos::console_puts("golfpaint: invalid path\n");
         return 1;
       }
       if next_cur == null {
@@ -955,7 +953,7 @@ main @at ? @align 4 {
       if oafs::oafs_dir_open(&g.parent_dir_ctx, &g.tmp_file_ctx, &g.target_name_buf[0], &dinfo) < 0
         || (dinfo.flags & oafs::OAFS_FLAG_DIR) == 0
       {
-        dsys::console_puts("golfpaint: parent directory not found\n");
+        dos::console_puts("golfpaint: parent directory not found\n");
         return 1;
       }
       g.parent_dir_ctx.disk = g.tmp_file_ctx.disk;
@@ -967,7 +965,7 @@ main @at ? @align 4 {
     // Enforce ".gfp" extension (at least 1 char before ".gfp")
     let nlen: u32 = str::str_len(&g.target_name_buf[0]);
     if nlen < 5 || str::str_eq(&g.target_name_buf[nlen - 4], ".gfp") == 0 {
-      dsys::console_puts("golfpaint: filename must end with .gfp\n");
+      dos::console_puts("golfpaint: filename must end with .gfp\n");
       return 1;
     }
 
@@ -980,35 +978,35 @@ main @at ? @align 4 {
       g.course_file_exists = 0;
       g.game_mode = MODE_EDIT;
     } else if orc < 0 {
-      dsys::console_puts("golfpaint: disk I/O error\n");
+      dos::console_puts("golfpaint: disk I/O error\n");
       return 1;
     } else {
       if (finfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
-        dsys::console_puts("golfpaint: path is a directory\n");
+        dos::console_puts("golfpaint: path is a directory\n");
         return 1;
       }
       let fsz: u32 = 0;
       if oafs::oafs_file_stat(&g.tmp_file_ctx, &fsz, null) < 0 {
-        dsys::console_puts("golfpaint: disk I/O error\n");
+        dos::console_puts("golfpaint: disk I/O error\n");
         return 1;
       }
       if fsz != gfp::GFP_STD_FILE_SIZE {
-        dsys::console_puts("golfpaint: invalid .gfp file\n");
+        dos::console_puts("golfpaint: invalid .gfp file\n");
         return 1;
       }
       if oafs::oafs_file_read(&g.tmp_file_ctx, bitcast(*u8, &g.gfp_hdr_buf), gfp::GFP_HEADER_SIZE) != gfp::GFP_HEADER_SIZE {
-        dsys::console_puts("golfpaint: disk I/O error\n");
+        dos::console_puts("golfpaint: disk I/O error\n");
         return 1;
       }
       if gfp::gfp_hdr_decode(&g.gfp_hdr_buf, gfp::GFP_STD_FILE_SIZE, &g.course_meta) != gfp::GFP_STD_PAYLOAD_SIZE
         || g.course_meta.width != gfp::GFP_STD_WIDTH
         || g.course_meta.height != gfp::GFP_STD_HEIGHT
       {
-        dsys::console_puts("golfpaint: invalid .gfp file\n");
+        dos::console_puts("golfpaint: invalid .gfp file\n");
         return 1;
       }
       if oafs::oafs_file_read(&g.tmp_file_ctx, &g.backing_fb[0], gfp::GFP_STD_PAYLOAD_SIZE) != gfp::GFP_STD_PAYLOAD_SIZE {
-        dsys::console_puts("golfpaint: disk I/O error\n");
+        dos::console_puts("golfpaint: disk I/O error\n");
         return 1;
       }
       g.course_file_exists = 1;
@@ -1016,7 +1014,7 @@ main @at ? @align 4 {
     }
 
     // 2. Enter full-screen video UI
-    dsys::set_gui_enabled(0);
+    dos::set_gui_enabled(0);
     clear_live_fb();
     clear_all_oam();
 
@@ -1025,16 +1023,16 @@ main @at ? @align 4 {
 
     init_brush_patterns();
     init_cloud_glyphs();
-    bsys::text_clear();
-    bsys::text_set_cursor_state(0, 0);
+    bios::text_clear();
+    bios::text_set_cursor_state(0, 0);
 
-    bsys::keyboard_flush();
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
+    bios::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
 
     let cur_x: i32 = 0;
     let cur_y: i32 = 0;
-    bsys::mouse_state(&cur_x, &cur_y);
+    bios::mouse_state(&cur_x, &cur_y);
 
     let brush_idx: u32 = BRUSH_DEFAULT;
     let tool_mode: u32 = TOOL_PENCIL;
@@ -1066,7 +1064,7 @@ main @at ? @align 4 {
       // 3a. Drain keyboard events
       let skip_mouse: bool = false;
       loop {
-        let ev_i: i32 = bsys::keyboard_try_read();
+        let ev_i: i32 = bios::keyboard_try_read();
         if ev_i < 0 {
           break;
         }
@@ -1114,7 +1112,7 @@ main @at ? @align 4 {
         } else if kc == key::KEY_F1 {
           bip_stop();
           show_help_screen();
-          bsys::mouse_state(&cur_x, &cur_y);
+          bios::mouse_state(&cur_x, &cur_y);
           left_down = false;
           skip_mouse = true;
           break;
@@ -1159,8 +1157,8 @@ main @at ? @align 4 {
 
       // 3b. Drain mouse position & scroll-wheel events
       if !skip_mouse {
-        let mpos: bsys::MousePos;
-        while bsys::mouse_pos_try_read(&mpos) >= 0 {
+        let mpos: bios::MousePos;
+        while bios::mouse_pos_try_read(&mpos) >= 0 {
           cur_x = mpos.x;
           cur_y = mpos.y;
           if mpos.dwheel != 0 && g.game_mode == MODE_EDIT {
@@ -1185,7 +1183,7 @@ main @at ? @align 4 {
         loop {
           let bx: i32 = 0;
           let by: i32 = 0;
-          let bev_i: i32 = bsys::mouse_button_try_read_xy(&bx, &by);
+          let bev_i: i32 = bios::mouse_button_try_read_xy(&bx, &by);
           if bev_i < 0 {
             break;
           }
@@ -1324,7 +1322,7 @@ main @at ? @align 4 {
       update_course_sprites();
 
       // 5. Pace to 60 Hz VSYNC & present
-      bsys::video_wait_vsync();
+      bios::video_wait_vsync();
       blit_backing_fb(&g.backing_fb[0]);
 
       if g.game_mode == MODE_PLAY {
@@ -1362,9 +1360,9 @@ main @at ? @align 4 {
     }
     clear_live_fb();
     clear_all_oam();
-    bsys::keyboard_flush();
-    bsys::mouse_pos_flush();
-    bsys::mouse_button_flush();
+    bios::keyboard_flush();
+    bios::mouse_pos_flush();
+    bios::mouse_button_flush();
     return 0;
   }
 
@@ -1721,8 +1719,8 @@ main @at ? @align 4 {
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
-    @place bsys::code
-    @place dsys::code
+    @place bios::syscalls
+    @place dos::code
     @place str::code
     @place path::code
     @place oafs::code
