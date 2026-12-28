@@ -1446,9 +1446,38 @@ code @at ? @align 4 {
   // Statement Codegen & Definite-Return Analysis
   // ==========================================================================
 
+  @fn _contains_break(s: *ast::StmtNode) -> bool {
+    if s == null { return false; }
+    if s.kind == ast::ST_BREAK { return true; }
+    if s.kind == ast::ST_LOOP || s.kind == ast::ST_WHILE || s.kind == ast::ST_FOR {
+      return false; // breaks inside nested loops target the inner loop
+    }
+    if s.kind == ast::ST_BLOCK {
+      let cur: *ast::StmtNode = s.body;
+      while cur != null {
+        if _contains_break(cur) { return true; }
+        cur = cur.next;
+      }
+      return false;
+    }
+    if s.kind == ast::ST_IF {
+      return _contains_break(s.body) || _contains_break(s.alt);
+    }
+    if s.kind == ast::ST_MATCH {
+      let arm: *ast::MatchArm = s.arms;
+      while arm != null {
+        if _contains_break(arm.body) { return true; }
+        arm = arm.next;
+      }
+      return false;
+    }
+    return false;
+  }
+
   @fn _definitely_returns(s: *ast::StmtNode) -> bool {
     if s == null { return false; }
     if s.kind == ast::ST_RETURN { return true; }
+    if s.kind == ast::ST_LOOP { return !_contains_break(s.body); }
     if s.kind == ast::ST_BLOCK {
       let cur: *ast::StmtNode = s.body;
       while cur != null {
