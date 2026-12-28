@@ -153,6 +153,28 @@ SUITES: tuple[SuiteSpec, ...] = (
         ),
         max_steps=20_000_000,
     ),
+    SuiteSpec(
+        name="mw_fn_codegen",
+        test_file="tests/fn_codegen_test.mw",
+        entry="test_fn_codegen_unit",
+        oasis_deps=("bufio.mw", "path.mw"),
+        mw_deps=(
+            "common/arena.mw",
+            "common/intern.mw",
+            "common/errors.mw",
+            "common/lexer.mw",
+            "common/paths.mw",
+            "mwa/rv32.mw",
+            "mwa/expr.mw",
+            "mwa/core_asm.mw",
+            "mwc/types.mw",
+            "mwc/plus_outer.mw",
+            "mwc/fn_ast.mw",
+            "mwc/fn_parser.mw",
+            "mwc/fn_codegen.mw",
+        ),
+        max_steps=50_000_000,
+    ),
 )
 
 

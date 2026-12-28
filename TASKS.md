@@ -70,9 +70,9 @@ hardware, and self-host with bit-for-bit verification.
 - [x] **Midway Plus outer-layer pass & `.core.mw` emitter (`midway/oasis32/mwc/plus_outer.mw`):**
   - Implemented pure `@at ?` streaming outer-layer compiler (`plus_outer.mw`): Pass P0a multi-module `@import` graph & outer indexing (`@type`, `@struct`, `@const`, `@static`, `@fn`/`@asm_fn`, `@tmpl`/`@inst`, `@if`, `@use`, `@output`), Pass P0b `@use`/type/`@struct`/signature resolution, and Pass P1 streaming `.core.mw` emission (`__mods::mN` multi-module wrapping, `@line`/`@bigline`, lowered `@static` data with defaults/literals/padding, `sizeof`/`alignof`/`offsetof` folding, Core pass-through, and pluggable `FnLowerFn` seam).
   - Added end-to-end Tier-1 RV32 unit suite (`tests/plus_outer_test.mw`: `plus_compile` -> `.core.mw` -> `core_asm` -> exact bytes, plus `E708`/`E710`/`E711`; 16/16 `midway-mw` passing across `--opt size` and `--opt basic`).
-- [ ] **Inner `@fn` parser, type-checker & compact RV32 codegen (`midway/oasis32/mwc/fn_ast.mw`, `fn_parser.mw`, `fn_codegen.mw`):**
-  - Per-function AST in a rewindable per-function arena (rewound after each `@fn` so TPA RAM stays flat), type checker (`E801`–`E812`), and static-frame RV32 `.core.mw` codegen emitting trivial RVC (`c.*`) forms directly + 6-instruction by-value struct copy loop so Stage 2/3 binaries fit comfortably in the 392 KB TPA.
-  - Add Tier-1 RV32 unit tests (`tests/fn_codegen_test.mw`).
+- [x] **Inner `@fn` parser, type-checker & compact RV32 codegen (`midway/oasis32/mwc/fn_ast.mw`, `fn_parser.mw`, `fn_codegen.mw`):**
+  - Implemented rewindable per-function AST (`fn_ast.mw`), streaming `LEX_MODE_PLUS_FN` recursive-descent parser (`fn_parser.mw`), and zero-buffer streaming RV32IMAC codegen (`fn_codegen.mw`) using `@const __F` at scope end, RVC prologues/epilogues (`c.addi16sp`, `c.swsp`/`c.lwsp`, `c.jr ra`, `c.li`/`c.mv`/`c.add`), compact 6-instruction by-value struct copy loop, and tail pools for strings and local `static`s.
+  - Added Tier-1 end-to-end compile-assemble-execute RV32 test suite (`tests/fn_codegen_test.mw`, 18/18 `midway-mw` passing across `--opt size` and `--opt basic`).
 - [ ] **`mwc.oex` CLI, `/tmp/cmdqueue` chaining, bundling & Layer 2 `.mwtest` gate:**
   - Implement flagless `mwc <entry.mw>` lowering to `/tmp/<name>.core.mw` and prepending `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue`.
   - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (shadowable by `/bin/mwc.oex`), update `midway-oasis32.txt`, and pass 100/100 Midway Plus `.mwtest` tests via `DosSim`.

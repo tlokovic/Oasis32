@@ -1,0 +1,184 @@
+// ============================================================================
+// Midway Plus — Inner `@fn` AST Definitions (`mwc/fn_ast.mw`)
+// ============================================================================
+// Pure, hardware-free, zero-BSS `@at ?` AST node structures allocated from a
+// rewindable per-function `Arena` (rewound after each `@fn` is emitted so TPA
+// RAM stays flat regardless of total program size).
+// ============================================================================
+
+arena @import "../common/arena.mw"
+types @import "./types.mw"
+
+// --- Expression Kinds ---
+@const EX_INT:        u32 = 1
+@const EX_BOOL:       u32 = 2
+@const EX_NULL:       u32 = 3
+@const EX_STR:        u32 = 4
+@const EX_PATH:       u32 = 5
+@const EX_UNARY:      u32 = 6
+@const EX_BINARY:     u32 = 7
+@const EX_CALL:       u32 = 8
+@const EX_INDEX:      u32 = 9
+@const EX_FIELD:      u32 = 10
+@const EX_CONVERT:    u32 = 11
+@const EX_SIZEOF:     u32 = 12
+@const EX_STRUCT_LIT: u32 = 13
+@const EX_NEW:        u32 = 14
+
+// --- Unary Ops ---
+@const UOP_PLUS:   u32 = 1
+@const UOP_NEG:    u32 = 2
+@const UOP_BNOT:   u32 = 3
+@const UOP_LNOT:   u32 = 4
+@const UOP_DEREF:  u32 = 5
+@const UOP_ADDR:   u32 = 6
+
+// --- Conversion Builtins ---
+@const CONV_ZEXT:       u32 = 1
+@const CONV_SEXT:       u32 = 2
+@const CONV_TRUNC:      u32 = 3
+@const CONV_BITCAST:    u32 = 4
+@const CONV_PTR_TO_U32: u32 = 5
+@const CONV_U32_TO_PTR: u32 = 6
+
+// --- Statement Kinds ---
+@const ST_BLOCK:    u32 = 1
+@const ST_LET:      u32 = 2
+@const ST_CONST:    u32 = 3
+@const ST_STATIC:   u32 = 4
+@const ST_ASSIGN:   u32 = 5
+@const ST_EXPR:     u32 = 6
+@const ST_RETURN:   u32 = 7
+@const ST_IF:       u32 = 8
+@const ST_WHILE:    u32 = 9
+@const ST_LOOP:     u32 = 10
+@const ST_FOR:      u32 = 11
+@const ST_MATCH:    u32 = 12
+@const ST_BREAK:    u32 = 13
+@const ST_CONTINUE: u32 = 14
+
+@struct FieldInit {
+  name_id: u32,
+  val:     *ExprNode,
+  file_id: u32,
+  line:    u32,
+  next:    *FieldInit,
+}
+
+@struct ExprNode {
+  kind:       u32,
+  op:         u32,       // UOP_*, lexer::TOK_* (binary), CONV_*
+  file_id:    u32,
+  line:       u32,
+  val_lo:     u32,       // INT lo, BOOL 0/1, STR len, FIELD name_id, SIZEOF is_alignof
+  val_hi:     u32,       // INT hi, PATH rooted (0/1), STRUCT_LIT has_dotdot (0/1)
+  ty:         u32,       // target TypeId (CONVERT/STRUCT_LIT/NEW/SIZEOF)
+  a:          *ExprNode, // unary operand / binary lhs / callee / base / new addr
+  b:          *ExprNode, // binary rhs / index / new init
+  args:       *ExprNode, // CALL argument linked list (via `next`)
+  arg_count:  u32,
+  str_ptr:    *u8,       // STR bytes in fn_arena
+  parts:      *u32,      // PATH parts array in fn_arena
+  part_count: u32,
+  fields:     *FieldInit, // STRUCT_LIT field init list
+  next:       *ExprNode,  // intrusive list link (call args, match patterns)
+}
+
+@struct MatchArm {
+  is_wild: bool,
+  pats:    *ExprNode,    // linked list of pattern exprs (via ExprNode.next)
+  body:    *StmtNode,
+  file_id: u32,
+  line:    u32,
+  next:    *MatchArm,
+}
+
+@struct StmtNode {
+  kind:     u32,
+  op:       u32,        // ASSIGN op (TOK_EQ, TOK_PLUSEQ..TOK_SHREQ)
+  file_id:  u32,
+  line:     u32,
+  name_id:  u32,        // LET / CONST / STATIC
+  ty:       u32,        // LET / CONST / STATIC (TY_NONE if inferred)
+  expr:     *ExprNode,  // init / rhs / expr / cond / return / scrutinee
+  lhs:      *ExprNode,  // ASSIGN lhs
+  body:     *StmtNode,  // BLOCK first stmt / IF then / WHILE / LOOP / FOR body
+  alt:      *StmtNode,  // IF else (block or nested ST_IF)
+  for_init: *StmtNode,  // FOR init stmt
+  for_step: *StmtNode,  // FOR step stmt
+  arms:     *MatchArm,  // MATCH arm list
+  next:     *StmtNode,  // intrusive sibling link inside block
+}
+
+code @at ? @align 4 {
+
+  @fn ast_new_expr(ar: *arena::Arena, kind: u32, fid: u32, line: u32) -> *ExprNode {
+    let mem: *void = arena::arena_alloc_zero(ar, sizeof(ExprNode), 4);
+    if mem == null { return null; }
+    let e: *ExprNode = bitcast(*ExprNode, mem);
+    e.kind = kind;
+    e.file_id = fid;
+    e.line = line;
+    e.ty = types::TY_NONE;
+    return e;
+  }
+
+  @fn ast_new_stmt(ar: *arena::Arena, kind: u32, fid: u32, line: u32) -> *StmtNode {
+    let mem: *void = arena::arena_alloc_zero(ar, sizeof(StmtNode), 4);
+    if mem == null { return null; }
+    let s: *StmtNode = bitcast(*StmtNode, mem);
+    s.kind = kind;
+    s.file_id = fid;
+    s.line = line;
+    s.ty = types::TY_NONE;
+    return s;
+  }
+
+  @fn ast_new_field_init(ar: *arena::Arena, name_id: u32, val: *ExprNode, fid: u32, line: u32) -> *FieldInit {
+    let mem: *void = arena::arena_alloc_zero(ar, sizeof(FieldInit), 4);
+    if mem == null { return null; }
+    let f: *FieldInit = bitcast(*FieldInit, mem);
+    f.name_id = name_id;
+    f.val = val;
+    f.file_id = fid;
+    f.line = line;
+    return f;
+  }
+
+  @fn ast_new_match_arm(ar: *arena::Arena, fid: u32, line: u32) -> *MatchArm {
+    let mem: *void = arena::arena_alloc_zero(ar, sizeof(MatchArm), 4);
+    if mem == null { return null; }
+    let a: *MatchArm = bitcast(*MatchArm, mem);
+    a.file_id = fid;
+    a.line = line;
+    return a;
+  }
+
+  @fn ast_copy_bytes(ar: *arena::Arena, src: *u8, len: u32) -> *u8 {
+    let mem: *void = arena::arena_alloc(ar, len + 1, 1);
+    if mem == null { return null; }
+    let dst: *u8 = bitcast(*u8, mem);
+    let i: u32 = 0;
+    while i < len {
+      dst[i] = src[i];
+      i += 1;
+    }
+    dst[len] = 0;
+    return dst;
+  }
+
+  @fn ast_copy_parts(ar: *arena::Arena, parts: *u32, cnt: u32) -> *u32 {
+    if cnt == 0 { return null; }
+    let mem: *void = arena::arena_alloc(ar, cnt * 4, 4);
+    if mem == null { return null; }
+    let dst: *u32 = bitcast(*u32, mem);
+    let i: u32 = 0;
+    while i < cnt {
+      dst[i] = parts[i];
+      i += 1;
+    }
+    return dst;
+  }
+}
+
+@use code::*

@@ -1,0 +1,810 @@
+// ============================================================================
+// Midway Plus — Inner `@fn` Streaming Recursive-Descent Parser (`fn_parser.mw`)
+// ============================================================================
+// Pure, hardware-free, zero-BSS `@at ?` parser reading directly from
+// `plus_outer::TokStream` in `LEX_MODE_PLUS_FN` mode and allocating AST nodes
+// in a rewindable per-function `Arena`.
+// ============================================================================
+
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+types  @import "./types.mw"
+pout   @import "./plus_outer.mw"
+ast    @import "./fn_ast.mw"
+
+@struct FnParser {
+  pc:       *pout::PlusComp,
+  ts:       *pout::TokStream,
+  fn_ar:    *arena::Arena,
+  scope_id: u32,
+  allow_sl: bool,   // allow struct literals `S { ... }` (false in if/while/for/match cond)
+}
+
+code @at ? @align 4 {
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @fn _peek(p: *FnParser) -> u32 {
+    return pout::_ts_peek(p.ts);
+  }
+
+  @fn _consume(p: *FnParser) {
+    pout::_ts_consume(p.ts);
+  }
+
+  @fn _expect(p: *FnParser, kind: u32) -> bool {
+    if _peek(p) != kind {
+      errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return false;
+    }
+    _consume(p);
+    return true;
+  }
+
+  @fn _is_kw(p: *FnParser, kw: *u8) -> bool {
+    if _peek(p) != lexer::TOK_IDENT { return false; }
+    let s: *u8 = intern::intern_str(p.pc.it, p.ts.cur.val_lo);
+    return s != null && _cstr_eq(s, kw);
+  }
+
+  @fn _is_assign_op(k: u32) -> bool {
+    return k == lexer::TOK_EQ ||
+           (k >= lexer::TOK_PLUSEQ && k <= lexer::TOK_SHREQ);
+  }
+
+  // ==========================================================================
+  // Expression Parsing
+  // ==========================================================================
+
+  @fn _parse_conv(p: *FnParser, cop: u32, fid: u32, ln: u32) -> *ast::ExprNode {
+    _consume(p);
+    if !_expect(p, lexer::TOK_LPAREN) { return null; }
+    let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_CONVERT, fid, ln);
+    if e == null { return null; }
+    e.op = cop;
+
+    if cop == ast::CONV_PTR_TO_U32 {
+      e.ty = types::TY_U32;
+      let prev_sl: bool = p.allow_sl;
+      p.allow_sl = true;
+      e.a = _parse_expr(p);
+      p.allow_sl = prev_sl;
+      if e.a == null { return null; }
+      if !_expect(p, lexer::TOK_RPAREN) { return null; }
+      return e;
+    }
+
+    let allow_v: bool = (cop == ast::CONV_BITCAST || cop == ast::CONV_U32_TO_PTR);
+    let ty: u32 = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, allow_v, false);
+    if ty == types::TY_NONE { return null; }
+    e.ty = ty;
+    if !_expect(p, lexer::TOK_COMMA) { return null; }
+    let prev_sl: bool = p.allow_sl;
+    p.allow_sl = true;
+    e.a = _parse_expr(p);
+    p.allow_sl = prev_sl;
+    if e.a == null { return null; }
+    if !_expect(p, lexer::TOK_RPAREN) { return null; }
+    return e;
+  }
+
+  @fn _parse_sizeof_or_alignof(p: *FnParser, is_align: u32, fid: u32, ln: u32) -> *ast::ExprNode {
+    _consume(p);
+    if !_expect(p, lexer::TOK_LPAREN) { return null; }
+    let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_SIZEOF, fid, ln);
+    if e == null { return null; }
+    e.val_lo = is_align;
+
+    // Check if it's a type or a path/expression:
+    // `*T`, `[T; N]`, `fn(...)`, or primitive name -> definitely a type.
+    let k: u32 = _peek(p);
+    if k == lexer::TOK_STAR || k == lexer::TOK_LBRACKET {
+      let ty: u32 = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
+      if ty == types::TY_NONE { return null; }
+      e.ty = ty;
+      if !_expect(p, lexer::TOK_RPAREN) { return null; }
+      return e;
+    }
+    if k == lexer::TOK_IDENT {
+      let s: *u8 = intern::intern_str(p.pc.it, p.ts.cur.val_lo);
+      if s != null && (types::ty_prim_by_name(s) != types::TY_NONE || _cstr_eq(s, "fn")) {
+        let ty: u32 = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
+        if ty == types::TY_NONE { return null; }
+        e.ty = ty;
+        if !_expect(p, lexer::TOK_RPAREN) { return null; }
+        return e;
+      }
+    }
+
+    // Otherwise parse as path/expr (codegen checks local var first, then outer type/static)
+    let prev_sl: bool = p.allow_sl;
+    p.allow_sl = true;
+    e.a = _parse_expr(p);
+    p.allow_sl = prev_sl;
+    if e.a == null { return null; }
+    if !_expect(p, lexer::TOK_RPAREN) { return null; }
+    return e;
+  }
+
+  @fn _parse_offsetof(p: *FnParser, fid: u32, ln: u32) -> *ast::ExprNode {
+    _consume(p);
+    if !_expect(p, lexer::TOK_LPAREN) { return null; }
+    let sty: u32 = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
+    if sty == types::TY_NONE { return null; }
+    if !types::ty_is_struct(&p.pc.tt, sty) {
+      errs::err_set(p.pc.err, errs::ERR_E705, fid, ln);
+      return null;
+    }
+    if !_expect(p, lexer::TOK_COMMA) { return null; }
+
+    let total_off: u32 = 0;
+    let cur_ty: u32 = sty;
+    loop {
+      if !types::ty_is_struct(&p.pc.tt, cur_ty) {
+        errs::err_set(p.pc.err, errs::ERR_E705, fid, ln);
+        return null;
+      }
+      if _peek(p) != lexer::TOK_IDENT {
+        errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+        return null;
+      }
+      let fnm: u32 = p.ts.cur.val_lo;
+      _consume(p);
+      let fidx: i32 = types::ty_struct_find_field(&p.pc.tt, cur_ty, fnm);
+      if fidx < 0 {
+        errs::err_set(p.pc.err, errs::ERR_E705, fid, ln);
+        return null;
+      }
+      total_off += p.pc.tt.fields[bitcast(u32, fidx)].offset;
+      cur_ty = p.pc.tt.fields[bitcast(u32, fidx)].ty;
+      if _peek(p) == lexer::TOK_DOT {
+        _consume(p);
+      } else {
+        break;
+      }
+    }
+    if !_expect(p, lexer::TOK_RPAREN) { return null; }
+
+    let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_INT, fid, ln);
+    if e == null { return null; }
+    e.val_lo = total_off;
+    e.val_hi = 0;
+    return e;
+  }
+
+  @fn _parse_new_expr(p: *FnParser, fid: u32, ln: u32) -> *ast::ExprNode {
+    _consume(p);
+    if !_expect(p, lexer::TOK_LPAREN) { return null; }
+    let ty: u32 = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
+    if ty == types::TY_NONE { return null; }
+    if !_expect(p, lexer::TOK_COMMA) { return null; }
+    let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_NEW, fid, ln);
+    if e == null { return null; }
+    e.ty = ty;
+    let prev_sl: bool = p.allow_sl;
+    p.allow_sl = true;
+    e.a = _parse_expr(p);
+    if e.a == null { p.allow_sl = prev_sl; return null; }
+    if _peek(p) == lexer::TOK_COMMA {
+      _consume(p);
+      e.b = _parse_expr(p);
+      if e.b == null { p.allow_sl = prev_sl; return null; }
+    }
+    p.allow_sl = prev_sl;
+    if !_expect(p, lexer::TOK_RPAREN) { return null; }
+    return e;
+  }
+
+  @fn _parse_struct_lit(p: *FnParser, sty: u32, fid: u32, ln: u32) -> *ast::ExprNode {
+    _consume(p); // consume `{`
+    let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_STRUCT_LIT, fid, ln);
+    if e == null { return null; }
+    e.ty = sty;
+    let tail: *ast::FieldInit = null;
+    let empty: bool = true;
+    let prev_sl: bool = p.allow_sl;
+    p.allow_sl = true;
+
+    loop {
+      let k: u32 = _peek(p);
+      if k == lexer::TOK_RBRACE {
+        _consume(p);
+        break;
+      }
+      if k == lexer::TOK_EOF || k == lexer::TOK_ERROR {
+        errs::err_set(p.pc.err, errs::ERR_E200, fid, ln);
+        p.allow_sl = prev_sl;
+        return null;
+      }
+      empty = false;
+      if k == lexer::TOK_DOTDOT {
+        _consume(p);
+        e.val_hi = 1;
+        if _peek(p) == lexer::TOK_COMMA { _consume(p); }
+        continue;
+      }
+      if k != lexer::TOK_IDENT {
+        errs::err_set(p.pc.err, errs::ERR_E708, p.ts.cur.file_id, p.ts.cur.line);
+        p.allow_sl = prev_sl;
+        return null;
+      }
+      let fnm: u32 = p.ts.cur.val_lo;
+      let ffid: u32 = p.ts.cur.file_id;
+      let fln: u32 = p.ts.cur.line;
+      _consume(p);
+      if !_expect(p, lexer::TOK_COLON) { p.allow_sl = prev_sl; return null; }
+      let fval: *ast::ExprNode = _parse_expr(p);
+      if fval == null { p.allow_sl = prev_sl; return null; }
+      let fi: *ast::FieldInit = ast::ast_new_field_init(p.fn_ar, fnm, fval, ffid, fln);
+      if fi == null { p.allow_sl = prev_sl; return null; }
+      if tail == null { e.fields = fi; } else { tail.next = fi; }
+      tail = fi;
+      if _peek(p) == lexer::TOK_COMMA { _consume(p); }
+    }
+    if empty { e.val_hi = 1; }
+    p.allow_sl = prev_sl;
+    return e;
+  }
+
+  @fn _parse_primary(p: *FnParser) -> *ast::ExprNode {
+    let k: u32 = _peek(p);
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+
+    if k == lexer::TOK_INT {
+      let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_INT, fid, ln);
+      if e == null { return null; }
+      e.val_lo = p.ts.cur.val_lo;
+      e.val_hi = p.ts.cur.val_hi;
+      _consume(p);
+      return e;
+    }
+
+    if k == lexer::TOK_STR {
+      let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_STR, fid, ln);
+      if e == null { return null; }
+      e.val_lo = p.ts.cur.val_hi;
+      e.str_ptr = ast::ast_copy_bytes(p.fn_ar, p.ts.cur.str_ptr, p.ts.cur.val_hi);
+      if e.str_ptr == null { return null; }
+      _consume(p);
+      return e;
+    }
+
+    if k == lexer::TOK_LPAREN {
+      _consume(p);
+      let prev_sl: bool = p.allow_sl;
+      p.allow_sl = true;
+      let inner: *ast::ExprNode = _parse_expr(p);
+      p.allow_sl = prev_sl;
+      if inner == null { return null; }
+      if !_expect(p, lexer::TOK_RPAREN) { return null; }
+      return inner;
+    }
+
+    if k == lexer::TOK_IDENT {
+      let s: *u8 = intern::intern_str(p.pc.it, p.ts.cur.val_lo);
+      if s != null {
+        if _cstr_eq(s, "true") {
+          _consume(p);
+          let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_BOOL, fid, ln);
+          if e != null { e.val_lo = 1; }
+          return e;
+        }
+        if _cstr_eq(s, "false") {
+          _consume(p);
+          return ast::ast_new_expr(p.fn_ar, ast::EX_BOOL, fid, ln);
+        }
+        if _cstr_eq(s, "null") {
+          _consume(p);
+          return ast::ast_new_expr(p.fn_ar, ast::EX_NULL, fid, ln);
+        }
+        if _cstr_eq(s, "zext")       { return _parse_conv(p, ast::CONV_ZEXT, fid, ln); }
+        if _cstr_eq(s, "sext")       { return _parse_conv(p, ast::CONV_SEXT, fid, ln); }
+        if _cstr_eq(s, "trunc")      { return _parse_conv(p, ast::CONV_TRUNC, fid, ln); }
+        if _cstr_eq(s, "bitcast")    { return _parse_conv(p, ast::CONV_BITCAST, fid, ln); }
+        if _cstr_eq(s, "ptr_to_u32") { return _parse_conv(p, ast::CONV_PTR_TO_U32, fid, ln); }
+        if _cstr_eq(s, "u32_to_ptr") { return _parse_conv(p, ast::CONV_U32_TO_PTR, fid, ln); }
+        if _cstr_eq(s, "sizeof")     { return _parse_sizeof_or_alignof(p, 0, fid, ln); }
+        if _cstr_eq(s, "alignof")    { return _parse_sizeof_or_alignof(p, 1, fid, ln); }
+        if _cstr_eq(s, "offsetof")   { return _parse_offsetof(p, fid, ln); }
+        if _cstr_eq(s, "new")        { return _parse_new_expr(p, fid, ln); }
+      }
+    }
+
+    if k == lexer::TOK_IDENT || k == lexer::TOK_COLONCOLON {
+      let rooted: bool = false;
+      let parts: [u32; 8];
+      let pcnt: u32 = pout::_parse_path(p.ts, &rooted, parts, 8);
+      if pcnt == 0 {
+        errs::err_set(p.pc.err, errs::ERR_E200, fid, ln);
+        return null;
+      }
+      // Check for struct literal `Path { ... }` when allowed
+      if p.allow_sl && _peek(p) == lexer::TOK_LBRACE {
+        let sidx: i32 = pout::plus_lookup_path(p.pc, p.scope_id, rooted, parts, pcnt);
+        if sidx >= 0 {
+          let sym: *pout::PlusSym = &p.pc.syms[bitcast(u32, sidx)];
+          let sty: u32 = types::TY_NONE;
+          if sym.kind == pout::PSYM_STRUCT { sty = sym.a; }
+          else if sym.kind == pout::PSYM_TYPE && types::ty_is_struct(&p.pc.tt, sym.a) { sty = sym.a; }
+          if sty != types::TY_NONE {
+            return _parse_struct_lit(p, sty, fid, ln);
+          }
+        }
+      }
+      let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_PATH, fid, ln);
+      if e == null { return null; }
+      e.val_hi = zext(u32, rooted);
+      e.parts = ast::ast_copy_parts(p.fn_ar, parts, pcnt);
+      e.part_count = pcnt;
+      return e;
+    }
+
+    errs::err_set(p.pc.err, errs::ERR_E200, fid, ln);
+    return null;
+  }
+
+  @fn _parse_postfix(p: *FnParser) -> *ast::ExprNode {
+    let base: *ast::ExprNode = _parse_primary(p);
+    if base == null { return null; }
+    loop {
+      let k: u32 = _peek(p);
+      let fid: u32 = p.ts.cur.file_id;
+      let ln: u32 = p.ts.cur.line;
+      if k == lexer::TOK_LPAREN {
+        _consume(p);
+        let call_e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_CALL, fid, ln);
+        if call_e == null { return null; }
+        call_e.a = base;
+        let tail: *ast::ExprNode = null;
+        let prev_sl: bool = p.allow_sl;
+        p.allow_sl = true;
+        if _peek(p) != lexer::TOK_RPAREN {
+          loop {
+            let arg: *ast::ExprNode = _parse_expr(p);
+            if arg == null { p.allow_sl = prev_sl; return null; }
+            if tail == null { call_e.args = arg; } else { tail.next = arg; }
+            tail = arg;
+            call_e.arg_count += 1;
+            if _peek(p) == lexer::TOK_COMMA {
+              _consume(p);
+              if _peek(p) == lexer::TOK_RPAREN { break; }
+            } else {
+              break;
+            }
+          }
+        }
+        p.allow_sl = prev_sl;
+        if !_expect(p, lexer::TOK_RPAREN) { return null; }
+        base = call_e;
+        continue;
+      }
+      if k == lexer::TOK_LBRACKET {
+        _consume(p);
+        let prev_sl: bool = p.allow_sl;
+        p.allow_sl = true;
+        let idx: *ast::ExprNode = _parse_expr(p);
+        p.allow_sl = prev_sl;
+        if idx == null { return null; }
+        if !_expect(p, lexer::TOK_RBRACKET) { return null; }
+        let ie: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_INDEX, fid, ln);
+        if ie == null { return null; }
+        ie.a = base;
+        ie.b = idx;
+        base = ie;
+        continue;
+      }
+      if k == lexer::TOK_DOT {
+        _consume(p);
+        if _peek(p) != lexer::TOK_IDENT {
+          errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+          return null;
+        }
+        let fe: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_FIELD, fid, ln);
+        if fe == null { return null; }
+        fe.a = base;
+        fe.val_lo = p.ts.cur.val_lo;
+        _consume(p);
+        base = fe;
+        continue;
+      }
+      break;
+    }
+    return base;
+  }
+
+  @fn _parse_unary(p: *FnParser) -> *ast::ExprNode {
+    let k: u32 = _peek(p);
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    let uop: u32 = 0;
+    if k == lexer::TOK_PLUS  { uop = ast::UOP_PLUS; }
+    else if k == lexer::TOK_MINUS { uop = ast::UOP_NEG; }
+    else if k == lexer::TOK_TILDE { uop = ast::UOP_BNOT; }
+    else if k == lexer::TOK_BANG  { uop = ast::UOP_LNOT; }
+    else if k == lexer::TOK_STAR  { uop = ast::UOP_DEREF; }
+    else if k == lexer::TOK_AMP   { uop = ast::UOP_ADDR; }
+    if uop != 0 {
+      _consume(p);
+      let operand: *ast::ExprNode = _parse_unary(p);
+      if operand == null { return null; }
+      let e: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_UNARY, fid, ln);
+      if e == null { return null; }
+      e.op = uop;
+      e.a = operand;
+      return e;
+    }
+    return _parse_postfix(p);
+  }
+
+  @fn _bin_prec(k: u32) -> u32 {
+    if k == lexer::TOK_STAR || k == lexer::TOK_SLASH || k == lexer::TOK_PERCENT { return 10; }
+    if k == lexer::TOK_PLUS || k == lexer::TOK_MINUS { return 9; }
+    if k == lexer::TOK_SHL || k == lexer::TOK_SHR { return 8; }
+    if k == lexer::TOK_LT || k == lexer::TOK_LE || k == lexer::TOK_GT || k == lexer::TOK_GE { return 7; }
+    if k == lexer::TOK_EQEQ || k == lexer::TOK_NEQ { return 6; }
+    if k == lexer::TOK_AMP { return 5; }
+    if k == lexer::TOK_CARET { return 4; }
+    if k == lexer::TOK_PIPE { return 3; }
+    if k == lexer::TOK_ANDAND { return 2; }
+    if k == lexer::TOK_OROR { return 1; }
+    return 0;
+  }
+
+  @fn _parse_bin(p: *FnParser, min_p: u32) -> *ast::ExprNode {
+    let lhs: *ast::ExprNode = _parse_unary(p);
+    if lhs == null { return null; }
+    loop {
+      let k: u32 = _peek(p);
+      let pr: u32 = _bin_prec(k);
+      if pr == 0 || pr < min_p { break; }
+      let fid: u32 = p.ts.cur.file_id;
+      let ln: u32 = p.ts.cur.line;
+      _consume(p);
+      let rhs: *ast::ExprNode = _parse_bin(p, pr + 1);
+      if rhs == null { return null; }
+      let b: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_BINARY, fid, ln);
+      if b == null { return null; }
+      b.op = k;
+      b.a = lhs;
+      b.b = rhs;
+      lhs = b;
+    }
+    return lhs;
+  }
+
+  @fn _parse_expr(p: *FnParser) -> *ast::ExprNode {
+    return _parse_bin(p, 1);
+  }
+
+  // ==========================================================================
+  // Statement Parsing
+  // ==========================================================================
+
+  @fn _parse_let_stmt(p: *FnParser, need_semi: bool) -> *ast::StmtNode {
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    _consume(p); // `let`
+    if _peek(p) != lexer::TOK_IDENT {
+      errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return null;
+    }
+    let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_LET, fid, ln);
+    if st == null { return null; }
+    st.name_id = p.ts.cur.val_lo;
+    _consume(p);
+
+    if _peek(p) == lexer::TOK_COLON {
+      _consume(p);
+      st.ty = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
+      if st.ty == types::TY_NONE { return null; }
+    }
+    if _peek(p) == lexer::TOK_EQ {
+      _consume(p);
+      let prev_sl: bool = p.allow_sl;
+      p.allow_sl = true;
+      st.expr = _parse_expr(p);
+      p.allow_sl = prev_sl;
+      if st.expr == null { return null; }
+    }
+    if need_semi && !_expect(p, lexer::TOK_SEMI) { return null; }
+    return st;
+  }
+
+  @fn _parse_const_or_static(p: *FnParser, is_static: bool) -> *ast::StmtNode {
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    _consume(p);
+    if _peek(p) != lexer::TOK_IDENT {
+      errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return null;
+    }
+    let sk: u32 = ast::ST_CONST;
+    if is_static { sk = ast::ST_STATIC; }
+    let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, sk, fid, ln);
+    if st == null { return null; }
+    st.name_id = p.ts.cur.val_lo;
+    _consume(p);
+
+    if _peek(p) == lexer::TOK_COLON {
+      _consume(p);
+      st.ty = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
+      if st.ty == types::TY_NONE { return null; }
+    } else if is_static {
+      errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return null;
+    }
+    if _peek(p) == lexer::TOK_EQ {
+      _consume(p);
+      let prev_sl: bool = p.allow_sl;
+      p.allow_sl = true;
+      st.expr = _parse_expr(p);
+      p.allow_sl = prev_sl;
+      if st.expr == null { return null; }
+    } else if !is_static {
+      errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return null;
+    }
+    if !_expect(p, lexer::TOK_SEMI) { return null; }
+    return st;
+  }
+
+  @fn _parse_if_stmt(p: *FnParser) -> *ast::StmtNode {
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    _consume(p); // `if`
+    let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_IF, fid, ln);
+    if st == null { return null; }
+    let prev_sl: bool = p.allow_sl;
+    p.allow_sl = false;
+    st.expr = _parse_expr(p);
+    p.allow_sl = prev_sl;
+    if st.expr == null { return null; }
+    st.body = _parse_block(p);
+    if st.body == null { return null; }
+    if _is_kw(p, "else") {
+      _consume(p);
+      if _is_kw(p, "if") {
+        st.alt = _parse_if_stmt(p);
+      } else {
+        st.alt = _parse_block(p);
+      }
+      if st.alt == null { return null; }
+    }
+    return st;
+  }
+
+  @fn _parse_expr_or_assign(p: *FnParser, need_semi: bool) -> *ast::StmtNode {
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    let prev_sl: bool = p.allow_sl;
+    p.allow_sl = true;
+    let lhs: *ast::ExprNode = _parse_expr(p);
+    if lhs == null { p.allow_sl = prev_sl; return null; }
+    let k: u32 = _peek(p);
+    let st: *ast::StmtNode = null;
+    if _is_assign_op(k) {
+      _consume(p);
+      let rhs: *ast::ExprNode = _parse_expr(p);
+      if rhs == null { p.allow_sl = prev_sl; return null; }
+      st = ast::ast_new_stmt(p.fn_ar, ast::ST_ASSIGN, fid, ln);
+      if st == null { p.allow_sl = prev_sl; return null; }
+      st.op = k;
+      st.lhs = lhs;
+      st.expr = rhs;
+    } else {
+      st = ast::ast_new_stmt(p.fn_ar, ast::ST_EXPR, fid, ln);
+      if st == null { p.allow_sl = prev_sl; return null; }
+      st.expr = lhs;
+    }
+    p.allow_sl = prev_sl;
+    if need_semi && !_expect(p, lexer::TOK_SEMI) { return null; }
+    return st;
+  }
+
+  @fn _parse_for_stmt(p: *FnParser) -> *ast::StmtNode {
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    _consume(p); // `for`
+    let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_FOR, fid, ln);
+    if st == null { return null; }
+
+    // Init clause (optional)
+    if _peek(p) != lexer::TOK_SEMI {
+      if _is_kw(p, "let") {
+        st.for_init = _parse_let_stmt(p, false);
+      } else {
+        st.for_init = _parse_expr_or_assign(p, false);
+      }
+      if st.for_init == null { return null; }
+    }
+    if !_expect(p, lexer::TOK_SEMI) { return null; }
+
+    // Cond clause (optional)
+    if _peek(p) != lexer::TOK_SEMI {
+      let prev_sl: bool = p.allow_sl;
+      p.allow_sl = false;
+      st.expr = _parse_expr(p);
+      p.allow_sl = prev_sl;
+      if st.expr == null { return null; }
+    }
+    if !_expect(p, lexer::TOK_SEMI) { return null; }
+
+    // Step clause (optional, stops before `{`)
+    if _peek(p) != lexer::TOK_LBRACE {
+      let prev_sl: bool = p.allow_sl;
+      p.allow_sl = false;
+      st.for_step = _parse_expr_or_assign(p, false);
+      p.allow_sl = prev_sl;
+      if st.for_step == null { return null; }
+    }
+    st.body = _parse_block(p);
+    if st.body == null { return null; }
+    return st;
+  }
+
+  @fn _parse_match_stmt(p: *FnParser) -> *ast::StmtNode {
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    _consume(p); // `match`
+    let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_MATCH, fid, ln);
+    if st == null { return null; }
+    let prev_sl: bool = p.allow_sl;
+    p.allow_sl = false;
+    st.expr = _parse_expr(p);
+    p.allow_sl = prev_sl;
+    if st.expr == null { return null; }
+    if !_expect(p, lexer::TOK_LBRACE) { return null; }
+
+    let tail: *ast::MatchArm = null;
+    while _peek(p) != lexer::TOK_RBRACE && _peek(p) != lexer::TOK_EOF {
+      let afid: u32 = p.ts.cur.file_id;
+      let aln: u32 = p.ts.cur.line;
+      let arm: *ast::MatchArm = ast::ast_new_match_arm(p.fn_ar, afid, aln);
+      if arm == null { return null; }
+      if _is_kw(p, "_") {
+        _consume(p);
+        arm.is_wild = true;
+      } else {
+        let ptail: *ast::ExprNode = null;
+        loop {
+          let pe: *ast::ExprNode = _parse_unary(p);
+          if pe == null { return null; }
+          if ptail == null { arm.pats = pe; } else { ptail.next = pe; }
+          ptail = pe;
+          if _peek(p) == lexer::TOK_PIPE { _consume(p); } else { break; }
+        }
+      }
+      if !_expect(p, lexer::TOK_FATARROW) { return null; }
+      if _peek(p) == lexer::TOK_LBRACE {
+        arm.body = _parse_block(p);
+      } else {
+        arm.body = _parse_stmt(p);
+      }
+      if arm.body == null { return null; }
+      if _peek(p) == lexer::TOK_COMMA { _consume(p); }
+      if tail == null { st.arms = arm; } else { tail.next = arm; }
+      tail = arm;
+    }
+    if !_expect(p, lexer::TOK_RBRACE) { return null; }
+    return st;
+  }
+
+  @fn _parse_stmt(p: *FnParser) -> *ast::StmtNode {
+    let k: u32 = _peek(p);
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+
+    if k == lexer::TOK_LBRACE { return _parse_block(p); }
+    if _is_kw(p, "let")      { return _parse_let_stmt(p, true); }
+    if _is_kw(p, "const")    { return _parse_const_or_static(p, false); }
+    if _is_kw(p, "static")   { return _parse_const_or_static(p, true); }
+    if _is_kw(p, "if")       { return _parse_if_stmt(p); }
+    if _is_kw(p, "for")      { return _parse_for_stmt(p); }
+    if _is_kw(p, "match")    { return _parse_match_stmt(p); }
+
+    if _is_kw(p, "while") {
+      _consume(p);
+      let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_WHILE, fid, ln);
+      if st == null { return null; }
+      let prev_sl: bool = p.allow_sl;
+      p.allow_sl = false;
+      st.expr = _parse_expr(p);
+      p.allow_sl = prev_sl;
+      if st.expr == null { return null; }
+      st.body = _parse_block(p);
+      if st.body == null { return null; }
+      return st;
+    }
+
+    if _is_kw(p, "loop") {
+      _consume(p);
+      let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_LOOP, fid, ln);
+      if st == null { return null; }
+      st.body = _parse_block(p);
+      if st.body == null { return null; }
+      return st;
+    }
+
+    if _is_kw(p, "break") {
+      _consume(p);
+      if !_expect(p, lexer::TOK_SEMI) { return null; }
+      return ast::ast_new_stmt(p.fn_ar, ast::ST_BREAK, fid, ln);
+    }
+
+    if _is_kw(p, "continue") {
+      _consume(p);
+      if !_expect(p, lexer::TOK_SEMI) { return null; }
+      return ast::ast_new_stmt(p.fn_ar, ast::ST_CONTINUE, fid, ln);
+    }
+
+    if _is_kw(p, "return") {
+      _consume(p);
+      let st: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_RETURN, fid, ln);
+      if st == null { return null; }
+      if _peek(p) != lexer::TOK_SEMI {
+        let prev_sl: bool = p.allow_sl;
+        p.allow_sl = true;
+        st.expr = _parse_expr(p);
+        p.allow_sl = prev_sl;
+        if st.expr == null { return null; }
+      }
+      if !_expect(p, lexer::TOK_SEMI) { return null; }
+      return st;
+    }
+
+    return _parse_expr_or_assign(p, true);
+  }
+
+  @fn _parse_block(p: *FnParser) -> *ast::StmtNode {
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    if !_expect(p, lexer::TOK_LBRACE) { return null; }
+    return _parse_block_body(p, fid, ln);
+  }
+
+  // Parse statements until `}` (consumes `}`), returning an `ST_BLOCK` node.
+  @fn _parse_block_body(p: *FnParser, fid: u32, ln: u32) -> *ast::StmtNode {
+    let blk: *ast::StmtNode = ast::ast_new_stmt(p.fn_ar, ast::ST_BLOCK, fid, ln);
+    if blk == null { return null; }
+    let tail: *ast::StmtNode = null;
+    while _peek(p) != lexer::TOK_RBRACE && _peek(p) != lexer::TOK_EOF && _peek(p) != lexer::TOK_ERROR {
+      let st: *ast::StmtNode = _parse_stmt(p);
+      if st == null { return null; }
+      if tail == null { blk.body = st; } else { tail.next = st; }
+      tail = st;
+    }
+    if !_expect(p, lexer::TOK_RBRACE) { return null; }
+    return blk;
+  }
+
+  // Public entry: parse an `@fn` body starting immediately AFTER the opening `{`.
+  @fn fn_parse_body(
+    pc: *pout::PlusComp,
+    ts: *pout::TokStream,
+    fn_ar: *arena::Arena,
+    scope_id: u32,
+    fid: u32,
+    ln: u32,
+  ) -> *ast::StmtNode {
+    let p: FnParser = FnParser {
+      pc:       pc,
+      ts:       ts,
+      fn_ar:    fn_ar,
+      scope_id: scope_id,
+      allow_sl: true,
+    };
+    return _parse_block_body(&p, fid, ln);
+  }
+}
+
+@use code::*
