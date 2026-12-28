@@ -1,0 +1,318 @@
+// ============================================================================
+// Midway Oasis32 — Tier-1 Unit Tests (`mwc/plus_outer.mw`)
+// ============================================================================
+// Pure RAM end-to-end tests: runs `plus_outer::plus_compile` -> `.core.mw`
+// -> `core_asm::asm_assemble` -> exact assembled bytes, plus error paths
+// (`E416`, `E708`, `E710`, `E711`).
+// ============================================================================
+
+bufio  @import "bufio.mw"
+path   @import "path.mw"
+th     @import "test_harness/test_harness.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+paths  @import "../common/paths.mw"
+rv32   @import "../mwa/rv32.mw"
+expr   @import "../mwa/expr.mw"
+casm   @import "../mwa/core_asm.mw"
+types  @import "../mwc/types.mw"
+pout   @import "../mwc/plus_outer.mw"
+
+@struct MemFile {
+  path: *u8,
+  data: *u8,
+  len:  u32,
+}
+
+@struct TestVfs {
+  files:    [MemFile; 8],
+  count:    u32,
+  out_buf:  *u8,
+  out_cap:  u32,
+  out_len:  u32,
+}
+
+bss @at ? @align 4 {
+  @static pc_inst:   pout::PlusComp
+  @static asm_inst:  casm::CoreAsm
+  @static arena_mem: [u8; 81920]
+  @static core_buf:  [u8; 8192]
+  @static bin_buf:   [u8; 512]
+  @static vfs:       TestVfs
+}
+
+code @at ? @align 4 {
+  @use bss::*
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @fn _rd32(b: *u8) -> u32 {
+    return zext(u32, b[0]) | (zext(u32, b[1]) << 8) |
+           (zext(u32, b[2]) << 16) | (zext(u32, b[3]) << 24);
+  }
+
+  @fn _vfs_reset() {
+    vfs.count = 0;
+    vfs.out_buf = bin_buf;
+    vfs.out_cap = 512;
+    vfs.out_len = 0;
+  }
+
+  @fn _vfs_add(p: *u8, s: *u8) {
+    let idx: u32 = vfs.count;
+    vfs.files[idx].path = p;
+    vfs.files[idx].data = s;
+    vfs.files[idx].len = _cstr_len(s);
+    vfs.count = idx + 1;
+  }
+
+  @fn _vfs_find(fs: *TestVfs, p: *u8) -> i32 {
+    let i: u32 = 0;
+    while i < fs.count {
+      if _cstr_eq(fs.files[i].path, p) { return bitcast(i32, i); }
+      i += 1;
+    }
+    return -1;
+  }
+
+  @fn _fops_is_file(ctx: *void, p: *u8) -> bool {
+    return _vfs_find(bitcast(*TestVfs, ctx), p) >= 0;
+  }
+
+  @fn _fops_open_read(ctx: *void, p: *u8, off: u32, r: *bufio::BufReader, buf: *u8, cap: u32) -> i32 {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    let idx: i32 = _vfs_find(fs, p);
+    if idx < 0 { return -1; }
+    let f: *MemFile = &fs.files[bitcast(u32, idx)];
+    if off > f.len { return -1; }
+    bufio::reader_init_mem(r, f.data + off, f.len - off);
+    return idx;
+  }
+
+  @fn _fops_close_read(ctx: *void, h: i32) {}
+
+  @fn _fops_file_size(ctx: *void, p: *u8, out_sz: *u32) -> bool {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    let idx: i32 = _vfs_find(fs, p);
+    if idx < 0 { return false; }
+    *out_sz = fs.files[bitcast(u32, idx)].len;
+    return true;
+  }
+
+  @fn _fops_write_cb(ctx: *void, src: *u8, len: u32) -> i32 {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    if fs.out_len + len > fs.out_cap { return -1; }
+    let i: u32 = 0;
+    while i < len {
+      fs.out_buf[fs.out_len + i] = src[i];
+      i += 1;
+    }
+    fs.out_len += len;
+    return bitcast(i32, len);
+  }
+
+  @fn _fops_open_write(ctx: *void, p: *u8, w: *bufio::BufWriter, buf: *u8, cap: u32) -> i32 {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    fs.out_len = 0;
+    bufio::writer_init(w, _fops_write_cb, ctx, buf, cap);
+    return 0;
+  }
+
+  @fn _fops_patch_write(ctx: *void, h: i32, off: u32, data: *u8, len: u32) -> bool {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    if off + len > fs.out_len { return false; }
+    let i: u32 = 0;
+    while i < len { fs.out_buf[off + i] = data[i]; i += 1; }
+    return true;
+  }
+
+  @fn _fops_close_write(ctx: *void, h: i32) -> bool { return true; }
+
+  // Run `plus_compile` -> `.core.mw` -> `asm_assemble` -> `bin_buf[0..vfs.out_len]`.
+  @fn _compile_and_asm(entry: *u8, out_err: *u32) -> bool {
+    let ar: arena::Arena;
+    let it: intern::InternTable;
+    let err: errs::MwError;
+    let pfops: pout::PlusFileOps = pout::PlusFileOps {
+      ctx:        bitcast(*void, &vfs),
+      is_file:    _fops_is_file,
+      open_read:  _fops_open_read,
+      close_read: _fops_close_read,
+    };
+
+    arena::arena_init(&ar, arena_mem, 81920);
+    intern::intern_init(&it, &ar, 512, 1024);
+    errs::err_clear(&err);
+    if !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 64, 256) {
+      *out_err = 999;
+      return false;
+    }
+
+    let cw: bufio::BufWriter;
+    bufio::writer_init_mem(&cw, core_buf, 8192);
+    if !pout::plus_compile(&pc_inst, entry, &cw) {
+      *out_err = err.code;
+      return false;
+    }
+    let core_len: u32 = cw.total;
+
+    // Add generated `/work/_out.core.mw` to VFS and assemble with `core_asm`
+    let core_path: *u8 = "/work/_out.core.mw";
+    let idx: u32 = vfs.count;
+    vfs.files[idx].path = core_path;
+    vfs.files[idx].data = core_buf;
+    vfs.files[idx].len = core_len;
+    vfs.count = idx + 1;
+
+    let cfops: casm::FileOps = casm::FileOps {
+      ctx:         bitcast(*void, &vfs),
+      is_file:     _fops_is_file,
+      open_read:   _fops_open_read,
+      close_read:  _fops_close_read,
+      file_size:   _fops_file_size,
+      open_write:  _fops_open_write,
+      patch_write: _fops_patch_write,
+      close_write: _fops_close_write,
+    };
+    arena::arena_init(&ar, arena_mem, 81920);
+    intern::intern_init(&it, &ar, 512, 1024);
+    errs::err_clear(&err);
+    if !casm::asm_init(&asm_inst, &ar, &it, &err, &cfops, 64, 256) {
+      *out_err = 998;
+      return false;
+    }
+    let ok: bool = casm::asm_assemble(&asm_inst, core_path);
+    *out_err = err.code;
+    return ok;
+  }
+
+  // --- Test Fixtures ---
+
+  src_struct_layout:
+    @text "@struct Mixed { a: u8, b: u16, c: u32, d: u8 }\n@struct Small { x: u8, y: u8 }\n@struct Outer { s: Small, m: Mixed, tail: u16 }\nimg @at 0x2006_0000 {\n  @u32 sizeof(Mixed), alignof(Mixed)\n  @u32 sizeof(Small), alignof(Small)\n  @u32 sizeof(Outer), alignof(Outer)\n  @u32 offsetof(Outer, m.c)\n}\n@output \"out.bin\" img\n\0"
+
+  src_static_defaults:
+    @text "@struct Cfg {\n  tag: u8 = 0x7A,\n  flags: u16 = 0x1234,\n  limit: u32 = 0xAABBCCDD,\n  extra: u8,\n}\nimg @at 0x2006_0000 {\n  @static c0: Cfg\n  @static c1: Cfg = Cfg { flags: 0x0005, extra: 0x99, .. }\n  @static c2: Cfg = Cfg {}\n}\n@output \"out.bin\" img\n\0"
+
+  src_mod_helper:
+    @text "@type Word = u32\n@const MAGIC: u32 = 0x12345678\n@struct Pair { a: Word, b: u16 }\n\0"
+
+  src_mod_main:
+    @text "h @import \"./helper.mw\"\n@use h::Pair\nimg @at 0x2006_0000 {\n  @u32 h::MAGIC, sizeof(Pair), offsetof(Pair, b)\n}\n@output \"out.bin\" img\n\0"
+
+  src_if_tmpl:
+    @text "@const WIDE = 1\n@if WIDE {\n  @type Elem = u32\n} @else {\n  @type Elem = u16\n}\n@tmpl make_pair(T) {\n  @struct Pair { first: T, second: T }\n}\nns {\n  @inst make_pair(Elem)\n}\nimg @at 0x2006_0000 {\n  @u32 sizeof(Elem), sizeof(ns::Pair)\n}\n@output \"out.bin\" img\n\0"
+
+  src_err_e711:
+    @text "@if sizeof(u32) == 4 {\n  img @at 0 { @u32 1 }\n}\n@output \"out.bin\" img\n\0"
+
+  src_err_e710:
+    @text "@const BAD: u8 = 300\nimg @at 0 { @u8 BAD }\n@output \"out.bin\" img\n\0"
+
+  src_err_e708:
+    @text "@struct Pt { x: u8, y: u8 }\nimg @at 0 { @static p: Pt = Pt { x: 1 } }\n@output \"out.bin\" img\n\0"
+
+  @align 4
+
+  @fn _test_struct_layout() {
+    _vfs_reset();
+    _vfs_add("/work/main.mw", bitcast(*u8, src_struct_layout));
+    let ec: u32 = 0;
+    let ok: bool = _compile_and_asm("/work/main.mw", &ec);
+    th::assert_eq_u32(ec, 0, "layout_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "layout_ok");
+    th::assert_eq_u32(vfs.out_len, 28, "layout_len");
+    th::assert_eq_u32(_rd32(&bin_buf[0]), 12, "mixed_sz");
+    th::assert_eq_u32(_rd32(&bin_buf[4]), 4, "mixed_al");
+    th::assert_eq_u32(_rd32(&bin_buf[8]), 2, "small_sz");
+    th::assert_eq_u32(_rd32(&bin_buf[12]), 1, "small_al");
+    th::assert_eq_u32(_rd32(&bin_buf[16]), 20, "outer_sz");
+    th::assert_eq_u32(_rd32(&bin_buf[20]), 4, "outer_al");
+    th::assert_eq_u32(_rd32(&bin_buf[24]), 8, "off_m_c");
+  }
+
+  @fn _test_static_defaults() {
+    _vfs_reset();
+    _vfs_add("/work/main.mw", bitcast(*u8, src_static_defaults));
+    let ec: u32 = 0;
+    th::assert_eq_u32(zext(u32, _compile_and_asm("/work/main.mw", &ec)), 1, "static_ok");
+    th::assert_eq_u32(vfs.out_len, 36, "static_len");
+    // c0: 7A 00 34 12 DD CC BB AA 00 00 00 00
+    th::assert_eq_u32(_rd32(&bin_buf[0]), 0x1234007A, "c0_w0");
+    th::assert_eq_u32(_rd32(&bin_buf[4]), 0xAABBCCDD, "c0_w1");
+    th::assert_eq_u32(_rd32(&bin_buf[8]), 0x00000000, "c0_w2");
+    // c1: 7A 00 05 00 DD CC BB AA 99 00 00 00
+    th::assert_eq_u32(_rd32(&bin_buf[12]), 0x0005007A, "c1_w0");
+    th::assert_eq_u32(_rd32(&bin_buf[16]), 0xAABBCCDD, "c1_w1");
+    th::assert_eq_u32(_rd32(&bin_buf[20]), 0x00000099, "c1_w2");
+    // c2: same as c0
+    th::assert_eq_u32(_rd32(&bin_buf[24]), 0x1234007A, "c2_w0");
+  }
+
+  @fn _test_multi_module() {
+    _vfs_reset();
+    _vfs_add("/work/helper.mw", bitcast(*u8, src_mod_helper));
+    _vfs_add("/work/main.mw", bitcast(*u8, src_mod_main));
+    let ec: u32 = 0;
+    let ok: bool = _compile_and_asm("/work/main.mw", &ec);
+    th::assert_eq_u32(ec, 0, "mod_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "mod_ok");
+    th::assert_eq_u32(vfs.out_len, 12, "mod_len");
+    th::assert_eq_u32(_rd32(&bin_buf[0]), 0x12345678, "mod_magic");
+    th::assert_eq_u32(_rd32(&bin_buf[4]), 8, "mod_pair_sz");
+    th::assert_eq_u32(_rd32(&bin_buf[8]), 4, "mod_pair_off_b");
+  }
+
+  @fn _test_if_and_tmpl() {
+    _vfs_reset();
+    _vfs_add("/work/main.mw", bitcast(*u8, src_if_tmpl));
+    let ec: u32 = 0;
+    th::assert_eq_u32(zext(u32, _compile_and_asm("/work/main.mw", &ec)), 1, "iftmpl_ok");
+    th::assert_eq_u32(vfs.out_len, 8, "iftmpl_len");
+    th::assert_eq_u32(_rd32(&bin_buf[0]), 4, "elem_sz");
+    th::assert_eq_u32(_rd32(&bin_buf[4]), 8, "pair_sz");
+  }
+
+  @fn _test_errors() {
+    let ec: u32 = 0;
+    _vfs_reset();
+    _vfs_add("/work/main.mw", bitcast(*u8, src_err_e711));
+    th::assert_eq_u32(zext(u32, _compile_and_asm("/work/main.mw", &ec)), 0, "e711_fail");
+    th::assert_eq_u32(ec, errs::ERR_E711, "e711_code");
+
+    _vfs_reset();
+    _vfs_add("/work/main.mw", bitcast(*u8, src_err_e710));
+    th::assert_eq_u32(zext(u32, _compile_and_asm("/work/main.mw", &ec)), 0, "e710_fail");
+    th::assert_eq_u32(ec, errs::ERR_E710, "e710_code");
+
+    _vfs_reset();
+    _vfs_add("/work/main.mw", bitcast(*u8, src_err_e708));
+    th::assert_eq_u32(zext(u32, _compile_and_asm("/work/main.mw", &ec)), 0, "e708_fail");
+    th::assert_eq_u32(ec, errs::ERR_E708, "e708_code");
+  }
+
+  @fn test_plus_outer_unit() {
+    _test_struct_layout();
+    _test_static_defaults();
+    _test_multi_module();
+    _test_if_and_tmpl();
+    _test_errors();
+  }
+}
+
+@use code::test_plus_outer_unit

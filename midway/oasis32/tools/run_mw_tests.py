@@ -134,6 +134,25 @@ SUITES: tuple[SuiteSpec, ...] = (
             "mwc/types.mw",
         ),
     ),
+    SuiteSpec(
+        name="mw_plus_outer",
+        test_file="tests/plus_outer_test.mw",
+        entry="test_plus_outer_unit",
+        oasis_deps=("bufio.mw", "path.mw"),
+        mw_deps=(
+            "common/arena.mw",
+            "common/intern.mw",
+            "common/errors.mw",
+            "common/lexer.mw",
+            "common/paths.mw",
+            "mwa/rv32.mw",
+            "mwa/expr.mw",
+            "mwa/core_asm.mw",
+            "mwc/types.mw",
+            "mwc/plus_outer.mw",
+        ),
+        max_steps=20_000_000,
+    ),
 )
 
 

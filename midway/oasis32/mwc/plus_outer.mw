@@ -1,0 +1,3119 @@
+// ============================================================================
+// Midway Plus — Outer-Layer Compiler & `.core.mw` Emitter (`mwc/plus_outer.mw`)
+// ============================================================================
+// Pure, hardware-free, zero-BSS `@at ?` streaming Midway Plus front-end:
+//   - Pass P0a: Multi-module `@import` graph (DFS post-order) & outer indexing
+//               (`@type`, `@struct`, `@const`, `@static`, `@fn`, `@asm_fn`,
+//               `@tmpl`, `@use`, `@if`, `@output`, scopes, labels)
+//   - Pass P0b: `@use` resolution, type & `@struct` natural C layout, pure
+//               `@const` evaluation, `@static` & `@fn`/`@asm_fn` signatures
+//   - Pass P1:  Streaming `.core.mw` emission (`__mods::mN` multi-module
+//               wrapping, `@line` tags, lowered `@static` data with struct
+//               defaults/literals/padding, `sizeof`/`alignof`/`offsetof`
+//               folding, Core pass-through, and pluggable `FnLowerFn` seam)
+// ============================================================================
+
+bufio  @import "bufio.mw"
+path   @import "path.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+paths  @import "../common/paths.mw"
+types  @import "./types.mw"
+
+@const ID_NONE: u32 = 0xFFFF_FFFF
+
+// Scope kinds
+@const SC_NAMESPACE: u32 = 0
+@const SC_ANCHORED:  u32 = 1
+@const SC_PENDING:   u32 = 2
+
+// Symbol kinds
+@const PSYM_SCOPE:     u32 = 1
+@const PSYM_IMPORT:    u32 = 2
+@const PSYM_CONST:     u32 = 3
+@const PSYM_TYPE:      u32 = 4
+@const PSYM_STRUCT:    u32 = 5
+@const PSYM_STATIC:    u32 = 6
+@const PSYM_FN:        u32 = 7
+@const PSYM_ASM_FN:    u32 = 8
+@const PSYM_LABEL:     u32 = 9
+@const PSYM_TMPL:      u32 = 10
+@const PSYM_USE_ALIAS: u32 = 11
+
+// Const flags
+@const CFLAG_HAS_TYPE:    u32 = 1 << 0
+@const CFLAG_PURE_DONE:   u32 = 1 << 1
+@const CFLAG_IS_PURE:     u32 = 1 << 2
+@const CFLAG_EVAL_ACTIVE: u32 = 1 << 3
+@const CFLAG_DEP_SIZEOF:  u32 = 1 << 4
+
+// Capacities
+@const MAX_MODS:        u32 = 64
+@const MAX_USES:        u32 = 128
+@const MAX_OUTPUTS:     u32 = 16
+@const MAX_PARTS:       u32 = 512
+@const MAX_PARAM_NAMES: u32 = 512
+@const MAX_TMPL_PARAMS: u32 = 8
+@const READ_BUF_CAP:    u32 = 256
+@const STR_SCRATCH_CAP: u32 = 512
+
+// Pluggable read-only FileOps (subset of core_asm::FileOps)
+@type OpenReadFn  = fn(*void, *u8, u32, *bufio::BufReader, *u8, u32) -> i32
+@type CloseReadFn = fn(*void, i32)
+
+@struct PlusFileOps {
+  ctx:        *void,
+  is_file:    paths::IsFileFn,
+  open_read:  OpenReadFn,
+  close_read: CloseReadFn,
+}
+
+@struct SrcSpan {
+  phys_file: u32,
+  byte_off:  u32,
+  line:      u32,
+  log_file:  u32,
+  pinned:    bool,
+}
+
+@struct PlusMod {
+  file_id:    u32,
+  root_scope: u32,
+  mod_index:  u32,
+}
+
+@struct PlusScope {
+  id:        u32,
+  parent:    u32,
+  mod_id:    u32,
+  name_id:   u32,
+  kind:      u32,
+  body_span: SrcSpan,
+}
+
+@struct PlusSym {
+  scope_id: u32,
+  name_id:  u32,
+  kind:     u32,
+  flags:    u32,
+  a:        u32,
+  b:        u32,
+  c:        u32,
+  val_lo:   u32,
+  val_hi:   u32,
+  span:     SrcSpan,
+  span2:    SrcSpan,
+}
+
+@struct UseEntry {
+  scope_id:    u32,
+  is_wildcard: bool,
+  rooted:      bool,
+  alias_id:    u32,
+  part_start:  u32,
+  part_count:  u32,
+  file_id:     u32,
+  line:        u32,
+  resolved:    bool,
+}
+
+@struct OutputEntry {
+  scope_id:    u32,
+  outfile_id:  u32,
+  rooted:      bool,
+  part_start:  u32,
+  part_count:  u32,
+  file_id:     u32,
+  line:        u32,
+}
+
+// Pluggable `@fn` body lowerer callback:
+//   (user_ctx, comp, fn_sym_idx, out_w) -> bool
+@type FnLowerFn = fn(*void, *void, u32, *bufio::BufWriter) -> bool
+
+@struct PlusComp {
+  ar:           *arena::Arena,
+  it:           *intern::InternTable,
+  err:          *errs::MwError,
+  fops:         *PlusFileOps,
+  fn_lower:     FnLowerFn,
+  fn_lower_ctx: *void,
+  tt:           types::TypeTable,
+
+  mods:         *PlusMod,
+  mod_count:    u32,
+  entry_mod:    u32,
+
+  scopes:       *PlusScope,
+  scope_count:  u32,
+  scope_cap:    u32,
+
+  syms:         *PlusSym,
+  sym_count:    u32,
+  sym_cap:      u32,
+
+  uses:         *UseEntry,
+  use_count:    u32,
+
+  outputs:      *OutputEntry,
+  output_count: u32,
+
+  parts:        *u32,
+  part_count:   u32,
+
+  param_names:  *u32,
+  pname_count:  u32,
+
+  // Active template binding (single-level for @tmpl/@inst of types/structs)
+  tmpl_pnames:  [u32; MAX_TMPL_PARAMS],
+  tmpl_pvals:   [u32; MAX_TMPL_PARAMS],  // InternId of single-ident arg
+  tmpl_pcount:  u32,
+  tmpl_scope:   u32,
+
+  // Emission state
+  multi:        bool,
+  last_em_file: u32,
+  last_em_line: u32,
+  in_if_cond:   bool,
+  saw_sizeof:   bool,
+
+  // Scratch buffers
+  path_buf:     [u8; path::PATH_BUF_SIZE],
+  path_buf2:    [u8; path::PATH_BUF_SIZE],
+  str_buf:      [u8; STR_SCRATCH_CAP],
+  rbuf:         [u8; READ_BUF_CAP],
+}
+
+// Local streaming parser cursor (held on stack for re-entrant span reads)
+@struct TokStream {
+  r:         bufio::BufReader,
+  lex:       lexer::Lexer,
+  cur:       lexer::Token,
+  has_cur:   bool,
+  handle:    i32,
+  phys_file: u32,
+}
+
+code @at ? @align 4 {
+
+  // ==========================================================================
+  // Initialization & Low-Level Helpers
+  // ==========================================================================
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @fn _is_reserved_member(s: *u8) -> bool {
+    return _cstr_eq(s, "start") || _cstr_eq(s, "end") || _cstr_eq(s, "size");
+  }
+
+  @fn _is_builtin_op(s: *u8) -> bool {
+    return _cstr_eq(s, "sizeof") || _cstr_eq(s, "alignof") || _cstr_eq(s, "offsetof");
+  }
+
+  @fn plus_init(
+    pc: *PlusComp,
+    ar: *arena::Arena,
+    it: *intern::InternTable,
+    err: *errs::MwError,
+    fops: *PlusFileOps,
+    scope_cap: u32,
+    sym_cap: u32,
+  ) -> bool {
+    if pc == null || ar == null || it == null || err == null || fops == null {
+      return false;
+    }
+    pc.ar = ar;
+    pc.it = it;
+    pc.err = err;
+    pc.fops = fops;
+    pc.fn_lower = null;
+    pc.fn_lower_ctx = null;
+
+    if !types::ty_init(&pc.tt, ar, 128, 256, 256) {
+      return false;
+    }
+
+    let m_mem: *void = arena::arena_alloc_zero(ar, MAX_MODS * sizeof(PlusMod), 4);
+    let sc_mem: *void = arena::arena_alloc_zero(ar, scope_cap * sizeof(PlusScope), 4);
+    let sy_mem: *void = arena::arena_alloc_zero(ar, sym_cap * sizeof(PlusSym), 4);
+    let u_mem: *void = arena::arena_alloc_zero(ar, MAX_USES * sizeof(UseEntry), 4);
+    let o_mem: *void = arena::arena_alloc_zero(ar, MAX_OUTPUTS * sizeof(OutputEntry), 4);
+    let p_mem: *void = arena::arena_alloc_zero(ar, MAX_PARTS * 4, 4);
+    let pn_mem: *void = arena::arena_alloc_zero(ar, MAX_PARAM_NAMES * 4, 4);
+    if m_mem == null || sc_mem == null || sy_mem == null ||
+       u_mem == null || o_mem == null || p_mem == null || pn_mem == null {
+      return false;
+    }
+
+    pc.mods = bitcast(*PlusMod, m_mem);
+    pc.mod_count = 0;
+    pc.entry_mod = ID_NONE;
+    pc.scopes = bitcast(*PlusScope, sc_mem);
+    pc.scope_count = 0;
+    pc.scope_cap = scope_cap;
+    pc.syms = bitcast(*PlusSym, sy_mem);
+    pc.sym_count = 0;
+    pc.sym_cap = sym_cap;
+    pc.uses = bitcast(*UseEntry, u_mem);
+    pc.use_count = 0;
+    pc.outputs = bitcast(*OutputEntry, o_mem);
+    pc.output_count = 0;
+    pc.parts = bitcast(*u32, p_mem);
+    pc.part_count = 0;
+    pc.param_names = bitcast(*u32, pn_mem);
+    pc.pname_count = 0;
+    pc.tmpl_pcount = 0;
+    pc.tmpl_scope = ID_NONE;
+    pc.multi = false;
+    pc.last_em_file = ID_NONE;
+    pc.last_em_line = 0;
+    pc.in_if_cond = false;
+    pc.saw_sizeof = false;
+    return true;
+  }
+
+  @fn plus_set_fn_lower(pc: *PlusComp, fn_lower: FnLowerFn, ctx: *void) {
+    if pc == null { return; }
+    pc.fn_lower = fn_lower;
+    pc.fn_lower_ctx = ctx;
+  }
+
+  // ==========================================================================
+  // Token Stream Helpers (Save/Reopen at Byte Offset)
+  // ==========================================================================
+
+  @fn _ts_open(
+    pc: *PlusComp,
+    ts: *TokStream,
+    span: *SrcSpan,
+    rbuf: *u8,
+    rcap: u32,
+    mode: u32,
+  ) -> bool {
+    let fpath: *u8 = intern::intern_str(pc.it, span.phys_file);
+    if fpath == null { return false; }
+    let ofn: OpenReadFn = pc.fops.open_read;
+    let h: i32 = ofn(pc.fops.ctx, fpath, span.byte_off, &ts.r, rbuf, rcap);
+    if h < 0 { return false; }
+    lexer::lex_init(&ts.lex, &ts.r, pc.it, pc.err, span.log_file, pc.str_buf, STR_SCRATCH_CAP);
+    lexer::lex_set_mode(&ts.lex, mode);
+    ts.lex.line = span.line;
+    ts.lex.byte_off = span.byte_off;
+    ts.lex.line_pinned = span.pinned;
+    ts.has_cur = false;
+    ts.handle = h;
+    ts.phys_file = span.phys_file;
+    return true;
+  }
+
+  @fn _ts_close(pc: *PlusComp, ts: *TokStream) {
+    if ts.handle >= 0 {
+      let cfn: CloseReadFn = pc.fops.close_read;
+      cfn(pc.fops.ctx, ts.handle);
+      ts.handle = -1;
+    }
+  }
+
+  @fn _ts_peek(ts: *TokStream) -> u32 {
+    if !ts.has_cur {
+      lexer::lex_next(&ts.lex, &ts.cur);
+      ts.has_cur = true;
+    }
+    return ts.cur.kind;
+  }
+
+  @fn _ts_consume(ts: *TokStream) {
+    ts.has_cur = false;
+  }
+
+  @fn _ts_skip_nl(ts: *TokStream) {
+    while _ts_peek(ts) == lexer::TOK_NEWLINE {
+      _ts_consume(ts);
+    }
+  }
+
+  @fn _ts_skip_seps(ts: *TokStream) {
+    loop {
+      let k: u32 = _ts_peek(ts);
+      if k == lexer::TOK_NEWLINE || k == lexer::TOK_SEMI {
+        _ts_consume(ts);
+      } else {
+        break;
+      }
+    }
+  }
+
+  @fn _ts_cur_span(ts: *TokStream, out: *SrcSpan) {
+    _ts_peek(ts);
+    out.phys_file = ts.phys_file;
+    out.byte_off = ts.cur.byte_off;
+    out.line = ts.cur.line;
+    out.log_file = ts.cur.file_id;
+    out.pinned = ts.lex.line_pinned;
+  }
+
+  @fn _ts_after_span(ts: *TokStream, out: *SrcSpan) {
+    out.phys_file = ts.phys_file;
+    out.byte_off = ts.lex.byte_off;
+    out.line = ts.lex.line;
+    out.log_file = ts.lex.file_id;
+    out.pinned = ts.lex.line_pinned;
+  }
+
+  // Skip to end of statement (NEWLINE, SEMI, RBRACE, or EOF), balancing () [] {}.
+  @fn _ts_skip_stmt_tail(ts: *TokStream) {
+    let pdepth: u32 = 0;
+    let bdepth: u32 = 0;
+    let cdepth: u32 = 0;
+    loop {
+      let k: u32 = _ts_peek(ts);
+      if k == lexer::TOK_EOF || k == lexer::TOK_ERROR { break; }
+      if pdepth == 0 && bdepth == 0 && cdepth == 0 {
+        if k == lexer::TOK_NEWLINE || k == lexer::TOK_SEMI || k == lexer::TOK_RBRACE {
+          break;
+        }
+      }
+      if k == lexer::TOK_LPAREN   { pdepth += 1; }
+      else if k == lexer::TOK_RPAREN   { if pdepth > 0 { pdepth -= 1; } }
+      else if k == lexer::TOK_LBRACKET { bdepth += 1; }
+      else if k == lexer::TOK_RBRACKET { if bdepth > 0 { bdepth -= 1; } }
+      else if k == lexer::TOK_LBRACE   { cdepth += 1; }
+      else if k == lexer::TOK_RBRACE   { if cdepth > 0 { cdepth -= 1; } }
+      _ts_consume(ts);
+    }
+  }
+
+  // Skip tokens until one of stop_k1, stop_k2, RBRACE, or EOF at nesting 0.
+  @fn _ts_skip_expr_until(ts: *TokStream, stop1: u32, stop2: u32) {
+    let pdepth: u32 = 0;
+    let bdepth: u32 = 0;
+    let cdepth: u32 = 0;
+    loop {
+      let k: u32 = _ts_peek(ts);
+      if k == lexer::TOK_EOF || k == lexer::TOK_ERROR { break; }
+      if pdepth == 0 && bdepth == 0 && cdepth == 0 {
+        if k == stop1 || k == stop2 || k == lexer::TOK_RBRACE || k == lexer::TOK_RPAREN {
+          break;
+        }
+      }
+      if k == lexer::TOK_LPAREN   { pdepth += 1; }
+      else if k == lexer::TOK_RPAREN   { if pdepth > 0 { pdepth -= 1; } }
+      else if k == lexer::TOK_LBRACKET { bdepth += 1; }
+      else if k == lexer::TOK_RBRACKET { if bdepth > 0 { bdepth -= 1; } }
+      else if k == lexer::TOK_LBRACE   { cdepth += 1; }
+      else if k == lexer::TOK_RBRACE   { if cdepth > 0 { cdepth -= 1; } }
+      _ts_consume(ts);
+    }
+  }
+
+  // ==========================================================================
+  // Output Formatting Helpers
+  // ==========================================================================
+
+  @fn _emit_u32_dec(w: *bufio::BufWriter, v: u32) {
+    let tmp: [u8; 12];
+    let n: u32 = 0;
+    if v == 0 {
+      bufio::putc(w, '0');
+      return;
+    }
+    while v > 0 {
+      tmp[n] = trunc(u8, '0' + (v % 10));
+      v = v / 10;
+      n += 1;
+    }
+    while n > 0 {
+      n -= 1;
+      bufio::putc(w, tmp[n]);
+    }
+  }
+
+  @fn _emit_i64_dec(w: *bufio::BufWriter, lo: u32, hi: u32) {
+    // Handle negative 64-bit signed values
+    let neg: bool = (hi & 0x8000_0000) != 0;
+    if neg {
+      bufio::putc(w, '-');
+      // Two's complement negate (hi, lo)
+      lo = ~lo + 1;
+      hi = ~hi;
+      if lo == 0 { hi += 1; }
+    }
+    if hi == 0 {
+      _emit_u32_dec(w, lo);
+      return;
+    }
+    // Emit large 64-bit value as 0xHEX
+    let hex: *u8 = "0123456789ABCDEF";
+    bufio::puts(w, "0x");
+    let d: u32 = 8;
+    let started: bool = false;
+    while d > 0 {
+      d -= 1;
+      let nib: u32 = (hi >> (d * 4)) & 0xF;
+      if nib != 0 || started {
+        bufio::putc(w, hex[nib]);
+        started = true;
+      }
+    }
+    d = 8;
+    while d > 0 {
+      d -= 1;
+      let nib: u32 = (lo >> (d * 4)) & 0xF;
+      bufio::putc(w, hex[nib]);
+    }
+  }
+
+  @fn plus_emit_escaped_str(w: *bufio::BufWriter, data: *u8, len: u32) {
+    let hex: *u8 = "0123456789ABCDEF";
+    bufio::putc(w, '"');
+    let i: u32 = 0;
+    while i < len {
+      let b: u8 = data[i];
+      if b == '"'       { bufio::puts(w, "\\\""); }
+      else if b == '\\' { bufio::puts(w, "\\\\"); }
+      else if b == 10   { bufio::puts(w, "\\n"); }
+      else if b == 13   { bufio::puts(w, "\\r"); }
+      else if b == 9    { bufio::puts(w, "\\t"); }
+      else if b == 0    { bufio::puts(w, "\\0"); }
+      else if b >= 32 && b <= 126 { bufio::putc(w, b); }
+      else {
+        bufio::puts(w, "\\x");
+        bufio::putc(w, hex[(zext(u32, b) >> 4) & 0xF]);
+        bufio::putc(w, hex[zext(u32, b) & 0xF]);
+      }
+      i += 1;
+    }
+    bufio::putc(w, '"');
+  }
+
+  @fn _emit_indent(w: *bufio::BufWriter, indent: u32) {
+    let i: u32 = 0;
+    while i < indent {
+      bufio::puts(w, "  ");
+      i += 1;
+    }
+  }
+
+  @fn _emit_line_tag(pc: *PlusComp, w: *bufio::BufWriter, indent: u32, fid: u32, line: u32, pin: bool) {
+    if !pin && pc.last_em_file == fid && pc.last_em_line == line {
+      return;
+    }
+    _emit_indent(w, indent);
+    if pin {
+      bufio::puts(w, "@bigline ");
+    } else {
+      bufio::puts(w, "@line ");
+    }
+    _emit_u32_dec(w, line);
+    bufio::putc(w, ' ');
+    let fname: *u8 = intern::intern_str(pc.it, fid);
+    if fname != null {
+      plus_emit_escaped_str(w, fname, _cstr_len(fname));
+    } else {
+      bufio::puts(w, "\"<input>\"");
+    }
+    bufio::putc(w, '\n');
+    pc.last_em_file = fid;
+    pc.last_em_line = line;
+  }
+
+  // ==========================================================================
+  // Scope & Symbol Table Operations
+  // ==========================================================================
+
+  @fn _new_scope(pc: *PlusComp, parent: u32, mod_id: u32, name_id: u32, kind: u32) -> u32 {
+    if pc.scope_count >= pc.scope_cap { return ID_NONE; }
+    let id: u32 = pc.scope_count;
+    pc.scope_count = id + 1;
+    pc.scopes[id].id = id;
+    pc.scopes[id].parent = parent;
+    pc.scopes[id].mod_id = mod_id;
+    pc.scopes[id].name_id = name_id;
+    pc.scopes[id].kind = kind;
+    return id;
+  }
+
+  @fn _find_member_direct(pc: *PlusComp, scope_id: u32, name_id: u32) -> i32 {
+    let i: u32 = 0;
+    while i < pc.sym_count {
+      if pc.syms[i].scope_id == scope_id && pc.syms[i].name_id == name_id {
+        return bitcast(i32, i);
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  @fn _add_sym(
+    pc: *PlusComp,
+    scope_id: u32,
+    name_id: u32,
+    kind: u32,
+    fid: u32,
+    line: u32,
+    is_use: bool,
+  ) -> i32 {
+    let name: *u8 = intern::intern_str(pc.it, name_id);
+    if name != null {
+      if _is_reserved_member(name) {
+        errs::err_set(pc.err, errs::ERR_E303, fid, line);
+        return -1;
+      }
+      if _is_builtin_op(name) {
+        errs::err_set(pc.err, errs::ERR_E200, fid, line);
+        return -1;
+      }
+    }
+    if _find_member_direct(pc, scope_id, name_id) >= 0 {
+      if is_use {
+        errs::err_set(pc.err, errs::ERR_E308, fid, line);
+      } else {
+        errs::err_set(pc.err, errs::ERR_E302, fid, line);
+      }
+      return -1;
+    }
+    if pc.sym_count >= pc.sym_cap { return -1; }
+    let idx: u32 = pc.sym_count;
+    pc.sym_count = idx + 1;
+    pc.syms[idx].scope_id = scope_id;
+    pc.syms[idx].name_id = name_id;
+    pc.syms[idx].kind = kind;
+    pc.syms[idx].flags = 0;
+    pc.syms[idx].a = 0;
+    pc.syms[idx].b = 0;
+    pc.syms[idx].c = 0;
+    pc.syms[idx].val_lo = 0;
+    pc.syms[idx].val_hi = 0;
+    return bitcast(i32, idx);
+  }
+
+  @fn _follow_alias(pc: *PlusComp, sym_idx: i32) -> i32 {
+    let depth: u32 = 0;
+    while sym_idx >= 0 && depth < 16 {
+      let s: *PlusSym = &pc.syms[bitcast(u32, sym_idx)];
+      if s.kind != PSYM_USE_ALIAS { return sym_idx; }
+      sym_idx = bitcast(i32, s.a);
+      depth += 1;
+    }
+    return sym_idx;
+  }
+
+  // Lookup `parts[0..pcount]` starting from `scope_id` (or module root if `rooted`).
+  @fn plus_lookup_path(
+    pc: *PlusComp,
+    scope_id: u32,
+    rooted: bool,
+    parts: *u32,
+    pcount: u32,
+  ) -> i32 {
+    if pcount == 0 || scope_id >= pc.scope_count { return -1; }
+
+    let cur_sym: i32 = -1;
+    if rooted {
+      let mod_id: u32 = pc.scopes[scope_id].mod_id;
+      let root_sc: u32 = pc.mods[mod_id].root_scope;
+      cur_sym = _find_member_direct(pc, root_sc, parts[0]);
+    } else {
+      let sc: u32 = scope_id;
+      while sc != ID_NONE {
+        cur_sym = _find_member_direct(pc, sc, parts[0]);
+        if cur_sym >= 0 { break; }
+        sc = pc.scopes[sc].parent;
+      }
+    }
+    cur_sym = _follow_alias(pc, cur_sym);
+    if cur_sym < 0 { return -1; }
+
+    let i: u32 = 1;
+    while i < pcount {
+      let s: *PlusSym = &pc.syms[bitcast(u32, cur_sym)];
+      let next_sc: u32 = ID_NONE;
+      if s.kind == PSYM_SCOPE || s.kind == PSYM_IMPORT {
+        next_sc = s.a;
+      } else {
+        return -1;
+      }
+      cur_sym = _follow_alias(pc, _find_member_direct(pc, next_sc, parts[i]));
+      if cur_sym < 0 { return -1; }
+      i += 1;
+    }
+    return cur_sym;
+  }
+
+  // Emit the fully-qualified Midway Core path for `sym_idx` (e.g. `__mods::m0::foo::bar`).
+  @fn _emit_scope_chain(pc: *PlusComp, sc_id: u32, w: *bufio::BufWriter) {
+    let stack: [u32; 16];
+    let n: u32 = 0;
+    let cur: u32 = sc_id;
+    while cur != ID_NONE && n < 16 {
+      if pc.scopes[cur].name_id != ID_NONE {
+        stack[n] = pc.scopes[cur].name_id;
+        n += 1;
+      }
+      cur = pc.scopes[cur].parent;
+    }
+    let first: bool = true;
+    if pc.multi {
+      let mod_id: u32 = pc.scopes[sc_id].mod_id;
+      bufio::puts(w, "__mods::m");
+      _emit_u32_dec(w, pc.mods[mod_id].mod_index);
+      first = false;
+    }
+    while n > 0 {
+      n -= 1;
+      if !first { bufio::puts(w, "::"); }
+      let nm: *u8 = intern::intern_str(pc.it, stack[n]);
+      if nm != null { bufio::puts(w, nm); }
+      first = false;
+    }
+  }
+
+  @fn plus_emit_sym_core_path(pc: *PlusComp, sym_idx: u32, w: *bufio::BufWriter) {
+    let real: i32 = _follow_alias(pc, bitcast(i32, sym_idx));
+    if real < 0 { return; }
+    let s: *PlusSym = &pc.syms[bitcast(u32, real)];
+    if s.kind == PSYM_IMPORT {
+      _emit_scope_chain(pc, s.a, w);
+      return;
+    }
+    if s.kind == PSYM_SCOPE {
+      _emit_scope_chain(pc, s.a, w);
+      return;
+    }
+    let sc_id: u32 = s.scope_id;
+    let has_prefix: bool = pc.multi || pc.scopes[sc_id].name_id != ID_NONE || pc.scopes[sc_id].parent != ID_NONE;
+    if has_prefix {
+      _emit_scope_chain(pc, sc_id, w);
+      bufio::puts(w, "::");
+    }
+    let nm: *u8 = intern::intern_str(pc.it, s.name_id);
+    if nm != null { bufio::puts(w, nm); }
+  }
+
+  // ==========================================================================
+  // Path & Type Expression Parsing
+  // ==========================================================================
+
+  // Parse `[::] ident (:: ident)*` into `out_parts[0..max_parts]`.
+  @fn _parse_path(
+    ts: *TokStream,
+    out_rooted: *bool,
+    out_parts: *u32,
+    max_parts: u32,
+  ) -> u32 {
+    *out_rooted = false;
+    if _ts_peek(ts) == lexer::TOK_COLONCOLON {
+      *out_rooted = true;
+      _ts_consume(ts);
+    }
+    let n: u32 = 0;
+    if _ts_peek(ts) != lexer::TOK_IDENT { return 0; }
+    if n < max_parts { out_parts[n] = ts.cur.val_lo; n += 1; }
+    _ts_consume(ts);
+    while _ts_peek(ts) == lexer::TOK_COLONCOLON {
+      _ts_consume(ts);
+      if _ts_peek(ts) != lexer::TOK_IDENT { break; }
+      if n < max_parts { out_parts[n] = ts.cur.val_lo; n += 1; }
+      _ts_consume(ts);
+    }
+    return n;
+  }
+
+  // Resolve a template parameter substitution (single identifier -> bound InternId).
+  @fn _subst_tmpl_id(pc: *PlusComp, id: u32) -> u32 {
+    let i: u32 = 0;
+    while i < pc.tmpl_pcount {
+      if pc.tmpl_pnames[i] == id {
+        return pc.tmpl_pvals[i];
+      }
+      i += 1;
+    }
+    return id;
+  }
+
+  // Forward-declared logic via mutual recursion:
+  // `_parse_type_expr` parses `*T`, `[T; expr]`, `fn(T1, ...) [-> R]`, prim, or named path.
+  @fn _parse_type_expr(
+    pc: *PlusComp,
+    ts: *TokStream,
+    scope_id: u32,
+    allow_void: bool,
+    require_complete: bool,
+  ) -> u32 {
+    let k: u32 = _ts_peek(ts);
+    let fid: u32 = ts.cur.file_id;
+    let ln: u32 = ts.cur.line;
+
+    // Pointer `*T`
+    if k == lexer::TOK_STAR {
+      _ts_consume(ts);
+      let inner: u32 = _parse_type_expr(pc, ts, scope_id, true, false);
+      if inner == types::TY_NONE { return types::TY_NONE; }
+      return types::ty_make_ptr(&pc.tt, inner);
+    }
+
+    // Array `[T; N]`
+    if k == lexer::TOK_LBRACKET {
+      _ts_consume(ts);
+      let elem: u32 = _parse_type_expr(pc, ts, scope_id, false, require_complete);
+      if elem == types::TY_NONE { return types::TY_NONE; }
+      if _ts_peek(ts) != lexer::TOK_SEMI {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return types::TY_NONE;
+      }
+      _ts_consume(ts);
+      let lo: u32 = 0;
+      let hi: u32 = 0;
+      if !_eval_expr(pc, ts, scope_id, &lo, &hi) {
+        return types::TY_NONE;
+      }
+      if _ts_peek(ts) != lexer::TOK_RBRACKET {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return types::TY_NONE;
+      }
+      _ts_consume(ts);
+      if hi != 0 || lo == 0 {
+        errs::err_set(pc.err, errs::ERR_E706, fid, ln);
+        return types::TY_NONE;
+      }
+      return types::ty_make_array(&pc.tt, elem, lo);
+    }
+
+    // Function pointer `fn(T1, T2) [-> R]`
+    if k == lexer::TOK_IDENT {
+      let s: *u8 = intern::intern_str(pc.it, ts.cur.val_lo);
+      if s != null && _cstr_eq(s, "fn") {
+        _ts_consume(ts);
+        if _ts_peek(ts) != lexer::TOK_LPAREN {
+          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+          return types::TY_NONE;
+        }
+        _ts_consume(ts);
+        let ptypes: [u32; types::MAX_FN_PARAMS];
+        let pcnt: u32 = 0;
+        if _ts_peek(ts) != lexer::TOK_RPAREN {
+          loop {
+            if pcnt >= types::MAX_FN_PARAMS {
+              errs::err_set(pc.err, errs::ERR_E801, ts.cur.file_id, ts.cur.line);
+              return types::TY_NONE;
+            }
+            let pt: u32 = _parse_type_expr(pc, ts, scope_id, false, true);
+            if pt == types::TY_NONE { return types::TY_NONE; }
+            if !types::ty_is_scalar(&pc.tt, pt) {
+              errs::err_set(pc.err, errs::ERR_E707, fid, ln);
+              return types::TY_NONE;
+            }
+            ptypes[pcnt] = pt;
+            pcnt += 1;
+            if _ts_peek(ts) == lexer::TOK_COMMA {
+              _ts_consume(ts);
+              if _ts_peek(ts) == lexer::TOK_RPAREN { break; }
+            } else {
+              break;
+            }
+          }
+        }
+        if _ts_peek(ts) != lexer::TOK_RPAREN {
+          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+          return types::TY_NONE;
+        }
+        _ts_consume(ts);
+        let rty: u32 = types::TY_VOID;
+        if _ts_peek(ts) == lexer::TOK_ARROW {
+          _ts_consume(ts);
+          rty = _parse_type_expr(pc, ts, scope_id, true, true);
+          if rty == types::TY_NONE { return types::TY_NONE; }
+          if rty != types::TY_VOID && !types::ty_is_scalar(&pc.tt, rty) {
+            errs::err_set(pc.err, errs::ERR_E707, fid, ln);
+            return types::TY_NONE;
+          }
+        }
+        return types::ty_make_fn(&pc.tt, ptypes, pcnt, rty);
+      }
+    }
+
+    // Named path or primitive
+    let rooted: bool = false;
+    let parts: [u32; 8];
+    let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+    if pcnt == 0 {
+      errs::err_set(pc.err, errs::ERR_E701, fid, ln);
+      return types::TY_NONE;
+    }
+
+    if !rooted && pcnt == 1 {
+      let sub_id: u32 = _subst_tmpl_id(pc, parts[0]);
+      parts[0] = sub_id;
+      let nm: *u8 = intern::intern_str(pc.it, sub_id);
+      let prim: u32 = types::ty_prim_by_name(nm);
+      if prim != types::TY_NONE {
+        if prim == types::TY_VOID && !allow_void {
+          errs::err_set(pc.err, errs::ERR_E703, fid, ln);
+          return types::TY_NONE;
+        }
+        return prim;
+      }
+    }
+
+    let lookup_sc: u32 = scope_id;
+    if pc.tmpl_scope != ID_NONE && !rooted && pcnt == 1 {
+      let s0: i32 = plus_lookup_path(pc, pc.tmpl_scope, false, parts, 1);
+      if s0 >= 0 { lookup_sc = pc.tmpl_scope; }
+    }
+    let sym_idx: i32 = plus_lookup_path(pc, lookup_sc, rooted, parts, pcnt);
+    if sym_idx < 0 {
+      errs::err_set(pc.err, errs::ERR_E701, fid, ln);
+      return types::TY_NONE;
+    }
+    let sym: *PlusSym = &pc.syms[bitcast(u32, sym_idx)];
+    if sym.kind == PSYM_TYPE {
+      return _resolve_type_sym(pc, bitcast(u32, sym_idx), allow_void, require_complete);
+    }
+    if sym.kind == PSYM_STRUCT {
+      let sty: u32 = sym.a;
+      if require_complete {
+        if !_resolve_struct_sym(pc, bitcast(u32, sym_idx)) {
+          return types::TY_NONE;
+        }
+      }
+      return sty;
+    }
+    errs::err_set(pc.err, errs::ERR_E701, fid, ln);
+    return types::TY_NONE;
+  }
+
+  // ==========================================================================
+  // Compile-Time 64-Bit Expression Evaluator (with sizeof/alignof/offsetof)
+  // ==========================================================================
+
+  @fn _shl64(lo: u32, hi: u32, sh: u32, olo: *u32, ohi: *u32) {
+    let s: u32 = sh & 63;
+    if s == 0 { *olo = lo; *ohi = hi; return; }
+    if s < 32 {
+      *ohi = (hi << s) | (lo >> (32 - s));
+      *olo = lo << s;
+    } else {
+      *ohi = lo << (s - 32);
+      *olo = 0;
+    }
+  }
+
+  @fn _shr64_arith(lo: u32, hi: u32, sh: u32, olo: *u32, ohi: *u32) {
+    let s: u32 = sh & 63;
+    let shi: i32 = bitcast(i32, hi);
+    if s == 0 { *olo = lo; *ohi = hi; return; }
+    if s < 32 {
+      *olo = (lo >> s) | (hi << (32 - s));
+      *ohi = bitcast(u32, shi >> s);
+    } else {
+      *olo = bitcast(u32, shi >> (s - 32));
+      *ohi = bitcast(u32, shi >> 31);
+    }
+  }
+
+  @fn _cmp64_s(alo: u32, ahi: u32, blo: u32, bhi: u32) -> i32 {
+    let sa: i32 = bitcast(i32, ahi);
+    let sb: i32 = bitcast(i32, bhi);
+    if sa < sb { return -1; }
+    if sa > sb { return 1; }
+    if alo < blo { return -1; }
+    if alo > blo { return 1; }
+    return 0;
+  }
+
+  @fn _add64(alo: u32, ahi: u32, blo: u32, bhi: u32, olo: *u32, ohi: *u32) {
+    let lo: u32 = alo + blo;
+    let carry: u32 = 0;
+    if lo < alo { carry = 1; }
+    *olo = lo;
+    *ohi = ahi + bhi + carry;
+  }
+
+  @fn _sub64(alo: u32, ahi: u32, blo: u32, bhi: u32, olo: *u32, ohi: *u32) {
+    let borrow: u32 = 0;
+    if alo < blo { borrow = 1; }
+    *olo = alo - blo;
+    *ohi = ahi - bhi - borrow;
+  }
+
+  // Evaluate `sizeof(T)` / `alignof(T)` / `offsetof(S, f1.f2)` at current token.
+  @fn _eval_builtin_expr(
+    pc: *PlusComp,
+    ts: *TokStream,
+    scope_id: u32,
+    which: u32,  // 0=sizeof, 1=alignof, 2=offsetof
+    olo: *u32,
+    ohi: *u32,
+  ) -> bool {
+    let fid: u32 = ts.cur.file_id;
+    let ln: u32 = ts.cur.line;
+    if pc.in_if_cond {
+      errs::err_set(pc.err, errs::ERR_E711, fid, ln);
+      return false;
+    }
+    pc.saw_sizeof = true;
+    _ts_consume(ts); // consume keyword
+    if _ts_peek(ts) != lexer::TOK_LPAREN {
+      errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+      return false;
+    }
+    _ts_consume(ts);
+
+    if which == 2 {
+      // offsetof(TypePath, field1[.field2...])
+      let sty: u32 = _parse_type_expr(pc, ts, scope_id, false, true);
+      if sty == types::TY_NONE { return false; }
+      if !types::ty_is_struct(&pc.tt, sty) {
+        errs::err_set(pc.err, errs::ERR_E705, fid, ln);
+        return false;
+      }
+      if _ts_peek(ts) != lexer::TOK_COMMA {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      _ts_consume(ts);
+      if _ts_peek(ts) != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      // Note: allow_dotted is true in outer mode, so `a.b` may be one dotted ident!
+      let fname: *u8 = intern::intern_str(pc.it, ts.cur.val_lo);
+      _ts_consume(ts);
+      if _ts_peek(ts) != lexer::TOK_RPAREN {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      _ts_consume(ts);
+
+      let total_off: u32 = 0;
+      let cur_ty: u32 = sty;
+      let p: *u8 = fname;
+      loop {
+        if !types::ty_is_struct(&pc.tt, cur_ty) {
+          errs::err_set(pc.err, errs::ERR_E705, fid, ln);
+          return false;
+        }
+        let seg_start: *u8 = p;
+        let seg_len: u32 = 0;
+        while p[seg_len] != 0 && p[seg_len] != '.' {
+          seg_len += 1;
+        }
+        let seg_id: u32 = intern::intern_bytes(pc.it, seg_start, seg_len);
+        let fidx: i32 = types::ty_struct_find_field(&pc.tt, cur_ty, seg_id);
+        if fidx < 0 {
+          errs::err_set(pc.err, errs::ERR_E705, fid, ln);
+          return false;
+        }
+        total_off += pc.tt.fields[bitcast(u32, fidx)].offset;
+        cur_ty = pc.tt.fields[bitcast(u32, fidx)].ty;
+        if p[seg_len] == 0 { break; }
+        p = p + seg_len + 1;
+      }
+      *olo = total_off;
+      *ohi = 0;
+      return true;
+    }
+
+    // sizeof(T or static_sym) / alignof(T or static_sym)
+    let saved_pos: SrcSpan;
+    _ts_cur_span(ts, &saved_pos);
+    let ty: u32 = types::TY_NONE;
+
+    // Check if argument is a `@static` symbol path first when it's an ident/path
+    let k: u32 = _ts_peek(ts);
+    if k == lexer::TOK_IDENT || k == lexer::TOK_COLONCOLON {
+      let rooted: bool = false;
+      let parts: [u32; 8];
+      let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+      if pcnt > 0 && _ts_peek(ts) == lexer::TOK_RPAREN {
+        let sym_idx: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+        if sym_idx >= 0 && pc.syms[bitcast(u32, sym_idx)].kind == PSYM_STATIC {
+          ty = _resolve_static_type(pc, bitcast(u32, sym_idx));
+        }
+      }
+      if ty == types::TY_NONE {
+        // Re-parse as a type expression by opening a tiny sub-stream at saved_pos
+        let sub_buf: [u8; 64];
+        let sub_ts: TokStream;
+        if !_ts_open(pc, &sub_ts, &saved_pos, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+          return false;
+        }
+        ty = _parse_type_expr(pc, &sub_ts, scope_id, false, true);
+        _ts_close(pc, &sub_ts);
+        if ty == types::TY_NONE { return false; }
+      }
+    } else {
+      ty = _parse_type_expr(pc, ts, scope_id, false, true);
+      if ty == types::TY_NONE { return false; }
+    }
+
+    if _ts_peek(ts) != lexer::TOK_RPAREN {
+      errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+      return false;
+    }
+    _ts_consume(ts);
+    if which == 0 {
+      *olo = types::ty_size(&pc.tt, ty);
+    } else {
+      *olo = types::ty_align(&pc.tt, ty);
+    }
+    *ohi = 0;
+    return true;
+  }
+
+  @fn _eval_primary(pc: *PlusComp, ts: *TokStream, scope_id: u32, olo: *u32, ohi: *u32) -> bool {
+    let k: u32 = _ts_peek(ts);
+    if k == lexer::TOK_INT {
+      *olo = ts.cur.val_lo;
+      *ohi = ts.cur.val_hi;
+      _ts_consume(ts);
+      return true;
+    }
+    if k == lexer::TOK_LPAREN {
+      _ts_consume(ts);
+      if !_eval_expr(pc, ts, scope_id, olo, ohi) { return false; }
+      if _ts_peek(ts) != lexer::TOK_RPAREN {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      _ts_consume(ts);
+      return true;
+    }
+    if k == lexer::TOK_IDENT {
+      let s: *u8 = intern::intern_str(pc.it, ts.cur.val_lo);
+      if s != null {
+        if _cstr_eq(s, "sizeof")   { return _eval_builtin_expr(pc, ts, scope_id, 0, olo, ohi); }
+        if _cstr_eq(s, "alignof")  { return _eval_builtin_expr(pc, ts, scope_id, 1, olo, ohi); }
+        if _cstr_eq(s, "offsetof") { return _eval_builtin_expr(pc, ts, scope_id, 2, olo, ohi); }
+        if _cstr_eq(s, "true")     { _ts_consume(ts); *olo = 1; *ohi = 0; return true; }
+        if _cstr_eq(s, "false")    { _ts_consume(ts); *olo = 0; *ohi = 0; return true; }
+        if _cstr_eq(s, "null")     { _ts_consume(ts); *olo = 0; *ohi = 0; return true; }
+      }
+    }
+    if k == lexer::TOK_IDENT || k == lexer::TOK_COLONCOLON {
+      let fid: u32 = ts.cur.file_id;
+      let ln: u32 = ts.cur.line;
+      let rooted: bool = false;
+      let parts: [u32; 8];
+      let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+      let sym_idx: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+      if sym_idx < 0 { return false; }
+      let sym: *PlusSym = &pc.syms[bitcast(u32, sym_idx)];
+      if sym.kind != PSYM_CONST { return false; }
+      if !_eval_const_sym(pc, bitcast(u32, sym_idx)) { return false; }
+      if (sym.flags & CFLAG_IS_PURE) == 0 { return false; }
+      if (sym.flags & CFLAG_DEP_SIZEOF) != 0 {
+        if pc.in_if_cond {
+          errs::err_set(pc.err, errs::ERR_E711, fid, ln);
+          return false;
+        }
+        pc.saw_sizeof = true;
+      }
+      *olo = sym.val_lo;
+      *ohi = sym.val_hi;
+      return true;
+    }
+    return false;
+  }
+
+  @fn _eval_unary(pc: *PlusComp, ts: *TokStream, scope_id: u32, olo: *u32, ohi: *u32) -> bool {
+    let k: u32 = _ts_peek(ts);
+    if k == lexer::TOK_PLUS {
+      _ts_consume(ts);
+      return _eval_unary(pc, ts, scope_id, olo, ohi);
+    }
+    if k == lexer::TOK_MINUS {
+      _ts_consume(ts);
+      if !_eval_unary(pc, ts, scope_id, olo, ohi) { return false; }
+      let lo: u32 = ~(*olo) + 1;
+      let hi: u32 = ~(*ohi);
+      if lo == 0 { hi += 1; }
+      *olo = lo;
+      *ohi = hi;
+      return true;
+    }
+    if k == lexer::TOK_TILDE {
+      _ts_consume(ts);
+      if !_eval_unary(pc, ts, scope_id, olo, ohi) { return false; }
+      *olo = ~(*olo);
+      *ohi = ~(*ohi);
+      return true;
+    }
+    if k == lexer::TOK_BANG {
+      _ts_consume(ts);
+      if !_eval_unary(pc, ts, scope_id, olo, ohi) { return false; }
+      if *olo == 0 && *ohi == 0 { *olo = 1; } else { *olo = 0; }
+      *ohi = 0;
+      return true;
+    }
+    return _eval_primary(pc, ts, scope_id, olo, ohi);
+  }
+
+  @fn _eval_prec(pc: *PlusComp, ts: *TokStream, scope_id: u32, min_p: u32, olo: *u32, ohi: *u32) -> bool {
+    if !_eval_unary(pc, ts, scope_id, olo, ohi) { return false; }
+    loop {
+      let k: u32 = _ts_peek(ts);
+      let prec: u32 = 0;
+      if k == lexer::TOK_STAR || k == lexer::TOK_SLASH || k == lexer::TOK_PERCENT { prec = 10; }
+      else if k == lexer::TOK_PLUS || k == lexer::TOK_MINUS { prec = 9; }
+      else if k == lexer::TOK_SHL || k == lexer::TOK_SHR { prec = 8; }
+      else if k == lexer::TOK_LT || k == lexer::TOK_LE || k == lexer::TOK_GT || k == lexer::TOK_GE { prec = 7; }
+      else if k == lexer::TOK_EQEQ || k == lexer::TOK_NEQ { prec = 6; }
+      else if k == lexer::TOK_AMP { prec = 5; }
+      else if k == lexer::TOK_CARET { prec = 4; }
+      else if k == lexer::TOK_PIPE { prec = 3; }
+      else if k == lexer::TOK_ANDAND { prec = 2; }
+      else if k == lexer::TOK_OROR { prec = 1; }
+      if prec == 0 || prec < min_p { break; }
+
+      let fid: u32 = ts.cur.file_id;
+      let ln: u32 = ts.cur.line;
+      _ts_consume(ts);
+      let rlo: u32 = 0;
+      let rhi: u32 = 0;
+      if !_eval_prec(pc, ts, scope_id, prec + 1, &rlo, &rhi) { return false; }
+
+      let alo: u32 = *olo;
+      let ahi: u32 = *ohi;
+      if k == lexer::TOK_PLUS       { _add64(alo, ahi, rlo, rhi, olo, ohi); }
+      else if k == lexer::TOK_MINUS { _sub64(alo, ahi, rlo, rhi, olo, ohi); }
+      else if k == lexer::TOK_STAR  {
+        // 32x32->64 enough for compile-time array sizes & constants
+        *olo = alo * rlo;
+        *ohi = ahi * rlo + alo * rhi;
+      } else if k == lexer::TOK_SLASH || k == lexer::TOK_PERCENT {
+        if rlo == 0 && rhi == 0 {
+          errs::err_set(pc.err, errs::ERR_E602, fid, ln);
+          return false;
+        }
+        let sa: i32 = bitcast(i32, alo);
+        let sb: i32 = bitcast(i32, rlo);
+        let res: i32 = 0;
+        if k == lexer::TOK_SLASH { res = sa / sb; } else { res = sa % sb; }
+        *olo = bitcast(u32, res);
+        if res < 0 { *ohi = 0xFFFF_FFFF; } else { *ohi = 0; }
+      } else if k == lexer::TOK_SHL { _shl64(alo, ahi, rlo, olo, ohi); }
+      else if k == lexer::TOK_SHR   { _shr64_arith(alo, ahi, rlo, olo, ohi); }
+      else if k == lexer::TOK_AMP   { *olo = alo & rlo; *ohi = ahi & rhi; }
+      else if k == lexer::TOK_CARET { *olo = alo ^ rlo; *ohi = ahi ^ rhi; }
+      else if k == lexer::TOK_PIPE  { *olo = alo | rlo; *ohi = ahi | rhi; }
+      else if k == lexer::TOK_EQEQ  { *olo = zext(u32, alo == rlo && ahi == rhi); *ohi = 0; }
+      else if k == lexer::TOK_NEQ   { *olo = zext(u32, alo != rlo || ahi != rhi); *ohi = 0; }
+      else if k == lexer::TOK_LT    { *olo = zext(u32, _cmp64_s(alo, ahi, rlo, rhi) < 0); *ohi = 0; }
+      else if k == lexer::TOK_LE    { *olo = zext(u32, _cmp64_s(alo, ahi, rlo, rhi) <= 0); *ohi = 0; }
+      else if k == lexer::TOK_GT    { *olo = zext(u32, _cmp64_s(alo, ahi, rlo, rhi) > 0); *ohi = 0; }
+      else if k == lexer::TOK_GE    { *olo = zext(u32, _cmp64_s(alo, ahi, rlo, rhi) >= 0); *ohi = 0; }
+      else if k == lexer::TOK_ANDAND {
+        *olo = zext(u32, (alo != 0 || ahi != 0) && (rlo != 0 || rhi != 0));
+        *ohi = 0;
+      } else if k == lexer::TOK_OROR {
+        *olo = zext(u32, (alo != 0 || ahi != 0) || (rlo != 0 || rhi != 0));
+        *ohi = 0;
+      }
+    }
+    return true;
+  }
+
+  @fn _eval_expr(pc: *PlusComp, ts: *TokStream, scope_id: u32, olo: *u32, ohi: *u32) -> bool {
+    return _eval_prec(pc, ts, scope_id, 1, olo, ohi);
+  }
+
+  // ==========================================================================
+  // Declaration Resolution (`@const`, `@type`, `@struct`, `@static`, `@fn`)
+  // ==========================================================================
+
+  @fn _eval_const_sym(pc: *PlusComp, sym_idx: u32) -> bool {
+    let sym: *PlusSym = &pc.syms[sym_idx];
+    if (sym.flags & CFLAG_PURE_DONE) != 0 { return true; }
+    if (sym.flags & CFLAG_EVAL_ACTIVE) != 0 { return false; }
+    sym.flags |= CFLAG_EVAL_ACTIVE;
+
+    let sub_buf: [u8; 64];
+    let ts: TokStream;
+    let prev_sizeof: bool = pc.saw_sizeof;
+    pc.saw_sizeof = false;
+
+    let ok: bool = false;
+    let lo: u32 = 0;
+    let hi: u32 = 0;
+    if _ts_open(pc, &ts, &sym.span, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+      ok = _eval_expr(pc, &ts, sym.scope_id, &lo, &hi);
+      _ts_close(pc, &ts);
+    }
+
+    if pc.saw_sizeof {
+      sym.flags |= CFLAG_DEP_SIZEOF;
+    }
+    pc.saw_sizeof = prev_sizeof;
+    sym.flags = (sym.flags & (~CFLAG_EVAL_ACTIVE)) | CFLAG_PURE_DONE;
+    if ok {
+      sym.flags |= CFLAG_IS_PURE;
+      sym.val_lo = lo;
+      sym.val_hi = hi;
+    }
+    return true;
+  }
+
+  @fn _resolve_type_sym(
+    pc: *PlusComp,
+    sym_idx: u32,
+    allow_void: bool,
+    require_complete: bool,
+  ) -> u32 {
+    let sym: *PlusSym = &pc.syms[sym_idx];
+    if sym.flags == 2 {
+      if sym.a == types::TY_VOID && !allow_void {
+        errs::err_set(pc.err, errs::ERR_E703, sym.span.log_file, sym.span.line);
+        return types::TY_NONE;
+      }
+      return sym.a;
+    }
+    if sym.flags == 1 {
+      errs::err_set(pc.err, errs::ERR_E704, sym.span.log_file, sym.span.line);
+      return types::TY_NONE;
+    }
+    sym.flags = 1;
+    let sub_buf: [u8; 64];
+    let ts: TokStream;
+    if !_ts_open(pc, &ts, &sym.span, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+      return types::TY_NONE;
+    }
+    let ty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, true, require_complete);
+    _ts_close(pc, &ts);
+    if ty == types::TY_NONE { return types::TY_NONE; }
+    sym.a = ty;
+    sym.flags = 2;
+    if ty == types::TY_VOID && !allow_void {
+      errs::err_set(pc.err, errs::ERR_E703, sym.span.log_file, sym.span.line);
+      return types::TY_NONE;
+    }
+    return ty;
+  }
+
+  @fn _resolve_struct_sym(pc: *PlusComp, sym_idx: u32) -> bool {
+    let sym: *PlusSym = &pc.syms[sym_idx];
+    if sym.flags == 2 { return true; }
+    let sty: u32 = sym.a;
+
+    if sym.flags == 0 {
+      sym.flags = 1;
+      let sub_buf: [u8; 128];
+      let ts: TokStream;
+      if !_ts_open(pc, &ts, &sym.span, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
+        return false;
+      }
+      types::ty_struct_begin_fields(&pc.tt, sty);
+      loop {
+        _ts_skip_seps(&ts);
+        let k: u32 = _ts_peek(&ts);
+        if k == lexer::TOK_RBRACE || k == lexer::TOK_EOF { break; }
+        if k != lexer::TOK_IDENT {
+          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+          _ts_close(pc, &ts);
+          return false;
+        }
+        let fname_id: u32 = ts.cur.val_lo;
+        let ffid: u32 = ts.cur.file_id;
+        let fln: u32 = ts.cur.line;
+        _ts_consume(&ts);
+        if _ts_peek(&ts) != lexer::TOK_COLON {
+          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+          _ts_close(pc, &ts);
+          return false;
+        }
+        _ts_consume(&ts);
+        let fty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, false);
+        if fty == types::TY_NONE {
+          _ts_close(pc, &ts);
+          return false;
+        }
+        let fidx: i32 = types::ty_struct_add_field(&pc.tt, sty, fname_id, fty, pc.err, ffid, fln);
+        if fidx < 0 {
+          _ts_close(pc, &ts);
+          return false;
+        }
+        if _ts_peek(&ts) == lexer::TOK_EQ {
+          _ts_consume(&ts);
+          let def_sp: SrcSpan;
+          _ts_cur_span(&ts, &def_sp);
+          types::ty_field_set_default(&pc.tt, bitcast(u32, fidx), def_sp.phys_file, def_sp.byte_off, def_sp.line);
+          _ts_skip_expr_until(&ts, lexer::TOK_COMMA, lexer::TOK_NEWLINE);
+        }
+        if _ts_peek(&ts) == lexer::TOK_COMMA {
+          _ts_consume(&ts);
+        }
+      }
+      _ts_close(pc, &ts);
+    }
+
+    if !types::ty_struct_finalize(&pc.tt, sty, pc.err, sym.span.log_file, sym.span.line) {
+      return false;
+    }
+    sym.flags = 2;
+    return true;
+  }
+
+  @fn _resolve_static_type(pc: *PlusComp, sym_idx: u32) -> u32 {
+    let sym: *PlusSym = &pc.syms[sym_idx];
+    if (sym.flags & 2) != 0 { return sym.a; }
+    let sub_buf: [u8; 64];
+    let ts: TokStream;
+    if !_ts_open(pc, &ts, &sym.span, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+      return types::TY_NONE;
+    }
+    let ty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, true);
+    _ts_close(pc, &ts);
+    if ty == types::TY_NONE { return types::TY_NONE; }
+    sym.a = ty;
+    sym.flags |= 2;
+    return ty;
+  }
+
+  @fn _resolve_fn_sig(pc: *PlusComp, sym_idx: u32) -> bool {
+    let sym: *PlusSym = &pc.syms[sym_idx];
+    if sym.flags != 0 { return true; }
+    let sub_buf: [u8; 128];
+    let ts: TokStream;
+    if !_ts_open(pc, &ts, &sym.span, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
+      return false;
+    }
+    if _ts_peek(&ts) != lexer::TOK_LPAREN {
+      errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+      _ts_close(pc, &ts);
+      return false;
+    }
+    _ts_consume(&ts);
+    _ts_skip_nl(&ts);
+
+    let ptypes: [u32; types::MAX_FN_PARAMS];
+    let pstart: u32 = pc.pname_count;
+    let pcnt: u32 = 0;
+    if _ts_peek(&ts) != lexer::TOK_RPAREN {
+      loop {
+        _ts_skip_nl(&ts);
+        if _ts_peek(&ts) == lexer::TOK_RPAREN { break; }
+        if pcnt >= types::MAX_FN_PARAMS {
+          errs::err_set(pc.err, errs::ERR_E801, ts.cur.file_id, ts.cur.line);
+          _ts_close(pc, &ts);
+          return false;
+        }
+        if _ts_peek(&ts) != lexer::TOK_IDENT {
+          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+          _ts_close(pc, &ts);
+          return false;
+        }
+        let pn: u32 = ts.cur.val_lo;
+        let pfid: u32 = ts.cur.file_id;
+        let pln: u32 = ts.cur.line;
+        _ts_consume(&ts);
+        if _ts_peek(&ts) != lexer::TOK_COLON {
+          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+          _ts_close(pc, &ts);
+          return false;
+        }
+        _ts_consume(&ts);
+        let pt: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, true);
+        if pt == types::TY_NONE { _ts_close(pc, &ts); return false; }
+        if !types::ty_is_scalar(&pc.tt, pt) {
+          errs::err_set(pc.err, errs::ERR_E707, pfid, pln);
+          _ts_close(pc, &ts);
+          return false;
+        }
+        if pc.pname_count >= MAX_PARAM_NAMES { _ts_close(pc, &ts); return false; }
+        pc.param_names[pc.pname_count] = pn;
+        pc.pname_count += 1;
+        ptypes[pcnt] = pt;
+        pcnt += 1;
+        _ts_skip_nl(&ts);
+        if _ts_peek(&ts) == lexer::TOK_COMMA {
+          _ts_consume(&ts);
+        } else {
+          break;
+        }
+      }
+    }
+    if _ts_peek(&ts) != lexer::TOK_RPAREN {
+      errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+      _ts_close(pc, &ts);
+      return false;
+    }
+    _ts_consume(&ts);
+    let rty: u32 = types::TY_VOID;
+    if _ts_peek(&ts) == lexer::TOK_ARROW {
+      let afid: u32 = ts.cur.file_id;
+      let aln: u32 = ts.cur.line;
+      _ts_consume(&ts);
+      rty = _parse_type_expr(pc, &ts, sym.scope_id, true, true);
+      if rty == types::TY_NONE { _ts_close(pc, &ts); return false; }
+      if rty != types::TY_VOID && !types::ty_is_scalar(&pc.tt, rty) {
+        errs::err_set(pc.err, errs::ERR_E707, afid, aln);
+        _ts_close(pc, &ts);
+        return false;
+      }
+    }
+    _ts_close(pc, &ts);
+
+    let fty: u32 = types::ty_make_fn(&pc.tt, ptypes, pcnt, rty);
+    if fty == types::TY_NONE { return false; }
+    sym.a = fty;
+    if sym.kind == PSYM_FN { sym.b = pstart; }
+    sym.c = pcnt;
+    sym.flags = 1;
+    return true;
+  }
+
+  // ==========================================================================
+  // Pass P0a: Module Loading & Streaming Outer Indexer
+  // ==========================================================================
+
+  @fn _find_mod(pc: *PlusComp, file_id: u32) -> i32 {
+    let i: u32 = 0;
+    while i < pc.mod_count {
+      if pc.mods[i].file_id == file_id {
+        return bitcast(i32, i);
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  @fn _index_dir(
+    pc: *PlusComp,
+    ts: *TokStream,
+    did: u32,
+    scope_id: u32,
+    mod_id: u32,
+    is_top: bool,
+    fid: u32,
+    ln: u32,
+  ) -> bool {
+    if did == lexer::DIR_CONST {
+      if _ts_peek(ts) != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let nm: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      let sidx: i32 = _add_sym(pc, scope_id, nm, PSYM_CONST, fid, ln, false);
+      if sidx < 0 { return false; }
+      let sym: *PlusSym = &pc.syms[bitcast(u32, sidx)];
+      if _ts_peek(ts) == lexer::TOK_COLON {
+        _ts_consume(ts);
+        sym.flags |= CFLAG_HAS_TYPE;
+        _ts_cur_span(ts, &sym.span2);
+        _ts_skip_expr_until(ts, lexer::TOK_EQ, lexer::TOK_NEWLINE);
+      }
+      if _ts_peek(ts) != lexer::TOK_EQ {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      _ts_consume(ts);
+      _ts_cur_span(ts, &sym.span);
+      _ts_skip_stmt_tail(ts);
+      return true;
+    }
+
+    if did == lexer::DIR_TYPE {
+      if _ts_peek(ts) != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let nm: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      if _ts_peek(ts) != lexer::TOK_EQ {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      _ts_consume(ts);
+      let sidx: i32 = _add_sym(pc, scope_id, nm, PSYM_TYPE, fid, ln, false);
+      if sidx < 0 { return false; }
+      _ts_cur_span(ts, &pc.syms[bitcast(u32, sidx)].span);
+      _ts_skip_stmt_tail(ts);
+      return true;
+    }
+
+    if did == lexer::DIR_STRUCT {
+      if _ts_peek(ts) != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let nm: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      _ts_skip_nl(ts);
+      if _ts_peek(ts) != lexer::TOK_LBRACE {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      let sidx: i32 = _add_sym(pc, scope_id, nm, PSYM_STRUCT, fid, ln, false);
+      if sidx < 0 { return false; }
+      let sty: u32 = types::ty_struct_new(&pc.tt, nm);
+      if sty == types::TY_NONE { return false; }
+      pc.syms[bitcast(u32, sidx)].a = sty;
+      _ts_consume(ts);
+      _ts_after_span(ts, &pc.syms[bitcast(u32, sidx)].span);
+      return lexer::lex_skip_balanced_braces(&ts.lex);
+    }
+
+    if did == lexer::DIR_STATIC {
+      if pc.scopes[scope_id].kind == SC_NAMESPACE {
+        errs::err_set(pc.err, errs::ERR_E202, fid, ln);
+        return false;
+      }
+      if _ts_peek(ts) != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let nm: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      if _ts_peek(ts) != lexer::TOK_COLON {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      _ts_consume(ts);
+      let sidx: i32 = _add_sym(pc, scope_id, nm, PSYM_STATIC, fid, ln, false);
+      if sidx < 0 { return false; }
+      let sym: *PlusSym = &pc.syms[bitcast(u32, sidx)];
+      _ts_cur_span(ts, &sym.span);
+      _ts_skip_expr_until(ts, lexer::TOK_EQ, lexer::TOK_NEWLINE);
+      if _ts_peek(ts) == lexer::TOK_EQ {
+        _ts_consume(ts);
+        sym.flags |= 1;
+        _ts_cur_span(ts, &sym.span2);
+        _ts_skip_stmt_tail(ts);
+      }
+      return true;
+    }
+
+    if did == lexer::DIR_FN || did == lexer::DIR_ASM_FN {
+      if pc.scopes[scope_id].kind == SC_NAMESPACE {
+        errs::err_set(pc.err, errs::ERR_E202, fid, ln);
+        return false;
+      }
+      if _ts_peek(ts) != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let nm: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      let kind: u32 = PSYM_FN;
+      if did == lexer::DIR_ASM_FN { kind = PSYM_ASM_FN; }
+      let sidx: i32 = _add_sym(pc, scope_id, nm, kind, fid, ln, false);
+      if sidx < 0 { return false; }
+      let sym: *PlusSym = &pc.syms[bitcast(u32, sidx)];
+      _ts_cur_span(ts, &sym.span);
+      loop {
+        let sk: u32 = _ts_peek(ts);
+        if sk == lexer::TOK_LBRACE || sk == lexer::TOK_EOF || sk == lexer::TOK_ERROR { break; }
+        _ts_consume(ts);
+      }
+      if _ts_peek(ts) != lexer::TOK_LBRACE {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      _ts_consume(ts);
+      _ts_after_span(ts, &sym.span2);
+      if did == lexer::DIR_ASM_FN {
+        let bsc: u32 = _new_scope(pc, scope_id, mod_id, ID_NONE, pc.scopes[scope_id].kind);
+        if bsc == ID_NONE { return false; }
+        pc.scopes[bsc].body_span = sym.span2;
+        sym.b = bsc;
+        return _index_block(pc, ts, bsc, mod_id, false);
+      }
+      return lexer::lex_skip_balanced_braces(&ts.lex);
+    }
+
+    if did == lexer::DIR_USE {
+      return _index_use(pc, ts, scope_id, ID_NONE, fid, ln);
+    }
+
+    if did == lexer::DIR_OUTPUT {
+      if !is_top {
+        errs::err_set(pc.err, errs::ERR_E202, fid, ln);
+        return false;
+      }
+      if mod_id != pc.entry_mod {
+        errs::err_set(pc.err, errs::ERR_E415, fid, ln);
+        return false;
+      }
+      if _ts_peek(ts) != lexer::TOK_STR {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let out_id: u32 = intern::intern_bytes(pc.it, ts.cur.str_ptr, ts.cur.val_hi);
+      _ts_consume(ts);
+      let rooted: bool = false;
+      let parts: [u32; 8];
+      let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+      if pcnt == 0 || pc.output_count >= MAX_OUTPUTS || pc.part_count + pcnt > MAX_PARTS {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let oi: u32 = pc.output_count;
+      pc.output_count = oi + 1;
+      pc.outputs[oi].scope_id = scope_id;
+      pc.outputs[oi].outfile_id = out_id;
+      pc.outputs[oi].rooted = rooted;
+      pc.outputs[oi].part_start = pc.part_count;
+      pc.outputs[oi].part_count = pcnt;
+      pc.outputs[oi].file_id = fid;
+      pc.outputs[oi].line = ln;
+      let pi: u32 = 0;
+      while pi < pcnt {
+        pc.parts[pc.part_count] = parts[pi];
+        pc.part_count += 1;
+        pi += 1;
+      }
+      return true;
+    }
+
+    if did == lexer::DIR_TMPL {
+      if _ts_peek(ts) != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      let nm: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      let sidx: i32 = _add_sym(pc, scope_id, nm, PSYM_TMPL, fid, ln, false);
+      if sidx < 0 { return false; }
+      let pstart: u32 = pc.pname_count;
+      let pcnt: u32 = 0;
+      if _ts_peek(ts) == lexer::TOK_LPAREN {
+        _ts_consume(ts);
+        while _ts_peek(ts) == lexer::TOK_IDENT {
+          if pc.pname_count < MAX_PARAM_NAMES {
+            pc.param_names[pc.pname_count] = ts.cur.val_lo;
+            pc.pname_count += 1;
+          }
+          pcnt += 1;
+          _ts_consume(ts);
+          if _ts_peek(ts) == lexer::TOK_COMMA { _ts_consume(ts); } else { break; }
+        }
+        if _ts_peek(ts) == lexer::TOK_RPAREN { _ts_consume(ts); }
+      }
+      _ts_skip_nl(ts);
+      if _ts_peek(ts) != lexer::TOK_LBRACE {
+        errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+        return false;
+      }
+      _ts_consume(ts);
+      pc.syms[bitcast(u32, sidx)].a = pstart;
+      pc.syms[bitcast(u32, sidx)].b = pcnt;
+      _ts_after_span(ts, &pc.syms[bitcast(u32, sidx)].span);
+      return lexer::lex_skip_balanced_braces(&ts.lex);
+    }
+
+    if did == lexer::DIR_NORVC {
+      _ts_skip_nl(ts);
+      if _ts_peek(ts) == lexer::TOK_LBRACE {
+        _ts_consume(ts);
+        return _index_block(pc, ts, scope_id, mod_id, false);
+      }
+      return true;
+    }
+
+    if did == lexer::DIR_IF {
+      return _index_if(pc, ts, scope_id, mod_id);
+    }
+
+    if did == lexer::DIR_INST {
+      return _index_inst(pc, ts, scope_id, mod_id);
+    }
+
+    _ts_skip_stmt_tail(ts);
+    return true;
+  }
+
+  @fn _index_block(pc: *PlusComp, ts: *TokStream, scope_id: u32, mod_id: u32, is_top: bool) -> bool {
+    loop {
+      _ts_skip_seps(ts);
+      let k: u32 = _ts_peek(ts);
+      if k == lexer::TOK_EOF { return true; }
+      if k == lexer::TOK_ERROR { return false; }
+      if k == lexer::TOK_RBRACE {
+        if !is_top { _ts_consume(ts); }
+        return true;
+      }
+
+      let fid: u32 = ts.cur.file_id;
+      let ln: u32 = ts.cur.line;
+
+      // --- Directives starting with `@` ---
+      if k == lexer::TOK_DIR {
+        let did: u32 = ts.cur.val_lo;
+        _ts_consume(ts);
+        if !_index_dir(pc, ts, did, scope_id, mod_id, is_top, fid, ln) { return false; }
+        continue;
+      }
+
+      // --- Anonymous scope `{ ... }` ---
+      if k == lexer::TOK_LBRACE {
+        _ts_consume(ts);
+        let child: u32 = _new_scope(pc, scope_id, mod_id, ID_NONE, pc.scopes[scope_id].kind);
+        if child == ID_NONE { return false; }
+        _ts_after_span(ts, &pc.scopes[child].body_span);
+        if !_index_block(pc, ts, child, mod_id, false) { return false; }
+        continue;
+      }
+
+      // --- Identifier-led statements: `alias @import`, `alias @use`, `label:`, `name [@at ...] { ... }`, or RV32 insn ---
+      if k == lexer::TOK_IDENT {
+        let id0: u32 = ts.cur.val_lo;
+        _ts_consume(ts);
+        let k2: u32 = _ts_peek(ts);
+
+        if k2 == lexer::TOK_COLON {
+          _ts_consume(ts);
+          if pc.scopes[scope_id].kind == SC_NAMESPACE {
+            errs::err_set(pc.err, errs::ERR_E202, fid, ln);
+            return false;
+          }
+          if _add_sym(pc, scope_id, id0, PSYM_LABEL, fid, ln, false) < 0 { return false; }
+          continue;
+        }
+
+        if k2 == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_IMPORT {
+          _ts_consume(ts);
+          if !is_top {
+            errs::err_set(pc.err, errs::ERR_E202, fid, ln);
+            return false;
+          }
+          if _ts_peek(ts) != lexer::TOK_STR {
+            errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+            return false;
+          }
+          let imp_raw: *u8 = ts.cur.str_ptr;
+          let imp_len: u32 = ts.cur.val_hi;
+          let raw_copy: [u8; path::PATH_BUF_SIZE];
+          let ri: u32 = 0;
+          while ri < imp_len && ri + 1 < path::PATH_BUF_SIZE {
+            raw_copy[ri] = imp_raw[ri];
+            ri += 1;
+          }
+          raw_copy[ri] = 0;
+          _ts_consume(ts);
+
+          let cur_fpath: *u8 = intern::intern_str(pc.it, pc.mods[mod_id].file_id);
+          let cur_dir: [u8; path::PATH_BUF_SIZE];
+          if path::path_parent(cur_fpath, cur_dir, path::PATH_BUF_SIZE) < 0 {
+            cur_dir[0] = '/'; cur_dir[1] = 0;
+          }
+          let resolved: [u8; path::PATH_BUF_SIZE];
+          if !paths::mw_resolve_input(
+            raw_copy, cur_dir, pc.fops.is_file, pc.fops.ctx, resolved, path::PATH_BUF_SIZE,
+          ) {
+            errs::err_set(pc.err, errs::ERR_E309, fid, ln);
+            return false;
+          }
+          // Close current stream before recursing so at most 1 handle is open
+          let resume_sp: SrcSpan;
+          _ts_after_span(ts, &resume_sp);
+          _ts_close(pc, ts);
+
+          let target_mod: i32 = _load_module(pc, resolved);
+          if target_mod < 0 { return false; }
+          let sidx: i32 = _add_sym(pc, scope_id, id0, PSYM_IMPORT, fid, ln, false);
+          if sidx < 0 { return false; }
+          pc.syms[bitcast(u32, sidx)].a = pc.mods[bitcast(u32, target_mod)].root_scope;
+
+          // Reopen current stream at saved position
+          if !_ts_open(pc, ts, &resume_sp, pc.rbuf, READ_BUF_CAP, lexer::LEX_MODE_PLUS_OUTER) {
+            return false;
+          }
+          continue;
+        }
+
+        if k2 == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_USE {
+          _ts_consume(ts);
+          if !_index_use(pc, ts, scope_id, id0, fid, ln) { return false; }
+          continue;
+        }
+
+        if k2 == lexer::TOK_LBRACE ||
+           (k2 == lexer::TOK_DIR && (ts.cur.val_lo == lexer::DIR_AT || ts.cur.val_lo == lexer::DIR_ALIGN)) {
+          let sc_kind: u32 = pc.scopes[scope_id].kind;
+          if k2 == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_AT {
+            _ts_consume(ts);
+            if _ts_peek(ts) == lexer::TOK_QUESTION {
+              _ts_consume(ts);
+              sc_kind = SC_PENDING;
+            } else {
+              sc_kind = SC_ANCHORED;
+            }
+          }
+          // Skip header clauses until `{`
+          loop {
+            let hk: u32 = _ts_peek(ts);
+            if hk == lexer::TOK_LBRACE || hk == lexer::TOK_EOF || hk == lexer::TOK_ERROR { break; }
+            _ts_consume(ts);
+          }
+          if _ts_peek(ts) != lexer::TOK_LBRACE {
+            errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+            return false;
+          }
+          _ts_consume(ts);
+          let child: u32 = _new_scope(pc, scope_id, mod_id, id0, sc_kind);
+          if child == ID_NONE { return false; }
+          _ts_after_span(ts, &pc.scopes[child].body_span);
+          let sidx: i32 = _add_sym(pc, scope_id, id0, PSYM_SCOPE, fid, ln, false);
+          if sidx < 0 { return false; }
+          pc.syms[bitcast(u32, sidx)].a = child;
+          if !_index_block(pc, ts, child, mod_id, false) { return false; }
+          continue;
+        }
+
+        // RV32 instruction or alias @place/@displace
+        _ts_skip_stmt_tail(ts);
+        continue;
+      }
+
+      _ts_skip_stmt_tail(ts);
+    }
+  }
+
+  @fn _index_use(
+    pc: *PlusComp,
+    ts: *TokStream,
+    scope_id: u32,
+    alias_id: u32,
+    fid: u32,
+    ln: u32,
+  ) -> bool {
+    let rooted: bool = false;
+    let parts: [u32; 8];
+    let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+    let is_wild: bool = false;
+    if _ts_peek(ts) == lexer::TOK_COLONCOLON {
+      _ts_consume(ts);
+      if _ts_peek(ts) == lexer::TOK_STAR {
+        _ts_consume(ts);
+        is_wild = true;
+      }
+    }
+    if pcnt == 0 || pc.use_count >= MAX_USES || pc.part_count + pcnt > MAX_PARTS {
+      errs::err_set(pc.err, errs::ERR_E200, fid, ln);
+      return false;
+    }
+    let ui: u32 = pc.use_count;
+    pc.use_count = ui + 1;
+    pc.uses[ui].scope_id = scope_id;
+    pc.uses[ui].is_wildcard = is_wild;
+    pc.uses[ui].rooted = rooted;
+    pc.uses[ui].alias_id = alias_id;
+    pc.uses[ui].part_start = pc.part_count;
+    pc.uses[ui].part_count = pcnt;
+    pc.uses[ui].file_id = fid;
+    pc.uses[ui].line = ln;
+    pc.uses[ui].resolved = false;
+    let pi: u32 = 0;
+    while pi < pcnt {
+      pc.parts[pc.part_count] = parts[pi];
+      pc.part_count += 1;
+      pi += 1;
+    }
+    return true;
+  }
+
+  // Evaluate `@if` / `@elif` / `@else` during indexing (enforcing E711 on sizeof).
+  @fn _index_if(pc: *PlusComp, ts: *TokStream, scope_id: u32, mod_id: u32) -> bool {
+    let taken: bool = false;
+    loop {
+      let lo: u32 = 0;
+      let hi: u32 = 0;
+      pc.in_if_cond = true;
+      let ok: bool = _eval_expr(pc, ts, scope_id, &lo, &hi);
+      pc.in_if_cond = false;
+      if !ok {
+        if pc.err.code != errs::ERR_NONE { return false; }
+        // Non-pure condition: skip body (Core will evaluate/error)
+      }
+      _ts_skip_nl(ts);
+      if _ts_peek(ts) != lexer::TOK_LBRACE {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        return false;
+      }
+      _ts_consume(ts);
+      if ok && !taken && (lo != 0 || hi != 0) {
+        taken = true;
+        if !_index_block(pc, ts, scope_id, mod_id, false) { return false; }
+      } else {
+        if !lexer::lex_skip_balanced_braces(&ts.lex) { return false; }
+      }
+      _ts_skip_nl(ts);
+      if _ts_peek(ts) == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_ELIF {
+        _ts_consume(ts);
+        continue;
+      }
+      if _ts_peek(ts) == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_ELSE {
+        _ts_consume(ts);
+        _ts_skip_nl(ts);
+        if _ts_peek(ts) != lexer::TOK_LBRACE {
+          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+          return false;
+        }
+        _ts_consume(ts);
+        if !taken {
+          if !_index_block(pc, ts, scope_id, mod_id, false) { return false; }
+        } else {
+          if !lexer::lex_skip_balanced_braces(&ts.lex) { return false; }
+        }
+      }
+      break;
+    }
+    return true;
+  }
+
+  // Index `@inst tmpl_path(arg1, ...)` if target is a known `@tmpl` with type/struct decls.
+  @fn _index_inst(pc: *PlusComp, ts: *TokStream, scope_id: u32, mod_id: u32) -> bool {
+    let rooted: bool = false;
+    let parts: [u32; 8];
+    let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+    let args: [u32; MAX_TMPL_PARAMS];
+    let acnt: u32 = 0;
+    let simple_args: bool = true;
+    if _ts_peek(ts) == lexer::TOK_LPAREN {
+      _ts_consume(ts);
+      if _ts_peek(ts) != lexer::TOK_RPAREN {
+        loop {
+          if _ts_peek(ts) == lexer::TOK_IDENT && acnt < MAX_TMPL_PARAMS {
+            args[acnt] = ts.cur.val_lo;
+            _ts_consume(ts);
+            if _ts_peek(ts) != lexer::TOK_COMMA && _ts_peek(ts) != lexer::TOK_RPAREN {
+              simple_args = false;
+              _ts_skip_expr_until(ts, lexer::TOK_COMMA, lexer::TOK_RPAREN);
+            }
+          } else {
+            simple_args = false;
+            _ts_skip_expr_until(ts, lexer::TOK_COMMA, lexer::TOK_RPAREN);
+          }
+          acnt += 1;
+          if _ts_peek(ts) == lexer::TOK_COMMA { _ts_consume(ts); } else { break; }
+        }
+      }
+      if _ts_peek(ts) == lexer::TOK_RPAREN { _ts_consume(ts); }
+    }
+    let sym_idx: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+    if sym_idx < 0 || !simple_args { return true; }
+    let sym: *PlusSym = &pc.syms[bitcast(u32, sym_idx)];
+    if sym.kind != PSYM_TMPL || sym.b != acnt { return true; }
+
+    // Temporarily bind template params and index template body into `scope_id`
+    let prev_cnt: u32 = pc.tmpl_pcount;
+    let prev_sc: u32 = pc.tmpl_scope;
+    pc.tmpl_pcount = acnt;
+    pc.tmpl_scope = scope_id;
+    let i: u32 = 0;
+    while i < acnt {
+      pc.tmpl_pnames[i] = pc.param_names[sym.a + i];
+      pc.tmpl_pvals[i] = args[i];
+      i += 1;
+    }
+
+    let resume_sp: SrcSpan;
+    _ts_after_span(ts, &resume_sp);
+    _ts_close(pc, ts);
+
+    let sym_before: u32 = pc.sym_count;
+    let sub_buf: [u8; 128];
+    let sub_ts: TokStream;
+    let ok: bool = false;
+    if _ts_open(pc, &sub_ts, &sym.span, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
+      ok = _index_block(pc, &sub_ts, scope_id, mod_id, false);
+      _ts_close(pc, &sub_ts);
+    }
+    if ok {
+      let si: u32 = sym_before;
+      while si < pc.sym_count {
+        if pc.syms[si].kind == PSYM_TYPE {
+          if _resolve_type_sym(pc, si, true, false) == types::TY_NONE { ok = false; break; }
+        } else if pc.syms[si].kind == PSYM_STRUCT {
+          if !_resolve_struct_sym(pc, si) { ok = false; break; }
+        }
+        si += 1;
+      }
+    }
+
+    pc.tmpl_pcount = prev_cnt;
+    pc.tmpl_scope = prev_sc;
+
+    if !_ts_open(pc, ts, &resume_sp, pc.rbuf, READ_BUF_CAP, lexer::LEX_MODE_PLUS_OUTER) {
+      return false;
+    }
+    return ok;
+  }
+
+  @fn _load_module(pc: *PlusComp, abs_path: *u8) -> i32 {
+    let fid: u32 = intern::intern_cstr(pc.it, abs_path);
+    let existing: i32 = _find_mod(pc, fid);
+    if existing >= 0 { return existing; }
+
+    if pc.mod_count >= MAX_MODS { return -1; }
+    let mid: u32 = pc.mod_count;
+    pc.mod_count = mid + 1;
+
+    let root_sc: u32 = _new_scope(pc, ID_NONE, mid, ID_NONE, SC_NAMESPACE);
+    if root_sc == ID_NONE { return -1; }
+    pc.mods[mid].file_id = fid;
+    pc.mods[mid].root_scope = root_sc;
+    pc.mods[mid].mod_index = mid;
+    if pc.entry_mod == ID_NONE {
+      pc.entry_mod = mid;
+    }
+
+    let sp: SrcSpan = SrcSpan {
+      phys_file: fid,
+      byte_off:  0,
+      line:      1,
+      log_file:  fid,
+      pinned:    false,
+    };
+    pc.scopes[root_sc].body_span = sp;
+
+    let ts: TokStream;
+    if !_ts_open(pc, &ts, &sp, pc.rbuf, READ_BUF_CAP, lexer::LEX_MODE_PLUS_OUTER) {
+      errs::err_set(pc.err, errs::ERR_E309, fid, 1);
+      return -1;
+    }
+    let ok: bool = _index_block(pc, &ts, root_sc, mid, true);
+    _ts_close(pc, &ts);
+    if !ok { return -1; }
+    return bitcast(i32, mid);
+  }
+
+  // ==========================================================================
+  // Pass P0b: Resolve `@use` Aliases & All Type / Struct / Const / Fn Decls
+  // ==========================================================================
+
+  @fn _resolve_uses(pc: *PlusComp) -> bool {
+    let pass: u32 = 0;
+    while pass < 16 {
+      let progress: bool = false;
+      let pending: u32 = 0;
+      let ui: u32 = 0;
+      while ui < pc.use_count {
+        let u: *UseEntry = &pc.uses[ui];
+        if !u.resolved {
+          let tgt: i32 = plus_lookup_path(pc, u.scope_id, u.rooted, &pc.parts[u.part_start], u.part_count);
+          if tgt >= 0 {
+            if u.is_wildcard {
+              let tsym: *PlusSym = &pc.syms[bitcast(u32, tgt)];
+              if tsym.kind == PSYM_SCOPE || tsym.kind == PSYM_IMPORT {
+                let tsc: u32 = tsym.a;
+                let si: u32 = 0;
+                while si < pc.sym_count {
+                  if pc.syms[si].scope_id == tsc {
+                    if _find_member_direct(pc, u.scope_id, pc.syms[si].name_id) < 0 {
+                      let ai: i32 = _add_sym(pc, u.scope_id, pc.syms[si].name_id, PSYM_USE_ALIAS, u.file_id, u.line, true);
+                      if ai >= 0 { pc.syms[bitcast(u32, ai)].a = si; }
+                    }
+                  }
+                  si += 1;
+                }
+                u.resolved = true;
+                progress = true;
+              } else {
+                pending += 1;
+              }
+            } else {
+              let alias: u32 = u.alias_id;
+              if alias == ID_NONE {
+                alias = pc.parts[u.part_start + u.part_count - 1];
+              }
+              let ai: i32 = _add_sym(pc, u.scope_id, alias, PSYM_USE_ALIAS, u.file_id, u.line, true);
+              if ai < 0 { return false; }
+              pc.syms[bitcast(u32, ai)].a = bitcast(u32, tgt);
+              u.resolved = true;
+              progress = true;
+            }
+          } else {
+            pending += 1;
+          }
+        }
+        ui += 1;
+      }
+      if pending == 0 { return true; }
+      if !progress { break; }
+      pass += 1;
+    }
+    return true;
+  }
+
+  @fn _resolve_all_decls(pc: *PlusComp) -> bool {
+    if !_resolve_uses(pc) { return false; }
+
+    let i: u32 = 0;
+    while i < pc.sym_count {
+      let k: u32 = pc.syms[i].kind;
+      if k == PSYM_TYPE {
+        if _resolve_type_sym(pc, i, true, false) == types::TY_NONE { return false; }
+      } else if k == PSYM_STRUCT {
+        if !_resolve_struct_sym(pc, i) { return false; }
+      } else if k == PSYM_STATIC {
+        if _resolve_static_type(pc, i) == types::TY_NONE { return false; }
+      } else if k == PSYM_FN || k == PSYM_ASM_FN {
+        if !_resolve_fn_sig(pc, i) { return false; }
+      } else if k == PSYM_CONST {
+        if (pc.syms[i].flags & CFLAG_HAS_TYPE) != 0 {
+          let sub_buf: [u8; 64];
+          let ts: TokStream;
+          if !_ts_open(pc, &ts, &pc.syms[i].span2, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+            return false;
+          }
+          let cty: u32 = _parse_type_expr(pc, &ts, pc.syms[i].scope_id, false, true);
+          _ts_close(pc, &ts);
+          if cty == types::TY_NONE { return false; }
+          if !types::ty_is_int(cty) && cty != types::TY_BOOL {
+            errs::err_set(pc.err, errs::ERR_E710, pc.syms[i].span.log_file, pc.syms[i].span.line);
+            return false;
+          }
+          pc.syms[i].a = cty;
+          _eval_const_sym(pc, i);
+          if (pc.syms[i].flags & CFLAG_IS_PURE) != 0 && types::ty_is_int(cty) {
+            if !types::ty_int_fits(cty, pc.syms[i].val_lo, pc.syms[i].val_hi) {
+              errs::err_set(pc.err, errs::ERR_E710, pc.syms[i].span.log_file, pc.syms[i].span.line);
+              return false;
+            }
+          }
+        }
+      }
+      i += 1;
+    }
+    return true;
+  }
+
+  // ==========================================================================
+  // Pass P1: Streaming `.core.mw` Emitter
+  // ==========================================================================
+
+  // Stream tokens of an expression into `w` until `stop1`/`stop2`/`RBRACE`/`EOF`
+  // at nesting 0, folding `sizeof`/`alignof`/`offsetof` and rewriting module paths.
+  @fn _emit_lowered_expr(
+    pc: *PlusComp,
+    ts: *TokStream,
+    scope_id: u32,
+    w: *bufio::BufWriter,
+    stop1: u32,
+    stop2: u32,
+  ) -> bool {
+    let pdepth: u32 = 0;
+    let bdepth: u32 = 0;
+    let cdepth: u32 = 0;
+    let need_sp: bool = false;
+
+    loop {
+      let k: u32 = _ts_peek(ts);
+      if k == lexer::TOK_EOF || k == lexer::TOK_ERROR { break; }
+      if pdepth == 0 && bdepth == 0 && cdepth == 0 {
+        if k == stop1 || k == stop2 || k == lexer::TOK_RBRACE || k == lexer::TOK_RPAREN {
+          break;
+        }
+      }
+
+      if k == lexer::TOK_INT {
+        if need_sp { bufio::putc(w, ' '); }
+        _emit_i64_dec(w, ts.cur.val_lo, ts.cur.val_hi);
+        _ts_consume(ts);
+        need_sp = true;
+        continue;
+      }
+
+      if k == lexer::TOK_STR {
+        if need_sp { bufio::putc(w, ' '); }
+        plus_emit_escaped_str(w, ts.cur.str_ptr, ts.cur.val_hi);
+        _ts_consume(ts);
+        need_sp = true;
+        continue;
+      }
+
+      if k == lexer::TOK_IDENT {
+        let s: *u8 = intern::intern_str(pc.it, ts.cur.val_lo);
+        if s != null {
+          if _cstr_eq(s, "sizeof") || _cstr_eq(s, "alignof") || _cstr_eq(s, "offsetof") {
+            let wh: u32 = 0;
+            if _cstr_eq(s, "alignof")  { wh = 1; }
+            if _cstr_eq(s, "offsetof") { wh = 2; }
+            let lo: u32 = 0;
+            let hi: u32 = 0;
+            if !_eval_builtin_expr(pc, ts, scope_id, wh, &lo, &hi) { return false; }
+            if need_sp { bufio::putc(w, ' '); }
+            _emit_u32_dec(w, lo);
+            need_sp = true;
+            continue;
+          }
+          if _cstr_eq(s, "true")  { if need_sp { bufio::putc(w, ' '); } bufio::putc(w, '1'); _ts_consume(ts); need_sp = true; continue; }
+          if _cstr_eq(s, "false") { if need_sp { bufio::putc(w, ' '); } bufio::putc(w, '0'); _ts_consume(ts); need_sp = true; continue; }
+          if _cstr_eq(s, "null")  { if need_sp { bufio::putc(w, ' '); } bufio::putc(w, '0'); _ts_consume(ts); need_sp = true; continue; }
+        }
+      }
+
+      if k == lexer::TOK_IDENT || k == lexer::TOK_COLONCOLON {
+        let rooted: bool = false;
+        let parts: [u32; 8];
+        let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+        if need_sp { bufio::putc(w, ' '); }
+        // Rewrite cross-module paths when multi-module
+        let sym_idx: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+        if sym_idx >= 0 && pc.multi {
+          plus_emit_sym_core_path(pc, bitcast(u32, sym_idx), w);
+        } else {
+          // Handle `<sym>::start` / `::end` / `::size` where prefix resolves to a scope
+          let rewritten: bool = false;
+          if pc.multi && pcnt >= 2 {
+            let last_s: *u8 = intern::intern_str(pc.it, parts[pcnt - 1]);
+            if last_s != null && _is_reserved_member(last_s) {
+              let pfx: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt - 1);
+              if pfx >= 0 {
+                plus_emit_sym_core_path(pc, bitcast(u32, pfx), w);
+                bufio::puts(w, "::");
+                bufio::puts(w, last_s);
+                rewritten = true;
+              }
+            }
+          }
+          if !rewritten {
+            if rooted { bufio::puts(w, "::"); }
+            let pi: u32 = 0;
+            while pi < pcnt {
+              if pi > 0 { bufio::puts(w, "::"); }
+              let ps: *u8 = intern::intern_str(pc.it, parts[pi]);
+              if ps != null { bufio::puts(w, ps); }
+              pi += 1;
+            }
+          }
+        }
+        need_sp = true;
+        continue;
+      }
+
+      // Unary `&sym` address-of in static initializers -> drop `&` in Core
+      if k == lexer::TOK_AMP && !need_sp {
+        _ts_consume(ts);
+        continue;
+      }
+
+      // Punctuation / operators
+      if k == lexer::TOK_LPAREN   { pdepth += 1; bufio::putc(w, '('); need_sp = false; }
+      else if k == lexer::TOK_RPAREN   { if pdepth > 0 { pdepth -= 1; } bufio::putc(w, ')'); need_sp = true; }
+      else if k == lexer::TOK_LBRACKET { bdepth += 1; bufio::putc(w, '['); need_sp = false; }
+      else if k == lexer::TOK_RBRACKET { if bdepth > 0 { bdepth -= 1; } bufio::putc(w, ']'); need_sp = true; }
+      else if k == lexer::TOK_LBRACE   { cdepth += 1; bufio::putc(w, '{'); need_sp = false; }
+      else if k == lexer::TOK_RBRACE   { if cdepth > 0 { cdepth -= 1; } bufio::putc(w, '}'); need_sp = true; }
+      else if k == lexer::TOK_COMMA    { bufio::puts(w, ", "); need_sp = false; }
+      else if k == lexer::TOK_PLUS     { bufio::puts(w, " + "); need_sp = false; }
+      else if k == lexer::TOK_MINUS    { if need_sp { bufio::puts(w, " - "); } else { bufio::putc(w, '-'); } need_sp = false; }
+      else if k == lexer::TOK_STAR     { bufio::puts(w, " * "); need_sp = false; }
+      else if k == lexer::TOK_SLASH    { bufio::puts(w, " / "); need_sp = false; }
+      else if k == lexer::TOK_PERCENT  { bufio::puts(w, " % "); need_sp = false; }
+      else if k == lexer::TOK_SHL      { bufio::puts(w, " << "); need_sp = false; }
+      else if k == lexer::TOK_SHR      { bufio::puts(w, " >> "); need_sp = false; }
+      else if k == lexer::TOK_EQEQ     { bufio::puts(w, " == "); need_sp = false; }
+      else if k == lexer::TOK_NEQ      { bufio::puts(w, " != "); need_sp = false; }
+      else if k == lexer::TOK_LE       { bufio::puts(w, " <= "); need_sp = false; }
+      else if k == lexer::TOK_GE       { bufio::puts(w, " >= "); need_sp = false; }
+      else if k == lexer::TOK_LT       { bufio::puts(w, " < "); need_sp = false; }
+      else if k == lexer::TOK_GT       { bufio::puts(w, " > "); need_sp = false; }
+      else if k == lexer::TOK_ANDAND   { bufio::puts(w, " && "); need_sp = false; }
+      else if k == lexer::TOK_OROR     { bufio::puts(w, " || "); need_sp = false; }
+      else if k == lexer::TOK_AMP      { bufio::puts(w, " & "); need_sp = false; }
+      else if k == lexer::TOK_PIPE     { bufio::puts(w, " | "); need_sp = false; }
+      else if k == lexer::TOK_CARET    { bufio::puts(w, " ^ "); need_sp = false; }
+      else if k == lexer::TOK_TILDE    { bufio::putc(w, '~'); need_sp = false; }
+      else if k == lexer::TOK_BANG     { bufio::putc(w, '!'); need_sp = false; }
+      else if k == lexer::TOK_QUESTION { bufio::puts(w, " ? "); need_sp = false; }
+      else if k == lexer::TOK_COLON    { bufio::puts(w, " : "); need_sp = false; }
+      else if k == lexer::TOK_DOTDOT   { bufio::puts(w, ".."); need_sp = false; }
+      _ts_consume(ts);
+    }
+    return true;
+  }
+
+  // Emit lowered `@static` data for type `ty` (with optional initializer stream `init_ts`).
+  @fn _emit_typed_data(
+    pc: *PlusComp,
+    ty: u32,
+    init_ts: *TokStream,
+    scope_id: u32,
+    indent: u32,
+    w: *bufio::BufWriter,
+    fid: u32,
+    ln: u32,
+  ) -> bool {
+    let kind: u32 = types::ty_kind(&pc.tt, ty);
+
+    // Primitives, pointers, function pointers
+    if kind == types::TK_PRIM || kind == types::TK_PTR || kind == types::TK_FN {
+      _emit_indent(w, indent);
+      if init_ts == null {
+        if kind == types::TK_PRIM {
+          bufio::puts(w, "@fill ");
+          _emit_u32_dec(w, types::ty_size(&pc.tt, ty));
+          bufio::puts(w, ", 0\n");
+        } else {
+          bufio::puts(w, "@u32 0\n");
+        }
+        return true;
+      }
+      if kind == types::TK_PRIM {
+        if ty == types::TY_U8 || ty == types::TY_BOOL { bufio::puts(w, "@u8 "); }
+        else if ty == types::TY_I8  { bufio::puts(w, "@i8 "); }
+        else if ty == types::TY_U16 { bufio::puts(w, "@u16 "); }
+        else if ty == types::TY_I16 { bufio::puts(w, "@i16 "); }
+        else if ty == types::TY_U32 { bufio::puts(w, "@u32 "); }
+        else if ty == types::TY_I32 { bufio::puts(w, "@i32 "); }
+      } else {
+        bufio::puts(w, "@u32 ");
+      }
+      if !_emit_lowered_expr(pc, init_ts, scope_id, w, lexer::TOK_COMMA, lexer::TOK_NEWLINE) {
+        return false;
+      }
+      bufio::putc(w, '\n');
+      return true;
+    }
+
+    // Arrays `[elem; len]`
+    if kind == types::TK_ARRAY {
+      let elem: u32 = types::ty_array_elem(&pc.tt, ty);
+      let alen: u32 = types::ty_array_len(&pc.tt, ty);
+      if init_ts == null {
+        if types::ty_is_struct(&pc.tt, elem) {
+          let i: u32 = 0;
+          while i < alen {
+            if !_emit_typed_data(pc, elem, null, scope_id, indent, w, fid, ln) { return false; }
+            i += 1;
+          }
+        } else {
+          _emit_indent(w, indent);
+          bufio::puts(w, "@fill ");
+          _emit_u32_dec(w, types::ty_size(&pc.tt, ty));
+          bufio::puts(w, ", 0\n");
+        }
+        return true;
+      }
+      if _ts_peek(init_ts) == lexer::TOK_STR {
+        if elem != types::TY_U8 || init_ts.cur.val_hi != alen {
+          errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+          return false;
+        }
+        _emit_indent(w, indent);
+        bufio::puts(w, "@text ");
+        plus_emit_escaped_str(w, init_ts.cur.str_ptr, init_ts.cur.val_hi);
+        bufio::putc(w, '\n');
+        _ts_consume(init_ts);
+        return true;
+      }
+      if _ts_peek(init_ts) == lexer::TOK_LBRACKET {
+        _ts_consume(init_ts);
+        let cnt: u32 = 0;
+        loop {
+          _ts_skip_nl(init_ts);
+          if _ts_peek(init_ts) == lexer::TOK_RBRACKET { _ts_consume(init_ts); break; }
+          if cnt >= alen {
+            errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+            return false;
+          }
+          if !_emit_typed_data(pc, elem, init_ts, scope_id, indent, w, fid, ln) { return false; }
+          cnt += 1;
+          _ts_skip_nl(init_ts);
+          if _ts_peek(init_ts) == lexer::TOK_COMMA { _ts_consume(init_ts); }
+        }
+        if cnt != alen {
+          errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+          return false;
+        }
+        return true;
+      }
+      errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+      return false;
+    }
+
+    // Structs `@struct S { ... }`
+    if kind == types::TK_STRUCT {
+      let fstart: u32 = pc.tt.entries[ty].b;
+      let fcnt: u32 = pc.tt.entries[ty].c;
+      let prov_has: [bool; 32];
+      let prov_sp:  [SrcSpan; 32];
+      let pi: u32 = 0;
+      while pi < 32 { prov_has[pi] = false; pi += 1; }
+      let prov_cnt: u32 = 0;
+      let has_dd: bool = false;
+
+      if init_ts != null {
+        let rooted: bool = false;
+        let parts: [u32; 8];
+        let pcnt: u32 = _parse_path(init_ts, &rooted, parts, 8);
+        let sidx: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+        if sidx < 0 || pc.syms[bitcast(u32, sidx)].kind != PSYM_STRUCT || pc.syms[bitcast(u32, sidx)].a != ty {
+          errs::err_set(pc.err, errs::ERR_E702, fid, ln);
+          return false;
+        }
+        if _ts_peek(init_ts) != lexer::TOK_LBRACE {
+          errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+          return false;
+        }
+        _ts_consume(init_ts);
+        let empty_braces: bool = true;
+        loop {
+          _ts_skip_nl(init_ts);
+          let lk: u32 = _ts_peek(init_ts);
+          if lk == lexer::TOK_RBRACE { _ts_consume(init_ts); break; }
+          empty_braces = false;
+          if lk == lexer::TOK_DOTDOT {
+            _ts_consume(init_ts);
+            has_dd = true;
+            _ts_skip_nl(init_ts);
+            if _ts_peek(init_ts) == lexer::TOK_COMMA { _ts_consume(init_ts); }
+            continue;
+          }
+          if lk != lexer::TOK_IDENT {
+            errs::err_set(pc.err, errs::ERR_E708, fid, ln);
+            return false;
+          }
+          let fnm: u32 = init_ts.cur.val_lo;
+          let fidx: i32 = types::ty_struct_find_field(&pc.tt, ty, fnm);
+          if fidx < 0 {
+            errs::err_set(pc.err, errs::ERR_E706, init_ts.cur.file_id, init_ts.cur.line);
+            return false;
+          }
+          let rel_i: u32 = bitcast(u32, fidx) - fstart;
+          if rel_i < 32 && prov_has[rel_i] {
+            errs::err_set(pc.err, errs::ERR_E706, init_ts.cur.file_id, init_ts.cur.line);
+            return false;
+          }
+          _ts_consume(init_ts);
+          if _ts_peek(init_ts) != lexer::TOK_COLON {
+            errs::err_set(pc.err, errs::ERR_E200, init_ts.cur.file_id, init_ts.cur.line);
+            return false;
+          }
+          _ts_consume(init_ts);
+          if rel_i < 32 {
+            prov_has[rel_i] = true;
+            _ts_cur_span(init_ts, &prov_sp[rel_i]);
+            prov_cnt += 1;
+          }
+          _ts_skip_expr_until(init_ts, lexer::TOK_COMMA, lexer::TOK_RBRACE);
+          if _ts_peek(init_ts) == lexer::TOK_COMMA { _ts_consume(init_ts); }
+        }
+        if empty_braces { has_dd = true; }
+        if !has_dd && prov_cnt != fcnt {
+          errs::err_set(pc.err, errs::ERR_E708, fid, ln);
+          return false;
+        }
+      }
+
+      let cur_off: u32 = 0;
+      let fi: u32 = 0;
+      while fi < fcnt {
+        let rf: *types::StructField = &pc.tt.fields[fstart + fi];
+        if rf.offset > cur_off {
+          _emit_indent(w, indent);
+          bufio::puts(w, "@fill ");
+          _emit_u32_dec(w, rf.offset - cur_off);
+          bufio::puts(w, ", 0\n");
+          cur_off = rf.offset;
+        }
+        if fi < 32 && prov_has[fi] {
+          let sub_buf: [u8; 64];
+          let sub_ts: TokStream;
+          if !_ts_open(pc, &sub_ts, &prov_sp[fi], sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+            return false;
+          }
+          let ok: bool = _emit_typed_data(pc, rf.ty, &sub_ts, scope_id, indent, w, fid, ln);
+          _ts_close(pc, &sub_ts);
+          if !ok { return false; }
+        } else if rf.has_default {
+          let def_sp: SrcSpan = SrcSpan {
+            phys_file: rf.def_file,
+            byte_off:  rf.def_off,
+            line:      rf.def_line,
+            log_file:  rf.def_file,
+            pinned:    false,
+          };
+          let sub_buf: [u8; 64];
+          let sub_ts: TokStream;
+          if !_ts_open(pc, &sub_ts, &def_sp, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+            return false;
+          }
+          let ok: bool = _emit_typed_data(pc, rf.ty, &sub_ts, scope_id, indent, w, fid, ln);
+          _ts_close(pc, &sub_ts);
+          if !ok { return false; }
+        } else {
+          if !_emit_typed_data(pc, rf.ty, null, scope_id, indent, w, fid, ln) { return false; }
+        }
+        cur_off += types::ty_size(&pc.tt, rf.ty);
+        fi += 1;
+      }
+      let tsz: u32 = types::ty_size(&pc.tt, ty);
+      if tsz > cur_off {
+        _emit_indent(w, indent);
+        bufio::puts(w, "@fill ");
+        _emit_u32_dec(w, tsz - cur_off);
+        bufio::puts(w, ", 0\n");
+      }
+      return true;
+    }
+
+    errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+    return false;
+  }
+
+  @fn _emit_static_sym(pc: *PlusComp, sym_idx: u32, indent: u32, w: *bufio::BufWriter) -> bool {
+    let sym: *PlusSym = &pc.syms[sym_idx];
+    let ty: u32 = sym.a;
+    let al: u32 = types::ty_align(&pc.tt, ty);
+    _emit_line_tag(pc, w, indent, sym.span.log_file, sym.span.line, true);
+    if al > 1 {
+      _emit_indent(w, indent);
+      bufio::puts(w, "@align ");
+      _emit_u32_dec(w, al);
+      bufio::putc(w, '\n');
+    }
+    _emit_indent(w, indent);
+    bufio::puts(w, intern::intern_str(pc.it, sym.name_id));
+    bufio::puts(w, ":\n");
+    if (sym.flags & 1) != 0 {
+      let sub_buf: [u8; 128];
+      let sub_ts: TokStream;
+      if !_ts_open(pc, &sub_ts, &sym.span2, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
+        return false;
+      }
+      let ok: bool = _emit_typed_data(pc, ty, &sub_ts, sym.scope_id, indent, w, sym.span.log_file, sym.span.line);
+      _ts_close(pc, &sub_ts);
+      return ok;
+    }
+    return _emit_typed_data(pc, ty, null, sym.scope_id, indent, w, sym.span.log_file, sym.span.line);
+  }
+
+  @fn _emit_core_dir(pc: *PlusComp, ts: *TokStream, did: u32, scope_id: u32, indent: u32, w: *bufio::BufWriter, fid: u32, ln: u32) -> bool {
+    if did == lexer::DIR_TYPE || did == lexer::DIR_OUTPUT || did == lexer::DIR_TMPL {
+      if did == lexer::DIR_TMPL {
+        loop {
+          let sk: u32 = _ts_peek(ts);
+          if sk == lexer::TOK_LBRACE || sk == lexer::TOK_EOF { break; }
+          _ts_consume(ts);
+        }
+        if _ts_peek(ts) == lexer::TOK_LBRACE {
+          _ts_consume(ts);
+          lexer::lex_skip_balanced_braces(&ts.lex);
+        }
+      } else {
+        _ts_skip_stmt_tail(ts);
+      }
+      return true;
+    }
+
+    if did == lexer::DIR_STRUCT {
+      loop {
+        let sk: u32 = _ts_peek(ts);
+        if sk == lexer::TOK_LBRACE || sk == lexer::TOK_EOF { break; }
+        _ts_consume(ts);
+      }
+      if _ts_peek(ts) == lexer::TOK_LBRACE {
+        _ts_consume(ts);
+        lexer::lex_skip_balanced_braces(&ts.lex);
+      }
+      return true;
+    }
+
+    if did == lexer::DIR_CONST {
+      _ts_peek(ts);
+      let nm: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      if _ts_peek(ts) == lexer::TOK_COLON {
+        _ts_skip_expr_until(ts, lexer::TOK_EQ, lexer::TOK_NEWLINE);
+      }
+      if _ts_peek(ts) == lexer::TOK_EQ { _ts_consume(ts); }
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, "@const ");
+      bufio::puts(w, intern::intern_str(pc.it, nm));
+      bufio::puts(w, " = ");
+      if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_NEWLINE, lexer::TOK_SEMI) { return false; }
+      bufio::putc(w, '\n');
+      return true;
+    }
+
+    if did == lexer::DIR_STATIC {
+      _ts_peek(ts);
+      let nm: u32 = ts.cur.val_lo;
+      _ts_skip_stmt_tail(ts);
+      let sidx: i32 = _find_member_direct(pc, scope_id, nm);
+      if sidx < 0 { return false; }
+      let resume_sp: SrcSpan;
+      _ts_after_span(ts, &resume_sp);
+      _ts_close(pc, ts);
+      let ok: bool = _emit_static_sym(pc, bitcast(u32, sidx), indent, w);
+      if !_ts_open(pc, ts, &resume_sp, pc.rbuf, READ_BUF_CAP, lexer::LEX_MODE_PLUS_OUTER) {
+        return false;
+      }
+      return ok;
+    }
+
+    if did == lexer::DIR_FN || did == lexer::DIR_ASM_FN {
+      _ts_peek(ts);
+      let nm: u32 = ts.cur.val_lo;
+      loop {
+        let sk: u32 = _ts_peek(ts);
+        if sk == lexer::TOK_LBRACE || sk == lexer::TOK_EOF { break; }
+        _ts_consume(ts);
+      }
+      if _ts_peek(ts) == lexer::TOK_LBRACE {
+        _ts_consume(ts);
+        lexer::lex_skip_balanced_braces(&ts.lex);
+      }
+      let sidx: i32 = _find_member_direct(pc, scope_id, nm);
+      if sidx < 0 { return false; }
+      let resume_sp: SrcSpan;
+      _ts_after_span(ts, &resume_sp);
+      _ts_close(pc, ts);
+
+      let ok: bool = true;
+      if did == lexer::DIR_ASM_FN {
+        let bsc: u32 = pc.syms[bitcast(u32, sidx)].b;
+        _emit_line_tag(pc, w, indent, fid, ln, false);
+        _emit_indent(w, indent);
+        bufio::puts(w, "@align 4\n");
+        _emit_indent(w, indent);
+        bufio::puts(w, intern::intern_str(pc.it, nm));
+        bufio::puts(w, ":\n");
+        _emit_indent(w, indent);
+        bufio::puts(w, "{\n");
+        ok = _emit_scope_body(pc, bsc, indent + 1, w);
+        _emit_indent(w, indent);
+        bufio::puts(w, "}\n");
+      } else if pc.fn_lower != null {
+        let lfn: FnLowerFn = pc.fn_lower;
+        ok = lfn(pc.fn_lower_ctx, bitcast(*void, pc), bitcast(u32, sidx), w);
+      } else {
+        _emit_line_tag(pc, w, indent, fid, ln, false);
+        _emit_indent(w, indent);
+        bufio::puts(w, "@align 4\n");
+        _emit_indent(w, indent);
+        bufio::puts(w, intern::intern_str(pc.it, nm));
+        bufio::puts(w, ":\n");
+        _emit_indent(w, indent + 1);
+        bufio::puts(w, "ret\n");
+      }
+
+      if !_ts_open(pc, ts, &resume_sp, pc.rbuf, READ_BUF_CAP, lexer::LEX_MODE_PLUS_OUTER) {
+        return false;
+      }
+      return ok;
+    }
+
+    if did == lexer::DIR_USE {
+      // Skip `@use` of `@type` or `@struct`; otherwise emit Core `@use`
+      let rooted: bool = false;
+      let parts: [u32; 8];
+      let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+      let is_wild: bool = false;
+      if _ts_peek(ts) == lexer::TOK_COLONCOLON {
+        _ts_consume(ts);
+        if _ts_peek(ts) == lexer::TOK_STAR { _ts_consume(ts); is_wild = true; }
+      }
+      let tgt: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+      if !is_wild && tgt >= 0 {
+        let tk: u32 = pc.syms[bitcast(u32, tgt)].kind;
+        if tk == PSYM_TYPE || tk == PSYM_STRUCT { return true; }
+      }
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, "@use ");
+      if tgt >= 0 && pc.multi {
+        plus_emit_sym_core_path(pc, bitcast(u32, tgt), w);
+      } else {
+        if rooted { bufio::puts(w, "::"); }
+        let pi: u32 = 0;
+        while pi < pcnt {
+          if pi > 0 { bufio::puts(w, "::"); }
+          bufio::puts(w, intern::intern_str(pc.it, parts[pi]));
+          pi += 1;
+        }
+      }
+      if is_wild { bufio::puts(w, "::*"); }
+      bufio::putc(w, '\n');
+      return true;
+    }
+
+    if did == lexer::DIR_IF {
+      // Evaluate `@if` / `@elif` / `@else` and emit only the taken branch
+      let taken: bool = false;
+      loop {
+        let lo: u32 = 0;
+        let hi: u32 = 0;
+        pc.in_if_cond = true;
+        let ok: bool = _eval_expr(pc, ts, scope_id, &lo, &hi);
+        pc.in_if_cond = false;
+        _ts_skip_nl(ts);
+        if _ts_peek(ts) != lexer::TOK_LBRACE { return false; }
+        _ts_consume(ts);
+        if ok && !taken && (lo != 0 || hi != 0) {
+          taken = true;
+          if !_emit_block_stream(pc, ts, scope_id, indent, w, false) { return false; }
+        } else {
+          if !lexer::lex_skip_balanced_braces(&ts.lex) { return false; }
+        }
+        _ts_skip_nl(ts);
+        if _ts_peek(ts) == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_ELIF {
+          _ts_consume(ts);
+          continue;
+        }
+        if _ts_peek(ts) == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_ELSE {
+          _ts_consume(ts);
+          _ts_skip_nl(ts);
+          if _ts_peek(ts) != lexer::TOK_LBRACE { return false; }
+          _ts_consume(ts);
+          if !taken {
+            if !_emit_block_stream(pc, ts, scope_id, indent, w, false) { return false; }
+          } else {
+            if !lexer::lex_skip_balanced_braces(&ts.lex) { return false; }
+          }
+        }
+        break;
+      }
+      return true;
+    }
+
+    if did == lexer::DIR_INST {
+      // Skip pure-type/struct @inst (already expanded during indexing)
+      _ts_skip_stmt_tail(ts);
+      return true;
+    }
+
+    if did == lexer::DIR_NORVC {
+      _ts_skip_nl(ts);
+      if _ts_peek(ts) != lexer::TOK_LBRACE { return false; }
+      _ts_consume(ts);
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, "@norvc {\n");
+      if !_emit_block_stream(pc, ts, scope_id, indent + 1, w, false) { return false; }
+      _emit_indent(w, indent);
+      bufio::puts(w, "}\n");
+      return true;
+    }
+
+    if did == lexer::DIR_INCBIN {
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, "@incbin ");
+      if _ts_peek(ts) == lexer::TOK_STR {
+        let raw: [u8; path::PATH_BUF_SIZE];
+        let ri: u32 = 0;
+        while ri < ts.cur.val_hi && ri + 1 < path::PATH_BUF_SIZE {
+          raw[ri] = ts.cur.str_ptr[ri];
+          ri += 1;
+        }
+        raw[ri] = 0;
+        _ts_consume(ts);
+        let cls: u32 = paths::mw_classify_path(raw);
+        if cls == paths::MW_PATH_LOCAL || cls == paths::MW_PATH_ROOT {
+          let cur_fp: *u8 = intern::intern_str(pc.it, pc.mods[pc.scopes[scope_id].mod_id].file_id);
+          let cur_dir: [u8; path::PATH_BUF_SIZE];
+          if path::path_parent(cur_fp, cur_dir, path::PATH_BUF_SIZE) < 0 {
+            cur_dir[0] = '/'; cur_dir[1] = 0;
+          }
+          if paths::mw_resolve_input(raw, cur_dir, pc.fops.is_file, pc.fops.ctx, pc.path_buf2, path::PATH_BUF_SIZE) {
+            plus_emit_escaped_str(w, pc.path_buf2, _cstr_len(pc.path_buf2));
+          } else {
+            plus_emit_escaped_str(w, raw, _cstr_len(raw));
+          }
+        } else {
+          plus_emit_escaped_str(w, raw, _cstr_len(raw));
+        }
+      } else {
+        if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_NEWLINE, lexer::TOK_SEMI) { return false; }
+      }
+      bufio::putc(w, '\n');
+      return true;
+    }
+
+    // Generic Core directives: `@align`, `@u8`..`@i32`, `@text`, `@bits`, `@fill`, `@place`, `@displace`, `@crc32`, `@assert`
+    _emit_line_tag(pc, w, indent, fid, ln, false);
+    _emit_indent(w, indent);
+    if did == lexer::DIR_ALIGN        { bufio::puts(w, "@align "); }
+    else if did == lexer::DIR_U8      { bufio::puts(w, "@u8 "); }
+    else if did == lexer::DIR_I8      { bufio::puts(w, "@i8 "); }
+    else if did == lexer::DIR_U16     { bufio::puts(w, "@u16 "); }
+    else if did == lexer::DIR_I16     { bufio::puts(w, "@i16 "); }
+    else if did == lexer::DIR_U32     { bufio::puts(w, "@u32 "); }
+    else if did == lexer::DIR_I32     { bufio::puts(w, "@i32 "); }
+    else if did == lexer::DIR_TEXT    { bufio::puts(w, "@text "); }
+    else if did == lexer::DIR_BITS    { bufio::puts(w, "@bits "); }
+    else if did == lexer::DIR_BITS_MSB { bufio::puts(w, "@bits_msb "); }
+    else if did == lexer::DIR_FILL    { bufio::puts(w, "@fill "); }
+    else if did == lexer::DIR_PLACE   { bufio::puts(w, "@place "); }
+    else if did == lexer::DIR_DISPLACE { bufio::puts(w, "@displace "); }
+    else if did == lexer::DIR_CRC32   { bufio::puts(w, "@crc32 "); }
+    else if did == lexer::DIR_ASSERT  { bufio::puts(w, "@assert "); }
+
+    if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_NEWLINE, lexer::TOK_SEMI) { return false; }
+    bufio::putc(w, '\n');
+    return true;
+  }
+
+  @fn _emit_ident_stmt(
+    pc: *PlusComp,
+    ts: *TokStream,
+    id0: u32,
+    scope_id: u32,
+    indent: u32,
+    w: *bufio::BufWriter,
+    fid: u32,
+    ln: u32,
+  ) -> bool {
+    let k2: u32 = _ts_peek(ts);
+
+    if k2 == lexer::TOK_COLON {
+      _ts_consume(ts);
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, intern::intern_str(pc.it, id0));
+      bufio::puts(w, ":\n");
+      return true;
+    }
+
+    if k2 == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_IMPORT {
+      _ts_skip_stmt_tail(ts);
+      return true;
+    }
+
+    if k2 == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_USE {
+      _ts_consume(ts);
+      let rooted: bool = false;
+      let parts: [u32; 8];
+      let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+      let tgt: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+      if tgt >= 0 {
+        let tk: u32 = pc.syms[bitcast(u32, tgt)].kind;
+        if tk == PSYM_TYPE || tk == PSYM_STRUCT { return true; }
+      }
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, intern::intern_str(pc.it, id0));
+      bufio::puts(w, " @use ");
+      if tgt >= 0 && pc.multi {
+        plus_emit_sym_core_path(pc, bitcast(u32, tgt), w);
+      } else {
+        if rooted { bufio::puts(w, "::"); }
+        let pi: u32 = 0;
+        while pi < pcnt {
+          if pi > 0 { bufio::puts(w, "::"); }
+          bufio::puts(w, intern::intern_str(pc.it, parts[pi]));
+          pi += 1;
+        }
+      }
+      bufio::putc(w, '\n');
+      return true;
+    }
+
+    if k2 == lexer::TOK_LBRACE ||
+       (k2 == lexer::TOK_DIR && (ts.cur.val_lo == lexer::DIR_AT || ts.cur.val_lo == lexer::DIR_ALIGN)) {
+      let sc_sym: i32 = _find_member_direct(pc, scope_id, id0);
+      let child_sc: u32 = scope_id;
+      if sc_sym >= 0 && pc.syms[bitcast(u32, sc_sym)].kind == PSYM_SCOPE {
+        child_sc = pc.syms[bitcast(u32, sc_sym)].a;
+      }
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, intern::intern_str(pc.it, id0));
+      while _ts_peek(ts) != lexer::TOK_LBRACE && _ts_peek(ts) != lexer::TOK_EOF {
+        if _ts_peek(ts) == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_AT {
+          _ts_consume(ts);
+          bufio::puts(w, " @at ");
+          if _ts_peek(ts) == lexer::TOK_QUESTION {
+            _ts_consume(ts);
+            bufio::putc(w, '?');
+          } else {
+            if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_LBRACE, lexer::TOK_DIR) { return false; }
+          }
+        } else if _ts_peek(ts) == lexer::TOK_DIR && ts.cur.val_lo == lexer::DIR_ALIGN {
+          _ts_consume(ts);
+          bufio::puts(w, " @align ");
+          if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_LBRACE, lexer::TOK_DIR) { return false; }
+        } else {
+          _ts_consume(ts);
+        }
+      }
+      if _ts_peek(ts) == lexer::TOK_LBRACE { _ts_consume(ts); }
+      bufio::puts(w, " {\n");
+      if !_emit_block_stream(pc, ts, child_sc, indent + 1, w, false) { return false; }
+      _emit_indent(w, indent);
+      bufio::puts(w, "}\n");
+      return true;
+    }
+
+    // RV32 instruction or `alias @place` / `alias @displace`
+    _emit_line_tag(pc, w, indent, fid, ln, false);
+    _emit_indent(w, indent);
+    bufio::puts(w, intern::intern_str(pc.it, id0));
+    if k2 == lexer::TOK_DIR && (ts.cur.val_lo == lexer::DIR_PLACE || ts.cur.val_lo == lexer::DIR_DISPLACE) {
+      let pd: u32 = ts.cur.val_lo;
+      _ts_consume(ts);
+      if pd == lexer::DIR_PLACE { bufio::puts(w, " @place "); }
+      else { bufio::puts(w, " @displace "); }
+      if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_NEWLINE, lexer::TOK_SEMI) { return false; }
+    } else if k2 != lexer::TOK_NEWLINE && k2 != lexer::TOK_SEMI && k2 != lexer::TOK_RBRACE && k2 != lexer::TOK_EOF {
+      bufio::putc(w, ' ');
+      if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_NEWLINE, lexer::TOK_SEMI) { return false; }
+    }
+    bufio::putc(w, '\n');
+    return true;
+  }
+
+  @fn _emit_block_stream(
+    pc: *PlusComp,
+    ts: *TokStream,
+    scope_id: u32,
+    indent: u32,
+    w: *bufio::BufWriter,
+    is_top: bool,
+  ) -> bool {
+    loop {
+      _ts_skip_seps(ts);
+      let k: u32 = _ts_peek(ts);
+      if k == lexer::TOK_EOF { return true; }
+      if k == lexer::TOK_ERROR { return false; }
+      if k == lexer::TOK_RBRACE {
+        if !is_top { _ts_consume(ts); }
+        return true;
+      }
+
+      let fid: u32 = ts.cur.file_id;
+      let ln: u32 = ts.cur.line;
+
+      if k == lexer::TOK_DIR {
+        let did: u32 = ts.cur.val_lo;
+        _ts_consume(ts);
+        if !_emit_core_dir(pc, ts, did, scope_id, indent, w, fid, ln) { return false; }
+        continue;
+      }
+
+      if k == lexer::TOK_LBRACE {
+        _ts_consume(ts);
+        _emit_indent(w, indent);
+        bufio::puts(w, "{\n");
+        if !_emit_block_stream(pc, ts, scope_id, indent + 1, w, false) { return false; }
+        _emit_indent(w, indent);
+        bufio::puts(w, "}\n");
+        continue;
+      }
+
+      if k == lexer::TOK_IDENT {
+        let id0: u32 = ts.cur.val_lo;
+        _ts_consume(ts);
+        if !_emit_ident_stmt(pc, ts, id0, scope_id, indent, w, fid, ln) { return false; }
+        continue;
+      }
+
+      _ts_skip_stmt_tail(ts);
+    }
+  }
+
+  @fn _emit_scope_body(pc: *PlusComp, scope_id: u32, indent: u32, w: *bufio::BufWriter) -> bool {
+    let ts: TokStream;
+    if !_ts_open(pc, &ts, &pc.scopes[scope_id].body_span, pc.rbuf, READ_BUF_CAP, lexer::LEX_MODE_PLUS_OUTER) {
+      return false;
+    }
+    let is_top: bool = (pc.scopes[scope_id].parent == ID_NONE);
+    let ok: bool = _emit_block_stream(pc, &ts, scope_id, indent, w, is_top);
+    _ts_close(pc, &ts);
+    return ok;
+  }
+
+  // ==========================================================================
+  // Public Entry Point: `plus_compile(pc, entry_abs, out_w) -> bool`
+  // ==========================================================================
+  @fn plus_compile(pc: *PlusComp, entry_abs: *u8, out_w: *bufio::BufWriter) -> bool {
+    if pc == null || entry_abs == null || out_w == null { return false; }
+
+    // Pass P0a: Load module graph & index outer declarations
+    if _load_module(pc, entry_abs) < 0 { return false; }
+
+    if pc.output_count == 0 {
+      errs::err_set(pc.err, errs::ERR_E416, pc.mods[pc.entry_mod].file_id, 1);
+      return false;
+    }
+
+    // Pass P0b: Resolve @use, types, @struct layouts, @const, @static, @fn sigs
+    if !_resolve_all_decls(pc) { return false; }
+
+    // Pass P1: Emit pure Midway Core `.core.mw`
+    pc.multi = (pc.mod_count > 1);
+    pc.last_em_file = ID_NONE;
+    pc.last_em_line = 0;
+
+    if pc.multi {
+      bufio::puts(out_w, "__mods {\n");
+      let mi: u32 = 0;
+      while mi < pc.mod_count {
+        bufio::puts(out_w, "  m");
+        _emit_u32_dec(out_w, pc.mods[mi].mod_index);
+        bufio::puts(out_w, " {\n");
+        if !_emit_scope_body(pc, pc.mods[mi].root_scope, 2, out_w) { return false; }
+        bufio::puts(out_w, "  }\n");
+        mi += 1;
+      }
+      bufio::puts(out_w, "}\n");
+    } else {
+      if !_emit_scope_body(pc, pc.mods[0].root_scope, 0, out_w) { return false; }
+    }
+
+    // Emit top-level `@output` directives
+    let oi: u32 = 0;
+    while oi < pc.output_count {
+      let o: *OutputEntry = &pc.outputs[oi];
+      _emit_line_tag(pc, out_w, 0, o.file_id, o.line, false);
+      bufio::puts(out_w, "@output ");
+      let raw_out: *u8 = intern::intern_str(pc.it, o.outfile_id);
+      let cls: u32 = paths::mw_classify_path(raw_out);
+      if cls == paths::MW_PATH_LOCAL || cls == paths::MW_PATH_ROOT {
+        let entry_fp: *u8 = intern::intern_str(pc.it, pc.mods[pc.entry_mod].file_id);
+        let entry_dir: [u8; path::PATH_BUF_SIZE];
+        if path::path_parent(entry_fp, entry_dir, path::PATH_BUF_SIZE) < 0 {
+          entry_dir[0] = '/'; entry_dir[1] = 0;
+        }
+        if paths::mw_resolve_output(raw_out, entry_dir, pc.fops.is_file, pc.fops.ctx, pc.path_buf, path::PATH_BUF_SIZE) {
+          plus_emit_escaped_str(out_w, pc.path_buf, _cstr_len(pc.path_buf));
+        } else {
+          plus_emit_escaped_str(out_w, raw_out, _cstr_len(raw_out));
+        }
+      } else {
+        plus_emit_escaped_str(out_w, raw_out, _cstr_len(raw_out));
+      }
+      bufio::putc(out_w, ' ');
+      let tgt: i32 = plus_lookup_path(pc, o.scope_id, o.rooted, &pc.parts[o.part_start], o.part_count);
+      if tgt >= 0 && pc.multi {
+        plus_emit_sym_core_path(pc, bitcast(u32, tgt), out_w);
+      } else {
+        if o.rooted { bufio::puts(out_w, "::"); }
+        let pi: u32 = 0;
+        while pi < o.part_count {
+          if pi > 0 { bufio::puts(out_w, "::"); }
+          bufio::puts(out_w, intern::intern_str(pc.it, pc.parts[o.part_start + pi]));
+          pi += 1;
+        }
+      }
+      bufio::putc(out_w, '\n');
+      oi += 1;
+    }
+
+    bufio::flush(out_w);
+    return true;
+  }
+}
+
+@use code::*
