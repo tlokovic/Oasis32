@@ -10,6 +10,13 @@ TOOLS
                    binaries. Flagless by design: all paths, layout, and
                    output targets are declared inside the .mw source.
 
+  mwtest [-v] [<path_or_glob ...>]
+                   On-demand native Midway conformance test runner (deployed
+                   to `/lib/midway/mwtest.oex` via `mwtest_installer.oex`).
+                   Defaults to `/lib/midway/tests/*.mwtest`, assembling each
+                   `@LEVEL core` test in RAM and verifying `@EXPECT_HEX`,
+                   `@EXPECT_ERR`, and `@RUN` at `0x2006_0000`.
+
 PATH RESOLUTION
 ---------------
   `mwa` resolves `@import`, `@incbin`, and `@output` using Midway's 4-way
