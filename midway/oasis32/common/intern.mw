@@ -29,6 +29,11 @@ arena @import "./arena.mw"
   count:       u32,
 }
 
+@struct InternMark {
+  count:      u32,
+  arena_mark: u32,
+}
+
 code @at ? @align 4 {
 
   @fn _fnv1a(data: *u8, len: u32) -> u32 {
@@ -173,6 +178,51 @@ code @at ? @align 4 {
     }
     let e: *InternEntry = t.entries + id;
     return e.len;
+  }
+
+  @fn intern_mark(t: *InternTable, out_mark: *InternMark) {
+    if t == null || out_mark == null {
+      return;
+    }
+    out_mark.count = t.count;
+    out_mark.arena_mark = arena::arena_mark(t.arena);
+  }
+
+  // Rewind `t` to a previously saved `InternMark`, removing all entries with
+  // `id >= mark.count` via backward-shift deletion (preserving linear-probing
+  // chains) and rewinding the backing arena.
+  @fn intern_rewind(t: *InternTable, mark: *InternMark) {
+    if t == null || mark == null || mark.count >= t.count {
+      return;
+    }
+    let mask: u32 = t.bucket_mask;
+    let id: u32 = t.count;
+    while id > mark.count {
+      id -= 1;
+      let slot: u32 = t.entries[id].hash & mask;
+      while t.buckets[slot] != id && t.buckets[slot] != INTERN_NONE {
+        slot = (slot + 1) & mask;
+      }
+      if t.buckets[slot] == id {
+        let empty: u32 = slot;
+        let cur: u32 = (empty + 1) & mask;
+        loop {
+          let cid: u32 = t.buckets[cur];
+          if cid == INTERN_NONE {
+            break;
+          }
+          let home: u32 = t.entries[cid].hash & mask;
+          if ((empty - home) & mask) < ((cur - home) & mask) {
+            t.buckets[empty] = cid;
+            empty = cur;
+          }
+          cur = (cur + 1) & mask;
+        }
+        t.buckets[empty] = INTERN_NONE;
+      }
+    }
+    t.count = mark.count;
+    arena::arena_rewind(t.arena, mark.arena_mark);
   }
 }
 

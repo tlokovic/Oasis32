@@ -227,6 +227,12 @@ code @at ? @align 4 {
   src_err_e708:
     @text "@struct Pt { x: u8, y: u8 }\nimg @at 0 { @static p: Pt = Pt { x: 1 } }\n@output \"out.bin\" img\n\0"
 
+  src_wild_lib:
+    @text "inner { @const A: u32 = 11\n@const B: u32 = 22 }\n@use inner::*\n\0"
+
+  src_wild_main:
+    @text "lib @import \"./wlib.mw\"\n@use lib::*\nimg @at 0x2006_0000 {\n  @const B: u32 = 99\n  @u32 A, B, lib::B\n}\n@output \"out.bin\" img\n\0"
+
   @align 4
 
   @fn _test_struct_layout() {
@@ -306,11 +312,32 @@ code @at ? @align 4 {
     th::assert_eq_u32(ec, errs::ERR_E708, "e708_code");
   }
 
+  @fn _test_wildcard_links() {
+    _vfs_reset();
+    _vfs_add("/work/wlib.mw", bitcast(*u8, src_wild_lib));
+    _vfs_add("/work/main.mw", bitcast(*u8, src_wild_main));
+    let ec: u32 = 0;
+    let ok: bool = _compile_and_asm("/work/main.mw", &ec);
+    th::assert_eq_u32(ec, 0, "wild_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "wild_ok");
+    th::assert_eq_u32(vfs.out_len, 12, "wild_len");
+    th::assert_eq_u32(_rd32(&bin_buf[0]), 11, "wild_a");
+    th::assert_eq_u32(_rd32(&bin_buf[4]), 99, "wild_b_shadow");
+    th::assert_eq_u32(_rd32(&bin_buf[8]), 22, "wild_b_inner");
+    // Verify wildcard @use created zero PSYM_USE_ALIAS entries
+    let si: u32 = 0;
+    while si < pc_inst.sym_count {
+      th::assert_eq_u32(zext(u32, pc_inst.syms[si].kind == pout::PSYM_USE_ALIAS), 0, "wild_no_dup");
+      si += 1;
+    }
+  }
+
   @fn test_plus_outer_unit() {
     _test_struct_layout();
     _test_static_defaults();
     _test_multi_module();
     _test_if_and_tmpl();
+    _test_wildcard_links();
     _test_errors();
   }
 }

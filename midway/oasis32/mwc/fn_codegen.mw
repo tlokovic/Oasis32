@@ -1152,6 +1152,104 @@ code @at ? @align 4 {
     return lt;
   }
 
+  @fn _gen_expr_path(cg: *FnCg, e: *ast::ExprNode, expected: u32) -> u32 {
+    if e.val_hi == 0 && e.part_count == 1 {
+      let li: i32 = _lookup_local(cg, e.parts[0]);
+      if li >= 0 {
+        let loc: *LocalEntry = &cg.locals[bitcast(u32, li)];
+        if loc.kind == LK_CONST {
+          let cty: u32 = loc.ty;
+          if cty == types::TY_NONE {
+            if types::ty_is_int(expected) { cty = expected; } else { cty = types::TY_I32; }
+          }
+          _em_li(cg, "a0", bitcast(i32, loc.val_lo));
+          return cty;
+        }
+        if loc.kind == LK_VAR {
+          if types::ty_is_array(&cg.pc.tt, loc.ty) {
+            _em_fp_addr(cg, "a0", loc.fp_off);
+            return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, loc.ty));
+          }
+          if types::ty_is_struct(&cg.pc.tt, loc.ty) {
+            errs::err_set(cg.pc.err, errs::ERR_E707, e.file_id, e.line);
+            return types::TY_NONE;
+          }
+          _em_load_fp(cg, "a0", loc.fp_off, loc.ty);
+          return loc.ty;
+        }
+        if loc.kind == LK_STATIC {
+          bufio::puts(cg.w, "  la a0, __st_");
+          _em_dec(cg.w, bitcast(u32, loc.fp_off));
+          bufio::putc(cg.w, '\n');
+          if types::ty_is_array(&cg.pc.tt, loc.ty) {
+            return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, loc.ty));
+          }
+          bufio::puts(cg.w, "  ");
+          bufio::puts(cg.w, _load_op(loc.ty));
+          bufio::puts(cg.w, " a0, 0(a0)\n");
+          return loc.ty;
+        }
+      }
+    }
+    let sidx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count);
+    if sidx < 0 && e.part_count >= 2 {
+      let last_s: *u8 = intern::intern_str(cg.pc.it, e.parts[e.part_count - 1]);
+      if last_s != null && pout::_is_reserved_member(last_s) {
+        let pfx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count - 1);
+        if pfx >= 0 && cg.pc.syms[bitcast(u32, pfx)].kind == pout::PSYM_SCOPE {
+          bufio::puts(cg.w, "  li a0, ");
+          pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, pfx), cg.w);
+          bufio::puts(cg.w, "::");
+          bufio::puts(cg.w, last_s);
+          bufio::putc(cg.w, '\n');
+          return types::TY_U32;
+        }
+      }
+    }
+    if sidx < 0 {
+      errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
+      return types::TY_NONE;
+    }
+    let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
+    if sym.kind == pout::PSYM_CONST {
+      pout::_eval_const_sym(cg.pc, bitcast(u32, sidx));
+      let cty: u32 = sym.a;
+      if (sym.flags & pout::CFLAG_HAS_TYPE) == 0 {
+        if types::ty_is_int(expected) { cty = expected; } else { cty = types::TY_I32; }
+      }
+      bufio::puts(cg.w, "  li a0, ");
+      pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
+      bufio::putc(cg.w, '\n');
+      return cty;
+    }
+    if sym.kind == pout::PSYM_FN || sym.kind == pout::PSYM_ASM_FN {
+      bufio::puts(cg.w, "  la a0, ");
+      pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
+      bufio::putc(cg.w, '\n');
+      return sym.a;
+    }
+    if sym.kind == pout::PSYM_STATIC {
+      bufio::puts(cg.w, "  la a0, ");
+      pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
+      bufio::putc(cg.w, '\n');
+      if types::ty_is_array(&cg.pc.tt, sym.a) {
+        return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, sym.a));
+      }
+      bufio::puts(cg.w, "  ");
+      bufio::puts(cg.w, _load_op(sym.a));
+      bufio::puts(cg.w, " a0, 0(a0)\n");
+      return sym.a;
+    }
+    if sym.kind == pout::PSYM_LABEL {
+      bufio::puts(cg.w, "  la a0, ");
+      pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
+      bufio::putc(cg.w, '\n');
+      return types::ty_make_ptr(&cg.pc.tt, types::TY_VOID);
+    }
+    errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
+    return types::TY_NONE;
+  }
+
   @fn _gen_expr(cg: *FnCg, e: *ast::ExprNode, expected: u32) -> u32 {
     if e == null { return types::TY_NONE; }
     let k: u32 = e.kind;
@@ -1202,101 +1300,7 @@ code @at ? @align 4 {
     }
 
     if k == ast::EX_PATH {
-      if e.val_hi == 0 && e.part_count == 1 {
-        let li: i32 = _lookup_local(cg, e.parts[0]);
-        if li >= 0 {
-          let loc: *LocalEntry = &cg.locals[bitcast(u32, li)];
-          if loc.kind == LK_CONST {
-            let cty: u32 = loc.ty;
-            if cty == types::TY_NONE {
-              if types::ty_is_int(expected) { cty = expected; } else { cty = types::TY_I32; }
-            }
-            _em_li(cg, "a0", bitcast(i32, loc.val_lo));
-            return cty;
-          }
-          if loc.kind == LK_VAR {
-            if types::ty_is_array(&cg.pc.tt, loc.ty) {
-              _em_fp_addr(cg, "a0", loc.fp_off);
-              return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, loc.ty));
-            }
-            if types::ty_is_struct(&cg.pc.tt, loc.ty) {
-              errs::err_set(cg.pc.err, errs::ERR_E707, e.file_id, e.line);
-              return types::TY_NONE;
-            }
-            _em_load_fp(cg, "a0", loc.fp_off, loc.ty);
-            return loc.ty;
-          }
-          if loc.kind == LK_STATIC {
-            bufio::puts(cg.w, "  la a0, __st_");
-            _em_dec(cg.w, bitcast(u32, loc.fp_off));
-            bufio::putc(cg.w, '\n');
-            if types::ty_is_array(&cg.pc.tt, loc.ty) {
-              return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, loc.ty));
-            }
-            bufio::puts(cg.w, "  ");
-            bufio::puts(cg.w, _load_op(loc.ty));
-            bufio::puts(cg.w, " a0, 0(a0)\n");
-            return loc.ty;
-          }
-        }
-      }
-      let sidx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count);
-      if sidx < 0 && e.part_count >= 2 {
-        let last_s: *u8 = intern::intern_str(cg.pc.it, e.parts[e.part_count - 1]);
-        if last_s != null && pout::_is_reserved_member(last_s) {
-          let pfx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count - 1);
-          if pfx >= 0 && cg.pc.syms[bitcast(u32, pfx)].kind == pout::PSYM_SCOPE {
-            bufio::puts(cg.w, "  li a0, ");
-            pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, pfx), cg.w);
-            bufio::puts(cg.w, "::");
-            bufio::puts(cg.w, last_s);
-            bufio::putc(cg.w, '\n');
-            return types::TY_U32;
-          }
-        }
-      }
-      if sidx < 0 {
-        errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
-        return types::TY_NONE;
-      }
-      let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
-      if sym.kind == pout::PSYM_CONST {
-        pout::_eval_const_sym(cg.pc, bitcast(u32, sidx));
-        let cty: u32 = sym.a;
-        if (sym.flags & pout::CFLAG_HAS_TYPE) == 0 {
-          if types::ty_is_int(expected) { cty = expected; } else { cty = types::TY_I32; }
-        }
-        bufio::puts(cg.w, "  li a0, ");
-        pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
-        bufio::putc(cg.w, '\n');
-        return cty;
-      }
-      if sym.kind == pout::PSYM_FN || sym.kind == pout::PSYM_ASM_FN {
-        bufio::puts(cg.w, "  la a0, ");
-        pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
-        bufio::putc(cg.w, '\n');
-        return sym.a;
-      }
-      if sym.kind == pout::PSYM_STATIC {
-        bufio::puts(cg.w, "  la a0, ");
-        pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
-        bufio::putc(cg.w, '\n');
-        if types::ty_is_array(&cg.pc.tt, sym.a) {
-          return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, sym.a));
-        }
-        bufio::puts(cg.w, "  ");
-        bufio::puts(cg.w, _load_op(sym.a));
-        bufio::puts(cg.w, " a0, 0(a0)\n");
-        return sym.a;
-      }
-      if sym.kind == pout::PSYM_LABEL {
-        bufio::puts(cg.w, "  la a0, ");
-        pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
-        bufio::putc(cg.w, '\n');
-        return types::ty_make_ptr(&cg.pc.tt, types::TY_VOID);
-      }
-      errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
-      return types::TY_NONE;
+      return _gen_expr_path(cg, e, expected);
     }
 
     if k == ast::EX_UNARY {
@@ -1904,6 +1908,10 @@ code @at ? @align 4 {
     let pc: *pout::PlusComp = bitcast(*pout::PlusComp, raw_pc);
     let sym: *pout::PlusSym = &pc.syms[sym_idx];
 
+    // Save InternTable mark so function-body local identifiers are reclaimed
+    let it_mark: intern::InternMark;
+    intern::intern_mark(pc.it, &it_mark);
+
     // Rewind per-function arena for this `@fn`
     arena::arena_init(lctx.fn_ar, lctx.fn_ar_mem, lctx.fn_ar_cap);
 
@@ -2079,6 +2087,7 @@ code @at ? @align 4 {
     bufio::puts(out_w, "  @const __F = ");
     _em_dec(out_w, frame_sz);
     bufio::puts(out_w, "\n}\n");
+    intern::intern_rewind(pc.it, &it_mark);
     return true;
   }
 }

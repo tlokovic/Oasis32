@@ -110,15 +110,16 @@ types  @import "./types.mw"
 }
 
 @struct UseEntry {
-  scope_id:    u32,
-  is_wildcard: bool,
-  rooted:      bool,
-  alias_id:    u32,
-  part_start:  u32,
-  part_count:  u32,
-  file_id:     u32,
-  line:        u32,
-  resolved:    bool,
+  scope_id:     u32,
+  target_scope: u32,
+  is_wildcard:  bool,
+  rooted:       bool,
+  alias_id:     u32,
+  part_start:   u32,
+  part_count:   u32,
+  file_id:      u32,
+  line:         u32,
+  resolved:     bool,
 }
 
 @struct OutputEntry {
@@ -572,6 +573,24 @@ code @at ? @align 4 {
     return -1;
   }
 
+  // Lookup `name_id` in `scope_id`: direct members first, then resolved
+  // wildcard `@use` target scopes (bounded depth to guard against cycles).
+  @fn _find_member(pc: *PlusComp, scope_id: u32, name_id: u32, depth: u32) -> i32 {
+    let direct: i32 = _find_member_direct(pc, scope_id, name_id);
+    if direct >= 0 { return direct; }
+    if depth >= 8 { return -1; }
+    let ui: u32 = 0;
+    while ui < pc.use_count {
+      let u: *UseEntry = &pc.uses[ui];
+      if u.resolved && u.is_wildcard && u.scope_id == scope_id && u.target_scope != ID_NONE {
+        let found: i32 = _find_member(pc, u.target_scope, name_id, depth + 1);
+        if found >= 0 { return found; }
+      }
+      ui += 1;
+    }
+    return -1;
+  }
+
   @fn _add_sym(
     pc: *PlusComp,
     scope_id: u32,
@@ -640,11 +659,11 @@ code @at ? @align 4 {
     if rooted {
       let mod_id: u32 = pc.scopes[scope_id].mod_id;
       let root_sc: u32 = pc.mods[mod_id].root_scope;
-      cur_sym = _find_member_direct(pc, root_sc, parts[0]);
+      cur_sym = _find_member(pc, root_sc, parts[0], 0);
     } else {
       let sc: u32 = scope_id;
       while sc != ID_NONE {
-        cur_sym = _find_member_direct(pc, sc, parts[0]);
+        cur_sym = _find_member(pc, sc, parts[0], 0);
         if cur_sym >= 0 { break; }
         sc = pc.scopes[sc].parent;
       }
@@ -661,7 +680,7 @@ code @at ? @align 4 {
       } else {
         return -1;
       }
-      cur_sym = _follow_alias(pc, _find_member_direct(pc, next_sc, parts[i]));
+      cur_sym = _follow_alias(pc, _find_member(pc, next_sc, parts[i], 0));
       if cur_sym < 0 { return -1; }
       i += 1;
     }
@@ -1962,6 +1981,7 @@ code @at ? @align 4 {
     let ui: u32 = pc.use_count;
     pc.use_count = ui + 1;
     pc.uses[ui].scope_id = scope_id;
+    pc.uses[ui].target_scope = ID_NONE;
     pc.uses[ui].is_wildcard = is_wild;
     pc.uses[ui].rooted = rooted;
     pc.uses[ui].alias_id = alias_id;
@@ -2171,17 +2191,7 @@ code @at ? @align 4 {
             if u.is_wildcard {
               let tsym: *PlusSym = &pc.syms[bitcast(u32, tgt)];
               if tsym.kind == PSYM_SCOPE || tsym.kind == PSYM_IMPORT {
-                let tsc: u32 = tsym.a;
-                let si: u32 = 0;
-                while si < pc.sym_count {
-                  if pc.syms[si].scope_id == tsc {
-                    if _find_member_direct(pc, u.scope_id, pc.syms[si].name_id) < 0 {
-                      let ai: i32 = _add_sym(pc, u.scope_id, pc.syms[si].name_id, PSYM_USE_ALIAS, u.file_id, u.line, true);
-                      if ai >= 0 { pc.syms[bitcast(u32, ai)].a = si; }
-                    }
-                  }
-                  si += 1;
-                }
+                u.target_scope = tsym.a;
                 u.resolved = true;
                 progress = true;
               } else {
