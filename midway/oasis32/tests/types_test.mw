@@ -1,0 +1,244 @@
+// ============================================================================
+// Midway Oasis32 — Tier-1 Unit Tests (`mwc/types.mw` & Plus `lexer.mw`)
+// ============================================================================
+// Pure RAM tests for Midway Plus lexer modes (`LEX_MODE_PLUS_OUTER`,
+// `LEX_MODE_PLUS_FN`, `lex_skip_balanced_braces`) and the canonical type
+// system (`mwc/types.mw`: primitives, pointers, arrays, fn types, nominal
+// structs, natural C layout/padding, cycle checks, and `E702`/`E703`/`E704`).
+// ============================================================================
+
+bufio  @import "bufio.mw"
+th     @import "test_harness/test_harness.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+types  @import "../mwc/types.mw"
+
+bss @at ? @align 4 {
+  @static arena_mem: [u8; 32768]
+  @static str_buf:   [u8; 256]
+}
+
+code @at ? @align 4 {
+  @use bss::*
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  // --------------------------------------------------------------------------
+  // 1. Midway Plus Lexer Extensions
+  // --------------------------------------------------------------------------
+
+  @fn _test_plus_lexer() {
+    let ar: arena::Arena;
+    let it: intern::InternTable;
+    let err: errs::MwError;
+    arena::arena_init(&ar, arena_mem, 32768);
+    intern::intern_init(&it, &ar, 128, 256);
+    errs::err_clear(&err);
+
+    // Outer Plus mode: directives + [ ] ->
+    let src1: *u8 = "@struct @type @static @fn @asm_fn [u8; 4] -> i32";
+    let r: bufio::BufReader;
+    let lex: lexer::Lexer;
+    let tok: lexer::Token;
+    bufio::reader_init_mem(&r, src1, _cstr_len(src1));
+    lexer::lex_init(&lex, &r, &it, &err, 0, str_buf, 256);
+    lexer::lex_set_mode(&lex, lexer::LEX_MODE_PLUS_OUTER);
+
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_DIR, "dir_struct_k");
+    th::assert_eq_u32(tok.val_lo, lexer::DIR_STRUCT, "dir_struct");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_DIR, "dir_type_k");
+    th::assert_eq_u32(tok.val_lo, lexer::DIR_TYPE, "dir_type");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_DIR, "dir_static_k");
+    th::assert_eq_u32(tok.val_lo, lexer::DIR_STATIC, "dir_static");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_DIR, "dir_fn_k");
+    th::assert_eq_u32(tok.val_lo, lexer::DIR_FN, "dir_fn");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_DIR, "dir_asm_fn_k");
+    th::assert_eq_u32(tok.val_lo, lexer::DIR_ASM_FN, "dir_asm_fn");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_LBRACKET, "lbracket");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_IDENT, "u8_id");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_SEMI, "semi");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_INT, "int4");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_RBRACKET, "rbracket");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_ARROW, "arrow");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_IDENT, "i32_id");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_EOF, "eof1");
+
+    // Inner @fn mode: newlines skipped, dot split, =>, compound ops, @ -> E106
+    let src2: *u8 = "a.b\n+= -= *= /= %= &= |= ^= <<= >>= => -> [ ] @";
+    bufio::reader_init_mem(&r, src2, _cstr_len(src2));
+    errs::err_clear(&err);
+    lexer::lex_init(&lex, &r, &it, &err, 0, str_buf, 256);
+    lexer::lex_set_mode(&lex, lexer::LEX_MODE_PLUS_FN);
+
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_IDENT, "fn_a");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_DOT, "fn_dot");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_IDENT, "fn_b");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_PLUSEQ, "pluseq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_MINUSEQ, "minuseq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_STAREQ, "stareq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_SLASHEQ, "slasheq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_PERCENTEQ, "percenteq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_AMPEQ, "ampeq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_PIPEEQ, "pipeeq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_CARETEQ, "careteq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_SHLEQ, "shleq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_SHREQ, "shreq");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_FATARROW, "fatarrow");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_ARROW, "fn_arrow");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_LBRACKET, "fn_lb");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_RBRACKET, "fn_rb");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_ERROR, "fn_at_err");
+    th::assert_eq_u32(err.code, errs::ERR_E106, "fn_at_e106");
+
+    // Balanced brace skipping with strings, chars, comments, nested braces
+    let src3: *u8 = "{ let s = \"}\"; /* } */ // }\n { let c = '}'; } } after";
+    bufio::reader_init_mem(&r, src3, _cstr_len(src3));
+    errs::err_clear(&err);
+    lexer::lex_init(&lex, &r, &it, &err, 0, str_buf, 256);
+    lexer::lex_set_mode(&lex, lexer::LEX_MODE_PLUS_OUTER);
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_LBRACE, "skip_lb");
+    th::assert_eq_u32(zext(u32, lexer::lex_skip_balanced_braces(&lex)), 1, "skip_ok");
+    th::assert_eq_u32(lex.line, 2, "skip_line2");
+    th::assert_eq_u32(lexer::lex_next(&lex, &tok), lexer::TOK_IDENT, "skip_after");
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. Primitives, Pointers, Arrays, Function Pointers & Int Ranges
+  // --------------------------------------------------------------------------
+
+  @fn _test_prims_and_compound() {
+    let ar: arena::Arena;
+    let tt: types::TypeTable;
+    arena::arena_init(&ar, arena_mem, 32768);
+    th::assert_eq_u32(zext(u32, types::ty_init(&tt, &ar, 64, 64, 64)), 1, "ty_init");
+
+    th::assert_eq_u32(types::ty_prim_by_name("u8"), types::TY_U8, "p_u8");
+    th::assert_eq_u32(types::ty_prim_by_name("i32"), types::TY_I32, "p_i32");
+    th::assert_eq_u32(types::ty_prim_by_name("bool"), types::TY_BOOL, "p_bool");
+    th::assert_eq_u32(types::ty_prim_by_name("void"), types::TY_VOID, "p_void");
+    th::assert_eq_u32(types::ty_prim_by_name("nope"), types::TY_NONE, "p_none");
+
+    th::assert_eq_u32(types::ty_size(&tt, types::TY_U16), 2, "sz_u16");
+    th::assert_eq_u32(types::ty_align(&tt, types::TY_I32), 4, "al_i32");
+
+    // 64-bit signed integer range checks
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_U8, 255, 0)), 1, "u8_255");
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_U8, 256, 0)), 0, "u8_256");
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_I8, 0xFFFF_FF80, 0xFFFF_FFFF)), 1, "i8_m128");
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_I8, 0xFFFF_FF7F, 0xFFFF_FFFF)), 0, "i8_m129");
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_U32, 0xFFFF_FFFF, 0)), 1, "u32_max");
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_U32, 0, 1)), 0, "u32_ovf");
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_I32, 0x8000_0000, 0xFFFF_FFFF)), 1, "i32_min");
+    th::assert_eq_u32(zext(u32, types::ty_int_fits(types::TY_I32, 0x8000_0000, 0)), 0, "i32_ovf");
+
+    // Pointer canonicalization & *T -> *void assignability
+    let pu8_a: u32 = types::ty_make_ptr(&tt, types::TY_U8);
+    let pu8_b: u32 = types::ty_make_ptr(&tt, types::TY_U8);
+    let pvoid: u32 = types::ty_make_ptr(&tt, types::TY_VOID);
+    let pu32: u32  = types::ty_make_ptr(&tt, types::TY_U32);
+    th::assert_eq_u32(pu8_a, pu8_b, "ptr_canon");
+    th::assert_eq_u32(zext(u32, types::ty_is_assignable(&tt, pu8_a, pvoid)), 1, "ptr_to_void");
+    th::assert_eq_u32(zext(u32, types::ty_is_assignable(&tt, pvoid, pu8_a)), 0, "void_to_ptr_no");
+    th::assert_eq_u32(zext(u32, types::ty_is_ptr_eq_compat(&tt, pvoid, pu32)), 1, "ptr_eq_void");
+    th::assert_eq_u32(zext(u32, types::ty_is_ptr_eq_compat(&tt, pu8_a, pu32)), 0, "ptr_eq_diff");
+
+    // Array canonicalization & invalid array checks
+    let arr1: u32 = types::ty_make_array(&tt, types::TY_U16, 5);
+    let arr2: u32 = types::ty_make_array(&tt, types::TY_U16, 5);
+    th::assert_eq_u32(arr1, arr2, "arr_canon");
+    th::assert_eq_u32(types::ty_size(&tt, arr1), 10, "arr_sz");
+    th::assert_eq_u32(types::ty_align(&tt, arr1), 2, "arr_al");
+    th::assert_eq_u32(types::ty_make_array(&tt, types::TY_VOID, 4), types::TY_NONE, "arr_void");
+    th::assert_eq_u32(types::ty_make_array(&tt, types::TY_U8, 0), types::TY_NONE, "arr_zero");
+
+    // Function pointer canonicalization
+    let ps: [u32; 2];
+    ps[0] = types::TY_U32;
+    ps[1] = pu8_a;
+    let fn1: u32 = types::ty_make_fn(&tt, ps, 2, types::TY_I32);
+    let fn2: u32 = types::ty_make_fn(&tt, ps, 2, types::TY_I32);
+    th::assert_eq_u32(fn1, fn2, "fn_canon");
+    th::assert_eq_u32(types::ty_fn_param_count(&tt, fn1), 2, "fn_pcnt");
+    th::assert_eq_u32(types::ty_fn_param(&tt, fn1, 1), pu8_a, "fn_p1");
+    th::assert_eq_u32(types::ty_fn_ret(&tt, fn1), types::TY_I32, "fn_ret");
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. Nominal Struct Layout, Nesting, Self-Ptr & E702/E703/E704
+  // --------------------------------------------------------------------------
+
+  @fn _test_structs() {
+    let ar: arena::Arena;
+    let tt: types::TypeTable;
+    let err: errs::MwError;
+    arena::arena_init(&ar, arena_mem, 32768);
+    types::ty_init(&tt, &ar, 64, 64, 64);
+    errs::err_clear(&err);
+
+    // S1 { a: u8, b: u32, c: u8 } -> offsets 0, 4, 8; size 12; align 4
+    let s1: u32 = types::ty_struct_new(&tt, 1);
+    types::ty_struct_begin_fields(&tt, s1);
+    let f0: i32 = types::ty_struct_add_field(&tt, s1, 10, types::TY_U8, &err, 0, 1);
+    let f1: i32 = types::ty_struct_add_field(&tt, s1, 11, types::TY_U32, &err, 0, 2);
+    let f2: i32 = types::ty_struct_add_field(&tt, s1, 12, types::TY_U8, &err, 0, 3);
+    th::assert_eq_u32(zext(u32, types::ty_struct_finalize(&tt, s1, &err, 0, 1)), 1, "s1_fin");
+    th::assert_eq_u32(tt.fields[bitcast(u32, f0)].offset, 0, "s1_off0");
+    th::assert_eq_u32(tt.fields[bitcast(u32, f1)].offset, 4, "s1_off1");
+    th::assert_eq_u32(tt.fields[bitcast(u32, f2)].offset, 8, "s1_off2");
+    th::assert_eq_u32(types::ty_size(&tt, s1), 12, "s1_sz");
+    th::assert_eq_u32(types::ty_align(&tt, s1), 4, "s1_al");
+
+    // Nominal inequality: distinct struct with identical fields has s2 != s1
+    let s2: u32 = types::ty_struct_new(&tt, 2);
+    types::ty_struct_begin_fields(&tt, s2);
+    types::ty_struct_add_field(&tt, s2, 10, types::TY_U8, &err, 0, 1);
+    th::assert_eq_u32(zext(u32, s1 == s2), 0, "nominal_neq");
+
+    // Self-referential pointer field (*Node) is valid!
+    let node: u32 = types::ty_struct_new(&tt, 3);
+    let pnode: u32 = types::ty_make_ptr(&tt, node);
+    types::ty_struct_begin_fields(&tt, node);
+    types::ty_struct_add_field(&tt, node, 20, types::TY_U32, &err, 0, 1);
+    types::ty_struct_add_field(&tt, node, 21, pnode, &err, 0, 2);
+    th::assert_eq_u32(zext(u32, types::ty_struct_finalize(&tt, node, &err, 0, 1)), 1, "node_fin");
+    th::assert_eq_u32(types::ty_size(&tt, node), 8, "node_sz");
+
+    // Duplicate field -> E702
+    errs::err_clear(&err);
+    let dup: u32 = types::ty_struct_new(&tt, 4);
+    types::ty_struct_begin_fields(&tt, dup);
+    types::ty_struct_add_field(&tt, dup, 30, types::TY_U8, &err, 0, 1);
+    let rc_dup: i32 = types::ty_struct_add_field(&tt, dup, 30, types::TY_U32, &err, 0, 2);
+    th::assert_eq_u32(zext(u32, rc_dup < 0), 1, "dup_fail");
+    th::assert_eq_u32(err.code, errs::ERR_E702, "dup_e702");
+
+    // Empty struct -> E703
+    errs::err_clear(&err);
+    let emp: u32 = types::ty_struct_new(&tt, 5);
+    th::assert_eq_u32(zext(u32, types::ty_struct_finalize(&tt, emp, &err, 0, 1)), 0, "emp_fail");
+    th::assert_eq_u32(err.code, errs::ERR_E703, "emp_e703");
+
+    // Array-embedded cyclic struct -> E704
+    errs::err_clear(&err);
+    let cyc: u32 = types::ty_struct_new(&tt, 6);
+    let cyc_arr: u32 = types::ty_make_array(&tt, cyc, 2);
+    types::ty_struct_begin_fields(&tt, cyc);
+    types::ty_struct_add_field(&tt, cyc, 40, cyc_arr, &err, 0, 1);
+    th::assert_eq_u32(zext(u32, types::ty_struct_finalize(&tt, cyc, &err, 0, 1)), 0, "cyc_fail");
+    th::assert_eq_u32(err.code, errs::ERR_E704, "cyc_e704");
+  }
+
+  @fn test_types_unit() {
+    _test_plus_lexer();
+    _test_prims_and_compound();
+    _test_structs();
+  }
+}
+
+@use code::test_types_unit

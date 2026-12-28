@@ -1,0 +1,536 @@
+// ============================================================================
+// Midway Plus — Canonical Type System & Natural C Layout (`mwc/types.mw`)
+// ============================================================================
+// Pure, hardware-free, zero-BSS `@at ?` type table for Midway Plus:
+//   - Fixed primitive IDs (`TY_VOID`..`TY_I32`)
+//   - Canonicalized structural types (`*T`, `[T; N]`, `fn(...) -> R`)
+//   - Nominal `@struct` types with natural C alignment/padding & cycle check
+//   - `sizeof`, `alignof`, `offsetof`, assignability, pointer-eq compatibility,
+//     and 64-bit signed integer range validation (`E701`–`E713`)
+// ============================================================================
+
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+
+// Fixed primitive TypeIds (pre-populated at indices 0..7)
+@const TY_VOID: u32 = 0
+@const TY_BOOL: u32 = 1
+@const TY_U8:   u32 = 2
+@const TY_I8:   u32 = 3
+@const TY_U16:  u32 = 4
+@const TY_I16:  u32 = 5
+@const TY_U32:  u32 = 6
+@const TY_I32:  u32 = 7
+@const TY_PRIM_COUNT: u32 = 8
+@const TY_NONE: u32 = 0xFFFF_FFFF
+
+// Type kinds
+@const TK_PRIM:   u32 = 0
+@const TK_PTR:    u32 = 1
+@const TK_ARRAY:  u32 = 2
+@const TK_FN:     u32 = 3
+@const TK_STRUCT: u32 = 4
+
+// Struct layout states
+@const LAYOUT_PENDING: u32 = 0
+@const LAYOUT_ACTIVE:  u32 = 1
+@const LAYOUT_DONE:    u32 = 2
+
+@const MAX_FN_PARAMS: u32 = 8
+
+@struct TypeEntry {
+  kind:   u32,   // TK_*
+  size:   u32,
+  align:  u32,
+  a:      u32,   // PTR: inner; ARRAY: elem; FN: param_start; STRUCT: name_id
+  b:      u32,   // ARRAY: count; FN: param_count; STRUCT: field_start
+  c:      u32,   // FN: ret_ty; STRUCT: field_count
+  flags:  u32,   // STRUCT: LAYOUT_*
+}
+
+@struct StructField {
+  name_id:     u32,
+  ty:          u32,
+  offset:      u32,
+  has_default: bool,
+  def_file:    u32,
+  def_off:     u32,
+  def_line:    u32,
+}
+
+@struct TypeTable {
+  entries:     *TypeEntry,
+  count:       u32,
+  cap:         u32,
+  fields:      *StructField,
+  field_count: u32,
+  field_cap:   u32,
+  fn_params:   *u32,
+  param_count: u32,
+  param_cap:   u32,
+}
+
+code @at ? @align 4 {
+
+  @fn ty_align_up(val: u32, align: u32) -> u32 {
+    if align <= 1 { return val; }
+    return (val + align - 1) & (0 - align);
+  }
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  // Initialize TypeTable from `ar` and pre-populate the 8 primitives (0..7).
+  @fn ty_init(
+    tt: *TypeTable,
+    ar: *arena::Arena,
+    type_cap: u32,
+    field_cap: u32,
+    param_cap: u32,
+  ) -> bool {
+    if tt == null || ar == null || type_cap < TY_PRIM_COUNT {
+      return false;
+    }
+    let e_mem: *void = arena::arena_alloc_zero(ar, type_cap * sizeof(TypeEntry), 4);
+    let f_mem: *void = arena::arena_alloc_zero(ar, field_cap * sizeof(StructField), 4);
+    let p_mem: *void = arena::arena_alloc_zero(ar, param_cap * 4, 4);
+    if e_mem == null || f_mem == null || p_mem == null {
+      return false;
+    }
+    tt.entries = bitcast(*TypeEntry, e_mem);
+    tt.count = TY_PRIM_COUNT;
+    tt.cap = type_cap;
+    tt.fields = bitcast(*StructField, f_mem);
+    tt.field_count = 0;
+    tt.field_cap = field_cap;
+    tt.fn_params = bitcast(*u32, p_mem);
+    tt.param_count = 0;
+    tt.param_cap = param_cap;
+
+    // Populate fixed primitive entries 0..7
+    tt.entries[TY_VOID].kind = TK_PRIM; tt.entries[TY_VOID].size = 0; tt.entries[TY_VOID].align = 1;
+    tt.entries[TY_BOOL].kind = TK_PRIM; tt.entries[TY_BOOL].size = 1; tt.entries[TY_BOOL].align = 1;
+    tt.entries[TY_U8].kind   = TK_PRIM; tt.entries[TY_U8].size   = 1; tt.entries[TY_U8].align   = 1;
+    tt.entries[TY_I8].kind   = TK_PRIM; tt.entries[TY_I8].size   = 1; tt.entries[TY_I8].align   = 1;
+    tt.entries[TY_U16].kind  = TK_PRIM; tt.entries[TY_U16].size  = 2; tt.entries[TY_U16].align  = 2;
+    tt.entries[TY_I16].kind  = TK_PRIM; tt.entries[TY_I16].size  = 2; tt.entries[TY_I16].align  = 2;
+    tt.entries[TY_U32].kind  = TK_PRIM; tt.entries[TY_U32].size  = 4; tt.entries[TY_U32].align  = 4;
+    tt.entries[TY_I32].kind  = TK_PRIM; tt.entries[TY_I32].size  = 4; tt.entries[TY_I32].align  = 4;
+    return true;
+  }
+
+  // Look up primitive type name -> `TY_VOID`..`TY_I32` or `TY_NONE`.
+  @fn ty_prim_by_name(name: *u8) -> u32 {
+    if name == null { return TY_NONE; }
+    let c0: u8 = name[0];
+    if c0 == 'u' {
+      if _cstr_eq(name, "u8")  { return TY_U8; }
+      if _cstr_eq(name, "u16") { return TY_U16; }
+      if _cstr_eq(name, "u32") { return TY_U32; }
+    } else if c0 == 'i' {
+      if _cstr_eq(name, "i8")  { return TY_I8; }
+      if _cstr_eq(name, "i16") { return TY_I16; }
+      if _cstr_eq(name, "i32") { return TY_I32; }
+    } else if c0 == 'b' {
+      if _cstr_eq(name, "bool") { return TY_BOOL; }
+    } else if c0 == 'v' {
+      if _cstr_eq(name, "void") { return TY_VOID; }
+    }
+    return TY_NONE;
+  }
+
+  // --- Type Predicates ---
+
+  @fn ty_kind(tt: *TypeTable, id: u32) -> u32 {
+    if id >= tt.count { return TK_PRIM; }
+    return tt.entries[id].kind;
+  }
+
+  @fn ty_size(tt: *TypeTable, id: u32) -> u32 {
+    if id >= tt.count { return 0; }
+    return tt.entries[id].size;
+  }
+
+  @fn ty_align(tt: *TypeTable, id: u32) -> u32 {
+    if id >= tt.count { return 1; }
+    return tt.entries[id].align;
+  }
+
+  @fn ty_is_int(id: u32) -> bool {
+    return id >= TY_U8 && id <= TY_I32;
+  }
+
+  @fn ty_is_signed(id: u32) -> bool {
+    return id == TY_I8 || id == TY_I16 || id == TY_I32;
+  }
+
+  @fn ty_is_unsigned(id: u32) -> bool {
+    return id == TY_U8 || id == TY_U16 || id == TY_U32;
+  }
+
+  @fn ty_is_ptr(tt: *TypeTable, id: u32) -> bool {
+    return id < tt.count && tt.entries[id].kind == TK_PTR;
+  }
+
+  @fn ty_is_void_ptr(tt: *TypeTable, id: u32) -> bool {
+    return ty_is_ptr(tt, id) && tt.entries[id].a == TY_VOID;
+  }
+
+  @fn ty_is_array(tt: *TypeTable, id: u32) -> bool {
+    return id < tt.count && tt.entries[id].kind == TK_ARRAY;
+  }
+
+  @fn ty_is_fn(tt: *TypeTable, id: u32) -> bool {
+    return id < tt.count && tt.entries[id].kind == TK_FN;
+  }
+
+  @fn ty_is_struct(tt: *TypeTable, id: u32) -> bool {
+    return id < tt.count && tt.entries[id].kind == TK_STRUCT;
+  }
+
+  @fn ty_is_scalar(tt: *TypeTable, id: u32) -> bool {
+    if id >= tt.count { return false; }
+    let k: u32 = tt.entries[id].kind;
+    if k == TK_PRIM { return id != TY_VOID; }
+    return k == TK_PTR || k == TK_FN;
+  }
+
+  @fn ty_ptr_inner(tt: *TypeTable, id: u32) -> u32 {
+    if !ty_is_ptr(tt, id) { return TY_NONE; }
+    return tt.entries[id].a;
+  }
+
+  @fn ty_array_elem(tt: *TypeTable, id: u32) -> u32 {
+    if !ty_is_array(tt, id) { return TY_NONE; }
+    return tt.entries[id].a;
+  }
+
+  @fn ty_array_len(tt: *TypeTable, id: u32) -> u32 {
+    if !ty_is_array(tt, id) { return 0; }
+    return tt.entries[id].b;
+  }
+
+  @fn ty_fn_param_count(tt: *TypeTable, id: u32) -> u32 {
+    if !ty_is_fn(tt, id) { return 0; }
+    return tt.entries[id].b;
+  }
+
+  @fn ty_fn_param(tt: *TypeTable, id: u32, idx: u32) -> u32 {
+    if !ty_is_fn(tt, id) || idx >= tt.entries[id].b { return TY_NONE; }
+    return tt.fn_params[tt.entries[id].a + idx];
+  }
+
+  @fn ty_fn_ret(tt: *TypeTable, id: u32) -> u32 {
+    if !ty_is_fn(tt, id) { return TY_VOID; }
+    return tt.entries[id].c;
+  }
+
+  // Exact canonical equality (`TPtr`, `TArray`, `TFn` are interned; `TStruct` is nominal).
+  @fn ty_eq(a: u32, b: u32) -> bool {
+    return a == b;
+  }
+
+  // True if `actual` implicitly converts to `expected` (`a == b` or `*T -> *void`).
+  @fn ty_is_assignable(tt: *TypeTable, actual: u32, expected: u32) -> bool {
+    if actual == expected { return true; }
+    return ty_is_ptr(tt, actual) && ty_is_void_ptr(tt, expected);
+  }
+
+  // True if `a` and `b` are valid operands for pointer/fn-pointer `==` or `!=`.
+  @fn ty_is_ptr_eq_compat(tt: *TypeTable, a: u32, b: u32) -> bool {
+    if a == b { return true; }
+    if ty_is_ptr(tt, a) && ty_is_ptr(tt, b) {
+      return ty_is_void_ptr(tt, a) || ty_is_void_ptr(tt, b);
+    }
+    return false;
+  }
+
+  // Check if 64-bit signed value `(hi, lo)` fits in integer primitive `id`.
+  @fn ty_int_fits(id: u32, lo: u32, hi: u32) -> bool {
+    if id == TY_U8  { return hi == 0 && lo <= 0xFF; }
+    if id == TY_U16 { return hi == 0 && lo <= 0xFFFF; }
+    if id == TY_U32 { return hi == 0; }
+    if id == TY_I8 {
+      if hi == 0 { return lo <= 127; }
+      if hi == 0xFFFF_FFFF { return lo >= 0xFFFF_FF80; }
+      return false;
+    }
+    if id == TY_I16 {
+      if hi == 0 { return lo <= 32767; }
+      if hi == 0xFFFF_FFFF { return lo >= 0xFFFF_8000; }
+      return false;
+    }
+    if id == TY_I32 {
+      if hi == 0 { return lo <= 0x7FFF_FFFF; }
+      if hi == 0xFFFF_FFFF { return lo >= 0x8000_0000; }
+      return false;
+    }
+    return false;
+  }
+
+  // --- Type Constructors (Canonicalized for PTR, ARRAY, FN) ---
+
+  @fn ty_make_ptr(tt: *TypeTable, inner: u32) -> u32 {
+    if inner >= tt.count { return TY_NONE; }
+    let i: u32 = TY_PRIM_COUNT;
+    while i < tt.count {
+      if tt.entries[i].kind == TK_PTR && tt.entries[i].a == inner {
+        return i;
+      }
+      i += 1;
+    }
+    if tt.count >= tt.cap { return TY_NONE; }
+    let id: u32 = tt.count;
+    tt.count = id + 1;
+    tt.entries[id].kind = TK_PTR;
+    tt.entries[id].size = 4;
+    tt.entries[id].align = 4;
+    tt.entries[id].a = inner;
+    tt.entries[id].b = 0;
+    tt.entries[id].c = 0;
+    tt.entries[id].flags = 0;
+    return id;
+  }
+
+  // Construct `[elem; count]`. Caller should validate `elem != TY_VOID` & `count > 0` (E706).
+  @fn ty_make_array(tt: *TypeTable, elem: u32, count: u32) -> u32 {
+    if elem >= tt.count || elem == TY_VOID || count == 0 { return TY_NONE; }
+    let i: u32 = TY_PRIM_COUNT;
+    while i < tt.count {
+      if tt.entries[i].kind == TK_ARRAY &&
+         tt.entries[i].a == elem &&
+         tt.entries[i].b == count {
+        return i;
+      }
+      i += 1;
+    }
+    if tt.count >= tt.cap { return TY_NONE; }
+    let id: u32 = tt.count;
+    tt.count = id + 1;
+    tt.entries[id].kind = TK_ARRAY;
+    tt.entries[id].size = tt.entries[elem].size * count;
+    tt.entries[id].align = tt.entries[elem].align;
+    tt.entries[id].a = elem;
+    tt.entries[id].b = count;
+    tt.entries[id].c = 0;
+    tt.entries[id].flags = 0;
+    return id;
+  }
+
+  // Refresh array size/align after a pending struct element is finalized.
+  @fn ty_refresh_array(tt: *TypeTable, id: u32) {
+    if !ty_is_array(tt, id) { return; }
+    let elem: u32 = tt.entries[id].a;
+    if ty_is_array(tt, elem) {
+      ty_refresh_array(tt, elem);
+    }
+    tt.entries[id].size = tt.entries[elem].size * tt.entries[id].b;
+    tt.entries[id].align = tt.entries[elem].align;
+  }
+
+  // Construct canonical `fn(params[0..pcount]) -> ret_ty` (`ret_ty == TY_VOID` for void).
+  @fn ty_make_fn(tt: *TypeTable, params: *u32, pcount: u32, ret_ty: u32) -> u32 {
+    if pcount > MAX_FN_PARAMS || ret_ty >= tt.count { return TY_NONE; }
+    let i: u32 = TY_PRIM_COUNT;
+    while i < tt.count {
+      if tt.entries[i].kind == TK_FN &&
+         tt.entries[i].b == pcount &&
+         tt.entries[i].c == ret_ty {
+        let base: u32 = tt.entries[i].a;
+        let eq: bool = true;
+        let k: u32 = 0;
+        while k < pcount {
+          if tt.fn_params[base + k] != params[k] {
+            eq = false;
+            break;
+          }
+          k += 1;
+        }
+        if eq { return i; }
+      }
+      i += 1;
+    }
+    if tt.count >= tt.cap || tt.param_count + pcount > tt.param_cap {
+      return TY_NONE;
+    }
+    let pstart: u32 = tt.param_count;
+    let k: u32 = 0;
+    while k < pcount {
+      tt.fn_params[pstart + k] = params[k];
+      k += 1;
+    }
+    tt.param_count = pstart + pcount;
+
+    let id: u32 = tt.count;
+    tt.count = id + 1;
+    tt.entries[id].kind = TK_FN;
+    tt.entries[id].size = 4;
+    tt.entries[id].align = 4;
+    tt.entries[id].a = pstart;
+    tt.entries[id].b = pcount;
+    tt.entries[id].c = ret_ty;
+    tt.entries[id].flags = 0;
+    return id;
+  }
+
+  // --- Nominal `@struct` Construction & Natural C Layout ---
+
+  // Create a new nominal struct placeholder (fields added before `ty_struct_finalize`).
+  @fn ty_struct_new(tt: *TypeTable, name_id: u32) -> u32 {
+    if tt.count >= tt.cap { return TY_NONE; }
+    let id: u32 = tt.count;
+    tt.count = id + 1;
+    tt.entries[id].kind = TK_STRUCT;
+    tt.entries[id].size = 0;
+    tt.entries[id].align = 1;
+    tt.entries[id].a = name_id;
+    tt.entries[id].b = tt.field_count;
+    tt.entries[id].c = 0;
+    tt.entries[id].flags = LAYOUT_PENDING;
+    return id;
+  }
+
+  // Begin adding fields to `struct_ty` (sets `field_start` to current `tt.field_count`).
+  @fn ty_struct_begin_fields(tt: *TypeTable, struct_ty: u32) {
+    if !ty_is_struct(tt, struct_ty) { return; }
+    tt.entries[struct_ty].b = tt.field_count;
+    tt.entries[struct_ty].c = 0;
+  }
+
+  // Append a field to `struct_ty`. Rejects duplicate field name with `E702`.
+  @fn ty_struct_add_field(
+    tt: *TypeTable,
+    struct_ty: u32,
+    name_id: u32,
+    field_ty: u32,
+    err: *errs::MwError,
+    fid: u32,
+    line: u32,
+  ) -> i32 {
+    if !ty_is_struct(tt, struct_ty) { return -1; }
+    let fstart: u32 = tt.entries[struct_ty].b;
+    let fcnt: u32 = tt.entries[struct_ty].c;
+    let i: u32 = 0;
+    while i < fcnt {
+      if tt.fields[fstart + i].name_id == name_id {
+        errs::err_set(err, errs::ERR_E702, fid, line);
+        return -1;
+      }
+      i += 1;
+    }
+    if tt.field_count >= tt.field_cap { return -1; }
+    let idx: u32 = tt.field_count;
+    tt.field_count = idx + 1;
+    tt.fields[idx].name_id = name_id;
+    tt.fields[idx].ty = field_ty;
+    tt.fields[idx].offset = 0;
+    tt.fields[idx].has_default = false;
+    tt.fields[idx].def_file = 0;
+    tt.fields[idx].def_off = 0;
+    tt.fields[idx].def_line = 0;
+    tt.entries[struct_ty].c = fcnt + 1;
+    return bitcast(i32, idx);
+  }
+
+  @fn ty_field_set_default(
+    tt: *TypeTable,
+    field_idx: u32,
+    def_file: u32,
+    def_off: u32,
+    def_line: u32,
+  ) {
+    if field_idx >= tt.field_count { return; }
+    tt.fields[field_idx].has_default = true;
+    tt.fields[field_idx].def_file = def_file;
+    tt.fields[field_idx].def_off = def_off;
+    tt.fields[field_idx].def_line = def_line;
+  }
+
+  // Look up field by `name_id` in `struct_ty`. Returns global index in `tt.fields[]` or -1.
+  @fn ty_struct_find_field(tt: *TypeTable, struct_ty: u32, name_id: u32) -> i32 {
+    if !ty_is_struct(tt, struct_ty) { return -1; }
+    let fstart: u32 = tt.entries[struct_ty].b;
+    let fcnt: u32 = tt.entries[struct_ty].c;
+    let i: u32 = 0;
+    while i < fcnt {
+      if tt.fields[fstart + i].name_id == name_id {
+        return bitcast(i32, fstart + i);
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  // Compute natural C layout for `struct_ty` (recursively finalizing embedded
+  // structs / arrays of structs). Reports `E703` on empty struct or `void`
+  // field, and `E704` on direct or array-embedded cyclic struct value.
+  @fn ty_struct_finalize(
+    tt: *TypeTable,
+    struct_ty: u32,
+    err: *errs::MwError,
+    fid: u32,
+    line: u32,
+  ) -> bool {
+    if !ty_is_struct(tt, struct_ty) { return false; }
+    let st: u32 = tt.entries[struct_ty].flags;
+    if st == LAYOUT_DONE { return true; }
+    if st == LAYOUT_ACTIVE {
+      errs::err_set(err, errs::ERR_E704, fid, line);
+      return false;
+    }
+    let fstart: u32 = tt.entries[struct_ty].b;
+    let fcnt: u32 = tt.entries[struct_ty].c;
+    if fcnt == 0 {
+      errs::err_set(err, errs::ERR_E703, fid, line);
+      return false;
+    }
+
+    tt.entries[struct_ty].flags = LAYOUT_ACTIVE;
+    let cur_off: u32 = 0;
+    let max_align: u32 = 1;
+    let i: u32 = 0;
+    while i < fcnt {
+      let fty: u32 = tt.fields[fstart + i].ty;
+      if fty == TY_VOID {
+        errs::err_set(err, errs::ERR_E703, fid, line);
+        return false;
+      }
+      // Unwrap nested arrays to find any embedded struct value
+      let inner: u32 = fty;
+      while ty_is_array(tt, inner) {
+        inner = tt.entries[inner].a;
+      }
+      if ty_is_struct(tt, inner) {
+        if !ty_struct_finalize(tt, inner, err, fid, line) {
+          return false;
+        }
+        if ty_is_array(tt, fty) {
+          ty_refresh_array(tt, fty);
+        }
+      }
+      let fa: u32 = tt.entries[fty].align;
+      let fs: u32 = tt.entries[fty].size;
+      cur_off = ty_align_up(cur_off, fa);
+      tt.fields[fstart + i].offset = cur_off;
+      cur_off += fs;
+      if fa > max_align {
+        max_align = fa;
+      }
+      i += 1;
+    }
+
+    tt.entries[struct_ty].size = ty_align_up(cur_off, max_align);
+    tt.entries[struct_ty].align = max_align;
+    tt.entries[struct_ty].flags = LAYOUT_DONE;
+    return true;
+  }
+}
+
+@use code::*

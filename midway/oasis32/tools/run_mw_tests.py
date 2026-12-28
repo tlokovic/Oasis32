@@ -121,6 +121,19 @@ SUITES: tuple[SuiteSpec, ...] = (
         ),
         max_steps=10_000_000,
     ),
+    SuiteSpec(
+        name="mw_types",
+        test_file="tests/types_test.mw",
+        entry="test_types_unit",
+        oasis_deps=("bufio.mw",),
+        mw_deps=(
+            "common/arena.mw",
+            "common/intern.mw",
+            "common/errors.mw",
+            "common/lexer.mw",
+            "mwc/types.mw",
+        ),
+    ),
 )
 
 

@@ -60,14 +60,25 @@ hardware, and self-host with bit-for-bit verification.
   - Bundled `mwa.oex` into `/dos/bin/mwa.oex` (via `dos/dos.manifest` + `dos/CMakeLists.txt`), `errors.txt` into `/dos/lib/midway/errors.txt`, and `midway/oasis32/helpfiles/midway-oasis32.txt` into `/dos/helpfiles/`; added `midway/oasis32/CMakeLists.txt` + `midway/oasis32/mwa/CMakeLists.txt` (`cmake --build build` green).
   - Added `midway/oasis32/tools/run_mwa_conformance.py`: **137/137** shared Midway Core `.mwtest` conformance tests pass on real compiled RV32 `mwa.oex` in `tools/dos_sim.py`, and real Oasis32 `cls.mw` matches `mwa.py` byte-for-byte.
   - *Self-hosting headroom note for later (`mwa.mw`/`mwc.mw`/`dos_main.mw` ~5,000–8,000 labels):* current static caps are `256` scopes / `3,072` symbols / `2,048` interned strings (`196 KB` arena + `88 KB` stack, sized for 256 non-tail `@inst` frames). Before self-hosting huge builds, reclaim ~70–80 KB for arena capacity cleanly without splitting `mwa.oex` by: (1) moving `Scope`'s `@at`/`@align` spans to a small side table (`136 B -> ~64 B`), and (2) trimming `_exec_inst`/`_run_block` stack frame size (or explicit frame stack) so 256 non-tail frames need ~24 KB instead of ~80 KB.
-- [ ] **Native `mwtest.oex` runner & Layer 3 hardware sign-off:**
-  - Conformance-only in-RAM `CoreAsm` runner (`midway/oasis32/mwtest/`): pure `@at ?` `.mwtest` streaming parser, hex decoder, and `MemFs` executor (`mwtest_core.mw`) + DOS CLI (`mwtest.mw`, `mwtest [-v] [<path_or_glob ...>]`, defaulting to `/lib/midway/tests/*.mwtest`). Skips `@LEVEL plus` until `mwc` exists; supports `@FILE`, `@FILE_HEX`, `@EXPECT_HEX`, `@EXPECT_ERR`, and native `@RUN` at `0x2006_0000` (`@EXPECT_RET`/`@EXPECT_OUT`) when applicable.
-  - Keep `mwtest.oex` and `*.mwtest` suites out of `/dos/`; build a self-extracting `mwtest_installer.oex` (`unpack.oex` + `.opack`, like `itty_installer.oex`) deploying `/lib/midway/mwtest.oex` and `/lib/midway/tests/*.mwtest` to the user volume on demand.
-  - Verify with Layer 1 (`rv32_sim.py` via `run_mw_tests.py`), Layer 2 (`DosSim` running `mwtest.oex` over all `midway/tests/*.mwtest`), and Layer 3 Oasis32 hardware sign-off (plus an on-hardware spot-check of `/dos/bin/mwa.oex`).
-- [ ] **Native Midway Plus (`mwc`) & self-hosting bootstrap:**
-  - Implement `mwc.oex` lowering `.mw` -> `/tmp/<name>.core.mw` and chaining to `mwa.oex` via `/tmp/cmdqueue` so each stage gets the full 392 KB TPA.
-  - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (shadowable by `/bin/mwc.oex` during iteration and self-hosting so `rm /bin/mwc.oex` falls back to known-good `/dos/bin/mwc.oex`).
-  - Verify Midway Plus `.mwtest` suites and bit-for-bit self-hosting (Layer 2 host shim + Layer 3 Oasis32 hardware sign-off).
+- [x] **Native `mwtest.oex` runner & Layer 3 hardware sign-off:**
+  - Implemented pure `@at ?` streaming `.mwtest` engine (`midway/oasis32/mwtest/mwtest_core.mw`) + DOS CLI (`mwtest.mw`, `mwtest [-v] [<path_or_glob ...>]`, defaulting to `/lib/midway/tests/*.mwtest`) with native `0x2006_0000` `@RUN` trampoline, plus self-extracting `mwtest_installer.oex` (kept out of `/dos/`).
+  - Verified Layer 1 (`mw_mwtest_core`, 12/12 `midway-mw`), Layer 2 (`run_mwtest_conformance.py`, 137/137 Core passed, 100 Plus skipped in `DosSim`), and Layer 3 real Oasis32 hardware sign-off.
+- [x] **Midway Plus type system & lexer extensions (`midway/oasis32/mwc/types.mw`, `common/lexer.mw`):**
+  - Extended `common/lexer.mw` with `LEX_MODE_PLUS_OUTER` (`@fn`, `@asm_fn`, `@struct`, `@type`, `@static`, `[`, `]`, `->`), `LEX_MODE_PLUS_FN` (newline skipping, `.`, `=>`, `+=`..`>>=`, `@` -> `E106`), and streaming `lex_skip_balanced_braces` with zero regressions to Midway Core.
+  - Implemented pure `@at ?` canonical type table (`mwc/types.mw`: primitives, interned `*T`/`[T; N]`/`fn(...) -> R`, nominal `@struct` natural C layout/padding & cycle checks, `ty_int_fits`, assignability, pointer-eq compatibility, `E702`–`E704`).
+  - Added Tier-1 RV32 unit test suite (`tests/types_test.mw`, 14/14 `midway-mw` passing across `--opt size` and `--opt basic`).
+- [ ] **Midway Plus outer-layer pass & `.core.mw` emitter (`midway/oasis32/mwc/plus_outer.mw`):**
+  - Streaming multi-module `@import` graph, outer declarations (`@type`, `@struct`, `@const`, `@static`, `@fn`/`@asm_fn` signatures, `@use`), `sizeof`/`alignof`/`offsetof` in compile-time expressions, and streaming `.core.mw` emission (`__mods::mN` wrappers, `@line`, lowered `@static` data, Core pass-through) with a pluggable seam for `@fn` body lowering.
+  - Add Tier-1 RV32 unit tests (`tests/plus_outer_test.mw`).
+- [ ] **Inner `@fn` parser, type-checker & compact RV32 codegen (`midway/oasis32/mwc/fn_ast.mw`, `fn_parser.mw`, `fn_codegen.mw`):**
+  - Per-function AST in a rewindable per-function arena (rewound after each `@fn` so TPA RAM stays flat), type checker (`E801`–`E812`), and static-frame RV32 `.core.mw` codegen emitting trivial RVC (`c.*`) forms directly + 6-instruction by-value struct copy loop so Stage 2/3 binaries fit comfortably in the 392 KB TPA.
+  - Add Tier-1 RV32 unit tests (`tests/fn_codegen_test.mw`).
+- [ ] **`mwc.oex` CLI, `/tmp/cmdqueue` chaining, bundling & Layer 2 `.mwtest` gate:**
+  - Implement flagless `mwc <entry.mw>` lowering to `/tmp/<name>.core.mw` and prepending `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue`.
+  - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (shadowable by `/bin/mwc.oex`), update `midway-oasis32.txt`, and pass 100/100 Midway Plus `.mwtest` tests via `DosSim`.
+- [ ] **`mwa.oex` self-hosting headroom & Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting:**
+  - Reclaim ~70–80 KB in `mwa.oex` (`Scope` span side-table + smaller `_exec_inst` stack frame) and raise symbol/intern caps for ~5,000–8,000-label builds so native `mwc`/`mwa` compile `mwc.mw` and `mwa.mw` inside the 392 KB TPA.
+  - Verify Stage 2 == Stage 3 (`mwc2 == mwc3` and `mwa2 == mwa3`) bit-for-bit in `DosSim` and on real Oasis32 hardware.
 
 ---
 
