@@ -414,13 +414,13 @@ code @at ? @align 4 {
     fid: u32,
     line: u32,
   ) -> i32 {
-    if !ty_is_struct(tt, struct_ty) { return -1; }
+    if !ty_is_struct(tt, struct_ty) || name_id == intern::INTERN_NONE { return -1; }
     let fstart: u32 = tt.entries[struct_ty].b;
     let fcnt: u32 = tt.entries[struct_ty].c;
     let i: u32 = 0;
     while i < fcnt {
       if tt.fields[fstart + i].name_id == name_id {
-        errs::err_set(err, errs::ERR_E702, fid, line);
+        errs::err_set(err, errs::ERR_E706, fid, line);
         return -1;
       }
       i += 1;
@@ -455,7 +455,7 @@ code @at ? @align 4 {
 
   // Look up field by `name_id` in `struct_ty`. Returns global index in `tt.fields[]` or -1.
   @fn ty_struct_find_field(tt: *TypeTable, struct_ty: u32, name_id: u32) -> i32 {
-    if !ty_is_struct(tt, struct_ty) { return -1; }
+    if !ty_is_struct(tt, struct_ty) || name_id == intern::INTERN_NONE { return -1; }
     let fstart: u32 = tt.entries[struct_ty].b;
     let fcnt: u32 = tt.entries[struct_ty].c;
     let i: u32 = 0;
@@ -482,13 +482,13 @@ code @at ? @align 4 {
     let st: u32 = tt.entries[struct_ty].flags;
     if st == LAYOUT_DONE { return true; }
     if st == LAYOUT_ACTIVE {
-      errs::err_set(err, errs::ERR_E704, fid, line);
+      errs::err_set(err, errs::ERR_E705, fid, line);
       return false;
     }
     let fstart: u32 = tt.entries[struct_ty].b;
     let fcnt: u32 = tt.entries[struct_ty].c;
     if fcnt == 0 {
-      errs::err_set(err, errs::ERR_E703, fid, line);
+      errs::err_set(err, errs::ERR_E704, fid, line);
       return false;
     }
 
@@ -499,7 +499,7 @@ code @at ? @align 4 {
     while i < fcnt {
       let fty: u32 = tt.fields[fstart + i].ty;
       if fty == TY_VOID {
-        errs::err_set(err, errs::ERR_E703, fid, line);
+        errs::err_set(err, errs::ERR_E712, fid, line);
         return false;
       }
       // Unwrap nested arrays to find any embedded struct value

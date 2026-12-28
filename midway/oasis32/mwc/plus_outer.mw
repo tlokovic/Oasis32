@@ -51,10 +51,10 @@ types  @import "./types.mw"
 
 // Capacities
 @const MAX_MODS:        u32 = 64
-@const MAX_USES:        u32 = 128
+@const MAX_USES:        u32 = 192
 @const MAX_OUTPUTS:     u32 = 16
-@const MAX_PARTS:       u32 = 512
-@const MAX_PARAM_NAMES: u32 = 512
+@const MAX_PARTS:       u32 = 768
+@const MAX_PARAM_NAMES: u32 = 768
 @const MAX_TMPL_PARAMS: u32 = 8
 @const READ_BUF_CAP:    u32 = 256
 @const STR_SCRATCH_CAP: u32 = 512
@@ -70,12 +70,14 @@ types  @import "./types.mw"
   close_read: CloseReadFn,
 }
 
+@const SPAN_PINNED_BIT: u16 = 0x8000
+@const SPAN_FILE_MASK:  u16 = 0x7FFF
+
 @struct SrcSpan {
-  phys_file: u32,
   byte_off:  u32,
   line:      u32,
-  log_file:  u32,
-  pinned:    bool,
+  phys_file: u16,  // bit 15 = pinned, bits 0..14 = phys_file InternId
+  log_file:  u16,
 }
 
 @struct PlusMod {
@@ -145,6 +147,8 @@ types  @import "./types.mw"
   mods:         *PlusMod,
   mod_count:    u32,
   entry_mod:    u32,
+  emit_order:   [u32; MAX_MODS],
+  emit_count:   u32,
 
   scopes:       *PlusScope,
   scope_count:  u32,
@@ -173,11 +177,13 @@ types  @import "./types.mw"
   tmpl_scope:   u32,
 
   // Emission state
-  multi:        bool,
-  last_em_file: u32,
-  last_em_line: u32,
-  in_if_cond:   bool,
-  saw_sizeof:   bool,
+  multi:          bool,
+  last_em_file:   u32,
+  last_em_line:   u32,
+  in_if_cond:     bool,
+  saw_sizeof:     bool,
+  norvc_depth:    u32,
+  cur_static_sym: u32,
 
   // Scratch buffers
   path_buf:     [u8; path::PATH_BUF_SIZE],
@@ -244,7 +250,7 @@ code @at ? @align 4 {
     pc.fn_lower = null;
     pc.fn_lower_ctx = null;
 
-    if !types::ty_init(&pc.tt, ar, 128, 256, 256) {
+    if !types::ty_init(&pc.tt, ar, 256, 512, 256) {
       return false;
     }
 
@@ -263,6 +269,7 @@ code @at ? @align 4 {
     pc.mods = bitcast(*PlusMod, m_mem);
     pc.mod_count = 0;
     pc.entry_mod = ID_NONE;
+    pc.emit_count = 0;
     pc.scopes = bitcast(*PlusScope, sc_mem);
     pc.scope_count = 0;
     pc.scope_cap = scope_cap;
@@ -279,6 +286,8 @@ code @at ? @align 4 {
     pc.pname_count = 0;
     pc.tmpl_pcount = 0;
     pc.tmpl_scope = ID_NONE;
+    pc.norvc_depth = 0;
+    pc.cur_static_sym = ID_NONE;
     pc.multi = false;
     pc.last_em_file = ID_NONE;
     pc.last_em_line = 0;
@@ -305,19 +314,21 @@ code @at ? @align 4 {
     rcap: u32,
     mode: u32,
   ) -> bool {
-    let fpath: *u8 = intern::intern_str(pc.it, span.phys_file);
+    let pfid: u32 = zext(u32, span.phys_file & SPAN_FILE_MASK);
+    let lfid: u32 = zext(u32, span.log_file);
+    let fpath: *u8 = intern::intern_str(pc.it, pfid);
     if fpath == null { return false; }
     let ofn: OpenReadFn = pc.fops.open_read;
     let h: i32 = ofn(pc.fops.ctx, fpath, span.byte_off, &ts.r, rbuf, rcap);
     if h < 0 { return false; }
-    lexer::lex_init(&ts.lex, &ts.r, pc.it, pc.err, span.log_file, pc.str_buf, STR_SCRATCH_CAP);
+    lexer::lex_init(&ts.lex, &ts.r, pc.it, pc.err, lfid, pc.str_buf, STR_SCRATCH_CAP);
     lexer::lex_set_mode(&ts.lex, mode);
     ts.lex.line = span.line;
     ts.lex.byte_off = span.byte_off;
-    ts.lex.line_pinned = span.pinned;
+    ts.lex.line_pinned = (span.phys_file & SPAN_PINNED_BIT) != 0;
     ts.has_cur = false;
     ts.handle = h;
-    ts.phys_file = span.phys_file;
+    ts.phys_file = pfid;
     return true;
   }
 
@@ -360,19 +371,21 @@ code @at ? @align 4 {
 
   @fn _ts_cur_span(ts: *TokStream, out: *SrcSpan) {
     _ts_peek(ts);
-    out.phys_file = ts.phys_file;
+    let pf: u16 = trunc(u16, ts.phys_file) & SPAN_FILE_MASK;
+    if ts.lex.line_pinned { pf |= SPAN_PINNED_BIT; }
+    out.phys_file = pf;
     out.byte_off = ts.cur.byte_off;
     out.line = ts.cur.line;
-    out.log_file = ts.cur.file_id;
-    out.pinned = ts.lex.line_pinned;
+    out.log_file = trunc(u16, ts.cur.file_id);
   }
 
   @fn _ts_after_span(ts: *TokStream, out: *SrcSpan) {
-    out.phys_file = ts.phys_file;
+    let pf: u16 = trunc(u16, ts.phys_file) & SPAN_FILE_MASK;
+    if ts.lex.line_pinned { pf |= SPAN_PINNED_BIT; }
+    out.phys_file = pf;
     out.byte_off = ts.lex.byte_off;
     out.line = ts.lex.line;
-    out.log_file = ts.lex.file_id;
-    out.pinned = ts.lex.line_pinned;
+    out.log_file = trunc(u16, ts.lex.file_id);
   }
 
   // Skip to end of statement (NEWLINE, SEMI, RBRACE, or EOF), balancing () [] {}.
@@ -407,7 +420,7 @@ code @at ? @align 4 {
       let k: u32 = _ts_peek(ts);
       if k == lexer::TOK_EOF || k == lexer::TOK_ERROR { break; }
       if pdepth == 0 && bdepth == 0 && cdepth == 0 {
-        if k == stop1 || k == stop2 || k == lexer::TOK_RBRACE || k == lexer::TOK_RPAREN {
+        if k == stop1 || k == stop2 || k == lexer::TOK_RBRACE || k == lexer::TOK_RPAREN || k == lexer::TOK_RBRACKET {
           break;
         }
       }
@@ -779,8 +792,37 @@ code @at ? @align 4 {
       _ts_consume(ts);
       let lo: u32 = 0;
       let hi: u32 = 0;
-      if !_eval_expr(pc, ts, scope_id, &lo, &hi) {
-        return types::TY_NONE;
+      // Support inferred array length `[u8; _] = "str"` on `@static`
+      let inferred: bool = false;
+      if _ts_peek(ts) == lexer::TOK_IDENT && pc.cur_static_sym != ID_NONE {
+        let us: *u8 = intern::intern_str(pc.it, ts.cur.val_lo);
+        if us != null && us[0] == '_' && us[1] == 0 {
+          _ts_consume(ts);
+          let st_sym: *PlusSym = &pc.syms[pc.cur_static_sym];
+          if elem != types::TY_U8 || (st_sym.flags & 1) == 0 {
+            errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+            return types::TY_NONE;
+          }
+          let isub_buf: [u8; 64];
+          let isub_ts: TokStream;
+          if !_ts_open(pc, &isub_ts, &st_sym.span2, isub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+            return types::TY_NONE;
+          }
+          if _ts_peek(&isub_ts) != lexer::TOK_STR {
+            _ts_close(pc, &isub_ts);
+            errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+            return types::TY_NONE;
+          }
+          lo = isub_ts.cur.val_hi;
+          hi = 0;
+          _ts_close(pc, &isub_ts);
+          inferred = true;
+        }
+      }
+      if !inferred {
+        if !_eval_expr(pc, ts, scope_id, &lo, &hi) {
+          return types::TY_NONE;
+        }
       }
       if _ts_peek(ts) != lexer::TOK_RBRACKET {
         errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
@@ -788,7 +830,7 @@ code @at ? @align 4 {
       }
       _ts_consume(ts);
       if hi != 0 || lo == 0 {
-        errs::err_set(pc.err, errs::ERR_E706, fid, ln);
+        errs::err_set(pc.err, errs::ERR_E703, fid, ln);
         return types::TY_NONE;
       }
       return types::ty_make_array(&pc.tt, elem, lo);
@@ -863,7 +905,7 @@ code @at ? @align 4 {
       let prim: u32 = types::ty_prim_by_name(nm);
       if prim != types::TY_NONE {
         if prim == types::TY_VOID && !allow_void {
-          errs::err_set(pc.err, errs::ERR_E703, fid, ln);
+          errs::err_set(pc.err, errs::ERR_E712, fid, ln);
           return types::TY_NONE;
         }
         return prim;
@@ -979,7 +1021,7 @@ code @at ? @align 4 {
       let sty: u32 = _parse_type_expr(pc, ts, scope_id, false, true);
       if sty == types::TY_NONE { return false; }
       if !types::ty_is_struct(&pc.tt, sty) {
-        errs::err_set(pc.err, errs::ERR_E705, fid, ln);
+        errs::err_set(pc.err, errs::ERR_E710, fid, ln);
         return false;
       }
       if _ts_peek(ts) != lexer::TOK_COMMA {
@@ -1005,7 +1047,7 @@ code @at ? @align 4 {
       let p: *u8 = fname;
       loop {
         if !types::ty_is_struct(&pc.tt, cur_ty) {
-          errs::err_set(pc.err, errs::ERR_E705, fid, ln);
+          errs::err_set(pc.err, errs::ERR_E710, fid, ln);
           return false;
         }
         let seg_start: *u8 = p;
@@ -1016,7 +1058,7 @@ code @at ? @align 4 {
         let seg_id: u32 = intern::intern_bytes(pc.it, seg_start, seg_len);
         let fidx: i32 = types::ty_struct_find_field(&pc.tt, cur_ty, seg_id);
         if fidx < 0 {
-          errs::err_set(pc.err, errs::ERR_E705, fid, ln);
+          errs::err_set(pc.err, errs::ERR_E706, fid, ln);
           return false;
         }
         total_off += pc.tt.fields[bitcast(u32, fidx)].offset;
@@ -1246,7 +1288,9 @@ code @at ? @align 4 {
     let sub_buf: [u8; 64];
     let ts: TokStream;
     let prev_sizeof: bool = pc.saw_sizeof;
+    let prev_if: bool = pc.in_if_cond;
     pc.saw_sizeof = false;
+    pc.in_if_cond = false;
 
     let ok: bool = false;
     let lo: u32 = 0;
@@ -1260,6 +1304,7 @@ code @at ? @align 4 {
       sym.flags |= CFLAG_DEP_SIZEOF;
     }
     pc.saw_sizeof = prev_sizeof;
+    pc.in_if_cond = prev_if;
     sym.flags = (sym.flags & (~CFLAG_EVAL_ACTIVE)) | CFLAG_PURE_DONE;
     if ok {
       sym.flags |= CFLAG_IS_PURE;
@@ -1278,13 +1323,13 @@ code @at ? @align 4 {
     let sym: *PlusSym = &pc.syms[sym_idx];
     if sym.flags == 2 {
       if sym.a == types::TY_VOID && !allow_void {
-        errs::err_set(pc.err, errs::ERR_E703, sym.span.log_file, sym.span.line);
+        errs::err_set(pc.err, errs::ERR_E712, zext(u32, sym.span.log_file), sym.span.line);
         return types::TY_NONE;
       }
       return sym.a;
     }
     if sym.flags == 1 {
-      errs::err_set(pc.err, errs::ERR_E704, sym.span.log_file, sym.span.line);
+      errs::err_set(pc.err, errs::ERR_E705, zext(u32, sym.span.log_file), sym.span.line);
       return types::TY_NONE;
     }
     sym.flags = 1;
@@ -1299,69 +1344,72 @@ code @at ? @align 4 {
     sym.a = ty;
     sym.flags = 2;
     if ty == types::TY_VOID && !allow_void {
-      errs::err_set(pc.err, errs::ERR_E703, sym.span.log_file, sym.span.line);
+      errs::err_set(pc.err, errs::ERR_E712, zext(u32, sym.span.log_file), sym.span.line);
       return types::TY_NONE;
     }
     return ty;
   }
 
+  @fn _parse_struct_fields(pc: *PlusComp, sym_idx: u32) -> bool {
+    let sym: *PlusSym = &pc.syms[sym_idx];
+    if sym.flags != 0 { return true; }
+    let sty: u32 = sym.a;
+    sym.flags = 1;
+    let sub_buf: [u8; 128];
+    let ts: TokStream;
+    if !_ts_open(pc, &ts, &sym.span, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
+      return false;
+    }
+    types::ty_struct_begin_fields(&pc.tt, sty);
+    loop {
+      _ts_skip_seps(&ts);
+      let k: u32 = _ts_peek(&ts);
+      if k == lexer::TOK_RBRACE || k == lexer::TOK_EOF { break; }
+      if k != lexer::TOK_IDENT {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        _ts_close(pc, &ts);
+        return false;
+      }
+      let fname_id: u32 = ts.cur.val_lo;
+      let ffid: u32 = ts.cur.file_id;
+      let fln: u32 = ts.cur.line;
+      _ts_consume(&ts);
+      if _ts_peek(&ts) != lexer::TOK_COLON {
+        errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
+        _ts_close(pc, &ts);
+        return false;
+      }
+      _ts_consume(&ts);
+      let fty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, false);
+      if fty == types::TY_NONE {
+        _ts_close(pc, &ts);
+        return false;
+      }
+      let fidx: i32 = types::ty_struct_add_field(&pc.tt, sty, fname_id, fty, pc.err, ffid, fln);
+      if fidx < 0 {
+        _ts_close(pc, &ts);
+        return false;
+      }
+      if _ts_peek(&ts) == lexer::TOK_EQ {
+        _ts_consume(&ts);
+        let def_sp: SrcSpan;
+        _ts_cur_span(&ts, &def_sp);
+        types::ty_field_set_default(&pc.tt, bitcast(u32, fidx), zext(u32, def_sp.phys_file & SPAN_FILE_MASK), def_sp.byte_off, def_sp.line);
+        _ts_skip_expr_until(&ts, lexer::TOK_COMMA, lexer::TOK_NEWLINE);
+      }
+      if _ts_peek(&ts) == lexer::TOK_COMMA {
+        _ts_consume(&ts);
+      }
+    }
+    _ts_close(pc, &ts);
+    return true;
+  }
+
   @fn _resolve_struct_sym(pc: *PlusComp, sym_idx: u32) -> bool {
     let sym: *PlusSym = &pc.syms[sym_idx];
     if sym.flags == 2 { return true; }
-    let sty: u32 = sym.a;
-
-    if sym.flags == 0 {
-      sym.flags = 1;
-      let sub_buf: [u8; 128];
-      let ts: TokStream;
-      if !_ts_open(pc, &ts, &sym.span, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
-        return false;
-      }
-      types::ty_struct_begin_fields(&pc.tt, sty);
-      loop {
-        _ts_skip_seps(&ts);
-        let k: u32 = _ts_peek(&ts);
-        if k == lexer::TOK_RBRACE || k == lexer::TOK_EOF { break; }
-        if k != lexer::TOK_IDENT {
-          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
-          _ts_close(pc, &ts);
-          return false;
-        }
-        let fname_id: u32 = ts.cur.val_lo;
-        let ffid: u32 = ts.cur.file_id;
-        let fln: u32 = ts.cur.line;
-        _ts_consume(&ts);
-        if _ts_peek(&ts) != lexer::TOK_COLON {
-          errs::err_set(pc.err, errs::ERR_E200, ts.cur.file_id, ts.cur.line);
-          _ts_close(pc, &ts);
-          return false;
-        }
-        _ts_consume(&ts);
-        let fty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, false);
-        if fty == types::TY_NONE {
-          _ts_close(pc, &ts);
-          return false;
-        }
-        let fidx: i32 = types::ty_struct_add_field(&pc.tt, sty, fname_id, fty, pc.err, ffid, fln);
-        if fidx < 0 {
-          _ts_close(pc, &ts);
-          return false;
-        }
-        if _ts_peek(&ts) == lexer::TOK_EQ {
-          _ts_consume(&ts);
-          let def_sp: SrcSpan;
-          _ts_cur_span(&ts, &def_sp);
-          types::ty_field_set_default(&pc.tt, bitcast(u32, fidx), def_sp.phys_file, def_sp.byte_off, def_sp.line);
-          _ts_skip_expr_until(&ts, lexer::TOK_COMMA, lexer::TOK_NEWLINE);
-        }
-        if _ts_peek(&ts) == lexer::TOK_COMMA {
-          _ts_consume(&ts);
-        }
-      }
-      _ts_close(pc, &ts);
-    }
-
-    if !types::ty_struct_finalize(&pc.tt, sty, pc.err, sym.span.log_file, sym.span.line) {
+    if !_parse_struct_fields(pc, sym_idx) { return false; }
+    if !types::ty_struct_finalize(&pc.tt, sym.a, pc.err, zext(u32, sym.span.log_file), sym.span.line) {
       return false;
     }
     sym.flags = 2;
@@ -1376,7 +1424,10 @@ code @at ? @align 4 {
     if !_ts_open(pc, &ts, &sym.span, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
       return types::TY_NONE;
     }
+    let prev_st: u32 = pc.cur_static_sym;
+    pc.cur_static_sym = sym_idx;
     let ty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, true);
+    pc.cur_static_sym = prev_st;
     _ts_close(pc, &ts);
     if ty == types::TY_NONE { return types::TY_NONE; }
     sym.a = ty;
@@ -1899,10 +1950,10 @@ code @at ? @align 4 {
     let is_wild: bool = false;
     if _ts_peek(ts) == lexer::TOK_COLONCOLON {
       _ts_consume(ts);
-      if _ts_peek(ts) == lexer::TOK_STAR {
-        _ts_consume(ts);
-        is_wild = true;
-      }
+    }
+    if _ts_peek(ts) == lexer::TOK_STAR {
+      _ts_consume(ts);
+      is_wild = true;
     }
     if pcnt == 0 || pc.use_count >= MAX_USES || pc.part_count + pcnt > MAX_PARTS {
       errs::err_set(pc.err, errs::ERR_E200, fid, ln);
@@ -2038,6 +2089,10 @@ code @at ? @align 4 {
     if ok {
       let si: u32 = sym_before;
       while si < pc.sym_count {
+        let sk: u32 = pc.syms[si].kind;
+        if sk == PSYM_TYPE || sk == PSYM_STRUCT || sk == PSYM_STATIC || sk == PSYM_FN || sk == PSYM_ASM_FN {
+          sym.flags = 1;
+        }
         if pc.syms[si].kind == PSYM_TYPE {
           if _resolve_type_sym(pc, si, true, false) == types::TY_NONE { ok = false; break; }
         } else if pc.syms[si].kind == PSYM_STRUCT {
@@ -2075,11 +2130,10 @@ code @at ? @align 4 {
     }
 
     let sp: SrcSpan = SrcSpan {
-      phys_file: fid,
       byte_off:  0,
       line:      1,
-      log_file:  fid,
-      pinned:    false,
+      phys_file: trunc(u16, fid) & SPAN_FILE_MASK,
+      log_file:  trunc(u16, fid),
     };
     pc.scopes[root_sc].body_span = sp;
 
@@ -2091,6 +2145,11 @@ code @at ? @align 4 {
     let ok: bool = _index_block(pc, &ts, root_sc, mid, true);
     _ts_close(pc, &ts);
     if !ok { return -1; }
+    // Record DFS post-order (dependencies emitted before importers)
+    if pc.emit_count < MAX_MODS {
+      pc.emit_order[pc.emit_count] = mid;
+      pc.emit_count += 1;
+    }
     return bitcast(i32, mid);
   }
 
@@ -2155,6 +2214,16 @@ code @at ? @align 4 {
   @fn _resolve_all_decls(pc: *PlusComp) -> bool {
     if !_resolve_uses(pc) { return false; }
 
+    // Pass 1: parse all `@struct` fields before any layout finalization so
+    // mutually recursive structs see populated fields and report `E705`.
+    let j: u32 = 0;
+    while j < pc.sym_count {
+      if pc.syms[j].kind == PSYM_STRUCT {
+        if !_parse_struct_fields(pc, j) { return false; }
+      }
+      j += 1;
+    }
+
     let i: u32 = 0;
     while i < pc.sym_count {
       let k: u32 = pc.syms[i].kind;
@@ -2177,14 +2246,14 @@ code @at ? @align 4 {
           _ts_close(pc, &ts);
           if cty == types::TY_NONE { return false; }
           if !types::ty_is_int(cty) && cty != types::TY_BOOL {
-            errs::err_set(pc.err, errs::ERR_E710, pc.syms[i].span.log_file, pc.syms[i].span.line);
+            errs::err_set(pc.err, errs::ERR_E710, zext(u32, pc.syms[i].span.log_file), pc.syms[i].span.line);
             return false;
           }
           pc.syms[i].a = cty;
           _eval_const_sym(pc, i);
           if (pc.syms[i].flags & CFLAG_IS_PURE) != 0 && types::ty_is_int(cty) {
             if !types::ty_int_fits(cty, pc.syms[i].val_lo, pc.syms[i].val_hi) {
-              errs::err_set(pc.err, errs::ERR_E710, pc.syms[i].span.log_file, pc.syms[i].span.line);
+              errs::err_set(pc.err, errs::ERR_E710, zext(u32, pc.syms[i].span.log_file), pc.syms[i].span.line);
               return false;
             }
           }
@@ -2218,7 +2287,7 @@ code @at ? @align 4 {
       let k: u32 = _ts_peek(ts);
       if k == lexer::TOK_EOF || k == lexer::TOK_ERROR { break; }
       if pdepth == 0 && bdepth == 0 && cdepth == 0 {
-        if k == stop1 || k == stop2 || k == lexer::TOK_RBRACE || k == lexer::TOK_RPAREN {
+        if k == stop1 || k == stop2 || k == lexer::TOK_RBRACE || k == lexer::TOK_RPAREN || k == lexer::TOK_RBRACKET {
           break;
         }
       }
@@ -2366,6 +2435,10 @@ code @at ? @align 4 {
           bufio::puts(w, "@u32 0\n");
         }
         return true;
+      }
+      if _ts_peek(init_ts) == lexer::TOK_STR {
+        errs::err_set(pc.err, errs::ERR_E709, fid, ln);
+        return false;
       }
       if kind == types::TK_PRIM {
         if ty == types::TY_U8 || ty == types::TY_BOOL { bufio::puts(w, "@u8 "); }
@@ -2536,11 +2609,10 @@ code @at ? @align 4 {
           if !ok { return false; }
         } else if rf.has_default {
           let def_sp: SrcSpan = SrcSpan {
-            phys_file: rf.def_file,
             byte_off:  rf.def_off,
             line:      rf.def_line,
-            log_file:  rf.def_file,
-            pinned:    false,
+            phys_file: trunc(u16, rf.def_file) & SPAN_FILE_MASK,
+            log_file:  trunc(u16, rf.def_file),
           };
           let sub_buf: [u8; 64];
           let sub_ts: TokStream;
@@ -2574,7 +2646,7 @@ code @at ? @align 4 {
     let sym: *PlusSym = &pc.syms[sym_idx];
     let ty: u32 = sym.a;
     let al: u32 = types::ty_align(&pc.tt, ty);
-    _emit_line_tag(pc, w, indent, sym.span.log_file, sym.span.line, true);
+    _emit_line_tag(pc, w, indent, zext(u32, sym.span.log_file), sym.span.line, true);
     if al > 1 {
       _emit_indent(w, indent);
       bufio::puts(w, "@align ");
@@ -2590,16 +2662,28 @@ code @at ? @align 4 {
       if !_ts_open(pc, &sub_ts, &sym.span2, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
         return false;
       }
-      let ok: bool = _emit_typed_data(pc, ty, &sub_ts, sym.scope_id, indent, w, sym.span.log_file, sym.span.line);
+      let ok: bool = _emit_typed_data(pc, ty, &sub_ts, sym.scope_id, indent, w, zext(u32, sym.span.log_file), sym.span.line);
       _ts_close(pc, &sub_ts);
       return ok;
     }
-    return _emit_typed_data(pc, ty, null, sym.scope_id, indent, w, sym.span.log_file, sym.span.line);
+    return _emit_typed_data(pc, ty, null, sym.scope_id, indent, w, zext(u32, sym.span.log_file), sym.span.line);
   }
 
   @fn _emit_core_dir(pc: *PlusComp, ts: *TokStream, did: u32, scope_id: u32, indent: u32, w: *bufio::BufWriter, fid: u32, ln: u32) -> bool {
-    if did == lexer::DIR_TYPE || did == lexer::DIR_OUTPUT || did == lexer::DIR_TMPL {
-      if did == lexer::DIR_TMPL {
+    if did == lexer::DIR_TYPE || did == lexer::DIR_OUTPUT {
+      _ts_skip_stmt_tail(ts);
+      return true;
+    }
+
+    if did == lexer::DIR_TMPL {
+      let nm: u32 = ID_NONE;
+      if _ts_peek(ts) == lexer::TOK_IDENT {
+        nm = ts.cur.val_lo;
+        _ts_consume(ts);
+      }
+      let sidx: i32 = _find_member_direct(pc, scope_id, nm);
+      let is_plus_tmpl: bool = (sidx >= 0 && pc.syms[bitcast(u32, sidx)].flags != 0);
+      if is_plus_tmpl {
         loop {
           let sk: u32 = _ts_peek(ts);
           if sk == lexer::TOK_LBRACE || sk == lexer::TOK_EOF { break; }
@@ -2609,9 +2693,33 @@ code @at ? @align 4 {
           _ts_consume(ts);
           lexer::lex_skip_balanced_braces(&ts.lex);
         }
-      } else {
-        _ts_skip_stmt_tail(ts);
+        return true;
       }
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, "@tmpl ");
+      if nm != ID_NONE { bufio::puts(w, intern::intern_str(pc.it, nm)); }
+      if _ts_peek(ts) == lexer::TOK_LPAREN {
+        _ts_consume(ts);
+        bufio::putc(w, '(');
+        let first: bool = true;
+        while _ts_peek(ts) != lexer::TOK_RPAREN && _ts_peek(ts) != lexer::TOK_EOF {
+          if _ts_peek(ts) == lexer::TOK_IDENT {
+            if !first { bufio::puts(w, ", "); }
+            bufio::puts(w, intern::intern_str(pc.it, ts.cur.val_lo));
+            first = false;
+          }
+          _ts_consume(ts);
+        }
+        if _ts_peek(ts) == lexer::TOK_RPAREN { _ts_consume(ts); }
+        bufio::putc(w, ')');
+      }
+      _ts_skip_nl(ts);
+      if _ts_peek(ts) == lexer::TOK_LBRACE { _ts_consume(ts); }
+      bufio::puts(w, " {\n");
+      if !_emit_block_stream(pc, ts, scope_id, indent + 1, w, false) { return false; }
+      _emit_indent(w, indent);
+      bufio::puts(w, "}\n");
       return true;
     }
 
@@ -2722,8 +2830,8 @@ code @at ? @align 4 {
       let is_wild: bool = false;
       if _ts_peek(ts) == lexer::TOK_COLONCOLON {
         _ts_consume(ts);
-        if _ts_peek(ts) == lexer::TOK_STAR { _ts_consume(ts); is_wild = true; }
       }
+      if _ts_peek(ts) == lexer::TOK_STAR { _ts_consume(ts); is_wild = true; }
       let tgt: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
       if !is_wild && tgt >= 0 {
         let tk: u32 = pc.syms[bitcast(u32, tgt)].kind;
@@ -2788,8 +2896,34 @@ code @at ? @align 4 {
     }
 
     if did == lexer::DIR_INST {
-      // Skip pure-type/struct @inst (already expanded during indexing)
-      _ts_skip_stmt_tail(ts);
+      // Skip pure-type/struct @inst (already expanded during indexing);
+      // pass Core @inst through to `.core.mw`.
+      let rooted: bool = false;
+      let parts: [u32; 8];
+      let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
+      let tgt: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
+      if tgt >= 0 && pc.syms[bitcast(u32, tgt)].kind == PSYM_TMPL && pc.syms[bitcast(u32, tgt)].flags != 0 {
+        _ts_skip_stmt_tail(ts);
+        return true;
+      }
+      _emit_line_tag(pc, w, indent, fid, ln, false);
+      _emit_indent(w, indent);
+      bufio::puts(w, "@inst ");
+      if tgt >= 0 && pc.multi {
+        plus_emit_sym_core_path(pc, bitcast(u32, tgt), w);
+      } else {
+        if rooted { bufio::puts(w, "::"); }
+        let pi: u32 = 0;
+        while pi < pcnt {
+          if pi > 0 { bufio::puts(w, "::"); }
+          bufio::puts(w, intern::intern_str(pc.it, parts[pi]));
+          pi += 1;
+        }
+      }
+      if _ts_peek(ts) == lexer::TOK_LPAREN {
+        if !_emit_lowered_expr(pc, ts, scope_id, w, lexer::TOK_NEWLINE, lexer::TOK_SEMI) { return false; }
+      }
+      bufio::putc(w, '\n');
       return true;
     }
 
@@ -2800,7 +2934,10 @@ code @at ? @align 4 {
       _emit_line_tag(pc, w, indent, fid, ln, false);
       _emit_indent(w, indent);
       bufio::puts(w, "@norvc {\n");
-      if !_emit_block_stream(pc, ts, scope_id, indent + 1, w, false) { return false; }
+      pc.norvc_depth += 1;
+      let ok: bool = _emit_block_stream(pc, ts, scope_id, indent + 1, w, false);
+      pc.norvc_depth -= 1;
+      if !ok { return false; }
       _emit_indent(w, indent);
       bufio::puts(w, "}\n");
       return true;
@@ -3058,14 +3195,15 @@ code @at ? @align 4 {
 
     if pc.multi {
       bufio::puts(out_w, "__mods {\n");
-      let mi: u32 = 0;
-      while mi < pc.mod_count {
+      let ei: u32 = 0;
+      while ei < pc.emit_count {
+        let mi: u32 = pc.emit_order[ei];
         bufio::puts(out_w, "  m");
         _emit_u32_dec(out_w, pc.mods[mi].mod_index);
         bufio::puts(out_w, " {\n");
         if !_emit_scope_body(pc, pc.mods[mi].root_scope, 2, out_w) { return false; }
         bufio::puts(out_w, "  }\n");
-        mi += 1;
+        ei += 1;
       }
       bufio::puts(out_w, "}\n");
     } else {
@@ -3080,7 +3218,7 @@ code @at ? @align 4 {
       bufio::puts(out_w, "@output ");
       let raw_out: *u8 = intern::intern_str(pc.it, o.outfile_id);
       let cls: u32 = paths::mw_classify_path(raw_out);
-      if cls == paths::MW_PATH_LOCAL || cls == paths::MW_PATH_ROOT {
+      if cls == paths::MW_PATH_LOCAL || cls == paths::MW_PATH_ROOT || cls == paths::MW_PATH_BARE {
         let entry_fp: *u8 = intern::intern_str(pc.it, pc.mods[pc.entry_mod].file_id);
         let entry_dir: [u8; path::PATH_BUF_SIZE];
         if path::path_parent(entry_fp, entry_dir, path::PATH_BUF_SIZE) < 0 {

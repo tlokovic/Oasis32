@@ -209,29 +209,29 @@ code @at ? @align 4 {
     th::assert_eq_u32(zext(u32, types::ty_struct_finalize(&tt, node, &err, 0, 1)), 1, "node_fin");
     th::assert_eq_u32(types::ty_size(&tt, node), 8, "node_sz");
 
-    // Duplicate field -> E702
+    // Duplicate field -> E706
     errs::err_clear(&err);
     let dup: u32 = types::ty_struct_new(&tt, 4);
     types::ty_struct_begin_fields(&tt, dup);
     types::ty_struct_add_field(&tt, dup, 30, types::TY_U8, &err, 0, 1);
     let rc_dup: i32 = types::ty_struct_add_field(&tt, dup, 30, types::TY_U32, &err, 0, 2);
     th::assert_eq_u32(zext(u32, rc_dup < 0), 1, "dup_fail");
-    th::assert_eq_u32(err.code, errs::ERR_E702, "dup_e702");
+    th::assert_eq_u32(err.code, errs::ERR_E706, "dup_e706");
 
-    // Empty struct -> E703
+    // Empty struct -> E704
     errs::err_clear(&err);
     let emp: u32 = types::ty_struct_new(&tt, 5);
     th::assert_eq_u32(zext(u32, types::ty_struct_finalize(&tt, emp, &err, 0, 1)), 0, "emp_fail");
-    th::assert_eq_u32(err.code, errs::ERR_E703, "emp_e703");
+    th::assert_eq_u32(err.code, errs::ERR_E704, "emp_e704");
 
-    // Array-embedded cyclic struct -> E704
+    // Array-embedded cyclic struct -> E705
     errs::err_clear(&err);
     let cyc: u32 = types::ty_struct_new(&tt, 6);
     let cyc_arr: u32 = types::ty_make_array(&tt, cyc, 2);
     types::ty_struct_begin_fields(&tt, cyc);
     types::ty_struct_add_field(&tt, cyc, 40, cyc_arr, &err, 0, 1);
     th::assert_eq_u32(zext(u32, types::ty_struct_finalize(&tt, cyc, &err, 0, 1)), 0, "cyc_fail");
-    th::assert_eq_u32(err.code, errs::ERR_E704, "cyc_e704");
+    th::assert_eq_u32(err.code, errs::ERR_E705, "cyc_e705");
   }
 
   @fn test_types_unit() {

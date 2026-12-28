@@ -3,4 +3,5 @@
 # (built as a subdirectory of Oasis32/CMakeLists.txt).
 
 add_subdirectory(mwa)
+add_subdirectory(mwc)
 add_subdirectory(mwtest)

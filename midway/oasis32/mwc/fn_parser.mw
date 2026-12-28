@@ -141,7 +141,7 @@ code @at ? @align 4 {
     let sty: u32 = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
     if sty == types::TY_NONE { return null; }
     if !types::ty_is_struct(&p.pc.tt, sty) {
-      errs::err_set(p.pc.err, errs::ERR_E705, fid, ln);
+      errs::err_set(p.pc.err, errs::ERR_E710, fid, ln);
       return null;
     }
     if !_expect(p, lexer::TOK_COMMA) { return null; }
@@ -150,7 +150,7 @@ code @at ? @align 4 {
     let cur_ty: u32 = sty;
     loop {
       if !types::ty_is_struct(&p.pc.tt, cur_ty) {
-        errs::err_set(p.pc.err, errs::ERR_E705, fid, ln);
+        errs::err_set(p.pc.err, errs::ERR_E710, fid, ln);
         return null;
       }
       if _peek(p) != lexer::TOK_IDENT {
@@ -161,7 +161,7 @@ code @at ? @align 4 {
       _consume(p);
       let fidx: i32 = types::ty_struct_find_field(&p.pc.tt, cur_ty, fnm);
       if fidx < 0 {
-        errs::err_set(p.pc.err, errs::ERR_E705, fid, ln);
+        errs::err_set(p.pc.err, errs::ERR_E706, fid, ln);
         return null;
       }
       total_off += p.pc.tt.fields[bitcast(u32, fidx)].offset;
@@ -316,7 +316,10 @@ code @at ? @align 4 {
         if _cstr_eq(s, "sizeof")     { return _parse_sizeof_or_alignof(p, 0, fid, ln); }
         if _cstr_eq(s, "alignof")    { return _parse_sizeof_or_alignof(p, 1, fid, ln); }
         if _cstr_eq(s, "offsetof")   { return _parse_offsetof(p, fid, ln); }
-        if _cstr_eq(s, "new")        { return _parse_new_expr(p, fid, ln); }
+        if _cstr_eq(s, "new") {
+          errs::err_set(p.pc.err, errs::ERR_E200, fid, ln);
+          return null;
+        }
       }
     }
 
@@ -327,6 +330,37 @@ code @at ? @align 4 {
       if pcnt == 0 {
         errs::err_set(p.pc.err, errs::ERR_E200, fid, ln);
         return null;
+      }
+      // Check for `<scope_path>::new(T [, count])`
+      if pcnt >= 2 && _peek(p) == lexer::TOK_LPAREN {
+        let last_s: *u8 = intern::intern_str(p.pc.it, parts[pcnt - 1]);
+        if last_s != null && _cstr_eq(last_s, "new") {
+          _consume(p); // `(`
+          let ty: u32 = pout::_parse_type_expr(p.pc, p.ts, p.scope_id, false, true);
+          if ty == types::TY_NONE { return null; }
+          if types::ty_is_array(&p.pc.tt, ty) {
+            errs::err_set(p.pc.err, errs::ERR_E702, fid, ln);
+            return null;
+          }
+          let cnt_expr: *ast::ExprNode = null;
+          if _peek(p) == lexer::TOK_COMMA {
+            _consume(p);
+            let prev_sl: bool = p.allow_sl;
+            p.allow_sl = true;
+            cnt_expr = _parse_expr(p);
+            p.allow_sl = prev_sl;
+            if cnt_expr == null { return null; }
+          }
+          if !_expect(p, lexer::TOK_RPAREN) { return null; }
+          let ne: *ast::ExprNode = ast::ast_new_expr(p.fn_ar, ast::EX_NEW, fid, ln);
+          if ne == null { return null; }
+          ne.ty = ty;
+          ne.a = cnt_expr;
+          ne.val_hi = zext(u32, rooted);
+          ne.parts = ast::ast_copy_parts(p.fn_ar, parts, pcnt - 1);
+          ne.part_count = pcnt - 1;
+          return ne;
+        }
       }
       // Check for struct literal `Path { ... }` when allowed
       if p.allow_sl && _peek(p) == lexer::TOK_LBRACE {
@@ -494,7 +528,7 @@ code @at ? @align 4 {
     let fid: u32 = p.ts.cur.file_id;
     let ln: u32 = p.ts.cur.line;
     _consume(p); // `let`
-    if _peek(p) != lexer::TOK_IDENT {
+    if _peek(p) != lexer::TOK_IDENT || _is_kw(p, "new") {
       errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
       return null;
     }
@@ -524,7 +558,7 @@ code @at ? @align 4 {
     let fid: u32 = p.ts.cur.file_id;
     let ln: u32 = p.ts.cur.line;
     _consume(p);
-    if _peek(p) != lexer::TOK_IDENT {
+    if _peek(p) != lexer::TOK_IDENT || _is_kw(p, "new") {
       errs::err_set(p.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
       return null;
     }

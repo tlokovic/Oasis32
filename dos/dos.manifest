@@ -42,6 +42,7 @@ FILE /dos/bin/ls.oex         //build/dos/tools/ls/ls.oex
 FILE /dos/bin/mkdir.oex      //build/dos/tools/mkdir/mkdir.oex
 FILE /dos/bin/mv.oex         //build/dos/tools/mv/mv.oex
 FILE /dos/bin/mwa.oex        //build/midway/oasis32/mwa/mwa.oex
+FILE /dos/bin/mwc.oex        //build/midway/oasis32/mwc/mwc.oex
 FILE /dos/bin/pack.oex       //build/dos/tools/pack/pack.oex
 FILE /dos/bin/rm.oex         //build/dos/tools/rm/rm.oex
 FILE /dos/bin/rmdir.oex      //build/dos/tools/rmdir/rmdir.oex

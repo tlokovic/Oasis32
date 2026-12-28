@@ -61,6 +61,7 @@ set(_DOS_INSTALL_DEPENDS
     mkdir-oex
     mv-oex
     mwa-oex
+    mwc-oex
     pack-oex
     rm-oex
     rmdir-oex

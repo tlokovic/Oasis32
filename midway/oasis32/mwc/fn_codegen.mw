@@ -128,7 +128,7 @@ code @at ? @align 4 {
   }
 
   @fn _em_li(cg: *FnCg, reg: *u8, val: i32) {
-    if val >= -32 && val <= 31 {
+    if cg.pc.norvc_depth == 0 && val >= -32 && val <= 31 {
       bufio::puts(cg.w, "  c.li ");
     } else {
       bufio::puts(cg.w, "  li ");
@@ -140,11 +140,33 @@ code @at ? @align 4 {
   }
 
   @fn _em_mv(cg: *FnCg, dst: *u8, src: *u8) {
-    bufio::puts(cg.w, "  c.mv ");
+    if cg.pc.norvc_depth == 0 {
+      bufio::puts(cg.w, "  c.mv ");
+    } else {
+      bufio::puts(cg.w, "  mv ");
+    }
     bufio::puts(cg.w, dst);
     bufio::puts(cg.w, ", ");
     bufio::puts(cg.w, src);
     bufio::putc(cg.w, '\n');
+  }
+
+  @fn _em_add_rr(cg: *FnCg, dst: *u8, src: *u8) {
+    if cg.pc.norvc_depth == 0 {
+      bufio::puts(cg.w, "  c.add ");
+      bufio::puts(cg.w, dst);
+      bufio::puts(cg.w, ", ");
+      bufio::puts(cg.w, src);
+      bufio::putc(cg.w, '\n');
+    } else {
+      bufio::puts(cg.w, "  add ");
+      bufio::puts(cg.w, dst);
+      bufio::puts(cg.w, ", ");
+      bufio::puts(cg.w, dst);
+      bufio::puts(cg.w, ", ");
+      bufio::puts(cg.w, src);
+      bufio::putc(cg.w, '\n');
+    }
   }
 
   @fn _em_addi(cg: *FnCg, dst: *u8, src: *u8, imm: i32) {
@@ -264,9 +286,11 @@ code @at ? @align 4 {
     _em_def_lbl(cg, l_loop);
     bufio::puts(cg.w, "  lbu t3, 0(t1)\n");
     bufio::puts(cg.w, "  sb t3, 0(t0)\n");
-    bufio::puts(cg.w, "  c.addi t1, 1\n");
-    bufio::puts(cg.w, "  c.addi t0, 1\n");
-    bufio::puts(cg.w, "  c.addi t2, -1\n");
+    if cg.pc.norvc_depth == 0 {
+      bufio::puts(cg.w, "  c.addi t1, 1\n  c.addi t0, 1\n  c.addi t2, -1\n");
+    } else {
+      bufio::puts(cg.w, "  addi t1, t1, 1\n  addi t0, t0, 1\n  addi t2, t2, -1\n");
+    }
     bufio::puts(cg.w, "  bnez t2, ");
     _em_lbl(cg.w, l_loop);
     bufio::putc(cg.w, '\n');
@@ -279,8 +303,11 @@ code @at ? @align 4 {
     _em_li(cg, "t2", bitcast(i32, nbytes));
     _em_def_lbl(cg, l_loop);
     bufio::puts(cg.w, "  sb zero, 0(t0)\n");
-    bufio::puts(cg.w, "  c.addi t0, 1\n");
-    bufio::puts(cg.w, "  c.addi t2, -1\n");
+    if cg.pc.norvc_depth == 0 {
+      bufio::puts(cg.w, "  c.addi t0, 1\n  c.addi t2, -1\n");
+    } else {
+      bufio::puts(cg.w, "  addi t0, t0, 1\n  addi t2, t2, -1\n");
+    }
     bufio::puts(cg.w, "  bnez t2, ");
     _em_lbl(cg.w, l_loop);
     bufio::putc(cg.w, '\n');
@@ -400,7 +427,11 @@ code @at ? @align 4 {
         }
       }
     }
-    errs::err_set(cg.pc.err, errs::ERR_E701, e.file_id, e.line);
+    if e.a != null && e.a.kind != ast::EX_PATH {
+      errs::err_set(cg.pc.err, errs::ERR_E710, e.file_id, e.line);
+    } else {
+      errs::err_set(cg.pc.err, errs::ERR_E701, e.file_id, e.line);
+    }
     return types::TY_NONE;
   }
 
@@ -501,11 +532,25 @@ code @at ? @align 4 {
             bufio::putc(cg.w, '\n');
             return loc.ty;
           }
-          errs::err_set(cg.pc.err, errs::ERR_E806, e.file_id, e.line);
+          errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
           return types::TY_NONE;
         }
       }
       let sidx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count);
+      if sidx < 0 && e.part_count >= 2 {
+        let last_s: *u8 = intern::intern_str(cg.pc.it, e.parts[e.part_count - 1]);
+        if last_s != null && pout::_is_reserved_member(last_s) {
+          let pfx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count - 1);
+          if pfx >= 0 && cg.pc.syms[bitcast(u32, pfx)].kind == pout::PSYM_SCOPE {
+            bufio::puts(cg.w, "  li a0, ");
+            pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, pfx), cg.w);
+            bufio::puts(cg.w, "::");
+            bufio::puts(cg.w, last_s);
+            bufio::putc(cg.w, '\n');
+            return types::TY_U32;
+          }
+        }
+      }
       if sidx < 0 {
         errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
         return types::TY_NONE;
@@ -523,7 +568,7 @@ code @at ? @align 4 {
         bufio::putc(cg.w, '\n');
         return types::TY_VOID;
       }
-      errs::err_set(cg.pc.err, errs::ERR_E806, e.file_id, e.line);
+      errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
       return types::TY_NONE;
     }
 
@@ -561,7 +606,7 @@ code @at ? @align 4 {
       if ity == types::TY_NONE { _free_temp(cg, tmp); return types::TY_NONE; }
       if !types::ty_is_int(ity) {
         _free_temp(cg, tmp);
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.b.file_id, e.b.line);
+        errs::err_set(cg.pc.err, errs::ERR_E702, e.b.file_id, e.b.line);
         return types::TY_NONE;
       }
       let esz: u32 = types::ty_size(&cg.pc.tt, elem_ty);
@@ -570,7 +615,7 @@ code @at ? @align 4 {
       }
       _em_load_fp(cg, "t0", tmp, types::TY_U32);
       _free_temp(cg, tmp);
-      bufio::puts(cg.w, "  c.add a0, t0\n");
+      _em_add_rr(cg, "a0", "t0");
       return elem_ty;
     }
 
@@ -586,12 +631,12 @@ code @at ? @align 4 {
         if sty == types::TY_NONE { return types::TY_NONE; }
       }
       if !types::ty_is_struct(&cg.pc.tt, sty) {
-        errs::err_set(cg.pc.err, errs::ERR_E705, e.file_id, e.line);
+        errs::err_set(cg.pc.err, errs::ERR_E706, e.file_id, e.line);
         return types::TY_NONE;
       }
       let fidx: i32 = types::ty_struct_find_field(&cg.pc.tt, sty, e.val_lo);
       if fidx < 0 {
-        errs::err_set(cg.pc.err, errs::ERR_E705, e.file_id, e.line);
+        errs::err_set(cg.pc.err, errs::ERR_E706, e.file_id, e.line);
         return types::TY_NONE;
       }
       let rf: *types::StructField = &cg.pc.tt.fields[bitcast(u32, fidx)];
@@ -601,7 +646,7 @@ code @at ? @align 4 {
       return rf.ty;
     }
 
-    errs::err_set(cg.pc.err, errs::ERR_E806, e.file_id, e.line);
+    errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
     return types::TY_NONE;
   }
 
@@ -762,11 +807,10 @@ code @at ? @align 4 {
       } else if rf.has_default {
         // Evaluate default expression from `@struct` definition
         let def_sp: pout::SrcSpan = pout::SrcSpan {
-          phys_file: rf.def_file,
           byte_off:  rf.def_off,
           line:      rf.def_line,
-          log_file:  rf.def_file,
-          pinned:    false,
+          phys_file: trunc(u16, rf.def_file) & pout::SPAN_FILE_MASK,
+          log_file:  trunc(u16, rf.def_file),
         };
         let dlo: u32 = 0; let dhi: u32 = 0;
         let dbuf: [u8; 64];
@@ -826,7 +870,7 @@ code @at ? @align 4 {
       fty = _gen_expr(cg, e.a, types::TY_NONE);
       if fty == types::TY_NONE { return types::TY_NONE; }
       if !types::ty_is_fn(&cg.pc.tt, fty) {
-        errs::err_set(cg.pc.err, errs::ERR_E802, e.file_id, e.line);
+        errs::err_set(cg.pc.err, errs::ERR_E812, e.file_id, e.line);
         return types::TY_NONE;
       }
       fn_tmp = _alloc_temp(cg);
@@ -912,7 +956,7 @@ code @at ? @align 4 {
     }
     if cop == ast::CONV_ZEXT {
       if (!types::ty_is_unsigned(src_ty) && src_ty != types::TY_BOOL) || !types::ty_is_int(dst) ||
-         types::ty_size(&cg.pc.tt, dst) < types::ty_size(&cg.pc.tt, src_ty) {
+         (src_ty != types::TY_BOOL && types::ty_size(&cg.pc.tt, dst) <= types::ty_size(&cg.pc.tt, src_ty)) {
         errs::err_set(cg.pc.err, errs::ERR_E810, e.file_id, e.line);
         return types::TY_NONE;
       }
@@ -920,7 +964,7 @@ code @at ? @align 4 {
     }
     if cop == ast::CONV_SEXT {
       if !types::ty_is_signed(src_ty) || !types::ty_is_signed(dst) ||
-         types::ty_size(&cg.pc.tt, dst) < types::ty_size(&cg.pc.tt, src_ty) {
+         types::ty_size(&cg.pc.tt, dst) <= types::ty_size(&cg.pc.tt, src_ty) {
         errs::err_set(cg.pc.err, errs::ERR_E810, e.file_id, e.line);
         return types::TY_NONE;
       }
@@ -928,7 +972,7 @@ code @at ? @align 4 {
     }
     if cop == ast::CONV_TRUNC {
       if !types::ty_is_int(src_ty) || !types::ty_is_int(dst) ||
-         types::ty_size(&cg.pc.tt, dst) > types::ty_size(&cg.pc.tt, src_ty) {
+         types::ty_size(&cg.pc.tt, dst) >= types::ty_size(&cg.pc.tt, src_ty) {
         errs::err_set(cg.pc.err, errs::ERR_E810, e.file_id, e.line);
         return types::TY_NONE;
       }
@@ -936,7 +980,8 @@ code @at ? @align 4 {
       return dst;
     }
     if cop == ast::CONV_BITCAST {
-      if !types::ty_is_scalar(&cg.pc.tt, src_ty) || !types::ty_is_scalar(&cg.pc.tt, dst) ||
+      if src_ty == types::TY_BOOL || dst == types::TY_BOOL ||
+         !types::ty_is_scalar(&cg.pc.tt, src_ty) || !types::ty_is_scalar(&cg.pc.tt, dst) ||
          types::ty_size(&cg.pc.tt, src_ty) != types::ty_size(&cg.pc.tt, dst) {
         errs::err_set(cg.pc.err, errs::ERR_E810, e.file_id, e.line);
         return types::TY_NONE;
@@ -955,7 +1000,7 @@ code @at ? @align 4 {
       let l_short: u32 = _new_lbl(cg);
       let lt: u32 = _gen_expr(cg, e.a, types::TY_BOOL);
       if lt != types::TY_BOOL {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.a.file_id, e.a.line);
+        errs::err_set(cg.pc.err, errs::ERR_E702, e.a.file_id, e.a.line);
         return types::TY_NONE;
       }
       if op == lexer::TOK_ANDAND {
@@ -967,7 +1012,7 @@ code @at ? @align 4 {
       bufio::putc(cg.w, '\n');
       let rt: u32 = _gen_expr(cg, e.b, types::TY_BOOL);
       if rt != types::TY_BOOL {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.b.file_id, e.b.line);
+        errs::err_set(cg.pc.err, errs::ERR_E702, e.b.file_id, e.b.line);
         return types::TY_NONE;
       }
       _em_def_lbl(cg, l_short);
@@ -1005,12 +1050,12 @@ code @at ? @align 4 {
       let inner: u32 = types::ty_ptr_inner(&cg.pc.tt, lt);
       let esz: u32 = types::ty_size(&cg.pc.tt, inner);
       if esz == 0 {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
+        errs::err_set(cg.pc.err, errs::ERR_E808, e.file_id, e.line);
         return types::TY_NONE;
       }
       if op == lexer::TOK_MINUS && types::ty_is_ptr(&cg.pc.tt, rt) {
         if lt != rt {
-          errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
+          errs::err_set(cg.pc.err, errs::ERR_E808, e.file_id, e.line);
           return types::TY_NONE;
         }
         bufio::puts(cg.w, "  sub a0, t0, a0\n");
@@ -1021,11 +1066,11 @@ code @at ? @align 4 {
         return types::TY_I32;
       }
       if !types::ty_is_int(rt) {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
+        errs::err_set(cg.pc.err, errs::ERR_E808, e.file_id, e.line);
         return types::TY_NONE;
       }
       _em_scale_a0(cg, esz);
-      if op == lexer::TOK_PLUS { bufio::puts(cg.w, "  c.add a0, t0\n"); }
+      if op == lexer::TOK_PLUS { _em_add_rr(cg, "a0", "t0"); }
       else { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
       return lt;
     }
@@ -1033,7 +1078,11 @@ code @at ? @align 4 {
     // Comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`)
     if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ {
       if !types::ty_is_ptr_eq_compat(&cg.pc.tt, lt, rt) {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
+        let ec: u32 = errs::ERR_E702;
+        if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) {
+          ec = errs::ERR_E808;
+        }
+        errs::err_set(cg.pc.err, ec, e.file_id, e.line);
         return types::TY_NONE;
       }
       bufio::puts(cg.w, "  sub a0, t0, a0\n");
@@ -1044,7 +1093,11 @@ code @at ? @align 4 {
 
     if op == lexer::TOK_LT || op == lexer::TOK_LE || op == lexer::TOK_GT || op == lexer::TOK_GE {
       if lt != rt || (!types::ty_is_int(lt) && !types::ty_is_ptr(&cg.pc.tt, lt)) {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
+        let ec: u32 = errs::ERR_E702;
+        if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) {
+          ec = errs::ERR_E808;
+        }
+        errs::err_set(cg.pc.err, ec, e.file_id, e.line);
         return types::TY_NONE;
       }
       let slt_op: *u8 = "sltu";
@@ -1064,7 +1117,7 @@ code @at ? @align 4 {
     // Shifts (`<<`, `>>`)
     if op == lexer::TOK_SHL || op == lexer::TOK_SHR {
       if !types::ty_is_int(lt) || !types::ty_is_int(rt) {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
+        errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line);
         return types::TY_NONE;
       }
       if op == lexer::TOK_SHL {
@@ -1080,10 +1133,10 @@ code @at ? @align 4 {
 
     // Integer arithmetic & bitwise (`+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`)
     if lt != rt || !types::ty_is_int(lt) {
-      errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line);
+      errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line);
       return types::TY_NONE;
     }
-    if op == lexer::TOK_PLUS         { bufio::puts(cg.w, "  c.add a0, t0\n"); }
+    if op == lexer::TOK_PLUS         { _em_add_rr(cg, "a0", "t0"); }
     else if op == lexer::TOK_MINUS   { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
     else if op == lexer::TOK_STAR    { bufio::puts(cg.w, "  mul a0, t0, a0\n"); }
     else if op == lexer::TOK_SLASH   {
@@ -1110,7 +1163,7 @@ code @at ? @align 4 {
         else { ty = types::TY_U32; }
       }
       if !types::ty_int_fits(ty, e.val_lo, e.val_hi) {
-        errs::err_set(cg.pc.err, errs::ERR_E710, e.file_id, e.line);
+        errs::err_set(cg.pc.err, errs::ERR_E609, e.file_id, e.line);
         return types::TY_NONE;
       }
       _em_li(cg, "a0", bitcast(i32, e.val_lo));
@@ -1188,6 +1241,20 @@ code @at ? @align 4 {
         }
       }
       let sidx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count);
+      if sidx < 0 && e.part_count >= 2 {
+        let last_s: *u8 = intern::intern_str(cg.pc.it, e.parts[e.part_count - 1]);
+        if last_s != null && pout::_is_reserved_member(last_s) {
+          let pfx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count - 1);
+          if pfx >= 0 && cg.pc.syms[bitcast(u32, pfx)].kind == pout::PSYM_SCOPE {
+            bufio::puts(cg.w, "  li a0, ");
+            pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, pfx), cg.w);
+            bufio::puts(cg.w, "::");
+            bufio::puts(cg.w, last_s);
+            bufio::putc(cg.w, '\n');
+            return types::TY_U32;
+          }
+        }
+      }
       if sidx < 0 {
         errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
         return types::TY_NONE;
@@ -1236,6 +1303,10 @@ code @at ? @align 4 {
       if e.op == ast::UOP_ADDR {
         let ptee: u32 = _gen_addr(cg, e.a);
         if ptee == types::TY_NONE { return types::TY_NONE; }
+        if types::ty_is_array(&cg.pc.tt, ptee) {
+          errs::err_set(cg.pc.err, errs::ERR_E713, e.file_id, e.line);
+          return types::TY_NONE;
+        }
         return types::ty_make_ptr(&cg.pc.tt, ptee);
       }
       if e.op == ast::UOP_DEREF {
@@ -1249,23 +1320,42 @@ code @at ? @align 4 {
         bufio::puts(cg.w, " a0, 0(a0)\n");
         return ptee;
       }
+      // Fold unary `-` directly onto integer literals (handles -128 for i8, -32768 for i16, -2147483648 for i32)
+      if e.op == ast::UOP_NEG && e.a.kind == ast::EX_INT {
+        let ty: u32 = expected;
+        if !types::ty_is_int(ty) { ty = types::TY_I32; }
+        if types::ty_is_unsigned(ty) {
+          errs::err_set(cg.pc.err, errs::ERR_E809, e.file_id, e.line);
+          return types::TY_NONE;
+        }
+        let nlo: u32 = (~e.a.val_lo) + 1;
+        let nhi: u32 = ~e.a.val_hi;
+        if nlo == 0 { nhi += 1; }
+        if !types::ty_int_fits(ty, nlo, nhi) {
+          errs::err_set(cg.pc.err, errs::ERR_E609, e.file_id, e.line);
+          return types::TY_NONE;
+        }
+        _em_li(cg, "a0", bitcast(i32, nlo));
+        return ty;
+      }
       let ot: u32 = _gen_expr(cg, e.a, expected);
       if ot == types::TY_NONE { return types::TY_NONE; }
       if e.op == ast::UOP_PLUS { return ot; }
       if e.op == ast::UOP_NEG {
-        if !types::ty_is_int(ot) { errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line); return types::TY_NONE; }
+        if types::ty_is_unsigned(ot) { errs::err_set(cg.pc.err, errs::ERR_E809, e.file_id, e.line); return types::TY_NONE; }
+        if !types::ty_is_signed(ot) { errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line); return types::TY_NONE; }
         bufio::puts(cg.w, "  neg a0, a0\n");
         _em_mask_narrow(cg, "a0", ot);
         return ot;
       }
       if e.op == ast::UOP_BNOT {
-        if !types::ty_is_int(ot) { errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line); return types::TY_NONE; }
+        if !types::ty_is_int(ot) { errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line); return types::TY_NONE; }
         bufio::puts(cg.w, "  not a0, a0\n");
         _em_mask_narrow(cg, "a0", ot);
         return ot;
       }
       if e.op == ast::UOP_LNOT {
-        if ot != types::TY_BOOL { errs::err_set(cg.pc.err, errs::ERR_E807, e.file_id, e.line); return types::TY_NONE; }
+        if ot != types::TY_BOOL { errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line); return types::TY_NONE; }
         bufio::puts(cg.w, "  seqz a0, a0\n");
         return types::TY_BOOL;
       }
@@ -1285,32 +1375,62 @@ code @at ? @align 4 {
     }
 
     if k == ast::EX_NEW {
-      let aty: u32 = _gen_expr(cg, e.a, types::TY_U32);
-      if aty != types::TY_U32 && !types::ty_is_ptr(&cg.pc.tt, aty) {
-        errs::err_set(cg.pc.err, errs::ERR_E807, e.a.file_id, e.a.line);
+      // `<scope_path>::new(T [, count])` -> `<scope_path>::alloc(sizeof(T) [* count])`
+      let alloc_parts: [u32; 9];
+      let pi: u32 = 0;
+      while pi < e.part_count && pi < 8 {
+        alloc_parts[pi] = e.parts[pi];
+        pi += 1;
+      }
+      alloc_parts[pi] = intern::intern_cstr(cg.pc.it, "alloc");
+      let sidx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, alloc_parts, pi + 1);
+      if sidx < 0 {
+        errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
         return types::TY_NONE;
       }
-      let dst_tmp: i32 = _alloc_temp(cg);
-      _em_store_fp(cg, "a0", dst_tmp, types::TY_U32);
-      if types::ty_is_struct(&cg.pc.tt, e.ty) {
-        if !_gen_struct_init_at(cg, dst_tmp, e.ty, e.b) { _free_temp(cg, dst_tmp); return types::TY_NONE; }
-      } else if e.b != null {
-        let vty: u32 = _gen_expr(cg, e.b, e.ty);
-        if vty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, vty, e.ty) {
-          _free_temp(cg, dst_tmp);
-          errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line);
+      let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
+      if sym.kind != pout::PSYM_FN && sym.kind != pout::PSYM_ASM_FN {
+        errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
+        return types::TY_NONE;
+      }
+      let fty: u32 = sym.a;
+      if types::ty_fn_param_count(&cg.pc.tt, fty) != 1 ||
+         types::ty_fn_param(&cg.pc.tt, fty, 0) != types::TY_U32 {
+        errs::err_set(cg.pc.err, errs::ERR_E802, e.file_id, e.line);
+        return types::TY_NONE;
+      }
+      let rty: u32 = types::ty_fn_ret(&cg.pc.tt, fty);
+      if !types::ty_is_void_ptr(&cg.pc.tt, rty) {
+        errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line);
+        return types::TY_NONE;
+      }
+
+      let esz: u32 = types::ty_size(&cg.pc.tt, e.ty);
+      if e.a == null {
+        _em_li(cg, "a0", bitcast(i32, esz));
+      } else {
+        // Reject negative constant count with E609
+        let clo: u32 = 0; let chi: u32 = 0;
+        if _try_eval_const(cg, e.a, &clo, &chi) {
+          if bitcast(i32, chi) < 0 {
+            errs::err_set(cg.pc.err, errs::ERR_E609, e.a.file_id, e.a.line);
+            return types::TY_NONE;
+          }
+        }
+        let cty: u32 = _gen_expr(cg, e.a, types::TY_U32);
+        if cty == types::TY_NONE { return types::TY_NONE; }
+        if cty != types::TY_U32 {
+          errs::err_set(cg.pc.err, errs::ERR_E802, e.a.file_id, e.a.line);
           return types::TY_NONE;
         }
-        _em_load_fp(cg, "t0", dst_tmp, types::TY_U32);
-        bufio::puts(cg.w, "  ");
-        bufio::puts(cg.w, _store_op(e.ty));
-        bufio::puts(cg.w, " a0, 0(t0)\n");
-      } else {
-        _em_load_fp(cg, "t0", dst_tmp, types::TY_U32);
-        _em_memzero(cg, types::ty_size(&cg.pc.tt, e.ty));
+        if esz > 1 {
+          _em_scale_a0(cg, esz);
+        }
       }
-      _em_load_fp(cg, "a0", dst_tmp, types::TY_U32);
-      _free_temp(cg, dst_tmp);
+
+      bufio::puts(cg.w, "  call ");
+      pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
+      bufio::putc(cg.w, '\n');
       return types::ty_make_ptr(&cg.pc.tt, e.ty);
     }
 
@@ -1342,13 +1462,25 @@ code @at ? @align 4 {
     }
     if s.kind == ast::ST_MATCH {
       let has_wild: bool = false;
+      let has_true: bool = false;
+      let has_false: bool = false;
       let arm: *ast::MatchArm = s.arms;
       while arm != null {
         if !_definitely_returns(arm.body) { return false; }
-        if arm.is_wild { has_wild = true; }
+        if arm.is_wild {
+          has_wild = true;
+        } else {
+          let pe: *ast::ExprNode = arm.pats;
+          while pe != null {
+            if pe.kind == ast::EX_BOOL {
+              if pe.val_lo != 0 { has_true = true; } else { has_false = true; }
+            }
+            pe = pe.next;
+          }
+        }
         arm = arm.next;
       }
-      return has_wild;
+      return has_wild || (has_true && has_false);
     }
     return false;
   }
@@ -1401,6 +1533,19 @@ code @at ? @align 4 {
 
     // Scalar local
     if st.expr != null {
+      if ty == types::TY_NONE {
+        let untyped: bool = false;
+        if st.expr.kind == ast::EX_INT { untyped = true; }
+        else if st.expr.kind == ast::EX_UNARY && (st.expr.op == ast::UOP_NEG || st.expr.op == ast::UOP_PLUS) && st.expr.a.kind == ast::EX_INT {
+          untyped = true;
+        } else if st.expr.kind == ast::EX_BINARY && (st.expr.op == lexer::TOK_SHL || st.expr.op == lexer::TOK_SHR) && st.expr.a.kind == ast::EX_INT {
+          untyped = true;
+        }
+        if untyped {
+          errs::err_set(cg.pc.err, errs::ERR_E811, st.file_id, st.line);
+          return false;
+        }
+      }
       let vty: u32 = _gen_expr(cg, st.expr, ty);
       if vty == types::TY_NONE { return false; }
       if ty == types::TY_NONE { ty = vty; }
@@ -1432,9 +1577,9 @@ code @at ? @align 4 {
         return false;
       }
       if st.expr.kind == ast::EX_STRUCT_LIT {
-        let ok: bool = _gen_struct_init_at(cg, dtmp, lty, st.expr);
         _free_temp(cg, dtmp);
-        return ok;
+        errs::err_set(cg.pc.err, errs::ERR_E708, st.file_id, st.line);
+        return false;
       }
       let rty: u32 = _gen_addr(cg, st.expr);
       if rty != lty {
@@ -1480,10 +1625,10 @@ code @at ? @align 4 {
     if types::ty_is_ptr(&cg.pc.tt, lty) && (st.op == lexer::TOK_PLUSEQ || st.op == lexer::TOK_MINUSEQ) {
       let esz: u32 = types::ty_size(&cg.pc.tt, types::ty_ptr_inner(&cg.pc.tt, lty));
       _em_scale_a0(cg, esz);
-      if st.op == lexer::TOK_PLUSEQ { bufio::puts(cg.w, "  c.add a0, t0\n"); }
+      if st.op == lexer::TOK_PLUSEQ { _em_add_rr(cg, "a0", "t0"); }
       else { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
     } else {
-      if st.op == lexer::TOK_PLUSEQ      { bufio::puts(cg.w, "  c.add a0, t0\n"); }
+      if st.op == lexer::TOK_PLUSEQ      { _em_add_rr(cg, "a0", "t0"); }
       else if st.op == lexer::TOK_MINUSEQ { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
       else if st.op == lexer::TOK_STAREQ  { bufio::puts(cg.w, "  mul a0, t0, a0\n"); }
       else if st.op == lexer::TOK_SLASHEQ {
@@ -1514,12 +1659,16 @@ code @at ? @align 4 {
   @fn _gen_match(cg: *FnCg, st: *ast::StmtNode) -> bool {
     let sty: u32 = _gen_expr(cg, st.expr, types::TY_NONE);
     if sty == types::TY_NONE || (!types::ty_is_int(sty) && sty != types::TY_BOOL) {
-      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E807, st.file_id, st.line); }
+      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E806, st.file_id, st.line); }
       return false;
     }
     let stmp: i32 = _alloc_temp(cg);
     _em_store_fp(cg, "a0", stmp, types::TY_U32);
     let l_end: u32 = _new_lbl(cg);
+
+    let seen_lo: [u32; 64];
+    let seen_hi: [u32; 64];
+    let seen_cnt: u32 = 0;
 
     let arm: *ast::MatchArm = st.arms;
     while arm != null {
@@ -1531,8 +1680,22 @@ code @at ? @align 4 {
           let plo: u32 = 0; let phi: u32 = 0;
           if !_try_eval_const(cg, pe, &plo, &phi) {
             _free_temp(cg, stmp);
-            errs::err_set(cg.pc.err, errs::ERR_E811, pe.file_id, pe.line);
+            errs::err_set(cg.pc.err, errs::ERR_E806, pe.file_id, pe.line);
             return false;
+          }
+          let si: u32 = 0;
+          while si < seen_cnt {
+            if seen_lo[si] == plo && seen_hi[si] == phi {
+              _free_temp(cg, stmp);
+              errs::err_set(cg.pc.err, errs::ERR_E806, pe.file_id, pe.line);
+              return false;
+            }
+            si += 1;
+          }
+          if seen_cnt < 64 {
+            seen_lo[seen_cnt] = plo;
+            seen_hi[seen_cnt] = phi;
+            seen_cnt += 1;
           }
           _em_load_fp(cg, "t0", stmp, types::TY_U32);
           _em_li(cg, "t1", bitcast(i32, plo));
@@ -1627,7 +1790,7 @@ code @at ? @align 4 {
     if k == ast::ST_IF {
       let cty: u32 = _gen_expr(cg, st.expr, types::TY_BOOL);
       if cty != types::TY_BOOL {
-        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E807, st.expr.file_id, st.expr.line); }
+        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, st.expr.file_id, st.expr.line); }
         return false;
       }
       let l_else: u32 = _new_lbl(cg);
@@ -1664,7 +1827,7 @@ code @at ? @align 4 {
         let cty: u32 = _gen_expr(cg, st.expr, types::TY_BOOL);
         if cty != types::TY_BOOL {
           cg.loop_depth -= 1; _pop_lex_scope(cg);
-          if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E807, st.expr.file_id, st.expr.line); }
+          if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, st.expr.file_id, st.expr.line); }
           return false;
         }
         bufio::puts(cg.w, "  beqz a0, ");
@@ -1721,7 +1884,7 @@ code @at ? @align 4 {
       return false;
     }
     let body: *ast::StmtNode = fparse::fn_parse_body(
-      pc, &ts, lctx.fn_ar, sym.scope_id, sym.span2.log_file, sym.span2.line,
+      pc, &ts, lctx.fn_ar, sym.scope_id, zext(u32, sym.span2.log_file), sym.span2.line,
     );
     pout::_ts_close(pc, &ts);
     if body == null { return false; }
@@ -1741,32 +1904,46 @@ code @at ? @align 4 {
 
     // Definite return check for non-void functions
     if cg.ret_ty != types::TY_VOID && !_definitely_returns(body) {
-      errs::err_set(pc.err, errs::ERR_E803, sym.span.log_file, sym.span.line);
+      errs::err_set(pc.err, errs::ERR_E803, zext(u32, sym.span.log_file), sym.span.line);
       return false;
     }
 
     // Emit function header & streaming RVC-aware prologue (using `@const __F` at scope end)
-    pout::_emit_line_tag(pc, out_w, 1, sym.span.log_file, sym.span.line, true);
+    pout::_emit_line_tag(pc, out_w, 1, zext(u32, sym.span.log_file), sym.span.line, true);
     bufio::puts(out_w, "@align 4\n");
     bufio::puts(out_w, intern::intern_str(pc.it, sym.name_id));
     bufio::puts(out_w, ":\n{\n");
 
-    bufio::puts(out_w, "  @if __F <= 256 {\n");
-    bufio::puts(out_w, "    c.addi16sp sp, -__F\n");
-    bufio::puts(out_w, "    c.swsp ra, (__F - 4)(sp)\n");
-    bufio::puts(out_w, "    c.swsp s0, (__F - 8)(sp)\n");
-    bufio::puts(out_w, "    addi s0, sp, __F\n");
-    bufio::puts(out_w, "  } @elif __F <= 2047 {\n");
-    bufio::puts(out_w, "    addi sp, sp, -__F\n");
-    bufio::puts(out_w, "    sw ra, (__F - 4)(sp)\n");
-    bufio::puts(out_w, "    sw s0, (__F - 8)(sp)\n");
-    bufio::puts(out_w, "    addi s0, sp, __F\n");
-    bufio::puts(out_w, "  } @else {\n");
-    bufio::puts(out_w, "    li t6, -__F\n    c.add sp, t6\n");
-    bufio::puts(out_w, "    li t6, __F - 4\n    c.add t6, sp\n    sw ra, 0(t6)\n");
-    bufio::puts(out_w, "    li t6, __F - 8\n    c.add t6, sp\n    sw s0, 0(t6)\n");
-    bufio::puts(out_w, "    li t6, __F\n    add s0, sp, t6\n");
-    bufio::puts(out_w, "  }\n");
+    if pc.norvc_depth == 0 {
+      bufio::puts(out_w, "  @if __F <= 256 {\n");
+      bufio::puts(out_w, "    c.addi16sp sp, -__F\n");
+      bufio::puts(out_w, "    c.swsp ra, (__F - 4)(sp)\n");
+      bufio::puts(out_w, "    c.swsp s0, (__F - 8)(sp)\n");
+      bufio::puts(out_w, "    addi s0, sp, __F\n");
+      bufio::puts(out_w, "  } @elif __F <= 2047 {\n");
+      bufio::puts(out_w, "    addi sp, sp, -__F\n");
+      bufio::puts(out_w, "    sw ra, (__F - 4)(sp)\n");
+      bufio::puts(out_w, "    sw s0, (__F - 8)(sp)\n");
+      bufio::puts(out_w, "    addi s0, sp, __F\n");
+      bufio::puts(out_w, "  } @else {\n");
+      bufio::puts(out_w, "    li t6, -__F\n    c.add sp, t6\n");
+      bufio::puts(out_w, "    li t6, __F - 4\n    c.add t6, sp\n    sw ra, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F - 8\n    c.add t6, sp\n    sw s0, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F\n    add s0, sp, t6\n");
+      bufio::puts(out_w, "  }\n");
+    } else {
+      bufio::puts(out_w, "  @if __F <= 2047 {\n");
+      bufio::puts(out_w, "    addi sp, sp, -__F\n");
+      bufio::puts(out_w, "    sw ra, (__F - 4)(sp)\n");
+      bufio::puts(out_w, "    sw s0, (__F - 8)(sp)\n");
+      bufio::puts(out_w, "    addi s0, sp, __F\n");
+      bufio::puts(out_w, "  } @else {\n");
+      bufio::puts(out_w, "    li t6, -__F\n    add sp, sp, t6\n");
+      bufio::puts(out_w, "    li t6, __F - 4\n    add t6, t6, sp\n    sw ra, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F - 8\n    add t6, t6, sp\n    sw s0, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F\n    add s0, sp, t6\n");
+      bufio::puts(out_w, "  }\n");
+    }
 
     // Bind & spill parameters a0..a{N-1}
     let reg_names: [*u8; 8];
@@ -1778,7 +1955,7 @@ code @at ? @align 4 {
       let pty: u32 = types::ty_fn_param(&pc.tt, sym.a, pi);
       let pn: u32 = pc.param_names[sym.b + pi];
       let off: i32 = _alloc_slot(cg, types::ty_size(&pc.tt, pty), types::ty_align(&pc.tt, pty));
-      if _bind_local(cg, pn, LK_VAR, pty, off, sym.span.log_file, sym.span.line) < 0 { return false; }
+      if _bind_local(cg, pn, LK_VAR, pty, off, zext(u32, sym.span.log_file), sym.span.line) < 0 { return false; }
       _em_store_fp(cg, reg_names[pi], off, pty);
       pi += 1;
     }
@@ -1792,20 +1969,33 @@ code @at ? @align 4 {
 
     // Emit epilogue
     bufio::puts(out_w, "  __epilogue:\n");
-    bufio::puts(out_w, "  @if __F <= 256 {\n");
-    bufio::puts(out_w, "    c.lwsp ra, (__F - 4)(sp)\n");
-    bufio::puts(out_w, "    c.lwsp s0, (__F - 8)(sp)\n");
-    bufio::puts(out_w, "    c.addi16sp sp, __F\n");
-    bufio::puts(out_w, "  } @elif __F <= 2047 {\n");
-    bufio::puts(out_w, "    lw ra, (__F - 4)(sp)\n");
-    bufio::puts(out_w, "    lw s0, (__F - 8)(sp)\n");
-    bufio::puts(out_w, "    addi sp, sp, __F\n");
-    bufio::puts(out_w, "  } @else {\n");
-    bufio::puts(out_w, "    li t6, __F - 4\n    c.add t6, sp\n    lw ra, 0(t6)\n");
-    bufio::puts(out_w, "    li t6, __F - 8\n    c.add t6, sp\n    lw s0, 0(t6)\n");
-    bufio::puts(out_w, "    li t6, __F\n    c.add sp, t6\n");
-    bufio::puts(out_w, "  }\n");
-    bufio::puts(out_w, "  c.jr ra\n");
+    if pc.norvc_depth == 0 {
+      bufio::puts(out_w, "  @if __F <= 256 {\n");
+      bufio::puts(out_w, "    c.lwsp ra, (__F - 4)(sp)\n");
+      bufio::puts(out_w, "    c.lwsp s0, (__F - 8)(sp)\n");
+      bufio::puts(out_w, "    c.addi16sp sp, __F\n");
+      bufio::puts(out_w, "  } @elif __F <= 2047 {\n");
+      bufio::puts(out_w, "    lw ra, (__F - 4)(sp)\n");
+      bufio::puts(out_w, "    lw s0, (__F - 8)(sp)\n");
+      bufio::puts(out_w, "    addi sp, sp, __F\n");
+      bufio::puts(out_w, "  } @else {\n");
+      bufio::puts(out_w, "    li t6, __F - 4\n    c.add t6, sp\n    lw ra, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F - 8\n    c.add t6, sp\n    lw s0, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F\n    c.add sp, t6\n");
+      bufio::puts(out_w, "  }\n");
+      bufio::puts(out_w, "  c.jr ra\n");
+    } else {
+      bufio::puts(out_w, "  @if __F <= 2047 {\n");
+      bufio::puts(out_w, "    lw ra, (__F - 4)(sp)\n");
+      bufio::puts(out_w, "    lw s0, (__F - 8)(sp)\n");
+      bufio::puts(out_w, "    addi sp, sp, __F\n");
+      bufio::puts(out_w, "  } @else {\n");
+      bufio::puts(out_w, "    li t6, __F - 4\n    add t6, t6, sp\n    lw ra, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F - 8\n    add t6, t6, sp\n    lw s0, 0(t6)\n");
+      bufio::puts(out_w, "    li t6, __F\n    add sp, sp, t6\n");
+      bufio::puts(out_w, "  }\n");
+      bufio::puts(out_w, "  jr ra\n");
+    }
 
     // Emit tail pool: local statics
     let si: u32 = 0;
