@@ -38,7 +38,7 @@ hardware, and self-host with bit-for-bit verification.
 2. **Layer 2 — Host-side end-to-end execution via `tools/dos_sim.py` (`VirtualOafsDisk` + `DosSim`):** Run the real compiled `mwa.oex` and `mwc.oex` binaries inside `rv32_sim.py` against a sparse in-memory OAFS disk (executing their own linked `lib/oafs` + `lib/bufio` RV32 code and `/tmp/cmdqueue` chaining) to:
    - Execute the full shared `midway/tests/*.mwtest` conformance suites through the real RV32 binaries (exercising CLI parsing, `ROOT` walking, streaming I/O, `/tmp/cmdqueue`, and the 392 KB TPA ceiling).
    - Cross-check outputs on real Oasis32 targets (`hello_world.mw`, `ed.mw`, `dos_main.mw`, `bios_main.mw`) byte-for-byte against `mwc.py`/`mwa.py`.
-   - Automate Stage 1 -> Stage 2 bit-for-bit self-hosting on host: `mwc.py` compiles `mwc.mw`/`mwa.mw` -> `mwc1.oex`/`mwa1.oex`; run `mwc1.oex` -> `mwa1.oex` in `DosSim` on `mwc.mw`/`mwa.mw` -> `mwc2.oex`/`mwa2.oex`; assert `mwc1 == mwc2` and `mwa1 == mwa2` byte-for-byte.
+   - Automate Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting on host: `mwc.py` compiles `mwc.mw`/`mwa.mw` -> `mwc1.oex`/`mwa1.oex`; run `mwc1`/`mwa1` in `DosSim` -> `mwc2.oex`/`mwa2.oex`; run `mwc2`/`mwa2` -> `mwc3.oex`/`mwa3.oex`; assert `mwc2 == mwc3` and `mwa2 == mwa3` byte-for-byte.
    - *(Optional follow-on unlocked by `tools/dos_sim.py`: run Tier-2/3 SD tests and cross-check future `mkdos.oex` vs. `tools/oasis_cli/mkdos.py` on host with zero SD card wear.)*
 3. **Layer 3 — Real Oasis32 hardware sign-off:** Run the `.mwtest` suites and self-hosting `.cq` script on real RP2350 hardware + SD card as the authoritative milestone gate (no manual copying of artifacts back to the host for diffing).
 
@@ -74,11 +74,11 @@ hardware, and self-host with bit-for-bit verification.
   - Implemented rewindable per-function AST (`fn_ast.mw`), streaming `LEX_MODE_PLUS_FN` recursive-descent parser (`fn_parser.mw`), and zero-buffer streaming RV32IMAC codegen (`fn_codegen.mw`) using `@const __F` at scope end, RVC prologues/epilogues (`c.addi16sp`, `c.swsp`/`c.lwsp`, `c.jr ra`, `c.li`/`c.mv`/`c.add`), compact 6-instruction by-value struct copy loop, and tail pools for strings and local `static`s.
   - Added Tier-1 end-to-end compile-assemble-execute RV32 test suite (`tests/fn_codegen_test.mw`, 18/18 `midway-mw` passing across `--opt size` and `--opt basic`).
 - [ ] **`mwc.oex` CLI, `/tmp/cmdqueue` chaining, bundling & Layer 2 `.mwtest` gate:**
-  - Implement flagless `mwc <entry.mw>` lowering to `/tmp/<name>.core.mw` and prepending `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue`.
-  - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (shadowable by `/bin/mwc.oex`), update `midway-oasis32.txt`, and pass 100/100 Midway Plus `.mwtest` tests via `DosSim`.
+  - Implement flagless `mwc <entry.mw>` (`midway/oasis32/mwc/mwc.mw`, mirroring `mwa.mw`'s OAFS `BufReader` + same-file seek cache and `/lib/midway/errors.txt` -> `/dos/lib/midway/errors.txt` sidecar lookup) lowering `.mw` -> `/tmp/<name>.core.mw` and prepending `mwa /tmp/<name>.core.mw` to `/tmp/cmdqueue` via `dos_util::cmdq`.
+  - Bundle `mwc.oex` into `/dos/bin/mwc.oex` (via `dos/dos.manifest` + `midway/oasis32/mwc/CMakeLists.txt`, shadowable by `/bin/mwc.oex`), update `midway/oasis32/helpfiles/midway-oasis32.txt`, and add `midway/oasis32/tools/run_mwc_conformance.py` passing **100/100** Midway Plus `.mwtest` tests (including `@RUN` execution tests) via `mwc.oex` -> `mwa.oex` in `DosSim` (fixing any edge cases surfaced by the 100 Plus tests in `plus_outer.mw`/`fn_parser.mw`/`fn_codegen.mw`).
 - [ ] **`mwa.oex` self-hosting headroom & Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting:**
-  - Reclaim ~70–80 KB in `mwa.oex` (`Scope` span side-table + smaller `_exec_inst` stack frame) and raise symbol/intern caps for ~5,000–8,000-label builds so native `mwc`/`mwa` compile `mwc.mw` and `mwa.mw` inside the 392 KB TPA.
-  - Verify Stage 2 == Stage 3 (`mwc2 == mwc3` and `mwa2 == mwa3`) bit-for-bit in `DosSim` and on real Oasis32 hardware.
+  - Goal: real on-device self-hosting (native `mwc`/`mwa` compiling `mwc.mw` and `mwa.mw`, with every stage fitting comfortably in the 392 KB TPA). Reclaim ~70–80 KB in `mwa.oex` (`Scope` span side-table + smaller `_exec_inst` stack frame) and raise symbol/intern caps for ~5,000–8,000-label builds; tighten `fn_codegen.mw` RVC emission or use `@asm_fn` for hot/bloated helpers if Stage 2/3 binaries need extra TPA headroom.
+  - Verify Stage 2 == Stage 3 (`mwc2 == mwc3` and `mwa2 == mwa3`) bit-for-bit in `DosSim` and on real Oasis32 hardware via a self-hosting `.cq` script.
 
 ---
 
