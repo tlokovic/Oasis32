@@ -76,8 +76,15 @@ hardware, and self-host with bit-for-bit verification.
 - [x] **`mwc.oex` CLI, `/tmp/cmdqueue` chaining, bundling & Layer 2 `.mwtest` gate:**
   - Implemented `mwc [--nocleanup] <entry.mw>` (`midway/oasis32/mwc/mwc.mw`, 153,368 B on disk, 152 KB outer arena + 32 KB rewindable per-fn arena + 52,744 B stack in 392 KB TPA) with a 4-slot OAFS `BufReader` handle pool + slot-0 same-file seek cache, `/lib/midway/errors.txt` -> `/dos/lib/midway/errors.txt` sidecar lookup, bare `@output` absolute resolution, lowering `.mw` -> `/tmp/<name>.core.mw` and prepending `mwa /tmp/<name>.core.mw` + `rm /tmp/<name>.core.mw` (omitting `rm` when `--nocleanup` is passed) to `/tmp/cmdqueue` via `dos_util::cmdq`.
   - Bundled `mwc.oex` into `/dos/bin/mwc.oex` (via `dos/dos.manifest` + `midway/oasis32/mwc/CMakeLists.txt`, shadowable by `/bin/mwc.oex`), updated `midway/oasis32/helpfiles/midway-oasis32.txt`, and added `midway/oasis32/tools/run_mwc_conformance.py`: **100/100** Midway Plus `.mwtest` tests (including `@RUN` execution tests and `--nocleanup`/`rm` cleanup checks) pass through `mwc.oex` -> `mwa.oex` -> `rm.oex` in `DosSim`.
-- [ ] **`mwa.oex` & `mwc.oex` large-build / self-hosting headroom & Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting:**
-  - Goal: real on-device builds of large apps (`golfpaint.mw`, `ed.mw`, `dos_main.mw`) and full self-hosting (native `mwc`/`mwa` compiling `mwc.mw` and `mwa.mw`, with every stage fitting comfortably in the 392 KB TPA). Reclaim ~70–80 KB in `mwa.oex` (`Scope` span side-table + smaller `_exec_inst` stack frame) and raise symbol/intern caps for ~5,000–8,000-label builds; in `mwc.oex`, shrink `ExprNode`/`StmtNode` (currently 64 B / 56 B) and/or reuse outer-arena tail for `fn_ar` (or stream statements without whole-function AST) so huge `@fn`s like `draw_line` (146 lines) and `golfpaint::main_entry` (837 lines) fit comfortably; tighten `fn_codegen.mw` RVC emission or use `@asm_fn` for hot/bloated helpers if Stage 2/3 binaries need extra TPA headroom.
+- [ ] **Small-to-medium real-binary sweep in `DosSim` (`dos/tools/*`):**
+  - Systematically compile existing DOS tools from small to medium (`cls`, `touch`, `mkdir`, `rmdir`, `cat`, `rm`, `cp`, `mv`, `ls`, `df`, `pack`, `unpack`, `help`, etc.) through `mwc.oex` -> `mwa.oex` in `DosSim`, execute/verify the resulting `.oex` binaries, and fix any real-code correctness edge cases before scaling refactors.
+- [ ] **`mwc.oex` structural streaming & memory scaling (`midway/oasis32/mwc/`):**
+  - Replace whole-function AST buffering in `fn_parser.mw`/`fn_codegen.mw` with **statement-by-statement streaming** (rewinding `fn_ar` after every statement and tracking definite-return on the fly) so `fn_ar` stays flat (~4–8 KB) regardless of function length (`draw_line`, `golfpaint::main_entry`, etc.).
+  - Rewind/isolate function-body local variable interning so `InternTable` holds only outer declarations, and represent wildcard `@use` as scope links instead of duplicating `PlusSym` entries.
+- [ ] **`mwa.oex` structural headroom & anonymous-scope scaling (`midway/oasis32/mwa/`):**
+  - Reclaim ~70–80 KB in `mwa.oex` (`Scope` span side-table + smaller `_exec_inst` stack frame) and keep private anonymous `{ ... }` `@fn` labels (`__L*`, `__epilogue`, `__F`, `__str_*`) from accumulating globally across 200+ functions so 18,000+ line `.core.mw` builds fit with comfortable TPA headroom.
+- [ ] **Large real targets & Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting:**
+  - Compile and verify large Oasis32 targets (`golfpaint.mw`, `ed.mw`, `dos_main.mw`, `bios_main.mw`) and native `mwa.mw`/`mwc.mw` with every stage fitting comfortably in the 392 KB TPA (tightening `fn_codegen.mw` RVC emission or using `@asm_fn` for hot/bloated helpers if Stage 2/3 binaries need extra headroom).
   - Verify Stage 2 == Stage 3 (`mwc2 == mwc3` and `mwa2 == mwa3`) bit-for-bit in `DosSim` and on real Oasis32 hardware via a self-hosting `.cq` script.
 
 ---
@@ -196,6 +203,8 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
 
 Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
 
+- [ ] **Write `mwc` intermediate `.core.mw` alongside build outputs:** Place the lowered `<name>.core.mw` in the build directory when outputs go there instead of always using `/tmp` (decide between: (a) always writing `.core.mw` next to the output file and keeping it without `rm`, or (b) writing to the parallel `build/` dir and keeping it when `ROOT` / `build/` is in use, else `/tmp/<name>.core.mw` with `rm` cleanup unless `--nocleanup`).
+- [ ] **`er`-compatible error reporting in `mwc.oex` / `mwa.oex`:** On compilation/assembly errors, write the formatted `file:line` diagnostic (and any error context / `@inst` expansion stack) following `er`'s `/tmp/last_error` conventions (`docs/helpfiles/er.txt`) so `er` can jump straight to the offending file and line in `ed`.
 - [ ] **Optional incremental skip flag (`mwc`/`mwa --if-stale`):** Using the
   strictly static `@import`/`@incbin`/`@output` graph from `FILE_MANAGEMENT`,
   skip compilation when all outputs exist and are newer than all inputs
