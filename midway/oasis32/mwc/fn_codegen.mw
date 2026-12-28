@@ -28,7 +28,8 @@ fparse @import "./fn_parser.mw"
 @const MAX_LEX_DEPTH:    u32 = 16
 @const MAX_LOOP_DEPTH:   u32 = 16
 @const MAX_TEMPS:        u32 = 64
-@const MAX_STR_POOL:     u32 = 64
+@const MAX_STR_POOL:     u32 = 96
+@const STR_BYTES_CAP:    u32 = 4096
 @const MAX_STATIC_POOL:  u32 = 32
 
 @struct LocalEntry {
@@ -48,11 +49,21 @@ fparse @import "./fn_parser.mw"
 }
 
 @struct StaticPoolEntry {
-  id:   u32,
-  ty:   u32,
-  init: *ast::ExprNode,
+  id:       u32,
+  ty:       u32,
+  has_init: bool,
+  val_lo:   u32,
+  val_hi:   u32,
+}
+
+// Stack-held `for` step clause (keeps only 1 tiny expression AST live during body)
+@struct ForStep {
+  kind: u32,            // 0 = none, 1 = assign, 2 = expr
+  op:   u32,
   fid:  u32,
-  line: u32,
+  ln:   u32,
+  lhs:  *ast::ExprNode,
+  expr: *ast::ExprNode,
 }
 
 // Persistent context owned by caller (holds the rewindable per-function arena)
@@ -63,9 +74,10 @@ fparse @import "./fn_parser.mw"
   rbuf:      [u8; 256],
 }
 
-// Per-function active codegen state (allocated in `fn_ar`, zero BSS!)
+// Per-function active codegen state (allocated at bottom of `fn_ar`, zero BSS!)
 @struct FnCg {
   pc:             *pout::PlusComp,
+  p:              *fparse::FnParser,
   w:              *bufio::BufWriter,
   fn_sym_idx:     u32,
   scope_id:       u32,
@@ -84,10 +96,13 @@ fparse @import "./fn_parser.mw"
   lbl_seq:        u32,
   loop_break:     [u32; MAX_LOOP_DEPTH],
   loop_cont:      [u32; MAX_LOOP_DEPTH],
+  loop_broke:     [bool; MAX_LOOP_DEPTH],
   loop_depth:     u32,
 
   strs:           [StrPoolEntry; MAX_STR_POOL],
   str_count:      u32,
+  str_bytes:      [u8; STR_BYTES_CAP],
+  str_bytes_used: u32,
   statics:        [StaticPoolEntry; MAX_STATIC_POOL],
   static_count:   u32,
 }
@@ -394,9 +409,19 @@ code @at ? @align 4 {
       }
       i += 1;
     }
-    if cg.str_count >= MAX_STR_POOL { return 0; }
+    if cg.str_count >= MAX_STR_POOL || cg.str_bytes_used + len + 1 > STR_BYTES_CAP {
+      return 0;
+    }
+    let dst: *u8 = &cg.str_bytes[cg.str_bytes_used];
+    let k: u32 = 0;
+    while k < len {
+      dst[k] = data[k];
+      k += 1;
+    }
+    dst[len] = 0;
+    cg.str_bytes_used += len + 1;
     let id: u32 = cg.str_count + 1;
-    cg.strs[cg.str_count].data = data;
+    cg.strs[cg.str_count].data = dst;
     cg.strs[cg.str_count].len = len;
     cg.strs[cg.str_count].id = id;
     cg.str_count += 1;
@@ -1283,6 +1308,7 @@ code @at ? @align 4 {
 
     if k == ast::EX_STR {
       let sid: u32 = _intern_str_pool(cg, e.str_ptr, e.val_lo);
+      if sid == 0 { return types::TY_NONE; }
       bufio::puts(cg.w, "  la a0, __str_");
       _em_dec(cg.w, sid);
       bufio::putc(cg.w, '\n');
@@ -1447,108 +1473,46 @@ code @at ? @align 4 {
   }
 
   // ==========================================================================
-  // Statement Codegen & Definite-Return Analysis
+  // Statement-by-Statement Streaming Parser & Codegen
   // ==========================================================================
 
-  @fn _contains_break(s: *ast::StmtNode) -> bool {
-    if s == null { return false; }
-    if s.kind == ast::ST_BREAK { return true; }
-    if s.kind == ast::ST_LOOP || s.kind == ast::ST_WHILE || s.kind == ast::ST_FOR {
-      return false; // breaks inside nested loops target the inner loop
-    }
-    if s.kind == ast::ST_BLOCK {
-      let cur: *ast::StmtNode = s.body;
-      while cur != null {
-        if _contains_break(cur) { return true; }
-        cur = cur.next;
-      }
-      return false;
-    }
-    if s.kind == ast::ST_IF {
-      return _contains_break(s.body) || _contains_break(s.alt);
-    }
-    if s.kind == ast::ST_MATCH {
-      let arm: *ast::MatchArm = s.arms;
-      while arm != null {
-        if _contains_break(arm.body) { return true; }
-        arm = arm.next;
-      }
-      return false;
-    }
-    return false;
-  }
-
-  @fn _definitely_returns(s: *ast::StmtNode) -> bool {
-    if s == null { return false; }
-    if s.kind == ast::ST_RETURN { return true; }
-    if s.kind == ast::ST_LOOP { return !_contains_break(s.body); }
-    if s.kind == ast::ST_BLOCK {
-      let cur: *ast::StmtNode = s.body;
-      while cur != null {
-        if _definitely_returns(cur) { return true; }
-        cur = cur.next;
-      }
-      return false;
-    }
-    if s.kind == ast::ST_IF {
-      return s.alt != null && _definitely_returns(s.body) && _definitely_returns(s.alt);
-    }
-    if s.kind == ast::ST_MATCH {
-      let has_wild: bool = false;
-      let has_true: bool = false;
-      let has_false: bool = false;
-      let arm: *ast::MatchArm = s.arms;
-      while arm != null {
-        if !_definitely_returns(arm.body) { return false; }
-        if arm.is_wild {
-          has_wild = true;
-        } else {
-          let pe: *ast::ExprNode = arm.pats;
-          while pe != null {
-            if pe.kind == ast::EX_BOOL {
-              if pe.val_lo != 0 { has_true = true; } else { has_false = true; }
-            }
-            pe = pe.next;
-          }
-        }
-        arm = arm.next;
-      }
-      return has_wild || (has_true && has_false);
-    }
-    return false;
-  }
-
-  @fn _gen_let(cg: *FnCg, st: *ast::StmtNode) -> bool {
-    let ty: u32 = st.ty;
+  @fn _emit_let(
+    cg: *FnCg,
+    name_id: u32,
+    ty: u32,
+    expr: *ast::ExprNode,
+    fid: u32,
+    ln: u32,
+  ) -> bool {
     if ty == types::TY_NONE {
-      if st.expr == null {
-        errs::err_set(cg.pc.err, errs::ERR_E200, st.file_id, st.line);
+      if expr == null {
+        errs::err_set(cg.pc.err, errs::ERR_E200, fid, ln);
         return false;
       }
-      if st.expr.kind == ast::EX_STRUCT_LIT {
-        ty = st.expr.ty;
+      if expr.kind == ast::EX_STRUCT_LIT {
+        ty = expr.ty;
       } else {
-        ty = _peek_expr_type_hint(cg, st.expr);
+        ty = _peek_expr_type_hint(cg, expr);
       }
     }
 
     // Struct local (literal, by-value copy, or uninitialized)
     if ty != types::TY_NONE && types::ty_is_struct(&cg.pc.tt, ty) {
       let off: i32 = _alloc_slot(cg, types::ty_size(&cg.pc.tt, ty), types::ty_align(&cg.pc.tt, ty));
-      if _bind_local(cg, st.name_id, LK_VAR, ty, off, st.file_id, st.line) < 0 { return false; }
-      if st.expr != null {
-        if st.expr.kind == ast::EX_STRUCT_LIT {
+      if _bind_local(cg, name_id, LK_VAR, ty, off, fid, ln) < 0 { return false; }
+      if expr != null {
+        if expr.kind == ast::EX_STRUCT_LIT {
           let dtmp: i32 = _alloc_temp(cg);
           _em_fp_addr(cg, "a0", off);
           _em_store_fp(cg, "a0", dtmp, types::TY_U32);
-          let ok: bool = _gen_struct_init_at(cg, dtmp, ty, st.expr);
+          let ok: bool = _gen_struct_init_at(cg, dtmp, ty, expr);
           _free_temp(cg, dtmp);
           return ok;
         }
         // By-value struct copy (`let a = b;`)
-        let sty2: u32 = _gen_addr(cg, st.expr);
+        let sty2: u32 = _gen_addr(cg, expr);
         if sty2 != ty {
-          errs::err_set(cg.pc.err, errs::ERR_E702, st.file_id, st.line);
+          errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln);
           return false;
         }
         _em_mv(cg, "t1", "a0");
@@ -1561,63 +1525,70 @@ code @at ? @align 4 {
     // Array local (uninitialized)
     if ty != types::TY_NONE && types::ty_is_array(&cg.pc.tt, ty) {
       let off: i32 = _alloc_slot(cg, types::ty_size(&cg.pc.tt, ty), types::ty_align(&cg.pc.tt, ty));
-      return _bind_local(cg, st.name_id, LK_VAR, ty, off, st.file_id, st.line) >= 0;
+      return _bind_local(cg, name_id, LK_VAR, ty, off, fid, ln) >= 0;
     }
 
     // Scalar local
-    if st.expr != null {
+    if expr != null {
       if ty == types::TY_NONE {
         let untyped: bool = false;
-        if st.expr.kind == ast::EX_INT { untyped = true; }
-        else if st.expr.kind == ast::EX_UNARY && (st.expr.op == ast::UOP_NEG || st.expr.op == ast::UOP_PLUS) && st.expr.a.kind == ast::EX_INT {
+        if expr.kind == ast::EX_INT { untyped = true; }
+        else if expr.kind == ast::EX_UNARY && (expr.op == ast::UOP_NEG || expr.op == ast::UOP_PLUS) && expr.a.kind == ast::EX_INT {
           untyped = true;
-        } else if st.expr.kind == ast::EX_BINARY && (st.expr.op == lexer::TOK_SHL || st.expr.op == lexer::TOK_SHR) && st.expr.a.kind == ast::EX_INT {
+        } else if expr.kind == ast::EX_BINARY && (expr.op == lexer::TOK_SHL || expr.op == lexer::TOK_SHR) && expr.a.kind == ast::EX_INT {
           untyped = true;
         }
         if untyped {
-          errs::err_set(cg.pc.err, errs::ERR_E811, st.file_id, st.line);
+          errs::err_set(cg.pc.err, errs::ERR_E811, fid, ln);
           return false;
         }
       }
-      let vty: u32 = _gen_expr(cg, st.expr, ty);
+      let vty: u32 = _gen_expr(cg, expr, ty);
       if vty == types::TY_NONE { return false; }
       if ty == types::TY_NONE { ty = vty; }
       else if !types::ty_is_assignable(&cg.pc.tt, vty, ty) {
-        errs::err_set(cg.pc.err, errs::ERR_E702, st.file_id, st.line);
+        errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln);
         return false;
       }
       let off: i32 = _alloc_slot(cg, types::ty_size(&cg.pc.tt, ty), types::ty_align(&cg.pc.tt, ty));
-      if _bind_local(cg, st.name_id, LK_VAR, ty, off, st.file_id, st.line) < 0 { return false; }
+      if _bind_local(cg, name_id, LK_VAR, ty, off, fid, ln) < 0 { return false; }
       _em_store_fp(cg, "a0", off, ty);
       return true;
     }
 
     let off: i32 = _alloc_slot(cg, types::ty_size(&cg.pc.tt, ty), types::ty_align(&cg.pc.tt, ty));
-    return _bind_local(cg, st.name_id, LK_VAR, ty, off, st.file_id, st.line) >= 0;
+    return _bind_local(cg, name_id, LK_VAR, ty, off, fid, ln) >= 0;
   }
 
-  @fn _gen_assign(cg: *FnCg, st: *ast::StmtNode) -> bool {
-    let lty: u32 = _gen_addr(cg, st.lhs);
+  @fn _emit_assign(
+    cg: *FnCg,
+    op: u32,
+    lhs: *ast::ExprNode,
+    rhs: *ast::ExprNode,
+    fid: u32,
+    ln: u32,
+  ) -> bool {
+    let lty: u32 = _gen_addr(cg, lhs);
     if lty == types::TY_NONE { return false; }
     let dtmp: i32 = _alloc_temp(cg);
     _em_store_fp(cg, "a0", dtmp, types::TY_U32);
 
-    // By-value struct assignment (`a = b;` or `a = S { ... };`)
+    // By-value struct assignment (`a = b;`)
     if types::ty_is_struct(&cg.pc.tt, lty) {
-      if st.op != lexer::TOK_EQ {
+      if op != lexer::TOK_EQ {
         _free_temp(cg, dtmp);
-        errs::err_set(cg.pc.err, errs::ERR_E807, st.file_id, st.line);
+        errs::err_set(cg.pc.err, errs::ERR_E807, fid, ln);
         return false;
       }
-      if st.expr.kind == ast::EX_STRUCT_LIT {
+      if rhs.kind == ast::EX_STRUCT_LIT {
         _free_temp(cg, dtmp);
-        errs::err_set(cg.pc.err, errs::ERR_E708, st.file_id, st.line);
+        errs::err_set(cg.pc.err, errs::ERR_E708, fid, ln);
         return false;
       }
-      let rty: u32 = _gen_addr(cg, st.expr);
+      let rty: u32 = _gen_addr(cg, rhs);
       if rty != lty {
         _free_temp(cg, dtmp);
-        errs::err_set(cg.pc.err, errs::ERR_E702, st.file_id, st.line);
+        errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln);
         return false;
       }
       _em_mv(cg, "t1", "a0");
@@ -1627,11 +1598,11 @@ code @at ? @align 4 {
       return true;
     }
 
-    if st.op == lexer::TOK_EQ {
-      let rty: u32 = _gen_expr(cg, st.expr, lty);
+    if op == lexer::TOK_EQ {
+      let rty: u32 = _gen_expr(cg, rhs, lty);
       if rty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, rty, lty) {
         _free_temp(cg, dtmp);
-        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E702, st.file_id, st.line); }
+        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln); }
         return false;
       }
       _em_load_fp(cg, "t0", dtmp, types::TY_U32);
@@ -1644,10 +1615,10 @@ code @at ? @align 4 {
 
     // Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`)
     let r_exp: u32 = lty;
-    if types::ty_is_ptr(&cg.pc.tt, lty) || st.op == lexer::TOK_SHLEQ || st.op == lexer::TOK_SHREQ {
+    if types::ty_is_ptr(&cg.pc.tt, lty) || op == lexer::TOK_SHLEQ || op == lexer::TOK_SHREQ {
       r_exp = types::TY_U32;
     }
-    let rty: u32 = _gen_expr(cg, st.expr, r_exp);
+    let rty: u32 = _gen_expr(cg, rhs, r_exp);
     if rty == types::TY_NONE { _free_temp(cg, dtmp); return false; }
 
     _em_load_fp(cg, "t1", dtmp, types::TY_U32);
@@ -1655,26 +1626,26 @@ code @at ? @align 4 {
     bufio::puts(cg.w, _load_op(lty));
     bufio::puts(cg.w, " t0, 0(t1)\n");
 
-    if types::ty_is_ptr(&cg.pc.tt, lty) && (st.op == lexer::TOK_PLUSEQ || st.op == lexer::TOK_MINUSEQ) {
+    if types::ty_is_ptr(&cg.pc.tt, lty) && (op == lexer::TOK_PLUSEQ || op == lexer::TOK_MINUSEQ) {
       let esz: u32 = types::ty_size(&cg.pc.tt, types::ty_ptr_inner(&cg.pc.tt, lty));
       _em_scale_a0(cg, esz);
-      if st.op == lexer::TOK_PLUSEQ { _em_add_rr(cg, "a0", "t0"); }
+      if op == lexer::TOK_PLUSEQ { _em_add_rr(cg, "a0", "t0"); }
       else { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
     } else {
-      if st.op == lexer::TOK_PLUSEQ      { _em_add_rr(cg, "a0", "t0"); }
-      else if st.op == lexer::TOK_MINUSEQ { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
-      else if st.op == lexer::TOK_STAREQ  { bufio::puts(cg.w, "  mul a0, t0, a0\n"); }
-      else if st.op == lexer::TOK_SLASHEQ {
+      if op == lexer::TOK_PLUSEQ      { _em_add_rr(cg, "a0", "t0"); }
+      else if op == lexer::TOK_MINUSEQ { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
+      else if op == lexer::TOK_STAREQ  { bufio::puts(cg.w, "  mul a0, t0, a0\n"); }
+      else if op == lexer::TOK_SLASHEQ {
         if types::ty_is_signed(lty) { bufio::puts(cg.w, "  div a0, t0, a0\n"); }
         else { bufio::puts(cg.w, "  divu a0, t0, a0\n"); }
-      } else if st.op == lexer::TOK_PERCENTEQ {
+      } else if op == lexer::TOK_PERCENTEQ {
         if types::ty_is_signed(lty) { bufio::puts(cg.w, "  rem a0, t0, a0\n"); }
         else { bufio::puts(cg.w, "  remu a0, t0, a0\n"); }
-      } else if st.op == lexer::TOK_AMPEQ   { bufio::puts(cg.w, "  and a0, t0, a0\n"); }
-      else if st.op == lexer::TOK_PIPEEQ    { bufio::puts(cg.w, "  or a0, t0, a0\n"); }
-      else if st.op == lexer::TOK_CARETEQ   { bufio::puts(cg.w, "  xor a0, t0, a0\n"); }
-      else if st.op == lexer::TOK_SHLEQ     { bufio::puts(cg.w, "  sll a0, t0, a0\n"); }
-      else if st.op == lexer::TOK_SHREQ     {
+      } else if op == lexer::TOK_AMPEQ   { bufio::puts(cg.w, "  and a0, t0, a0\n"); }
+      else if op == lexer::TOK_PIPEEQ    { bufio::puts(cg.w, "  or a0, t0, a0\n"); }
+      else if op == lexer::TOK_CARETEQ   { bufio::puts(cg.w, "  xor a0, t0, a0\n"); }
+      else if op == lexer::TOK_SHLEQ     { bufio::puts(cg.w, "  sll a0, t0, a0\n"); }
+      else if op == lexer::TOK_SHREQ     {
         if types::ty_is_signed(lty) { bufio::puts(cg.w, "  sra a0, t0, a0\n"); }
         else { bufio::puts(cg.w, "  srl a0, t0, a0\n"); }
       }
@@ -1689,12 +1660,346 @@ code @at ? @align 4 {
     return true;
   }
 
-  @fn _gen_match(cg: *FnCg, st: *ast::StmtNode) -> bool {
-    let sty: u32 = _gen_expr(cg, st.expr, types::TY_NONE);
-    if sty == types::TY_NONE || (!types::ty_is_int(sty) && sty != types::TY_BOOL) {
-      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E806, st.file_id, st.line); }
+  @fn _stream_let(cg: *FnCg, need_semi: bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    fparse::fn_consume(p); // `let`
+    if fparse::fn_peek(p) != lexer::TOK_IDENT || fparse::fn_is_kw(p, "new") {
+      errs::err_set(cg.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
       return false;
     }
+    let name_id: u32 = p.ts.cur.val_lo;
+    fparse::fn_consume(p);
+
+    let ty: u32 = types::TY_NONE;
+    if fparse::fn_peek(p) == lexer::TOK_COLON {
+      fparse::fn_consume(p);
+      ty = pout::_parse_type_expr(cg.pc, p.ts, cg.scope_id, false, true);
+      if ty == types::TY_NONE { return false; }
+    }
+    let expr: *ast::ExprNode = null;
+    if fparse::fn_peek(p) == lexer::TOK_EQ {
+      fparse::fn_consume(p);
+      expr = fparse::fn_parse_expr(p, true);
+      if expr == null { return false; }
+    }
+    if need_semi && !fparse::fn_expect(p, lexer::TOK_SEMI) { return false; }
+    return _emit_let(cg, name_id, ty, expr, fid, ln);
+  }
+
+  @fn _stream_const_or_static(cg: *FnCg, is_static: bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    fparse::fn_consume(p); // `const` or `static`
+    if fparse::fn_peek(p) != lexer::TOK_IDENT || fparse::fn_is_kw(p, "new") {
+      errs::err_set(cg.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return false;
+    }
+    let name_id: u32 = p.ts.cur.val_lo;
+    fparse::fn_consume(p);
+
+    let ty: u32 = types::TY_NONE;
+    if fparse::fn_peek(p) == lexer::TOK_COLON {
+      fparse::fn_consume(p);
+      ty = pout::_parse_type_expr(cg.pc, p.ts, cg.scope_id, false, true);
+      if ty == types::TY_NONE { return false; }
+    } else if is_static {
+      errs::err_set(cg.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return false;
+    }
+    let expr: *ast::ExprNode = null;
+    if fparse::fn_peek(p) == lexer::TOK_EQ {
+      fparse::fn_consume(p);
+      expr = fparse::fn_parse_expr(p, true);
+      if expr == null { return false; }
+    } else if !is_static {
+      errs::err_set(cg.pc.err, errs::ERR_E200, p.ts.cur.file_id, p.ts.cur.line);
+      return false;
+    }
+    if !fparse::fn_expect(p, lexer::TOK_SEMI) { return false; }
+
+    if !is_static {
+      let lo: u32 = 0; let hi: u32 = 0;
+      if !_try_eval_const(cg, expr, &lo, &hi) {
+        errs::err_set(cg.pc.err, errs::ERR_E710, fid, ln);
+        return false;
+      }
+      let idx: i32 = _bind_local(cg, name_id, LK_CONST, ty, 0, fid, ln);
+      if idx < 0 { return false; }
+      cg.locals[bitcast(u32, idx)].val_lo = lo;
+      cg.locals[bitcast(u32, idx)].val_hi = hi;
+      return true;
+    }
+
+    if cg.static_count >= MAX_STATIC_POOL { return false; }
+    let sid: u32 = cg.static_count + 1;
+    let vlo: u32 = 0; let vhi: u32 = 0;
+    let has_init: bool = (expr != null);
+    if has_init {
+      if !_try_eval_const(cg, expr, &vlo, &vhi) {
+        errs::err_set(cg.pc.err, errs::ERR_E709, fid, ln);
+        return false;
+      }
+    }
+    cg.statics[cg.static_count].id = sid;
+    cg.statics[cg.static_count].ty = ty;
+    cg.statics[cg.static_count].has_init = has_init;
+    cg.statics[cg.static_count].val_lo = vlo;
+    cg.statics[cg.static_count].val_hi = vhi;
+    cg.static_count += 1;
+    return _bind_local(cg, name_id, LK_STATIC, ty, bitcast(i32, sid), fid, ln) >= 0;
+  }
+
+  @fn _stream_expr_or_assign(cg: *FnCg, need_semi: bool, allow_sl: bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    let lhs: *ast::ExprNode = fparse::fn_parse_expr(p, allow_sl);
+    if lhs == null { return false; }
+    let k: u32 = fparse::fn_peek(p);
+    if fparse::fn_is_assign_op(k) {
+      fparse::fn_consume(p);
+      let rhs: *ast::ExprNode = fparse::fn_parse_expr(p, allow_sl);
+      if rhs == null { return false; }
+      if need_semi && !fparse::fn_expect(p, lexer::TOK_SEMI) { return false; }
+      return _emit_assign(cg, k, lhs, rhs, fid, ln);
+    }
+    if need_semi && !fparse::fn_expect(p, lexer::TOK_SEMI) { return false; }
+    let ty: u32 = _gen_expr(cg, lhs, types::TY_NONE);
+    return ty != types::TY_NONE;
+  }
+
+  @fn _stream_return(cg: *FnCg, fid: u32, ln: u32) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    fparse::fn_consume(p); // `return`
+    let expr: *ast::ExprNode = null;
+    if fparse::fn_peek(p) != lexer::TOK_SEMI {
+      expr = fparse::fn_parse_expr(p, true);
+      if expr == null { return false; }
+    }
+    if !fparse::fn_expect(p, lexer::TOK_SEMI) { return false; }
+    if cg.ret_ty == types::TY_VOID {
+      if expr != null {
+        errs::err_set(cg.pc.err, errs::ERR_E803, fid, ln);
+        return false;
+      }
+    } else {
+      if expr == null {
+        errs::err_set(cg.pc.err, errs::ERR_E803, fid, ln);
+        return false;
+      }
+      let rty: u32 = _gen_expr(cg, expr, cg.ret_ty);
+      if rty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, rty, cg.ret_ty) {
+        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E803, fid, ln); }
+        return false;
+      }
+    }
+    bufio::puts(cg.w, "  j __epilogue\n");
+    return true;
+  }
+
+  @fn _stream_if(cg: *FnCg, out_ret: *bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    fparse::fn_consume(p); // `if`
+    let mark: u32 = arena::arena_mark(p.fn_ar);
+    let cond: *ast::ExprNode = fparse::fn_parse_expr(p, false);
+    if cond == null { return false; }
+    let cty: u32 = _gen_expr(cg, cond, types::TY_BOOL);
+    if cty != types::TY_BOOL {
+      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, cond.file_id, cond.line); }
+      return false;
+    }
+    arena::arena_rewind(p.fn_ar, mark);
+
+    let l_else: u32 = _new_lbl(cg);
+    let l_end: u32 = _new_lbl(cg);
+    bufio::puts(cg.w, "  beqz a0, ");
+    _em_lbl(cg.w, l_else);
+    bufio::putc(cg.w, '\n');
+
+    let then_ret: bool = false;
+    if !_stream_block(cg, &then_ret) { return false; }
+
+    if fparse::fn_is_kw(p, "else") {
+      fparse::fn_consume(p);
+      _em_j(cg, l_end);
+      _em_def_lbl(cg, l_else);
+      let else_ret: bool = false;
+      if fparse::fn_is_kw(p, "if") {
+        if !_stream_if(cg, &else_ret) { return false; }
+      } else {
+        if !_stream_block(cg, &else_ret) { return false; }
+      }
+      _em_def_lbl(cg, l_end);
+      *out_ret = then_ret && else_ret;
+    } else {
+      _em_def_lbl(cg, l_else);
+      *out_ret = false;
+    }
+    return true;
+  }
+
+  @fn _stream_while(cg: *FnCg) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    fparse::fn_consume(p); // `while`
+    cg.lex_depth += 1;
+    let l_top: u32 = _new_lbl(cg);
+    let l_brk: u32 = _new_lbl(cg);
+    cg.loop_break[cg.loop_depth] = l_brk;
+    cg.loop_cont[cg.loop_depth] = l_top;
+    cg.loop_broke[cg.loop_depth] = false;
+    cg.loop_depth += 1;
+
+    _em_def_lbl(cg, l_top);
+    let mark: u32 = arena::arena_mark(p.fn_ar);
+    let cond: *ast::ExprNode = fparse::fn_parse_expr(p, false);
+    if cond == null { cg.loop_depth -= 1; _pop_lex_scope(cg); return false; }
+    let cty: u32 = _gen_expr(cg, cond, types::TY_BOOL);
+    if cty != types::TY_BOOL {
+      cg.loop_depth -= 1; _pop_lex_scope(cg);
+      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, cond.file_id, cond.line); }
+      return false;
+    }
+    arena::arena_rewind(p.fn_ar, mark);
+
+    bufio::puts(cg.w, "  beqz a0, ");
+    _em_lbl(cg.w, l_brk);
+    bufio::putc(cg.w, '\n');
+
+    let body_ret: bool = false;
+    let ok: bool = _stream_block(cg, &body_ret);
+    cg.loop_depth -= 1;
+    if ok { _em_j(cg, l_top); _em_def_lbl(cg, l_brk); }
+    _pop_lex_scope(cg);
+    return ok;
+  }
+
+  @fn _stream_loop(cg: *FnCg, out_ret: *bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    fparse::fn_consume(p); // `loop`
+    cg.lex_depth += 1;
+    let l_top: u32 = _new_lbl(cg);
+    let l_brk: u32 = _new_lbl(cg);
+    cg.loop_break[cg.loop_depth] = l_brk;
+    cg.loop_cont[cg.loop_depth] = l_top;
+    cg.loop_broke[cg.loop_depth] = false;
+    cg.loop_depth += 1;
+
+    _em_def_lbl(cg, l_top);
+    let body_ret: bool = false;
+    let ok: bool = _stream_block(cg, &body_ret);
+    cg.loop_depth -= 1;
+    let broke: bool = cg.loop_broke[cg.loop_depth];
+    if ok { _em_j(cg, l_top); _em_def_lbl(cg, l_brk); }
+    _pop_lex_scope(cg);
+    *out_ret = !broke;
+    return ok;
+  }
+
+  @fn _stream_for(cg: *FnCg) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    fparse::fn_consume(p); // `for`
+    cg.lex_depth += 1;
+    let for_mark: u32 = arena::arena_mark(p.fn_ar);
+
+    // Init clause (optional)
+    if fparse::fn_peek(p) != lexer::TOK_SEMI {
+      let ok_init: bool = false;
+      if fparse::fn_is_kw(p, "let") {
+        ok_init = _stream_let(cg, false);
+      } else {
+        ok_init = _stream_expr_or_assign(cg, false, true);
+      }
+      if !ok_init { _pop_lex_scope(cg); return false; }
+      arena::arena_rewind(p.fn_ar, for_mark);
+    }
+    if !fparse::fn_expect(p, lexer::TOK_SEMI) { _pop_lex_scope(cg); return false; }
+
+    let l_top: u32 = _new_lbl(cg);
+    let l_brk: u32 = _new_lbl(cg);
+    _em_def_lbl(cg, l_top);
+
+    // Cond clause (optional)
+    if fparse::fn_peek(p) != lexer::TOK_SEMI {
+      let cond: *ast::ExprNode = fparse::fn_parse_expr(p, false);
+      if cond == null { _pop_lex_scope(cg); return false; }
+      let cty: u32 = _gen_expr(cg, cond, types::TY_BOOL);
+      if cty != types::TY_BOOL {
+        _pop_lex_scope(cg);
+        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, cond.file_id, cond.line); }
+        return false;
+      }
+      bufio::puts(cg.w, "  beqz a0, ");
+      _em_lbl(cg.w, l_brk);
+      bufio::putc(cg.w, '\n');
+      arena::arena_rewind(p.fn_ar, for_mark);
+    }
+    if !fparse::fn_expect(p, lexer::TOK_SEMI) { _pop_lex_scope(cg); return false; }
+
+    // Step clause (optional, kept in `fn_ar` above `for_mark` while body streams)
+    let step: ForStep = ForStep { kind: 0, op: 0, fid: 0, ln: 0, lhs: null, expr: null };
+    if fparse::fn_peek(p) != lexer::TOK_LBRACE {
+      step.fid = p.ts.cur.file_id;
+      step.ln = p.ts.cur.line;
+      let slhs: *ast::ExprNode = fparse::fn_parse_expr(p, false);
+      if slhs == null { _pop_lex_scope(cg); return false; }
+      let sk: u32 = fparse::fn_peek(p);
+      if fparse::fn_is_assign_op(sk) {
+        fparse::fn_consume(p);
+        let srhs: *ast::ExprNode = fparse::fn_parse_expr(p, false);
+        if srhs == null { _pop_lex_scope(cg); return false; }
+        step.kind = 1;
+        step.op = sk;
+        step.lhs = slhs;
+        step.expr = srhs;
+      } else {
+        step.kind = 2;
+        step.expr = slhs;
+      }
+    }
+
+    let l_cont: u32 = l_top;
+    if step.kind != 0 { l_cont = _new_lbl(cg); }
+    cg.loop_break[cg.loop_depth] = l_brk;
+    cg.loop_cont[cg.loop_depth] = l_cont;
+    cg.loop_broke[cg.loop_depth] = false;
+    cg.loop_depth += 1;
+
+    let body_ret: bool = false;
+    let ok: bool = _stream_block(cg, &body_ret);
+    if ok && step.kind != 0 {
+      _em_def_lbl(cg, l_cont);
+      if step.kind == 1 {
+        ok = _emit_assign(cg, step.op, step.lhs, step.expr, step.fid, step.ln);
+      } else {
+        ok = (_gen_expr(cg, step.expr, types::TY_NONE) != types::TY_NONE);
+      }
+    }
+    cg.loop_depth -= 1;
+    if ok { _em_j(cg, l_top); _em_def_lbl(cg, l_brk); }
+    arena::arena_rewind(p.fn_ar, for_mark);
+    _pop_lex_scope(cg);
+    return ok;
+  }
+
+  @fn _stream_match(cg: *FnCg, fid: u32, ln: u32, out_ret: *bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    fparse::fn_consume(p); // `match`
+    let match_mark: u32 = arena::arena_mark(p.fn_ar);
+
+    let scrut: *ast::ExprNode = fparse::fn_parse_expr(p, false);
+    if scrut == null { return false; }
+    let sty: u32 = _gen_expr(cg, scrut, types::TY_NONE);
+    if sty == types::TY_NONE || (!types::ty_is_int(sty) && sty != types::TY_BOOL) {
+      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E806, fid, ln); }
+      return false;
+    }
+    arena::arena_rewind(p.fn_ar, match_mark);
+
+    if !fparse::fn_expect(p, lexer::TOK_LBRACE) { return false; }
+
     let stmp: i32 = _alloc_temp(cg);
     _em_store_fp(cg, "a0", stmp, types::TY_U32);
     let l_end: u32 = _new_lbl(cg);
@@ -1702,25 +2007,37 @@ code @at ? @align 4 {
     let seen_lo: [u32; 64];
     let seen_hi: [u32; 64];
     let seen_cnt: u32 = 0;
+    let has_wild: bool = false;
+    let has_true: bool = false;
+    let has_false: bool = false;
+    let all_arms_ret: bool = true;
+    let arm_cnt: u32 = 0;
 
-    let arm: *ast::MatchArm = st.arms;
-    while arm != null {
+    while fparse::fn_peek(p) != lexer::TOK_RBRACE && fparse::fn_peek(p) != lexer::TOK_EOF {
       let l_body: u32 = _new_lbl(cg);
       let l_next: u32 = _new_lbl(cg);
-      if !arm.is_wild {
-        let pe: *ast::ExprNode = arm.pats;
-        while pe != null {
+      if fparse::fn_is_kw(p, "_") {
+        fparse::fn_consume(p);
+        has_wild = true;
+      } else {
+        loop {
+          let pe: *ast::ExprNode = fparse::fn_parse_unary(p);
+          if pe == null { _free_temp(cg, stmp); return false; }
+          if pe.kind == ast::EX_BOOL {
+            if pe.val_lo != 0 { has_true = true; } else { has_false = true; }
+          }
           let plo: u32 = 0; let phi: u32 = 0;
           if !_try_eval_const(cg, pe, &plo, &phi) {
             _free_temp(cg, stmp);
             errs::err_set(cg.pc.err, errs::ERR_E806, pe.file_id, pe.line);
             return false;
           }
+          arena::arena_rewind(p.fn_ar, match_mark);
           let si: u32 = 0;
           while si < seen_cnt {
             if seen_lo[si] == plo && seen_hi[si] == phi {
               _free_temp(cg, stmp);
-              errs::err_set(cg.pc.err, errs::ERR_E806, pe.file_id, pe.line);
+              errs::err_set(cg.pc.err, errs::ERR_E806, p.ts.cur.file_id, p.ts.cur.line);
               return false;
             }
             si += 1;
@@ -1735,162 +2052,98 @@ code @at ? @align 4 {
           bufio::puts(cg.w, "  beq t0, t1, ");
           _em_lbl(cg.w, l_body);
           bufio::putc(cg.w, '\n');
-          pe = pe.next;
+          if fparse::fn_peek(p) == lexer::TOK_PIPE { fparse::fn_consume(p); } else { break; }
         }
         _em_j(cg, l_next);
       }
+      if !fparse::fn_expect(p, lexer::TOK_FATARROW) { _free_temp(cg, stmp); return false; }
       _em_def_lbl(cg, l_body);
-      if !_gen_stmt(cg, arm.body) { _free_temp(cg, stmp); return false; }
+      let arm_ret: bool = false;
+      if !_stream_stmt(cg, &arm_ret) { _free_temp(cg, stmp); return false; }
+      arena::arena_rewind(p.fn_ar, match_mark);
+      if !arm_ret { all_arms_ret = false; }
+      arm_cnt += 1;
+      if fparse::fn_peek(p) == lexer::TOK_COMMA { fparse::fn_consume(p); }
       _em_j(cg, l_end);
       _em_def_lbl(cg, l_next);
-      arm = arm.next;
     }
+    if !fparse::fn_expect(p, lexer::TOK_RBRACE) { _free_temp(cg, stmp); return false; }
     _em_def_lbl(cg, l_end);
     _free_temp(cg, stmp);
+    *out_ret = (arm_cnt > 0) && all_arms_ret && (has_wild || (has_true && has_false));
     return true;
   }
 
-  @fn _gen_stmt(cg: *FnCg, st: *ast::StmtNode) -> bool {
-    if st == null { return true; }
-    let k: u32 = st.kind;
+  @fn _stream_stmt(cg: *FnCg, out_ret: *bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    let k: u32 = fparse::fn_peek(p);
+    let fid: u32 = p.ts.cur.file_id;
+    let ln: u32 = p.ts.cur.line;
+    *out_ret = false;
 
-    if k == ast::ST_BLOCK {
-      cg.lex_depth += 1;
-      let cur: *ast::StmtNode = st.body;
-      while cur != null {
-        if !_gen_stmt(cg, cur) { _pop_lex_scope(cg); return false; }
-        cur = cur.next;
-      }
-      _pop_lex_scope(cg);
-      return true;
+    if k == lexer::TOK_LBRACE        { return _stream_block(cg, out_ret); }
+    if fparse::fn_is_kw(p, "let")    { return _stream_let(cg, true); }
+    if fparse::fn_is_kw(p, "const")  { return _stream_const_or_static(cg, false); }
+    if fparse::fn_is_kw(p, "static") { return _stream_const_or_static(cg, true); }
+    if fparse::fn_is_kw(p, "if")     { return _stream_if(cg, out_ret); }
+    if fparse::fn_is_kw(p, "while")  { return _stream_while(cg); }
+    if fparse::fn_is_kw(p, "loop")   { return _stream_loop(cg, out_ret); }
+    if fparse::fn_is_kw(p, "for")    { return _stream_for(cg); }
+    if fparse::fn_is_kw(p, "match")  { return _stream_match(cg, fid, ln, out_ret); }
+
+    if fparse::fn_is_kw(p, "return") {
+      *out_ret = true;
+      return _stream_return(cg, fid, ln);
     }
 
-    if k == ast::ST_LET    { return _gen_let(cg, st); }
-    if k == ast::ST_ASSIGN { return _gen_assign(cg, st); }
-    if k == ast::ST_MATCH  { return _gen_match(cg, st); }
-
-    if k == ast::ST_CONST {
-      let lo: u32 = 0; let hi: u32 = 0;
-      if !_try_eval_const(cg, st.expr, &lo, &hi) {
-        errs::err_set(cg.pc.err, errs::ERR_E710, st.file_id, st.line);
-        return false;
-      }
-      let idx: i32 = _bind_local(cg, st.name_id, LK_CONST, st.ty, 0, st.file_id, st.line);
-      if idx < 0 { return false; }
-      cg.locals[bitcast(u32, idx)].val_lo = lo;
-      cg.locals[bitcast(u32, idx)].val_hi = hi;
-      return true;
-    }
-
-    if k == ast::ST_STATIC {
-      if cg.static_count >= MAX_STATIC_POOL { return false; }
-      let sid: u32 = cg.static_count + 1;
-      cg.statics[cg.static_count].id = sid;
-      cg.statics[cg.static_count].ty = st.ty;
-      cg.statics[cg.static_count].init = st.expr;
-      cg.statics[cg.static_count].fid = st.file_id;
-      cg.statics[cg.static_count].line = st.line;
-      cg.static_count += 1;
-      return _bind_local(cg, st.name_id, LK_STATIC, st.ty, bitcast(i32, sid), st.file_id, st.line) >= 0;
-    }
-
-    if k == ast::ST_EXPR {
-      let ty: u32 = _gen_expr(cg, st.expr, types::TY_NONE);
-      return ty != types::TY_NONE;
-    }
-
-    if k == ast::ST_RETURN {
-      if cg.ret_ty == types::TY_VOID {
-        if st.expr != null {
-          errs::err_set(cg.pc.err, errs::ERR_E803, st.file_id, st.line);
-          return false;
-        }
-      } else {
-        if st.expr == null {
-          errs::err_set(cg.pc.err, errs::ERR_E803, st.file_id, st.line);
-          return false;
-        }
-        let rty: u32 = _gen_expr(cg, st.expr, cg.ret_ty);
-        if rty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, rty, cg.ret_ty) {
-          if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E803, st.file_id, st.line); }
-          return false;
-        }
-      }
-      bufio::puts(cg.w, "  j __epilogue\n");
-      return true;
-    }
-
-    if k == ast::ST_IF {
-      let cty: u32 = _gen_expr(cg, st.expr, types::TY_BOOL);
-      if cty != types::TY_BOOL {
-        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, st.expr.file_id, st.expr.line); }
-        return false;
-      }
-      let l_else: u32 = _new_lbl(cg);
-      let l_end: u32 = _new_lbl(cg);
-      bufio::puts(cg.w, "  beqz a0, ");
-      _em_lbl(cg.w, l_else);
-      bufio::putc(cg.w, '\n');
-      if !_gen_stmt(cg, st.body) { return false; }
-      if st.alt != null { _em_j(cg, l_end); }
-      _em_def_lbl(cg, l_else);
-      if st.alt != null {
-        if !_gen_stmt(cg, st.alt) { return false; }
-        _em_def_lbl(cg, l_end);
-      }
-      return true;
-    }
-
-    if k == ast::ST_WHILE || k == ast::ST_LOOP || k == ast::ST_FOR {
-      cg.lex_depth += 1;
-      if k == ast::ST_FOR && st.for_init != null {
-        if !_gen_stmt(cg, st.for_init) { _pop_lex_scope(cg); return false; }
-      }
-      let l_top: u32 = _new_lbl(cg);
-      let l_cont: u32 = l_top;
-      if k == ast::ST_FOR && st.for_step != null { l_cont = _new_lbl(cg); }
-      let l_brk: u32 = _new_lbl(cg);
-
-      cg.loop_break[cg.loop_depth] = l_brk;
-      cg.loop_cont[cg.loop_depth] = l_cont;
-      cg.loop_depth += 1;
-
-      _em_def_lbl(cg, l_top);
-      if (k == ast::ST_WHILE || k == ast::ST_FOR) && st.expr != null {
-        let cty: u32 = _gen_expr(cg, st.expr, types::TY_BOOL);
-        if cty != types::TY_BOOL {
-          cg.loop_depth -= 1; _pop_lex_scope(cg);
-          if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, st.expr.file_id, st.expr.line); }
-          return false;
-        }
-        bufio::puts(cg.w, "  beqz a0, ");
-        _em_lbl(cg.w, l_brk);
-        bufio::putc(cg.w, '\n');
-      }
-      let ok: bool = _gen_stmt(cg, st.body);
-      if ok && k == ast::ST_FOR && st.for_step != null {
-        _em_def_lbl(cg, l_cont);
-        ok = _gen_stmt(cg, st.for_step);
-      }
-      cg.loop_depth -= 1;
-      if ok { _em_j(cg, l_top); _em_def_lbl(cg, l_brk); }
-      _pop_lex_scope(cg);
-      return ok;
-    }
-
-    if k == ast::ST_BREAK {
-      if cg.loop_depth == 0 { errs::err_set(cg.pc.err, errs::ERR_E804, st.file_id, st.line); return false; }
+    if fparse::fn_is_kw(p, "break") {
+      fparse::fn_consume(p);
+      if !fparse::fn_expect(p, lexer::TOK_SEMI) { return false; }
+      if cg.loop_depth == 0 { errs::err_set(cg.pc.err, errs::ERR_E804, fid, ln); return false; }
+      cg.loop_broke[cg.loop_depth - 1] = true;
       _em_j(cg, cg.loop_break[cg.loop_depth - 1]);
       return true;
     }
 
-    if k == ast::ST_CONTINUE {
-      if cg.loop_depth == 0 { errs::err_set(cg.pc.err, errs::ERR_E804, st.file_id, st.line); return false; }
+    if fparse::fn_is_kw(p, "continue") {
+      fparse::fn_consume(p);
+      if !fparse::fn_expect(p, lexer::TOK_SEMI) { return false; }
+      if cg.loop_depth == 0 { errs::err_set(cg.pc.err, errs::ERR_E804, fid, ln); return false; }
       _em_j(cg, cg.loop_cont[cg.loop_depth - 1]);
       return true;
     }
 
+    return _stream_expr_or_assign(cg, true, true);
+  }
+
+  @fn _stream_block_body(cg: *FnCg, push_scope: bool, out_ret: *bool) -> bool {
+    let p: *fparse::FnParser = cg.p;
+    if push_scope { cg.lex_depth += 1; }
+    let blk_mark: u32 = arena::arena_mark(p.fn_ar);
+    let blk_ret: bool = false;
+    while fparse::fn_peek(p) != lexer::TOK_RBRACE &&
+          fparse::fn_peek(p) != lexer::TOK_EOF &&
+          fparse::fn_peek(p) != lexer::TOK_ERROR {
+      let st_ret: bool = false;
+      if !_stream_stmt(cg, &st_ret) {
+        if push_scope { _pop_lex_scope(cg); }
+        return false;
+      }
+      arena::arena_rewind(p.fn_ar, blk_mark);
+      if st_ret { blk_ret = true; }
+    }
+    if !fparse::fn_expect(p, lexer::TOK_RBRACE) {
+      if push_scope { _pop_lex_scope(cg); }
+      return false;
+    }
+    if push_scope { _pop_lex_scope(cg); }
+    *out_ret = blk_ret;
     return true;
+  }
+
+  @fn _stream_block(cg: *FnCg, out_ret: *bool) -> bool {
+    if !fparse::fn_expect(cg.p, lexer::TOK_LBRACE) { return false; }
+    return _stream_block_body(cg, true, out_ret);
   }
 
   // ==========================================================================
@@ -1912,25 +2165,26 @@ code @at ? @align 4 {
     let it_mark: intern::InternMark;
     intern::intern_mark(pc.it, &it_mark);
 
-    // Rewind per-function arena for this `@fn`
+    // Rewind per-function arena and allocate FnCg at its bottom
     arena::arena_init(lctx.fn_ar, lctx.fn_ar_mem, lctx.fn_ar_cap);
+    let cg_mem: *void = arena::arena_alloc_zero(lctx.fn_ar, sizeof(FnCg), 4);
+    if cg_mem == null { return false; }
+    let cg: *FnCg = bitcast(*FnCg, cg_mem);
 
-    // Open `@fn` body stream in `LEX_MODE_PLUS_FN` and parse AST
+    // Open `@fn` body stream in `LEX_MODE_PLUS_FN` for statement-by-statement streaming
     let ts: pout::TokStream;
     if !pout::_ts_open(pc, &ts, &sym.span2, lctx.rbuf, 256, lexer::LEX_MODE_PLUS_FN) {
       return false;
     }
-    let body: *ast::StmtNode = fparse::fn_parse_body(
-      pc, &ts, lctx.fn_ar, sym.scope_id, zext(u32, sym.span2.log_file), sym.span2.line,
-    );
-    pout::_ts_close(pc, &ts);
-    if body == null { return false; }
-
-    // Allocate FnCg state in per-function arena
-    let cg_mem: *void = arena::arena_alloc_zero(lctx.fn_ar, sizeof(FnCg), 4);
-    if cg_mem == null { return false; }
-    let cg: *FnCg = bitcast(*FnCg, cg_mem);
+    let parser: fparse::FnParser = fparse::FnParser {
+      pc:       pc,
+      ts:       &ts,
+      fn_ar:    lctx.fn_ar,
+      scope_id: sym.scope_id,
+      allow_sl: true,
+    };
     cg.pc = pc;
+    cg.p = &parser;
     cg.w = out_w;
     cg.fn_sym_idx = sym_idx;
     cg.scope_id = sym.scope_id;
@@ -1938,12 +2192,6 @@ code @at ? @align 4 {
     cg.ret_ty = types::ty_fn_ret(&pc.tt, sym.a);
     cg.next_local_off = 8;
     cg.max_frame_used = 8;
-
-    // Definite return check for non-void functions
-    if cg.ret_ty != types::TY_VOID && !_definitely_returns(body) {
-      errs::err_set(pc.err, errs::ERR_E803, zext(u32, sym.span.log_file), sym.span.line);
-      return false;
-    }
 
     // Emit function header & streaming RVC-aware prologue (using `@const __F` at scope end)
     pout::_emit_line_tag(pc, out_w, 1, zext(u32, sym.span.log_file), sym.span.line, true);
@@ -1992,16 +2240,24 @@ code @at ? @align 4 {
       let pty: u32 = types::ty_fn_param(&pc.tt, sym.a, pi);
       let pn: u32 = pc.param_names[sym.b + pi];
       let off: i32 = _alloc_slot(cg, types::ty_size(&pc.tt, pty), types::ty_align(&pc.tt, pty));
-      if _bind_local(cg, pn, LK_VAR, pty, off, zext(u32, sym.span.log_file), sym.span.line) < 0 { return false; }
+      if _bind_local(cg, pn, LK_VAR, pty, off, zext(u32, sym.span.log_file), sym.span.line) < 0 {
+        pout::_ts_close(pc, &ts);
+        return false;
+      }
       _em_store_fp(cg, reg_names[pi], off, pty);
       pi += 1;
     }
 
-    // Stream body statements directly to `out_w`
-    let cur: *ast::StmtNode = body.body;
-    while cur != null {
-      if !_gen_stmt(cg, cur) { return false; }
-      cur = cur.next;
+    // Stream body statements directly to `out_w`, rewinding `fn_ar` after every statement
+    let fn_ret: bool = false;
+    let ok_body: bool = _stream_block_body(cg, false, &fn_ret);
+    pout::_ts_close(pc, &ts);
+    if !ok_body { return false; }
+
+    // Definite return check for non-void functions
+    if cg.ret_ty != types::TY_VOID && !fn_ret {
+      errs::err_set(pc.err, errs::ERR_E803, zext(u32, sym.span.log_file), sym.span.line);
+      return false;
     }
 
     // Emit epilogue
@@ -2047,16 +2303,11 @@ code @at ? @align 4 {
       bufio::puts(out_w, "  __st_");
       _em_dec(out_w, ps.id);
       bufio::puts(out_w, ":\n");
-      if ps.init == null {
+      if !ps.has_init {
         bufio::puts(out_w, "  @fill ");
         _em_dec(out_w, types::ty_size(&pc.tt, ps.ty));
         bufio::puts(out_w, ", 0\n");
       } else {
-        let vlo: u32 = 0; let vhi: u32 = 0;
-        if !_try_eval_const(cg, ps.init, &vlo, &vhi) {
-          errs::err_set(pc.err, errs::ERR_E709, ps.fid, ps.line);
-          return false;
-        }
         bufio::puts(out_w, "  ");
         if ps.ty == types::TY_U8 || ps.ty == types::TY_BOOL { bufio::puts(out_w, "@u8 "); }
         else if ps.ty == types::TY_I8  { bufio::puts(out_w, "@i8 "); }
@@ -2064,7 +2315,7 @@ code @at ? @align 4 {
         else if ps.ty == types::TY_I16 { bufio::puts(out_w, "@i16 "); }
         else if ps.ty == types::TY_I32 { bufio::puts(out_w, "@i32 "); }
         else { bufio::puts(out_w, "@u32 "); }
-        pout::_emit_i64_dec(out_w, vlo, vhi);
+        pout::_emit_i64_dec(out_w, ps.val_lo, ps.val_hi);
         bufio::putc(out_w, '\n');
       }
       si += 1;

@@ -47,6 +47,7 @@ bss @at ? @align 16 {
   @static fn_ar_mem: [u8; 32768]
   @static core_buf:  [u8; 16384]
   @static bin_buf:   [u8; 4096]
+  @static gen_src:   [u8; 2048]
   @static vfs:       TestVfs
 }
 
@@ -152,7 +153,7 @@ code @at ? @align 4 {
 
   @fn _fops_close_write(ctx: *void, h: i32) -> bool { return true; }
 
-  @fn _compile_and_run(src: *u8, out_ret: *i32, out_err: *u32) -> bool {
+  @fn _compile_and_run_cap(src: *u8, fn_cap: u32, out_ret: *i32, out_err: *u32) -> bool {
     _vfs_reset();
     _vfs_add("/work/main.mw", src);
 
@@ -173,7 +174,7 @@ code @at ? @align 4 {
       *out_err = 999;
       return false;
     }
-    fcg::fn_lower_ctx_init(&lctx, &fn_ar, fn_ar_mem, 32768);
+    fcg::fn_lower_ctx_init(&lctx, &fn_ar, fn_ar_mem, fn_cap);
     pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
 
     let cw: bufio::BufWriter;
@@ -215,6 +216,10 @@ code @at ? @align 4 {
     *out_err = 0;
     *out_ret = _exec_bin(bitcast(*void, bin_buf));
     return true;
+  }
+
+  @fn _compile_and_run(src: *u8, out_ret: *i32, out_err: *u32) -> bool {
+    return _compile_and_run_cap(src, 32768, out_ret, out_err);
   }
 
   // --- Test Programs ---
@@ -272,10 +277,52 @@ code @at ? @align 4 {
     th::assert_eq_u32(ec, errs::ERR_E804, "e804_code");
   }
 
+  @fn _test_streaming_flat_arena() {
+    // Generate a 40-statement @fn and lower it via `plus_compile` with only
+    // 512 B above FnCg (would OOM whole-function AST buffering, proving
+    // per-statement arena rewind).
+    let w: bufio::BufWriter;
+    bufio::writer_init_mem(&w, gen_src, 2048);
+    bufio::puts(&w, "app @at 0 {\n  @fn entry() -> i32 {\n    let x: i32 = 0;\n");
+    let i: u32 = 0;
+    while i < 40 {
+      bufio::puts(&w, "    x += 1;\n");
+      i += 1;
+    }
+    bufio::puts(&w, "    loop { return x; }\n  }\n}\n@output \"out.bin\" app\n");
+    bufio::putc(&w, 0);
+
+    _vfs_reset();
+    _vfs_add("/work/main.mw", gen_src);
+    let ar: arena::Arena;
+    let it: intern::InternTable;
+    let err: errs::MwError;
+    let pfops: pout::PlusFileOps = pout::PlusFileOps {
+      ctx:        bitcast(*void, &vfs),
+      is_file:    _fops_is_file,
+      open_read:  _fops_open_read,
+      close_read: _fops_close_read,
+    };
+    arena::arena_init(&ar, arena_mem, 81920);
+    intern::intern_init(&it, &ar, 512, 1024);
+    errs::err_clear(&err);
+    th::assert_eq_u32(zext(u32, pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 64, 256)), 1, "stream_init");
+    let tight_cap: u32 = sizeof(fcg::FnCg) + 512;
+    fcg::fn_lower_ctx_init(&lctx, &fn_ar, fn_ar_mem, tight_cap);
+    pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
+    let cw: bufio::BufWriter;
+    bufio::writer_init_mem(&cw, core_buf, 16384);
+    let ok: bool = pout::plus_compile(&pc_inst, "/work/main.mw", &cw);
+    th::assert_eq_u32(err.code, 0, "stream_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "stream_ok");
+    th::assert_eq_u32(zext(u32, cw.total > 200), 1, "stream_out");
+  }
+
   @fn test_fn_codegen_unit() {
     _test_fib_loops_match();
     _test_structs_copy_ptrs();
     _test_str_static_fnptr();
+    _test_streaming_flat_arena();
     _test_fn_errors();
   }
 }

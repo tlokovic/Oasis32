@@ -41,22 +41,6 @@ types @import "./types.mw"
 @const CONV_PTR_TO_U32: u32 = 5
 @const CONV_U32_TO_PTR: u32 = 6
 
-// --- Statement Kinds ---
-@const ST_BLOCK:    u32 = 1
-@const ST_LET:      u32 = 2
-@const ST_CONST:    u32 = 3
-@const ST_STATIC:   u32 = 4
-@const ST_ASSIGN:   u32 = 5
-@const ST_EXPR:     u32 = 6
-@const ST_RETURN:   u32 = 7
-@const ST_IF:       u32 = 8
-@const ST_WHILE:    u32 = 9
-@const ST_LOOP:     u32 = 10
-@const ST_FOR:      u32 = 11
-@const ST_MATCH:    u32 = 12
-@const ST_BREAK:    u32 = 13
-@const ST_CONTINUE: u32 = 14
-
 @struct FieldInit {
   name_id: u32,
   val:     *ExprNode,
@@ -84,32 +68,6 @@ types @import "./types.mw"
   next:       *ExprNode,  // intrusive list link (call args, match patterns)
 }
 
-@struct MatchArm {
-  is_wild: bool,
-  pats:    *ExprNode,    // linked list of pattern exprs (via ExprNode.next)
-  body:    *StmtNode,
-  file_id: u32,
-  line:    u32,
-  next:    *MatchArm,
-}
-
-@struct StmtNode {
-  kind:     u32,
-  op:       u32,        // ASSIGN op (TOK_EQ, TOK_PLUSEQ..TOK_SHREQ)
-  file_id:  u32,
-  line:     u32,
-  name_id:  u32,        // LET / CONST / STATIC
-  ty:       u32,        // LET / CONST / STATIC (TY_NONE if inferred)
-  expr:     *ExprNode,  // init / rhs / expr / cond / return / scrutinee
-  lhs:      *ExprNode,  // ASSIGN lhs
-  body:     *StmtNode,  // BLOCK first stmt / IF then / WHILE / LOOP / FOR body
-  alt:      *StmtNode,  // IF else (block or nested ST_IF)
-  for_init: *StmtNode,  // FOR init stmt
-  for_step: *StmtNode,  // FOR step stmt
-  arms:     *MatchArm,  // MATCH arm list
-  next:     *StmtNode,  // intrusive sibling link inside block
-}
-
 code @at ? @align 4 {
 
   @fn ast_new_expr(ar: *arena::Arena, kind: u32, fid: u32, line: u32) -> *ExprNode {
@@ -123,17 +81,6 @@ code @at ? @align 4 {
     return e;
   }
 
-  @fn ast_new_stmt(ar: *arena::Arena, kind: u32, fid: u32, line: u32) -> *StmtNode {
-    let mem: *void = arena::arena_alloc_zero(ar, sizeof(StmtNode), 4);
-    if mem == null { return null; }
-    let s: *StmtNode = bitcast(*StmtNode, mem);
-    s.kind = kind;
-    s.file_id = fid;
-    s.line = line;
-    s.ty = types::TY_NONE;
-    return s;
-  }
-
   @fn ast_new_field_init(ar: *arena::Arena, name_id: u32, val: *ExprNode, fid: u32, line: u32) -> *FieldInit {
     let mem: *void = arena::arena_alloc_zero(ar, sizeof(FieldInit), 4);
     if mem == null { return null; }
@@ -143,15 +90,6 @@ code @at ? @align 4 {
     f.file_id = fid;
     f.line = line;
     return f;
-  }
-
-  @fn ast_new_match_arm(ar: *arena::Arena, fid: u32, line: u32) -> *MatchArm {
-    let mem: *void = arena::arena_alloc_zero(ar, sizeof(MatchArm), 4);
-    if mem == null { return null; }
-    let a: *MatchArm = bitcast(*MatchArm, mem);
-    a.file_id = fid;
-    a.line = line;
-    return a;
   }
 
   @fn ast_copy_bytes(ar: *arena::Arena, src: *u8, len: u32) -> *u8 {
