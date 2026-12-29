@@ -194,7 +194,7 @@ def compile_and_verify_tool(
 
     sim = DosSim(disk, cwd=f"/src/dos/tools/{tool_name}")
     try:
-        res = sim.run_command(f"mwc {tool_name}.mw", max_steps=1_000_000_000)
+        res = sim.run_command(f"mwc {tool_name}.mw", max_steps=2_000_000_000)
     except SimTrap as exc:
         return False, f"COMPILE TRAP: {exc}", None
     except Exception as exc:

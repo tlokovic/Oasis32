@@ -318,6 +318,7 @@ expr   @import "./expr.mw"
   cur_tier:        u32,
   allow_defer:     bool,
   eval_dep_layout: bool,
+  dry_run:         bool,
   norvc:           bool,
   inst_depth:   u32,
   exp_steps:    u32,
@@ -408,8 +409,8 @@ code @at ? @align 4 {
     a.sym_count = 0;
     a.syms = bitcast(*Symbol, arena::arena_alloc(ar, max_syms * sizeof(Symbol), 4));
 
-    a.const_cap = 512;
-    if max_syms < 512 { a.const_cap = 192; }
+    a.const_cap = 1024;
+    if max_syms <= 1024 { a.const_cap = 192; }
     if max_syms < 256 { a.const_cap = max_syms; }
     a.const_count = 0;
     a.consts = bitcast(*ConstDef, arena::arena_alloc(ar, a.const_cap * sizeof(ConstDef), 4));
@@ -419,9 +420,8 @@ code @at ? @align 4 {
     a.tmpl_count = 0;
     a.tmpls = bitcast(*TmplDef, arena::arena_alloc(ar, a.tmpl_cap * sizeof(TmplDef), 4));
 
-    a.use_cap = 96;
-    if max_syms < 512 { a.use_cap = 64; }
-    if max_syms < 256 { a.use_cap = 32; }
+    a.use_cap = 128;
+    if max_syms <= 1024 { a.use_cap = 32; }
     a.use_count = 0;
     a.uses = bitcast(*UsePending, arena::arena_alloc(ar, a.use_cap * sizeof(UsePending), 4));
 
@@ -438,8 +438,8 @@ code @at ? @align 4 {
     a.modules = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
     a.mod_paths = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
 
-    a.li_cap = 4096;
-    if max_syms < 512 { a.li_cap = 512; }
+    a.li_cap = 16384;
+    if max_syms <= 1024 { a.li_cap = 512; }
     a.li_count = 0;
     a.li_cursor = 0;
     a.li_sizes = bitcast(*u8, arena::arena_alloc(ar, a.li_cap, 1));
@@ -472,6 +472,8 @@ code @at ? @align 4 {
     a.cur_env = null;
     a.cur_tier = TIER_PURE;
     a.allow_defer = false;
+    a.eval_dep_layout = false;
+    a.dry_run = false;
     a.norvc = false;
     a.inst_depth = 0;
     a.exp_steps = 0;
@@ -1665,6 +1667,14 @@ code @at ? @align 4 {
       }
 
       if k == lexer::TOK_LBRACE {
+        if sc.kind != SC_NAMESPACE {
+          // Defer non-namespace anonymous `{ ... }` scopes (e.g. `@fn` bodies)
+          // to ephemeral per-block indexing during Pass C1/C2 so private labels
+          // (`__L*`, `__epilogue`, `__F`, `__str_*`) never accumulate globally.
+          _next_tok(a);
+          if !_skip_block(a, false) { return false; }
+          continue;
+        }
         if !_c0_parse_scope_header_and_index(a, scope_id, mod_id, intern::INTERN_NONE, a.ec.cur.file_id, a.ec.cur.line) {
           return false;
         }
@@ -1785,12 +1795,12 @@ code @at ? @align 4 {
     return root_sc;
   }
 
-  @fn _c0_resolve_uses(a: *CoreAsm) -> bool {
-    let remaining: u32 = a.use_count;
+  @fn _c0_resolve_uses_from(a: *CoreAsm, start_idx: u32) -> bool {
+    let remaining: u32 = a.use_count - start_idx;
     let pass: u32 = 0;
     while remaining > 0 && pass < 32 {
       let progress: bool = false;
-      let i: u32 = 0;
+      let i: u32 = start_idx;
       while i < a.use_count {
         let u: *UsePending = a.uses + i;
         if u.done {
@@ -1868,7 +1878,7 @@ code @at ? @align 4 {
     }
 
     if remaining > 0 {
-      let i: u32 = 0;
+      let i: u32 = start_idx;
       while i < a.use_count {
         if !a.uses[i].done {
           return _err(a, errs::ERR_E307, a.uses[i].log_file, a.uses[i].line);
@@ -2146,30 +2156,23 @@ code @at ? @align 4 {
     return true;
   }
 
-  // Parse and execute `@inst name(args...)` in either Pass C1 (`emit=false`) or C2 (`emit=true`).
-  @fn _exec_inst(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool) -> bool {
-    let ilog: u32 = a.ec.cur.file_id;
-    let iline: u32 = a.ec.cur.line;
-    _next_tok(a); // consume @inst
-    let tid: u32 = ID_NONE;
-    if !_resolve_inst_target(a, env, &tid) { return false; }
-    let td: *TmplDef = a.tmpls + tid;
-
-    if a.ec.cur.kind != lexer::TOK_LPAREN {
-      return _err_cur(a, errs::ERR_E200);
-    }
-    _next_tok(a);
-
-    let arg_base: u32 = a.inst_arg_sp;
+  // Non-recursive helper to parse `@inst` argument list (keeps `StreamPos`
+  // scratch out of recursive `_exec_inst` stack frames).
+  @fn _parse_inst_args(
+    a: *CoreAsm,
+    env: *EvalEnv,
+    arg_base: u32,
+    ilog: u32,
+    iline: u32,
+    out_acnt: *u32,
+  ) -> bool {
     let acnt: u32 = 0;
     if a.ec.cur.kind != lexer::TOK_RPAREN {
       loop {
         if acnt >= MAX_TMPL_PARAMS {
-          a.inst_arg_sp = arg_base;
           return _err(a, errs::ERR_E504, ilog, iline);
         }
         if arg_base + acnt >= a.inst_arg_cap {
-          a.inst_arg_sp = arg_base;
           return _err(a, errs::ERR_E506, ilog, iline);
         }
         let ba: *BoundArg = a.inst_args + (arg_base + acnt);
@@ -2213,7 +2216,7 @@ code @at ? @align 4 {
               }
             }
             if !handled {
-              if !_restore_pos(a, &saved) { a.inst_arg_sp = arg_base; return false; }
+              if !_restore_pos(a, &saved) { return false; }
             }
           }
           if !handled {
@@ -2236,10 +2239,9 @@ code @at ? @align 4 {
             } else {
               errs::err_clear(a.err);
               if !_open_at(a, ba.phys_file, ba.expr_off, ba.line, ba.log_file, ba.pinned) {
-                a.inst_arg_sp = arg_base;
                 return false;
               }
-              if !_skip_expr_c0(a) { a.inst_arg_sp = arg_base; return false; }
+              if !_skip_expr_c0(a) { return false; }
             }
           }
         }
@@ -2251,6 +2253,30 @@ code @at ? @align 4 {
           break;
         }
       }
+    }
+    *out_acnt = acnt;
+    return true;
+  }
+
+  // Parse and execute `@inst name(args...)` in either Pass C1 (`emit=false`) or C2 (`emit=true`).
+  @fn _exec_inst(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool) -> bool {
+    let ilog: u32 = a.ec.cur.file_id;
+    let iline: u32 = a.ec.cur.line;
+    _next_tok(a); // consume @inst
+    let tid: u32 = ID_NONE;
+    if !_resolve_inst_target(a, env, &tid) { return false; }
+    let td: *TmplDef = a.tmpls + tid;
+
+    if a.ec.cur.kind != lexer::TOK_LPAREN {
+      return _err_cur(a, errs::ERR_E200);
+    }
+    _next_tok(a);
+
+    let arg_base: u32 = a.inst_arg_sp;
+    let acnt: u32 = 0;
+    if !_parse_inst_args(a, env, arg_base, ilog, iline, &acnt) {
+      a.inst_arg_sp = arg_base;
+      return false;
     }
 
     if a.ec.cur.kind != lexer::TOK_RPAREN {
@@ -2926,7 +2952,7 @@ code @at ? @align 4 {
         if alo == 0 && ahi == 0 {
           return _err(a, errs::ERR_E614, d_log, d_line);
         }
-      } else if !emit {
+      } else if !emit && !a.dry_run {
         // Forward reference in Pass C1: defer to Pass C2a
         if a.assert_count < a.assert_cap {
           let aspec: *AssertSpec = a.asserts + a.assert_count;
@@ -3057,19 +3083,28 @@ code @at ? @align 4 {
     if !_expect_stmt_end(a) { return false; }
 
     if !emit {
-      let rerr: u32 = 0;
-      let sz: u32 = rv32::rv32_insn_size(&insn, *pc, a.norvc, &rerr);
-      if sz == 0 {
-        if rerr == errs::ERR_E605 && used_param { rerr = errs::ERR_E505; }
-        return _err(a, rerr, nlog, nline);
-      }
-      if insn.info.kind == rv32::MN_LI {
-        if a.li_count < a.li_cap {
-          a.li_sizes[a.li_count] = trunc(u8, sz);
+      if a.dry_run && insn.info.kind == rv32::MN_LI {
+        let sz: u32 = 8;
+        if a.li_cursor < a.li_cap {
+          sz = zext(u32, a.li_sizes[a.li_cursor]);
         }
-        a.li_count += 1;
+        a.li_cursor += 1;
+        *pc += sz;
+      } else {
+        let rerr: u32 = 0;
+        let sz: u32 = rv32::rv32_insn_size(&insn, *pc, a.norvc, &rerr);
+        if sz == 0 {
+          if rerr == errs::ERR_E605 && used_param { rerr = errs::ERR_E505; }
+          return _err(a, rerr, nlog, nline);
+        }
+        if insn.info.kind == rv32::MN_LI {
+          if a.li_count < a.li_cap {
+            a.li_sizes[a.li_count] = trunc(u8, sz);
+          }
+          a.li_count += 1;
+        }
+        *pc += sz;
       }
-      *pc += sz;
     } else {
       let exp_sz: u32 = 4;
       if insn.info.kind == rv32::MN_RVC { exp_sz = 2; }
@@ -3096,6 +3131,110 @@ code @at ? @align 4 {
     return true;
   }
 
+  // Ephemerally index, lay out, emit, and rewind an anonymous `{ ... }` scope
+  // (e.g. a lowered `@fn` body) so its private labels and `@const __F` never
+  // accumulate in global compiler tables.
+  @fn _exec_anon_block(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool) -> bool {
+    let sc_mark: u32 = a.scope_count;
+    let sym_mark: u32 = a.sym_count;
+    let const_mark: u32 = a.const_count;
+    let use_mark: u32 = a.use_count;
+    let assert_mark: u32 = a.assert_count;
+    let p_sc: *Scope = a.scopes + env.scope_id;
+    let p_first_c: u32 = p_sc.first_child;
+    let p_last_c: u32 = p_sc.last_child;
+
+    let body_sp: StreamPos;
+    _save_pos(a, &body_sp);
+
+    let anon_id: u32 = _alloc_scope(a, env.scope_id, p_sc.module_id, intern::INTERN_NONE, p_sc.kind);
+    if anon_id == ID_NONE { return false; }
+    let asc: *Scope = a.scopes + anon_id;
+    asc.phys_file = body_sp.phys_file;
+    asc.body_off = body_sp.byte_off;
+    asc.body_line = body_sp.line;
+    asc.body_log_file = body_sp.log_file;
+    asc.body_pinned = body_sp.line_pinned;
+    asc.resolved = p_sc.resolved;
+    asc.start = *pc;
+    asc.has_start = true;
+
+    let ok: bool = _c0_index_block(a, anon_id, p_sc.module_id, false, false);
+    if ok {
+      if a.ec.cur.kind != lexer::TOK_RBRACE {
+        ok = _err_cur(a, errs::ERR_E201);
+      } else {
+        _next_tok(a);
+      }
+    }
+    let after_sp: StreamPos;
+    if ok { _save_pos(a, &after_sp); }
+    if ok && a.use_count > use_mark {
+      ok = _c0_resolve_uses_from(a, use_mark);
+    }
+    if ok && a.sym_count > sym_mark {
+      ok = _c0_pre_eval_consts_from(a, sym_mark);
+    }
+
+    if ok {
+      let aenv: EvalEnv = EvalEnv {
+        scope_id: anon_id,
+        tmpl_id: env.tmpl_id,
+        tmpl_scope: env.tmpl_scope,
+        arg_count: env.arg_count,
+        args: env.args,
+        parent: env,
+      };
+      if !emit {
+        ok = _restore_pos(a, &body_sp);
+        if ok { ok = _run_block(a, &aenv, pc, false); }
+        if ok && a.ec.cur.kind != lexer::TOK_RBRACE { ok = _err_cur(a, errs::ERR_E201); }
+        // Evaluate any deferred local `@assert`s before rewinding local symbols
+        if ok && !a.dry_run && a.assert_count > assert_mark {
+          let ai: u32 = assert_mark;
+          while ai < a.assert_count && ok {
+            let aspec: *AssertSpec = a.asserts + ai;
+            let vlo: u32 = 0; let vhi: u32 = 0;
+            let asp: SrcSpan = SrcSpan {
+              phys_file: aspec.phys_file, byte_off: aspec.expr_off,
+              line: aspec.line, log_file: aspec.log_file, pinned: aspec.pinned,
+            };
+            let arc: u32 = _eval_span(a, &asp, &aenv, TIER_FINAL, false, &vlo, &vhi);
+            if arc == expr::RES_ERR { ok = false; }
+            else if vlo == 0 && vhi == 0 { ok = _err(a, errs::ERR_E614, aspec.log_file, aspec.line); }
+            ai += 1;
+          }
+          a.assert_count = assert_mark;
+        }
+      } else {
+        let li_saved: u32 = a.li_cursor;
+        let tmp_pc: u32 = *pc;
+        let prev_dry: bool = a.dry_run;
+        a.dry_run = true;
+        ok = _restore_pos(a, &body_sp);
+        if ok { ok = _run_block(a, &aenv, &tmp_pc, false); }
+        a.dry_run = prev_dry;
+        if ok {
+          a.li_cursor = li_saved;
+          ok = _restore_pos(a, &body_sp);
+          if ok { ok = _run_block(a, &aenv, pc, true); }
+          if ok && a.ec.cur.kind != lexer::TOK_RBRACE { ok = _err_cur(a, errs::ERR_E201); }
+        }
+      }
+    }
+
+    // Rewind all ephemeral anonymous-scope allocations
+    a.scope_count = sc_mark;
+    a.sym_count = sym_mark;
+    a.const_count = const_mark;
+    a.use_count = use_mark;
+    p_sc.first_child = p_first_c;
+    p_sc.last_child = p_last_c;
+
+    if !ok { return false; }
+    return _restore_pos(a, &after_sp);
+  }
+
   // Core statement loop shared by Pass C1 (`emit=false`) and Pass C2 (`emit=true`).
   @fn _run_block(a: *CoreAsm, env: *EvalEnv, pc: *u32, emit: bool) -> bool {
     let tier: u32 = TIER_LAYOUT;
@@ -3114,8 +3253,6 @@ code @at ? @align 4 {
       if k == lexer::TOK_LBRACE {
         _next_tok(a);
         let boff: u32 = a.ec.cur.byte_off;
-        // Look for an existing child scope (matching `start == *pc` in Pass C2
-        // so repeated `@inst` calls of the same `@tmpl` each find their own scope).
         let cid: u32 = ID_NONE;
         let p_sc: *Scope = a.scopes + env.scope_id;
         let scan: u32 = p_sc.first_child;
@@ -3143,35 +3280,7 @@ code @at ? @align 4 {
             *pc = csc.end;
           }
         } else {
-          // Anonymous `{ ... }` inside `@tmpl` or `@if`
-          let anon_id: u32 = cid;
-          if !emit || anon_id == ID_NONE {
-            anon_id = _alloc_scope(a, env.scope_id, p_sc.module_id, intern::INTERN_NONE, p_sc.kind);
-            if anon_id == ID_NONE { return false; }
-            let asc: *Scope = a.scopes + anon_id;
-            asc.phys_file = a.read_phys;
-            asc.body_off = boff;
-            asc.resolved = p_sc.resolved;
-            asc.start = *pc;
-            asc.has_start = true;
-          }
-          let aenv: EvalEnv = EvalEnv {
-            scope_id: anon_id,
-            tmpl_id: env.tmpl_id,
-            tmpl_scope: env.tmpl_scope,
-            arg_count: env.arg_count,
-            args: env.args,
-            parent: env,
-          };
-          if !_run_block(a, &aenv, pc, emit) { return false; }
-          if a.ec.cur.kind != lexer::TOK_RBRACE { return _err_cur(a, errs::ERR_E201); }
-          _next_tok(a);
-          if !emit {
-            let asc: *Scope = a.scopes + anon_id;
-            asc.end = *pc;
-            asc.has_end = true;
-            asc.laid_out = true;
-          }
+          if !_exec_anon_block(a, env, pc, emit) { return false; }
         }
         continue;
       }
@@ -3377,8 +3486,8 @@ code @at ? @align 4 {
 
   // Pre-evaluate pure `@const` definitions once in ascending file order right
   // after Pass C0 so Pass C1/C2 never seek back to `@const` definitions.
-  @fn _c0_pre_eval_consts(a: *CoreAsm) -> bool {
-    let ci: u32 = 0;
+  @fn _c0_pre_eval_consts_from(a: *CoreAsm, start_idx: u32) -> bool {
+    let ci: u32 = start_idx;
     while ci < a.sym_count {
       let cs: *Symbol = a.syms + ci;
       if zext(u32, cs.kind) == SYM_CONST && (cs.flags & SYM_FLAG_HAS_VAL) == 0 {
@@ -3425,10 +3534,10 @@ code @at ? @align 4 {
     if _c0_load_module(a, entry_id, true) == ID_NONE {
       return false;
     }
-    if !_c0_resolve_uses(a) {
+    if !_c0_resolve_uses_from(a, 0) {
       return false;
     }
-    if !_c0_pre_eval_consts(a) {
+    if !_c0_pre_eval_consts_from(a, 0) {
       return false;
     }
 
