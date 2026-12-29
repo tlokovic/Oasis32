@@ -378,6 +378,31 @@ code @at ? @align 4 {
     _vfs_add_str("/e.mw", "u @at ? { lbl: @u8 1 }\na @at 0 { @u32 u::lbl }\n@output \"o\" a\n");
     th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e305_ok");
     th::assert_eq_u32(err, errs::ERR_E305, "e305_code");
+
+    // E614 inside a nested namespace (e.g. __mods::m0 emitted by mwc)
+    _vfs_reset();
+    _vfs_add_str("/e.mw", "__mods {\n  m0 {\n    a @at 0 { @u8 1 }\n    @assert a::size == 99, \"ns_assert\"\n  }\n}\n@output \"o\" __mods::m0::a\n");
+    th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e614_ns_ok");
+    th::assert_eq_u32(err, errs::ERR_E614, "e614_ns_code");
+  }
+
+  @fn test_displace_li_order() {
+    // Regression: an anchored scope with `li`s laid out before the emitted
+    // scope must not shift `a.li_cursor` during Pass C2 `@displace` emission.
+    _vfs_reset();
+    _vfs_add_str(
+      "/d.mw",
+      "tramp @at 0x1000 {\n  li a0, 0x12345678\n  li a1, 0x23456789\n}\napp @at 0x2000 {\n  li a2, 5\n  @displace tramp\n  li a3, 12\n}\nimg @at 0 {\n  @u32 app::size\n  body @displace app\n}\n@output \"/out.bin\" img\n"
+    );
+    let err: u32 = 0;
+    th::assert_eq_u32(zext(u32, _run_asm("/d.mw", &err)), 1, "disp_li_ok");
+    // app::size = 4 (li a2,5) + 16 (two 8-byte li in tramp) + 4 (li a3,12) = 24
+    // Wait: `li` is RV32I (4 B for 12-bit imm, 8 B for 32-bit imm), so:
+    //   tramp: 8 + 8 = 16 B
+    //   app:   4 (li a2, 5) + 16 (@displace tramp) + 4 (li a3, 12) = 24 B
+    //   img:   4 (@u32 app::size) + 24 (body) = 28 B
+    th::assert_eq_u32(vfs.out_len, 28, "disp_li_len");
+    th::assert_eq_u32(_rd32(out_mem), 24, "disp_li_hdr_sz");
   }
 
   @fn test_core_asm_unit() {
@@ -385,6 +410,7 @@ code @at ? @align 4 {
     test_basic_program();
     test_full_pipeline();
     test_errors();
+    test_displace_li_order();
     th::test_pass("midway_core_asm");
   }
 }

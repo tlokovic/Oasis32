@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -110,6 +112,18 @@ def _compile_target(
     out_bytes = disk.read_file(out_path)
     if out_bytes is None:
         return False, f"missing output {out_path} ({dt:.1f}s)", None
+    if out_rel.endswith((".obt", ".oex")):
+        if len(out_bytes) < 32:
+            return False, f"short header ({len(out_bytes)} B) ({dt:.1f}s)", None
+        magic, _load, _entry, psz, hcrc = struct.unpack("<IIIII", out_bytes[:20])
+        exp_magic = 0x3233414F if out_rel.endswith(".obt") else 0x5845414F
+        if magic != exp_magic:
+            return False, f"bad magic {magic:#x} != {exp_magic:#x} ({dt:.1f}s)", None
+        if len(out_bytes) != 32 + psz:
+            return False, f"size mismatch: file={len(out_bytes)} B != 32+{psz} ({dt:.1f}s)", None
+        acrc = zlib.crc32(out_bytes[32:]) & 0xFFFFFFFF
+        if acrc != hcrc:
+            return False, f"CRC-32 mismatch: hdr={hcrc:#010x} != actual={acrc:#010x} ({dt:.1f}s)", None
     sha = hashlib.sha256(out_bytes).hexdigest()[:12]
     return True, f"{len(out_bytes)} B (sha256:{sha}), {res.steps} steps, {dt:.1f}s", out_bytes
 

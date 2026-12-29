@@ -144,6 +144,8 @@ expr   @import "./expr.mw"
   last_child:     u32,
   next_sibling:   u32,
   first_wild_use: u32,
+  li_start:       u32,
+  li_end:         u32,
 }
 
 // Symbol flag bits
@@ -658,6 +660,8 @@ code @at ? @align 4 {
     sc.last_sym = ID_NONE;
     sc.first_child = ID_NONE;
     sc.last_child = ID_NONE;
+    sc.li_start = 0;
+    sc.li_end = 0;
     sc.next_sibling = ID_NONE;
     sc.first_wild_use = ID_NONE;
 
@@ -1647,7 +1651,7 @@ code @at ? @align 4 {
       return true;
     }
 
-    if (d == lexer::DIR_ASSERT || d == lexer::DIR_INST) && is_top {
+    if (d == lexer::DIR_ASSERT || d == lexer::DIR_INST) && sc.kind == SC_NAMESPACE {
       let off: u32 = a.ec.cur.byte_off;
       let ln: u32 = a.ec.cur.line;
       let lf: u32 = a.ec.cur.file_id;
@@ -2545,7 +2549,9 @@ code @at ? @align 4 {
       scope_id: sc_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
       arg_count: 0, args: null, parent: null,
     };
+    sc.li_start = a.li_count;
     let ok: bool = _run_block(a, &benv, &cur_pc, false);
+    sc.li_end = a.li_count;
     if had_b { _restore_pos(a, &saved_b); } else { _close_stream(a); }
     if !ok { return false; }
 
@@ -2602,12 +2608,19 @@ code @at ? @align 4 {
       return false;
     }
 
+    let saved_li: u32 = a.li_cursor;
+    a.li_cursor = sc.li_start;
     let cur_pc: u32 = sc.start;
     let benv: EvalEnv = EvalEnv {
       scope_id: sc_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
       arg_count: 0, args: null, parent: null,
     };
     let ok: bool = _run_block(a, &benv, &cur_pc, true);
+    if saved_li == sc.li_start {
+      a.li_cursor = sc.li_end;
+    } else {
+      a.li_cursor = saved_li;
+    }
     if had { _restore_pos(a, &saved); } else { _close_stream(a); }
     if !ok { return false; }
 
