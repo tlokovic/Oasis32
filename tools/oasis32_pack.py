@@ -2,7 +2,7 @@
 """Host-side Oasis32 `.opack` v1 archive creator (`oasis32_pack.py`).
 
 Usage:
-  python tools/oasis32_pack.py [-r] [-x <unpack.oex>] <dir> <archive>
+  python tools/oasis32_pack.py [-r] [-x <unpack.oex>] [-e <pattern> ...] <dir> <archive>
 
 Matches the Oasis32 DOS `pack` CLI shape and invariants (`docs/helpfiles/pack-format.txt`).
 """
@@ -33,6 +33,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Prepend unpack.oex to emit a self-extracting executable.",
     )
+    parser.add_argument(
+        "-e",
+        "--exclude",
+        metavar="PATTERN",
+        action="append",
+        default=[],
+        help="Exclude files/directories matching glob PATTERN (repeatable).",
+    )
     parser.add_argument("src_dir", help="Source directory whose contents to pack.")
     parser.add_argument("archive", help="Output .opack (or .oex with -x).")
     args = parser.parse_args(argv)
@@ -43,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
             args.archive,
             unpack_at_root=args.root,
             sfx_stub_path=args.sfx,
+            exclude=args.exclude,
         )
     except (PackError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -1755,6 +1755,56 @@ extra @at ? @align 4 {
     return bios::ERR_OK;
   }
 
+  // Fast-path space check: returns ERR_OK immediately in O(1) when the
+  // unchained tail already satisfies `min_needed`, and otherwise walks the
+  // free list only until `unchained + free_cnt >= min_needed` (or end of list).
+  @fn oafs_disk_check_space(
+    disk: *OafsDisk,
+    min_needed: u32,
+    out_avail: *u32
+  ) -> i32 {
+    if code::_oafs_ptr_bad4(ptr_to_u32(disk)) {
+      return bios::ERR_INVALID_ARG;
+    }
+
+    let data_lba: u32 = disk.data_lba;
+    let first_unch: u32 = disk.super.first_unchained_lba;
+    let end_lba: u32 = disk.super_lba + disk.super.sector_count;
+    if first_unch < data_lba || first_unch > end_lba {
+      return OAFS_ERR_CORRUPT;
+    }
+    let unchained: u32 = end_lba - first_unch;
+    if unchained >= min_needed {
+      if out_avail != null {
+        *out_avail = unchained;
+      }
+      return bios::ERR_OK;
+    }
+
+    let max_hops: u32 = first_unch - data_lba;
+    let need_free: u32 = min_needed - unchained;
+    let cur: u32 = disk.super.free_list_lba;
+    let free_cnt: u32 = 0;
+    let hdr: *OafsBlkHdr = bitcast(*OafsBlkHdr, &disk.sector_buf[0]);
+
+    while cur != 0 && free_cnt < need_free {
+      if free_cnt >= max_hops || cur < data_lba || cur >= first_unch {
+        return OAFS_ERR_CORRUPT;
+      }
+      let rc: i32 = code::_oafs_cache_read(disk, cur);
+      if rc < 0 {
+        return rc;
+      }
+      cur = hdr.next_lba;
+      free_cnt += 1;
+    }
+
+    if out_avail != null {
+      *out_avail = unchained + free_cnt;
+    }
+    return bios::ERR_OK;
+  }
+
   @fn oafs_dir_rename(
     dir_file: *OafsFile,
     old_name_cstr: *u8,

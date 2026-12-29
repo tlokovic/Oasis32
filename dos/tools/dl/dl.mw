@@ -205,21 +205,26 @@ main @at ? @align 4 {
 
     dos::response_set_enabled(0, null);
 
-    // Pre-check disk space (overflow-safe for all u32 total_size)
+    // Pre-check disk space in O(1) when unchained tail suffices (avoids slow
+    // full free-list walks after large deletions that would trip OAXF timeout)
     let blocks_needed: u32 = 1;
     if total_size != 0 {
       blocks_needed = ((total_size - 1) / oafs::OAFS_BLOCK_DATA_SIZE) + 1;
     }
 
-    let space: oafs::OafsSpaceStats;
-    rc = oafs::oafs_disk_stat_space(&disk, &space);
+    let extra_needed: u32 = 0;
+    if blocks_needed > existing_blocks {
+      extra_needed = blocks_needed - existing_blocks;
+    }
+    let free_avail: u32 = 0;
+    rc = oafs::oafs_disk_check_space(&disk, extra_needed, &free_avail);
     if rc < 0 {
       oaxf::oaxf_recv_cancel(&sess);
       print_err(rc);
       return 1;
     }
-    let available: u32 = space.total_free + existing_blocks;
-    if blocks_needed > available {
+    if free_avail < extra_needed {
+      let available: u32 = free_avail + existing_blocks;
       oaxf::oaxf_recv_cancel(&sess);
       dos::console_puts("Disk full (need ");
       print_u32(blocks_needed);

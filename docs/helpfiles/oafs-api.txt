@@ -93,9 +93,14 @@ oafs_disk_set_flags
   Outputs:  a0 = ERR_OK or < 0 (one-way seal once READONLY is set)
 
 oafs_disk_stat_space
-  Inputs:   a0 = disk
-  Outputs:  a0 = ERR_OK or < 0, a1 = total_free_blocks,
-            a2 = unchained_blocks, a3 = free_list_blocks
+  Inputs:   a0 = disk, a1 = out_stats (*OafsSpaceStats, or 0)
+  Outputs:  a0 = ERR_OK or < 0 (writes total_free, unchained, free_list)
+
+oafs_disk_check_space
+  Inputs:   a0 = disk, a1 = min_needed, a2 = out_avail (*u32, or 0)
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    O(1) when unchained tail >= min_needed; otherwise walks free_list
+            only until unchained + free_cnt >= min_needed (or end of list).
 
 
 4. FILE STREAM FUNCTIONS (lib/oafs.mw)

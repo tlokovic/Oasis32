@@ -83,6 +83,33 @@ set(_dos_kernel_obt "${CMAKE_CURRENT_BINARY_DIR}/dos_kernel.obt")
 set(_dos_bundle_obt "${CMAKE_CURRENT_BINARY_DIR}/dos.obt")
 file(GLOB_RECURSE _DOS_LIB_MW_FILES CONFIGURE_DEPENDS "${OASIS32_ROOT}/lib/*.mw")
 
+set(_DOS_INSTALL_FILES
+    "${_dos_kernel_obt}"
+    "${CMAKE_BINARY_DIR}/dos/tools/cat/cat.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/cls/cls.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/cp/cp.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/df/df.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/dl/dl.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/ed/ed.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/er/er.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/font/font.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/fontedit/fontedit.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/help/help.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/ls/ls.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/mkdir/mkdir.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/mv/mv.oex"
+    "${CMAKE_BINARY_DIR}/midway/oasis32/mwa/mwa.oex"
+    "${CMAKE_BINARY_DIR}/midway/oasis32/mwc/mwc.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/pack/pack.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/rm/rm.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/rmdir/rmdir.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/serialstat/serialstat.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/serialterm/serialterm.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/touch/touch.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/ul/ul.oex"
+    "${CMAKE_BINARY_DIR}/dos/tools/unpack/unpack.oex"
+)
+
 add_custom_command(
     OUTPUT "${_dos_bundle_obt}"
     COMMAND ${Python3_EXECUTABLE} "${_mkdos_script}"
@@ -98,6 +125,7 @@ add_custom_command(
         "${OASIS32_ROOT}/midway/oasis32/helpfiles/midway-oasis32.txt"
         ${DOS_HELPFILES}
         ${_DOS_LIB_MW_FILES}
+        ${_DOS_INSTALL_FILES}
         ${_DOS_INSTALL_DEPENDS}
     COMMENT "Packing dos.obt via mkdos.py (dos/dos.manifest)"
     VERBATIM

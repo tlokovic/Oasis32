@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 
-SENDABLE_OUTPUT_EXTS = (".obt", ".oex")
+SENDABLE_OUTPUT_EXTS = (".obt", ".oex", ".opack")
 EXCLUDED_OUTPUT_SUFFIXES = (
     "_kernel.obt",
     "_kernel_only.obt",
@@ -263,6 +263,8 @@ def _resolve_utility_send_output(repo: CmakeRepo, t_data: dict[str, object]) -> 
     sources = t_data.get("sources")
     if not isinstance(sources, list):
         return None
+    best_path: str | None = None
+    best_pri: int = len(SENDABLE_OUTPUT_EXTS)
     for src in sources:
         if not isinstance(src, dict):
             continue
@@ -277,8 +279,15 @@ def _resolve_utility_send_output(repo: CmakeRepo, t_data: dict[str, object]) -> 
             raw_path if os.path.isabs(raw_path) else os.path.join(repo.source_dir, raw_path)
         )
         if _is_sendable_filename(abs_path):
-            return abs_path
-    return None
+            lower = os.path.basename(abs_path).lower()
+            pri = next(
+                (i for i, ext in enumerate(SENDABLE_OUTPUT_EXTS) if lower.endswith(ext)),
+                len(SENDABLE_OUTPUT_EXTS),
+            )
+            if pri < best_pri:
+                best_pri = pri
+                best_path = abs_path
+    return best_path
 
 
 def read_targets_from_reply(

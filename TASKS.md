@@ -181,6 +181,7 @@ Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
 
 Short-term feature and tooling additions:
 
+- [ ] **O(1) `df` via `free_list_count` in OAFS superblock (`lib/oafs.mw`, `tools/oasis_cli/mkdos.py`, `docs/helpfiles/oafs-*.txt`):** Track the number of sectors currently on `free_list_lba` in the OAFS superblock (incremented on free, decremented on alloc) so `oafs_disk_stat_space` and `df` are O(1) instead of walking tens of thousands of freed SPI sectors after large deletions.
 - [ ] **(Optional / Future) Midway compiler `--stack-check` prologue bounds checking:** Automatically emit `stack::check()` (or inline `sp` bounds check) in `@fn` prologues when `--stack-check` is enabled.
 - [ ] **Human-readable `mcause` names in BIOS `trap_fault` (`bios/private/abi_dispatch.mw`):** Decode common synchronous exception codes (`0`–`7`, `11`) to short descriptive strings alongside `mcause`/`mepc`/`mtval` (plenty of Flash available).
 - [ ] **`ed` editor "Recent Files" panel (`Ctrl-R`) (`dos/tools/ed/`, `docs/helpfiles/ed.txt`):**

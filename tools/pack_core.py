@@ -7,6 +7,7 @@ with capped-RAM streaming I/O so arbitrarily large files and archives work clean
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import struct
 import zlib
@@ -321,18 +322,31 @@ def is_same_or_inside(parent_dir: str, candidate: str) -> bool:
         return False
 
 
-def _iter_dir_dfs(src_dir: str, prefix: str = "") -> Iterator[tuple[int, str, str]]:
+def _is_excluded(name: str, rel: str, patterns: tuple[str, ...]) -> bool:
+    for pat in patterns:
+        if fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(rel, pat):
+            return True
+    return False
+
+
+def _iter_dir_dfs(
+    src_dir: str,
+    prefix: str = "",
+    exclude: tuple[str, ...] = (),
+) -> Iterator[tuple[int, str, str]]:
     """Yield (entry_type, rel_path, full_fs_path) in deterministic DFS pre-order."""
     names = sorted(os.listdir(src_dir))
     for name in names:
-        full = os.path.join(src_dir, name)
         rel = f"{prefix}/{name}" if prefix else name
+        if exclude and _is_excluded(name, rel, exclude):
+            continue
+        full = os.path.join(src_dir, name)
         validate_rel_path(rel.encode("ascii"))
         if os.path.islink(full):
             raise PackError(f"symlinks are not supported: {full}")
         if os.path.isdir(full):
             yield (PACK_ENTRY_TYPE_DIR, rel, full)
-            yield from _iter_dir_dfs(full, rel)
+            yield from _iter_dir_dfs(full, rel, exclude)
         elif os.path.isfile(full):
             yield (PACK_ENTRY_TYPE_FILE, rel, full)
         else:
@@ -345,12 +359,23 @@ def create_pack(
     *,
     unpack_at_root: bool = False,
     sfx_stub_path: str | None = None,
+    exclude: Iterable[str] = (),
 ) -> PackHeader:
     """Create an `.opack` (or self-extracting `.oex`) from `src_dir`."""
+    norm_excl = tuple(p.replace("\\", "/").strip("/") for p in exclude if p.strip("/"))
     if not os.path.isdir(src_dir):
         raise PackError(f"source is not an existing directory: {src_dir}")
     if is_same_or_inside(src_dir, out_path):
-        raise PackError("output archive cannot be inside the source directory tree")
+        rel_out = os.path.relpath(os.path.realpath(out_path), os.path.realpath(src_dir)).replace("\\", "/")
+        parts = rel_out.split("/")
+        excluded_out = False
+        for i in range(len(parts)):
+            sub_rel = "/".join(parts[: i + 1])
+            if _is_excluded(parts[i], sub_rel, norm_excl):
+                excluded_out = True
+                break
+        if not excluded_out:
+            raise PackError("output archive cannot be inside the source directory tree")
     if os.path.isdir(out_path):
         raise PackError(f"output path is an existing directory: {out_path}")
 
@@ -374,7 +399,7 @@ def create_pack(
 
     flags = PACK_FLAG_UNPACK_AT_ROOT if unpack_at_root else 0
     # Pre-validate DFS tree before creating/clobbering output
-    plan = list(_iter_dir_dfs(src_dir))
+    plan = list(_iter_dir_dfs(src_dir, exclude=norm_excl))
 
     with open(out_path, "wb") as out:
         if stub_bytes is not None:
