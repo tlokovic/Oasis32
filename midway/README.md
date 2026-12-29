@@ -147,7 +147,7 @@ Oasis32-specific documentation lives in [`oasis32/helpfiles/`](oasis32/helpfiles
 - `errors.txt` — Shared non-normative error message catalog (`E1xx–E8xx`), installed at `/lib/midway/errors.txt` on Oasis32
 - `tests/` — Shared data-driven `.mwtest` conformance test suites (`tests/README.txt` defines the format)
 - `python/` — Reference Python implementation (`mwa.py`, `mwc.py`), headless `RV32IMC` test runner (`rv32_sim.py`), `gas`-backed ISA vector generator, and `.mwtest` test driver
-- `oasis32/` — Native Oasis32 implementation (written in Midway once bootstrapped), design notes (`oasis32/README.md`), and Oasis32 helpfiles (`oasis32/helpfiles/`)
+- `oasis32/` — Bootstrapped, self-hosting native Oasis32 implementation (`mwa.oex`, `mwc.oex`, `mwtest.oex`), architecture & testing notes (`oasis32/README.md`), and Oasis32 helpfiles (`oasis32/helpfiles/`)
 - `../TASKS.md` — In-flight implementation roadmap and task tracking
 
 ## Running Tests
@@ -155,4 +155,6 @@ Oasis32-specific documentation lives in [`oasis32/helpfiles/`](oasis32/helpfiles
 ```sh
 python python/mw_test.py
 python python/mw_test.py --self-test
+python oasis32/tools/run_mw_tests.py
+python oasis32/tools/run_self_host.py
 ```
