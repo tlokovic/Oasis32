@@ -81,15 +81,18 @@ surfaces, not with user programs in `ws/`).
 
 ### Rollout Stages
 - [ ] **Stage A — Hermetic `lib/` & system imports:**
+  - *Motivation:* When an Oasis32 checkout lives in a subdirectory (e.g. `/o32/` with `/o32/ROOT`) alongside `/dos/lib/`, mixing `//lib/...` in system code with bare `"..."` inside `lib/` or `common/` resolves the same library to two canonical paths (`/o32/lib/...` vs `/dos/lib/...`), loading modules twice and causing symbol-cap overflow or `[E802]` nominal struct mismatches.
   - Convert intra-library imports inside `lib/*.mw` to strictly relative `./` / `../` paths.
-  - Replace remaining bare library imports in system code (`midway/oasis32/`, `dos/`, `bios/`) with `//lib/...` (eliminating duplicate-module loading when `o32/` lives in a subdirectory alongside `/dos/lib/`).
+  - Replace remaining bare library imports in system code (`midway/oasis32/`, `dos/`, `bios/`) with `//lib/...` (and check that `midway/python/` host builds can compile `o32` targets without relying on bare system-lib search).
   - Verify all Tier-1, Layer-2 (`mwa`, `mwc`, `dos_tools_sweep`, `run_self_host`), and `run_all_tests.py` suites pass (including testing `run_self_host.py` with `ROOT` in a subdirectory `/o32/` alongside `/dos/lib/`!).
 - [ ] **Stage B — `^<tree>` mirror path primitive & `@output` cleanup:**
-  - Spec `^<target_tree>[/<rest>]` in `docs/helpfiles/paths.txt` and `midway/helpfiles/midway-core.txt` (replacing the bare-`@output` magic `"build"` rule).
+  - Spec `^<target_tree>[/<rest>]` in `docs/helpfiles/paths.txt` and `midway/helpfiles/midway-core.txt`.
   - Implement `^<tree>` in `lib/path.mw`, DOS (`cd ^build`, `^build/<exe>`), `midway/python/midway_core/paths.py`, and `midway/oasis32/common/paths.mw`, with unit tests & `.mwtest` coverage.
+  - *Transition note:* Keep existing bare `@output "foo.oex"` (`<ROOT>/build/<rel_dir>`) working during Stage B while files are not yet under `src/`; drop the bare-`@output` magic `"build"` rule in Stage C once all `@output`s move to `"^build/..."`.
 - [ ] **Stage C — Repo inversion (`o32/`, `ws/`, `host/`):**
+  - *Build-output convention:* Host CMake writes outputs directly into `o32/build/` and `ws/build/` (mirroring Oasis32 exactly so `mwc.py`, `mkdos.py`, `dos.manifest`, and `.cq` scripts need no `--out-dir` translation; CMake's own `build/` holds only Ninja/cache/File-API metadata, `o32/build/` and `ws/build/` are gitignored, and packing skips only `-e build`).
   - Shorten the few `midway/tests/*.mwtest` filenames exceeding OasisFS's 47-char component limit so `o32/` is 100% OAFS-valid with zero exclusions.
-  - `git mv` native trees into `o32/src/` and `ws/src/` with sibling `o32/ROOT` and `ws/ROOT`, pull `CMakeLists.txt` definitions and Python/host tooling into `host/`, update `//` imports to `//src/...` and `@output`s to `^build/...`, and retire `pack_oasis32_src.py`'s exclusion list.
+  - `git mv` native trees into `o32/src/` and `ws/src/` with sibling `o32/ROOT` and `ws/ROOT`, pull `CMakeLists.txt` definitions and Python/host tooling into `host/`, update `//` imports to `//src/...` and `@output`s to `^build/...` (dropping the bare-`@output` magic `"build"` rule), and retire `pack_oasis32_src.py`'s exclusion list.
   - Retire `mwtest_installer.oex` and `itty_installer.oex` once native `.cq` test/install scripts in `o32/` and `ws/` replace them as the canonical way to test and install from workspaces.
   - Verify full `cmake --build build`, `run_all_tests.py`, `run_self_host.py`, and packing `o32/` & `ws/` directly with `oasis32_pack.py`.
 
