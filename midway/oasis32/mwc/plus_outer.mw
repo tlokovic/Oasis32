@@ -53,8 +53,8 @@ types  @import "./types.mw"
 @const MAX_MODS:        u32 = 64
 @const MAX_USES:        u32 = 192
 @const MAX_OUTPUTS:     u32 = 16
-@const MAX_PARTS:       u32 = 768
-@const MAX_PARAM_NAMES: u32 = 768
+@const MAX_PARTS:       u32 = 512
+@const MAX_PARAM_NAMES: u32 = 1280
 @const MAX_TMPL_PARAMS: u32 = 8
 @const READ_BUF_CAP:    u32 = 256
 @const STR_SCRATCH_CAP: u32 = 512
@@ -255,7 +255,11 @@ code @at ? @align 4 {
     pc.fn_lower = null;
     pc.fn_lower_ctx = null;
 
-    if !types::ty_init(&pc.tt, ar, 256, 512, 256) {
+    let ty_cap: u32 = 384;
+    let ty_f_cap: u32 = 400;
+    let ty_p_cap: u32 = 896;
+    if sym_cap < 512 { ty_cap = 128; ty_f_cap = 256; ty_p_cap = 256; }
+    if !types::ty_init(&pc.tt, ar, ty_cap, ty_f_cap, ty_p_cap) {
       return false;
     }
 

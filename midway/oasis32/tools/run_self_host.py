@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Layer 2 Large Targets & Stage 1 -> Stage 2 -> Stage 3 Bit-for-Bit Self-Hosting.
+
+Runs inside `tools/dos_sim.py` (with `rv32_sim_fast.dll` when available):
+  1. Compiles large real Oasis32 targets (`golfpaint.mw`, `ed.mw`, `dos_main.mw`,
+     `bios_main.mw`) through native `mwc.oex` -> `mwa.oex` -> `rm.oex`.
+  2. Runs full Stage 1 -> Stage 2 -> Stage 3 self-hosting of `mwa.mw` & `mwc.mw`:
+       - Stage 1: `mwc1.oex`, `mwa1.oex` (from `build/`, compiled by `mwc.py`)
+       - Stage 2: `mwc1`/`mwa1` compile `mwa.mw` & `mwc.mw` -> `mwa2.oex`, `mwc2.oex`
+       - Stage 3: `mwc2`/`mwa2` compile `mwa.mw` & `mwc.mw` -> `mwa3.oex`, `mwc3.oex`
+       - Asserts `mwa2 == mwa3` and `mwc2 == mwc3` byte-for-byte!
+
+Usage:
+  python midway/oasis32/tools/run_self_host.py [--only targets|selfhost] [--filter SUBSTR]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+TOOLS_DIR = REPO_ROOT / "tools"
+MIDWAY_PY = REPO_ROOT / "midway" / "python"
+for _p in (str(MIDWAY_PY), str(TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from dos_sim import DosSim, VirtualOafsDisk  # noqa: E402
+from rv32_sim import SimTrap  # noqa: E402
+
+MWC_OEX = REPO_ROOT / "build" / "midway" / "oasis32" / "mwc" / "mwc.oex"
+MWA_OEX = REPO_ROOT / "build" / "midway" / "oasis32" / "mwa" / "mwa.oex"
+RM_OEX = REPO_ROOT / "build" / "dos" / "tools" / "rm" / "rm.oex"
+ERRORS_TXT = REPO_ROOT / "midway" / "errors.txt"
+
+LARGE_TARGETS = [
+    ("golfpaint", "apps/golfpaint/golfpaint.mw", "apps/golfpaint/golfpaint.oex", ["apps/golfpaint"]),
+    ("ed", "dos/tools/ed/ed.mw", "dos/tools/ed/ed.oex", ["dos/tools/ed"]),
+    ("dos_main", "dos/private/dos_main.mw", "dos/private/dos_kernel.obt", ["dos/private"]),
+    ("bios_main", "bios/private/bios_main.mw", "bios/private/bios.bin", ["bios/private"]),
+]
+
+
+def _add_tree(files: dict[str, bytes], rel_dir: str, exts: tuple[str, ...]) -> None:
+    root = REPO_ROOT / rel_dir
+    if not root.is_dir():
+        return
+    for p in root.rglob("*"):
+        if not p.is_file():
+            continue
+        if p.suffix.lower() not in exts:
+            continue
+        rel = p.relative_to(REPO_ROOT).as_posix()
+        data = p.read_bytes()
+        if p.suffix.lower() in (".mw", ".txt"):
+            data = data.replace(b"\r\n", b"\n")
+        files[f"/{rel}"] = data
+
+
+def _base_files(extra_dirs: list[str], mwc_bytes: bytes, mwa_bytes: bytes, rm_bytes: bytes, errors_bytes: bytes) -> dict[str, bytes]:
+    files: dict[str, bytes] = {
+        "/ROOT": b"",
+        "/dos/bin/mwc.oex": mwc_bytes,
+        "/dos/bin/mwa.oex": mwa_bytes,
+        "/dos/bin/rm.oex": rm_bytes,
+        "/dos/lib/midway/errors.txt": errors_bytes,
+    }
+    _add_tree(files, "lib", (".mw", ".bin", ".txt"))
+    for d in extra_dirs:
+        _add_tree(files, d, (".mw", ".bin", ".txt"))
+    return files
+
+
+def _compile_target(
+    label: str,
+    entry_rel: str,
+    out_rel: str,
+    extra_dirs: list[str],
+    mwc_bytes: bytes,
+    mwa_bytes: bytes,
+    rm_bytes: bytes,
+    errors_bytes: bytes,
+    *,
+    max_steps: int = 10_000_000_000,
+) -> tuple[bool, str, bytes | None]:
+    t0 = time.monotonic()
+    disk = VirtualOafsDisk(user_sectors=32768)
+    files = _base_files(extra_dirs, mwc_bytes, mwa_bytes, rm_bytes, errors_bytes)
+    disk.format_user_volume(files=files)
+
+    entry_dir = "/" + entry_rel.rsplit("/", 1)[0]
+    entry_file = entry_rel.rsplit("/", 1)[-1]
+    sim = DosSim(disk, cwd=entry_dir)
+    try:
+        res = sim.run_command(f"mwc {entry_file}", max_steps=max_steps)
+    except SimTrap as exc:
+        return False, f"TRAP ({time.monotonic() - t0:.1f}s): {exc}", None
+    except Exception as exc:
+        return False, f"EXC ({time.monotonic() - t0:.1f}s): {exc}", None
+
+    dt = time.monotonic() - t0
+    if res.exit_code != 0:
+        return False, f"exit={res.exit_code} ({dt:.1f}s): {res.stdout.strip()!r}", None
+
+    out_path = f"/build/{out_rel}"
+    out_bytes = disk.read_file(out_path)
+    if out_bytes is None:
+        return False, f"missing output {out_path} ({dt:.1f}s)", None
+    sha = hashlib.sha256(out_bytes).hexdigest()[:12]
+    return True, f"{len(out_bytes)} B (sha256:{sha}), {res.steps} steps, {dt:.1f}s", out_bytes
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Compile large Oasis32 targets & run Stage 1->2->3 self-hosting in DosSim.")
+    parser.add_argument("--only", choices=("targets", "selfhost"), default=None)
+    parser.add_argument("--filter", default=None)
+    args = parser.parse_args(argv)
+
+    mwc1 = MWC_OEX.read_bytes()
+    mwa1 = MWA_OEX.read_bytes()
+    rm_bytes = RM_OEX.read_bytes()
+    errors_bytes = ERRORS_TXT.read_bytes().replace(b"\r\n", b"\n")
+
+    failed = 0
+
+    if args.only in (None, "targets"):
+        print("=== Large Oasis32 Targets (compiled by native Stage 1 mwc/mwa) ===", flush=True)
+        for name, entry_rel, out_rel, dirs in LARGE_TARGETS:
+            if args.filter and args.filter not in name:
+                continue
+            ok, msg, _ = _compile_target(name, entry_rel, out_rel, dirs, mwc1, mwa1, rm_bytes, errors_bytes)
+            print(f"[{'PASS' if ok else 'FAIL'}] {name}: {msg}", flush=True)
+            if not ok:
+                failed += 1
+
+    if args.only in (None, "selfhost"):
+        print("\n=== Stage 1 -> Stage 2 -> Stage 3 Bit-for-Bit Self-Hosting ===", flush=True)
+        mw_dirs = ["midway/oasis32/common", "midway/oasis32/mwa", "midway/oasis32/mwc"]
+        print(f"Stage 1 (mwc.py --opt size): mwa1={len(mwa1)} B, mwc1={len(mwc1)} B", flush=True)
+
+        ok_a2, msg_a2, mwa2 = _compile_target(
+            "Stage 2 mwa.mw", "midway/oasis32/mwa/mwa.mw", "midway/oasis32/mwa/mwa.oex",
+            mw_dirs, mwc1, mwa1, rm_bytes, errors_bytes,
+        )
+        print(f"[{'PASS' if ok_a2 else 'FAIL'}] Stage 2 mwa2.oex: {msg_a2}", flush=True)
+
+        ok_c2, msg_c2, mwc2 = _compile_target(
+            "Stage 2 mwc.mw", "midway/oasis32/mwc/mwc.mw", "midway/oasis32/mwc/mwc.oex",
+            mw_dirs, mwc1, mwa1, rm_bytes, errors_bytes,
+        )
+        print(f"[{'PASS' if ok_c2 else 'FAIL'}] Stage 2 mwc2.oex: {msg_c2}", flush=True)
+
+        if not (ok_a2 and ok_c2 and mwa2 is not None and mwc2 is not None):
+            failed += 1
+        else:
+            ok_a3, msg_a3, mwa3 = _compile_target(
+                "Stage 3 mwa.mw", "midway/oasis32/mwa/mwa.mw", "midway/oasis32/mwa/mwa.oex",
+                mw_dirs, mwc2, mwa2, rm_bytes, errors_bytes,
+            )
+            print(f"[{'PASS' if ok_a3 else 'FAIL'}] Stage 3 mwa3.oex: {msg_a3}", flush=True)
+
+            ok_c3, msg_c3, mwc3 = _compile_target(
+                "Stage 3 mwc.mw", "midway/oasis32/mwc/mwc.mw", "midway/oasis32/mwc/mwc.oex",
+                mw_dirs, mwc2, mwa2, rm_bytes, errors_bytes,
+            )
+            print(f"[{'PASS' if ok_c3 else 'FAIL'}] Stage 3 mwc3.oex: {msg_c3}", flush=True)
+
+            if not (ok_a3 and ok_c3 and mwa3 is not None and mwc3 is not None):
+                failed += 1
+            else:
+                eq_a = (mwa2 == mwa3)
+                eq_c = (mwc2 == mwc3)
+                print(f"[{'PASS' if eq_a else 'FAIL'}] mwa2 == mwa3 bit-for-bit ({len(mwa2)} B vs {len(mwa3)} B)", flush=True)
+                print(f"[{'PASS' if eq_c else 'FAIL'}] mwc2 == mwc3 bit-for-bit ({len(mwc2)} B vs {len(mwc3)} B)", flush=True)
+                if not (eq_a and eq_c):
+                    failed += 1
+
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -24,12 +24,12 @@ fparse @import "./fn_parser.mw"
 @const LK_CONST:  u32 = 2
 @const LK_STATIC: u32 = 3
 
-@const MAX_LOCALS:       u32 = 128
+@const MAX_LOCALS:       u32 = 96
 @const MAX_LEX_DEPTH:    u32 = 16
 @const MAX_LOOP_DEPTH:   u32 = 16
 @const MAX_TEMPS:        u32 = 64
 @const MAX_STR_POOL:     u32 = 96
-@const STR_BYTES_CAP:    u32 = 4096
+@const STR_BYTES_CAP:    u32 = 2048
 @const MAX_STATIC_POOL:  u32 = 32
 
 @struct LocalEntry {
@@ -215,6 +215,88 @@ code @at ? @align 4 {
     bufio::putc(cg.w, '\n');
   }
 
+  // Long-range `beqz a0, target` (±1 MiB via branch-around-jump) so arbitrarily
+  // long `@fn` bodies never hit `E608` ±4 KB branch range limits.
+  @fn _em_beqz_far(cg: *FnCg, target_lbl: u32) {
+    let l_fall: u32 = _new_lbl(cg);
+    if cg.pc.norvc_depth == 0 {
+      bufio::puts(cg.w, "  c.bnez a0, ");
+    } else {
+      bufio::puts(cg.w, "  bnez a0, ");
+    }
+    _em_lbl(cg.w, l_fall);
+    bufio::putc(cg.w, '\n');
+    _em_j(cg, target_lbl);
+    _em_def_lbl(cg, l_fall);
+  }
+
+  // Emit `lw`/`lhu`/`lbu`/`lh`/`lb` into `a0` from `off(base)` using 2-byte `c.lw` when eligible.
+  @fn _em_load_base(cg: *FnCg, base: *u8, off: i32, ty: u32) {
+    let op: *u8 = _load_op(ty);
+    if cg.pc.norvc_depth == 0 && op[0] == 'l' && op[1] == 'w' && op[2] == 0 &&
+       off >= 0 && off <= 124 && (off & 3) == 0 && _is_rvc_reg(base) {
+      bufio::puts(cg.w, "  c.lw a0, ");
+      _em_s32(cg.w, off);
+      bufio::putc(cg.w, '(');
+      bufio::puts(cg.w, base);
+      bufio::puts(cg.w, ")\n");
+      return;
+    }
+    if off >= -2048 && off <= 2047 {
+      bufio::puts(cg.w, "  ");
+      bufio::puts(cg.w, op);
+      bufio::puts(cg.w, " a0, ");
+      _em_s32(cg.w, off);
+      bufio::putc(cg.w, '(');
+      bufio::puts(cg.w, base);
+      bufio::puts(cg.w, ")\n");
+    } else {
+      _em_addi(cg, "t6", base, off);
+      bufio::puts(cg.w, "  ");
+      bufio::puts(cg.w, op);
+      bufio::puts(cg.w, " a0, 0(t6)\n");
+    }
+  }
+
+  // Emit `sw`/`sh`/`sb` from `a0` to `off(base)` using 2-byte `c.sw` when eligible.
+  @fn _em_store_base(cg: *FnCg, base: *u8, off: i32, ty: u32) {
+    let op: *u8 = _store_op(ty);
+    if cg.pc.norvc_depth == 0 && op[0] == 's' && op[1] == 'w' && op[2] == 0 &&
+       off >= 0 && off <= 124 && (off & 3) == 0 && _is_rvc_reg(base) {
+      bufio::puts(cg.w, "  c.sw a0, ");
+      _em_s32(cg.w, off);
+      bufio::putc(cg.w, '(');
+      bufio::puts(cg.w, base);
+      bufio::puts(cg.w, ")\n");
+      return;
+    }
+    if off >= -2048 && off <= 2047 {
+      bufio::puts(cg.w, "  ");
+      bufio::puts(cg.w, op);
+      bufio::puts(cg.w, " a0, ");
+      _em_s32(cg.w, off);
+      bufio::putc(cg.w, '(');
+      bufio::puts(cg.w, base);
+      bufio::puts(cg.w, ")\n");
+    } else {
+      _em_addi(cg, "t6", base, off);
+      bufio::puts(cg.w, "  ");
+      bufio::puts(cg.w, op);
+      bufio::puts(cg.w, " a0, 0(t6)\n");
+    }
+  }
+
+  // True if evaluating `e` via `_gen_expr` never clobbers `t0` or `a1..a7` or makes a call.
+  @fn _is_simple_leaf(cg: *FnCg, e: *ast::ExprNode) -> bool {
+    if e == null { return false; }
+    let k: u32 = e.kind;
+    if k == ast::EX_INT || k == ast::EX_BOOL || k == ast::EX_NULL ||
+       k == ast::EX_STR || k == ast::EX_SIZEOF || k == ast::EX_PATH {
+      return true;
+    }
+    return false;
+  }
+
   @fn _load_op(ty: u32) -> *u8 {
     if ty == types::TY_U8 || ty == types::TY_BOOL { return "lbu"; }
     if ty == types::TY_I8  { return "lb"; }
@@ -233,8 +315,23 @@ code @at ? @align 4 {
     _em_addi(cg, reg, "s0", fp_off);
   }
 
+  @fn _is_rvc_reg(reg: *u8) -> bool {
+    if reg[0] == 'a' && reg[1] >= '0' && reg[1] <= '5' && reg[2] == 0 { return true; }
+    if reg[0] == 's' && (reg[1] == '0' || reg[1] == '1') && reg[2] == 0 { return true; }
+    return false;
+  }
+
   @fn _em_load_fp(cg: *FnCg, reg: *u8, fp_off: i32, ty: u32) {
     let op: *u8 = _load_op(ty);
+    if cg.pc.norvc_depth == 0 && op[0] == 'l' && op[1] == 'w' && op[2] == 0 &&
+       fp_off >= 0 && fp_off <= 124 && (fp_off & 3) == 0 && _is_rvc_reg(reg) {
+      bufio::puts(cg.w, "  c.lw ");
+      bufio::puts(cg.w, reg);
+      bufio::puts(cg.w, ", ");
+      _em_s32(cg.w, fp_off);
+      bufio::puts(cg.w, "(s0)\n");
+      return;
+    }
     if fp_off >= -2048 && fp_off <= 2047 {
       bufio::puts(cg.w, "  ");
       bufio::puts(cg.w, op);
@@ -255,6 +352,15 @@ code @at ? @align 4 {
 
   @fn _em_store_fp(cg: *FnCg, reg: *u8, fp_off: i32, ty: u32) {
     let op: *u8 = _store_op(ty);
+    if cg.pc.norvc_depth == 0 && op[0] == 's' && op[1] == 'w' && op[2] == 0 &&
+       fp_off >= 0 && fp_off <= 124 && (fp_off & 3) == 0 && _is_rvc_reg(reg) {
+      bufio::puts(cg.w, "  c.sw ");
+      bufio::puts(cg.w, reg);
+      bufio::puts(cg.w, ", ");
+      _em_s32(cg.w, fp_off);
+      bufio::puts(cg.w, "(s0)\n");
+      return;
+    }
     if fp_off >= -2048 && fp_off <= 2047 {
       bufio::puts(cg.w, "  ");
       bufio::puts(cg.w, op);
@@ -333,10 +439,11 @@ code @at ? @align 4 {
   // ==========================================================================
 
   @fn _alloc_slot(cg: *FnCg, sz: u32, al: u32) -> i32 {
-    let off: u32 = types::ty_align_up(cg.next_local_off + sz, al);
-    cg.next_local_off = off;
-    if off > cg.max_frame_used { cg.max_frame_used = off; }
-    return 0 - bitcast(i32, off);
+    let off: u32 = types::ty_align_up(cg.next_local_off, al);
+    cg.next_local_off = off + sz;
+    let total: u32 = cg.next_local_off + 8;
+    if total > cg.max_frame_used { cg.max_frame_used = total; }
+    return bitcast(i32, off);
   }
 
   @fn _alloc_temp(cg: *FnCg) -> i32 {
@@ -625,6 +732,20 @@ code @at ? @align 4 {
         elem_ty = types::ty_ptr_inner(&cg.pc.tt, pty);
       }
 
+      if _is_simple_leaf(cg, e.b) {
+        _em_mv(cg, "t0", "a0");
+        let ity: u32 = _gen_expr(cg, e.b, types::TY_U32);
+        if ity == types::TY_NONE { return types::TY_NONE; }
+        if !types::ty_is_int(ity) {
+          errs::err_set(cg.pc.err, errs::ERR_E702, e.b.file_id, e.b.line);
+          return types::TY_NONE;
+        }
+        let esz: u32 = types::ty_size(&cg.pc.tt, elem_ty);
+        if esz > 1 { _em_scale_a0(cg, esz); }
+        _em_add_rr(cg, "a0", "t0");
+        return elem_ty;
+      }
+
       let tmp: i32 = _alloc_temp(cg);
       _em_store_fp(cg, "a0", tmp, types::TY_U32);
       let ity: u32 = _gen_expr(cg, e.b, types::TY_U32);
@@ -638,9 +759,9 @@ code @at ? @align 4 {
       if esz > 1 {
         _em_scale_a0(cg, esz);
       }
-      _em_load_fp(cg, "t0", tmp, types::TY_U32);
+      _em_load_fp(cg, "a1", tmp, types::TY_U32);
       _free_temp(cg, tmp);
-      _em_add_rr(cg, "a0", "t0");
+      _em_add_rr(cg, "a0", "a1");
       return elem_ty;
     }
 
@@ -717,6 +838,22 @@ code @at ? @align 4 {
     }
     if e.kind == ast::EX_CONVERT { return e.ty; }
     if e.kind == ast::EX_NEW     { return types::ty_make_ptr(&cg.pc.tt, e.ty); }
+    if e.kind == ast::EX_UNARY {
+      if e.op == ast::UOP_LNOT { return types::TY_BOOL; }
+      return _peek_expr_type_hint(cg, e.a);
+    }
+    if e.kind == ast::EX_BINARY {
+      let op: u32 = e.op;
+      if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ ||
+         op == lexer::TOK_LT || op == lexer::TOK_LE ||
+         op == lexer::TOK_GT || op == lexer::TOK_GE ||
+         op == lexer::TOK_ANDAND || op == lexer::TOK_OROR {
+        return types::TY_BOOL;
+      }
+      let lt: u32 = _peek_expr_type_hint(cg, e.a);
+      if lt != types::TY_NONE || op == lexer::TOK_SHL || op == lexer::TOK_SHR { return lt; }
+      return _peek_expr_type_hint(cg, e.b);
+    }
     if e.kind == ast::EX_CALL {
       let ct: u32 = _peek_expr_type_hint(cg, e.a);
       if types::ty_is_fn(&cg.pc.tt, ct) { return types::ty_fn_ret(&cg.pc.tt, ct); }
@@ -909,6 +1046,51 @@ code @at ? @align 4 {
       return types::TY_NONE;
     }
 
+    let reg_names: [*u8; 8];
+    reg_names[0] = "a0"; reg_names[1] = "a1"; reg_names[2] = "a2"; reg_names[3] = "a3";
+    reg_names[4] = "a4"; reg_names[5] = "a5"; reg_names[6] = "a6"; reg_names[7] = "a7";
+
+    // Fast path: 1-arg direct call or all-leaf direct call (zero stack temp spills!)
+    if direct_sym >= 0 && pcnt > 0 {
+      let all_leaf: bool = (pcnt == 1);
+      if !all_leaf {
+        all_leaf = true;
+        let chk: *ast::ExprNode = e.args;
+        while chk != null {
+          if !_is_simple_leaf(cg, chk) { all_leaf = false; break; }
+          chk = chk.next;
+        }
+      }
+      if all_leaf {
+        let arg_nodes: [*ast::ExprNode; 8];
+        let cur_n: *ast::ExprNode = e.args;
+        let ni: u32 = 0;
+        while ni < pcnt && cur_n != null {
+          arg_nodes[ni] = cur_n;
+          ni += 1;
+          cur_n = cur_n.next;
+        }
+        let rev: u32 = pcnt;
+        while rev > 0 {
+          rev -= 1;
+          let pty: u32 = types::ty_fn_param(&cg.pc.tt, fty, rev);
+          let aty: u32 = _gen_expr(cg, arg_nodes[rev], pty);
+          if aty == types::TY_NONE { return types::TY_NONE; }
+          if !types::ty_is_assignable(&cg.pc.tt, aty, pty) {
+            errs::err_set(cg.pc.err, errs::ERR_E802, arg_nodes[rev].file_id, arg_nodes[rev].line);
+            return types::TY_NONE;
+          }
+          if rev > 0 {
+            _em_mv(cg, reg_names[rev], "a0");
+          }
+        }
+        bufio::puts(cg.w, "  call ");
+        pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, direct_sym), cg.w);
+        bufio::putc(cg.w, '\n');
+        return types::ty_fn_ret(&cg.pc.tt, fty);
+      }
+    }
+
     let arg_tmps: [i32; 8];
     let cur: *ast::ExprNode = e.args;
     let ai: u32 = 0;
@@ -933,9 +1115,6 @@ code @at ? @align 4 {
     }
 
     // Load a0..a{N-1} from temps and emit call
-    let reg_names: [*u8; 8];
-    reg_names[0] = "a0"; reg_names[1] = "a1"; reg_names[2] = "a2"; reg_names[3] = "a3";
-    reg_names[4] = "a4"; reg_names[5] = "a5"; reg_names[6] = "a6"; reg_names[7] = "a7";
     let ri: u32 = 0;
     while ri < pcnt {
       _em_load_fp(cg, reg_names[ri], arg_tmps[ri], types::TY_U32);
@@ -962,7 +1141,9 @@ code @at ? @align 4 {
   @fn _gen_convert(cg: *FnCg, e: *ast::ExprNode) -> u32 {
     let cop: u32 = e.op;
     let dst: u32 = e.ty;
-    let src_ty: u32 = _gen_expr(cg, e.a, types::TY_NONE);
+    let src_exp: u32 = types::TY_NONE;
+    if cop == ast::CONV_U32_TO_PTR { src_exp = types::TY_U32; }
+    let src_ty: u32 = _gen_expr(cg, e.a, src_exp);
     if src_ty == types::TY_NONE { return types::TY_NONE; }
 
     if cop == ast::CONV_PTR_TO_U32 {
@@ -1045,17 +1226,77 @@ code @at ? @align 4 {
       return types::TY_BOOL;
     }
 
-    // Contextual typing for untyped integer literals (`1 << n`, `x == 0`, etc.)
+    // Contextual typing for untyped integer literals (`1 << n`, `'0' + (v % 10)`, `x == 0`, etc.)
     let l_exp: u32 = expected;
-    if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ ||
+    if l_exp == types::TY_NONE ||
+       op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ ||
        op == lexer::TOK_LT || op == lexer::TOK_LE || op == lexer::TOK_GT || op == lexer::TOK_GE {
-      l_exp = _peek_expr_type_hint(cg, e.b);
+      let rh_hint: u32 = _peek_expr_type_hint(cg, e.b);
+      if rh_hint != types::TY_NONE { l_exp = rh_hint; }
     }
     let lt: u32 = _gen_expr(cg, e.a, l_exp);
     if lt == types::TY_NONE { return types::TY_NONE; }
 
-    let tmp: i32 = _alloc_temp(cg);
-    _em_store_fp(cg, "a0", tmp, types::TY_U32);
+    // Fast path: `x == 0`, `x != 0`, `p == null`, `p != null`
+    if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ {
+      let is_z_int: bool = (e.b.kind == ast::EX_INT && e.b.val_lo == 0 && e.b.val_hi == 0);
+      if (is_z_int && types::ty_is_int(lt)) ||
+         (e.b.kind == ast::EX_NULL && (types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_fn(&cg.pc.tt, lt))) {
+        if op == lexer::TOK_EQEQ { bufio::puts(cg.w, "  seqz a0, a0\n"); }
+        else { bufio::puts(cg.w, "  snez a0, a0\n"); }
+        return types::TY_BOOL;
+      }
+    }
+
+    // Fast path: immediate RHS for integer `+`, `-`, `&`, `|`, `^`, `<<`, `>>`, `<`
+    if types::ty_is_int(lt) && e.b.kind == ast::EX_INT && e.b.val_hi == 0 && e.b.val_lo <= 2047 {
+      let iv: i32 = bitcast(i32, e.b.val_lo);
+      if op == lexer::TOK_PLUS || op == lexer::TOK_MINUS {
+        if types::ty_int_fits(lt, e.b.val_lo, 0) {
+          let dv: i32 = iv;
+          if op == lexer::TOK_MINUS { dv = 0 - iv; }
+          if cg.pc.norvc_depth == 0 && dv >= -32 && dv <= 31 && dv != 0 {
+            bufio::puts(cg.w, "  c.addi a0, "); _em_s32(cg.w, dv); bufio::putc(cg.w, '\n');
+          } else {
+            _em_addi(cg, "a0", "a0", dv);
+          }
+          _em_mask_narrow(cg, "a0", lt);
+          return lt;
+        }
+      } else if op == lexer::TOK_AMP || op == lexer::TOK_PIPE || op == lexer::TOK_CARET {
+        if types::ty_int_fits(lt, e.b.val_lo, 0) {
+          if op == lexer::TOK_AMP && cg.pc.norvc_depth == 0 && iv <= 31 {
+            bufio::puts(cg.w, "  c.andi a0, "); _em_s32(cg.w, iv); bufio::putc(cg.w, '\n');
+          } else {
+            if op == lexer::TOK_AMP { bufio::puts(cg.w, "  andi a0, a0, "); }
+            else if op == lexer::TOK_PIPE { bufio::puts(cg.w, "  ori a0, a0, "); }
+            else { bufio::puts(cg.w, "  xori a0, a0, "); }
+            _em_s32(cg.w, iv); bufio::putc(cg.w, '\n');
+          }
+          _em_mask_narrow(cg, "a0", lt);
+          return lt;
+        }
+      } else if (op == lexer::TOK_SHL || op == lexer::TOK_SHR) && e.b.val_lo < 32 {
+        if op == lexer::TOK_SHL {
+          if cg.pc.norvc_depth == 0 && e.b.val_lo > 0 { bufio::puts(cg.w, "  c.slli a0, "); }
+          else { bufio::puts(cg.w, "  slli a0, a0, "); }
+        } else if types::ty_is_signed(lt) {
+          if cg.pc.norvc_depth == 0 && e.b.val_lo > 0 { bufio::puts(cg.w, "  c.srai a0, "); }
+          else { bufio::puts(cg.w, "  srai a0, a0, "); }
+        } else {
+          if cg.pc.norvc_depth == 0 && e.b.val_lo > 0 { bufio::puts(cg.w, "  c.srli a0, "); }
+          else { bufio::puts(cg.w, "  srli a0, a0, "); }
+        }
+        _em_s32(cg.w, iv); bufio::putc(cg.w, '\n');
+        _em_mask_narrow(cg, "a0", lt);
+        return lt;
+      } else if op == lexer::TOK_LT && types::ty_int_fits(lt, e.b.val_lo, 0) {
+        if types::ty_is_signed(lt) { bufio::puts(cg.w, "  slti a0, a0, "); }
+        else { bufio::puts(cg.w, "  sltiu a0, a0, "); }
+        _em_s32(cg.w, iv); bufio::putc(cg.w, '\n');
+        return types::TY_BOOL;
+      }
+    }
 
     let r_exp: u32 = lt;
     if op == lexer::TOK_SHL || op == lexer::TOK_SHR { r_exp = types::TY_U32; }
@@ -1063,12 +1304,21 @@ code @at ? @align 4 {
       let rh: u32 = _peek_expr_type_hint(cg, e.b);
       if types::ty_is_ptr(&cg.pc.tt, rh) { r_exp = lt; } else { r_exp = types::TY_U32; }
     }
-    let rt: u32 = _gen_expr(cg, e.b, r_exp);
-    if rt == types::TY_NONE { _free_temp(cg, tmp); return types::TY_NONE; }
 
-    _em_load_fp(cg, "t0", tmp, types::TY_U32);
-    _free_temp(cg, tmp);
-    // Now `t0` = lhs, `a0` = rhs
+    let rt: u32 = types::TY_NONE;
+    if _is_simple_leaf(cg, e.b) {
+      _em_mv(cg, "a1", "a0");
+      rt = _gen_expr(cg, e.b, r_exp);
+      if rt == types::TY_NONE { return types::TY_NONE; }
+    } else {
+      let tmp: i32 = _alloc_temp(cg);
+      _em_store_fp(cg, "a0", tmp, types::TY_U32);
+      rt = _gen_expr(cg, e.b, r_exp);
+      if rt == types::TY_NONE { _free_temp(cg, tmp); return types::TY_NONE; }
+      _em_load_fp(cg, "a1", tmp, types::TY_U32);
+      _free_temp(cg, tmp);
+    }
+    // Now `a1` = lhs, `a0` = rhs
 
     // Pointer arithmetic (`ptr + int`, `ptr - int`, `ptr - ptr`)
     if types::ty_is_ptr(&cg.pc.tt, lt) && (op == lexer::TOK_PLUS || op == lexer::TOK_MINUS) {
@@ -1083,7 +1333,7 @@ code @at ? @align 4 {
           errs::err_set(cg.pc.err, errs::ERR_E808, e.file_id, e.line);
           return types::TY_NONE;
         }
-        bufio::puts(cg.w, "  sub a0, t0, a0\n");
+        bufio::puts(cg.w, "  sub a0, a1, a0\n");
         if esz > 1 {
           _em_li(cg, "t1", bitcast(i32, esz));
           bufio::puts(cg.w, "  div a0, a0, t1\n");
@@ -1095,8 +1345,8 @@ code @at ? @align 4 {
         return types::TY_NONE;
       }
       _em_scale_a0(cg, esz);
-      if op == lexer::TOK_PLUS { _em_add_rr(cg, "a0", "t0"); }
-      else { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
+      if op == lexer::TOK_PLUS { _em_add_rr(cg, "a0", "a1"); }
+      else { bufio::puts(cg.w, "  sub a0, a1, a0\n"); }
       return lt;
     }
 
@@ -1110,7 +1360,7 @@ code @at ? @align 4 {
         errs::err_set(cg.pc.err, ec, e.file_id, e.line);
         return types::TY_NONE;
       }
-      bufio::puts(cg.w, "  sub a0, t0, a0\n");
+      bufio::puts(cg.w, "  sub a0, a1, a0\n");
       if op == lexer::TOK_EQEQ { bufio::puts(cg.w, "  seqz a0, a0\n"); }
       else { bufio::puts(cg.w, "  snez a0, a0\n"); }
       return types::TY_BOOL;
@@ -1128,13 +1378,13 @@ code @at ? @align 4 {
       let slt_op: *u8 = "sltu";
       if types::ty_is_signed(lt) { slt_op = "slt"; }
       if op == lexer::TOK_LT {
-        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, t0, a0\n");
+        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, a1, a0\n");
       } else if op == lexer::TOK_GT {
-        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, a0, t0\n");
+        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, a0, a1\n");
       } else if op == lexer::TOK_LE {
-        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, a0, t0\n  xori a0, a0, 1\n");
+        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, a0, a1\n  xori a0, a0, 1\n");
       } else {
-        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, t0, a0\n  xori a0, a0, 1\n");
+        bufio::puts(cg.w, "  "); bufio::puts(cg.w, slt_op); bufio::puts(cg.w, " a0, a1, a0\n  xori a0, a0, 1\n");
       }
       return types::TY_BOOL;
     }
@@ -1146,11 +1396,11 @@ code @at ? @align 4 {
         return types::TY_NONE;
       }
       if op == lexer::TOK_SHL {
-        bufio::puts(cg.w, "  sll a0, t0, a0\n");
+        bufio::puts(cg.w, "  sll a0, a1, a0\n");
       } else if types::ty_is_signed(lt) {
-        bufio::puts(cg.w, "  sra a0, t0, a0\n");
+        bufio::puts(cg.w, "  sra a0, a1, a0\n");
       } else {
-        bufio::puts(cg.w, "  srl a0, t0, a0\n");
+        bufio::puts(cg.w, "  srl a0, a1, a0\n");
       }
       _em_mask_narrow(cg, "a0", lt);
       return lt;
@@ -1161,18 +1411,25 @@ code @at ? @align 4 {
       errs::err_set(cg.pc.err, errs::ERR_E702, e.file_id, e.line);
       return types::TY_NONE;
     }
-    if op == lexer::TOK_PLUS         { _em_add_rr(cg, "a0", "t0"); }
-    else if op == lexer::TOK_MINUS   { bufio::puts(cg.w, "  sub a0, t0, a0\n"); }
-    else if op == lexer::TOK_STAR    { bufio::puts(cg.w, "  mul a0, t0, a0\n"); }
+    if op == lexer::TOK_PLUS         { _em_add_rr(cg, "a0", "a1"); }
+    else if op == lexer::TOK_MINUS   { bufio::puts(cg.w, "  sub a0, a1, a0\n"); }
+    else if op == lexer::TOK_STAR    { bufio::puts(cg.w, "  mul a0, a1, a0\n"); }
     else if op == lexer::TOK_SLASH   {
-      if types::ty_is_signed(lt) { bufio::puts(cg.w, "  div a0, t0, a0\n"); }
-      else { bufio::puts(cg.w, "  divu a0, t0, a0\n"); }
+      if types::ty_is_signed(lt) { bufio::puts(cg.w, "  div a0, a1, a0\n"); }
+      else { bufio::puts(cg.w, "  divu a0, a1, a0\n"); }
     } else if op == lexer::TOK_PERCENT {
-      if types::ty_is_signed(lt) { bufio::puts(cg.w, "  rem a0, t0, a0\n"); }
-      else { bufio::puts(cg.w, "  remu a0, t0, a0\n"); }
-    } else if op == lexer::TOK_AMP   { bufio::puts(cg.w, "  and a0, t0, a0\n"); }
-    else if op == lexer::TOK_PIPE    { bufio::puts(cg.w, "  or a0, t0, a0\n"); }
-    else if op == lexer::TOK_CARET   { bufio::puts(cg.w, "  xor a0, t0, a0\n"); }
+      if types::ty_is_signed(lt) { bufio::puts(cg.w, "  rem a0, a1, a0\n"); }
+      else { bufio::puts(cg.w, "  remu a0, a1, a0\n"); }
+    } else if op == lexer::TOK_AMP   {
+      if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.and a0, a1\n"); }
+      else { bufio::puts(cg.w, "  and a0, a1, a0\n"); }
+    } else if op == lexer::TOK_PIPE  {
+      if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.or a0, a1\n"); }
+      else { bufio::puts(cg.w, "  or a0, a1, a0\n"); }
+    } else if op == lexer::TOK_CARET {
+      if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.xor a0, a1\n"); }
+      else { bufio::puts(cg.w, "  xor a0, a1, a0\n"); }
+    }
     _em_mask_narrow(cg, "a0", lt);
     return lt;
   }
@@ -1242,9 +1499,13 @@ code @at ? @align 4 {
       if (sym.flags & pout::CFLAG_HAS_TYPE) == 0 {
         if types::ty_is_int(expected) { cty = expected; } else { cty = types::TY_I32; }
       }
-      bufio::puts(cg.w, "  li a0, ");
-      pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
-      bufio::putc(cg.w, '\n');
+      if (sym.flags & pout::CFLAG_IS_PURE) != 0 {
+        _em_li(cg, "a0", bitcast(i32, sym.val_lo));
+      } else {
+        bufio::puts(cg.w, "  li a0, ");
+        pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
+        bufio::putc(cg.w, '\n');
+      }
       return cty;
     }
     if sym.kind == pout::PSYM_FN || sym.kind == pout::PSYM_ASM_FN {
@@ -1392,15 +1653,42 @@ code @at ? @align 4 {
       return types::TY_NONE;
     }
 
-    if k == ast::EX_INDEX || k == ast::EX_FIELD {
+    if k == ast::EX_FIELD {
+      let sty: u32 = types::TY_NONE;
+      let base_hint: u32 = _peek_expr_type_hint(cg, e.a);
+      if types::ty_is_ptr(&cg.pc.tt, base_hint) {
+        let pty: u32 = _gen_expr(cg, e.a, types::TY_NONE);
+        if pty == types::TY_NONE { return types::TY_NONE; }
+        sty = types::ty_ptr_inner(&cg.pc.tt, pty);
+      } else {
+        sty = _gen_addr(cg, e.a);
+        if sty == types::TY_NONE { return types::TY_NONE; }
+      }
+      if !types::ty_is_struct(&cg.pc.tt, sty) {
+        errs::err_set(cg.pc.err, errs::ERR_E706, e.file_id, e.line);
+        return types::TY_NONE;
+      }
+      let fidx: i32 = types::ty_struct_find_field(&cg.pc.tt, sty, e.val_lo);
+      if fidx < 0 {
+        errs::err_set(cg.pc.err, errs::ERR_E706, e.file_id, e.line);
+        return types::TY_NONE;
+      }
+      let rf: *types::StructField = &cg.pc.tt.fields[bitcast(u32, fidx)];
+      if types::ty_is_array(&cg.pc.tt, rf.ty) {
+        if rf.offset > 0 { _em_addi(cg, "a0", "a0", bitcast(i32, rf.offset)); }
+        return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, rf.ty));
+      }
+      _em_load_base(cg, "a0", bitcast(i32, rf.offset), rf.ty);
+      return rf.ty;
+    }
+
+    if k == ast::EX_INDEX {
       let ety: u32 = _gen_addr(cg, e);
       if ety == types::TY_NONE { return types::TY_NONE; }
       if types::ty_is_array(&cg.pc.tt, ety) {
         return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, ety));
       }
-      bufio::puts(cg.w, "  ");
-      bufio::puts(cg.w, _load_op(ety));
-      bufio::puts(cg.w, " a0, 0(a0)\n");
+      _em_load_base(cg, "a0", 0, ety);
       return ety;
     }
 
@@ -1568,6 +1856,69 @@ code @at ? @align 4 {
     fid: u32,
     ln: u32,
   ) -> bool {
+    // Fast path: direct local scalar assignment (`x = expr` or `x += imm`)
+    if lhs.kind == ast::EX_PATH && lhs.val_hi == 0 && lhs.part_count == 1 {
+      let li: i32 = _lookup_local(cg, lhs.parts[0]);
+      if li >= 0 {
+        let loc: *LocalEntry = &cg.locals[bitcast(u32, li)];
+        if loc.kind == LK_VAR && !types::ty_is_struct(&cg.pc.tt, loc.ty) && !types::ty_is_array(&cg.pc.tt, loc.ty) {
+          if op == lexer::TOK_EQ {
+            let rty: u32 = _gen_expr(cg, rhs, loc.ty);
+            if rty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, rty, loc.ty) {
+              if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln); }
+              return false;
+            }
+            _em_store_fp(cg, "a0", loc.fp_off, loc.ty);
+            return true;
+          }
+          if (op == lexer::TOK_PLUSEQ || op == lexer::TOK_MINUSEQ) &&
+             types::ty_is_int(loc.ty) && rhs.kind == ast::EX_INT && rhs.val_hi == 0 && rhs.val_lo <= 2047 {
+            let delta: i32 = bitcast(i32, rhs.val_lo);
+            if op == lexer::TOK_MINUSEQ { delta = 0 - delta; }
+            _em_load_fp(cg, "a0", loc.fp_off, loc.ty);
+            if cg.pc.norvc_depth == 0 && delta >= -32 && delta <= 31 && delta != 0 {
+              bufio::puts(cg.w, "  c.addi a0, ");
+              _em_s32(cg.w, delta);
+              bufio::putc(cg.w, '\n');
+            } else {
+              _em_addi(cg, "a0", "a0", delta);
+            }
+            _em_mask_narrow(cg, "a0", loc.ty);
+            _em_store_fp(cg, "a0", loc.fp_off, loc.ty);
+            return true;
+          }
+        }
+      }
+    }
+
+    // Fast path: direct struct field store (`p.field = leaf_expr`) with folded offset
+    if op == lexer::TOK_EQ && lhs.kind == ast::EX_FIELD && _is_simple_leaf(cg, rhs) {
+      let base_hint: u32 = _peek_expr_type_hint(cg, lhs.a);
+      let sty_chk: u32 = base_hint;
+      if types::ty_is_ptr(&cg.pc.tt, sty_chk) { sty_chk = types::ty_ptr_inner(&cg.pc.tt, sty_chk); }
+      if types::ty_is_struct(&cg.pc.tt, sty_chk) {
+        let fidx: i32 = types::ty_struct_find_field(&cg.pc.tt, sty_chk, lhs.val_lo);
+        if fidx >= 0 {
+          let rf: *types::StructField = &cg.pc.tt.fields[bitcast(u32, fidx)];
+          if !types::ty_is_struct(&cg.pc.tt, rf.ty) && !types::ty_is_array(&cg.pc.tt, rf.ty) {
+            if types::ty_is_ptr(&cg.pc.tt, base_hint) {
+              if _gen_expr(cg, lhs.a, types::TY_NONE) == types::TY_NONE { return false; }
+            } else {
+              if _gen_addr(cg, lhs.a) == types::TY_NONE { return false; }
+            }
+            _em_mv(cg, "a1", "a0");
+            let rty: u32 = _gen_expr(cg, rhs, rf.ty);
+            if rty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, rty, rf.ty) {
+              if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln); }
+              return false;
+            }
+            _em_store_base(cg, "a1", bitcast(i32, rf.offset), rf.ty);
+            return true;
+          }
+        }
+      }
+    }
+
     let lty: u32 = _gen_addr(cg, lhs);
     if lty == types::TY_NONE { return false; }
     let dtmp: i32 = _alloc_temp(cg);
@@ -1605,11 +1956,9 @@ code @at ? @align 4 {
         if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln); }
         return false;
       }
-      _em_load_fp(cg, "t0", dtmp, types::TY_U32);
+      _em_load_fp(cg, "a1", dtmp, types::TY_U32);
       _free_temp(cg, dtmp);
-      bufio::puts(cg.w, "  ");
-      bufio::puts(cg.w, _store_op(lty));
-      bufio::puts(cg.w, " a0, 0(t0)\n");
+      _em_store_base(cg, "a1", 0, lty);
       return true;
     }
 
@@ -1800,24 +2149,118 @@ code @at ? @align 4 {
     return true;
   }
 
+  // Evaluate boolean condition `cond` and jump to `target_lbl` if FALSE,
+  // folding `!x`, `x == 0`, `x != 0`, and relational comparisons directly into
+  // branch instructions (saving 4-8 B per `if`/`while`/`for`).
+  @fn _gen_cond_branch_false(cg: *FnCg, cond: *ast::ExprNode, target_lbl: u32) -> bool {
+    if cond.kind == ast::EX_UNARY && cond.op == ast::UOP_LNOT {
+      let ot: u32 = _gen_expr(cg, cond.a, types::TY_BOOL);
+      if ot != types::TY_BOOL {
+        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E702, cond.file_id, cond.line); }
+        return false;
+      }
+      let l_fall: u32 = _new_lbl(cg);
+      if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.beqz a0, "); }
+      else { bufio::puts(cg.w, "  beqz a0, "); }
+      _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
+      _em_j(cg, target_lbl);
+      _em_def_lbl(cg, l_fall);
+      return true;
+    }
+
+    if cond.kind == ast::EX_BINARY {
+      let op: u32 = cond.op;
+      if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ ||
+         op == lexer::TOK_LT || op == lexer::TOK_LE ||
+         op == lexer::TOK_GT || op == lexer::TOK_GE {
+        let l_exp: u32 = _peek_expr_type_hint(cg, cond.b);
+        let lt: u32 = _gen_expr(cg, cond.a, l_exp);
+        if lt == types::TY_NONE { return false; }
+
+        // Direct zero/null compare (`x == 0`, `x != 0`, `p == null`, `p != null`, `x < 0`, `x >= 0`)
+        let is_z_int: bool = (cond.b.kind == ast::EX_INT && cond.b.val_lo == 0 && cond.b.val_hi == 0);
+        if (op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ) &&
+           ((is_z_int && types::ty_is_int(lt)) ||
+            (cond.b.kind == ast::EX_NULL && (types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_fn(&cg.pc.tt, lt)))) {
+          let l_fall: u32 = _new_lbl(cg);
+          if op == lexer::TOK_EQEQ {
+            if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.beqz a0, "); }
+            else { bufio::puts(cg.w, "  beqz a0, "); }
+          } else {
+            if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.bnez a0, "); }
+            else { bufio::puts(cg.w, "  bnez a0, "); }
+          }
+          _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
+          _em_j(cg, target_lbl);
+          _em_def_lbl(cg, l_fall);
+          return true;
+        }
+
+        let rt: u32 = types::TY_NONE;
+        if _is_simple_leaf(cg, cond.b) {
+          _em_mv(cg, "a1", "a0");
+          rt = _gen_expr(cg, cond.b, lt);
+          if rt == types::TY_NONE { return false; }
+        } else {
+          let tmp: i32 = _alloc_temp(cg);
+          _em_store_fp(cg, "a0", tmp, types::TY_U32);
+          rt = _gen_expr(cg, cond.b, lt);
+          if rt == types::TY_NONE { _free_temp(cg, tmp); return false; }
+          _em_load_fp(cg, "a1", tmp, types::TY_U32);
+          _free_temp(cg, tmp);
+        }
+
+        if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ {
+          if !types::ty_is_ptr_eq_compat(&cg.pc.tt, lt, rt) {
+            let ec: u32 = errs::ERR_E702;
+            if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) { ec = errs::ERR_E808; }
+            errs::err_set(cg.pc.err, ec, cond.file_id, cond.line);
+            return false;
+          }
+        } else {
+          if lt != rt || (!types::ty_is_int(lt) && !types::ty_is_ptr(&cg.pc.tt, lt)) {
+            let ec: u32 = errs::ERR_E702;
+            if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) { ec = errs::ERR_E808; }
+            errs::err_set(cg.pc.err, ec, cond.file_id, cond.line);
+            return false;
+          }
+        }
+
+        // Branch to `l_fall` if condition is TRUE (`a1` = lhs, `a0` = rhs), else `j target_lbl`
+        let l_fall: u32 = _new_lbl(cg);
+        let is_s: bool = types::ty_is_signed(lt);
+        if op == lexer::TOK_EQEQ      { bufio::puts(cg.w, "  beq a1, a0, "); }
+        else if op == lexer::TOK_NEQ  { bufio::puts(cg.w, "  bne a1, a0, "); }
+        else if op == lexer::TOK_LT   { if is_s { bufio::puts(cg.w, "  blt a1, a0, "); } else { bufio::puts(cg.w, "  bltu a1, a0, "); } }
+        else if op == lexer::TOK_GE   { if is_s { bufio::puts(cg.w, "  bge a1, a0, "); } else { bufio::puts(cg.w, "  bgeu a1, a0, "); } }
+        else if op == lexer::TOK_GT   { if is_s { bufio::puts(cg.w, "  blt a0, a1, "); } else { bufio::puts(cg.w, "  bltu a0, a1, "); } }
+        else                          { if is_s { bufio::puts(cg.w, "  bge a0, a1, "); } else { bufio::puts(cg.w, "  bgeu a0, a1, "); } }
+        _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
+        _em_j(cg, target_lbl);
+        _em_def_lbl(cg, l_fall);
+        return true;
+      }
+    }
+
+    let cty: u32 = _gen_expr(cg, cond, types::TY_BOOL);
+    if cty != types::TY_BOOL {
+      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, cond.file_id, cond.line); }
+      return false;
+    }
+    _em_beqz_far(cg, target_lbl);
+    return true;
+  }
+
   @fn _stream_if(cg: *FnCg, out_ret: *bool) -> bool {
     let p: *fparse::FnParser = cg.p;
     fparse::fn_consume(p); // `if`
     let mark: u32 = arena::arena_mark(p.fn_ar);
     let cond: *ast::ExprNode = fparse::fn_parse_expr(p, false);
     if cond == null { return false; }
-    let cty: u32 = _gen_expr(cg, cond, types::TY_BOOL);
-    if cty != types::TY_BOOL {
-      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, cond.file_id, cond.line); }
-      return false;
-    }
-    arena::arena_rewind(p.fn_ar, mark);
-
     let l_else: u32 = _new_lbl(cg);
     let l_end: u32 = _new_lbl(cg);
-    bufio::puts(cg.w, "  beqz a0, ");
-    _em_lbl(cg.w, l_else);
-    bufio::putc(cg.w, '\n');
+    if !_gen_cond_branch_false(cg, cond, l_else) { return false; }
+    arena::arena_rewind(p.fn_ar, mark);
 
     let then_ret: bool = false;
     if !_stream_block(cg, &then_ret) { return false; }
@@ -1856,17 +2299,11 @@ code @at ? @align 4 {
     let mark: u32 = arena::arena_mark(p.fn_ar);
     let cond: *ast::ExprNode = fparse::fn_parse_expr(p, false);
     if cond == null { cg.loop_depth -= 1; _pop_lex_scope(cg); return false; }
-    let cty: u32 = _gen_expr(cg, cond, types::TY_BOOL);
-    if cty != types::TY_BOOL {
+    if !_gen_cond_branch_false(cg, cond, l_brk) {
       cg.loop_depth -= 1; _pop_lex_scope(cg);
-      if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, cond.file_id, cond.line); }
       return false;
     }
     arena::arena_rewind(p.fn_ar, mark);
-
-    bufio::puts(cg.w, "  beqz a0, ");
-    _em_lbl(cg.w, l_brk);
-    bufio::putc(cg.w, '\n');
 
     let body_ret: bool = false;
     let ok: bool = _stream_block(cg, &body_ret);
@@ -1925,15 +2362,10 @@ code @at ? @align 4 {
     if fparse::fn_peek(p) != lexer::TOK_SEMI {
       let cond: *ast::ExprNode = fparse::fn_parse_expr(p, false);
       if cond == null { _pop_lex_scope(cg); return false; }
-      let cty: u32 = _gen_expr(cg, cond, types::TY_BOOL);
-      if cty != types::TY_BOOL {
+      if !_gen_cond_branch_false(cg, cond, l_brk) {
         _pop_lex_scope(cg);
-        if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E805, cond.file_id, cond.line); }
         return false;
       }
-      bufio::puts(cg.w, "  beqz a0, ");
-      _em_lbl(cg.w, l_brk);
-      bufio::putc(cg.w, '\n');
       arena::arena_rewind(p.fn_ar, for_mark);
     }
     if !fparse::fn_expect(p, lexer::TOK_SEMI) { _pop_lex_scope(cg); return false; }
@@ -2190,7 +2622,7 @@ code @at ? @align 4 {
     cg.scope_id = sym.scope_id;
     cg.fn_ty = sym.a;
     cg.ret_ty = types::ty_fn_ret(&pc.tt, sym.a);
-    cg.next_local_off = 8;
+    cg.next_local_off = 0;
     cg.max_frame_used = 8;
 
     // Emit function header & streaming RVC-aware prologue (using `@const __F` at scope end)
@@ -2204,30 +2636,25 @@ code @at ? @align 4 {
       bufio::puts(out_w, "    c.addi16sp sp, -__F\n");
       bufio::puts(out_w, "    c.swsp ra, (__F - 4)(sp)\n");
       bufio::puts(out_w, "    c.swsp s0, (__F - 8)(sp)\n");
-      bufio::puts(out_w, "    addi s0, sp, __F\n");
       bufio::puts(out_w, "  } @elif __F <= 2047 {\n");
       bufio::puts(out_w, "    addi sp, sp, -__F\n");
       bufio::puts(out_w, "    sw ra, (__F - 4)(sp)\n");
       bufio::puts(out_w, "    sw s0, (__F - 8)(sp)\n");
-      bufio::puts(out_w, "    addi s0, sp, __F\n");
       bufio::puts(out_w, "  } @else {\n");
       bufio::puts(out_w, "    li t6, -__F\n    c.add sp, t6\n");
       bufio::puts(out_w, "    li t6, __F - 4\n    c.add t6, sp\n    sw ra, 0(t6)\n");
       bufio::puts(out_w, "    li t6, __F - 8\n    c.add t6, sp\n    sw s0, 0(t6)\n");
-      bufio::puts(out_w, "    li t6, __F\n    add s0, sp, t6\n");
-      bufio::puts(out_w, "  }\n");
+      bufio::puts(out_w, "  }\n  c.mv s0, sp\n");
     } else {
       bufio::puts(out_w, "  @if __F <= 2047 {\n");
       bufio::puts(out_w, "    addi sp, sp, -__F\n");
       bufio::puts(out_w, "    sw ra, (__F - 4)(sp)\n");
       bufio::puts(out_w, "    sw s0, (__F - 8)(sp)\n");
-      bufio::puts(out_w, "    addi s0, sp, __F\n");
       bufio::puts(out_w, "  } @else {\n");
       bufio::puts(out_w, "    li t6, -__F\n    add sp, sp, t6\n");
       bufio::puts(out_w, "    li t6, __F - 4\n    add t6, t6, sp\n    sw ra, 0(t6)\n");
       bufio::puts(out_w, "    li t6, __F - 8\n    add t6, t6, sp\n    sw s0, 0(t6)\n");
-      bufio::puts(out_w, "    li t6, __F\n    add s0, sp, t6\n");
-      bufio::puts(out_w, "  }\n");
+      bufio::puts(out_w, "  }\n  mv s0, sp\n");
     }
 
     // Bind & spill parameters a0..a{N-1}

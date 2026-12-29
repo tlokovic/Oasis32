@@ -31,8 +31,8 @@ fparse @import "./fn_parser.mw"
 fcg    @import "./fn_codegen.mw"
 
 @const INSTALL_FS_SUPER_LBA: u32 = 128
-@const MWC_ARENA_SIZE:       u32 = 188416   // 184 KB outer compiler arena
-@const MWC_FN_ARENA_SIZE:    u32 = 24576    // 24 KB rewindable per-fn arena
+@const MWC_ARENA_SIZE:       u32 = 180224   // 176 KB outer compiler arena
+@const MWC_FN_ARENA_SIZE:    u32 = 12288    // 12 KB rewindable per-fn arena
 @const CORE_WBUF_SIZE:       u32 = 2048
 @const MAX_READ_SLOTS:       u32 = 4
 
@@ -386,8 +386,8 @@ main @at ? @align 4 {
 
     arena::arena_init(&ar, arena_mem, MWC_ARENA_SIZE);
     errs::err_clear(&err);
-    if !intern::intern_init(&it, &ar, 2048, 4096) ||
-       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 192, 1280) {
+    if !intern::intern_init(&it, &ar, 1792, 2048) ||
+       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 192, 1152) {
       dos::console_puts("mwc: out of memory\n");
       return 1;
     }
@@ -420,7 +420,20 @@ main @at ? @align 4 {
       return 1;
     }
     if err.code == 0 {
-      dos::console_puts("mwc: out of memory or internal table limit exceeded\n");
+      let dw: bufio::BufWriter;
+      bufio::writer_init_mem(&dw, fmt_buf, 256);
+      bufio::puts(&dw, "mwc: limit exceeded (sc="); pout::_emit_u32_dec(&dw, pc_inst.scope_count);
+      bufio::puts(&dw, " sy="); pout::_emit_u32_dec(&dw, pc_inst.sym_count);
+      bufio::puts(&dw, " us="); pout::_emit_u32_dec(&dw, pc_inst.use_count);
+      bufio::puts(&dw, " pn="); pout::_emit_u32_dec(&dw, pc_inst.pname_count);
+      bufio::puts(&dw, " ty="); pout::_emit_u32_dec(&dw, pc_inst.tt.count);
+      bufio::puts(&dw, " tf="); pout::_emit_u32_dec(&dw, pc_inst.tt.field_count);
+      bufio::puts(&dw, " tp="); pout::_emit_u32_dec(&dw, pc_inst.tt.param_count);
+      bufio::puts(&dw, " it="); pout::_emit_u32_dec(&dw, it.count);
+      bufio::puts(&dw, " ar="); pout::_emit_u32_dec(&dw, arena::arena_mark(&ar));
+      bufio::puts(&dw, ")\n");
+      bufio::putc(&dw, 0);
+      dos::console_puts(fmt_buf);
       return 1;
     }
     let fname: *u8 = intern::intern_str(&it, err.file_id);
@@ -467,7 +480,7 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   }
   stack @at ..dos::memmap::tpa::end {}
 }
-@assert memmap::stack::size >= 24 * 1024, "mwc: need >= 24 KB stack"
+@assert memmap::stack::size >= 16 * 1024, "mwc: need >= 16 KB stack"
 
 exe @at 0 {
   @inst oaex::exe_file(memmap::app, main::entry)

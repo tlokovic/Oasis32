@@ -138,11 +138,12 @@ expr   @import "./expr.mw"
   align_line:    u32,
   align_log_file: u32,
   align_pinned:  bool,
-  first_sym:     u32,
-  last_sym:      u32,
-  first_child:   u32,
-  last_child:    u32,
-  next_sibling:  u32,
+  first_sym:      u32,
+  last_sym:       u32,
+  first_child:    u32,
+  last_child:     u32,
+  next_sibling:   u32,
+  first_wild_use: u32,
 }
 
 // Symbol flag bits
@@ -182,10 +183,12 @@ expr   @import "./expr.mw"
 }
 
 @struct UsePending {
-  scope_id:  u32,
-  alias_id:  u32,
-  rooted:    bool,
-  wildcard:  bool,
+  scope_id:      u32,
+  target_scope:  u32,
+  next_wild_use: u32,
+  alias_id:      u32,
+  rooted:        bool,
+  wildcard:      bool,
   count:     u32,
   parts:     [u32; 16],
   line:      u32,
@@ -420,7 +423,7 @@ code @at ? @align 4 {
     a.tmpl_count = 0;
     a.tmpls = bitcast(*TmplDef, arena::arena_alloc(ar, a.tmpl_cap * sizeof(TmplDef), 4));
 
-    a.use_cap = 128;
+    a.use_cap = 192;
     if max_syms <= 1024 { a.use_cap = 32; }
     a.use_count = 0;
     a.uses = bitcast(*UsePending, arena::arena_alloc(ar, a.use_cap * sizeof(UsePending), 4));
@@ -656,6 +659,7 @@ code @at ? @align 4 {
     sc.first_child = ID_NONE;
     sc.last_child = ID_NONE;
     sc.next_sibling = ID_NONE;
+    sc.first_wild_use = ID_NONE;
 
     if parent != ID_NONE {
       let p: *Scope = a.scopes + parent;
@@ -670,7 +674,7 @@ code @at ? @align 4 {
     return id;
   }
 
-  @fn _find_sym_in(a: *CoreAsm, scope_id: u32, name_id: u32) -> u32 {
+  @fn _find_sym_direct(a: *CoreAsm, scope_id: u32, name_id: u32) -> u32 {
     if scope_id == ID_NONE || name_id == intern::INTERN_NONE {
       return ID_NONE;
     }
@@ -684,6 +688,33 @@ code @at ? @align 4 {
       sid = sym.next;
     }
     return ID_NONE;
+  }
+
+  @fn _find_sym_in_depth(a: *CoreAsm, scope_id: u32, name_id: u32, depth: u32) -> u32 {
+    let direct: u32 = _find_sym_direct(a, scope_id, name_id);
+    if direct != ID_NONE { return direct; }
+    if depth >= 8 || scope_id == ID_NONE || name_id == intern::INTERN_NONE {
+      return ID_NONE;
+    }
+    let ns: *u8 = intern::intern_str(a.intern, name_id);
+    if ns != null && ns[0] == '_' && ns[1] == '_' {
+      return ID_NONE;
+    }
+    let sc: *Scope = a.scopes + scope_id;
+    let ui: u32 = sc.first_wild_use;
+    while ui != ID_NONE {
+      let u: *UsePending = a.uses + ui;
+      if u.done && u.target_scope != ID_NONE {
+        let found: u32 = _find_sym_in_depth(a, u.target_scope, name_id, depth + 1);
+        if found != ID_NONE { return found; }
+      }
+      ui = u.next_wild_use;
+    }
+    return ID_NONE;
+  }
+
+  @fn _find_sym_in(a: *CoreAsm, scope_id: u32, name_id: u32) -> u32 {
+    return _find_sym_in_depth(a, scope_id, name_id, 0);
   }
 
   @fn _add_sym(
@@ -1399,6 +1430,8 @@ code @at ? @align 4 {
     }
     let u: *UsePending = a.uses + a.use_count;
     u.scope_id = scope_id;
+    u.target_scope = ID_NONE;
+    u.next_wild_use = ID_NONE;
     u.alias_id = alias_id;
     u.rooted = false;
     u.wildcard = false;
@@ -1843,6 +1876,7 @@ code @at ? @align 4 {
             } else {
               return _err(a, errs::ERR_E307, u.log_file, u.line);
             }
+            // Check for E308 collisions without duplicating symbols as SYM_ALIAS
             let tsc: *Scope = a.scopes + tsc_id;
             let m: u32 = tsc.first_sym;
             while m != ID_NONE {
@@ -1850,12 +1884,16 @@ code @at ? @align 4 {
               let ms_s: *u8 = intern::intern_str(a.intern, ms.name_id);
               let is_dunder: bool = (ms_s != null && ms_s[0] == '_' && ms_s[1] == '_');
               if !is_dunder {
-                if _add_sym(a, u.scope_id, ms.name_id, SYM_ALIAS, m, u.log_file, u.line, errs::ERR_E308) == ID_NONE {
-                  return false;
+                if _find_sym_in(a, u.scope_id, ms.name_id) != ID_NONE {
+                  return _err(a, errs::ERR_E308, u.log_file, u.line);
                 }
               }
               m = ms.next;
             }
+            let usc: *Scope = a.scopes + u.scope_id;
+            u.target_scope = tsc_id;
+            u.next_wild_use = usc.first_wild_use;
+            usc.first_wild_use = i;
           } else {
             let aname: u32 = u.alias_id;
             if aname == intern::INTERN_NONE {
