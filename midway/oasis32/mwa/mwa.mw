@@ -30,8 +30,8 @@ casm   @import "./core_asm.mw"
 
 @const INSTALL_FS_SUPER_LBA: u32 = 128
 @const MWA_ARENA_SIZE:       u32 = 212992   // 208 KB compiler arena (~76 KB stack)
-@const MAX_SEEK_MARKS:       u32 = 32
-@const SEEK_MARK_STEP:       u32 = 16384    // 16 KB (~33 OAFS sectors) per bookmark
+@const MAX_SEEK_MARKS:       u32 = 192
+@const SEEK_MARK_STEP:       u32 = 16384    // 16 KB (~33 OAFS sectors) per bookmark (3 MB coverage)
 
 @struct OafsFsCtx {
   user_disk:  oafs::OafsDisk,
