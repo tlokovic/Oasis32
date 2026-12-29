@@ -185,10 +185,19 @@ code @at ? @align 4 {
   }
 
   @fn _em_addi(cg: *FnCg, dst: *u8, src: *u8, imm: i32) {
+    let same: bool = (dst[0] == src[0] && dst[1] == src[1] && dst[2] == src[2]);
     if imm == 0 {
-      if dst[0] != src[0] || dst[1] != src[1] {
+      if !same {
         _em_mv(cg, dst, src);
       }
+      return;
+    }
+    if same && cg.pc.norvc_depth == 0 && imm >= -32 && imm <= 31 {
+      bufio::puts(cg.w, "  c.addi ");
+      bufio::puts(cg.w, dst);
+      bufio::puts(cg.w, ", ");
+      _em_s32(cg.w, imm);
+      bufio::putc(cg.w, '\n');
       return;
     }
     if imm >= -2048 && imm <= 2047 {
@@ -732,6 +741,13 @@ code @at ? @align 4 {
         elem_ty = types::ty_ptr_inner(&cg.pc.tt, pty);
       }
 
+      if e.b.kind == ast::EX_INT && e.b.val_hi == 0 {
+        let esz: u32 = types::ty_size(&cg.pc.tt, elem_ty);
+        let off: u32 = e.b.val_lo * esz;
+        if off != 0 { _em_addi(cg, "a0", "a0", bitcast(i32, off)); }
+        return elem_ty;
+      }
+
       if _is_simple_leaf(cg, e.b) {
         _em_mv(cg, "t0", "a0");
         let ity: u32 = _gen_expr(cg, e.b, types::TY_U32);
@@ -1006,6 +1022,81 @@ code @at ? @align 4 {
   // Expression Codegen (`_gen_expr`: value in `a0`, returns resolved TypeId)
   // ==========================================================================
 
+  // True if `e` is a pure compile-time constant / string / sizeof (never affected
+  // by side effects of other call arguments).
+  @fn _is_pure_const_arg(e: *ast::ExprNode) -> bool {
+    if e == null { return false; }
+    let k: u32 = e.kind;
+    return k == ast::EX_INT || k == ast::EX_BOOL || k == ast::EX_NULL ||
+           k == ast::EX_STR || k == ast::EX_SIZEOF;
+  }
+
+  // Emit simple scalar leaf (`EX_INT`, `EX_BOOL`, `EX_NULL`, or local scalar
+  // `LK_VAR`/`LK_CONST`) directly into `reg` (`a0`..`a7`), avoiding `c.mv`.
+  // Returns true if handled (check `*out_ty != TY_NONE` for errors).
+  @fn _try_gen_leaf_reg(
+    cg: *FnCg,
+    e: *ast::ExprNode,
+    expected: u32,
+    reg: *u8,
+    out_ty: *u32,
+  ) -> bool {
+    let k: u32 = e.kind;
+    if k == ast::EX_INT {
+      let ty: u32 = expected;
+      if ty == types::TY_NONE || !types::ty_is_int(ty) { ty = types::TY_I32; }
+      if !types::ty_int_fits(ty, e.val_lo, e.val_hi) {
+        errs::err_set(cg.pc.err, errs::ERR_E609, e.file_id, e.line);
+        *out_ty = types::TY_NONE;
+        return true;
+      }
+      _em_li(cg, reg, bitcast(i32, e.val_lo));
+      *out_ty = ty;
+      return true;
+    }
+    if k == ast::EX_BOOL {
+      _em_li(cg, reg, bitcast(i32, e.val_lo));
+      *out_ty = types::TY_BOOL;
+      return true;
+    }
+    if k == ast::EX_NULL {
+      let ty: u32 = expected;
+      if ty == types::TY_NONE || (!types::ty_is_ptr(&cg.pc.tt, ty) && !types::ty_is_fn(&cg.pc.tt, ty)) {
+        ty = types::ty_make_ptr(&cg.pc.tt, types::TY_VOID);
+      }
+      _em_li(cg, reg, 0);
+      *out_ty = ty;
+      return true;
+    }
+    if k == ast::EX_PATH && e.val_hi == 0 && e.part_count == 1 {
+      let li: i32 = _lookup_local(cg, e.parts[0]);
+      if li >= 0 {
+        let loc: *LocalEntry = &cg.locals[bitcast(u32, li)];
+        if loc.kind == LK_VAR && !types::ty_is_struct(&cg.pc.tt, loc.ty) && !types::ty_is_array(&cg.pc.tt, loc.ty) {
+          _em_load_fp(cg, reg, loc.fp_off, loc.ty);
+          *out_ty = loc.ty;
+          return true;
+        }
+        if loc.kind == LK_CONST {
+          let ty: u32 = loc.ty;
+          if ty == types::TY_NONE {
+            if expected != types::TY_NONE && types::ty_is_int(expected) { ty = expected; }
+            else { ty = types::TY_I32; }
+          }
+          if !types::ty_int_fits(ty, loc.val_lo, loc.val_hi) {
+            errs::err_set(cg.pc.err, errs::ERR_E609, e.file_id, e.line);
+            *out_ty = types::TY_NONE;
+            return true;
+          }
+          _em_li(cg, reg, bitcast(i32, loc.val_lo));
+          *out_ty = ty;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   @fn _gen_call(cg: *FnCg, e: *ast::ExprNode) -> u32 {
     let fty: u32 = types::TY_NONE;
     let direct_sym: i32 = -1;
@@ -1050,76 +1141,81 @@ code @at ? @align 4 {
     reg_names[0] = "a0"; reg_names[1] = "a1"; reg_names[2] = "a2"; reg_names[3] = "a3";
     reg_names[4] = "a4"; reg_names[5] = "a5"; reg_names[6] = "a6"; reg_names[7] = "a7";
 
-    // Fast path: 1-arg direct call or all-leaf direct call (zero stack temp spills!)
-    if direct_sym >= 0 && pcnt > 0 {
-      let all_leaf: bool = (pcnt == 1);
-      if !all_leaf {
-        all_leaf = true;
-        let chk: *ast::ExprNode = e.args;
-        while chk != null {
-          if !_is_simple_leaf(cg, chk) { all_leaf = false; break; }
-          chk = chk.next;
+    let arg_nodes: [*ast::ExprNode; 8];
+    let cur_n: *ast::ExprNode = e.args;
+    let ni: u32 = 0;
+    let last_non_leaf: i32 = -1;
+    while ni < pcnt && cur_n != null {
+      arg_nodes[ni] = cur_n;
+      if !_is_simple_leaf(cg, cur_n) {
+        last_non_leaf = bitcast(i32, ni);
+      }
+      ni += 1;
+      cur_n = cur_n.next;
+    }
+
+    // Spill only arguments that cannot be deferred: non-leaf args (except a sole
+    // 1-arg direct call) and non-constant leaves preceding a non-leaf arg.
+    let arg_spilled: [bool; 8];
+    let arg_tmps: [i32; 8];
+    let spill_cnt: u32 = 0;
+    let ai: u32 = 0;
+    while ai < pcnt {
+      arg_spilled[ai] = false;
+      let need_spill: bool = false;
+      if !(direct_sym >= 0 && pcnt == 1) {
+        if bitcast(i32, ai) <= last_non_leaf && !_is_pure_const_arg(arg_nodes[ai]) {
+          need_spill = true;
         }
       }
-      if all_leaf {
-        let arg_nodes: [*ast::ExprNode; 8];
-        let cur_n: *ast::ExprNode = e.args;
-        let ni: u32 = 0;
-        while ni < pcnt && cur_n != null {
-          arg_nodes[ni] = cur_n;
-          ni += 1;
-          cur_n = cur_n.next;
+      if need_spill {
+        let pty: u32 = types::ty_fn_param(&cg.pc.tt, fty, ai);
+        let aty: u32 = _gen_expr(cg, arg_nodes[ai], pty);
+        if aty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, aty, pty) {
+          if aty != types::TY_NONE { errs::err_set(cg.pc.err, errs::ERR_E802, arg_nodes[ai].file_id, arg_nodes[ai].line); }
+          let fi: u32 = ai;
+          while fi > 0 { fi -= 1; if arg_spilled[fi] { _free_temp(cg, arg_tmps[fi]); } }
+          if direct_sym < 0 { _free_temp(cg, fn_tmp); }
+          return types::TY_NONE;
         }
-        let rev: u32 = pcnt;
-        while rev > 0 {
-          rev -= 1;
-          let pty: u32 = types::ty_fn_param(&cg.pc.tt, fty, rev);
-          let aty: u32 = _gen_expr(cg, arg_nodes[rev], pty);
-          if aty == types::TY_NONE { return types::TY_NONE; }
-          if !types::ty_is_assignable(&cg.pc.tt, aty, pty) {
-            errs::err_set(cg.pc.err, errs::ERR_E802, arg_nodes[rev].file_id, arg_nodes[rev].line);
-            return types::TY_NONE;
-          }
-          if rev > 0 {
+        arg_spilled[ai] = true;
+        arg_tmps[ai] = _alloc_temp(cg);
+        _em_store_fp(cg, "a0", arg_tmps[ai], types::TY_U32);
+        spill_cnt += 1;
+      }
+      ai += 1;
+    }
+
+    // Populate a{pcnt-1}..a0 (direct leaf load into target reg or reload from temp)
+    let rev: u32 = pcnt;
+    while rev > 0 {
+      rev -= 1;
+      if !arg_spilled[rev] {
+        let pty: u32 = types::ty_fn_param(&cg.pc.tt, fty, rev);
+        let aty: u32 = types::TY_NONE;
+        if !_try_gen_leaf_reg(cg, arg_nodes[rev], pty, reg_names[rev], &aty) {
+          aty = _gen_expr(cg, arg_nodes[rev], pty);
+          if aty != types::TY_NONE && rev > 0 {
             _em_mv(cg, reg_names[rev], "a0");
           }
         }
-        bufio::puts(cg.w, "  call ");
-        pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, direct_sym), cg.w);
-        bufio::putc(cg.w, '\n');
-        return types::ty_fn_ret(&cg.pc.tt, fty);
+        if aty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, aty, pty) {
+          if aty != types::TY_NONE { errs::err_set(cg.pc.err, errs::ERR_E802, arg_nodes[rev].file_id, arg_nodes[rev].line); }
+          let fi: u32 = pcnt;
+          while fi > 0 { fi -= 1; if arg_spilled[fi] { _free_temp(cg, arg_tmps[fi]); } }
+          if direct_sym < 0 { _free_temp(cg, fn_tmp); }
+          return types::TY_NONE;
+        }
       }
     }
-
-    let arg_tmps: [i32; 8];
-    let cur: *ast::ExprNode = e.args;
-    let ai: u32 = 0;
-    while ai < pcnt && cur != null {
-      let pty: u32 = types::ty_fn_param(&cg.pc.tt, fty, ai);
-      let aty: u32 = _gen_expr(cg, cur, pty);
-      if aty == types::TY_NONE {
-        while ai > 0 { ai -= 1; _free_temp(cg, arg_tmps[ai]); }
-        if direct_sym < 0 { _free_temp(cg, fn_tmp); }
-        return types::TY_NONE;
-      }
-      if !types::ty_is_assignable(&cg.pc.tt, aty, pty) {
-        while ai > 0 { ai -= 1; _free_temp(cg, arg_tmps[ai]); }
-        if direct_sym < 0 { _free_temp(cg, fn_tmp); }
-        errs::err_set(cg.pc.err, errs::ERR_E802, cur.file_id, cur.line);
-        return types::TY_NONE;
-      }
-      arg_tmps[ai] = _alloc_temp(cg);
-      _em_store_fp(cg, "a0", arg_tmps[ai], types::TY_U32);
-      ai += 1;
-      cur = cur.next;
-    }
-
-    // Load a0..a{N-1} from temps and emit call
     let ri: u32 = 0;
     while ri < pcnt {
-      _em_load_fp(cg, reg_names[ri], arg_tmps[ri], types::TY_U32);
+      if arg_spilled[ri] {
+        _em_load_fp(cg, reg_names[ri], arg_tmps[ri], types::TY_U32);
+      }
       ri += 1;
     }
+
     if direct_sym >= 0 {
       bufio::puts(cg.w, "  call ");
       pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, direct_sym), cg.w);
@@ -1130,9 +1226,10 @@ code @at ? @align 4 {
     }
 
     // Free temps in LIFO order
-    while pcnt > 0 {
-      pcnt -= 1;
-      _free_temp(cg, arg_tmps[pcnt]);
+    let fi: u32 = pcnt;
+    while fi > 0 {
+      fi -= 1;
+      if arg_spilled[fi] { _free_temp(cg, arg_tmps[fi]); }
     }
     if direct_sym < 0 { _free_temp(cg, fn_tmp); }
     return types::ty_fn_ret(&cg.pc.tt, fty);
@@ -1654,6 +1751,26 @@ code @at ? @align 4 {
     }
 
     if k == ast::EX_FIELD {
+      // Fast path: field of a local struct variable -> direct `s0`-relative load
+      if e.a.kind == ast::EX_PATH && e.a.val_hi == 0 && e.a.part_count == 1 {
+        let li: i32 = _lookup_local(cg, e.a.parts[0]);
+        if li >= 0 {
+          let loc: *LocalEntry = &cg.locals[bitcast(u32, li)];
+          if loc.kind == LK_VAR && types::ty_is_struct(&cg.pc.tt, loc.ty) {
+            let fidx: i32 = types::ty_struct_find_field(&cg.pc.tt, loc.ty, e.val_lo);
+            if fidx >= 0 {
+              let rf: *types::StructField = &cg.pc.tt.fields[bitcast(u32, fidx)];
+              let foff: i32 = loc.fp_off + bitcast(i32, rf.offset);
+              if types::ty_is_array(&cg.pc.tt, rf.ty) {
+                _em_fp_addr(cg, "a0", foff);
+                return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, rf.ty));
+              }
+              _em_load_fp(cg, "a0", foff, rf.ty);
+              return rf.ty;
+            }
+          }
+        }
+      }
       let sty: u32 = types::TY_NONE;
       let base_hint: u32 = _peek_expr_type_hint(cg, e.a);
       if types::ty_is_ptr(&cg.pc.tt, base_hint) {
@@ -1683,6 +1800,30 @@ code @at ? @align 4 {
     }
 
     if k == ast::EX_INDEX {
+      if e.b.kind == ast::EX_INT && e.b.val_hi == 0 {
+        let elem_ty: u32 = types::TY_NONE;
+        let base_ty: u32 = _peek_expr_type_hint(cg, e.a);
+        if types::ty_is_array(&cg.pc.tt, base_ty) {
+          let aty: u32 = _gen_addr(cg, e.a);
+          if aty == types::TY_NONE { return types::TY_NONE; }
+          elem_ty = types::ty_array_elem(&cg.pc.tt, aty);
+        } else {
+          let pty: u32 = _gen_expr(cg, e.a, types::TY_NONE);
+          if pty == types::TY_NONE { return types::TY_NONE; }
+          if !types::ty_is_ptr(&cg.pc.tt, pty) || types::ty_is_void_ptr(&cg.pc.tt, pty) {
+            errs::err_set(cg.pc.err, errs::ERR_E808, e.file_id, e.line);
+            return types::TY_NONE;
+          }
+          elem_ty = types::ty_ptr_inner(&cg.pc.tt, pty);
+        }
+        let off: u32 = e.b.val_lo * types::ty_size(&cg.pc.tt, elem_ty);
+        if types::ty_is_array(&cg.pc.tt, elem_ty) {
+          if off != 0 { _em_addi(cg, "a0", "a0", bitcast(i32, off)); }
+          return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, elem_ty));
+        }
+        _em_load_base(cg, "a0", bitcast(i32, off), elem_ty);
+        return elem_ty;
+      }
       let ety: u32 = _gen_addr(cg, e);
       if ety == types::TY_NONE { return types::TY_NONE; }
       if types::ty_is_array(&cg.pc.tt, ety) {
@@ -1919,6 +2060,23 @@ code @at ? @align 4 {
       }
     }
 
+    // Fast path: direct array/pointer index store (`a[i] = leaf_expr`) without temp spill
+    if op == lexer::TOK_EQ && lhs.kind == ast::EX_INDEX && _is_simple_leaf(cg, rhs) {
+      let elem_hint: u32 = _peek_expr_type_hint(cg, lhs);
+      if elem_hint != types::TY_NONE && !types::ty_is_struct(&cg.pc.tt, elem_hint) && !types::ty_is_array(&cg.pc.tt, elem_hint) {
+        let lty: u32 = _gen_addr(cg, lhs);
+        if lty == types::TY_NONE { return false; }
+        _em_mv(cg, "a1", "a0");
+        let rty: u32 = _gen_expr(cg, rhs, lty);
+        if rty == types::TY_NONE || !types::ty_is_assignable(&cg.pc.tt, rty, lty) {
+          if cg.pc.err.code == errs::ERR_NONE { errs::err_set(cg.pc.err, errs::ERR_E702, fid, ln); }
+          return false;
+        }
+        _em_store_base(cg, "a1", 0, lty);
+        return true;
+      }
+    }
+
     let lty: u32 = _gen_addr(cg, lhs);
     if lty == types::TY_NONE { return false; }
     let dtmp: i32 = _alloc_temp(cg);
@@ -2120,7 +2278,7 @@ code @at ? @align 4 {
     return ty != types::TY_NONE;
   }
 
-  @fn _stream_return(cg: *FnCg, fid: u32, ln: u32) -> bool {
+  @fn _stream_return(cg: *FnCg, fid: u32, ln: u32, at_fn_top: bool) -> bool {
     let p: *fparse::FnParser = cg.p;
     fparse::fn_consume(p); // `return`
     let expr: *ast::ExprNode = null;
@@ -2145,13 +2303,102 @@ code @at ? @align 4 {
         return false;
       }
     }
-    bufio::puts(cg.w, "  j __epilogue\n");
+    if !(at_fn_top && fparse::fn_peek(p) == lexer::TOK_RBRACE) {
+      bufio::puts(cg.w, "  j __epilogue\n");
+    }
+    return true;
+  }
+
+  @fn _gen_cond_rel_branch_false(cg: *FnCg, cond: *ast::ExprNode, target_lbl: u32) -> bool {
+    let op: u32 = cond.op;
+    let l_exp: u32 = _peek_expr_type_hint(cg, cond.b);
+    let lt: u32 = _gen_expr(cg, cond.a, l_exp);
+    if lt == types::TY_NONE { return false; }
+
+    // Direct zero/null compare (`x == 0`, `x != 0`, `p == null`, `p != null`, `x < 0`, `x >= 0`)
+    let is_z_int: bool = (cond.b.kind == ast::EX_INT && cond.b.val_lo == 0 && cond.b.val_hi == 0);
+    if (op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ) &&
+       ((is_z_int && types::ty_is_int(lt)) ||
+        (cond.b.kind == ast::EX_NULL && (types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_fn(&cg.pc.tt, lt)))) {
+      let l_fall: u32 = _new_lbl(cg);
+      if op == lexer::TOK_EQEQ {
+        if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.beqz a0, "); }
+        else { bufio::puts(cg.w, "  beqz a0, "); }
+      } else {
+        if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.bnez a0, "); }
+        else { bufio::puts(cg.w, "  bnez a0, "); }
+      }
+      _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
+      _em_j(cg, target_lbl);
+      _em_def_lbl(cg, l_fall);
+      return true;
+    }
+    if is_z_int && types::ty_is_signed(lt) && (op == lexer::TOK_LT || op == lexer::TOK_GE) {
+      let l_fall: u32 = _new_lbl(cg);
+      if op == lexer::TOK_LT { bufio::puts(cg.w, "  bltz a0, "); }
+      else                   { bufio::puts(cg.w, "  bgez a0, "); }
+      _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
+      _em_j(cg, target_lbl);
+      _em_def_lbl(cg, l_fall);
+      return true;
+    }
+
+    let rt: u32 = types::TY_NONE;
+    let lhs_in_a0: bool = false;
+    if _try_gen_leaf_reg(cg, cond.b, lt, "a1", &rt) {
+      if rt == types::TY_NONE { return false; }
+      lhs_in_a0 = true;
+    } else if _is_simple_leaf(cg, cond.b) {
+      _em_mv(cg, "a1", "a0");
+      rt = _gen_expr(cg, cond.b, lt);
+      if rt == types::TY_NONE { return false; }
+    } else {
+      let tmp: i32 = _alloc_temp(cg);
+      _em_store_fp(cg, "a0", tmp, types::TY_U32);
+      rt = _gen_expr(cg, cond.b, lt);
+      if rt == types::TY_NONE { _free_temp(cg, tmp); return false; }
+      _em_load_fp(cg, "a1", tmp, types::TY_U32);
+      _free_temp(cg, tmp);
+    }
+
+    if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ {
+      if !types::ty_is_ptr_eq_compat(&cg.pc.tt, lt, rt) {
+        let ec: u32 = errs::ERR_E702;
+        if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) { ec = errs::ERR_E808; }
+        errs::err_set(cg.pc.err, ec, cond.file_id, cond.line);
+        return false;
+      }
+    } else {
+      if lt != rt || (!types::ty_is_int(lt) && !types::ty_is_ptr(&cg.pc.tt, lt)) {
+        let ec: u32 = errs::ERR_E702;
+        if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) { ec = errs::ERR_E808; }
+        errs::err_set(cg.pc.err, ec, cond.file_id, cond.line);
+        return false;
+      }
+    }
+
+    // Branch to `l_fall` if condition is TRUE, else `j target_lbl`
+    let rl: *u8 = "a1";
+    let rr: *u8 = "a0";
+    if lhs_in_a0 { rl = "a0"; rr = "a1"; }
+    let l_fall: u32 = _new_lbl(cg);
+    let is_s: bool = types::ty_is_signed(lt);
+    if op == lexer::TOK_EQEQ      { bufio::puts(cg.w, "  beq "); bufio::puts(cg.w, rl); bufio::puts(cg.w, ", "); bufio::puts(cg.w, rr); }
+    else if op == lexer::TOK_NEQ  { bufio::puts(cg.w, "  bne "); bufio::puts(cg.w, rl); bufio::puts(cg.w, ", "); bufio::puts(cg.w, rr); }
+    else if op == lexer::TOK_LT   { if is_s { bufio::puts(cg.w, "  blt "); } else { bufio::puts(cg.w, "  bltu "); } bufio::puts(cg.w, rl); bufio::puts(cg.w, ", "); bufio::puts(cg.w, rr); }
+    else if op == lexer::TOK_GE   { if is_s { bufio::puts(cg.w, "  bge "); } else { bufio::puts(cg.w, "  bgeu "); } bufio::puts(cg.w, rl); bufio::puts(cg.w, ", "); bufio::puts(cg.w, rr); }
+    else if op == lexer::TOK_GT   { if is_s { bufio::puts(cg.w, "  blt "); } else { bufio::puts(cg.w, "  bltu "); } bufio::puts(cg.w, rr); bufio::puts(cg.w, ", "); bufio::puts(cg.w, rl); }
+    else                          { if is_s { bufio::puts(cg.w, "  bge "); } else { bufio::puts(cg.w, "  bgeu "); } bufio::puts(cg.w, rr); bufio::puts(cg.w, ", "); bufio::puts(cg.w, rl); }
+    bufio::puts(cg.w, ", ");
+    _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
+    _em_j(cg, target_lbl);
+    _em_def_lbl(cg, l_fall);
     return true;
   }
 
   // Evaluate boolean condition `cond` and jump to `target_lbl` if FALSE,
-  // folding `!x`, `x == 0`, `x != 0`, and relational comparisons directly into
-  // branch instructions (saving 4-8 B per `if`/`while`/`for`).
+  // folding `!x`, `&&`, `||`, `x == 0`, `x != 0`, and relational comparisons
+  // directly into branch instructions (saving 4-16 B per `if`/`while`/`for`).
   @fn _gen_cond_branch_false(cg: *FnCg, cond: *ast::ExprNode, target_lbl: u32) -> bool {
     if cond.kind == ast::EX_UNARY && cond.op == ast::UOP_LNOT {
       let ot: u32 = _gen_expr(cg, cond.a, types::TY_BOOL);
@@ -2170,75 +2417,24 @@ code @at ? @align 4 {
 
     if cond.kind == ast::EX_BINARY {
       let op: u32 = cond.op;
+      if op == lexer::TOK_ANDAND {
+        if !_gen_cond_branch_false(cg, cond.a, target_lbl) { return false; }
+        return _gen_cond_branch_false(cg, cond.b, target_lbl);
+      }
+      if op == lexer::TOK_OROR {
+        let l_true: u32 = _new_lbl(cg);
+        let l_try_b: u32 = _new_lbl(cg);
+        if !_gen_cond_branch_false(cg, cond.a, l_try_b) { return false; }
+        _em_j(cg, l_true);
+        _em_def_lbl(cg, l_try_b);
+        if !_gen_cond_branch_false(cg, cond.b, target_lbl) { return false; }
+        _em_def_lbl(cg, l_true);
+        return true;
+      }
       if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ ||
          op == lexer::TOK_LT || op == lexer::TOK_LE ||
          op == lexer::TOK_GT || op == lexer::TOK_GE {
-        let l_exp: u32 = _peek_expr_type_hint(cg, cond.b);
-        let lt: u32 = _gen_expr(cg, cond.a, l_exp);
-        if lt == types::TY_NONE { return false; }
-
-        // Direct zero/null compare (`x == 0`, `x != 0`, `p == null`, `p != null`, `x < 0`, `x >= 0`)
-        let is_z_int: bool = (cond.b.kind == ast::EX_INT && cond.b.val_lo == 0 && cond.b.val_hi == 0);
-        if (op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ) &&
-           ((is_z_int && types::ty_is_int(lt)) ||
-            (cond.b.kind == ast::EX_NULL && (types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_fn(&cg.pc.tt, lt)))) {
-          let l_fall: u32 = _new_lbl(cg);
-          if op == lexer::TOK_EQEQ {
-            if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.beqz a0, "); }
-            else { bufio::puts(cg.w, "  beqz a0, "); }
-          } else {
-            if cg.pc.norvc_depth == 0 { bufio::puts(cg.w, "  c.bnez a0, "); }
-            else { bufio::puts(cg.w, "  bnez a0, "); }
-          }
-          _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
-          _em_j(cg, target_lbl);
-          _em_def_lbl(cg, l_fall);
-          return true;
-        }
-
-        let rt: u32 = types::TY_NONE;
-        if _is_simple_leaf(cg, cond.b) {
-          _em_mv(cg, "a1", "a0");
-          rt = _gen_expr(cg, cond.b, lt);
-          if rt == types::TY_NONE { return false; }
-        } else {
-          let tmp: i32 = _alloc_temp(cg);
-          _em_store_fp(cg, "a0", tmp, types::TY_U32);
-          rt = _gen_expr(cg, cond.b, lt);
-          if rt == types::TY_NONE { _free_temp(cg, tmp); return false; }
-          _em_load_fp(cg, "a1", tmp, types::TY_U32);
-          _free_temp(cg, tmp);
-        }
-
-        if op == lexer::TOK_EQEQ || op == lexer::TOK_NEQ {
-          if !types::ty_is_ptr_eq_compat(&cg.pc.tt, lt, rt) {
-            let ec: u32 = errs::ERR_E702;
-            if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) { ec = errs::ERR_E808; }
-            errs::err_set(cg.pc.err, ec, cond.file_id, cond.line);
-            return false;
-          }
-        } else {
-          if lt != rt || (!types::ty_is_int(lt) && !types::ty_is_ptr(&cg.pc.tt, lt)) {
-            let ec: u32 = errs::ERR_E702;
-            if types::ty_is_ptr(&cg.pc.tt, lt) || types::ty_is_ptr(&cg.pc.tt, rt) { ec = errs::ERR_E808; }
-            errs::err_set(cg.pc.err, ec, cond.file_id, cond.line);
-            return false;
-          }
-        }
-
-        // Branch to `l_fall` if condition is TRUE (`a1` = lhs, `a0` = rhs), else `j target_lbl`
-        let l_fall: u32 = _new_lbl(cg);
-        let is_s: bool = types::ty_is_signed(lt);
-        if op == lexer::TOK_EQEQ      { bufio::puts(cg.w, "  beq a1, a0, "); }
-        else if op == lexer::TOK_NEQ  { bufio::puts(cg.w, "  bne a1, a0, "); }
-        else if op == lexer::TOK_LT   { if is_s { bufio::puts(cg.w, "  blt a1, a0, "); } else { bufio::puts(cg.w, "  bltu a1, a0, "); } }
-        else if op == lexer::TOK_GE   { if is_s { bufio::puts(cg.w, "  bge a1, a0, "); } else { bufio::puts(cg.w, "  bgeu a1, a0, "); } }
-        else if op == lexer::TOK_GT   { if is_s { bufio::puts(cg.w, "  blt a0, a1, "); } else { bufio::puts(cg.w, "  bltu a0, a1, "); } }
-        else                          { if is_s { bufio::puts(cg.w, "  bge a0, a1, "); } else { bufio::puts(cg.w, "  bgeu a0, a1, "); } }
-        _em_lbl(cg.w, l_fall); bufio::putc(cg.w, '\n');
-        _em_j(cg, target_lbl);
-        _em_def_lbl(cg, l_fall);
-        return true;
+        return _gen_cond_rel_branch_false(cg, cond, target_lbl);
       }
     }
 
@@ -2491,7 +2687,7 @@ code @at ? @align 4 {
       if !fparse::fn_expect(p, lexer::TOK_FATARROW) { _free_temp(cg, stmp); return false; }
       _em_def_lbl(cg, l_body);
       let arm_ret: bool = false;
-      if !_stream_stmt(cg, &arm_ret) { _free_temp(cg, stmp); return false; }
+      if !_stream_stmt(cg, &arm_ret, false) { _free_temp(cg, stmp); return false; }
       arena::arena_rewind(p.fn_ar, match_mark);
       if !arm_ret { all_arms_ret = false; }
       arm_cnt += 1;
@@ -2506,7 +2702,7 @@ code @at ? @align 4 {
     return true;
   }
 
-  @fn _stream_stmt(cg: *FnCg, out_ret: *bool) -> bool {
+  @fn _stream_stmt(cg: *FnCg, out_ret: *bool, at_fn_top: bool) -> bool {
     let p: *fparse::FnParser = cg.p;
     let k: u32 = fparse::fn_peek(p);
     let fid: u32 = p.ts.cur.file_id;
@@ -2525,7 +2721,7 @@ code @at ? @align 4 {
 
     if fparse::fn_is_kw(p, "return") {
       *out_ret = true;
-      return _stream_return(cg, fid, ln);
+      return _stream_return(cg, fid, ln, at_fn_top);
     }
 
     if fparse::fn_is_kw(p, "break") {
@@ -2557,7 +2753,7 @@ code @at ? @align 4 {
           fparse::fn_peek(p) != lexer::TOK_EOF &&
           fparse::fn_peek(p) != lexer::TOK_ERROR {
       let st_ret: bool = false;
-      if !_stream_stmt(cg, &st_ret) {
+      if !_stream_stmt(cg, &st_ret, !push_scope) {
         if push_scope { _pop_lex_scope(cg); }
         return false;
       }

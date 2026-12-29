@@ -49,8 +49,8 @@ scanned only on error so diagnostic strings consume zero resident TPA RAM.
 
 | Binary | Stage 1 (`mwc.py --opt size`) | Stage 2/3 (native `mwc.oex`) | Arena Budget | Stack Headroom |
 | :--- | ---: | ---: | :--- | :--- |
-| `mwa.oex` | `118,832 B` | `139,720 B` | `208 KB` compiler arena | ~44–65 KB |
-| `mwc.oex` | `165,388 B` | `180,092 B` | `176 KB` outer + `12 KB` per-fn | ~16–39 KB |
+| `mwa.oex` | `119,172 B` | `123,816 B` | `208 KB` compiler arena | ~60–65 KB |
+| `mwc.oex` | `169,780 B` | `166,384 B` | `176 KB` outer + `12 KB` per-fn | ~34–38 KB |
 
 ### Key Scaling Invariants (What Makes Self-Hosting Fit)
 
@@ -149,7 +149,7 @@ python midway/oasis32/tools/run_self_host.py
   mwa.mw ─────────────────────────► mwa1.oex ─────────────────► mwa2.oex ─────────────────► mwa3.oex
   mwc.mw ─────────────────────────► mwc1.oex ─────────────────► mwc2.oex ─────────────────► mwc3.oex
                                     (Stage 1)                   (Stage 2)                   (Stage 3)
-                                 118,832 / 165,388 B         139,720 / 180,092 B         139,720 / 180,092 B
+                                 119,172 / 169,780 B         123,816 / 166,384 B         123,816 / 166,384 B
                                                                      │                           │
                                                                      └─── bit-for-bit equal ─────┘
 ```
@@ -162,8 +162,8 @@ python midway/oasis32/tools/run_self_host.py
 
 **What `Stage 2 == Stage 3` proves:** Because Stage 2 was emitted by native
 `mwc.mw` and executes across billions of RV32 instructions to produce
-byte-for-byte identical Stage 3 binaries (`mwa2 == mwa3` at `139,720 B`,
-`mwc2 == mwc3` at `180,092 B`), it verifies both codegen self-consistency
+byte-for-byte identical Stage 3 binaries (`mwa2 == mwa3` at `123,816 B`,
+`mwc2 == mwc3` at `166,384 B`), it verifies both codegen self-consistency
 (calling conventions, frames, branches, shifts, struct copies, OAFS/arena/hash
 logic) and full determinism (no pointer-order or uninitialized-memory leaks),
 while proving the self-compiled `mwc2.oex` itself fits in the 392 KB TPA.
