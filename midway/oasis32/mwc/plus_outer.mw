@@ -87,39 +87,43 @@ types  @import "./types.mw"
 }
 
 @struct PlusScope {
-  id:        u32,
-  parent:    u32,
-  mod_id:    u32,
-  name_id:   u32,
-  kind:      u32,
-  body_span: SrcSpan,
+  id:             u32,
+  parent:         u32,
+  mod_id:         u32,
+  name_id:        u32,
+  kind:           u32,
+  first_sym:      u32,
+  first_wild_use: u32,
+  body_span:      SrcSpan,
 }
 
 @struct PlusSym {
-  scope_id: u32,
-  name_id:  u32,
-  kind:     u32,
-  flags:    u32,
-  a:        u32,
-  b:        u32,
-  c:        u32,
-  val_lo:   u32,
-  val_hi:   u32,
-  span:     SrcSpan,
-  span2:    SrcSpan,
+  scope_id:      u32,
+  next_in_scope: u32,
+  name_id:       u32,
+  kind:          u32,
+  flags:         u32,
+  a:             u32,
+  b:             u32,
+  c:             u32,
+  val_lo:        u32,
+  val_hi:        u32,
+  span:          SrcSpan,
+  span2:         SrcSpan,
 }
 
 @struct UseEntry {
-  scope_id:     u32,
-  target_scope: u32,
-  is_wildcard:  bool,
-  rooted:       bool,
-  alias_id:     u32,
-  part_start:   u32,
-  part_count:   u32,
-  file_id:      u32,
-  line:         u32,
-  resolved:     bool,
+  scope_id:      u32,
+  target_scope:  u32,
+  next_wild_use: u32,
+  is_wildcard:   bool,
+  rooted:        bool,
+  alias_id:      u32,
+  part_start:    u32,
+  part_count:    u32,
+  file_id:       u32,
+  line:          u32,
+  resolved:      bool,
 }
 
 @struct OutputEntry {
@@ -559,16 +563,18 @@ code @at ? @align 4 {
     pc.scopes[id].mod_id = mod_id;
     pc.scopes[id].name_id = name_id;
     pc.scopes[id].kind = kind;
+    pc.scopes[id].first_sym = ID_NONE;
+    pc.scopes[id].first_wild_use = ID_NONE;
     return id;
   }
 
   @fn _find_member_direct(pc: *PlusComp, scope_id: u32, name_id: u32) -> i32 {
-    let i: u32 = 0;
-    while i < pc.sym_count {
-      if pc.syms[i].scope_id == scope_id && pc.syms[i].name_id == name_id {
+    let i: u32 = pc.scopes[scope_id].first_sym;
+    while i != ID_NONE {
+      if pc.syms[i].name_id == name_id {
         return bitcast(i32, i);
       }
-      i += 1;
+      i = pc.syms[i].next_in_scope;
     }
     return -1;
   }
@@ -579,14 +585,14 @@ code @at ? @align 4 {
     let direct: i32 = _find_member_direct(pc, scope_id, name_id);
     if direct >= 0 { return direct; }
     if depth >= 8 { return -1; }
-    let ui: u32 = 0;
-    while ui < pc.use_count {
+    let ui: u32 = pc.scopes[scope_id].first_wild_use;
+    while ui != ID_NONE {
       let u: *UseEntry = &pc.uses[ui];
-      if u.resolved && u.is_wildcard && u.scope_id == scope_id && u.target_scope != ID_NONE {
+      if u.resolved && u.target_scope != ID_NONE {
         let found: i32 = _find_member(pc, u.target_scope, name_id, depth + 1);
         if found >= 0 { return found; }
       }
-      ui += 1;
+      ui = u.next_wild_use;
     }
     return -1;
   }
@@ -623,6 +629,8 @@ code @at ? @align 4 {
     let idx: u32 = pc.sym_count;
     pc.sym_count = idx + 1;
     pc.syms[idx].scope_id = scope_id;
+    pc.syms[idx].next_in_scope = pc.scopes[scope_id].first_sym;
+    pc.scopes[scope_id].first_sym = idx;
     pc.syms[idx].name_id = name_id;
     pc.syms[idx].kind = kind;
     pc.syms[idx].flags = 0;
@@ -715,6 +723,17 @@ code @at ? @align 4 {
     }
   }
 
+  @fn _has_anon_ancestor(pc: *PlusComp, sc_id: u32) -> bool {
+    let cur: u32 = sc_id;
+    while cur != ID_NONE {
+      if pc.scopes[cur].name_id == ID_NONE && pc.scopes[cur].parent != ID_NONE {
+        return true;
+      }
+      cur = pc.scopes[cur].parent;
+    }
+    return false;
+  }
+
   @fn plus_emit_sym_core_path(pc: *PlusComp, sym_idx: u32, w: *bufio::BufWriter) {
     let real: i32 = _follow_alias(pc, bitcast(i32, sym_idx));
     if real < 0 { return; }
@@ -728,10 +747,12 @@ code @at ? @align 4 {
       return;
     }
     let sc_id: u32 = s.scope_id;
-    let has_prefix: bool = pc.multi || pc.scopes[sc_id].name_id != ID_NONE || pc.scopes[sc_id].parent != ID_NONE;
-    if has_prefix {
-      _emit_scope_chain(pc, sc_id, w);
-      bufio::puts(w, "::");
+    if !_has_anon_ancestor(pc, sc_id) {
+      let has_prefix: bool = pc.multi || pc.scopes[sc_id].name_id != ID_NONE || pc.scopes[sc_id].parent != ID_NONE;
+      if has_prefix {
+        _emit_scope_chain(pc, sc_id, w);
+        bufio::puts(w, "::");
+      }
     }
     let nm: *u8 = intern::intern_str(pc.it, s.name_id);
     if nm != null { bufio::puts(w, nm); }
@@ -1982,7 +2003,12 @@ code @at ? @align 4 {
     pc.use_count = ui + 1;
     pc.uses[ui].scope_id = scope_id;
     pc.uses[ui].target_scope = ID_NONE;
+    pc.uses[ui].next_wild_use = ID_NONE;
     pc.uses[ui].is_wildcard = is_wild;
+    if is_wild {
+      pc.uses[ui].next_wild_use = pc.scopes[scope_id].first_wild_use;
+      pc.scopes[scope_id].first_wild_use = ui;
+    }
     pc.uses[ui].rooted = rooted;
     pc.uses[ui].alias_id = alias_id;
     pc.uses[ui].part_start = pc.part_count;

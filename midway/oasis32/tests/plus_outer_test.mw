@@ -210,10 +210,10 @@ code @at ? @align 4 {
     @text "@struct Cfg {\n  tag: u8 = 0x7A,\n  flags: u16 = 0x1234,\n  limit: u32 = 0xAABBCCDD,\n  extra: u8,\n}\nimg @at 0x2006_0000 {\n  @static c0: Cfg\n  @static c1: Cfg = Cfg { flags: 0x0005, extra: 0x99, .. }\n  @static c2: Cfg = Cfg {}\n}\n@output \"out.bin\" img\n\0"
 
   src_mod_helper:
-    @text "@type Word = u32\n@const MAGIC: u32 = 0x12345678\n@struct Pair { a: Word, b: u16 }\n\0"
+    @text "@type Word = u32\n@const MAGIC: u32 = 0x12345678\n@struct Pair { a: Word, b: u16 }\ncode @at ? @align 4 {\n  @asm_fn noop(x: u32) -> u32 {\n    beqz a0, done\n  done:\n    ret\n  }\n}\n\0"
 
   src_mod_main:
-    @text "h @import \"./helper.mw\"\n@use h::Pair\nimg @at 0x2006_0000 {\n  @u32 h::MAGIC, sizeof(Pair), offsetof(Pair, b)\n}\n@output \"out.bin\" img\n\0"
+    @text "h @import \"./helper.mw\"\n@use h::Pair\nimg @at 0x2006_0000 {\n  @u32 h::MAGIC, sizeof(Pair), offsetof(Pair, b)\n  @place h::code\n}\n@output \"out.bin\" img\n\0"
 
   src_if_tmpl:
     @text "@const WIDE = 1\n@if WIDE {\n  @type Elem = u32\n} @else {\n  @type Elem = u16\n}\n@tmpl make_pair(T) {\n  @struct Pair { first: T, second: T }\n}\nns {\n  @inst make_pair(Elem)\n}\nimg @at 0x2006_0000 {\n  @u32 sizeof(Elem), sizeof(ns::Pair)\n}\n@output \"out.bin\" img\n\0"
@@ -278,7 +278,7 @@ code @at ? @align 4 {
     let ok: bool = _compile_and_asm("/work/main.mw", &ec);
     th::assert_eq_u32(ec, 0, "mod_ec");
     th::assert_eq_u32(zext(u32, ok), 1, "mod_ok");
-    th::assert_eq_u32(vfs.out_len, 12, "mod_len");
+    th::assert_eq_u32(zext(u32, vfs.out_len >= 16), 1, "mod_len");
     th::assert_eq_u32(_rd32(&bin_buf[0]), 0x12345678, "mod_magic");
     th::assert_eq_u32(_rd32(&bin_buf[4]), 8, "mod_pair_sz");
     th::assert_eq_u32(_rd32(&bin_buf[8]), 4, "mod_pair_off_b");

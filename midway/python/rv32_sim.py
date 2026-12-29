@@ -14,7 +14,10 @@ Strictly for executing portable `@LEVEL plus` (and `@LEVEL core`) compiler tests
 
 from __future__ import annotations
 
+import ctypes
 from dataclasses import dataclass
+import os
+from pathlib import Path
 from typing import Callable
 
 RET_SENTINEL = 0xFFFF_FFF0
@@ -55,6 +58,41 @@ class SimResult:
     ret_i32: int
     stdout: bytes
     steps: int
+
+
+class _Rv32State(ctypes.Structure):
+    _fields_ = [
+        ("regs", ctypes.c_uint32 * 32),
+        ("pc", ctypes.c_uint32),
+        ("load_addr", ctypes.c_uint32),
+        ("ram_size", ctypes.c_uint32),
+        ("steps", ctypes.c_uint64),
+        ("max_steps", ctypes.c_uint64),
+        ("status", ctypes.c_int32),
+        ("trap_pc", ctypes.c_uint32),
+        ("trap_msg", ctypes.c_char * 128),
+    ]
+
+
+def _load_fast_sim():
+    if os.environ.get("RV32_SIM_PY") == "1":
+        return None
+    here = Path(__file__).resolve().parent
+    for name in ("rv32_sim_fast.dll", "rv32_sim_fast.so", "rv32_sim_fast.dylib"):
+        cand = here / name
+        if cand.is_file():
+            try:
+                lib = ctypes.CDLL(str(cand))
+                fn = lib.rv32_run
+                fn.argtypes = [ctypes.POINTER(_Rv32State), ctypes.POINTER(ctypes.c_uint8)]
+                fn.restype = ctypes.c_int32
+                return fn
+            except OSError:
+                return None
+    return None
+
+
+_FAST_RUN = _load_fast_sim()
 
 
 def _u32(v: int) -> int:
@@ -159,6 +197,38 @@ def _exec_rv32(
 
     pc = entry
     steps = 0
+
+    if _FAST_RUN is not None:
+        st = _Rv32State()
+        for i in range(32):
+            st.regs[i] = regs[i]
+        st.pc = pc
+        st.load_addr = load_addr
+        st.ram_size = ram_end - load_addr
+        st.steps = 0
+        st.max_steps = max_steps
+        mem_buf = (ctypes.c_uint8 * len(mem)).from_buffer(mem)
+        st_ptr = ctypes.byref(st)
+        while True:
+            rc = _FAST_RUN(st_ptr, mem_buf)
+            if rc == 0:
+                break
+            if rc == 1:
+                for i in range(32):
+                    regs[i] = st.regs[i]
+                if ecall_handler is not None and ecall_handler(regs, mem, load_addr):
+                    regs[0] = 0
+                    for i in range(32):
+                        st.regs[i] = regs[i] & 0xFFFFFFFF
+                    continue
+                raise SimTrap(
+                    f"unsupported ecall a7=0x{regs[17]:X} at pc=0x{st.trap_pc:08X}"
+                )
+            raise SimTrap(st.trap_msg.decode("utf-8", errors="replace"))
+        for i in range(32):
+            regs[i] = st.regs[i]
+        steps = int(st.steps)
+        pc = RET_SENTINEL
 
     def read_u8(addr: int, cur_pc: int) -> int:
         if addr < load_addr or addr >= ram_end:

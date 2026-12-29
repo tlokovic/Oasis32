@@ -314,10 +314,11 @@ expr   @import "./expr.mw"
   out_pos:      u32,
 
   // Active evaluation context
-  cur_env:      *EvalEnv,
-  cur_tier:     u32,
-  allow_defer:  bool,
-  norvc:        bool,
+  cur_env:         *EvalEnv,
+  cur_tier:        u32,
+  allow_defer:     bool,
+  eval_dep_layout: bool,
+  norvc:           bool,
   inst_depth:   u32,
   exp_steps:    u32,
 
@@ -407,7 +408,8 @@ code @at ? @align 4 {
     a.sym_count = 0;
     a.syms = bitcast(*Symbol, arena::arena_alloc(ar, max_syms * sizeof(Symbol), 4));
 
-    a.const_cap = 192;
+    a.const_cap = 512;
+    if max_syms < 512 { a.const_cap = 192; }
     if max_syms < 256 { a.const_cap = max_syms; }
     a.const_count = 0;
     a.consts = bitcast(*ConstDef, arena::arena_alloc(ar, a.const_cap * sizeof(ConstDef), 4));
@@ -417,7 +419,8 @@ code @at ? @align 4 {
     a.tmpl_count = 0;
     a.tmpls = bitcast(*TmplDef, arena::arena_alloc(ar, a.tmpl_cap * sizeof(TmplDef), 4));
 
-    a.use_cap = 64;
+    a.use_cap = 96;
+    if max_syms < 512 { a.use_cap = 64; }
     if max_syms < 256 { a.use_cap = 32; }
     a.use_count = 0;
     a.uses = bitcast(*UsePending, arena::arena_alloc(ar, a.use_cap * sizeof(UsePending), 4));
@@ -435,7 +438,7 @@ code @at ? @align 4 {
     a.modules = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
     a.mod_paths = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
 
-    a.li_cap = 2048;
+    a.li_cap = 4096;
     if max_syms < 512 { a.li_cap = 512; }
     a.li_count = 0;
     a.li_cursor = 0;
@@ -978,6 +981,7 @@ code @at ? @align 4 {
       if sk == SYM_SCOPE || sk == SYM_IMPORT || sk == SYM_PLACE {
         sc_id = sym.target_id;
       } else if sk == SYM_DISPLACE {
+        a.eval_dep_layout = true;
         if a.cur_tier == TIER_PURE {
           if a.allow_defer { return expr::RES_DEFERRED; }
           _err(a, errs::ERR_E502, p.file_id, p.line);
@@ -997,6 +1001,7 @@ code @at ? @align 4 {
       }
 
       if idx == p.count && _is_reserved_member(a, seg) {
+        a.eval_dep_layout = true;
         return _eval_scope_prop(a, sc_id, seg, shift, p.file_id, p.line, o_lo, o_hi);
       }
 
@@ -1042,11 +1047,15 @@ code @at ? @align 4 {
         phys_file: cd.phys_file, byte_off: cd.expr_off,
         line: cd.line, log_file: cd.log_file, pinned: cd.pinned,
       };
+      let prev_dep: bool = a.eval_dep_layout;
+      a.eval_dep_layout = false;
       let rc: u32 = _eval_span(
         a, &csp, &cenv, a.cur_tier, a.allow_defer, &v_lo, &v_hi,
       );
+      let dep: bool = a.eval_dep_layout;
+      a.eval_dep_layout = prev_dep || dep;
       fsym.flags = fsym.flags & (~SYM_FLAG_EVALING);
-      if rc == expr::RES_OK && a.cur_tier == TIER_PURE {
+      if rc == expr::RES_OK && !dep {
         fsym.flags = fsym.flags | SYM_FLAG_HAS_VAL | SYM_FLAG_PURE;
         fsym.val_lo = v_lo;
         cd.val_hi = v_hi;
@@ -1059,6 +1068,7 @@ code @at ? @align 4 {
     }
 
     if fk == SYM_LABEL {
+      a.eval_dep_layout = true;
       if a.cur_tier == TIER_PURE {
         if a.allow_defer { return expr::RES_DEFERRED; }
         _err(a, errs::ERR_E502, p.file_id, p.line);
@@ -3365,6 +3375,46 @@ code @at ? @align 4 {
   // Top-Level Entry Point (`asm_assemble`)
   // --------------------------------------------------------------------------
 
+  // Pre-evaluate pure `@const` definitions once in ascending file order right
+  // after Pass C0 so Pass C1/C2 never seek back to `@const` definitions.
+  @fn _c0_pre_eval_consts(a: *CoreAsm) -> bool {
+    let ci: u32 = 0;
+    while ci < a.sym_count {
+      let cs: *Symbol = a.syms + ci;
+      if zext(u32, cs.kind) == SYM_CONST && (cs.flags & SYM_FLAG_HAS_VAL) == 0 {
+        let cd: *ConstDef = a.consts + cs.target_id;
+        let cenv: EvalEnv = EvalEnv {
+          scope_id: cs.scope_id, tmpl_id: ID_NONE, tmpl_scope: ID_NONE,
+          arg_count: 0, args: null, parent: null,
+        };
+        let csp: SrcSpan = SrcSpan {
+          phys_file: cd.phys_file, byte_off: cd.expr_off,
+          line: cd.line, log_file: cd.log_file, pinned: cd.pinned,
+        };
+        let vlo: u32 = 0;
+        let vhi: u32 = 0;
+        cs.flags = cs.flags | SYM_FLAG_EVALING;
+        let prev_dep: bool = a.eval_dep_layout;
+        a.eval_dep_layout = false;
+        let crc: u32 = _eval_span(a, &csp, &cenv, TIER_PURE, true, &vlo, &vhi);
+        let dep: bool = a.eval_dep_layout;
+        a.eval_dep_layout = prev_dep;
+        cs.flags = cs.flags & (~SYM_FLAG_EVALING);
+        if crc == expr::RES_OK && !dep {
+          cs.flags = cs.flags | SYM_FLAG_HAS_VAL | SYM_FLAG_PURE;
+          cs.val_lo = vlo;
+          cd.val_hi = vhi;
+        } else if a.err.code == errs::ERR_E310 {
+          return false;
+        } else if a.err.code != errs::ERR_NONE {
+          errs::err_clear(a.err);
+        }
+      }
+      ci += 1;
+    }
+    return true;
+  }
+
   @fn asm_assemble(a: *CoreAsm, entry_abs_path: *u8) -> bool {
     if a == null || entry_abs_path == null {
       return false;
@@ -3376,6 +3426,9 @@ code @at ? @align 4 {
       return false;
     }
     if !_c0_resolve_uses(a) {
+      return false;
+    }
+    if !_c0_pre_eval_consts(a) {
       return false;
     }
 

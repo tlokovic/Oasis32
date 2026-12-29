@@ -78,6 +78,7 @@ ERR_IO = -5
 DOS_SYS_YIELD = 0x0100
 DOS_SYS_VERSION = 0x0101
 DOS_CONSOLE_PUTS = 0x0110
+DOS_CONSOLE_CLEAR = 0x0112
 DOS_UI_SET_BUSY_PROMPT = 0x0113
 DOS_GET_CWD = 0x0130
 DOS_SET_CWD = 0x0131
@@ -357,6 +358,9 @@ class DosSim:
                 return True
             if svc == DOS_CONSOLE_PUTS:
                 stdout_chunks.append(_read_cstr(mem, base, regs[10]))
+                regs[10] = ERR_OK
+                return True
+            if svc == DOS_CONSOLE_CLEAR:
                 regs[10] = ERR_OK
                 return True
             if svc == DOS_UI_SET_BUSY_PROMPT:

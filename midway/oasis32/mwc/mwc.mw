@@ -387,7 +387,7 @@ main @at ? @align 4 {
     arena::arena_init(&ar, arena_mem, MWC_ARENA_SIZE);
     errs::err_clear(&err);
     if !intern::intern_init(&it, &ar, 2048, 4096) ||
-       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 192, 1536) {
+       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 192, 1280) {
       dos::console_puts("mwc: out of memory\n");
       return 1;
     }

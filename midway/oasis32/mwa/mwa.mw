@@ -29,7 +29,9 @@ expr   @import "./expr.mw"
 casm   @import "./core_asm.mw"
 
 @const INSTALL_FS_SUPER_LBA: u32 = 128
-@const MWA_ARENA_SIZE:       u32 = 200704   // 196 KB compiler arena (~88 KB stack)
+@const MWA_ARENA_SIZE:       u32 = 208896   // 204 KB compiler arena (~80 KB stack)
+@const MAX_SEEK_MARKS:       u32 = 32
+@const SEEK_MARK_STEP:       u32 = 16384    // 16 KB (~33 OAFS sectors) per bookmark
 
 @struct OafsFsCtx {
   user_disk:  oafs::OafsDisk,
@@ -38,6 +40,8 @@ casm   @import "./core_asm.mw"
   read_file:  oafs::OafsFile,
   read_open:  bool,
   read_path:  [u8; path::PATH_BUF_SIZE],
+  seek_marks: [oafs::OafsFile; MAX_SEEK_MARKS],
+  mark_count: u32,
   write_file: oafs::OafsFile,
   write_open: bool,
 }
@@ -147,12 +151,30 @@ main @at ? @align 4 {
     return (info.flags & oafs::OAFS_FLAG_DIR) == 0;
   }
 
-  @fn _oafs_read_cb(raw_f: *void, dst: *u8, len: u32) -> i32 {
+  @fn _oafs_raw_read_cb(raw_f: *void, dst: *u8, len: u32) -> i32 {
     return oafs::oafs_file_read(bitcast(*oafs::OafsFile, raw_f), dst, len);
+  }
+
+  @fn _oafs_read_cb(raw_f: *void, dst: *u8, len: u32) -> i32 {
+    let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_f);
+    let n: i32 = oafs::oafs_file_read(&ctx.read_file, dst, len);
+    if n > 0 && ctx.mark_count < MAX_SEEK_MARKS {
+      let next_off: u32 = ctx.mark_count * SEEK_MARK_STEP;
+      if ctx.read_file.cursor >= next_off {
+        ctx.seek_marks[ctx.mark_count] = ctx.read_file;
+        ctx.mark_count += 1;
+      }
+    }
+    return n;
   }
 
   @fn _oafs_write_cb(raw_f: *void, src: *u8, len: u32) -> i32 {
     return oafs::oafs_file_write(bitcast(*oafs::OafsFile, raw_f), src, len);
+  }
+
+  @fn _abs_diff_u32(a: u32, b: u32) -> u32 {
+    if a >= b { return a - b; }
+    return b - a;
   }
 
   @fn _oafs_open_read(
@@ -164,12 +186,22 @@ main @at ? @align 4 {
     cap: u32,
   ) -> i32 {
     let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
-    // Fast path: reuse cached open handle when seeking in the same file
+    // Fast path: reuse cached open handle (and closest 16 KB seek bookmark)
     if ctx.read_open && _cstr_eq(ctx.read_path, abs_path) {
+      let best_dist: u32 = _abs_diff_u32(ctx.read_file.cursor, byte_off);
+      let mi: u32 = 0;
+      while mi < ctx.mark_count {
+        let d: u32 = _abs_diff_u32(ctx.seek_marks[mi].cursor, byte_off);
+        if d < best_dist {
+          best_dist = d;
+          ctx.read_file = ctx.seek_marks[mi];
+        }
+        mi += 1;
+      }
       if oafs::oafs_file_seek(&ctx.read_file, bitcast(i32, byte_off), oafs::OAFS_SEEK_SET, null) < 0 {
         return -1;
       }
-      bufio::reader_init(r, _oafs_read_cb, bitcast(*void, &ctx.read_file), buf, cap);
+      bufio::reader_init(r, _oafs_read_cb, raw_ctx, buf, cap);
       return 0;
     }
     let info: oafs::OafsInfo;
@@ -179,6 +211,8 @@ main @at ? @align 4 {
     if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
       return -1;
     }
+    ctx.mark_count = 1;
+    ctx.seek_marks[0] = ctx.read_file;
     if byte_off > 0 {
       if oafs::oafs_file_seek(&ctx.read_file, bitcast(i32, byte_off), oafs::OAFS_SEEK_SET, null) < 0 {
         return -1;
@@ -186,7 +220,7 @@ main @at ? @align 4 {
     }
     ctx.read_open = true;
     _copy_path(ctx.read_path, abs_path);
-    bufio::reader_init(r, _oafs_read_cb, bitcast(*void, &ctx.read_file), buf, cap);
+    bufio::reader_init(r, _oafs_read_cb, raw_ctx, buf, cap);
     return 0;
   }
 
@@ -217,6 +251,7 @@ main @at ? @align 4 {
     let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
     // Invalidate read cache in case output overwrites a previously read path
     ctx.read_open = false;
+    ctx.mark_count = 0;
 
     let parent: oafs::OafsFile;
     let leaf: [u8; path::PATH_COMPONENT_BUF_SIZE];
@@ -278,7 +313,7 @@ main @at ? @align 4 {
       return;
     }
     let r: bufio::BufReader;
-    bufio::reader_init(&r, _oafs_read_cb, bitcast(*void, &ef), err_rbuf, 256);
+    bufio::reader_init(&r, _oafs_raw_read_cb, bitcast(*void, &ef), err_rbuf, 256);
     errs::err_lookup_msg(&r, code, out_msg, cap);
   }
 
@@ -300,6 +335,7 @@ main @at ? @align 4 {
     }
     fs_ctx.has_dos = (oafs::oafs_disk_open(&fs_ctx.dos_disk, INSTALL_FS_SUPER_LBA) == bios::ERR_OK);
     fs_ctx.read_open = false;
+    fs_ctx.mark_count = 0;
     fs_ctx.write_open = false;
 
     let entry_abs: [u8; path::PATH_BUF_SIZE];
