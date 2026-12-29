@@ -20,15 +20,85 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
+## REPO_WORKSPACE_REORG: Oasis-First Repo Layout, Parallel `ROOT` Trees & `^<tree>`
+
+Invert the repository so "how it looks on Oasis32" is the primary structure
+and host cross-tooling operates *on* the Oasis32 trees rather than living
+inside them (with `host/` growing only with core DOS-native bootstrap/tooling
+surfaces, not with user programs in `ws/`).
+
+### Workspace Disciplines & Parallel `ROOT` Trees
+- **Two sibling `ROOT`ed workspaces (1-to-1 with Oasis32 SD trees):**
+  - `o32/` (`o32/ROOT`, `o32/src/`, `o32/build/`): Hermetic system bootstrap
+    monorepo (`bios/`, `dos/`, `lib/`, `midway/`, `helpfiles/`, `test_suite/`).
+    Contains *only* Oasis32-native, OAFS-legal (`<= 47`-char) files—zero `.py`,
+    zero `CMakeLists.txt`, zero media/host artifacts. Never uses bare library
+    imports; builds strictly against `//src/lib/...` so it can self-evolve
+    independently of whatever is currently installed in `/dos/lib/`.
+  - `ws/` (`ws/ROOT`, `ws/src/`, `ws/build/`): Optional user-workspace demo &
+    starting point (`apps/`, `boot_images/`, `itty/`, future `lagoon/`). Never
+    references `o32/` via `//` or `..`; consumes Oasis32 system libraries
+    strictly via **bare imports** (`/lib` -> `/dos/lib` on Oasis32;
+    `o32/src/lib` via `-I` on host). Installable user tools (e.g. `itty`) build
+    into `ws/build/` and install into `/bin` and `/lib` (shadowing `/dos/`).
+- **Universal 3-layer import discipline:**
+  - *Hermetic system repo (`o32/src/`):* `./`, `../`, `//src/...` only (zero
+    bare imports).
+  - *User monorepo (`ws/src/`):* `./`, `../`, `//src/...` for in-workspace
+    code; bare imports strictly for installed libraries in `/lib` -> `/dos/lib`.
+  - *Publishable `.mw` library directories (`o32/src/lib/`, or future
+    `ws/src/<pkg>/lib/` destined for `/lib/<pkg>/`):* `./` and `../` only for
+    intra-library imports (never `//...`, so the exact same files work
+    relocated outside any `ROOT` in `/dos/lib/` or `/lib/`), and bare imports
+    only for lower-layer installed libraries (none in `o32/src/lib/`).
+- **Parallel sibling trees & `^<tree>` mirror path syntax:**
+  - Every `ROOT`ed workspace places sibling trees directly under `ROOT`
+    (`<ROOT>/src/...`, `<ROOT>/build/...`, etc.) so any path inside a tree has
+    the symmetric form `<ROOT>/<cur_tree>/<rel_path>`.
+  - Prefix-only `^<target_tree>[/<rest>]` in `lib/path.mw` (and host
+    `paths.py`) replaces `<cur_tree>` with `<target_tree>` while preserving
+    `<rel_path>` (e.g., from `<ROOT>/src/apps/golfpaint`, `^build` ->
+    `<ROOT>/build/apps/golfpaint` and `^build/golfpaint` runs it; from
+    `<ROOT>/build`, `^src` -> `<ROOT>/src` and `^build` -> `<ROOT>/build`;
+    from `<ROOT>` itself or outside any `ROOT`, `^<tree>` is an error because
+    there is no enclosing tree).
+  - Eliminates magic `"build"` knowledge from `lib/path.mw`, DOS, and Midway:
+    `@output "^build/foo.oex"` removes the bare-`@output` asymmetry (`@output`
+    in standalone non-`ROOT` files uses `"./foo.oex"`), while `//` stays
+    `<ROOT>/` (`//src/...` vs. `//build/...`).
+- **First-class `.cq` test & install scripts:** Both `o32/` and `ws/` carry
+  `.cq` scripts that run natively on Oasis32 DOS and via the host `.cq` runner
+  (e.g. `DosSim` / host CLI). Rather than ad-hoc band-aids, these `.cq` scripts
+  are the authoritative expression of how each subsystem is tested and
+  installed from a `ROOT`ed workspace into the system tree (`/dos/...` for
+  `o32`, `/bin` + `/lib` for `ws`).
+
+### Proposed GitHub Repo Layout
+- `o32/` — Hermetic Oasis32 system monorepo (`ROOT`, `src/{bios,dos,lib,midway,helpfiles,test_suite}/`; shared `midway/tests/*.mwtest` & `midway/helpfiles/` live here as the single source of truth).
+- `ws/` — User workspace demo (`ROOT`, `src/{apps,boot_images,itty}/`; shared `itty` specs/tests live here).
+- `host/` — Host-only tooling operating *on* `o32/` and `ws/` (`host/cmake/`, `host/midway/`, `host/itty/`, `host/tools/`, `host/docs/`).
+- Top-level `CMakeLists.txt` (thin entrypoint into `host/cmake/`), `README.md`, `TASKS.md`.
+
+### Rollout Stages
+- [ ] **Stage A — Hermetic `lib/` & system imports:**
+  - Convert intra-library imports inside `lib/*.mw` to strictly relative `./` / `../` paths.
+  - Replace remaining bare library imports in system code (`midway/oasis32/`, `dos/`, `bios/`) with `//lib/...` (eliminating duplicate-module loading when `o32/` lives in a subdirectory alongside `/dos/lib/`).
+  - Verify all Tier-1, Layer-2 (`mwa`, `mwc`, `dos_tools_sweep`, `run_self_host`), and `run_all_tests.py` suites pass (including testing `run_self_host.py` with `ROOT` in a subdirectory `/o32/` alongside `/dos/lib/`!).
+- [ ] **Stage B — `^<tree>` mirror path primitive & `@output` cleanup:**
+  - Spec `^<target_tree>[/<rest>]` in `docs/helpfiles/paths.txt` and `midway/helpfiles/midway-core.txt` (replacing the bare-`@output` magic `"build"` rule).
+  - Implement `^<tree>` in `lib/path.mw`, DOS (`cd ^build`, `^build/<exe>`), `midway/python/midway_core/paths.py`, and `midway/oasis32/common/paths.mw`, with unit tests & `.mwtest` coverage.
+- [ ] **Stage C — Repo inversion (`o32/`, `ws/`, `host/`):**
+  - Shorten the few `midway/tests/*.mwtest` filenames exceeding OasisFS's 47-char component limit so `o32/` is 100% OAFS-valid with zero exclusions.
+  - `git mv` native trees into `o32/src/` and `ws/src/` with sibling `o32/ROOT` and `ws/ROOT`, pull `CMakeLists.txt` definitions and Python/host tooling into `host/`, update `//` imports to `//src/...` and `@output`s to `^build/...`, and retire `pack_oasis32_src.py`'s exclusion list.
+  - Retire `mwtest_installer.oex` and `itty_installer.oex` once native `.cq` test/install scripts in `o32/` and `ws/` replace them as the canonical way to test and install from workspaces.
+  - Verify full `cmake --build build`, `run_all_tests.py`, `run_self_host.py`, and packing `o32/` & `ws/` directly with `oasis32_pack.py`.
+
+---
+
 ## SELF_HOSTING_REFINEMENTS: Self-Hosting Ergonomics & Polish
 
 Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
-- [ ] **Evaluate parallel `ROOT` trees & `^<tree>` mirror path syntax (may inform `//lib` and `@output`):**
-  - Restructure `ROOT` workspaces around sibling top-level trees (`<ROOT>/src/...`, `<ROOT>/build/...`, etc., rather than nesting `build/` inside the source root) so every path inside a tree has the symmetric form `<ROOT>/<cur_tree>/<rel_path>`.
-  - Add a prefix-only `^<target_tree>[/<rest>]` mirror primitive in `lib/path.mw` (and host `paths.py`): replaces `<cur_tree>` with `<target_tree>` while preserving `<rel_path>` (so from `<ROOT>/src/apps/golfpaint`, `^build` -> `<ROOT>/build/apps/golfpaint` and `^build/golfpaint` runs it; from `<ROOT>/build`, `^src` -> `<ROOT>/src` and `^build` -> `<ROOT>/build`; from `<ROOT>` itself or outside any `ROOT`, `^<tree>` is an error because there is no enclosing tree).
-  - Eliminates magic `"build"` knowledge from `lib/path.mw`, DOS, and Midway (`@output "^build/foo.oex"` removes the bare-`@output` asymmetry; `//` stays `<ROOT>/`, so `//src/lib/...` and `//build/...` are explicit).
-- [ ] **Figure out `//lib` vs. bare imports for `mwc` and `mwa`:** Discuss and decide how in-repo tools (`mwc`, `mwa`, etc.) should import standard libraries when a repo checkout lives in a subdirectory (e.g., `/o32/` with `/o32/ROOT`) alongside `/dos/lib/` without duplicating `lib/` modules or causing nominal struct mismatches.
 - [ ] **Detect & diagnose duplicate-module-path collisions in `mwc`/`mwa`:** When the same logical library is loaded twice via two different canonical paths (e.g. `//lib/bufio.mw` -> `/o32/lib/bufio.mw` and bare `"bufio.mw"` -> `/dos/lib/bufio.mw`), emit a clear diagnostic instead of hitting an opaque `limit exceeded` or risking duplicate-static / nominal-type UB.
 - [ ] **Write `mwc` intermediate `.core.mw` alongside build outputs:** Place the lowered `<name>.core.mw` in the build directory when outputs go there instead of always using `/tmp` (decide between: (a) always writing `.core.mw` next to the output file and keeping it without `rm`, or (b) writing to the parallel `build/` dir and keeping it when `ROOT` / `build/` is in use, else `/tmp/<name>.core.mw` with `rm` cleanup unless `--nocleanup`).
 - [ ] **`er`-compatible error reporting in `mwc.oex` / `mwa.oex`:** On compilation/assembly errors, write the formatted `file:line` diagnostic (and any error context / `@inst` expansion stack) following `er`'s `/tmp/last_error` conventions (`docs/helpfiles/er.txt`) so `er` can jump straight to the offending file and line in `ed`.
