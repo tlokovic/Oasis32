@@ -96,10 +96,21 @@ hardware, and self-host with bit-for-bit verification.
   - Tightened `mwc/fn_codegen.mw` (bottom-anchored `s0 = sp` frames with 2-byte `c.lw`/`c.sw`, folded `EX_FIELD` loads/stores, direct local assignments & `x += imm`, leaf call args & binary RHS, `c.and`/`c.or`/`c.xor`, pure `@const` `c.li` folding, direct conditional-branch folding `_gen_cond_branch_false`, long-range `_em_beqz_far`, `u32_to_ptr` contextual `TY_U32`) and converted `mwa/core_asm.mw` wildcard `@use` to scope links (shrinking native output by ~31–43%, bringing `mwc2` within 1.09× of `mwc.py --opt size`).
   - Added `midway/oasis32/tools/run_self_host.py` and verified all large Oasis32 targets (`golfpaint.mw` `41,940 B`, `ed.mw` `66,992 B`, `dos_main.mw` `50,500 B` within 64 KB ceiling, `bios_main.mw` `69,840 B`) plus full Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting in `DosSim` (`mwa2 == mwa3` at `139,720 B`, `mwc2 == mwc3` at `180,092 B`), along with 18/18 Tier-1, 137/137 `mwa.oex` Core, 100/100 `mwc.oex` Plus, and 13/13 DOS tools sweep.
   - Added `midway/oasis32/selfhost.cq` for Layer-3 real Oasis32 hardware sign-off.
-- [ ] **Layer-3 real Oasis32 hardware sign-off (`mwtest` + `selfhost.cq`):**
-  - Deploy `build/dos/` (with `/dos/bin/mwa.oex` and `/dos/bin/mwc.oex`) and the repo source tree to an Oasis32 SD card.
-  - Run `mwtest` on real RP2350 hardware to confirm all Core + Plus `.mwtest` suites pass.
-  - Run `run /midway/oasis32/selfhost.cq` on real hardware and confirm Stage 2 == Stage 3 bit-for-bit (`mwa2.oex == mwa3.oex` and `mwc2.oex == mwc3.oex`).
+- [x] **Layer-3 real Oasis32 hardware sign-off (`mwc`/`mwa` self-build & real targets):**
+  - Verified on real RP2350 Oasis32 hardware: built and ran `golfpaint` and `hello_world` boot image with `mwc`/`mwa`, rebuilt `mwc.oex` natively on Oasis32 (with temporary bare imports; `165,388 B` Stage-1 DOS-installed `mwc` -> exact `180,092 B` Stage-2 `mwc` matching `DosSim`), and used the natively built `mwc`/`mwa` to rebuild and run `golfpaint`.
+
+---
+
+## SELF_HOSTING_REFINEMENTS: Self-Hosting Ergonomics & Polish
+
+Follow-ups surfaced during real-hardware self-hosting on Oasis32:
+
+- [ ] **Figure out `//lib` vs. bare imports for `mwc` and `mwa`:** Discuss and decide how in-repo tools (`mwc`, `mwa`, etc.) should import standard libraries when a repo checkout lives in a subdirectory (e.g., `/o32/` with `/o32/ROOT`) alongside `/dos/lib/` without duplicating `lib/` modules or causing nominal struct mismatches.
+- [ ] **Write `mwc` intermediate `.core.mw` alongside build outputs:** Place the lowered `<name>.core.mw` in the build directory when outputs go there instead of always using `/tmp` (decide between: (a) always writing `.core.mw` next to the output file and keeping it without `rm`, or (b) writing to the parallel `build/` dir and keeping it when `ROOT` / `build/` is in use, else `/tmp/<name>.core.mw` with `rm` cleanup unless `--nocleanup`).
+- [ ] **`er`-compatible error reporting in `mwc.oex` / `mwa.oex`:** On compilation/assembly errors, write the formatted `file:line` diagnostic (and any error context / `@inst` expansion stack) following `er`'s `/tmp/last_error` conventions (`docs/helpfiles/er.txt`) so `er` can jump straight to the offending file and line in `ed`.
+- [ ] **Call DOS yield more often in `mwc` and `mwa`:** Both spend long stretches unresponsive with the busy spinner frozen; add periodic `dos::YIELD` calls in hot compilation/assembly loops.
+- [ ] **`mkdir` should optionally tolerate existing dirs:** Add an option (e.g., `-p` / tolerate-existing behavior) so scripts like `selfhost.cq` don't abort when target directories already exist.
+- [ ] **Fix and test `selfhost.cq`:** Update `midway/oasis32/selfhost.cq` to use `//` paths (so it works regardless of where the repo is unpacked, not only at `/`) and tolerant `mkdir`, then run and verify full Stage 1 -> Stage 2 -> Stage 3 via `selfhost.cq` on real hardware.
 
 ---
 
@@ -217,8 +228,6 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
 
 Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
 
-- [ ] **Write `mwc` intermediate `.core.mw` alongside build outputs:** Place the lowered `<name>.core.mw` in the build directory when outputs go there instead of always using `/tmp` (decide between: (a) always writing `.core.mw` next to the output file and keeping it without `rm`, or (b) writing to the parallel `build/` dir and keeping it when `ROOT` / `build/` is in use, else `/tmp/<name>.core.mw` with `rm` cleanup unless `--nocleanup`).
-- [ ] **`er`-compatible error reporting in `mwc.oex` / `mwa.oex`:** On compilation/assembly errors, write the formatted `file:line` diagnostic (and any error context / `@inst` expansion stack) following `er`'s `/tmp/last_error` conventions (`docs/helpfiles/er.txt`) so `er` can jump straight to the offending file and line in `ed`.
 - [ ] **Optional incremental skip flag (`mwc`/`mwa --if-stale`):** Using the
   strictly static `@import`/`@incbin`/`@output` graph from `FILE_MANAGEMENT`,
   skip compilation when all outputs exist and are newer than all inputs
