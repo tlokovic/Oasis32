@@ -92,10 +92,14 @@ hardware, and self-host with bit-for-bit verification.
   - Implemented ephemeral anonymous `{ ... }` scopes (`_exec_anon_block` with `dry_run` micro-C1 in Pass C2 and O(1) table rewind) so private `@fn` labels (`__L*`, `__epilogue`, `__F`, `__str_*`, `__st_*`) never accumulate globally across 200+ functions.
   - Extracted `_parse_inst_args` from recursive `_exec_inst` (reclaiming ~20 KB of 256-deep `@inst` stack), and sized `mwa.oex` caps for self-hosting (`192` scopes / `2048` syms / `1024` consts / `16384` `li`s / `128` uses / `3072` interns in `224 KB` arena + ~60 KB stack, keeping compact caps for `<= 1024`-sym Tier-1 test arenas).
   - Verified **18/18** Tier-1, **137/137** `mwa.oex` Core conformance (including 256-deep `E506`), **100/100** `mwc.oex` Plus conformance, **13/13** DOS tools sweep, and **byte-for-byte exact match** assembling the 68,200-line / 1.56 MB `mwc.core.mw` (398 `@fn`s, 4,499 labels) -> `154,600 B` `mwc.oex` in 11s in `DosSim`.
-- [ ] **Large real targets & Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting (host-side complete; pending Layer-3 hardware sign-off):**
+- [x] **Large real targets & Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting (Layer 2 `DosSim`):**
   - Tightened `mwc/fn_codegen.mw` (bottom-anchored `s0 = sp` frames with 2-byte `c.lw`/`c.sw`, folded `EX_FIELD` loads/stores, direct local assignments & `x += imm`, leaf call args & binary RHS, `c.and`/`c.or`/`c.xor`, pure `@const` `c.li` folding, direct conditional-branch folding `_gen_cond_branch_false`, long-range `_em_beqz_far`, `u32_to_ptr` contextual `TY_U32`) and converted `mwa/core_asm.mw` wildcard `@use` to scope links (shrinking native output by ~31–43%, bringing `mwc2` within 1.09× of `mwc.py --opt size`).
   - Added `midway/oasis32/tools/run_self_host.py` and verified all large Oasis32 targets (`golfpaint.mw` `41,940 B`, `ed.mw` `66,992 B`, `dos_main.mw` `50,500 B` within 64 KB ceiling, `bios_main.mw` `69,840 B`) plus full Stage 1 -> Stage 2 -> Stage 3 bit-for-bit self-hosting in `DosSim` (`mwa2 == mwa3` at `139,720 B`, `mwc2 == mwc3` at `180,092 B`), along with 18/18 Tier-1, 137/137 `mwa.oex` Core, 100/100 `mwc.oex` Plus, and 13/13 DOS tools sweep.
-  - Added `midway/oasis32/selfhost.cq` for Layer-3 real Oasis32 hardware sign-off (remaining gate before checking off this item).
+  - Added `midway/oasis32/selfhost.cq` for Layer-3 real Oasis32 hardware sign-off.
+- [ ] **Layer-3 real Oasis32 hardware sign-off (`mwtest` + `selfhost.cq`):**
+  - Deploy `build/dos/` (with `/dos/bin/mwa.oex` and `/dos/bin/mwc.oex`) and the repo source tree to an Oasis32 SD card.
+  - Run `mwtest` on real RP2350 hardware to confirm all Core + Plus `.mwtest` suites pass.
+  - Run `run /midway/oasis32/selfhost.cq` on real hardware and confirm Stage 2 == Stage 3 bit-for-bit (`mwa2.oex == mwa3.oex` and `mwc2.oex == mwc3.oex`).
 
 ---
 
