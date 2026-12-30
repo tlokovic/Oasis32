@@ -6,9 +6,9 @@
 // (`E416`, `E708`, `E710`, `E711`).
 // ============================================================================
 
-bufio  @import "bufio.mw"
-path   @import "path.mw"
-th     @import "test_harness/test_harness.mw"
+bufio  @import "//lib/bufio.mw"
+path   @import "//lib/path.mw"
+th     @import "//lib/test_harness/test_harness.mw"
 arena  @import "../common/arena.mw"
 intern @import "../common/intern.mw"
 errs   @import "../common/errors.mw"

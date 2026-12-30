@@ -6,7 +6,7 @@
 // strings in TPA), and formats `<file>:<line>: error [E###]: <msg>\n`.
 // ============================================================================
 
-bufio  @import "bufio.mw"
+bufio  @import "//lib/bufio.mw"
 intern @import "./intern.mw"
 
 // --- E1xx: Lexical (Midway Core) ---

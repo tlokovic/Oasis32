@@ -5,8 +5,8 @@
 // `--opt size` and `--opt basic`.
 // ============================================================================
 
-bufio  @import "bufio.mw"
-th     @import "test_harness/test_harness.mw"
+bufio  @import "//lib/bufio.mw"
+th     @import "//lib/test_harness/test_harness.mw"
 arena  @import "../common/arena.mw"
 intern @import "../common/intern.mw"
 errs   @import "../common/errors.mw"

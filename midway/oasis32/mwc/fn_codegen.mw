@@ -10,7 +10,7 @@
 // struct copy loop, and rewinding `fn_arena` after every `@fn`.
 // ============================================================================
 
-bufio  @import "bufio.mw"
+bufio  @import "//lib/bufio.mw"
 arena  @import "../common/arena.mw"
 intern @import "../common/intern.mw"
 errs   @import "../common/errors.mw"

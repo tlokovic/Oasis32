@@ -13,7 +13,7 @@
 //   - All 1- and 2-character Core operators and `E106` on unknown chars
 // ============================================================================
 
-bufio  @import "bufio.mw"
+bufio  @import "//lib/bufio.mw"
 intern @import "./intern.mw"
 errs   @import "./errors.mw"
 

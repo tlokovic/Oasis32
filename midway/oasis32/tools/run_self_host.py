@@ -40,14 +40,14 @@ RM_OEX = REPO_ROOT / "build" / "dos" / "tools" / "rm" / "rm.oex"
 ERRORS_TXT = REPO_ROOT / "midway" / "errors.txt"
 
 LARGE_TARGETS = [
-    ("golfpaint", "apps/golfpaint/golfpaint.mw", "apps/golfpaint/golfpaint.oex", ["apps/golfpaint"]),
-    ("ed", "dos/tools/ed/ed.mw", "dos/tools/ed/ed.oex", ["dos/tools/ed"]),
-    ("dos_main", "dos/private/dos_main.mw", "dos/private/dos_kernel.obt", ["dos/private"]),
-    ("bios_main", "bios/private/bios_main.mw", "bios/private/bios.bin", ["bios/private"]),
+    ("golfpaint", "ws", "apps/golfpaint/golfpaint.mw", "apps/golfpaint/golfpaint.oex", ["apps/golfpaint"]),
+    ("ed", "o32", "dos/tools/ed/ed.mw", "dos/tools/ed/ed.oex", ["dos/tools/ed"]),
+    ("dos_main", "o32", "dos/private/dos_main.mw", "dos/private/dos_kernel.obt", ["dos/private"]),
+    ("bios_main", "o32", "bios/private/bios_main.mw", "bios/private/bios.bin", ["bios/private"]),
 ]
 
 
-def _add_tree(files: dict[str, bytes], rel_dir: str, exts: tuple[str, ...]) -> None:
+def _add_tree(files: dict[str, bytes], rel_dir: str, exts: tuple[str, ...], *, dest_prefix: str = "") -> None:
     root = REPO_ROOT / rel_dir
     if not root.is_dir():
         return
@@ -60,25 +60,39 @@ def _add_tree(files: dict[str, bytes], rel_dir: str, exts: tuple[str, ...]) -> N
         data = p.read_bytes()
         if p.suffix.lower() in (".mw", ".txt"):
             data = data.replace(b"\r\n", b"\n")
-        files[f"/{rel}"] = data
+        files[f"{dest_prefix}/{rel}"] = data
 
 
-def _base_files(extra_dirs: list[str], mwc_bytes: bytes, mwa_bytes: bytes, rm_bytes: bytes, errors_bytes: bytes) -> dict[str, bytes]:
+def _base_files(
+    workspace: str,
+    extra_dirs: list[str],
+    mwc_bytes: bytes,
+    mwa_bytes: bytes,
+    rm_bytes: bytes,
+    errors_bytes: bytes,
+) -> dict[str, bytes]:
+    """Populate a realistic Oasis32 SD layout: `/dos/{bin,lib}` + `/<workspace>/ROOT`."""
     files: dict[str, bytes] = {
-        "/ROOT": b"",
         "/dos/bin/mwc.oex": mwc_bytes,
         "/dos/bin/mwa.oex": mwa_bytes,
         "/dos/bin/rm.oex": rm_bytes,
         "/dos/lib/midway/errors.txt": errors_bytes,
+        f"/{workspace}/ROOT": b"",
     }
-    _add_tree(files, "lib", (".mw", ".bin", ".txt"))
+    # Always populate installed system libraries under `/dos/lib/...`.
+    _add_tree(files, "lib", (".mw", ".bin", ".txt"), dest_prefix="/dos")
+    # System workspace `/o32` also carries its own in-tree `lib/` (hermetic).
+    # User workspace `/ws` intentionally omits `lib/` so bare imports resolve via `/dos/lib/`.
+    if workspace == "o32":
+        _add_tree(files, "lib", (".mw", ".bin", ".txt"), dest_prefix="/o32")
     for d in extra_dirs:
-        _add_tree(files, d, (".mw", ".bin", ".txt"))
+        _add_tree(files, d, (".mw", ".bin", ".txt"), dest_prefix=f"/{workspace}")
     return files
 
 
 def _compile_target(
     label: str,
+    workspace: str,
     entry_rel: str,
     out_rel: str,
     extra_dirs: list[str],
@@ -91,10 +105,10 @@ def _compile_target(
 ) -> tuple[bool, str, bytes | None]:
     t0 = time.monotonic()
     disk = VirtualOafsDisk(user_sectors=32768)
-    files = _base_files(extra_dirs, mwc_bytes, mwa_bytes, rm_bytes, errors_bytes)
+    files = _base_files(workspace, extra_dirs, mwc_bytes, mwa_bytes, rm_bytes, errors_bytes)
     disk.format_user_volume(files=files)
 
-    entry_dir = "/" + entry_rel.rsplit("/", 1)[0]
+    entry_dir = f"/{workspace}/" + entry_rel.rsplit("/", 1)[0]
     entry_file = entry_rel.rsplit("/", 1)[-1]
     sim = DosSim(disk, cwd=entry_dir)
     try:
@@ -108,7 +122,7 @@ def _compile_target(
     if res.exit_code != 0:
         return False, f"exit={res.exit_code} ({dt:.1f}s): {res.stdout.strip()!r}", None
 
-    out_path = f"/build/{out_rel}"
+    out_path = f"/{workspace}/build/{out_rel}"
     out_bytes = disk.read_file(out_path)
     if out_bytes is None:
         return False, f"missing output {out_path} ({dt:.1f}s)", None
@@ -143,27 +157,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.only in (None, "targets"):
         print("=== Large Oasis32 Targets (compiled by native Stage 1 mwc/mwa) ===", flush=True)
-        for name, entry_rel, out_rel, dirs in LARGE_TARGETS:
+        for name, workspace, entry_rel, out_rel, dirs in LARGE_TARGETS:
             if args.filter and args.filter not in name:
                 continue
-            ok, msg, _ = _compile_target(name, entry_rel, out_rel, dirs, mwc1, mwa1, rm_bytes, errors_bytes)
-            print(f"[{'PASS' if ok else 'FAIL'}] {name}: {msg}", flush=True)
+            ok, msg, _ = _compile_target(name, workspace, entry_rel, out_rel, dirs, mwc1, mwa1, rm_bytes, errors_bytes)
+            print(f"[{'PASS' if ok else 'FAIL'}] {name} (/{workspace}): {msg}", flush=True)
             if not ok:
                 failed += 1
 
     if args.only in (None, "selfhost"):
-        print("\n=== Stage 1 -> Stage 2 -> Stage 3 Bit-for-Bit Self-Hosting ===", flush=True)
+        print("\n=== Stage 1 -> Stage 2 -> Stage 3 Bit-for-Bit Self-Hosting (/o32 + /dos/lib) ===", flush=True)
         mw_dirs = ["midway/oasis32/common", "midway/oasis32/mwa", "midway/oasis32/mwc"]
         print(f"Stage 1 (mwc.py --opt size): mwa1={len(mwa1)} B, mwc1={len(mwc1)} B", flush=True)
 
         ok_a2, msg_a2, mwa2 = _compile_target(
-            "Stage 2 mwa.mw", "midway/oasis32/mwa/mwa.mw", "midway/oasis32/mwa/mwa.oex",
+            "Stage 2 mwa.mw", "o32", "midway/oasis32/mwa/mwa.mw", "midway/oasis32/mwa/mwa.oex",
             mw_dirs, mwc1, mwa1, rm_bytes, errors_bytes,
         )
         print(f"[{'PASS' if ok_a2 else 'FAIL'}] Stage 2 mwa2.oex: {msg_a2}", flush=True)
 
         ok_c2, msg_c2, mwc2 = _compile_target(
-            "Stage 2 mwc.mw", "midway/oasis32/mwc/mwc.mw", "midway/oasis32/mwc/mwc.oex",
+            "Stage 2 mwc.mw", "o32", "midway/oasis32/mwc/mwc.mw", "midway/oasis32/mwc/mwc.oex",
             mw_dirs, mwc1, mwa1, rm_bytes, errors_bytes,
         )
         print(f"[{'PASS' if ok_c2 else 'FAIL'}] Stage 2 mwc2.oex: {msg_c2}", flush=True)
@@ -172,13 +186,13 @@ def main(argv: list[str] | None = None) -> int:
             failed += 1
         else:
             ok_a3, msg_a3, mwa3 = _compile_target(
-                "Stage 3 mwa.mw", "midway/oasis32/mwa/mwa.mw", "midway/oasis32/mwa/mwa.oex",
+                "Stage 3 mwa.mw", "o32", "midway/oasis32/mwa/mwa.mw", "midway/oasis32/mwa/mwa.oex",
                 mw_dirs, mwc2, mwa2, rm_bytes, errors_bytes,
             )
             print(f"[{'PASS' if ok_a3 else 'FAIL'}] Stage 3 mwa3.oex: {msg_a3}", flush=True)
 
             ok_c3, msg_c3, mwc3 = _compile_target(
-                "Stage 3 mwc.mw", "midway/oasis32/mwc/mwc.mw", "midway/oasis32/mwc/mwc.oex",
+                "Stage 3 mwc.mw", "o32", "midway/oasis32/mwc/mwc.mw", "midway/oasis32/mwc/mwc.oex",
                 mw_dirs, mwc2, mwa2, rm_bytes, errors_bytes,
             )
             print(f"[{'PASS' if ok_c3 else 'FAIL'}] Stage 3 mwc3.oex: {msg_c3}", flush=True)

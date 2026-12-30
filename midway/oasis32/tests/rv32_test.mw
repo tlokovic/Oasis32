@@ -6,7 +6,7 @@
 // `midway/python/midway_core/rv32.py`, and error paths E604-E609.
 // ============================================================================
 
-th   @import "test_harness/test_harness.mw"
+th   @import "//lib/test_harness/test_harness.mw"
 errs @import "../common/errors.mw"
 rv32 @import "../mwa/rv32.mw"
 

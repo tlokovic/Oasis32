@@ -13,8 +13,8 @@
 //               folding, Core pass-through, and pluggable `FnLowerFn` seam)
 // ============================================================================
 
-bufio  @import "bufio.mw"
-path   @import "path.mw"
+bufio  @import "//lib/bufio.mw"
+path   @import "//lib/path.mw"
 arena  @import "../common/arena.mw"
 intern @import "../common/intern.mw"
 errs   @import "../common/errors.mw"

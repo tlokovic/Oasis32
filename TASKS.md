@@ -80,11 +80,12 @@ surfaces, not with user programs in `ws/`).
 - Top-level `CMakeLists.txt` (thin entrypoint into `host/cmake/`), `README.md`, `TASKS.md`.
 
 ### Rollout Stages
-- [ ] **Stage A — Hermetic `lib/` & system imports:**
+- [x] **Stage A — Hermetic `lib/` & system imports:**
   - *Motivation:* When an Oasis32 checkout lives in a subdirectory (e.g. `/o32/` with `/o32/ROOT`) alongside `/dos/lib/`, mixing `//lib/...` in system code with bare `"..."` inside `lib/` or `common/` resolves the same library to two canonical paths (`/o32/lib/...` vs `/dos/lib/...`), loading modules twice and causing symbol-cap overflow or `[E802]` nominal struct mismatches.
-  - Convert intra-library imports inside `lib/*.mw` to strictly relative `./` / `../` paths.
-  - Replace remaining bare library imports in system code (`midway/oasis32/`, `dos/`, `bios/`) with `//lib/...` (and check that `midway/python/` host builds can compile `o32` targets without relying on bare system-lib search).
-  - Verify all Tier-1, Layer-2 (`mwa`, `mwc`, `dos_tools_sweep`, `run_self_host`), and `run_all_tests.py` suites pass (including testing `run_self_host.py` with `ROOT` in a subdirectory `/o32/` alongside `/dos/lib/`!).
+  - Ensure intra-library imports inside `lib/**/*.mw` are strictly relative (`./` / `../`) and replace remaining bare library imports in system code (`midway/oasis32/`, `dos/`, `bios/`) with `//lib/...`.
+  - Enforce the 3-layer import discipline flaglessly via `tools/test_import_discipline.py` (run by `run_all_tests.py`) rather than adding compiler flags or repo-specific special cases in `midway/python/`.
+  - Update `midway/oasis32/tools/run_self_host.py` to mimic the real SD layout: populated `/dos/bin/` and `/dos/lib/`, system targets & Stage 1 -> 2 -> 3 self-hosting mounted under `/o32/` (with `/o32/ROOT`), and `golfpaint` mounted under `/ws/` (with `/ws/ROOT`, resolving bare imports from `/dos/lib/`).
+  - Verify all Tier-1, Layer-2 (`mwa`, `mwc`, `dos_tools_sweep`, `run_self_host`), and `run_all_tests.py` suites pass.
 - [ ] **Stage B — `^<tree>` mirror path primitive & `@output` cleanup:**
   - Spec `^<target_tree>[/<rest>]` in `docs/helpfiles/paths.txt` and `midway/helpfiles/midway-core.txt`.
   - Implement `^<tree>` in `lib/path.mw`, DOS (`cd ^build`, `^build/<exe>`), `midway/python/midway_core/paths.py`, and `midway/oasis32/common/paths.mw`, with unit tests & `.mwtest` coverage.

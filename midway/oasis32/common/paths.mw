@@ -13,7 +13,7 @@
 // file table and Oasis32 binaries (`mwa.oex`/`mwc.oex`) query OAFS.
 // ============================================================================
 
-path @import "path.mw"
+path @import "//lib/path.mw"
 
 @const MW_PATH_ROOT:  u32 = 1
 @const MW_PATH_ABS:   u32 = 2
