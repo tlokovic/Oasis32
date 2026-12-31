@@ -33,23 +33,18 @@ import argparse
 import os
 import shlex
 import shutil
-import struct
 import subprocess
 import sys
-import zlib
 from collections import deque
 from pathlib import Path
 from typing import TextIO
 
 MAX_QUEUE_STEPS = 10_000
-DOS_TPA_BASE = 0x2001_0000
-DOS_TPA_SIZE = 392 * 1024
-DOS_TPA_END = DOS_TPA_BASE + DOS_TPA_SIZE
-DOS_SYSCALL_SYS_YIELD = 0x0100
-DOS_SYSCALL_CONSOLE_PUTS = 0x0110
-OAEX_HEADER_SIZE = 32
-OAEX_MAGIC = b"OAEX"
-OEX_MAX_STEPS = 20_000_000
+OEX_MAX_STEPS = 5_000_000_000
+SIM_USER_SECTORS = 65_536  # 32 MB virtual OAFS volume for workspace + build/
+SIM_TEXT_EXTS = frozenset({
+    ".mw", ".txt", ".mwtest", ".ittytest", ".script", ".cq", ".manifest",
+})
 
 # Authoritative registry of host-side Python mirrors of Oasis32 CLI commands
 # (paths relative to repo root). Midway tools live in `midway/python/`;
@@ -171,6 +166,101 @@ class CqRunner:
         self.stdout = stdout or sys.stdout
         self.stderr = stderr or sys.stderr
         self.queue: deque[str] = deque()
+        # Persistent VirtualOafsDisk state (lazy-initialized on first .oex run)
+        self._sim_disk: object | None = None
+        self._sim_mounts: dict[Path, str] = {}
+        self._sim_host_mtimes: dict[str, tuple[int, int]] = {}
+
+    def _collect_host_tree(self, host_root: Path, virt_prefix: str) -> dict[str, tuple[Path, tuple[int, int]]]:
+        """Collect all OAFS-legal host files under `host_root` with `(mtime_ns, size)`."""
+        out: dict[str, tuple[Path, tuple[int, int]]] = {}
+        if not host_root.is_dir():
+            return out
+        for p in host_root.rglob("*"):
+            if not p.is_file():
+                continue
+            rel_parts = p.relative_to(host_root).parts
+            if any(part.startswith(".") or part == "__pycache__" or len(part) > 47 for part in rel_parts):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            vpath = f"{virt_prefix}/{'/'.join(rel_parts)}"
+            out[vpath] = (p, (st.st_mtime_ns, st.st_size))
+        return out
+
+    @staticmethod
+    def _read_sim_bytes(p: Path) -> bytes:
+        data = p.read_bytes()
+        if p.suffix.lower() in SIM_TEXT_EXTS:
+            data = data.replace(b"\r\n", b"\n")
+        return data
+
+    def _ensure_sim_disk(self, oex_path: Path) -> tuple[object, str]:
+        """Ensure persistent `VirtualOafsDisk` has up-to-date host workspace files.
+
+        Returns `(disk, virt_cwd)` while preserving `/tmp`, `/bin`, `/lib`, and
+        any files written by earlier `.oex` executions in this `CqRunner`.
+        """
+        tools_dir = str(Path(__file__).resolve().parent)
+        midway_py = str(self.repo_root / "host" / "midway" / "python")
+        for d in (tools_dir, midway_py):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        from dos_sim import VirtualOafsDisk
+
+        ws_root = find_root(self.cwd) or find_root(oex_path.parent)
+        if ws_root is not None:
+            virt_prefix = self._sim_mounts.get(ws_root)
+            if virt_prefix is None:
+                virt_prefix = f"/{ws_root.name}"
+                self._sim_mounts[ws_root] = virt_prefix
+            try:
+                rel_cwd = self.cwd.resolve().relative_to(ws_root).as_posix()
+                virt_cwd = virt_prefix if rel_cwd == "." else f"{virt_prefix}/{rel_cwd}"
+            except ValueError:
+                virt_cwd = virt_prefix
+            host_files = self._collect_host_tree(ws_root, virt_prefix)
+        else:
+            mount_root = oex_path.parent.resolve()
+            virt_prefix = self._sim_mounts.get(mount_root, "/work")
+            self._sim_mounts[mount_root] = virt_prefix
+            virt_cwd = virt_prefix
+            host_files = self._collect_host_tree(mount_root, virt_prefix)
+
+        if self._sim_disk is None:
+            disk = VirtualOafsDisk(user_sectors=SIM_USER_SECTORS)
+            init_files: dict[str, bytes] = {}
+            # Populate installed `/dos/lib/...` and `/dos/lib/midway/errors.txt` when present.
+            o32_lib = self.repo_root / "o32" / "lib"
+            if o32_lib.is_dir():
+                for vpath, (hp, _sig) in self._collect_host_tree(o32_lib, "/dos/lib").items():
+                    init_files[vpath] = self._read_sim_bytes(hp)
+            err_txt = self.repo_root / "o32" / "midway" / "errors.txt"
+            if err_txt.is_file():
+                init_files["/dos/lib/midway/errors.txt"] = self._read_sim_bytes(err_txt)
+            for vpath, (hp, sig) in host_files.items():
+                init_files[vpath] = self._read_sim_bytes(hp)
+                self._sim_host_mtimes[vpath] = sig
+            disk.format_user_volume(files=init_files, dirs=["/tmp", "/bin", "/lib"])
+            self._sim_disk = disk
+            return disk, virt_cwd
+
+        # Incrementally overlay any newly created or modified host files without
+        # wiping `/tmp`, `/bin`, `/lib`, or files written by prior `.oex` runs.
+        disk = self._sim_disk
+        dirty: dict[str, Path] = {}
+        for vpath, (hp, sig) in host_files.items():
+            if self._sim_host_mtimes.get(vpath) != sig:
+                dirty[vpath] = hp
+        if dirty:
+            cur_files, cur_dirs = disk.snapshot_user_volume()  # type: ignore[attr-defined]
+            for vpath, hp in dirty.items():
+                cur_files[vpath] = self._read_sim_bytes(hp)
+                self._sim_host_mtimes[vpath] = host_files[vpath][1]
+            disk.format_user_volume(files=cur_files, dirs=cur_dirs)  # type: ignore[attr-defined]
+        return disk, virt_cwd
 
     def _expand_cq(self, script_path: Path) -> None:
         if not script_path.is_file():
@@ -209,72 +299,30 @@ class CqRunner:
         return proc.returncode
 
     def _run_oex(self, oex_path: Path, args: list[str]) -> int:
-        """Execute a Tier-1 OAEX `.oex` binary in `rv32_sim.py` (`CONSOLE_PUTS` only)."""
+        """Execute an OAEX `.oex` binary in the runner's persistent `DosSim`."""
         if self.dry_run:
             return 0
         if not oex_path.is_file():
             self.stderr.write(f"Not found: {oex_path}\n")
             return 1
-        data = oex_path.read_bytes()
-        if len(data) <= OAEX_HEADER_SIZE:
-            self.stderr.write(f"Invalid executable (size mismatch): {oex_path}\n")
-            return 1
-        magic, load_addr, entry_addr, payload_size, expected_crc = struct.unpack_from(
-            "<4sIIII", data, 0
-        )
-        if magic != OAEX_MAGIC:
-            self.stderr.write(f"Invalid executable (bad magic): {oex_path}\n")
-            return 1
-        if payload_size == 0 or OAEX_HEADER_SIZE + payload_size > len(data):
-            self.stderr.write(f"Invalid executable (payload size mismatch): {oex_path}\n")
-            return 1
-        if load_addr < DOS_TPA_BASE or load_addr + payload_size > DOS_TPA_END:
-            self.stderr.write(f"Invalid executable (load range outside TPA): {oex_path}\n")
-            return 1
-        payload = data[OAEX_HEADER_SIZE : OAEX_HEADER_SIZE + payload_size]
-        actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
-        if actual_crc != expected_crc:
-            self.stderr.write(f"Invalid executable (CRC-32 mismatch): {oex_path}\n")
-            return 1
 
-        midway_py = str(self.repo_root / "host" / "midway" / "python")
-        if midway_py not in sys.path:
-            sys.path.insert(0, midway_py)
-        from rv32_sim import SimTrap, run_rv32
+        disk, virt_cwd = self._ensure_sim_disk(oex_path)
+        from dos_sim import DosSim
+        from rv32_sim import SimTrap
 
-        def _handle_ecall(regs: list[int], mem: bytearray, base: int) -> bool:
-            if regs[17] == DOS_SYSCALL_SYS_YIELD:
-                regs[10] = 0
-                return True
-            if regs[17] != DOS_SYSCALL_CONSOLE_PUTS:
-                return False
-            addr = regs[10]
-            if addr < base or addr >= base + len(mem):
-                raise SimTrap(f"CONSOLE_PUTS OOB pointer 0x{addr:08X}")
-            off = addr - base
-            end = mem.find(b"\x00", off)
-            if end == -1:
-                raise SimTrap(f"CONSOLE_PUTS unterminated string at 0x{addr:08X}")
-            self.stdout.write(bytes(mem[off:end]).decode("cp437", errors="replace"))
-            regs[10] = 0
-            return True
-
-        image = bytes(load_addr - DOS_TPA_BASE) + payload
+        sim = DosSim(disk, cwd=virt_cwd)  # type: ignore[arg-type]
         try:
-            res = run_rv32(
-                image,
-                DOS_TPA_BASE,
-                entry_addr=entry_addr,
-                ram_size=DOS_TPA_SIZE,
-                max_steps=OEX_MAX_STEPS,
-                ecall_handler=_handle_ecall,
-                use_out_buf=False,
-            )
+            res = sim.run_oex(oex_path, [oex_path.stem, *args], max_steps=OEX_MAX_STEPS)
+        except ValueError as exc:
+            self.stderr.write(f"Invalid executable ({exc}): {oex_path}\n")
+            return 1
         except SimTrap as exc:
             self.stderr.write(f"RV32 trap in {oex_path.name}: {exc}\n")
             return 1
 
-        return 0 if res.ret_i32 == 0 else (res.ret_i32 & 0xFF or 1)
+        if res.stdout:
+            self.stdout.write(res.stdout)
+        return 0 if res.exit_code == 0 else (res.exit_code & 0xFF or 1)
 
     def _dispatch_line(self, line: str) -> int:
         try:

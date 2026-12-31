@@ -248,6 +248,27 @@ class VirtualOafsDisk:
             return None
         return [(name, is_dir) for name, is_dir, _ in self._parse_dir(res[1])]
 
+    def snapshot_user_volume(self) -> tuple[dict[str, bytes], list[str]]:
+        """Read back all files and directories currently on the user volume."""
+        sb = self.read_sector(self.user_super_lba)
+        magic, ver, _flags, _cnt, root_lba = struct.unpack_from("<IIIII", sb, 0)
+        if magic != OAFS_MAGIC or ver != OAFS_VERSION:
+            return {}, []
+        files: dict[str, bytes] = {}
+        dirs: list[str] = []
+
+        def _walk(dir_lba: int, prefix: str) -> None:
+            for name, is_dir, child_lba in self._parse_dir(dir_lba):
+                path = f"{prefix}/{name}"
+                if is_dir:
+                    dirs.append(path)
+                    _walk(child_lba, path)
+                else:
+                    files[path] = self._read_chain(child_lba)
+
+        _walk(root_lba, "")
+        return files, dirs
+
     def clear_file_contents(self, abs_path: str) -> None:
         """Truncate an existing user-volume file to 0 bytes (used for `/tmp/cmdqueue`)."""
         parts = split_abs_path(abs_path)

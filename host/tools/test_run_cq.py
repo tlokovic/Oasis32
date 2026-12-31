@@ -169,6 +169,42 @@ class TestCqExecution(unittest.TestCase):
             self.assertFalse((base / "created").exists())
             self.assertIn("> mkdir ^/created\n", out.getvalue())
 
+    def test_persistent_dossim_oex_and_incremental_host_sync(self) -> None:
+        """Verify `.oex` runs share one VirtualOafsDisk across steps and see new host files."""
+        repo_root = Path(__file__).resolve().parents[2]
+        touch_oex = repo_root / "o32" / "build" / "dos" / "tools" / "touch" / "touch.oex"
+        cat_oex = repo_root / "o32" / "build" / "dos" / "tools" / "cat" / "cat.oex"
+        if not (touch_oex.is_file() and cat_oex.is_file()):
+            self.skipTest("touch.oex / cat.oex not built")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            proj = base / "proj"
+            bin_dir = proj / "bin"
+            bin_dir.mkdir(parents=True)
+            (proj / "ROOT").write_text("", encoding="ascii")
+            (bin_dir / "touch.oex").write_bytes(touch_oex.read_bytes())
+            (bin_dir / "cat.oex").write_bytes(cat_oex.read_bytes())
+
+            # Step 1: `.oex` #1 writes `/tmp/persisted.txt` inside VirtualOafsDisk
+            # Step 2: host `touch` creates a new host file inside `^/`
+            # Step 3: `.oex` #2 reads BOTH `/tmp/persisted.txt` (still alive!) and
+            #         `^/host_new.txt` (incrementally synced from host!)
+            (proj / "run.cq").write_text(
+                "^/bin/touch.oex /tmp/persisted.txt from_oex1\n"
+                "touch ^/host_new.txt from_host\n"
+                "^/bin/cat.oex /tmp/persisted.txt\n"
+                "^/bin/cat.oex ^/host_new.txt\n",
+                encoding="cp437",
+            )
+
+            out = io.StringIO()
+            err = io.StringIO()
+            runner = run_cq.CqRunner(repo_root=repo_root, cwd=proj, quiet=True, stdout=out, stderr=err)
+            rc = runner.run_file("run.cq")
+            self.assertEqual(rc, 0, msg=err.getvalue())
+            self.assertEqual(out.getvalue(), "from_oex1\nfrom_host\n")
+
 
 if __name__ == "__main__":
     unittest.main()
