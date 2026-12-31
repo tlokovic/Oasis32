@@ -11,10 +11,13 @@ TOOLS
                    output targets are declared inside the .mw source.
 
   mwc [--nocleanup] <entry.mw>
-                   Compile a Midway Plus entry file into `/tmp/<name>.core.mw`
-                   and chain to `mwa` via `/tmp/cmdqueue`. By default, queues
-                   `rm /tmp/<name>.core.mw` after `mwa` succeeds; pass
-                   `--nocleanup` to keep the lowered `.core.mw` file in `/tmp`.
+                   Compile a Midway Plus entry file into a lowered `.core.mw`
+                   file and chain to `mwa` via `/tmp/cmdqueue`. When an
+                   enclosing `ROOT` tag file exists, writes to the parallel
+                   build mirror `<ROOT>/build/<rel_dir>/<stem>.core.mw` and
+                   keeps it (no `rm` queued). Otherwise, writes to
+                   `/tmp/<stem>.core.mw` and queues `rm` after `mwa` succeeds
+                   unless `--nocleanup` is passed.
 
   mwtest [-v] [<path_or_glob ...>]
                    On-demand native Midway conformance test runner (deployed
@@ -26,13 +29,14 @@ TOOLS
 PATH RESOLUTION
 ---------------
   `mwa` and `mwc` resolve `@import`, `@incbin`, and `@output` using Midway's
-  4-way rules:
-    //<path>       Relative to the nearest enclosing `ROOT` tag file.
+  path rules:
+    ^/<path>       Relative to the nearest enclosing `ROOT` tag file.
+    %/<path>       Idempotent build-side mirror (`<ROOT>/build/<rel>/<path>`).
+    $/<path>       Idempotent source-side mirror (`<ROOT>/<rel>/<path>`).
     /<path>        Filesystem-absolute path.
     ./ or ../      Strictly relative to the containing file's directory.
     <bare>         `@import`/`@incbin`: searches `/lib` then `/dos/lib`.
-                   `@output`: writes to `<root>/build/<rel_dir>/<path>` if
-                   `ROOT` is found, else next to `<entry.mw>`.
+                   `@output`: relative to `<entry.mw>`'s directory.
 
 SYSTEM FILES
 ------------
@@ -48,9 +52,9 @@ MEMORY & STREAMING
 ------------------
   `mwa` and `mwc` each run inside the 392 KB DOS TPA and stream source files
   from OasisFS using a single buffered read handle (`lib/bufio`) with
-  same-file seek caching. `mwc` lowers one `@fn` body at a time into
-  `/tmp/<name>.core.mw` and chains to `mwa` via `/tmp/cmdqueue`. Source text
-  never occupies TPA RAM; only scopes, types, symbols, and fixups live in the
+  same-file seek caching. `mwc` lowers one `@fn` body at a time into the
+  `.core.mw` file and chains to `mwa` via `/tmp/cmdqueue`. Source text never
+  occupies TPA RAM; only scopes, types, symbols, and fixups live in the
   compiler arena.
 
 SEE ALSO

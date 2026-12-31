@@ -4,8 +4,9 @@
 // CLI: `mwc [--nocleanup] <entry.mw>`
 // Streams Midway Plus source files from OAFS via `lib/bufio` (single active
 // read handle with same-file seek caching), lowers one `@fn` body at a time
-// into `/tmp/<name>.core.mw`, and prepends `mwa /tmp/<name>.core.mw` (plus
-// `rm /tmp/<name>.core.mw` unless `--nocleanup` is given) to `/tmp/cmdqueue`.
+// into `<ROOT>/build/<rel_dir>/<stem>.core.mw` (kept without `rm`) when an
+// enclosing `ROOT` exists, or `/tmp/<stem>.core.mw` (with `rm` queued unless
+// `--nocleanup` is given) otherwise, and prepends `mwa <core>` to `/tmp/cmdqueue`.
 //
 // Strictly uses public BIOS + DOS ABIs.
 // Reference: midway/oasis32/helpfiles/midway-oasis32.txt
@@ -56,9 +57,6 @@ bss @at ? @align 16 {
   @static arena_mem: [u8; MWC_ARENA_SIZE]
   @static fn_ar_mem: [u8; MWC_FN_ARENA_SIZE]
   @static core_wbuf: [u8; CORE_WBUF_SIZE]
-  @static err_buf:   [u8; 128]
-  @static fmt_buf:   [u8; 256]
-  @static err_rbuf:  [u8; 256]
 }
 
 main @at ? @align 4 {
@@ -260,8 +258,18 @@ main @at ? @align 4 {
     return true;
   }
 
-  // Derive `/tmp/<stem>.core.mw` from resolved absolute `entry_abs`.
-  @fn _make_core_path(entry_abs: *u8, out: *u8, cap: u32) -> bool {
+  // Derive the lowered `.core.mw` path from resolved absolute `entry_abs`:
+  //   - If an enclosing `ROOT` tag file exists, resolve `%/<stem>.core.mw`
+  //     (`<ROOT>/build/<rel_dir>/<stem>.core.mw`) and set `*out_keep = true`.
+  //   - Otherwise, fall back to `/tmp/<stem>.core.mw` and `*out_keep = false`.
+  @fn _make_core_path(
+    ctx: *OafsFsCtx,
+    entry_abs: *u8,
+    out: *u8,
+    cap: u32,
+    out_keep: *bool,
+  ) -> bool {
+    *out_keep = false;
     // Find basename after last '/'
     let base: *u8 = entry_abs;
     let i: u32 = 0;
@@ -279,13 +287,30 @@ main @at ? @align 4 {
       base = "out";
       blen = 3;
     }
-    // "/tmp/" (5) + blen + ".core.mw" (8) + NUL (1)
-    if 5 + blen + 8 + 1 > cap {
+    if blen + 8 > path::PATH_COMPONENT_MAX {
       return false;
     }
+
+    let entry_dir: [u8; path::PATH_BUF_SIZE];
+    if path::path_parent(entry_abs, entry_dir, path::PATH_BUF_SIZE) < 0 {
+      entry_dir[0] = '/';
+      entry_dir[1] = 0;
+    }
+
+    let root: [u8; path::PATH_BUF_SIZE];
+    let has_root: bool = paths::mw_find_root(entry_dir, _oafs_is_file, bitcast(*void, ctx), root, path::PATH_BUF_SIZE);
+    let rel_core: [u8; 64];
+    let dst: *u8 = out;
+    let dst_cap: u32 = cap;
+    let prefix: *u8 = "/tmp/";
+    if has_root {
+      dst = rel_core;
+      dst_cap = 64;
+      prefix = "%/";
+    }
     let w: bufio::BufWriter;
-    bufio::writer_init_mem(&w, out, cap);
-    bufio::puts(&w, "/tmp/");
+    bufio::writer_init_mem(&w, dst, dst_cap);
+    bufio::puts(&w, prefix);
     let j: u32 = 0;
     while j < blen {
       bufio::putc(&w, base[j]);
@@ -293,7 +318,16 @@ main @at ? @align 4 {
     }
     bufio::puts(&w, ".core.mw");
     bufio::putc(&w, 0);
-    return w.err == 0;
+    if w.err != 0 {
+      return false;
+    }
+    if has_root {
+      if path::path_resolve_root(entry_dir, root, rel_core, out, cap) < 0 {
+        return false;
+      }
+      *out_keep = true;
+    }
+    return true;
   }
 
   // Look up human-readable error message from `/lib/midway/errors.txt`
@@ -310,6 +344,7 @@ main @at ? @align 4 {
       return;
     }
     let r: bufio::BufReader;
+    let err_rbuf: [u8; 256];
     bufio::reader_init(&r, _oafs_read_cb, bitcast(*void, &ef), err_rbuf, 256);
     errs::err_lookup_msg(&r, code, out_msg, cap);
   }
@@ -363,14 +398,15 @@ main @at ? @align 4 {
     }
 
     let core_path: [u8; path::PATH_BUF_SIZE];
-    if !_make_core_path(entry_abs, core_path, path::PATH_BUF_SIZE) {
+    let keep_core: bool = false;
+    if !_make_core_path(&fs_ctx, entry_abs, core_path, path::PATH_BUF_SIZE, &keep_core) {
       dos::console_puts("mwc: path too long\n");
       return 1;
     }
 
     let cw: bufio::BufWriter;
     if !_open_core_write(&fs_ctx, core_path, &cw) {
-      dos::console_puts("mwc: failed to open temp core file\n");
+      dos::console_puts("mwc: failed to open core file\n");
       return 1;
     }
 
@@ -395,14 +431,14 @@ main @at ? @align 4 {
     pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
 
     if pout::plus_compile(&pc_inst, entry_abs, &cw) && cw.err == 0 {
-      // Queue `mwa /tmp/<name>.core.mw` (+ `rm` unless `--nocleanup`)
+      // Queue `mwa <core_path>` (+ `rm` when using `/tmp` unless `--nocleanup`)
       let cmd_buf: [u8; 544];
       let qw: bufio::BufWriter;
       bufio::writer_init_mem(&qw, cmd_buf, 544);
       bufio::puts(&qw, "mwa ");
       bufio::puts(&qw, core_path);
       bufio::putc(&qw, '\n');
-      if !nocleanup {
+      if !keep_core && !nocleanup {
         bufio::puts(&qw, "rm ");
         bufio::puts(&qw, core_path);
         bufio::putc(&qw, '\n');
@@ -416,10 +452,11 @@ main @at ? @align 4 {
 
     // Format normative diagnostic with sidecar error text
     if cw.err != 0 {
-      dos::console_puts("mwc: I/O error writing temp core file\n");
+      dos::console_puts("mwc: I/O error writing core file\n");
       return 1;
     }
     if err.code == 0 {
+      let fmt_buf: [u8; 256];
       let dw: bufio::BufWriter;
       bufio::writer_init_mem(&dw, fmt_buf, 256);
       bufio::puts(&dw, "mwc: limit exceeded (sc="); pout::_emit_u32_dec(&dw, pc_inst.scope_count);
@@ -441,6 +478,8 @@ main @at ? @align 4 {
     if fname == null {
       fname = entry_arg;
     }
+    let err_buf: [u8; 128];
+    let fmt_buf: [u8; 256];
     _lookup_sidecar_err(&fs_ctx, err.code, err_buf, 128);
     let w: bufio::BufWriter;
     bufio::writer_init_mem(&w, fmt_buf, 256);

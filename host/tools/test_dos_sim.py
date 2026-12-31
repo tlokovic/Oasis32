@@ -120,6 +120,61 @@ exe @at 0 {
             with self.assertRaises(SimTrap):
                 sim.run_oex(tmp_path / "bad_ecall.oex", ["/bad_ecall.oex"])
 
+    def test_mwc_core_path_placement_and_cleanup(self) -> None:
+        mwc_oex = _compile_tool_if_needed("o32/midway/mwc/main.mw", "o32/build/midway/mwc/mwc.oex")
+        mwa_oex = _compile_tool_if_needed("o32/midway/mwa/main.mw", "o32/build/midway/mwa/mwa.oex")
+        rm_oex = _compile_tool_if_needed("o32/dos/tools/rm/main.mw", "o32/build/dos/tools/rm/rm.oex")
+
+        ws_src = (
+            "blob @at 0 {\n"
+            "  @u32 0x12345678\n"
+            "}\n"
+            "@output \"%/app.bin\" blob\n"
+        ).encode("ascii")
+        standalone_src = (
+            "blob @at 0 {\n"
+            "  @u32 0xAABBCCDD\n"
+            "}\n"
+            "@output \"hello.bin\" blob\n"
+        ).encode("ascii")
+
+        disk = VirtualOafsDisk()
+        disk.format_user_volume(
+            dirs=["/tmp"],
+            files={
+                "/ws/ROOT": b"",
+                "/ws/app/main.mw": ws_src,
+                "/scratch/hello.mw": standalone_src,
+            },
+        )
+        sim = DosSim(
+            disk,
+            host_bins={
+                "mwc": mwc_oex,
+                "mwa": mwa_oex,
+                "rm": rm_oex,
+            },
+        )
+
+        # 1. Workspace with ROOT: .core.mw written to build mirror and kept (no rm)
+        res_ws = sim.run_command("mwc /ws/app/main.mw")
+        self.assertEqual(res_ws.exit_code, 0, res_ws.stdout)
+        self.assertEqual(disk.read_file("/ws/build/app/app.bin"), b"\x78\x56\x34\x12")
+        self.assertIsNotNone(disk.read_file("/ws/build/app/main.core.mw"))
+        self.assertIsNone(disk.read_file("/tmp/main.core.mw"))
+
+        # 2. Standalone (no ROOT): .core.mw written to /tmp and removed by default
+        res_sa = sim.run_command("mwc /scratch/hello.mw")
+        self.assertEqual(res_sa.exit_code, 0, res_sa.stdout)
+        self.assertEqual(disk.read_file("/scratch/hello.bin"), b"\xDD\xCC\xBB\xAA")
+        self.assertIsNone(disk.read_file("/tmp/hello.core.mw"))
+        self.assertIsNone(disk.read_file("/scratch/hello.core.mw"))
+
+        # 3. Standalone (no ROOT) with --nocleanup: /tmp/hello.core.mw kept
+        res_nc = sim.run_command("mwc --nocleanup /scratch/hello.mw")
+        self.assertEqual(res_nc.exit_code, 0, res_nc.stdout)
+        self.assertIsNotNone(disk.read_file("/tmp/hello.core.mw"))
+
 
 if __name__ == "__main__":
     unittest.main()
