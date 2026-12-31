@@ -61,8 +61,9 @@ ERROR REPORTING (`er`)
 ----------------------
   On compilation or assembly failure, `mwc` and `mwa` print the diagnostic
   to the console and write an `er`-compatible entry to `/tmp/error` (with
-  `  at <file>:<line>` on a dedicated line) so `er` can jump directly to the
-  offending source line in `ed`. `/tmp/error` is left untouched on success.
+  `  at <file>:<line>` lines, including any `@inst` template expansion stack)
+  so `er` can jump directly to the offending source line in `ed`.
+  `/tmp/error` is left untouched on success.
 
 SEE ALSO
 --------

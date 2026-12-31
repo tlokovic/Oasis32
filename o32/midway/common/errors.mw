@@ -107,10 +107,15 @@ intern @import "./intern.mw"
 @const ERR_E811: u32 = 811
 @const ERR_E812: u32 = 812
 
+@const ERR_MAX_INST_FRAMES: u32 = 8
+
 @struct MwError {
-  code:    u32,
-  line:    u32,
-  file_id: u32,
+  code:       u32,
+  line:       u32,
+  file_id:    u32,
+  inst_depth: u32,
+  inst_files: [u32; ERR_MAX_INST_FRAMES],
+  inst_lines: [u32; ERR_MAX_INST_FRAMES],
 }
 
 code @at ? @align 4 {
@@ -122,6 +127,7 @@ code @at ? @align 4 {
     e.code = ERR_NONE;
     e.line = 0;
     e.file_id = intern::INTERN_NONE;
+    e.inst_depth = 0;
   }
 
   @fn err_has(e: *MwError) -> bool {

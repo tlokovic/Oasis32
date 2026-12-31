@@ -2409,7 +2409,15 @@ code @at ? @align 4 {
     a.inst_depth -= 1;
     a.inst_arg_sp = arg_base;
 
-    if !ok { return false; }
+    if !ok {
+      if errs::err_has(a.err) && a.err.inst_depth < errs::ERR_MAX_INST_FRAMES {
+        let idx: u32 = a.err.inst_depth;
+        a.err.inst_files[idx] = ilog;
+        a.err.inst_lines[idx] = iline;
+        a.err.inst_depth = idx + 1;
+      }
+      return false;
+    }
     return _restore_pos(a, &saved);
   }
 

@@ -405,14 +405,28 @@ main @at ? @align 4 {
       fname = argv[1];
     }
     _lookup_sidecar_err(&fs_ctx, err.code, err_buf, 128);
-    let log_buf: [u8; 384];
+    let log_buf: [u8; 768];
     let w: bufio::BufWriter;
-    bufio::writer_init_mem(&w, log_buf, 384);
+    bufio::writer_init_mem(&w, log_buf, 768);
     errs::err_format(&w, fname, err.line, err.code, err_buf);
     bufio::putc(&w, 0);
     dos::console_puts(log_buf);
-    bufio::writer_init_mem(&w, log_buf, 384);
+    bufio::writer_init_mem(&w, log_buf, 768);
     errs::err_format_er(&w, fname, err.line, err.code, err_buf);
+    let ti: u32 = 0;
+    while ti < err.inst_depth {
+      let tf: *u8 = intern::intern_str(&it, err.inst_files[ti]);
+      if tf != null && tf[0] != 0 {
+        bufio::puts(&w, "  at ");
+        bufio::puts(&w, tf);
+        if err.inst_lines[ti] > 0 {
+          bufio::putc(&w, ':');
+          bufio::put_u32(&w, err.inst_lines[ti]);
+        }
+        bufio::putc(&w, '\n');
+      }
+      ti += 1;
+    }
     bufio::putc(&w, 0);
     _write_error_log(&fs_ctx, log_buf);
     return 1;

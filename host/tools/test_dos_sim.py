@@ -243,6 +243,39 @@ exe @at 0 {
         self.assertEqual(r4.exit_code, 0, r4.stdout)
         self.assertEqual((disk.read_file("/tmp/error") or b"").decode("ascii"), err3)
 
+        # 5. Nested @inst error records template body + caller chain in /tmp/error
+        inst_src = (
+            "@tmpl inner() {\n"
+            "  @assert 0, \"nested\"\n"
+            "}\n"
+            "@tmpl outer() {\n"
+            "  @inst inner()\n"
+            "  @u32 0\n"
+            "}\n"
+            "blob @at 0 {\n"
+            "  @inst outer()\n"
+            "}\n"
+            "@output \"%/out.bin\" blob\n"
+        ).encode("ascii")
+        disk.format_user_volume(
+            dirs=["/tmp"],
+            files={
+                "/dos/lib/midway/errors.txt": errors_txt,
+                "/ws/ROOT": b"",
+                "/ws/nested.mw": inst_src,
+            },
+        )
+        r5 = sim.run_command("mwc /ws/nested.mw")
+        self.assertNotEqual(r5.exit_code, 0)
+        err5 = (disk.read_file("/tmp/error") or b"").decode("ascii")
+        self.assertIn("error [E614]", err5)
+        self.assertTrue(
+            err5.endswith(
+                "\n  at /ws/nested.mw:2\n  at /ws/nested.mw:5\n  at /ws/nested.mw:9\n"
+            ),
+            repr(err5),
+        )
+
     def test_mkdir_p_option(self) -> None:
         mkdir_oex = _compile_tool_if_needed("o32/dos/tools/mkdir/main.mw", "o32/build/dos/tools/mkdir/mkdir.oex")
         disk = VirtualOafsDisk()
