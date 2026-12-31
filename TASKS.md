@@ -26,7 +26,7 @@ Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
 - [ ] **Write `mwc` intermediate `.core.mw` alongside build outputs:** Place the lowered `<name>.core.mw` in the build directory when outputs go there instead of always using `/tmp` (decide between: (a) always writing `.core.mw` next to the output file and keeping it without `rm`, or (b) writing to the parallel `build/` dir and keeping it when `ROOT` / `build/` is in use, else `/tmp/<name>.core.mw` with `rm` cleanup unless `--nocleanup`).
 - [ ] **`er`-compatible error reporting in `mwc.oex` / `mwa.oex`:** On compilation/assembly errors, write the formatted `file:line` diagnostic (and any error context / `@inst` expansion stack) following `er`'s `/tmp/last_error` conventions (`o32/helpfiles/er.txt`) so `er` can jump straight to the offending file and line in `ed`.
-- [ ] **Call DOS yield more often in `mwc`, `mwa`, and `dl`:** All three can spend long stretches unresponsive with the busy spinner frozen; add periodic `dos::YIELD` calls in hot loops.
+- [ ] **Call DOS yield more often in `mwc`, `mwa`, `dl` and `unpack`:** All can spend long stretches unresponsive with the busy spinner frozen; add periodic `dos::YIELD` calls in hot loops.
 - [ ] **`mkdir` should optionally tolerate existing dirs:** Add an option (e.g., `-p` / tolerate-existing behavior) so scripts don't abort when target directories already exist.
 - [ ] **Detect & diagnose duplicate-module-path collisions in `mwc`/`mwa`:** When the same logical library is loaded twice via two different canonical paths (e.g. `^/lib/bufio.mw` -> `/o32/lib/bufio.mw` and bare `"bufio.mw"` -> `/dos/lib/bufio.mw`), emit a clear diagnostic instead of hitting an opaque `limit exceeded` or risking duplicate-static / nominal-type UB.
 
