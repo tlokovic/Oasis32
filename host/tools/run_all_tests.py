@@ -3,20 +3,22 @@
 
 Runs every host-side automated test layer in sequence and prints a concise
 pass/fail summary:
-  1. tools          — Host Python tool unit tests (`tools/test_*.py`)
+  1. tools          — Host Python tool unit tests (`host/tools/test_*.py`)
   2. midway         — Midway Core/Plus `.mwtest` conformance suite
   3. midway-self    — `mw_test.py --self-test` harness verification
-  4. midway-mw      — Midway Oasis32 Tier-1 RV32 sim suites (`midway/oasis32/tools/run_mw_tests.py`)
-  5. oasis32-mw     — Oasis32 Tier-1 RV32 sim suites (`tools/run_mw_tests.py`)
-  6. cq-unit        — Dual-target `.cq` unit-test runner (`test_unit.cq`)
-  7. itty-py        — Itty Python reference `.ittytest` conformance suite
-  8. itty-mw        — Itty Tier-1 RV32 sim suites (`itty/oasis32/tools/run_mw_tests.py`)
+  4. midway-mw      — Midway Oasis32 Tier-1 RV32 sim suites (`host/midway/tools/run_mw_tests.py`)
+  5. oasis32-mw     — Oasis32 Tier-1 RV32 sim suites (`host/tools/run_mw_tests.py`)
+  6. cq-unit-o32    — Dual-target `.cq` unit-test runner (`o32/test.cq`)
+  7. cq-unit-ws     — Dual-target `.cq` unit-test runner (`ws/test.cq`)
+  8. itty-py        — Itty Python reference `.ittytest` conformance suite
+  9. itty-mw        — Itty Tier-1 RV32 sim suites (`host/itty/tools/run_mw_tests.py`)
+ 10. self-host      — Native Midway Stage 1->2->3 self-hosting + build-all (`host/midway/tools/run_self_host.py`)
 
 Usage:
-  python tools/run_all_tests.py                 # run all suites
-  python tools/run_all_tests.py --fast          # RV32 sim suites with --opt size only
-  python tools/run_all_tests.py tools midway    # run selected suites only
-  python tools/run_all_tests.py --list          # list available suite names
+  python host/tools/run_all_tests.py                 # run all suites
+  python host/tools/run_all_tests.py --fast          # --opt size only + --only selfhost
+  python host/tools/run_all_tests.py tools midway    # run selected suites only
+  python host/tools/run_all_tests.py --list          # list available suite names
 """
 
 from __future__ import annotations
@@ -88,6 +90,12 @@ def build_steps(repo_root: Path, *, fast: bool) -> list[TestStep]:
             argv=(py, str(repo_root / "host" / "itty" / "tools" / "run_mw_tests.py")),
             fast_extra=("--opt", "size"),
         ),
+        TestStep(
+            name="self-host",
+            description="Native Midway Stage 1->2->3 self-hosting & full-repo build-all (DosSim)",
+            argv=(py, str(repo_root / "host" / "midway" / "tools" / "run_self_host.py")),
+            fast_extra=("--only", "selfhost"),
+        ),
     ]
     if fast:
         return [
@@ -111,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fast",
         action="store_true",
-        help="Pass `--opt size` to RV32 sim suites instead of testing both size and basic",
+        help="Use `--opt size` on RV32 sim suites and `--only selfhost` on self-host",
     )
     parser.add_argument(
         "--list",

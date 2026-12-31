@@ -77,10 +77,10 @@ python host/tools/run_cq.py o32/lib/test.cq
 ## 3. Host-Side Automated Gates
 
 ### Unified Host Test Runner (`host/tools/run_all_tests.py`)
-Runs all 9 host-side test layers in sequence:
+Runs all 10 host-side test layers in sequence:
 ```powershell
-python host/tools/run_all_tests.py          # full (--opt size and --opt basic on RV32 sim)
-python host/tools/run_all_tests.py --fast   # --opt size only (~95s)
+python host/tools/run_all_tests.py          # full (size+basic RV32 sim + full self-host & 51 targets)
+python host/tools/run_all_tests.py --fast   # --opt size + --only selfhost (~140s)
 python host/tools/run_all_tests.py --list   # list selectable suite names
 ```
 Suites included:
@@ -91,9 +91,10 @@ Suites included:
 5. `cq-unit-o32` / `cq-unit-ws` — Hierarchical `.cq` execution of `o32/test.cq` and `ws/test.cq` via `run_cq.py` + `DosSim`.
 6. `itty-py` — Python Itty reference conformance suite (`ws/itty/ittytests/*.ittytest`, 317 cases).
 7. `itty-mw` — Itty Tier-1 RV32 sim suites (`host/itty/tools/run_mw_tests.py`, 6 suites).
+8. `self-host` — Native Midway Stage 1→2→3 self-hosting + 51-target build-all gate (`host/midway/tools/run_self_host.py`; `--only selfhost` under `--fast`).
 
 ### Steady-State Native Self-Hosting & Full-Repo Build-All Gate (`host/midway/tools/run_self_host.py`)
-Standalone gate (~70s) that verifies native `mwc.oex`/`mwa.oex` in `DosSim`:
+Also runnable standalone (~70s) to verify native `mwc.oex`/`mwa.oex` in `DosSim` directly:
 ```powershell
 python host/midway/tools/run_self_host.py                      # Stage 1->2->3 + all 51 targets via mwc2/mwa2
 python host/midway/tools/run_self_host.py --only selfhost      # Stage 1->2->3 bit-for-bit check only
