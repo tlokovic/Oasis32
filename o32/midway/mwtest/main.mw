@@ -54,8 +54,39 @@ main @at ? @align 4 {
     return oafs::oafs_file_read(bitcast(*oafs::OafsFile, raw_f), dst, len);
   }
 
+  @asm_fn _puts(s: *u8) {
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0,  8(sp)
+    mv      s0, a0
+
+    li      a7, dos::CONSOLE_PUTS
+    ecall
+
+  ser_loop:
+    lbu     a0, 0(s0)
+    beqz    a0, ser_done
+    li      t0, '\n'
+    bne     a0, t0, ser_emit
+    li      a0, '\r'
+    li      a7, bios::SERIAL_WRITE
+    ecall
+    li      a0, '\n'
+  ser_emit:
+    li      a7, bios::SERIAL_WRITE
+    ecall
+    addi    s0, s0, 1
+    j       ser_loop
+
+  ser_done:
+    lw      s0,  8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+  }
+
   @fn _dos_puts(raw_ctx: *void, s: *u8) {
-    dos::console_puts(s);
+    _puts(s);
   }
 
   @fn _dos_yield(raw_ctx: *void) {
@@ -182,9 +213,9 @@ main @at ? @align 4 {
       rc = glob_w::glob_next(&glob_ctx, match_path, path::PATH_BUF_SIZE, &minfo);
       if rc == 0 { break; }
       if rc < 0 {
-        dos::console_puts("mwtest: glob error on '");
-        dos::console_puts(pat);
-        dos::console_puts("'\n");
+        _puts("mwtest: glob error on '");
+        _puts(pat);
+        _puts("'\n");
         return false;
       }
       if (minfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
@@ -195,9 +226,9 @@ main @at ? @align 4 {
 
       let f: oafs::OafsFile;
       if oafs::oafs_file_open_lba(&user_disk, &f, minfo.head_lba) < 0 {
-        dos::console_puts("mwtest: failed to open ");
-        dos::console_puts(match_path);
-        dos::console_puts("\n");
+        _puts("mwtest: failed to open ");
+        _puts(match_path);
+        _puts("\n");
         stats.failed += 1;
         continue;
       }
@@ -232,13 +263,13 @@ main @at ? @align 4 {
       }
       bufio::puts(&w, "\n");
       bufio::putc(&w, 0);
-      dos::console_puts(sum_buf);
+      _puts(sum_buf);
     }
 
     if found == 0 {
-      dos::console_puts("mwtest: no matches for '");
-      dos::console_puts(pat);
-      dos::console_puts("'\n");
+      _puts("mwtest: no matches for '");
+      _puts(pat);
+      _puts("'\n");
       return false;
     }
     return true;
@@ -253,7 +284,7 @@ main @at ? @align 4 {
       if a[0] == '-' && a[1] == 'v' && a[2] == 0 {
         verbose = true;
       } else if a[0] == '-' {
-        dos::console_puts("usage: mwtest [-v] [<path_or_glob ...>]\n");
+        _puts("usage: mwtest [-v] [<path_or_glob ...>]\n");
         return 1;
       } else {
         pat_count += 1;
@@ -262,11 +293,11 @@ main @at ? @align 4 {
     }
 
     if dos::get_cwd(cwd_buf, path::PATH_BUF_SIZE) < 0 {
-      dos::console_puts("mwtest: failed to get cwd\n");
+      _puts("mwtest: failed to get cwd\n");
       return 1;
     }
     if oafs::oafs_disk_open(&user_disk, dos::USER_FS_SUPER_LBA) < 0 {
-      dos::console_puts("mwtest: failed to mount user volume\n");
+      _puts("mwtest: failed to mount user volume\n");
       return 1;
     }
 
@@ -312,7 +343,7 @@ main @at ? @align 4 {
     _fmt_dec(&w, stats.skipped);
     bufio::puts(&w, " skipped\n");
     bufio::putc(&w, 0);
-    dos::console_puts(sum_buf);
+    _puts(sum_buf);
 
     if ok && stats.failed == 0 && matched_files > 0 {
       return 0;

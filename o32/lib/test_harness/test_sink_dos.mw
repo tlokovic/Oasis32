@@ -1,15 +1,16 @@
 // ============================================================================
-// Oasis32 Test Harness — Pure DOS Console Sink (`lib/test_harness/test_sink_dos.mw`)
+// Oasis32 Test Harness — DOS Console + Serial Sink (`test_sink_dos.mw`)
 // ============================================================================
 // Implements the `test_harness.mw` runtime sink contract for DOS `.oex`
-// executables using ONLY `dos::CONSOLE_PUTS` (`0x0110`) and `dos::SYS_YIELD`
-// (`0x0100`) so the exact same binary runs both on Oasis32 DOS (keeping the
-// DOS UI/spinner responsive between suites) and headlessly in `tools/run_cq.py`
-// (`rv32_sim.py` traps all other `ecall`s to preserve Tier-1 purity).
+// executables using `dos::CONSOLE_PUTS` (`0x0110`), `bios::SERIAL_WRITE`
+// (`0x12`, expanding LF -> CRLF for host capture), and `dos::SYS_YIELD`
+// (`0x0100`) so the exact same binary runs both on Oasis32 DOS and headlessly
+// in `host/tools/run_cq.py` (`DosSim` accepts `SERIAL_WRITE` as a no-op).
 // ============================================================================
 
-dos @import "../dos/dos.mw"
-th  @import "./test_harness.mw"
+bios @import "../bios/bios.mw"
+dos  @import "../dos/dos.mw"
+th   @import "./test_harness.mw"
 
 bss @at ? @align 4 {
   @static _dos_sink_jmpbuf: [u32; 14]   // ra(0), sp(4), s0..s11 (8..52)
@@ -62,11 +63,37 @@ code @at ? @align 4 {
   }
 
   // ------------------------------------------------------------------------
-  // test_sink_puts(cstr) — prints via DOS CONSOLE_PUTS (0x0110) only
+  // test_sink_puts(cstr) — prints via DOS CONSOLE_PUTS + UART SERIAL_WRITE
+  //   (expanding '\n' to "\r\n" on serial for host capture)
   // ------------------------------------------------------------------------
   @asm_fn test_sink_puts(cstr: *u8) {
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0,  8(sp)
+    mv      s0, a0
+
     li      a7, dos::CONSOLE_PUTS
     ecall
+
+  ser_loop:
+    lbu     a0, 0(s0)
+    beqz    a0, ser_done
+    li      t0, '\n'
+    bne     a0, t0, ser_emit
+    li      a0, '\r'
+    li      a7, bios::SERIAL_WRITE
+    ecall
+    li      a0, '\n'
+  ser_emit:
+    li      a7, bios::SERIAL_WRITE
+    ecall
+    addi    s0, s0, 1
+    j       ser_loop
+
+  ser_done:
+    lw      s0,  8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
     ret
   }
 
