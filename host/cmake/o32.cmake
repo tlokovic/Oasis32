@@ -75,9 +75,11 @@ add_custom_command(
 )
 add_custom_target(dos-obt ALL DEPENDS "${_dos_bundle_obt}")
 
-# --- System Test Suites (`o32/test_suite/`) ---
-oasis32_add_midway_executable(unit_tests o32/test_suite/unit_tests.mw)
-oasis32_add_midway_boot(test_suite       o32/test_suite/test_suite.mw)
+# --- System Test Suites (`o32/{bios,lib,dos}/unit_tests.mw`, `o32/hw_test/`) ---
+oasis32_add_midway_executable(unit_tests o32/bios/unit_tests.mw TARGET bios_unit_tests-oex)
+oasis32_add_midway_executable(unit_tests o32/lib/unit_tests.mw  TARGET lib_unit_tests-oex)
+oasis32_add_midway_executable(unit_tests o32/dos/unit_tests.mw  TARGET dos_unit_tests-oex)
+oasis32_add_midway_boot(hw_test          o32/hw_test/main.mw)
 
 # --- Direct Workspace Archive (`build/o32.opack`, skipping only `build`) ---
 file(GLOB_RECURSE _O32_SRC_FILES CONFIGURE_DEPENDS
@@ -86,9 +88,9 @@ file(GLOB_RECURSE _O32_SRC_FILES CONFIGURE_DEPENDS
     "${O32_ROOT}/bios/*"
     "${O32_ROOT}/dos/*"
     "${O32_ROOT}/helpfiles/*"
+    "${O32_ROOT}/hw_test/*"
     "${O32_ROOT}/lib/*"
     "${O32_ROOT}/midway/*"
-    "${O32_ROOT}/test_suite/*"
 )
 set(_o32_opack "${CMAKE_BINARY_DIR}/o32.opack")
 add_custom_command(

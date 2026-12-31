@@ -110,7 +110,7 @@ class TestImportDiscipline(unittest.TestCase):
 
     def test_system_code_has_no_bare_or_abs_imports(self) -> None:
         violations: list[str] = []
-        mw_files = _iter_mw_files(("o32/bios", "o32/dos", "o32/midway", "o32/test_suite"))
+        mw_files = _iter_mw_files(("o32/bios", "o32/dos", "o32/midway", "o32/hw_test"))
         self.assertGreater(len(mw_files), 0, "expected system .mw files")
         for p in mw_files:
             rel = p.relative_to(REPO_ROOT).as_posix()

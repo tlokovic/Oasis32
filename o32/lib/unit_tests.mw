@@ -1,0 +1,144 @@
+// ============================================================================
+// Oasis32 Library Tier-1 Unit Test Runner (`o32/lib/unit_tests.mw`)
+// ============================================================================
+// Strictly uses relative `./` imports (per o32/lib/ publishable-lib rule).
+// ============================================================================
+
+dos        @import "./dos/dos.mw"
+oaex       @import "./dos/oaex.mw"
+th         @import "./test_harness/test_harness.mw"
+sink       @import "./test_harness/test_sink_dos.mw"
+
+// Pure libraries
+rand       @import "./rand.mw"
+str        @import "./strings.mw"
+path       @import "./path.mw"
+font       @import "./font.mw"
+pack       @import "./pack.mw"
+draw       @import "./draw.mw"
+gapbuf     @import "./textbuf/gapbuf.mw"
+opring     @import "./textbuf/opring.mw"
+textbuf    @import "./textbuf/textbuf.mw"
+glob_match @import "./glob/glob_match.mw"
+oafs       @import "./oafs.mw"
+stk        @import "./stack.mw"
+heap       @import "./heap.mw"
+bufio      @import "./bufio.mw"
+
+// Tier-1 unit test suites
+t_rand     @import "./rand_test.mw"
+t_strings  @import "./strings_test.mw"
+t_path     @import "./path_test.mw"
+t_font     @import "./font_test.mw"
+t_pack     @import "./pack_test.mw"
+t_draw     @import "./draw_test.mw"
+t_gapbuf   @import "./textbuf/gapbuf_test.mw"
+t_opring   @import "./textbuf/opring_test.mw"
+t_tbuf     @import "./textbuf/tbuf_test.mw"
+t_glob     @import "./glob/glob_test.mw"
+t_oafs     @import "./oafs_unit_test.mw"
+t_stack    @import "./stack_test.mw"
+t_heap     @import "./heap_test.mw"
+t_bufio    @import "./bufio_test.mw"
+
+main @at ? @align 4 {
+  @fn entry() -> i32 {
+    let p: *u32 = u32_to_ptr(*u32, memmap::bss::start);
+    let end: *u32 = u32_to_ptr(*u32, memmap::bss::end);
+    while p < end {
+      *p = 0;
+      p = p + 1;
+    }
+
+    sink::test_sink_dos_init();
+    let failed: u32 = 0;
+
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_rand::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_strings::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_path::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_font::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_pack::run));
+    failed |= sink::test_sink_dos_run(t_draw::run);
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_gapbuf::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_opring::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_tbuf::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_glob::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_oafs::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_stack::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_heap::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_bufio::run));
+
+    if failed != 0 {
+      sink::test_sink_puts("=== lib unit_tests: FAILURE ===\n");
+      return 1;
+    }
+    sink::test_sink_puts("=== lib unit_tests: ALL 14 TIER-1 SUITES PASSED ===\n");
+    return 0;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place th::code
+    @place sink::code
+    @place rand::code
+    @place str::code
+    @place path::code
+    @place font::code
+    @place pack::code
+    @place draw::code
+    @place gapbuf::code
+    @place opring::code
+    @place textbuf::code
+    @place glob_match::code
+    @place oafs::extra
+    @place oafs::code
+    @place stk::code
+    @place heap::code
+    @place bufio::code
+    @place t_rand::code
+    @place t_strings::code
+    @place t_path::code
+    @place t_font::code
+    @place t_pack::code
+    @place t_draw::code
+    @place t_gapbuf::code
+    @place t_opring::code
+    @place t_tbuf::code
+    @place t_glob::code
+    @place t_oafs::code
+    @place t_stack::code
+    @place t_heap::code
+    @place t_bufio::code
+    @align 4
+  }
+  bss @align 4 {
+    @place th::bss
+    @place sink::bss
+    @place stk::bss
+    @place heap::bss
+    @place t_rand::bss
+    @place t_strings::bss
+    @place t_path::bss
+    @place t_font::bss
+    @place t_pack::bss
+    @place t_draw::bss
+    @place t_gapbuf::bss
+    @place t_opring::bss
+    @place t_tbuf::bss
+    @place t_oafs::bss
+    @place t_stack::bss
+    @place t_heap::bss
+    @place t_bufio::bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "lib unit_tests: need >= 16 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/unit_tests.oex" exe

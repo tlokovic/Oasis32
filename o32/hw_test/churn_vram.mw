@@ -1,0 +1,62 @@
+// ============================================================================
+// Oasis32 Hardware Test — Video RAM Fuzz / Stress Mode (`churn_vram.mw`)
+// ============================================================================
+// Continuously floods every byte of Public Video RAM (FRAMEBUF, FONT_RAM,
+// TEXT_BUF, TEXT_ATTR, VIDEO_CTRL, SPRITE_OAM, and SPRITE_PAT) with
+// pseudorandom 32-bit words from Marsaglia's xorshift32 PRNG, stress-testing
+// Core 1 Video Coprocessor resilience to arbitrary/malformed VRAM contents.
+//
+// Polls the keyboard between passes and returns cleanly on ESC.
+// Strictly uses public BIOS ABI.
+// ============================================================================
+
+bios @import "^/lib/bios/bios.mw"
+dev  @import "^/lib/bios/devices.mw"
+key  @import "^/lib/bios/keycodes.mw"
+
+code @at ? @align 4 {
+  // Single tight register-resident xorshift32 pass over all of Public VRAM.
+  // Returns the updated PRNG seed in a0.
+  @asm_fn _churn_pass(seed: u32) -> u32 {
+    mv      t2, a0
+    li      t0, bios::memmap::vram::start
+    li      t3, bios::memmap::vram::end
+  Lfill_word:
+    // Marsaglia xorshift32: x ^= x << 13; x ^= x >> 17; x ^= x << 5
+    slli    t1, t2, 13
+    xor     t2, t2, t1
+    srli    t1, t2, 17
+    xor     t2, t2, t1
+    slli    t1, t2, 5
+    xor     t2, t2, t1
+
+    sw      t2, 0(t0)
+    addi    t0, t0, 4
+    bltu    t0, t3, Lfill_word
+    mv      a0, t2
+    ret
+  }
+
+  @fn churn_vram_run() {
+    bios::keyboard_flush();
+    let seed: u32 = bios::time_us() | 1;
+    loop {
+      seed = _churn_pass(seed);
+      loop {
+        let kev: i32 = bios::keyboard_try_read();
+        if kev < 0 {
+          break;
+        }
+        let ukev: u32 = bitcast(u32, kev);
+        if (ukev & dev::KEY_EVENT_DOWN_BIT) != 0 &&
+           (ukev & dev::KEY_EVENT_CODE_MASK) == key::KEY_ESC {
+          return;
+        }
+      }
+      let rx: i32 = bios::serial_try_read();
+      if rx == 0x1B {
+        return;
+      }
+    }
+  }
+}

@@ -5,7 +5,7 @@
 # =============================================================================
 
 # --- Demo Boot Images (`ws/boot_images/<demo>/main.mw`) ---
-foreach(_demo IN ITEMS churn_vram drawrand hardware_demo hello_world paint video_disable)
+foreach(_demo IN ITEMS drawrand hello_world paint video_disable)
     oasis32_add_midway_boot(${_demo} "ws/boot_images/${_demo}/main.mw")
 endforeach()
 

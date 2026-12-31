@@ -1,0 +1,56 @@
+// ============================================================================
+// Oasis32 BIOS Tier-1 Unit Test Runner (`o32/bios/unit_tests.mw`)
+// ============================================================================
+
+dos      @import "^/lib/dos/dos.mw"
+oaex     @import "^/lib/dos/oaex.mw"
+th       @import "^/lib/test_harness/test_harness.mw"
+sink     @import "^/lib/test_harness/test_sink_dos.mw"
+
+sd_csd   @import "./private/sd_csd.mw"
+t_sd_csd @import "./private/sd_csd_test.mw"
+
+main @at ? @align 4 {
+  @fn entry() -> i32 {
+    let p: *u32 = u32_to_ptr(*u32, memmap::bss::start);
+    let end: *u32 = u32_to_ptr(*u32, memmap::bss::end);
+    while p < end {
+      *p = 0;
+      p = p + 1;
+    }
+
+    sink::test_sink_dos_init();
+    let failed: u32 = sink::test_sink_dos_run(t_sd_csd::run);
+    if failed != 0 {
+      sink::test_sink_puts("=== bios unit_tests: FAILURE ===\n");
+      return 1;
+    }
+    sink::test_sink_puts("=== bios unit_tests: ALL 1 TIER-1 SUITE PASSED ===\n");
+    return 0;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place th::code
+    @place sink::code
+    @place sd_csd::code
+    @place t_sd_csd::code
+    @align 4
+  }
+  bss @align 4 {
+    @place th::bss
+    @place sink::bss
+    @place t_sd_csd::bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "bios unit_tests: need >= 16 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/unit_tests.oex" exe

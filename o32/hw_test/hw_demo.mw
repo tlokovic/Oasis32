@@ -15,10 +15,9 @@
 // Coexists with `hardware_demo.S`.
 // ============================================================================
 
-bios @import "bios/bios.mw"
-dev  @import "bios/devices.mw"
-key  @import "bios/keycodes.mw"
-oa32 @import "bios/oa32.mw"
+bios @import "^/lib/bios/bios.mw"
+dev  @import "^/lib/bios/devices.mw"
+key  @import "^/lib/bios/keycodes.mw"
 
 @const DEMO_LED_INTERVAL_US     = 1000000
 @const DEMO_PIEZO_PERIOD_US     = 10000000      // 100 ms @ 1 kHz every 10 s
@@ -48,31 +47,22 @@ oa32 @import "bios/oa32.mw"
 @const DEMO_SD_INTERVAL_US      = 1000000       // 1 s SD test cadence
 @const DEMO_SD_LBA_BASE         = 1024          // Rotating test ring
 @const DEMO_SD_LBA_COUNT        = 16
-@const DEMO_MAGIC_LBA0_OFF      = 0x24          // BOOT_HEADER_SIZE (32) + 4
-@const DEMO_MAGIC_LEN           = 12            // "OA32HWDEMO01"
 
 @struct SdState {
-  present:  u32,
-  ready:    u32,
-  writable: u32,
-  next_us:  u32,
-  lba:      u32,
-  iter:     u32,
-  wr_buf:   [u8; dev::DISK_SECTOR_SIZE],
-  rd_buf:   [u8; dev::DISK_SECTOR_SIZE],
+  present:      u32,
+  ready:        u32,
+  writable:     u32,
+  next_us:      u32,
+  lba:          u32,
+  iter:         u32,
+  sig_ptr:      *u8,
+  sig_len:      u32,
+  sig_lba0_off: u32,
+  wr_buf:       [u8; dev::DISK_SECTOR_SIZE],
+  rd_buf:       [u8; dev::DISK_SECTOR_SIZE],
 }
 
-main @at ? @align 4 {
-  // ------------------------------------------------------------------------
-  // Entry Point + Fixed-Offset Self-Identification Signature
-  //   Uncompressed 4-byte `j` at offset +0x00 puts `demo_disk_magic` at
-  //   exact offset +0x04 in User SRAM (= offset 0x24 in LBA 0).
-  // ------------------------------------------------------------------------
-  _start:
-    j       hardware_demo_main
-  demo_disk_magic:
-    @text   "OA32HWDEMO01"
-
+code @at ? @align 4 {
   // ------------------------------------------------------------------------
   // Serial Console Formatting Helpers
   // ------------------------------------------------------------------------
@@ -328,7 +318,7 @@ main @at ? @align 4 {
     let mods: u32 = (ev >> dev::KEY_EVENT_MOD_SHIFT) & 0xFF;
 
     if code == key::KEY_ESC {
-      bios::sys_reboot();
+      return;
     } else if code == key::KEY_ENTER || code == key::KEY_KP_ENTER {
       bios::text_putc('\n');
     } else if code == key::KEY_BACKSPACE {
@@ -463,20 +453,19 @@ main @at ? @align 4 {
         demo_puts("\r\n");
       }
 
-      // Probe LBA 0 for our embedded "OA32HWDEMO01" signature at +0x24
+      // Probe LBA 0 for caller-provided self-boot signature
       sd.writable = 0;
-      if bios::disk_read(0, &sd.rd_buf[0]) >= 0 {
-        let magic: *u8 = bitcast(*u8, demo_disk_magic);
+      if sd.sig_ptr != null && sd.sig_len > 0 && bios::disk_read(0, &sd.rd_buf[0]) >= 0 {
         let matched: bool = true;
-        for let i: u32 = 0; i < DEMO_MAGIC_LEN; i += 1 {
-          if sd.rd_buf[DEMO_MAGIC_LBA0_OFF + i] != magic[i] {
+        for let i: u32 = 0; i < sd.sig_len; i += 1 {
+          if sd.rd_buf[sd.sig_lba0_off + i] != sd.sig_ptr[i] {
             matched = false;
             break;
           }
         }
         if matched {
           sd.writable = 1;
-          demo_puts("[SD] Mode: READ/WRITE (hardware_demo disk detected)\r\n");
+          demo_puts("[SD] Mode: READ/WRITE (hw_test disk detected)\r\n");
           return;
         }
       }
@@ -550,9 +539,10 @@ main @at ? @align 4 {
   }
 
   // ------------------------------------------------------------------------
-  // Main Cooperative Demo Loop
+  // Main Cooperative Demo Loop (returns cleanly on ESC)
   // ------------------------------------------------------------------------
-  @fn hardware_demo_main() {
+  @fn run_hardware_demo(sig_ptr: *u8, sig_len: u32, sig_lba0_off: u32) {
+    bios::keyboard_flush();
     // 1. Print startup splash with live BIOS_SYS_VERSION (vMAJ.MIN.PAT)
     demo_puts("\r\n========================================\r\n  Oasis32 System ROM (BIOS) v");
     let ver: u32 = bios::sys_version();
@@ -561,7 +551,7 @@ main @at ? @align 4 {
     demo_print_u8_dec((ver >> 8) & 0xFF);
     demo_putc('.');
     demo_print_u8_dec(ver & 0xFF);
-    demo_puts("\r\n  Hardware Demo (Serial + TIMER0 + LEDs + Piezo + DVI/Text/16 Sprites + KBD/Mouse + SD)\r\n========================================\r\nReady. LEDs 1/s, DVI/Sprites, KBD/Mouse, SD 1/s -> serial; type to echo:\r\n");
+    demo_puts("\r\n  Hardware Demo (ESC to return to menu)\r\n========================================\r\nReady. LEDs 1/s, DVI/Sprites, KBD/Mouse, SD 1/s -> serial; type to echo:\r\n");
 
     // 2. Draw static 1 px border + 20x15 grid and initial 32x32 XOR box
     demo_fb_draw_grid_and_border();
@@ -628,13 +618,20 @@ main @at ? @align 4 {
     sd.writable = 0;
     sd.lba = DEMO_SD_LBA_BASE;
     sd.iter = 0;
+    sd.sig_ptr = sig_ptr;
+    sd.sig_len = sig_len;
+    sd.sig_lba0_off = sig_lba0_off;
     sd.next_us = now + DEMO_SD_INTERVAL_US;
 
     // 5. Main cooperative loop
     loop {
-      // 5a. Non-blocking serial echo
+      // 5a. Non-blocking serial echo (ESC = 0x1B returns to menu)
       let rx: i32 = bios::serial_try_read();
       if rx >= 0 {
+        if rx == 0x1B {
+          bios::audio_tone(dev::AUDIO_FREQ_OFF);
+          return;
+        }
         let b: u32 = bitcast(u32, rx);
         demo_puts("Serial character received: dec=");
         demo_print_u8_dec(b);
@@ -653,6 +650,11 @@ main @at ? @align 4 {
         }
         let ukev: u32 = bitcast(u32, kev);
         demo_log_kbd_event(ukev);
+        if (ukev & dev::KEY_EVENT_DOWN_BIT) != 0 &&
+           (ukev & dev::KEY_EVENT_CODE_MASK) == key::KEY_ESC {
+          bios::audio_tone(dev::AUDIO_FREQ_OFF);
+          return;
+        }
         demo_handle_kbd_text(ukev);
       }
 
@@ -823,20 +825,3 @@ main @at ? @align 4 {
     @bits ".#####......####"
     @bits ".#####.......###"
 }
-
-memmap @at bios::memmap::user_ram::start..bios::memmap::user_ram::end {
-  app {
-    @place main
-    @place bios::syscalls
-    @align 4
-  }
-  stack @at ..bios::memmap::user_ram::end {}
-}
-@assert (main::demo_disk_magic - memmap::app::start) == 4, "OA32HWDEMO01 magic must sit at payload +0x04 (LBA 0 + 0x24)"
-@assert memmap::stack::size >= 8 * 1024, "Need >= 8 KB stack"
-
-boot @at 0 {
-  @inst oa32::boot_file(memmap::app, main::_start)
-}
-
-@output "%/hardware_demo.obt" boot

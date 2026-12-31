@@ -1,0 +1,261 @@
+// ============================================================================
+// Oasis32 Unified Hardware Test & Diagnostic Boot Image (`o32/hw_test/main.mw`)
+// ============================================================================
+// Merges the bare-metal BIOS/SD test suite, interactive hardware demo, and
+// VRAM stress test into a single bootable `.obt` image:
+//   1. Runs foundational Tier-1 smoke tests (`sd_csd`, `strings`, `path`,
+//      `oafs_unit`, `dos_util`) plus LBA-0 safety-gated destructive Tier-2/3
+//      SD & DOS integration tests (`oafs_sd_test`, `glob_sd_test`,
+//      `dos_tools_test`).
+//   2. On pass, displays an interactive menu:
+//        1. Re-run automated tests
+//        2. Run interactive hardware demo     (ESC returns to menu)
+//        3. Run churn vram [PHOTOSENSITIVITY WARNING] (ESC returns to menu)
+//
+// LEDs: Blue = running tests, Green = passed / menu, Red = test failure.
+// ============================================================================
+
+bios           @import "^/lib/bios/bios.mw"
+dev            @import "^/lib/bios/devices.mw"
+key            @import "^/lib/bios/keycodes.mw"
+oa32           @import "^/lib/bios/oa32.mw"
+th             @import "^/lib/test_harness/test_harness.mw"
+sink           @import "^/lib/test_harness/test_sink_bios.mw"
+
+// Foundational Tier-1 smoke modules & suites
+sd_csd         @import "^/bios/private/sd_csd.mw"
+sd_csd_test    @import "^/bios/private/sd_csd_test.mw"
+strings        @import "^/lib/strings.mw"
+strings_test   @import "^/lib/strings_test.mw"
+path           @import "^/lib/path.mw"
+path_test      @import "^/lib/path_test.mw"
+oafs           @import "^/lib/oafs.mw"
+oafs_ut        @import "^/lib/oafs_unit_test.mw"
+dos_util       @import "^/lib/dos/dos_util.mw"
+dos_util_ut    @import "^/lib/dos/dos_util_test.mw"
+
+// Destructive Tier-2/3 SD & DOS integration suites (LBA-0 safety-gated)
+glob_match     @import "^/lib/glob/glob_match.mw"
+glob_walk      @import "^/lib/glob/glob_walk.mw"
+oafs_sd_test   @import "^/lib/oafs_sd_test.mw"
+glob_sd_test   @import "^/lib/glob/glob_sd_test.mw"
+dos_tools_b    @import "^/dos/tools/dos_tools_basic.mw"
+dos_tools_m    @import "^/dos/tools/dos_tools_mut.mw"
+dos_tools_test @import "^/dos/tools/dos_tools_test.mw"
+
+// Interactive hardware diagnostic modes
+hw_demo        @import "./hw_demo.mw"
+churn          @import "./churn_vram.mw"
+
+@const HW_TEST_SIG_LEN: u32 = 16
+
+main @at ? @align 4 {
+  // Entry stub + fixed-offset LBA-0 self-boot signature at payload +0x04
+  // (= LBA 0 + 0x24 = BOOT_HEADER_SIZE + 4).
+  entry:
+    j       hw_test_start
+    @align 4
+  hw_test_sig:
+    @text   "OASIS_TEST_V1SIG"
+
+  @fn _zero_bss() {
+    let p: *u32 = u32_to_ptr(*u32, ram_bss::start);
+    let end: *u32 = u32_to_ptr(*u32, ram_bss::end);
+    while p < end {
+      *p = 0;
+      p = p + 1;
+    }
+  }
+
+  @fn _reset_video() {
+    bios::audio_tone(dev::AUDIO_FREQ_OFF);
+    bios::text_set_cursor_state(0, 0);
+
+    // Clear VIDEO_CTRL flags (re-enables all default layers, clears LATCH_OAM)
+    bios::memmap::vram::ctrl.flags = 0;
+
+    // Zero entire Public VRAM (FRAMEBUF, FONT_RAM, TEXT_BUF, TEXT_ATTR, CTRL, OAM, PAT)
+    let vp: *u32 = u32_to_ptr(*u32, bios::memmap::vram::start);
+    let vend: *u32 = u32_to_ptr(*u32, bios::memmap::vram::end);
+    while vp < vend {
+      *vp = 0;
+      vp = vp + 1;
+    }
+
+    // Reload default CP437 8x8 font and reset text cursor/console
+    bios::video_reset_font();
+    bios::text_clear();
+    bios::keyboard_flush();
+  }
+
+  @fn _verify_self_boot_image() -> bool {
+    let lba0: *u8 = bitcast(*u8, ram_bss::lba0_sector);
+    let rc: i32 = bios::disk_read(0, lba0);
+    if rc < 0 {
+      th::test_fail("Tier 2 (disk/OAFS): LBA 0 read", bitcast(u32, rc), bitcast(u32, bios::ERR_OK));
+      return false;
+    }
+    let magic: u32 = *(bitcast(*u32, lba0));
+    if magic != oa32::BOOT_HEADER_MAGIC {
+      th::test_skip("Tier 2 (disk/OAFS): LBA 0 is not hw_test boot image");
+      return false;
+    }
+    let sig_off: u32 = oa32::BOOT_HEADER_SIZE + 4;
+    let sig: *u8 = bitcast(*u8, hw_test_sig);
+    for let i: u32 = 0; i < HW_TEST_SIG_LEN; i += 1 {
+      if lba0[sig_off + i] != sig[i] {
+        th::test_skip("Tier 2 (disk/OAFS): LBA 0 is not hw_test boot image");
+        return false;
+      }
+    }
+    th::test_pass("Tier 2 gate: Self-boot LBA 0 signature verified");
+    return true;
+  }
+
+  @fn _call_suite(fn_ptr: *void) {
+    let cb: fn() = bitcast(fn(), fn_ptr);
+    cb();
+  }
+
+  @fn _run_automated_tests() {
+    _zero_bss();
+    _reset_video();
+
+    th::test_init_sink(
+      bitcast(*void, sink::puts),
+      bitcast(*void, sink::set_led),
+      bitcast(*void, sink::fail_exit),
+    );
+    th::test_set_led(dev::LED_BIT_BLUE);
+    th::test_puts("=== Oasis32 Hardware Test Suite ===\n");
+
+    // Foundational Tier-1 smoke tests
+    _call_suite(sd_csd_test::run);
+    strings_test::run();
+    path_test::run();
+    oafs_ut::run();
+    dos_util_ut::run();
+
+    // Destructive Tier-2/3 SD & DOS integration tests (LBA-0 safety-gated)
+    let rc: i32 = bios::disk_init();
+    if rc < 0 {
+      if rc == bios::ERR_NO_DEVICE {
+        th::test_skip("Tier 2 (disk/OAFS): no disk detected");
+      } else {
+        th::test_fail("Tier 2 (disk/OAFS): BIOS_DISK_INIT", bitcast(u32, rc), bitcast(u32, bios::ERR_OK));
+      }
+    } else if _verify_self_boot_image() {
+      oafs_sd_test::run();
+      glob_sd_test::run();
+      dos_tools_test::run();
+    }
+
+    th::test_set_led(dev::LED_BIT_GREEN);
+  }
+
+  @fn _print_menu() {
+    th::test_puts("\nAutomated tests passed.\n");
+    th::test_puts("1. Re-run automated tests\n");
+    th::test_puts("2. Run interactive hardware demo\n");
+    th::test_puts("3. Run churn vram [PHOTOSENSITIVITY WARNING]\n");
+    th::test_puts("> ");
+  }
+
+  // Wait for '1', '2', or '3' from either USB keyboard or serial console.
+  @fn _read_menu_choice() -> u32 {
+    loop {
+      let kev: i32 = bios::keyboard_try_read();
+      if kev >= 0 {
+        let ukev: u32 = bitcast(u32, kev);
+        if (ukev & dev::KEY_EVENT_DOWN_BIT) != 0 {
+          let code: u32 = ukev & dev::KEY_EVENT_CODE_MASK;
+          if code == key::KEY_1 { return 1; }
+          if code == key::KEY_2 { return 2; }
+          if code == key::KEY_3 { return 3; }
+        }
+      }
+      let rx: i32 = bios::serial_try_read();
+      if rx == '1' { return 1; }
+      if rx == '2' { return 2; }
+      if rx == '3' { return 3; }
+    }
+  }
+
+  @fn hw_test_start() {
+    _run_automated_tests();
+    _print_menu();
+
+    loop {
+      let choice: u32 = _read_menu_choice();
+      if choice == 1 {
+        _run_automated_tests();
+        _print_menu();
+      } else if choice == 2 {
+        hw_demo::code::run_hardware_demo(
+          bitcast(*u8, hw_test_sig),
+          HW_TEST_SIG_LEN,
+          oa32::BOOT_HEADER_SIZE + 4,
+        );
+        _reset_video();
+        th::test_set_led(dev::LED_BIT_GREEN);
+        _print_menu();
+      } else if choice == 3 {
+        churn::code::churn_vram_run();
+        _reset_video();
+        th::test_set_led(dev::LED_BIT_GREEN);
+        _print_menu();
+      }
+    }
+  }
+}
+
+app @at bios::memmap::user_ram::start {
+  @place main
+  @place bios::syscalls
+  @place th::code
+  @place sink::code
+  @place sd_csd::code
+  @place sd_csd_test::code
+  @place strings::code
+  @place strings_test::code
+  @place path::code
+  @place path_test::code
+  @place oafs::code
+  @place oafs::extra
+  @place oafs_ut::code
+  @place dos_util::core
+  @place dos_util::code
+  @place dos_util_ut::code
+  @place glob_match::code
+  @place glob_walk::code
+  @place oafs_sd_test::code
+  @place glob_sd_test::code
+  @place dos_tools_b::code
+  @place dos_tools_m::code
+  @place dos_tools_test::code
+  @place hw_demo::code
+  @place churn::code
+  @align 4
+}
+@assert (main::hw_test_sig - app::start) == 4, "hw_test_sig must sit at payload +0x04 (LBA 0 + 0x24)"
+
+ram_bss @at app::end..bios::memmap::user_ram::end {
+  @align 4
+  lba0_sector: @fill dev::DISK_SECTOR_SIZE, 0
+  @place th::bss
+  @place sd_csd_test::bss
+  @place strings_test::bss
+  @place path_test::bss
+  @place oafs_ut::bss
+  @place dos_util_ut::bss
+  @place oafs_sd_test::bss
+  @place glob_sd_test::bss
+  @place dos_tools_test::bss
+  @align 4
+}
+
+boot @at 0 {
+  @inst oa32::boot_file(app, main::entry)
+}
+
+@output "%/hw_test.obt" boot

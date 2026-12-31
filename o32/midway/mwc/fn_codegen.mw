@@ -101,6 +101,7 @@ fparse @import "./fn_parser.mw"
 
   strs:           [StrPoolEntry; MAX_STR_POOL],
   str_count:      u32,
+  str_seq:        u32,
   str_bytes:      [u8; STR_BYTES_CAP],
   str_bytes_used: u32,
   statics:        [StaticPoolEntry; MAX_STATIC_POOL],
@@ -526,7 +527,25 @@ code @at ? @align 4 {
       i += 1;
     }
     if cg.str_count >= MAX_STR_POOL || cg.str_bytes_used + len + 1 > STR_BYTES_CAP {
-      return 0;
+      // Spill overflow string inline around a jump so `@fn` bodies have no
+      // hard cap on string literal count or total bytes.
+      cg.str_seq += 1;
+      let id: u32 = cg.str_seq;
+      let skip: u32 = _new_lbl(cg);
+      bufio::puts(cg.w, "  j ");
+      _em_lbl(cg.w, skip);
+      bufio::puts(cg.w, "\n  __str_");
+      _em_dec(cg.w, id);
+      bufio::puts(cg.w, ":\n  @text ");
+      pout::plus_emit_escaped_str(cg.w, data, len);
+      bufio::puts(cg.w, "\n  @u8 0\n");
+      if cg.pc.norvc_depth != 0 {
+        bufio::puts(cg.w, "  @align 4\n");
+      } else {
+        bufio::puts(cg.w, "  @align 2\n");
+      }
+      _em_def_lbl(cg, skip);
+      return id;
     }
     let dst: *u8 = &cg.str_bytes[cg.str_bytes_used];
     let k: u32 = 0;
@@ -536,7 +555,8 @@ code @at ? @align 4 {
     }
     dst[len] = 0;
     cg.str_bytes_used += len + 1;
-    let id: u32 = cg.str_count + 1;
+    cg.str_seq += 1;
+    let id: u32 = cg.str_seq;
     cg.strs[cg.str_count].data = dst;
     cg.strs[cg.str_count].len = len;
     cg.strs[cg.str_count].id = id;

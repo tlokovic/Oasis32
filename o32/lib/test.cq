@@ -1,0 +1,3 @@
+# Build and run Oasis32 library Tier-1 unit tests (host + Oasis32 DOS)
+mwc ./unit_tests.mw
+%/unit_tests.oex
