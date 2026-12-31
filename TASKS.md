@@ -24,16 +24,15 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
-- [ ] **Steady-state native build-all `DosSim` gate (all `o32/` & `ws/` `@output` targets):**
-  - *Motivation:* CMake and `run_all_tests.py` run Python `mwc.py`, while `run_self_host.py` only compiles 5 hand-picked targets using Stage 1 (`mwc.py`-built) `mwc1.oex`. That leaves ~28 `@output` targets (including `unit_tests`, `test_suite`, `mwtest`, all 6 demo `boot_images`, and all of `ws/itty/`) untested against native `mwc.oex`/`mwa.oex` limits, `@assert` size ceilings, and codegen parity — causing regressions or cap overflows to surface only on real hardware.
-  - Extend `host/midway/tools/run_self_host.py` (or add a dedicated parallel `DosSim` build-all driver) to:
-    1. Run Stage 1 -> Stage 2 -> Stage 3 self-hosting first and assert `mwa2 == mwa3` and `mwc2 == mwc3` bit-for-bit.
-    2. Auto-discover every `.mw` file containing a top-level `@output` under `o32/` and `ws/` (zero hand-maintained target list to drift out of sync), handling ordered precursors where needed (e.g., `ws/itty/ittytest/test_imod.mw` before `ws/itty/ittytest/ittytest.mw`).
-    3. Compile all discovered targets in parallel (`ProcessPoolExecutor`) using the **steady-state** `mwc2`/`mwa2` inside a realistic SD layout (`/dos/{bin,lib}` + `/o32/ROOT` + `/ws/ROOT`, with `ws/` omitting `lib/` so bare imports hit `/dos/lib/`).
-    4. Validate every output artifact (OAEX/OA32 magic, payload size, CRC-32; IMOD header; non-empty `.bin`) and print a concise pass/fail summary table with sizes and any error/limit diagnostics.
-  - Run this gate immediately to establish the exact pass/fail baseline across all ~48 targets, informing the `mwc`/`mwa` capacity work below and preventing "pushing the bubble around" when tuning compiler limits or code size.
-- [ ] **Raise `mwc.oex` & `mwa.oex` symbol/scope/arena capacities for large multi-module targets (`unit_tests`, `test_suite`, `ittyc`, `ittytest`):**
-  - *Observed on hardware:* Both `ws/itty/test.cq` (`mwc ^/itty/ittytest/ittytest.mw`: `sc=120 sy=1152 us=66 it=1338 ar=171944`) and `o32/test.cq` (`mwc ^/test_suite/unit_tests.mw`: `sc=176 sy=1152 us=31 it=1426 ar=171382`) hit `mwc.oex`'s current `max_syms = 1152` cap (and `unit_tests`/`test_suite` also exceed `max_scopes = 192`).
+- [x] **Steady-state native build-all `DosSim` gate (all `o32/` & `ws/` `@output` targets):**
+  - Extended `host/midway/tools/run_self_host.py` in-place (standalone for now): runs Stage 1 -> Stage 2 -> Stage 3 self-hosting first (`mwa2 == mwa3`, `mwc2 == mwc3`), auto-discovers all 48 `@output` targets under `o32/` & `ws/` with automatic `%`-`@incbin` precursor wave ordering (`test_imod.imod` before `ittytest.oex`), compiles them in parallel (`ProcessPoolExecutor`) using steady-state `mwc2`/`mwa2` in a realistic SD layout (`/dos/{bin,lib}` + `/o32/ROOT` or `/ws/ROOT`), validates OAEX/OA32/IMOD/`.bin` artifacts, and prints informational host `build/` size/SHA parity.
+  - *Baseline (62.8s total; 21.0s parallel sweep):* Stage 1->2->3 PASS (`mwa2==mwa3` 124,172 B; `mwc2==mwc3` 167,036 B); **41/48 targets PASS**, **7/48 FAIL** — all 7 are `mwc: limit exceeded`: `o32/midway/mwtest/mwtest.oex` (`tf=400`), `o32/test_suite/test_suite.obt` (`sc=192`), `o32/test_suite/unit_tests.oex` (`sy=1152`), `ws/itty/bindings/file.imod` (`sy=1152`), `ws/itty/ittyc/ittyc.oex` (`sy=1152`), `ws/itty/ittytest/ittytest.oex` (`sy=1152`), `ws/itty/vm_stub/itty_vm_stub.oex` (`sy=1152`).
+- [ ] **Raise `mwc.oex` & `mwa.oex` symbol/scope/arena capacities for large multi-module targets (`mwtest`, `unit_tests`, `test_suite`, `ittyc`, `ittytest`, `file.imod`, `itty_vm_stub`):**
+  - *Observed via `run_self_host.py` steady-state gate (7/48 failing):*
+    - `o32/midway/mwtest/mwtest.oex`: `sc=115 sy=1062 us=19 pn=2 ty=116 tf=400 tp=37 it=1562 ar=170413` (hits `max_tfields = 400`).
+    - `o32/test_suite/test_suite.obt`: `sc=192 sy=1001 us=32 pn=12 ty=31 tf=0 tp=0 it=1164 ar=168474` (hits `max_scopes = 192`).
+    - `o32/test_suite/unit_tests.oex`: `sc=176 sy=1152 us=31 pn=14 ty=49 tf=0 tp=0 it=1426 ar=171382` (hits `max_syms = 1152`).
+    - `ws/itty/bindings/file.imod` (`sc=95 sy=1152`), `ws/itty/ittyc/ittyc.oex` (`sc=100 sy=1152`), `ws/itty/vm_stub/itty_vm_stub.oex` (`sc=103 sy=1152`), `ws/itty/ittytest/ittytest.oex` (`sc=120 sy=1152`) — all hit `max_syms = 1152`.
   - *Measured unique declared counts (host `PlusCompiler`):*
     - `o32/midway/mwc/main.mw`: 21 mods, 1,061 syms (baseline; currently fits).
     - `ws/itty/ittyc/main.mw`: 19 mods, 1,583 syms (764 const, 598 labels, 64 asm_fn, 62 fn).
