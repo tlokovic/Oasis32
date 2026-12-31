@@ -22,7 +22,10 @@ Exited with non-zero error status 1
 Usage: rm [-r] <path ...>
 Exited with non-zero error status 1
 > mkdir
-Usage: mkdir <path>
+Usage: mkdir [-p] <path>
+Exited with non-zero error status 1
+> mkdir -p
+Usage: mkdir [-p] <path>
 Exited with non-zero error status 1
 > rmdir
 Usage: rmdir <path>
@@ -48,8 +51,8 @@ Exited with non-zero error status 1
 > mv -r d1 d2
 Usage: mv <src ...> <dst>
 Exited with non-zero error status 1
-> mkdir -p d3
-Usage: mkdir <path>
+> mkdir -z d3
+Usage: mkdir [-p] <path>
 Exited with non-zero error status 1
 > rmdir -p d1
 Usage: rmdir <path>
@@ -122,6 +125,18 @@ Exited with non-zero error status 1
 
 # Exists / not-empty / self-copy / subtree-cycle / root guards
 > mkdir d1
+Already exists.
+Exited with non-zero error status 1
+> mkdir -p d1
+> mkdir -p /
+> mkdir -p p1/p2
+> mkdir -p p1/p2
+> rmdir p1/p2
+> rmdir p1
+> mkdir -p f1.txt
+Already exists.
+Exited with non-zero error status 1
+> mkdir -p f1.txt/sub
 Already exists.
 Exited with non-zero error status 1
 > rmdir d1

@@ -239,8 +239,7 @@ app @at bios::memmap::user_ram::start {
 }
 @assert (main::hw_test_sig - app::start) == 4, "hw_test_sig must sit at payload +0x04 (LBA 0 + 0x24)"
 
-ram_bss @at app::end..bios::memmap::user_ram::end {
-  @align 4
+ram_bss @at app::end @align 4 {
   lba0_sector: @fill dev::DISK_SECTOR_SIZE, 0
   @place th::bss
   @place sd_csd_test::bss
@@ -253,6 +252,7 @@ ram_bss @at app::end..bios::memmap::user_ram::end {
   @place dos_tools_test::bss
   @align 4
 }
+@assert ram_bss::end <= bios::memmap::user_ram::end - 32 * 1024, "hw_test: need >= 32 KB stack"
 
 boot @at 0 {
   @inst oa32::boot_file(app, main::entry)
