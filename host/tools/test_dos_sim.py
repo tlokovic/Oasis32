@@ -242,6 +242,30 @@ exe @at 0 {
         self.assertEqual(r4.exit_code, 0, r4.stdout)
         self.assertEqual((disk.read_file("/tmp/error") or b"").decode("ascii"), err3)
 
+    def test_mkdir_p_option(self) -> None:
+        mkdir_oex = _compile_tool_if_needed("o32/dos/tools/mkdir/main.mw", "o32/build/dos/tools/mkdir/mkdir.oex")
+        disk = VirtualOafsDisk()
+        disk.format_user_volume(
+            dirs=["/existing"],
+            files={"/file.txt": b"hi\n"},
+        )
+        sim = DosSim(disk, host_bins={"mkdir": mkdir_oex})
+
+        # Without -p: existing dir fails, missing parent fails
+        self.assertNotEqual(sim.run_command("mkdir /existing").exit_code, 0)
+        self.assertNotEqual(sim.run_command("mkdir /a/b/c").exit_code, 0)
+
+        # With -p: creates nested dirs and tolerates existing dirs (including /)
+        self.assertEqual(sim.run_command("mkdir -p /existing").exit_code, 0)
+        self.assertEqual(sim.run_command("mkdir -p /").exit_code, 0)
+        self.assertEqual(sim.run_command("mkdir -p /a/b/c").exit_code, 0)
+        self.assertIsNotNone(disk.list_dir("/a/b/c"))
+        self.assertEqual(sim.run_command("mkdir -p /a/b/c").exit_code, 0)
+
+        # With -p: fails when target or intermediate component is a regular file
+        self.assertNotEqual(sim.run_command("mkdir -p /file.txt").exit_code, 0)
+        self.assertNotEqual(sim.run_command("mkdir -p /file.txt/sub").exit_code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

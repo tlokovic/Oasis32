@@ -625,7 +625,10 @@ code @at ? @align 4 {
   // Public: dos_tool_mkdir(disk, cwd, argc, argv, ops) -> exit_code (0 or 1)
   //
   // Usage:
-  //   mkdir <path>
+  //   mkdir [-p] <path>
+  //
+  // With `-p`, creates any missing parent directories and succeeds if the
+  // target directory already exists (fails if any component exists as a file).
   // ========================================================================
   @fn dos_tool_mkdir(
     disk: *oafs::OafsDisk,
@@ -636,13 +639,25 @@ code @at ? @align 4 {
   ) -> i32 {
     let puts_fn: dos_util::PutsFn = ops.puts;
 
-    if argc != 2 {
-      puts_fn("Usage: mkdir <path>\n");
-      return 1;
-    }
-    let arg1: *u8 = argv[1];
-    if arg1[0] == '-' {
-      puts_fn("Usage: mkdir <path>\n");
+    let parents: bool = false;
+    let path_arg: *u8 = null;
+
+    if argc == 2 {
+      let arg1: *u8 = argv[1];
+      if arg1[0] == '-' {
+        puts_fn("Usage: mkdir [-p] <path>\n");
+        return 1;
+      }
+      path_arg = arg1;
+    } else if argc == 3 {
+      if str::str_eq(argv[1], "-p") == 0 || argv[2][0] == '-' {
+        puts_fn("Usage: mkdir [-p] <path>\n");
+        return 1;
+      }
+      parents = true;
+      path_arg = argv[2];
+    } else {
+      puts_fn("Usage: mkdir [-p] <path>\n");
       return 1;
     }
 
@@ -650,10 +665,64 @@ code @at ? @align 4 {
     let path_buf: [u8; path::PATH_BUF_SIZE];
     let name_buf: [u8; path::PATH_COMPONENT_BUF_SIZE];
 
-    let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, arg1, &path_buf[0], path::PATH_BUF_SIZE);
+    let rc: i32 = dos_util::dos_util_resolve_path(disk, cwd, path_arg, &path_buf[0], path::PATH_BUF_SIZE);
     if rc < 0 {
       dos_util::dos_util_print_err(rc, puts_fn);
       return 1;
+    }
+
+    if parents {
+      rc = oafs::oafs_file_open_root(disk, &dir_ctx);
+      if rc < 0 {
+        dos_util::dos_util_print_err(rc, puts_fn);
+        return 1;
+      }
+      // `mkdir -p /` succeeds immediately (root always exists)
+      if path_buf[0] == path::PATH_SEP && path_buf[1] == 0 {
+        return 0;
+      }
+      let cursor: *u8 = &path_buf[0];
+      let next_dir: oafs::OafsFile;
+      let info: oafs::OafsInfo;
+      loop {
+        let next: *u8 = null;
+        rc = path::path_next_component(cursor, &name_buf[0], path::PATH_COMPONENT_BUF_SIZE, &next, null);
+        if rc == bios::ERR_EMPTY {
+          return 0;
+        }
+        if rc < 0 {
+          dos_util::dos_util_print_err(rc, puts_fn);
+          return 1;
+        }
+        rc = oafs::oafs_dir_open(&dir_ctx, &next_dir, &name_buf[0], &info);
+        if rc == oafs::OAFS_ERR_NOT_FOUND {
+          rc = oafs::oafs_dir_create(
+            &dir_ctx,
+            &next_dir,
+            &name_buf[0],
+            oafs::OAFS_FLAG_DIR,
+            oafs::OAFS_TYPE_NONE
+          );
+          if rc < 0 {
+            dos_util::dos_util_print_err(rc, puts_fn);
+            return 1;
+          }
+        } else if rc < 0 {
+          dos_util::dos_util_print_err(rc, puts_fn);
+          return 1;
+        } else if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+          dos_util::dos_util_print_err(oafs::OAFS_ERR_EXISTS, puts_fn);
+          return 1;
+        }
+        if next == null {
+          return 0;
+        }
+        dir_ctx.disk     = next_dir.disk;
+        dir_ctx.cur_lba  = next_dir.cur_lba;
+        dir_ctx.cursor   = next_dir.cursor;
+        dir_ctx.head_lba = next_dir.head_lba;
+        cursor = next;
+      }
     }
 
     rc = dos_util::dos_util_walk_to_parent(disk, &path_buf[0], &dir_ctx, &name_buf[0]);

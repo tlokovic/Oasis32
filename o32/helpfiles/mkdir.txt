@@ -3,12 +3,18 @@ mkdir ("make directory", DOS installed tool)
 
 USAGE
 -----
-  mkdir <path>
+  mkdir [-p] <path>
 
 DESCRIPTION
 -----------
 Creates a new empty subdirectory at <path> on the mounted OasisFS user
-volume. The parent directory of <path> must already exist.
+volume. By default, the parent directory of <path> must already exist and
+creating an existing directory fails.
+
+OPTIONS
+-------
+  -p   Create missing parent directories as needed and succeed without error
+       if <path> already exists as a directory.
 
 Component names may be up to 47 printable ASCII characters and may not
 contain '/' or NUL (`help paths`).
@@ -17,12 +23,14 @@ EXAMPLES
 --------
   mkdir projects
   mkdir /bin
+  mkdir -p /ws/build/app
 
 ERRORS
 ------
 Prints an error message if no formatted volume is mounted, if the parent
-directory does not exist, if an entry named <path> already exists, or if
-the disk is full.
+directory does not exist (without -p), if an entry named <path> already
+exists (without -p), if <path> or a parent component exists as a regular
+file, or if the disk is full.
 
 SEE ALSO
 --------

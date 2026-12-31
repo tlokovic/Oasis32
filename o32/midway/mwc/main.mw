@@ -162,10 +162,12 @@ main @at ? @align 4 {
   }
 
   @fn _oafs_read_cb(raw_f: *void, dst: *u8, len: u32) -> i32 {
+    dos::sys_yield();
     return oafs::oafs_file_read(bitcast(*oafs::OafsFile, raw_f), dst, len);
   }
 
   @fn _oafs_write_cb(raw_f: *void, src: *u8, len: u32) -> i32 {
+    dos::sys_yield();
     return oafs::oafs_file_write(bitcast(*oafs::OafsFile, raw_f), src, len);
   }
 

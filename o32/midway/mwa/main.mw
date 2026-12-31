@@ -155,6 +155,7 @@ main @at ? @align 4 {
   }
 
   @fn _oafs_read_cb(raw_f: *void, dst: *u8, len: u32) -> i32 {
+    dos::sys_yield();
     let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_f);
     let n: i32 = oafs::oafs_file_read(&ctx.read_file, dst, len);
     if n > 0 && ctx.mark_count < MAX_SEEK_MARKS {
@@ -168,6 +169,7 @@ main @at ? @align 4 {
   }
 
   @fn _oafs_write_cb(raw_f: *void, src: *u8, len: u32) -> i32 {
+    dos::sys_yield();
     return oafs::oafs_file_write(bitcast(*oafs::OafsFile, raw_f), src, len);
   }
 

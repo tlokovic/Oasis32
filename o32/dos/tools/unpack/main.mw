@@ -311,9 +311,18 @@ main @at ? @align 4 {
         return 1;
       }
       if dsize > 0 {
-        if oafs::oafs_file_seek(&app_bss::arc_file, bitcast(i32, dsize), oafs::OAFS_SEEK_CUR, null) < 0 {
-          dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
-          return 1;
+        let skip_rem: u32 = dsize;
+        while skip_rem > 0 {
+          let step: u32 = 4096;
+          if step > skip_rem {
+            step = skip_rem;
+          }
+          if oafs::oafs_file_seek(&app_bss::arc_file, bitcast(i32, step), oafs::OAFS_SEEK_CUR, null) < 0 {
+            dos::console_puts("Error: Invalid or corrupt .opack archive.\n");
+            return 1;
+          }
+          skip_rem -= step;
+          dos::sys_yield();
         }
         scan_rem -= dsize;
       }

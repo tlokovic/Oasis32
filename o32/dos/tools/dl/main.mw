@@ -201,9 +201,11 @@ main @at ? @align 4 {
           return 0;
         }
       }
+      dos::sys_yield();
     }
 
     dos::response_set_enabled(0, null);
+    dos::sys_yield();
 
     // Pre-check disk space in O(1) when unchained tail suffices (avoids slow
     // full free-list walks after large deletions that would trip OAXF timeout)
@@ -218,6 +220,7 @@ main @at ? @align 4 {
     }
     let free_avail: u32 = 0;
     rc = oafs::oafs_disk_check_space(&disk, extra_needed, &free_avail);
+    dos::sys_yield();
     if rc < 0 {
       oaxf::oaxf_recv_cancel(&sess);
       print_err(rc);
@@ -246,6 +249,7 @@ main @at ? @align 4 {
         return 1;
       }
       rc = oafs::oafs_file_truncate(&file);
+      dos::sys_yield();
       if rc < 0 {
         oaxf::oaxf_recv_cancel(&sess);
         print_err(rc);
