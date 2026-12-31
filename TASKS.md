@@ -25,7 +25,6 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
 - [ ] **Detect & diagnose duplicate-module-path collisions in `mwc`/`mwa`:** When the same logical library is loaded twice via two different canonical paths (e.g. `^/lib/bufio.mw` -> `/o32/lib/bufio.mw` and bare `"bufio.mw"` -> `/dos/lib/bufio.mw`), emit a clear diagnostic instead of hitting an opaque `limit exceeded` or risking duplicate-static / nominal-type UB.
-- [ ] **Simple extension-based build launcher (`b`):** Lightweight precursor to `BUILD_GRAPH_PROCESSING` that accepts one or more buildable files, looks up extension-to-tool mappings in `/lib/build_tools` then `/dos/lib/build_tools` (e.g. `.mw: mwc`, `.ity: ittyc`), and queues the matching build command(s) via `/tmp/cmdqueue`.
 - [ ] **Design Itty installation & self-contained `ws/itty/test.cq` (`ws/itty/install.cq`, `ws/itty/test.cq`, `ws/itty/ittytest/`):** Decide how `ws/itty/install.cq` (building and installing `ittyc`, `vm_stub`, `.imod` bindings, and helpfiles into `/bin`, `/lib/itty`, `/lib/helpfiles` with `mkdir -p`) relates to `ws/itty/test.cq` so `ws/test.cq` just works on a freshly formatted SD card without unwanted installation side-effects (e.g., whether `test.cq` calls `install.cq` / a minimal `.imod` staging step, or `ittytest` accepts an `.imod` directory flag pointing at `^/build/itty/bindings`).
 - [ ] **Run `@LEVEL plus` `.mwtest` cases natively on Oasis32 (`o32/midway/mwtest/`, `o32/midway/test.cq`):** Factor native Midway conformance into a two-executable pipeline so all 238 `.mwtest` cases (138 core + 100 plus) run on hardware without exceeding the 392 KB TPA: a `mwtest_plus.oex` (linking `mwc`) checks `@LEVEL plus` `@EXPECT_ERR` cases directly and lowers positive `@LEVEL plus` cases into a synthetic `@LEVEL core` `.mwtest` file, which `mwtest.oex` then assembles and `@RUN`s in a fresh TPA.
 
@@ -41,113 +40,24 @@ Final 3 native Oasis32 tools needed for 100% end-to-end self-hosting (rebuilding
 
 ---
 
-## BUILD_GRAPH_PROCESSING: Self-Describing Pull-Based Build System (`p` & `.p`)
+## INCREMENTAL_BUILDS: `OAFS_WRITE_SEQ`, Incremental Compilers & `b` Launcher
 
-Speculative follow-on building on `FILE_MANAGEMENT` (and replacing CMake +
-Ninja post-`RETIRE_GAS_LD` / `picotool` retirement) to eliminate separate
-build specifications (`CMakeLists.txt`, `Makefile`, etc.) in favor of
-self-describing, flagless processable files orchestrated by a generic
-pull-based driver (`process`, invoked as `p` on Oasis32).
+Simple, low-ceremony incremental builds for Oasis32 without a separate build-graph DSL: `.cq` scripts express precursor order, OAFS stamps every file write with a monotonic sequence number, compilers skip up-to-date outputs by default (with `-f` or deleting `build/` to force clean rebuilds), and `b` provides a convenient single-command launcher.
 
-### Architecture & Invariants
-- **Flagless, self-describing build units:** Every processable file (`.mw`,
-  `.p`, future compilers/transformers) is invoked simply as `<tool> <file>`
-  with zero build-system flags; build variants/flavors are distinct top-level
-  entry points rather than flag permutations. Ambient context comes from
-  `ROOT`, parallel `build/` trees, and standard library search paths.
-- **Extension-to-tool registry & uniform protocol:** A registry maps file
-  extensions to their processing tool. Every registered tool supports:
-  - **Process:** `<tool> <file>` — runs the build/transformation.
-  - **Inspect (`--depfile`):** statically reports one line per `PRE: <path>`,
-    `IN: <path>`, and `OUT: <path>` without doing build work:
-    - **Precursors (`PRE`):** ordered list of other *processable files* that
-      must be processed before this file runs.
-    - **Inputs (`IN`):** files the tool will read when it runs (used for
-      staleness checks).
-    - **Outputs (`OUT`):** files the tool will produce (resolved into
-      `<ROOT>/build/<rel_dir>`).
-  - **Best-effort missing-input handling (no "incomplete" flag needed):** If
-    `--depfile` encounters a missing `@import`/`@incbin`, it emits `IN:
-    <path>` without recursing into it and continues collecting all
-    `PRE`/`IN`/`OUT` lines. Because `p` always re-runs `--depfile` after
-    precursors run (a rebuilt precursor may change a generated `.mw`'s
-    transitive imports), no separate "incomplete" marker is needed; if an
-    `IN` is still missing after all precursors are in `visited`, `p` treats
-    the target as stale and invokes `<tool> <file>` so the tool emits its
-    authoritative diagnostic with exact file/line info.
-  - **No in-tool dirty checking:** Individual tools (`mwc`/`mwa`, etc.)
-    always run unconditionally when invoked directly; all dirty checking
-    lives in `p` (so `mwc foo.mw` is a forced build, while `p foo.mw` is
-    incremental).
-- **Midway `@pre` directive:** Add an ordered, strictly static top-level
-  `@pre "<path>"` directive (forbidden inside `@if`/`@tmpl`, matching
-  `@import` and `@output`) declaring precursors to process before the `.mw`
-  file. Uses the same explicit path resolution as `@import`/`@incbin` (`./`,
-  `../`, `//`, `/`, with generated artifacts addressed explicitly via
-  `"//build/..."`).
-- **`.p` declarative wrapper files:** Lightweight shell scripts with enough
-  metadata to participate in the same `PRE`/`IN`/`OUT` protocol (parsed
-  directly in-process by `p`, avoiding extra spawns):
-  - `PRE:` ordered precursor(s) (`./`, `../`, `//`, `/`).
-  - `IN $var:` input(s) (`./`, `../`, `//`, `/`, bound to `$var`; generated
-    inputs written explicitly as `//build/...`).
-  - `OUT $var:` output(s) (resolved into the parallel `build/` dir,
-    auto-creating parent directories, and bound to `$var` so `CMD:` stays
-    location-independent).
-  - `CMD:` command(s) to run once precursors have completed.
-  - **Generated tools & portability:** `.p` files may invoke any command on
-    the current machine, and stay effectively portable when restricted to
-    wrapping helper programs built in the same source tree (e.g., `PRE:
-    codegen.mw`, `IN $gen: codegen`, `OUT $out: gen.mw`, `CMD: ...`).
-    Helper binaries that aren't RAM-constrained can also optionally implement
-    the `--depfile` (`PRE`/`IN`/`OUT`) protocol directly (via a shared
-    library) to avoid needing a `.p` wrapper.
-  - **Phony / aggregator targets:** A `.p` file with zero `OUT:` entries runs
-    `CMD:` unconditionally (if present) or acts as a pure dependency-grouping
-    target (if `CMD:` is omitted).
-- **Generic driver (`p`) with phased elaboration:** Even when each individual
-  file's metadata is statically discoverable, the full graph may be dynamic
-  (e.g., a precursor generating a `.mw` with transitive `@import`s, or
-  generating another precursor). `p` elaborates lazily in two phases per node:
-  1. Inspect node -> if unvisited precursors exist, process them in order
-     before finalizing the node's full `IN` set.
-  2. Re-inspect after precursors complete -> check `all(exists(OUT))` and
-     recency (`min(recency(OUT)) > max(recency(IN))`, using file `mtime` on
-     host and monotonic `mtime_seq` on Oasis32 — see `OAFS_WRITE_SEQ`) ->
-     run `<tool> <file>` if stale.
-  - **Rebuild semantics:** Precursors trigger downstream rebuilds indirectly
-    via updated `IN` file recency (avoiding unnecessary cascades when outputs
-    are unchanged).
-  - **Graph safety:** Track `visited` (deduplicating diamonds) and an `active`
-    stack (detecting cycles cleanly).
-- **Oasis32 single-residency execution via `/tmp/cmdqueue`:**
-  - Oasis32 DOS supports continuation-style prepending (via `dos_cmdq_prepend`
-    in `dos_util::cmdq`) and a 64 KB `tpa_scratch::cmdq_buf` queue buffer:
-    `dos_cmdq_pop` (`dos/private/disk.mw`) removes the next command and
-    rewrites/truncates `/tmp/cmdqueue` *before* launching it, and `dos_main`
-    (`dos/private/dos_main.mw`) clears `/tmp/cmdqueue` on any non-zero exit
-    status (or `Esc`).
-  - Therefore any program (`mwc` chaining to `mwa`, or `p` scheduling
-    `<tool> --depfile` + `p --resume` or `p --sub P1` + `p --sub P2` +
-    `p --sub target`) can simply call `dos_cmdq_prepend` ahead of any
-    remaining tail.
-  - Top-level `p <target>` resets `/tmp/p_state` (`visited`/`active`);
-    `--sub`/`--resume` invocations read/update it so aborted builds never
-    poison subsequent runs.
+### Design
+- **Monotonic write-sequencing in OAFS (`OAFS_WRITE_SEQ`):**
+  - Store a `uint32_t write_seq` in the superblock's reserved area (`0x3C`) and stamp each 64-byte directory entry's `reserved` field (`0x0C`) with `uint32_t mtime_seq` on file creation/modification.
+  - **Lease batching:** On mount / first write, advance and flush `super.write_seq` by a batch (e.g., `+64`) and dispense sequence numbers from RAM until exhausted (64× fewer superblock writes, crash-safe across power loss).
+  - **User volume vs. install volume:** Because `format` and `reinstall` copy `/dos/*` onto the user volume, `/dos/lib/*` receives the user volume's `write_seq` when copied — so `reinstall` automatically invalidates stale builds importing `/dos/lib/*`. Stamp read-only LBA 128 install-volume entries with `mtime_seq = 0` as a safe fallback for any direct read-only fallback reads.
+  - **Programmatic API only:** Expose `mtime_seq` via `lib/oafs` stat/info APIs (`ls -l` does not need to display raw sequence numbers).
+- **In-compiler dirty-checking (`mwc`, `mwa`, `ittyc`, future Lagoon):**
+  - Because Midway's `@import`, `@incbin`, and `@output` are strictly static, `mwc` and `mwa` can check `all(exists(OUT))` and `min(out.mtime_seq) > max(in.mtime_seq)` (strict `>`, zero tie ambiguity) right after Pass P0a / C0 — skipping Pass P0b/P1, `.core.mw` writes (opened lazily before Pass P1), and `mwa` chaining when outputs are up to date.
+  - Accept `-f` to force a rebuild; otherwise `rm -r build` forces a clean build.
 
 ### Tasks
-- [ ] **Spec `@pre` & `--depfile` protocol (`midway/helpfiles/`, `midway/errors.txt`, `midway/tests/`):**
-  - Specify `@pre` syntax, static-only rules, path resolution, and the
-    `PRE:` / `IN:` / `OUT:` line-based `--depfile` format (including
-    best-effort missing-`IN` handling).
-- [ ] **Implement `@pre` & `--depfile` in Midway (`midway/python/`, `midway/oasis32/`):**
-  - Support `@pre` and `--depfile` in `mw_plus`/`mw_core` and native
-    `mwc`/`mwa`.
-- [ ] **Spec & implement `.p` format, tool registry, and `process` (`p`) driver:**
-  - Implement host (`process.py`) and native Oasis32 (`p`) drivers with
-    extension registry, `.p` parser, phased precursor elaboration,
-    `/tmp/p_state` cycle/diamond tracking, and `/tmp/cmdqueue` prepend
-    scheduling.
+- [ ] **Implement `OAFS_WRITE_SEQ` (`o32/lib/oafs.mw`, `host/tools/oasis_cli/mkdos.py`, `host/tools/dos_sim.py`, `o32/helpfiles/oafs-*.txt`):** Add superblock `write_seq` with lease batching, directory-entry `mtime_seq` stamping on create/write/truncate, `mtime_seq = 0` for read-only install volumes, programmatic stat exposure, and unit/SD tests.
+- [ ] **Incremental dirty-checking in `mwc`/`mwa` (and `ittyc`) with `-f`:** Check `min(out.mtime_seq) > max(in.mtime_seq)` over all `@import`/`@incbin`/`@output` files before emitting/chaining (opening `.core.mw` lazily in `mwc`), add `-f` force flag, update `o32/midway/helpfiles/midway-oasis32.txt`, and add `DosSim` tests.
+- [ ] **Simple extension-based build launcher (`b`):** Accepts one or more buildable files, looks up extension-to-tool mappings in `/lib/build_tools` then `/dos/lib/build_tools` (e.g. `.mw: mwc`, `.ity: ittyc`), and queues the matching build command(s) via `/tmp/cmdqueue`, plus `o32/helpfiles/b.txt`.
 
 ---
 
@@ -155,12 +65,6 @@ pull-based driver (`process`, invoked as `p` on Oasis32).
 
 Items surfaced while road-testing Midway Core/Plus on real Oasis32 targets:
 
-- [ ] **Optional incremental skip flag (`mwc`/`mwa --if-stale`):** Using the
-  strictly static `@import`/`@incbin`/`@output` graph from `FILE_MANAGEMENT`,
-  skip compilation when all outputs exist and are newer than all inputs
-  (`mtime` on host, `mtime_seq` from `OAFS_WRITE_SEQ` on Oasis32) — gives
-  plain `.cq` build/test scripts most of the speed of an incremental build
-  system without requiring `BUILD_GRAPH_PROCESSING`.
 - [ ] **Monotonic shrinking, RVC compression & `--opt size` codegen tightening (reclaiming 64 KB DOS headroom; defer until post-self-hosting):**
   - Pass C1 monotonic shrinking for forward `li` across Python and Oasis32;
     evaluate opt-in RVC auto-compression for hand-written Core assembly
@@ -239,17 +143,6 @@ Optional BIOS/Core 1 enhancement allowing user programs to redirect `FRAMEBUF` (
 - [ ] **Implement BIOS syscalls & Core 1 VBLANK latch:** Add bounds-checked setter/getter storing pending base(s) in USB DPRAM; update Core 1 VBLANK handler to latch base pointer(s) into Bank 9 and scan from them.
 - [ ] **DOS lifecycle reset:** Ensure DOS restores default video base pointer(s) when a child executable exits or traps.
 - [ ] **Tests & docs:** Add BIOS bounds-validation and page-flipping tests (verifying tear-free swap and resilience invariant), and update `docs/internal/VideoArchitecture.md`, `docs/helpfiles/video.txt`, and `docs/helpfiles/bios-video.txt`.
-
----
-
-## OAFS_WRITE_SEQ: Monotonic File Write-Sequencing for Dirty Checking (Future Optimization)
-
-Optional OAFS enhancement to support exact `make`-style build dirty-checking on Oasis32 without adding RTC hardware or suffering from clock skew/granularity ties. Purely a build-speed optimization — defer until needed.
-
-### Design
-- **Per-volume counter in OAFS superblock:** Store a `uint32_t write_seq` in the superblock's 452-byte reserved area (`0x3C`) and stamp each file's 64-byte directory entry `reserved` field (`0x0C`) with a `uint32_t mtime_seq` on file creation/modification. Keeps sequence numbers portable with the SD card (including host-built images via `oafs_tool`).
-- **Lease batching to minimize SD writes:** On mount / first write, advance and flush `super.write_seq` by a batch (e.g. `+64`) and dispense sequence numbers from RAM until exhausted. Cuts superblock writes by 64× while remaining crash-safe (after a power loss, next boot strictly exceeds all on-disk sequence numbers).
-- **Programmatic API only:** Expose `mtime_seq` via `lib/oafs` stat / recency-comparison APIs (and DOS ABI if needed for native Midway `mwa`/`mwc`). `ls -l` does not need to display raw sequence numbers unless desired later.
 
 ---
 
