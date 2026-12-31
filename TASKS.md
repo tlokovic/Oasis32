@@ -36,6 +36,16 @@ Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
 ---
 
+## FULL_SELF_HOSTING: Native BIOS `.uf2`, DOS Bundler & `.obt` Disk Writer
+
+Final 3 native Oasis32 tools needed for 100% end-to-end self-hosting (rebuilding, bundling, and installing BIOS, DOS, and boot images entirely on Oasis32 hardware with zero host build tools):
+
+- [ ] **Native `.uf2` converter for BIOS (`o32/dos/tools/` or `o32/bios/tools/`):** Convert a raw compiled `bios.bin` into an RP2350 RISC-V `.uf2` image on Oasis32 (matching `host/tools/oasis_cli/bin2uf2.py`: 512 B UF2 blocks, 256 B payload per block, base `0x1000_0000`, `RP2350_RISCV` family ID) so a natively built BIOS can be uploaded and flashed directly via `BOOTSEL`, plus unit tests and helpfile.
+- [ ] **Native DOS bundler (`mkdos`):** Parse `o32/dos/dos.manifest` (or a manifest/staging tree) and assemble `dos_kernel.obt` (LBA `0..127`) plus a read-only OAFS install volume (LBA `128+` with `/dos/{bin,lib,helpfiles,assets}`) into a standalone `dos.obt` bundle file on Oasis32 (matching `host/tools/oasis_cli/mkdos.py`), plus unit tests and helpfile.
+- [ ] **Native `.obt` disk writer (current disk or swapped second SD card):** Validate an `.obt` boot image (`"OA32"` magic, payload size, CRC-32) and write it to LBA `0+` of either (a) the current SD card in place (guarding the user OAFS volume at LBA `65536+`, with confirmation and reboot prompt) or (b) a swapped-in second SD card (pausing for card swap, calling `BIOS_DISK_INIT`, writing, and pausing to reinsert the original card), plus tests and helpfile.
+
+---
+
 ## BUILD_GRAPH_PROCESSING: Self-Describing Pull-Based Build System (`p` & `.p`)
 
 Speculative follow-on building on `FILE_MANAGEMENT` (and replacing CMake +
@@ -245,20 +255,6 @@ Optional OAFS enhancement to support exact `make`-style build dirty-checking on 
 - **Per-volume counter in OAFS superblock:** Store a `uint32_t write_seq` in the superblock's 452-byte reserved area (`0x3C`) and stamp each file's 64-byte directory entry `reserved` field (`0x0C`) with a `uint32_t mtime_seq` on file creation/modification. Keeps sequence numbers portable with the SD card (including host-built images via `oafs_tool`).
 - **Lease batching to minimize SD writes:** On mount / first write, advance and flush `super.write_seq` by a batch (e.g. `+64`) and dispense sequence numbers from RAM until exhausted. Cuts superblock writes by 64× while remaining crash-safe (after a power loss, next boot strictly exceeds all on-disk sequence numbers).
 - **Programmatic API only:** Expose `mtime_seq` via `lib/oafs` stat / recency-comparison APIs (and DOS ABI if needed for native Midway `mwa`/`mwc`). `ls -l` does not need to display raw sequence numbers unless desired later.
-
----
-
-## SELF_HOST_DOS: Native On-Device DOS Bundler & Installer (Future)
-
-Enable modifying, rebuilding, and reinstalling Oasis32 DOS entirely on Oasis32 hardware (once native `mwa`/`mwc` are running) without host tools or compiler post-processing hooks.
-
-### Design
-- **Kernel & tools:** Compiled directly on Oasis32 with `mwc` (`dos_main.mw` -> 64 KB-ceiling kernel `.boot`, `dos/tools/*/*.mw` -> `/dos/bin/*`).
-- **On-device bundler/installer tool (e.g. `mkdos`):** Uses `lib/oafs` (position-agnostic volume formatting/population) and `BIOS_DISK_WRITE` to:
-  1. Write the compiled kernel `.boot` image to LBA `0..127`.
-  2. Format and populate LBA `128..65535` as a read-only OAFS install volume from a staging directory (`/dos/{bin,lib,helpfiles,assets}`), or emit a standalone `dos.boot` bundle file for cloning/uploading.
-  3. Support updating either the current disk in place (leaving the user volume at LBA `65536+` untouched, followed by `reboot`) or a swapped-in target SD card.
-- **BIOS boundary:** BIOS remains host-flashed (`.bin` can be rebuilt natively via `mwc` and uploaded over serial to a host for `.uf2` conversion + `BOOTSEL` flashing); Midway `@output` stays strictly raw-bytes-out with no external encoder hooks.
 
 ---
 
