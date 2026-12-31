@@ -51,7 +51,6 @@ bss @at ? @align 4 {
   @static asm_inst:  casm::CoreAsm
   @static arena_mem: [u8; MWA_ARENA_SIZE]
   @static err_buf:   [u8; 128]
-  @static fmt_buf:   [u8; 256]
   @static err_rbuf:  [u8; 256]
 }
 
@@ -317,6 +316,23 @@ main @at ? @align 4 {
     errs::err_lookup_msg(&r, code, out_msg, cap);
   }
 
+  // Best-effort write of `text` to `/tmp/error` for `er`.
+  @fn _write_error_log(ctx: *OafsFsCtx, text: *u8) {
+    let w: bufio::BufWriter;
+    let wbuf: [u8; 256];
+    if _oafs_open_write(bitcast(*void, ctx), "/tmp/error", &w, wbuf, 256) >= 0 {
+      bufio::puts(&w, text);
+      bufio::flush(&w);
+      _oafs_close_write(bitcast(*void, ctx), 0);
+    }
+  }
+
+  @fn _fail_msg(ctx: *OafsFsCtx, msg: *u8) -> i32 {
+    dos::console_puts(msg);
+    _write_error_log(ctx, msg);
+    return 1;
+  }
+
   @fn entry(argc: u32, argv: **u8) -> i32 {
     if argc != 2 {
       dos::console_puts("usage: mwa <entry.mw>\n");
@@ -340,8 +356,7 @@ main @at ? @align 4 {
 
     let entry_abs: [u8; path::PATH_BUF_SIZE];
     if du::dos_util_resolve_path(&fs_ctx.user_disk, cwd, argv[1], entry_abs, path::PATH_BUF_SIZE) < 0 {
-      dos::console_puts("mwa: invalid entry path\n");
-      return 1;
+      return _fail_msg(&fs_ctx, "mwa: invalid entry path\n");
     }
 
     let ar: arena::Arena;
@@ -363,8 +378,7 @@ main @at ? @align 4 {
     errs::err_clear(&err);
 
     if !casm::asm_init(&asm_inst, &ar, &it, &err, &fops, 256, 2816) {
-      dos::console_puts("mwa: out of memory\n");
-      return 1;
+      return _fail_msg(&fs_ctx, "mwa: out of memory\n");
     }
 
     if casm::asm_assemble(&asm_inst, entry_abs) {
@@ -377,11 +391,16 @@ main @at ? @align 4 {
       fname = argv[1];
     }
     _lookup_sidecar_err(&fs_ctx, err.code, err_buf, 128);
+    let log_buf: [u8; 384];
     let w: bufio::BufWriter;
-    bufio::writer_init_mem(&w, fmt_buf, 256);
+    bufio::writer_init_mem(&w, log_buf, 384);
     errs::err_format(&w, fname, err.line, err.code, err_buf);
     bufio::putc(&w, 0);
-    dos::console_puts(fmt_buf);
+    dos::console_puts(log_buf);
+    bufio::writer_init_mem(&w, log_buf, 384);
+    errs::err_format_er(&w, fname, err.line, err.code, err_buf);
+    bufio::putc(&w, 0);
+    _write_error_log(&fs_ctx, log_buf);
     return 1;
   }
 }

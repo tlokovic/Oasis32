@@ -225,6 +225,23 @@ code @at ? @align 4 {
     }
   }
 
+  // Internal helper: emit `error [E###][: <msg>]` into `w`.
+  @fn _err_fmt_body(w: *bufio::BufWriter, code: u32, msg: *u8) -> i32 {
+    let rc: i32 = bufio::puts(w, "error [E");
+    if rc < 0 { return rc; }
+    rc = bufio::put_u32(w, code);
+    if rc < 0 { return rc; }
+    rc = bufio::putc(w, ']');
+    if rc < 0 { return rc; }
+    if msg != null && msg[0] != 0 {
+      rc = bufio::puts(w, ": ");
+      if rc < 0 { return rc; }
+      rc = bufio::puts(w, msg);
+      if rc < 0 { return rc; }
+    }
+    return 0;
+  }
+
   // Format `<file>:<line>: error [E###]: <msg>\n` (or without `: <msg>` when
   // `msg` is null or empty) into `w`.
   @fn err_format(
@@ -247,17 +264,40 @@ code @at ? @align 4 {
     if rc < 0 { return rc; }
     rc = bufio::put_u32(w, line);
     if rc < 0 { return rc; }
-    rc = bufio::puts(w, ": error [E");
+    rc = bufio::puts(w, ": ");
     if rc < 0 { return rc; }
-    rc = bufio::put_u32(w, code);
+    rc = _err_fmt_body(w, code, msg);
     if rc < 0 { return rc; }
-    rc = bufio::putc(w, ']');
+    return bufio::putc(w, '\n');
+  }
+
+  // Format an `er`-compatible (`/tmp/error`) multi-line diagnostic into `w`:
+  //   error [E###]: <msg>
+  //     at <file>:<line>
+  // Matches `itty`'s convention and `er_parse_loc`'s `at <file>:<line>` rule.
+  @fn err_format_er(
+    w: *bufio::BufWriter,
+    file_name: *u8,
+    line: u32,
+    code: u32,
+    msg: *u8,
+  ) -> i32 {
+    if w == null {
+      return -1;
+    }
+    let rc: i32 = _err_fmt_body(w, code, msg);
     if rc < 0 { return rc; }
-    if msg != null && msg[0] != 0 {
-      rc = bufio::puts(w, ": ");
+    if file_name != null && file_name[0] != 0 {
+      rc = bufio::puts(w, "\n  at ");
       if rc < 0 { return rc; }
-      rc = bufio::puts(w, msg);
+      rc = bufio::puts(w, file_name);
       if rc < 0 { return rc; }
+      if line > 0 {
+        rc = bufio::putc(w, ':');
+        if rc < 0 { return rc; }
+        rc = bufio::put_u32(w, line);
+        if rc < 0 { return rc; }
+      }
     }
     return bufio::putc(w, '\n');
   }

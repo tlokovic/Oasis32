@@ -34,7 +34,7 @@ fcg    @import "./fn_codegen.mw"
 @const INSTALL_FS_SUPER_LBA: u32 = 128
 @const MWC_ARENA_SIZE:       u32 = 194560   // 190 KB outer compiler arena
 @const MWC_FN_ARENA_SIZE:    u32 = 12288    // 12 KB rewindable per-fn arena
-@const CORE_WBUF_SIZE:       u32 = 1024
+@const CORE_WBUF_SIZE:       u32 = 512      // 1 full OAFS sector
 @const MAX_READ_SLOTS:       u32 = 4
 
 @struct OafsFsCtx {
@@ -349,6 +349,21 @@ main @at ? @align 4 {
     errs::err_lookup_msg(&r, code, out_msg, cap);
   }
 
+  // Best-effort write of `text` to `/tmp/error` for `er`.
+  @fn _write_error_log(ctx: *OafsFsCtx, text: *u8) {
+    let w: bufio::BufWriter;
+    if _open_core_write(ctx, "/tmp/error", &w) {
+      bufio::puts(&w, text);
+      bufio::flush(&w);
+    }
+  }
+
+  @fn _fail_msg(ctx: *OafsFsCtx, msg: *u8) -> i32 {
+    dos::console_puts(msg);
+    _write_error_log(ctx, msg);
+    return 1;
+  }
+
   @fn entry(argc: u32, argv: **u8) -> i32 {
     let nocleanup: bool = false;
     let entry_arg: *u8 = null;
@@ -393,21 +408,18 @@ main @at ? @align 4 {
 
     let entry_abs: [u8; path::PATH_BUF_SIZE];
     if du::dos_util_resolve_path(&fs_ctx.user_disk, cwd, entry_arg, entry_abs, path::PATH_BUF_SIZE) < 0 {
-      dos::console_puts("mwc: invalid entry path\n");
-      return 1;
+      return _fail_msg(&fs_ctx, "mwc: invalid entry path\n");
     }
 
     let core_path: [u8; path::PATH_BUF_SIZE];
     let keep_core: bool = false;
     if !_make_core_path(&fs_ctx, entry_abs, core_path, path::PATH_BUF_SIZE, &keep_core) {
-      dos::console_puts("mwc: path too long\n");
-      return 1;
+      return _fail_msg(&fs_ctx, "mwc: path too long\n");
     }
 
     let cw: bufio::BufWriter;
     if !_open_core_write(&fs_ctx, core_path, &cw) {
-      dos::console_puts("mwc: failed to open core file\n");
-      return 1;
+      return _fail_msg(&fs_ctx, "mwc: failed to open core file\n");
     }
 
     let ar: arena::Arena;
@@ -424,8 +436,7 @@ main @at ? @align 4 {
     errs::err_clear(&err);
     if !intern::intern_init(&it, &ar, 2688, 4096) ||
        !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 224, 2560) {
-      dos::console_puts("mwc: out of memory\n");
-      return 1;
+      return _fail_msg(&fs_ctx, "mwc: out of memory\n");
     }
     fcg::fn_lower_ctx_init(&lctx, &fn_ar, fn_ar_mem, MWC_FN_ARENA_SIZE);
     pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
@@ -444,16 +455,14 @@ main @at ? @align 4 {
         bufio::putc(&qw, '\n');
       }
       if qw.err != 0 || du::dos_cmdq_prepend(&fs_ctx.user_disk, cmd_buf, qw.total) < 0 {
-        dos::console_puts("mwc: failed to queue mwa\n");
-        return 1;
+        return _fail_msg(&fs_ctx, "mwc: failed to queue mwa\n");
       }
       return 0;
     }
 
     // Format normative diagnostic with sidecar error text
     if cw.err != 0 {
-      dos::console_puts("mwc: I/O error writing core file\n");
-      return 1;
+      return _fail_msg(&fs_ctx, "mwc: I/O error writing core file\n");
     }
     if err.code == 0 {
       let fmt_buf: [u8; 256];
@@ -471,21 +480,24 @@ main @at ? @align 4 {
       bufio::puts(&dw, " ar="); pout::_emit_u32_dec(&dw, arena::arena_mark(&ar));
       bufio::puts(&dw, ")\n");
       bufio::putc(&dw, 0);
-      dos::console_puts(fmt_buf);
-      return 1;
+      return _fail_msg(&fs_ctx, fmt_buf);
     }
     let fname: *u8 = intern::intern_str(&it, err.file_id);
     if fname == null {
       fname = entry_arg;
     }
     let err_buf: [u8; 128];
-    let fmt_buf: [u8; 256];
+    let fmt_buf: [u8; 384];
     _lookup_sidecar_err(&fs_ctx, err.code, err_buf, 128);
     let w: bufio::BufWriter;
-    bufio::writer_init_mem(&w, fmt_buf, 256);
+    bufio::writer_init_mem(&w, fmt_buf, 384);
     errs::err_format(&w, fname, err.line, err.code, err_buf);
     bufio::putc(&w, 0);
     dos::console_puts(fmt_buf);
+    bufio::writer_init_mem(&w, fmt_buf, 384);
+    errs::err_format_er(&w, fname, err.line, err.code, err_buf);
+    bufio::putc(&w, 0);
+    _write_error_log(&fs_ctx, fmt_buf);
     return 1;
   }
 }

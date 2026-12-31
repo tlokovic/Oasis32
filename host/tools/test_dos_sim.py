@@ -175,6 +175,73 @@ exe @at 0 {
         self.assertEqual(res_nc.exit_code, 0, res_nc.stdout)
         self.assertIsNotNone(disk.read_file("/tmp/hello.core.mw"))
 
+    def test_mwc_and_mwa_write_er_compatible_error_log(self) -> None:
+        mwc_oex = _compile_tool_if_needed("o32/midway/mwc/main.mw", "o32/build/midway/mwc/mwc.oex")
+        mwa_oex = _compile_tool_if_needed("o32/midway/mwa/main.mw", "o32/build/midway/mwa/mwa.oex")
+        errors_txt = (REPO_ROOT / "o32" / "midway" / "errors.txt").read_bytes().replace(b"\r\n", b"\n")
+
+        bad_plus = (
+            "code @at 0 {\n"
+            "  @fn f() -> u32 {\n"
+            "    return bogus_var;\n"
+            "  }\n"
+            "}\n"
+            "@output \"%/out.bin\" code\n"
+        ).encode("ascii")
+        bad_asm = (
+            "blob @at 0 {\n"
+            "  @assert 0, \"boom\"\n"
+            "  @u32 1\n"
+            "}\n"
+            "@output \"%/out.bin\" blob\n"
+        ).encode("ascii")
+        good_src = (
+            "blob @at 0 {\n"
+            "  @u32 42\n"
+            "}\n"
+            "@output \"%/ok.bin\" blob\n"
+        ).encode("ascii")
+
+        disk = VirtualOafsDisk()
+        disk.format_user_volume(
+            dirs=["/tmp"],
+            files={
+                "/dos/lib/midway/errors.txt": errors_txt,
+                "/ws/ROOT": b"",
+                "/ws/bad_plus.mw": bad_plus,
+                "/ws/bad_asm.mw": bad_asm,
+                "/ws/good.mw": good_src,
+            },
+        )
+        sim = DosSim(disk, host_bins={"mwc": mwc_oex, "mwa": mwa_oex})
+
+        # 1. mwc error writes /tmp/error with `  at <file>:<line>`
+        r1 = sim.run_command("mwc /ws/bad_plus.mw")
+        self.assertNotEqual(r1.exit_code, 0)
+        self.assertIn("/ws/bad_plus.mw:3: error [E", r1.stdout)
+        err1 = (disk.read_file("/tmp/error") or b"").decode("ascii")
+        self.assertIn("error [E", err1)
+        self.assertTrue(err1.endswith("\n  at /ws/bad_plus.mw:3\n"), repr(err1))
+
+        # 2. mwa error (chained from mwc via @line) writes original source location
+        r2 = sim.run_command("mwc /ws/bad_asm.mw")
+        self.assertNotEqual(r2.exit_code, 0)
+        self.assertIn("/ws/bad_asm.mw:2: error [E614]", r2.stdout)
+        err2 = (disk.read_file("/tmp/error") or b"").decode("ascii")
+        self.assertIn("error [E614]", err2)
+        self.assertTrue(err2.endswith("\n  at /ws/bad_asm.mw:2\n"), repr(err2))
+
+        # 3. Non-MwError failure also overwrites /tmp/error
+        r3 = sim.run_command("mwc ^/no_root_here.mw")
+        self.assertNotEqual(r3.exit_code, 0)
+        err3 = (disk.read_file("/tmp/error") or b"").decode("ascii")
+        self.assertEqual(err3, "mwc: invalid entry path\n")
+
+        # 4. Successful compile leaves /tmp/error untouched
+        r4 = sim.run_command("mwc /ws/good.mw")
+        self.assertEqual(r4.exit_code, 0, r4.stdout)
+        self.assertEqual((disk.read_file("/tmp/error") or b"").decode("ascii"), err3)
+
 
 if __name__ == "__main__":
     unittest.main()
