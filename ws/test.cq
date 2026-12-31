@@ -1,0 +1,3 @@
+# Build and run ws/ Tier-1 unit tests (host + Oasis32 DOS)
+mwc ^/apps/golfpaint/unit_tests.mw
+^/build/apps/golfpaint/unit_tests.oex

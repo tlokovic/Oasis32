@@ -1,0 +1,212 @@
+// ============================================================================
+// Midway Oasis32 Common — Tier-1 Unit Tests (`arena`, `intern`, `errors`)
+// ============================================================================
+// Pure hardware-free `@at ?` suite runnable in `rv32_sim.py` under both
+// `--opt size` and `--opt basic`.
+// ============================================================================
+
+bufio  @import "^/lib/bufio.mw"
+th     @import "^/lib/test_harness/test_harness.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+
+bss @at ? @align 4 {
+  @static arena_mem:  [u8; 2048]
+  @static err_msg:    [u8; 64]
+  @static fmt_buf:    [u8; 128]
+}
+
+code @at ? @align 4 {
+  @use bss::*
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] {
+        return false;
+      }
+      if a[i] == 0 {
+        return true;
+      }
+      i += 1;
+    }
+  }
+
+  @fn test_arena() {
+    let a: arena::Arena;
+    th::assert_eq_u32(zext(u32, arena::arena_init(null, arena_mem, 64)), 0, "arena_null");
+    th::assert_eq_u32(zext(u32, arena::arena_init(&a, null, 64)), 0, "arena_null_base");
+    th::assert_eq_u32(zext(u32, arena::arena_init(&a, arena_mem, 128)), 1, "arena_init");
+    th::assert_eq_u32(arena::arena_remaining(&a), 128, "arena_rem_init");
+
+    // Non-power-of-two alignment rejected
+    th::assert_eq_u32(ptr_to_u32(arena::arena_alloc(&a, 4, 3)), 0, "arena_bad_align");
+
+    // 1-byte alloc followed by 4-byte aligned alloc
+    let p1: *u8 = bitcast(*u8, arena::arena_alloc(&a, 1, 1));
+    th::assert_eq_u32(ptr_to_u32(p1), ptr_to_u32(arena_mem), "arena_p1");
+    let p2: *u8 = bitcast(*u8, arena::arena_alloc(&a, 8, 4));
+    th::assert_eq_u32(ptr_to_u32(p2), ptr_to_u32(arena_mem) + 4, "arena_p2_align");
+    th::assert_eq_u32(arena::arena_mark(&a), 12, "arena_mark_12");
+
+    // Zeroed alloc + rewind
+    let m: u32 = arena::arena_mark(&a);
+    let p3: *u8 = bitcast(*u8, arena::arena_alloc(&a, 16, 4));
+    p3[0] = 0xAA;
+    p3[15] = 0x55;
+    arena::arena_rewind(&a, m);
+    th::assert_eq_u32(arena::arena_mark(&a), 12, "arena_rewound");
+    let p4: *u8 = bitcast(*u8, arena::arena_alloc_zero(&a, 16, 4));
+    th::assert_eq_u32(ptr_to_u32(p4), ptr_to_u32(p3), "arena_reuse");
+    th::assert_eq_u32(zext(u32, p4[0]), 0, "arena_z0");
+    th::assert_eq_u32(zext(u32, p4[15]), 0, "arena_z15");
+
+    // OOM check (request larger than remaining)
+    th::assert_eq_u32(ptr_to_u32(arena::arena_alloc(&a, 200, 4)), 0, "arena_oom");
+    th::assert_eq_u32(arena::arena_mark(&a), 28, "arena_oom_unchanged");
+
+    arena::arena_reset(&a);
+    th::assert_eq_u32(arena::arena_remaining(&a), 128, "arena_reset");
+  }
+
+  @fn test_intern() {
+    let a: arena::Arena;
+    arena::arena_init(&a, arena_mem, 2048);
+    let it: intern::InternTable;
+
+    // Invalid init (non-power-of-2 or buckets <= max_entries)
+    th::assert_eq_u32(zext(u32, intern::intern_init(&it, &a, 8, 8)), 0, "it_bad_bkt");
+    th::assert_eq_u32(zext(u32, intern::intern_init(&it, &a, 8, 12)), 0, "it_bad_pow2");
+    th::assert_eq_u32(zext(u32, intern::intern_init(&it, &a, 4, 8)), 1, "it_init");
+
+    // Lookup miss before insert
+    th::assert_eq_u32(intern::intern_lookup(&it, "foo", 3), intern::INTERN_NONE, "it_miss");
+
+    // Insert & deduplicate
+    let id_foo: u32 = intern::intern_cstr(&it, "foo");
+    let id_bar: u32 = intern::intern_cstr(&it, "bar");
+    let id_foo2: u32 = intern::intern_bytes(&it, "foobar", 3);
+    th::assert_eq_u32(id_foo, 0, "it_id0");
+    th::assert_eq_u32(id_bar, 1, "it_id1");
+    th::assert_eq_u32(id_foo2, id_foo, "it_dedup");
+    th::assert_eq_u32(intern::intern_lookup(&it, "bar", 3), id_bar, "it_hit");
+    th::assert_eq_u32(zext(u32, _cstr_eq(intern::intern_str(&it, id_foo), "foo")), 1, "it_str0");
+    th::assert_eq_u32(intern::intern_len(&it, id_bar), 3, "it_len1");
+
+    // Fill to max_entries (4) and verify 5th returns INTERN_NONE
+    let id_c: u32 = intern::intern_cstr(&it, "baz");
+    let id_d: u32 = intern::intern_cstr(&it, "qux");
+    let id_e: u32 = intern::intern_cstr(&it, "overflow");
+    th::assert_eq_u32(id_c, 2, "it_id2");
+    th::assert_eq_u32(id_d, 3, "it_id3");
+    th::assert_eq_u32(id_e, intern::INTERN_NONE, "it_full");
+    // Existing entry still succeeds when table is full
+    th::assert_eq_u32(intern::intern_cstr(&it, "qux"), id_d, "it_full_dedup");
+    // Out-of-range id returns null/0
+    th::assert_eq_u32(ptr_to_u32(intern::intern_str(&it, 99)), 0, "it_oob_str");
+    th::assert_eq_u32(intern::intern_len(&it, 99), 0, "it_oob_len");
+
+    // Mark & rewind (backward-shift deletion preserves probe chains + reclaims arena)
+    arena::arena_init(&a, arena_mem, 2048);
+    th::assert_eq_u32(zext(u32, intern::intern_init(&it, &a, 6, 8)), 1, "it_rw_init");
+    let k0: u32 = intern::intern_cstr(&it, "alpha");
+    let k1: u32 = intern::intern_cstr(&it, "beta");
+    let k2: u32 = intern::intern_cstr(&it, "gamma");
+    let im: intern::InternMark;
+    intern::intern_mark(&it, &im);
+    let t0: u32 = intern::intern_cstr(&it, "tmp_one");
+    let t1: u32 = intern::intern_cstr(&it, "tmp_two");
+    let t2: u32 = intern::intern_cstr(&it, "tmp_three");
+    th::assert_eq_u32(t0, 3, "it_rw_t0");
+    th::assert_eq_u32(t1, 4, "it_rw_t1");
+    th::assert_eq_u32(t2, 5, "it_rw_t2");
+    th::assert_eq_u32(it.count, 6, "it_rw_full");
+
+    intern::intern_rewind(&it, &im);
+    th::assert_eq_u32(it.count, 3, "it_rw_cnt");
+    th::assert_eq_u32(arena::arena_mark(&a), im.arena_mark, "it_rw_arena");
+    // Pre-mark entries remain intact and findable
+    th::assert_eq_u32(intern::intern_lookup(&it, "alpha", 5), k0, "it_rw_k0");
+    th::assert_eq_u32(intern::intern_lookup(&it, "beta", 4), k1, "it_rw_k1");
+    th::assert_eq_u32(intern::intern_lookup(&it, "gamma", 5), k2, "it_rw_k2");
+    // Post-mark entries are gone
+    th::assert_eq_u32(intern::intern_lookup(&it, "tmp_one", 7), intern::INTERN_NONE, "it_rw_gone0");
+    th::assert_eq_u32(intern::intern_lookup(&it, "tmp_two", 7), intern::INTERN_NONE, "it_rw_gone1");
+    th::assert_eq_u32(intern::intern_lookup(&it, "tmp_three", 9), intern::INTERN_NONE, "it_rw_gone2");
+    // Re-inserting reuses slots cleanly
+    let n0: u32 = intern::intern_cstr(&it, "delta");
+    let n1: u32 = intern::intern_cstr(&it, "tmp_one");
+    th::assert_eq_u32(n0, 3, "it_rw_reuse0");
+    th::assert_eq_u32(n1, 4, "it_rw_reuse1");
+    th::assert_eq_u32(intern::intern_lookup(&it, "delta", 5), n0, "it_rw_hit_n0");
+    th::assert_eq_u32(intern::intern_lookup(&it, "tmp_one", 7), n1, "it_rw_hit_n1");
+    th::assert_eq_u32(intern::intern_lookup(&it, "gamma", 5), k2, "it_rw_k2_after");
+  }
+
+  @fn test_errors() {
+    let e: errs::MwError;
+    errs::err_clear(&e);
+    th::assert_eq_u32(zext(u32, errs::err_has(&e)), 0, "err_clear");
+
+    // First error wins; subsequent err_set does not clobber
+    errs::err_set(&e, errs::ERR_E105, 7, 42);
+    errs::err_set(&e, errs::ERR_E200, 9, 99);
+    th::assert_eq_u32(zext(u32, errs::err_has(&e)), 1, "err_has");
+    th::assert_eq_u32(e.code, 105, "err_first_code");
+    th::assert_eq_u32(e.file_id, 7, "err_first_file");
+    th::assert_eq_u32(e.line, 42, "err_first_line");
+
+    // Sidecar errors.txt lookup (comments, CRLF, LF, missing code, truncation)
+    let cat: *u8 = "# comment\r\n\nE101 Unterminated string literal\r\nE105   Invalid numeric literal\nE609 Out of range";
+    let cat_len: u32 = 0;
+    while cat[cat_len] != 0 {
+      cat_len += 1;
+    }
+
+    let r: bufio::BufReader;
+    bufio::reader_init_mem(&r, cat, cat_len);
+    let n: i32 = errs::err_lookup_msg(&r, errs::ERR_E105, err_msg, 64);
+    th::assert_eq_u32(bitcast(u32, n), 23, "err_msg_len");
+    th::assert_eq_u32(zext(u32, _cstr_eq(err_msg, "Invalid numeric literal")), 1, "err_msg_105");
+
+    // Last line without trailing LF
+    bufio::reader_init_mem(&r, cat, cat_len);
+    n = errs::err_lookup_msg(&r, errs::ERR_E609, err_msg, 64);
+    th::assert_eq_u32(zext(u32, _cstr_eq(err_msg, "Out of range")), 1, "err_msg_609");
+
+    // Missing code returns -1
+    bufio::reader_init_mem(&r, cat, cat_len);
+    n = errs::err_lookup_msg(&r, errs::ERR_E301, err_msg, 64);
+    th::assert_eq_u32(bitcast(u32, n), 0xFFFF_FFFF, "err_msg_miss");
+
+    // Diagnostic formatting (with and without message)
+    let w: bufio::BufWriter;
+    bufio::writer_init_mem(&w, fmt_buf, 128);
+    errs::err_format(&w, "foo.mw", 12, errs::ERR_E105, "bad num");
+    bufio::putc(&w, 0);
+    th::assert_eq_u32(
+      zext(u32, _cstr_eq(fmt_buf, "foo.mw:12: error [E105]: bad num\n")),
+      1,
+      "err_fmt_msg",
+    );
+
+    bufio::writer_init_mem(&w, fmt_buf, 128);
+    errs::err_format(&w, "bar.mw", 3, errs::ERR_E200, null);
+    bufio::putc(&w, 0);
+    th::assert_eq_u32(
+      zext(u32, _cstr_eq(fmt_buf, "bar.mw:3: error [E200]\n")),
+      1,
+      "err_fmt_nomsg",
+    );
+  }
+
+  @fn test_common_unit() {
+    test_arena();
+    test_intern();
+    test_errors();
+    th::test_pass("midway_common");
+  }
+}
+
+@use code::*

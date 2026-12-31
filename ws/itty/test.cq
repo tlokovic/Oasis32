@@ -1,0 +1,5 @@
+# Build and run native Itty conformance tests (`ittytest.oex`)
+mwc ^/itty/ittytest/test_imod.mw
+mwc ^/itty/ittytest/ittytest.mw
+^/build/itty/ittytest/ittytest.oex ^/itty/ittytests/*.ittytest
+^/build/itty/ittytest/ittytest.oex ^/itty/ittytests/hw/*.ittytest

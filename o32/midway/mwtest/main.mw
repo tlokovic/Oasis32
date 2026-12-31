@@ -1,0 +1,359 @@
+// ============================================================================
+// Oasis32 Native Midway Conformance Test Runner (`mwtest.oex`)
+// ============================================================================
+// Usage:
+//   mwtest [-v] [<path_or_glob ...>]
+//
+// Defaults to `/lib/midway/tests/*.mwtest` when no paths are given.
+// Streams `.mwtest` files from OasisFS via `lib/bufio`, assembles each
+// `@LEVEL core` test in RAM via `mwa/core_asm.mw` over `MemFs`, and checks
+// `@EXPECT_HEX`, `@EXPECT_ERR`, and native `@RUN` at `0x2006_0000`.
+// `@LEVEL plus` tests are counted as skipped until `mwc` exists.
+//
+// Strictly uses public BIOS + DOS ABIs.
+// ============================================================================
+
+bios       @import "^/lib/bios/bios.mw"
+dos        @import "^/lib/dos/dos.mw"
+oaex       @import "^/lib/dos/oaex.mw"
+str        @import "^/lib/strings.mw"
+path       @import "^/lib/path.mw"
+oafs       @import "^/lib/oafs.mw"
+bufio      @import "^/lib/bufio.mw"
+glob_m     @import "^/lib/glob/glob_match.mw"
+glob_w     @import "^/lib/glob/glob_walk.mw"
+arena      @import "../common/arena.mw"
+intern     @import "../common/intern.mw"
+errs       @import "../common/errors.mw"
+lexer      @import "../common/lexer.mw"
+paths      @import "../common/paths.mw"
+rv32       @import "../mwa/rv32.mw"
+expr       @import "../mwa/expr.mw"
+casm       @import "../mwa/core_asm.mw"
+mwt        @import "./mwtest_core.mw"
+
+@const RUN_WINDOW_BASE: u32 = 0x2006_0000
+@const RUN_WINDOW_SIZE: u32 = 0x10000      // 64 KB flat RAM window
+@const RUN_OUTBUF_OFF:  u32 = 0xF000       // Top 4 KB output capture buffer
+@const RUN_OUTBUF_MAX:  u32 = 4092
+
+bss @at ? @align 16 {
+  @static user_disk:  oafs::OafsDisk
+  @static glob_ctx:   glob_w::GlobCtx
+  @static test_ctx:   mwt::MwTestCtx
+  @static read_buf:   [u8; 512]
+  @static cwd_buf:    [u8; path::PATH_BUF_SIZE]
+  @static match_path: [u8; path::PATH_BUF_SIZE]
+  @static sum_buf:    [u8; 128]
+}
+
+main @at ? @align 4 {
+  @use bss::*
+
+  @fn _oafs_read_cb(raw_f: *void, dst: *u8, len: u32) -> i32 {
+    return oafs::oafs_file_read(bitcast(*oafs::OafsFile, raw_f), dst, len);
+  }
+
+  @fn _dos_puts(raw_ctx: *void, s: *u8) {
+    dos::console_puts(s);
+  }
+
+  @fn _dos_yield(raw_ctx: *void) {
+    dos::sys_yield();
+  }
+
+  @asm_fn _run_trampoline(entry_addr: u32, run_sp: u32) -> u32 {
+    addi  sp, sp, -64
+    sw    ra, 60(sp)
+    sw    s0, 56(sp)
+    sw    s1, 52(sp)
+    sw    s2, 48(sp)
+    sw    s3, 44(sp)
+    sw    s4, 40(sp)
+    sw    s5, 36(sp)
+    sw    s6, 32(sp)
+    sw    s7, 28(sp)
+    sw    s8, 24(sp)
+    sw    s9, 20(sp)
+    sw    s10, 16(sp)
+    sw    s11, 12(sp)
+    mv    s0, sp
+    mv    t0, a0
+    mv    sp, a1
+    fence.i
+    jalr  ra, t0, 0
+    mv    sp, s0
+    lw    s11, 12(sp)
+    lw    s10, 16(sp)
+    lw    s9, 20(sp)
+    lw    s8, 24(sp)
+    lw    s7, 28(sp)
+    lw    s6, 32(sp)
+    lw    s5, 36(sp)
+    lw    s4, 40(sp)
+    lw    s3, 44(sp)
+    lw    s2, 48(sp)
+    lw    s1, 52(sp)
+    lw    s0, 56(sp)
+    lw    ra, 60(sp)
+    addi  sp, sp, 64
+    ret
+  }
+
+  @fn _native_run_bin(raw_ctx: *void, req: *mwt::RunReq) -> i32 {
+    if req.load_addr != RUN_WINDOW_BASE {
+      return 1;
+    }
+    if req.img_len > RUN_OUTBUF_OFF {
+      return -1;
+    }
+    if req.entry_addr < RUN_WINDOW_BASE || req.entry_addr >= RUN_WINDOW_BASE + RUN_OUTBUF_OFF {
+      return -1;
+    }
+
+    // Zero 64 KB flat RAM window [0x2006_0000, 0x2007_0000)
+    let wptr: *u32 = u32_to_ptr(*u32, RUN_WINDOW_BASE);
+    let wi: u32 = 0;
+    while wi < (RUN_WINDOW_SIZE >> 2) {
+      wptr[wi] = 0;
+      wi += 1;
+    }
+
+    // Copy assembled binary to load_addr
+    let dst: *u8 = u32_to_ptr(*u8, RUN_WINDOW_BASE);
+    let bi: u32 = 0;
+    while bi < req.img_len {
+      dst[bi] = req.img_data[bi];
+      bi += 1;
+    }
+
+    req.out_ret = _run_trampoline(req.entry_addr, RUN_WINDOW_BASE + RUN_OUTBUF_OFF);
+
+    // Read output capture buffer { len: u32, data: [u8; 4092] } at 0x2006_F000
+    let ob_hdr: *u32 = u32_to_ptr(*u32, RUN_WINDOW_BASE + RUN_OUTBUF_OFF);
+    let olen: u32 = *ob_hdr;
+    if olen > RUN_OUTBUF_MAX { olen = RUN_OUTBUF_MAX; }
+    if olen > req.stdout_cap { olen = req.stdout_cap; }
+    let ob_data: *u8 = u32_to_ptr(*u8, RUN_WINDOW_BASE + RUN_OUTBUF_OFF + 4);
+    let oi: u32 = 0;
+    while oi < olen {
+      req.stdout_buf[oi] = ob_data[oi];
+      oi += 1;
+    }
+    req.stdout_len = olen;
+    return 0;
+  }
+
+  @fn _fmt_dec(w: *bufio::BufWriter, v: u32) {
+    let tmp: [u8; 12];
+    let n: u32 = 0;
+    if v == 0 {
+      bufio::putc(w, '0');
+      return;
+    }
+    while v > 0 {
+      tmp[n] = trunc(u8, '0' + (v % 10));
+      v = v / 10;
+      n += 1;
+    }
+    while n > 0 {
+      n -= 1;
+      bufio::putc(w, tmp[n]);
+    }
+  }
+
+  @fn _run_pattern(
+    pat: *u8,
+    ops: *mwt::TestOps,
+    stats: *mwt::SuiteStats,
+    matched_files: *u32,
+  ) -> bool {
+    let rc: i32 = glob_w::glob_open(&glob_ctx, &user_disk, cwd_buf, pat);
+    if rc < 0 {
+      dos::console_puts("mwtest: invalid pattern '");
+      dos::console_puts(pat);
+      dos::console_puts("'\n");
+      return false;
+    }
+
+    let minfo: glob_w::GlobMatchInfo;
+    let found: u32 = 0;
+    loop {
+      rc = glob_w::glob_next(&glob_ctx, match_path, path::PATH_BUF_SIZE, &minfo);
+      if rc == 0 { break; }
+      if rc < 0 {
+        dos::console_puts("mwtest: glob error on '");
+        dos::console_puts(pat);
+        dos::console_puts("'\n");
+        return false;
+      }
+      if (minfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
+        continue;
+      }
+      found += 1;
+      *matched_files += 1;
+
+      let f: oafs::OafsFile;
+      if oafs::oafs_file_open_lba(&user_disk, &f, minfo.head_lba) < 0 {
+        dos::console_puts("mwtest: failed to open ");
+        dos::console_puts(match_path);
+        dos::console_puts("\n");
+        stats.failed += 1;
+        continue;
+      }
+
+      let r: bufio::BufReader;
+      bufio::reader_init(&r, _oafs_read_cb, bitcast(*void, &f), read_buf, 512);
+
+      let before_p: u32 = stats.passed;
+      let before_f: u32 = stats.failed;
+      let before_s: u32 = stats.skipped;
+
+      mwt::mwtest_run_stream(&test_ctx, &r, match_path, ops, stats);
+
+      let dp: u32 = stats.passed - before_p;
+      let df: u32 = stats.failed - before_f;
+      let ds: u32 = stats.skipped - before_s;
+      let w: bufio::BufWriter;
+      bufio::writer_init_mem(&w, sum_buf, 128);
+      bufio::puts(&w, match_path);
+      bufio::puts(&w, ": ");
+      _fmt_dec(&w, dp);
+      bufio::puts(&w, " pass");
+      if df > 0 {
+        bufio::puts(&w, ", ");
+        _fmt_dec(&w, df);
+        bufio::puts(&w, " fail");
+      }
+      if ds > 0 {
+        bufio::puts(&w, ", ");
+        _fmt_dec(&w, ds);
+        bufio::puts(&w, " skip");
+      }
+      bufio::puts(&w, "\n");
+      bufio::putc(&w, 0);
+      dos::console_puts(sum_buf);
+    }
+
+    if found == 0 {
+      dos::console_puts("mwtest: no matches for '");
+      dos::console_puts(pat);
+      dos::console_puts("'\n");
+      return false;
+    }
+    return true;
+  }
+
+  @fn entry(argc: u32, argv: **u8) -> i32 {
+    let verbose: bool = false;
+    let pat_count: u32 = 0;
+    let i: u32 = 1;
+    while i < argc {
+      let a: *u8 = argv[i];
+      if a[0] == '-' && a[1] == 'v' && a[2] == 0 {
+        verbose = true;
+      } else if a[0] == '-' {
+        dos::console_puts("usage: mwtest [-v] [<path_or_glob ...>]\n");
+        return 1;
+      } else {
+        pat_count += 1;
+      }
+      i += 1;
+    }
+
+    if dos::get_cwd(cwd_buf, path::PATH_BUF_SIZE) < 0 {
+      dos::console_puts("mwtest: failed to get cwd\n");
+      return 1;
+    }
+    if oafs::oafs_disk_open(&user_disk, dos::USER_FS_SUPER_LBA) < 0 {
+      dos::console_puts("mwtest: failed to mount user volume\n");
+      return 1;
+    }
+
+    let ops: mwt::TestOps = mwt::TestOps {
+      ctx:     null,
+      puts:    _dos_puts,
+      yield:   _dos_yield,
+      run_bin: _native_run_bin,
+      verbose: verbose,
+    };
+    let stats: mwt::SuiteStats = mwt::SuiteStats {
+      passed:  0,
+      failed:  0,
+      skipped: 0,
+    };
+
+    let matched_files: u32 = 0;
+    let ok: bool = true;
+    if pat_count == 0 {
+      if !_run_pattern("/lib/midway/tests/*.mwtest", &ops, &stats, &matched_files) {
+        ok = false;
+      }
+    } else {
+      i = 1;
+      while i < argc {
+        let a: *u8 = argv[i];
+        if !(a[0] == '-' && a[1] == 'v' && a[2] == 0) {
+          if !_run_pattern(a, &ops, &stats, &matched_files) {
+            ok = false;
+          }
+        }
+        i += 1;
+      }
+    }
+
+    let w: bufio::BufWriter;
+    bufio::writer_init_mem(&w, sum_buf, 128);
+    bufio::puts(&w, "\nmwtest: ");
+    _fmt_dec(&w, stats.passed);
+    bufio::puts(&w, " passed, ");
+    _fmt_dec(&w, stats.failed);
+    bufio::puts(&w, " failed, ");
+    _fmt_dec(&w, stats.skipped);
+    bufio::puts(&w, " skipped\n");
+    bufio::putc(&w, 0);
+    dos::console_puts(sum_buf);
+
+    if ok && stats.failed == 0 && matched_files > 0 {
+      return 0;
+    }
+    return 1;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place dos::code
+    @place str::code
+    @place path::code
+    @place oafs::code
+    @place oafs::extra
+    @place bufio::code
+    @place glob_m::code
+    @place glob_w::code
+    @place arena::code
+    @place intern::code
+    @place errs::code
+    @place lexer::code
+    @place paths::code
+    @place rv32::code
+    @place expr::code
+    @place casm::code
+    @place mwt::code
+    @align 4
+  }
+  uninit_bss @align 16 {
+    @place bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::uninit_bss::end <= 0x2006_0000, "mwtest: code+bss must stay below 0x2006_0000 for @RUN"
+@assert memmap::stack::size >= 96 * 1024, "mwtest: need >= 96 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/mwtest.oex" exe

@@ -1,0 +1,1172 @@
+// ============================================================================
+// Midway Oasis32 Common — Streaming Midway Core Lexer (`lexer.mw`)
+// ============================================================================
+// Streams CP437 source bytes from `lib/bufio::BufReader` with a 1-byte
+// pushback slot and zero whole-file buffering. Implements all Midway Core
+// lexical rules (`midway/helpfiles/midway-core.txt` §2):
+//   - Comments (`//`, non-nesting `/* ... */` with multiline terminator, E103)
+//   - CP437 string & char literals with escapes (`\0\b\t\n\r\\\xHH\"\'`,
+//     E101, E102, E104)
+//   - 64-bit integer literals (dec, `0x`, `0b`) with `_` validation (E105)
+//   - Identifiers and dotted RV32 mnemonics (`fence.i`, `c.addi`, `lr.w.aqrl`)
+//   - All 29 Core `@` directives, including inline `@line` / `@bigline`
+//   - All 1- and 2-character Core operators and `E106` on unknown chars
+// ============================================================================
+
+bufio  @import "^/lib/bufio.mw"
+intern @import "./intern.mw"
+errs   @import "./errors.mw"
+
+// --- Token kinds ---
+@const TOK_EOF:        u32 = 0
+@const TOK_NEWLINE:    u32 = 1
+@const TOK_IDENT:      u32 = 2
+@const TOK_DIR:        u32 = 3
+@const TOK_INT:        u32 = 4
+@const TOK_STR:        u32 = 5
+
+// Two-char operators
+@const TOK_COLONCOLON: u32 = 10
+@const TOK_DOTDOT:     u32 = 11
+@const TOK_SHL:        u32 = 12
+@const TOK_SHR:        u32 = 13
+@const TOK_EQEQ:       u32 = 14
+@const TOK_NEQ:        u32 = 15
+@const TOK_LE:         u32 = 16
+@const TOK_GE:         u32 = 17
+@const TOK_ANDAND:     u32 = 18
+@const TOK_OROR:       u32 = 19
+
+// One-char operators
+@const TOK_LBRACE:     u32 = 20
+@const TOK_RBRACE:     u32 = 21
+@const TOK_LPAREN:     u32 = 22
+@const TOK_RPAREN:     u32 = 23
+@const TOK_COMMA:      u32 = 24
+@const TOK_COLON:      u32 = 25
+@const TOK_SEMI:       u32 = 26
+@const TOK_QUESTION:   u32 = 27
+@const TOK_EQ:         u32 = 28
+@const TOK_PLUS:       u32 = 29
+@const TOK_MINUS:      u32 = 30
+@const TOK_STAR:       u32 = 31
+@const TOK_SLASH:      u32 = 32
+@const TOK_PERCENT:    u32 = 33
+@const TOK_TILDE:      u32 = 34
+@const TOK_BANG:       u32 = 35
+@const TOK_AMP:        u32 = 36
+@const TOK_CARET:      u32 = 37
+@const TOK_PIPE:       u32 = 38
+@const TOK_LT:         u32 = 39
+@const TOK_GT:         u32 = 40
+
+// Midway Plus outer & inner `@fn` tokens
+@const TOK_LBRACKET:   u32 = 41
+@const TOK_RBRACKET:   u32 = 42
+@const TOK_ARROW:      u32 = 43   // ->
+@const TOK_FATARROW:   u32 = 44   // =>
+@const TOK_DOT:        u32 = 45   // .
+@const TOK_PLUSEQ:     u32 = 46   // +=
+@const TOK_MINUSEQ:    u32 = 47   // -=
+@const TOK_STAREQ:     u32 = 48   // *=
+@const TOK_SLASHEQ:    u32 = 49   // /=
+@const TOK_PERCENTEQ:  u32 = 50   // %=
+@const TOK_AMPEQ:      u32 = 51   // &=
+@const TOK_PIPEEQ:     u32 = 52   // |=
+@const TOK_CARETEQ:    u32 = 53   // ^=
+@const TOK_SHLEQ:      u32 = 54   // <<=
+@const TOK_SHREQ:      u32 = 55   // >>=
+
+@const TOK_ERROR:      u32 = 255
+
+// Lexer modes
+@const LEX_MODE_CORE:       u32 = 0
+@const LEX_MODE_PLUS_OUTER: u32 = 1
+@const LEX_MODE_PLUS_FN:    u32 = 2
+
+// --- Midway Core directive IDs ---
+@const DIR_NONE:       u32 = 0
+@const DIR_AT:         u32 = 1
+@const DIR_ALIGN:      u32 = 2
+@const DIR_NORVC:      u32 = 3
+@const DIR_U8:         u32 = 4
+@const DIR_I8:         u32 = 5
+@const DIR_U16:        u32 = 6
+@const DIR_I16:        u32 = 7
+@const DIR_U32:        u32 = 8
+@const DIR_I32:        u32 = 9
+@const DIR_TEXT:       u32 = 10
+@const DIR_BITS:       u32 = 11
+@const DIR_BITS_MSB:   u32 = 12
+@const DIR_INCBIN:     u32 = 13
+@const DIR_FILL:       u32 = 14
+@const DIR_CONST:      u32 = 15
+@const DIR_PLACE:      u32 = 16
+@const DIR_DISPLACE:   u32 = 17
+@const DIR_TMPL:       u32 = 18
+@const DIR_INST:       u32 = 19
+@const DIR_IF:         u32 = 20
+@const DIR_ELIF:       u32 = 21
+@const DIR_ELSE:       u32 = 22
+@const DIR_USE:        u32 = 23
+@const DIR_CRC32:      u32 = 24
+@const DIR_OUTPUT:     u32 = 25
+@const DIR_IMPORT:     u32 = 26
+@const DIR_LINE:       u32 = 27
+@const DIR_BIGLINE:    u32 = 28
+@const DIR_ASSERT:     u32 = 29
+
+// --- Midway Plus directive IDs (active in LEX_MODE_PLUS_OUTER) ---
+@const DIR_FN:         u32 = 30
+@const DIR_ASM_FN:     u32 = 31
+@const DIR_STRUCT:     u32 = 32
+@const DIR_TYPE:       u32 = 33
+@const DIR_STATIC:     u32 = 34
+
+@struct Token {
+  kind:      u32,
+  line:      u32,
+  file_id:   u32,
+  byte_off:  u32,
+  val_lo:    u32,   // TOK_INT low 32 bits; TOK_IDENT intern_id; TOK_DIR dir_id
+  val_hi:    u32,   // TOK_INT high 32 bits; TOK_STR byte length
+  str_ptr:   *u8,   // TOK_STR pointer into lexer scratch buffer
+}
+
+@struct Lexer {
+  reader:       *bufio::BufReader,
+  intern:       *intern::InternTable,
+  err:          *errs::MwError,
+  str_buf:      *u8,
+  str_cap:      u32,
+  file_id:      u32,
+  line:         u32,
+  byte_off:     u32,
+  last_nl_file: u32,
+  last_nl_line: u32,
+  line_pinned:  bool,
+  last_was_nl:  bool,
+  has_pushback: bool,
+  pushback_ch:  u8,
+  allow_dotted: bool,
+  mode:         u32,
+}
+
+code @at ? @align 4 {
+
+  @fn lex_init(
+    lex: *Lexer,
+    r: *bufio::BufReader,
+    it: *intern::InternTable,
+    err: *errs::MwError,
+    file_id: u32,
+    str_buf: *u8,
+    str_cap: u32,
+  ) -> bool {
+    if lex == null || r == null || it == null || err == null {
+      return false;
+    }
+    if str_buf == null || str_cap < 2 {
+      return false;
+    }
+    lex.reader = r;
+    lex.intern = it;
+    lex.err = err;
+    lex.str_buf = str_buf;
+    lex.str_cap = str_cap;
+    lex.file_id = file_id;
+    lex.line = 1;
+    lex.byte_off = 0;
+    lex.last_nl_file = file_id;
+    lex.last_nl_line = 1;
+    lex.line_pinned = false;
+    lex.last_was_nl = false;
+    lex.has_pushback = false;
+    lex.pushback_ch = 0;
+    lex.allow_dotted = true;
+    lex.mode = LEX_MODE_CORE;
+    return true;
+  }
+
+  @fn lex_set_mode(lex: *Lexer, mode: u32) {
+    if lex == null { return; }
+    lex.mode = mode;
+    lex.allow_dotted = (mode != LEX_MODE_PLUS_FN);
+  }
+
+  // Skip a balanced `{ ... }` body (starting immediately AFTER the opening `{`
+  // has been consumed by `lex_next`), honoring `//`, `/* ... */`, `"..."`, and
+  // `'...'` while tracking `line` and `byte_off`. Reports `E101`/`E102`/`E103`
+  // on unclosed literals/comments or `E200` on unexpected EOF.
+  @fn lex_skip_balanced_braces(lex: *Lexer) -> bool {
+    let depth: u32 = 1;
+    let open_fid: u32 = lex.file_id;
+    let open_line: u32 = lex.line;
+    loop {
+      let c: i32 = _getc(lex);
+      if c < 0 {
+        errs::err_set(lex.err, errs::ERR_E200, open_fid, open_line);
+        return false;
+      }
+      if c == '\r' {
+        if _peek(lex) == '\n' { _getc(lex); }
+        if !lex.line_pinned { lex.line += 1; }
+        continue;
+      }
+      if c == '\n' {
+        if !lex.line_pinned { lex.line += 1; }
+        continue;
+      }
+      if c == '/' {
+        let c2: i32 = _peek(lex);
+        if c2 == '/' {
+          _getc(lex);
+          loop {
+            let cc: i32 = _peek(lex);
+            if cc < 0 || cc == '\r' || cc == '\n' { break; }
+            _getc(lex);
+          }
+          continue;
+        }
+        if c2 == '*' {
+          let cmt_fid: u32 = lex.file_id;
+          let cmt_line: u32 = lex.line;
+          _getc(lex);
+          let closed: bool = false;
+          loop {
+            let cc: i32 = _getc(lex);
+            if cc < 0 { break; }
+            if cc == '*' && _peek(lex) == '/' {
+              _getc(lex);
+              closed = true;
+              break;
+            }
+            if cc == '\r' {
+              if _peek(lex) == '\n' { _getc(lex); }
+              if !lex.line_pinned { lex.line += 1; }
+            } else if cc == '\n' {
+              if !lex.line_pinned { lex.line += 1; }
+            }
+          }
+          if !closed {
+            errs::err_set(lex.err, errs::ERR_E103, cmt_fid, cmt_line);
+            return false;
+          }
+          continue;
+        }
+        continue;
+      }
+      if c == '"' {
+        let str_fid: u32 = lex.file_id;
+        let str_line: u32 = lex.line;
+        let closed: bool = false;
+        loop {
+          let cc: i32 = _getc(lex);
+          if cc < 0 || cc == '\r' || cc == '\n' { break; }
+          if cc == '\\' {
+            let esc: i32 = _getc(lex);
+            if esc < 0 || esc == '\r' || esc == '\n' { break; }
+            continue;
+          }
+          if cc == '"' {
+            closed = true;
+            break;
+          }
+        }
+        if !closed {
+          errs::err_set(lex.err, errs::ERR_E101, str_fid, str_line);
+          return false;
+        }
+        continue;
+      }
+      if c == '\'' {
+        let ch_fid: u32 = lex.file_id;
+        let ch_line: u32 = lex.line;
+        let closed: bool = false;
+        loop {
+          let cc: i32 = _getc(lex);
+          if cc < 0 || cc == '\r' || cc == '\n' { break; }
+          if cc == '\\' {
+            let esc: i32 = _getc(lex);
+            if esc < 0 || esc == '\r' || esc == '\n' { break; }
+            continue;
+          }
+          if cc == '\'' {
+            closed = true;
+            break;
+          }
+        }
+        if !closed {
+          errs::err_set(lex.err, errs::ERR_E102, ch_fid, ch_line);
+          return false;
+        }
+        continue;
+      }
+      if c == '{' {
+        depth += 1;
+      } else if c == '}' {
+        depth -= 1;
+        if depth == 0 {
+          return true;
+        }
+      }
+    }
+  }
+
+  // --- Low-level character helpers with 1-byte pushback ---
+
+  @fn _peek(lex: *Lexer) -> i32 {
+    if lex.has_pushback {
+      return zext(i32, lex.pushback_ch);
+    }
+    return bufio::peek(lex.reader);
+  }
+
+  @fn _getc(lex: *Lexer) -> i32 {
+    if lex.has_pushback {
+      lex.has_pushback = false;
+      lex.byte_off += 1;
+      return zext(i32, lex.pushback_ch);
+    }
+    let c: i32 = bufio::getc(lex.reader);
+    if c >= 0 {
+      lex.byte_off += 1;
+    }
+    return c;
+  }
+
+  @fn _ungetc(lex: *Lexer, ch: u8) {
+    lex.has_pushback = true;
+    lex.pushback_ch = ch;
+    lex.byte_off -= 1;
+  }
+
+  @fn _is_ident_start(c: i32) -> bool {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+  }
+
+  @fn _is_ident_cont(c: i32) -> bool {
+    return _is_ident_start(c) || (c >= '0' && c <= '9');
+  }
+
+  @fn _hex_val(c: i32) -> i32 {
+    if c >= '0' && c <= '9' {
+      return c - '0';
+    }
+    if c >= 'a' && c <= 'f' {
+      return (c - 'a') + 10;
+    }
+    if c >= 'A' && c <= 'F' {
+      return (c - 'A') + 10;
+    }
+    return -1;
+  }
+
+  @fn _str_eq(a: *u8, len: u32, b: *u8) -> bool {
+    let i: u32 = 0;
+    while i < len {
+      if b[i] == 0 || a[i] != b[i] {
+        return false;
+      }
+      i += 1;
+    }
+    return b[len] == 0;
+  }
+
+  @fn _lookup_core_dir(buf: *u8, len: u32) -> u32 {
+    // buf contains the identifier after '@' (length `len`).
+    if len == 0 {
+      return DIR_NONE;
+    }
+    let c0: u8 = buf[0];
+    if c0 == 'a' {
+      if _str_eq(buf, len, "at") { return DIR_AT; }
+      if _str_eq(buf, len, "align") { return DIR_ALIGN; }
+      if _str_eq(buf, len, "assert") { return DIR_ASSERT; }
+      return DIR_NONE;
+    }
+    if c0 == 'b' {
+      if _str_eq(buf, len, "bits") { return DIR_BITS; }
+      if _str_eq(buf, len, "bits_msb") { return DIR_BITS_MSB; }
+      if _str_eq(buf, len, "bigline") { return DIR_BIGLINE; }
+      return DIR_NONE;
+    }
+    if c0 == 'c' {
+      if _str_eq(buf, len, "const") { return DIR_CONST; }
+      if _str_eq(buf, len, "crc32") { return DIR_CRC32; }
+      return DIR_NONE;
+    }
+    if c0 == 'd' {
+      if _str_eq(buf, len, "displace") { return DIR_DISPLACE; }
+      return DIR_NONE;
+    }
+    if c0 == 'e' {
+      if _str_eq(buf, len, "elif") { return DIR_ELIF; }
+      if _str_eq(buf, len, "else") { return DIR_ELSE; }
+      return DIR_NONE;
+    }
+    if c0 == 'f' {
+      if _str_eq(buf, len, "fill") { return DIR_FILL; }
+      return DIR_NONE;
+    }
+    if c0 == 'i' {
+      if _str_eq(buf, len, "if") { return DIR_IF; }
+      if _str_eq(buf, len, "i8") { return DIR_I8; }
+      if _str_eq(buf, len, "i16") { return DIR_I16; }
+      if _str_eq(buf, len, "i32") { return DIR_I32; }
+      if _str_eq(buf, len, "inst") { return DIR_INST; }
+      if _str_eq(buf, len, "import") { return DIR_IMPORT; }
+      if _str_eq(buf, len, "incbin") { return DIR_INCBIN; }
+      return DIR_NONE;
+    }
+    if c0 == 'l' {
+      if _str_eq(buf, len, "line") { return DIR_LINE; }
+      return DIR_NONE;
+    }
+    if c0 == 'n' {
+      if _str_eq(buf, len, "norvc") { return DIR_NORVC; }
+      return DIR_NONE;
+    }
+    if c0 == 'o' {
+      if _str_eq(buf, len, "output") { return DIR_OUTPUT; }
+      return DIR_NONE;
+    }
+    if c0 == 'p' {
+      if _str_eq(buf, len, "place") { return DIR_PLACE; }
+      return DIR_NONE;
+    }
+    if c0 == 't' {
+      if _str_eq(buf, len, "text") { return DIR_TEXT; }
+      if _str_eq(buf, len, "tmpl") { return DIR_TMPL; }
+      return DIR_NONE;
+    }
+    if c0 == 'u' {
+      if _str_eq(buf, len, "u8") { return DIR_U8; }
+      if _str_eq(buf, len, "u16") { return DIR_U16; }
+      if _str_eq(buf, len, "u32") { return DIR_U32; }
+      if _str_eq(buf, len, "use") { return DIR_USE; }
+      return DIR_NONE;
+    }
+    return DIR_NONE;
+  }
+
+  @fn _lookup_plus_dir(buf: *u8, len: u32) -> u32 {
+    let did: u32 = _lookup_core_dir(buf, len);
+    if did != DIR_NONE { return did; }
+    if len == 0 { return DIR_NONE; }
+    let c0: u8 = buf[0];
+    if c0 == 'a' {
+      if _str_eq(buf, len, "asm_fn") { return DIR_ASM_FN; }
+    } else if c0 == 'f' {
+      if _str_eq(buf, len, "fn") { return DIR_FN; }
+    } else if c0 == 's' {
+      if _str_eq(buf, len, "struct") { return DIR_STRUCT; }
+      if _str_eq(buf, len, "static") { return DIR_STATIC; }
+    } else if c0 == 't' {
+      if _str_eq(buf, len, "type") { return DIR_TYPE; }
+    }
+    return DIR_NONE;
+  }
+
+  @fn _lex_op(lex: *Lexer, c: i32) -> u32 {
+    let c2: i32 = _peek(lex);
+    let m: u32 = lex.mode;
+
+    if c == ':' {
+      if c2 == ':' { _getc(lex); return TOK_COLONCOLON; }
+      return TOK_COLON;
+    }
+    if c == '.' {
+      if c2 == '.' { _getc(lex); return TOK_DOTDOT; }
+      if m == LEX_MODE_PLUS_FN { return TOK_DOT; }
+      return TOK_ERROR;
+    }
+    if c == '<' {
+      if c2 == '<' {
+        _getc(lex);
+        if m == LEX_MODE_PLUS_FN && _peek(lex) == '=' { _getc(lex); return TOK_SHLEQ; }
+        return TOK_SHL;
+      }
+      if c2 == '=' { _getc(lex); return TOK_LE; }
+      return TOK_LT;
+    }
+    if c == '>' {
+      if c2 == '>' {
+        _getc(lex);
+        if m == LEX_MODE_PLUS_FN && _peek(lex) == '=' { _getc(lex); return TOK_SHREQ; }
+        return TOK_SHR;
+      }
+      if c2 == '=' { _getc(lex); return TOK_GE; }
+      return TOK_GT;
+    }
+    if c == '=' {
+      if c2 == '=' { _getc(lex); return TOK_EQEQ; }
+      if m == LEX_MODE_PLUS_FN && c2 == '>' { _getc(lex); return TOK_FATARROW; }
+      return TOK_EQ;
+    }
+    if c == '!' {
+      if c2 == '=' { _getc(lex); return TOK_NEQ; }
+      return TOK_BANG;
+    }
+    if c == '&' {
+      if c2 == '&' { _getc(lex); return TOK_ANDAND; }
+      if m == LEX_MODE_PLUS_FN && c2 == '=' { _getc(lex); return TOK_AMPEQ; }
+      return TOK_AMP;
+    }
+    if c == '|' {
+      if c2 == '|' { _getc(lex); return TOK_OROR; }
+      if m == LEX_MODE_PLUS_FN && c2 == '=' { _getc(lex); return TOK_PIPEEQ; }
+      return TOK_PIPE;
+    }
+    if c == '+' {
+      if m == LEX_MODE_PLUS_FN && c2 == '=' { _getc(lex); return TOK_PLUSEQ; }
+      return TOK_PLUS;
+    }
+    if c == '-' {
+      if m != LEX_MODE_CORE && c2 == '>' { _getc(lex); return TOK_ARROW; }
+      if m == LEX_MODE_PLUS_FN && c2 == '=' { _getc(lex); return TOK_MINUSEQ; }
+      return TOK_MINUS;
+    }
+    if c == '*' {
+      if m == LEX_MODE_PLUS_FN && c2 == '=' { _getc(lex); return TOK_STAREQ; }
+      return TOK_STAR;
+    }
+    if c == '%' {
+      if m == LEX_MODE_PLUS_FN && c2 == '=' { _getc(lex); return TOK_PERCENTEQ; }
+      return TOK_PERCENT;
+    }
+    if c == '^' {
+      if m == LEX_MODE_PLUS_FN && c2 == '=' { _getc(lex); return TOK_CARETEQ; }
+      return TOK_CARET;
+    }
+    if c == '{' { return TOK_LBRACE; }
+    if c == '}' { return TOK_RBRACE; }
+    if c == '(' { return TOK_LPAREN; }
+    if c == ')' { return TOK_RPAREN; }
+    if c == '[' && m != LEX_MODE_CORE { return TOK_LBRACKET; }
+    if c == ']' && m != LEX_MODE_CORE { return TOK_RBRACKET; }
+    if c == ',' { return TOK_COMMA; }
+    if c == ';' { return TOK_SEMI; }
+    if c == '?' { return TOK_QUESTION; }
+    if c == '~' { return TOK_TILDE; }
+    return TOK_ERROR;
+  }
+
+  @fn _emit_err(lex: *Lexer, tok: *Token, code: u32, fid: u32, line: u32) -> u32 {
+    errs::err_set(lex.err, code, fid, line);
+    tok.kind = TOK_ERROR;
+    tok.file_id = fid;
+    tok.line = line;
+    tok.val_lo = code;
+    tok.val_hi = 0;
+    tok.str_ptr = null;
+    return TOK_ERROR;
+  }
+
+  @fn _emit_nl(lex: *Lexer, tok: *Token, fid: u32, line: u32, off: u32) -> u32 {
+    tok.kind = TOK_NEWLINE;
+    tok.file_id = fid;
+    tok.line = line;
+    tok.byte_off = off;
+    tok.val_lo = 0;
+    tok.val_hi = 0;
+    tok.str_ptr = null;
+    lex.last_was_nl = true;
+    lex.last_nl_file = fid;
+    lex.last_nl_line = line;
+    return TOK_NEWLINE;
+  }
+
+  // Read an escape sequence after '\'. Returns 0..255 on success, or -1 on E104.
+  @fn _read_escape(lex: *Lexer, quote: i32) -> i32 {
+    let c: i32 = _getc(lex);
+    if c < 0 {
+      return -1;
+    }
+    if c == '0' { return 0x00; }
+    if c == 'b' { return 0x08; }
+    if c == 't' { return 0x09; }
+    if c == 'n' { return 0x0A; }
+    if c == 'r' { return 0x0D; }
+    if c == '\\' { return 0x5C; }
+    if c == quote { return quote; }
+    if c == 'x' {
+      let h1: i32 = _hex_val(_getc(lex));
+      let h2: i32 = _hex_val(_getc(lex));
+      if h1 < 0 || h2 < 0 {
+        return -1;
+      }
+      return (h1 << 4) | h2;
+    }
+    return -1;
+  }
+
+  // Parse a raw integer literal in `buf[0..len]` into `(out_lo, out_hi)`.
+  // Returns true on success, false on E105.
+  @fn _parse_number(
+    buf: *u8,
+    len: u32,
+    out_lo: *u32,
+    out_hi: *u32,
+  ) -> bool {
+    let base: u32 = 10;
+    let start: u32 = 0;
+    if len >= 2 && buf[0] == '0' {
+      if buf[1] == 'x' || buf[1] == 'X' {
+        base = 16;
+        start = 2;
+      } else if buf[1] == 'b' || buf[1] == 'B' {
+        base = 2;
+        start = 2;
+      }
+    }
+    if start >= len {
+      return false;
+    }
+    if buf[start] == '_' || buf[len - 1] == '_' {
+      return false;
+    }
+
+    let lo: u32 = 0;
+    let hi: u32 = 0;
+    let digits: u32 = 0;
+    let prev_us: bool = false;
+    let i: u32 = start;
+    while i < len {
+      let ch: i32 = zext(i32, buf[i]);
+      if ch == '_' {
+        if prev_us {
+          return false;
+        }
+        prev_us = true;
+        i += 1;
+        continue;
+      }
+      prev_us = false;
+
+      let d: i32 = -1;
+      if base == 16 {
+        d = _hex_val(ch);
+      } else if base == 2 {
+        if ch == '0' || ch == '1' {
+          d = ch - '0';
+        }
+      } else {
+        if ch >= '0' && ch <= '9' {
+          d = ch - '0';
+        }
+      }
+      if d < 0 {
+        return false;
+      }
+      let ud: u32 = bitcast(u32, d);
+      digits += 1;
+
+      if base == 16 {
+        if (hi >> 28) != 0 {
+          return false;
+        }
+        hi = (hi << 4) | (lo >> 28);
+        lo = (lo << 4) | ud;
+      } else if base == 2 {
+        if (hi >> 31) != 0 {
+          return false;
+        }
+        hi = (hi << 1) | (lo >> 31);
+        lo = (lo << 1) | ud;
+      } else {
+        // Multiply (lo, hi) by 10 = (x << 3) + (x << 1), checking u64 overflow.
+        if (hi >> 29) != 0 {
+          return false;
+        }
+        let hi8: u32 = (hi << 3) | (lo >> 29);
+        let lo8: u32 = lo << 3;
+        let hi2: u32 = (hi << 1) | (lo >> 31);
+        let lo2: u32 = lo << 1;
+
+        let nlo: u32 = lo8 + lo2;
+        let c1: u32 = 0;
+        if nlo < lo8 {
+          c1 = 1;
+        }
+        let nhi: u32 = hi8 + hi2;
+        if nhi < hi8 {
+          return false;
+        }
+        if c1 != 0 {
+          if nhi == 0xFFFF_FFFF {
+            return false;
+          }
+          nhi += 1;
+        }
+        let nlo2: u32 = nlo + ud;
+        if nlo2 < nlo {
+          if nhi == 0xFFFF_FFFF {
+            return false;
+          }
+          nhi += 1;
+        }
+        lo = nlo2;
+        hi = nhi;
+      }
+      i += 1;
+    }
+
+    if digits == 0 {
+      return false;
+    }
+    *out_lo = lo;
+    *out_hi = hi;
+    return true;
+  }
+
+  // Handle `@line` / `@bigline` inline, remapping `lex.file_id`, `lex.line`,
+  // and `lex.line_pinned`, and emitting `TOK_NEWLINE` at `start_loc`.
+  @fn _handle_line_dir(
+    lex: *Lexer,
+    tok: *Token,
+    is_big: bool,
+    start_fid: u32,
+    start_line: u32,
+    start_off: u32,
+  ) -> u32 {
+    // Skip horizontal whitespace
+    while _peek(lex) == ' ' || _peek(lex) == '\t' {
+      _getc(lex);
+    }
+    // Read decimal line number (digits + '_')
+    let nlen: u32 = 0;
+    let max_n: u32 = lex.str_cap - 1;
+    loop {
+      let c: i32 = _peek(lex);
+      if (c >= '0' && c <= '9') || c == '_' {
+        _getc(lex);
+        if nlen < max_n {
+          lex.str_buf[nlen] = trunc(u8, bitcast(u32, c));
+          nlen += 1;
+        }
+      } else {
+        break;
+      }
+    }
+    if nlen == 0 {
+      return _emit_err(lex, tok, errs::ERR_E200, start_fid, start_line);
+    }
+    let nlo: u32 = 0;
+    let nhi: u32 = 0;
+    if !_parse_number(lex.str_buf, nlen, &nlo, &nhi) {
+      return _emit_err(lex, tok, errs::ERR_E105, start_fid, start_line);
+    }
+    if nhi != 0 || nlo == 0 {
+      return _emit_err(lex, tok, errs::ERR_E200, start_fid, start_line);
+    }
+
+    while _peek(lex) == ' ' || _peek(lex) == '\t' {
+      _getc(lex);
+    }
+
+    let new_fid: u32 = lex.file_id;
+    if _peek(lex) == '"' {
+      _getc(lex);
+      let flen: u32 = 0;
+      let closed: bool = false;
+      loop {
+        let c: i32 = _getc(lex);
+        if c < 0 || c == '\r' || c == '\n' {
+          break;
+        }
+        if c == '"' {
+          closed = true;
+          break;
+        }
+        let bval: i32 = c;
+        if c == '\\' {
+          bval = _read_escape(lex, '"');
+          if bval < 0 {
+            return _emit_err(lex, tok, errs::ERR_E104, start_fid, start_line);
+          }
+        }
+        if flen < lex.str_cap - 1 {
+          lex.str_buf[flen] = trunc(u8, bitcast(u32, bval));
+          flen += 1;
+        }
+      }
+      if !closed {
+        return _emit_err(lex, tok, errs::ERR_E101, start_fid, start_line);
+      }
+      lex.str_buf[flen] = 0;
+      new_fid = intern::intern_bytes(lex.intern, lex.str_buf, flen);
+    }
+
+    // Consume trailing whitespace, optional `//` comment, and terminator.
+    while _peek(lex) == ' ' || _peek(lex) == '\t' {
+      _getc(lex);
+    }
+    let tail: i32 = _peek(lex);
+    if tail == '/' {
+      _getc(lex);
+      if _peek(lex) == '/' {
+        _getc(lex);
+        loop {
+          let cc: i32 = _peek(lex);
+          if cc < 0 || cc == '\r' || cc == '\n' {
+            break;
+          }
+          _getc(lex);
+        }
+        tail = _peek(lex);
+      } else {
+        return _emit_err(lex, tok, errs::ERR_E200, start_fid, start_line);
+      }
+    }
+
+    if tail == '\r' {
+      _getc(lex);
+      if _peek(lex) == '\n' {
+        _getc(lex);
+      }
+    } else if tail == '\n' || tail == ';' {
+      _getc(lex);
+    } else if tail >= 0 {
+      return _emit_err(lex, tok, errs::ERR_E200, start_fid, start_line);
+    }
+
+    lex.file_id = new_fid;
+    lex.line = nlo;
+    lex.line_pinned = is_big;
+    return _emit_nl(lex, tok, start_fid, start_line, start_off);
+  }
+
+  // Produce the next token into `tok` and return `tok.kind`.
+  @fn lex_next(lex: *Lexer, tok: *Token) -> u32 {
+    if lex == null || tok == null {
+      return TOK_ERROR;
+    }
+
+    loop {
+      let c: i32 = _peek(lex);
+
+      // EOF
+      if c < 0 {
+        tok.kind = TOK_EOF;
+        tok.byte_off = lex.byte_off;
+        if lex.last_was_nl {
+          tok.file_id = lex.last_nl_file;
+          tok.line = lex.last_nl_line;
+        } else {
+          tok.file_id = lex.file_id;
+          tok.line = lex.line;
+        }
+        tok.val_lo = 0;
+        tok.val_hi = 0;
+        tok.str_ptr = null;
+        return TOK_EOF;
+      }
+
+      // Horizontal whitespace
+      if c == ' ' || c == '\t' {
+        _getc(lex);
+        continue;
+      }
+
+      let start_fid: u32 = lex.file_id;
+      let start_line: u32 = lex.line;
+      let start_off: u32 = lex.byte_off;
+
+      // Line endings
+      if c == '\r' {
+        _getc(lex);
+        if _peek(lex) == '\n' {
+          _getc(lex);
+        }
+        if !lex.line_pinned {
+          lex.line += 1;
+        }
+        if lex.mode == LEX_MODE_PLUS_FN {
+          continue;
+        }
+        return _emit_nl(lex, tok, start_fid, start_line, start_off);
+      }
+      if c == '\n' {
+        _getc(lex);
+        if !lex.line_pinned {
+          lex.line += 1;
+        }
+        if lex.mode == LEX_MODE_PLUS_FN {
+          continue;
+        }
+        return _emit_nl(lex, tok, start_fid, start_line, start_off);
+      }
+
+      // Slash: `//`, `/* ... */`, `/=`, or `/`
+      if c == '/' {
+        _getc(lex);
+        let c2: i32 = _peek(lex);
+        if c2 == '/' {
+          _getc(lex);
+          loop {
+            let cc: i32 = _peek(lex);
+            if cc < 0 || cc == '\r' || cc == '\n' {
+              break;
+            }
+            _getc(lex);
+          }
+          continue;
+        }
+        if c2 == '*' {
+          _getc(lex);
+          let crossed_nl: bool = false;
+          let closed: bool = false;
+          loop {
+            let cc: i32 = _getc(lex);
+            if cc < 0 {
+              break;
+            }
+            if cc == '*' && _peek(lex) == '/' {
+              _getc(lex);
+              closed = true;
+              break;
+            }
+            if cc == '\r' {
+              crossed_nl = true;
+              if !lex.line_pinned {
+                lex.line += 1;
+              }
+              if _peek(lex) == '\n' {
+                _getc(lex);
+              }
+            } else if cc == '\n' {
+              crossed_nl = true;
+              if !lex.line_pinned {
+                lex.line += 1;
+              }
+            }
+          }
+          if !closed {
+            return _emit_err(lex, tok, errs::ERR_E103, start_fid, start_line);
+          }
+          if crossed_nl && lex.mode != LEX_MODE_PLUS_FN {
+            return _emit_nl(lex, tok, lex.file_id, lex.line, start_off);
+          }
+          continue;
+        }
+        let skind: u32 = TOK_SLASH;
+        if lex.mode == LEX_MODE_PLUS_FN && c2 == '=' {
+          _getc(lex);
+          skind = TOK_SLASHEQ;
+        }
+        lex.last_was_nl = false;
+        tok.kind = skind;
+        tok.file_id = start_fid;
+        tok.line = start_line;
+        tok.byte_off = start_off;
+        tok.val_lo = 0;
+        tok.val_hi = 0;
+        tok.str_ptr = null;
+        return skind;
+      }
+
+      // String literal "..."
+      if c == '"' {
+        _getc(lex);
+        let slen: u32 = 0;
+        let max_s: u32 = lex.str_cap - 1;
+        let closed: bool = false;
+        loop {
+          let cc: i32 = _getc(lex);
+          if cc < 0 || cc == '\r' || cc == '\n' {
+            break;
+          }
+          if cc == '"' {
+            closed = true;
+            break;
+          }
+          let bval: i32 = cc;
+          if cc == '\\' {
+            bval = _read_escape(lex, '"');
+            if bval < 0 {
+              return _emit_err(lex, tok, errs::ERR_E104, start_fid, start_line);
+            }
+          }
+          if slen < max_s {
+            lex.str_buf[slen] = trunc(u8, bitcast(u32, bval));
+            slen += 1;
+          }
+        }
+        if !closed {
+          return _emit_err(lex, tok, errs::ERR_E101, start_fid, start_line);
+        }
+        lex.str_buf[slen] = 0;
+        lex.last_was_nl = false;
+        tok.kind = TOK_STR;
+        tok.file_id = start_fid;
+        tok.line = start_line;
+        tok.byte_off = start_off;
+        tok.val_lo = 0;
+        tok.val_hi = slen;
+        tok.str_ptr = lex.str_buf;
+        return TOK_STR;
+      }
+
+      // Character literal '...'
+      if c == '\'' {
+        _getc(lex);
+        let cc: i32 = _getc(lex);
+        if cc < 0 || cc == '\r' || cc == '\n' || cc == '\'' {
+          return _emit_err(lex, tok, errs::ERR_E102, start_fid, start_line);
+        }
+        let bval: i32 = cc;
+        if cc == '\\' {
+          bval = _read_escape(lex, '\'');
+          if bval < 0 {
+            return _emit_err(lex, tok, errs::ERR_E104, start_fid, start_line);
+          }
+        }
+        let end_q: i32 = _getc(lex);
+        if end_q != '\'' {
+          return _emit_err(lex, tok, errs::ERR_E102, start_fid, start_line);
+        }
+        lex.last_was_nl = false;
+        tok.kind = TOK_INT;
+        tok.file_id = start_fid;
+        tok.line = start_line;
+        tok.byte_off = start_off;
+        tok.val_lo = bitcast(u32, bval);
+        tok.val_hi = 0;
+        tok.str_ptr = null;
+        return TOK_INT;
+      }
+
+      // @ directives (forbidden inside inner @fn -> E106)
+      if c == '@' {
+        _getc(lex);
+        if lex.mode == LEX_MODE_PLUS_FN {
+          return _emit_err(lex, tok, errs::ERR_E106, start_fid, start_line);
+        }
+        let dlen: u32 = 0;
+        let max_d: u32 = lex.str_cap - 1;
+        while _is_ident_cont(_peek(lex)) {
+          let dc: i32 = _getc(lex);
+          if dlen < max_d {
+            lex.str_buf[dlen] = trunc(u8, bitcast(u32, dc));
+            dlen += 1;
+          }
+        }
+        let did: u32 = DIR_NONE;
+        if lex.mode == LEX_MODE_PLUS_OUTER {
+          did = _lookup_plus_dir(lex.str_buf, dlen);
+        } else {
+          did = _lookup_core_dir(lex.str_buf, dlen);
+        }
+        if did == DIR_NONE {
+          return _emit_err(lex, tok, errs::ERR_E200, start_fid, start_line);
+        }
+        if did == DIR_LINE || did == DIR_BIGLINE {
+          return _handle_line_dir(
+            lex, tok, did == DIR_BIGLINE, start_fid, start_line, start_off,
+          );
+        }
+        lex.last_was_nl = false;
+        tok.kind = TOK_DIR;
+        tok.file_id = start_fid;
+        tok.line = start_line;
+        tok.byte_off = start_off;
+        tok.val_lo = did;
+        tok.val_hi = 0;
+        tok.str_ptr = null;
+        return TOK_DIR;
+      }
+
+      // Numeric literal
+      if c >= '0' && c <= '9' {
+        let nlen: u32 = 0;
+        let max_n: u32 = lex.str_cap - 1;
+        while _is_ident_cont(_peek(lex)) {
+          let nc: i32 = _getc(lex);
+          if nlen < max_n {
+            lex.str_buf[nlen] = trunc(u8, bitcast(u32, nc));
+            nlen += 1;
+          }
+        }
+        let nlo: u32 = 0;
+        let nhi: u32 = 0;
+        if !_parse_number(lex.str_buf, nlen, &nlo, &nhi) {
+          return _emit_err(lex, tok, errs::ERR_E105, start_fid, start_line);
+        }
+        lex.last_was_nl = false;
+        tok.kind = TOK_INT;
+        tok.file_id = start_fid;
+        tok.line = start_line;
+        tok.byte_off = start_off;
+        tok.val_lo = nlo;
+        tok.val_hi = nhi;
+        tok.str_ptr = null;
+        return TOK_INT;
+      }
+
+      // Identifier (and dotted RV32 mnemonics like fence.i, c.addi, lr.w.aqrl)
+      if _is_ident_start(c) {
+        let ilen: u32 = 0;
+        let max_i: u32 = lex.str_cap - 1;
+        while _is_ident_cont(_peek(lex)) {
+          let ic: i32 = _getc(lex);
+          if ilen < max_i {
+            lex.str_buf[ilen] = trunc(u8, bitcast(u32, ic));
+            ilen += 1;
+          }
+        }
+        if lex.allow_dotted {
+          while _peek(lex) == '.' {
+            _getc(lex);
+            let nxt: i32 = _peek(lex);
+            if _is_ident_start(nxt) {
+              if ilen < max_i {
+                lex.str_buf[ilen] = '.';
+                ilen += 1;
+              }
+              while _is_ident_cont(_peek(lex)) {
+                let ic: i32 = _getc(lex);
+                if ilen < max_i {
+                  lex.str_buf[ilen] = trunc(u8, bitcast(u32, ic));
+                  ilen += 1;
+                }
+              }
+            } else {
+              _ungetc(lex, '.');
+              break;
+            }
+          }
+        }
+        let iid: u32 = intern::intern_bytes(lex.intern, lex.str_buf, ilen);
+        lex.last_was_nl = false;
+        tok.kind = TOK_IDENT;
+        tok.file_id = start_fid;
+        tok.line = start_line;
+        tok.byte_off = start_off;
+        tok.val_lo = iid;
+        tok.val_hi = ilen;
+        tok.str_ptr = null;
+        return TOK_IDENT;
+      }
+
+      // Operators (1-, 2-, and 3-char)
+      _getc(lex);
+      let kind: u32 = _lex_op(lex, c);
+
+      if kind == TOK_ERROR {
+        return _emit_err(lex, tok, errs::ERR_E106, start_fid, start_line);
+      }
+      lex.last_was_nl = false;
+      tok.kind = kind;
+      tok.file_id = start_fid;
+      tok.line = start_line;
+      tok.byte_off = start_off;
+      tok.val_lo = 0;
+      tok.val_hi = 0;
+      tok.str_ptr = null;
+      return kind;
+    }
+  }
+}
+
+@use code::*

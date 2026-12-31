@@ -1,0 +1,17 @@
+# Build and install Itty (`ittyc`, `vm_stub`, `.imod` bindings, helpfiles)
+# into `/bin/` and `/lib/itty/` on Oasis32 DOS.
+mwc ^/itty/ittyc/main.mw
+mwc ^/itty/vm_stub/main.mw
+mwc ^/itty/bindings/itty_mod_time.mw
+mwc ^/itty/bindings/itty_mod_file.mw
+mwc ^/itty/bindings/itty_mod_dos.mw
+mwc ^/itty/bindings/itty_mod_video.mw
+mwc ^/itty/bindings/itty_mod_input.mw
+mwc ^/itty/bindings/itty_mod_misc.mw
+mwc ^/itty/bindings/itty_mod_draw.mw
+mwc ^/itty/bindings/itty_mod_rand.mw
+
+cp ^/build/itty/ittyc/ittyc.oex /bin/ittyc.oex
+cp ^/build/itty/vm_stub/itty_vm_stub.oex /lib/itty/vm_stub.bin
+cp ^/build/itty/bindings/*.imod /lib/itty/
+cp ^/itty/helpfiles/*.txt /lib/helpfiles/

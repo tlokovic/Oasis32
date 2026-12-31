@@ -1,0 +1,42 @@
+// ============================================================================
+// Oasis32 DOS Utility — `cls` (Clear Console Screen & Scrollback)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/cls` (DOS executable).
+// Coexists with `cls.S`. Strictly uses public DOS ABI (`dos.mw`,
+// `dos_syscalls.mw`, `oaex.mw`).
+//
+// Usage:
+//   cls
+//
+// Reference: docs/helpfiles/cls.txt, docs/helpfiles/dos-abi.txt
+// ============================================================================
+
+dos  @import "^/lib/dos/dos.mw"
+oaex @import "^/lib/dos/oaex.mw"
+
+main @at ? @align 4 {
+  @fn entry(argc: u32, argv: **u8) -> i32 {
+    if argc != 1 {
+      dos::console_puts("Usage: cls\n");
+      return 1;
+    }
+    dos::console_clear();
+    return 0;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place dos::code
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "cls: need >= 16 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/cls.oex" exe

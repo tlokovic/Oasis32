@@ -1,3 +1,0 @@
-# Build and run Oasis32 hardware-free Tier-1 unit tests (host + Oasis32 DOS)
-mwc //boot_images/test_suite/unit_tests.mw
-//build/boot_images/test_suite/unit_tests.oex

@@ -1,0 +1,330 @@
+// ============================================================================
+// Midway Oasis32 — Tier-1 End-to-End Tests (`mwc/fn_codegen.mw`)
+// ============================================================================
+// Pure RAM end-to-end tests: compiles Midway Plus `@fn` source -> `.core.mw`
+// via `plus_outer` + `fn_parser` + `fn_codegen`, assembles to RV32IMAC bytes
+// via `core_asm`, and EXECUTES the generated RV32 machine code directly in
+// `rv32_sim.py` to verify exact runtime return values!
+// ============================================================================
+
+bufio  @import "^/lib/bufio.mw"
+path   @import "^/lib/path.mw"
+th     @import "^/lib/test_harness/test_harness.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+paths  @import "../common/paths.mw"
+rv32   @import "../mwa/rv32.mw"
+expr   @import "../mwa/expr.mw"
+casm   @import "../mwa/core_asm.mw"
+types  @import "../mwc/types.mw"
+pout   @import "../mwc/plus_outer.mw"
+ast    @import "../mwc/fn_ast.mw"
+fparse @import "../mwc/fn_parser.mw"
+fcg    @import "../mwc/fn_codegen.mw"
+
+@struct MemFile {
+  path: *u8,
+  data: *u8,
+  len:  u32,
+}
+
+@struct TestVfs {
+  files:   [MemFile; 8],
+  count:   u32,
+  out_buf: *u8,
+  out_cap: u32,
+  out_len: u32,
+}
+
+bss @at ? @align 16 {
+  @static pc_inst:   pout::PlusComp
+  @static asm_inst:  casm::CoreAsm
+  @static lctx:      fcg::FnLowerCtx
+  @static fn_ar:     arena::Arena
+  @static arena_mem: [u8; 81920]
+  @static fn_ar_mem: [u8; 32768]
+  @static core_buf:  [u8; 16384]
+  @static bin_buf:   [u8; 4096]
+  @static gen_src:   [u8; 2048]
+  @static vfs:       TestVfs
+}
+
+code @at ? @align 4 {
+  @use bss::*
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @asm_fn _exec_bin(entry_ptr: *void) -> i32 {
+    addi  sp, sp, -16
+    sw    ra, 12(sp)
+    fence.i
+    jalr  ra, a0, 0
+    lw    ra, 12(sp)
+    addi  sp, sp, 16
+    ret
+  }
+
+  @fn _vfs_reset() {
+    vfs.count = 0;
+    vfs.out_buf = bin_buf;
+    vfs.out_cap = 4096;
+    vfs.out_len = 0;
+  }
+
+  @fn _vfs_add(p: *u8, s: *u8) {
+    let idx: u32 = vfs.count;
+    vfs.files[idx].path = p;
+    vfs.files[idx].data = s;
+    vfs.files[idx].len = _cstr_len(s);
+    vfs.count = idx + 1;
+  }
+
+  @fn _vfs_find(fs: *TestVfs, p: *u8) -> i32 {
+    let i: u32 = 0;
+    while i < fs.count {
+      if _cstr_eq(fs.files[i].path, p) { return bitcast(i32, i); }
+      i += 1;
+    }
+    return -1;
+  }
+
+  @fn _fops_is_file(ctx: *void, p: *u8) -> bool {
+    return _vfs_find(bitcast(*TestVfs, ctx), p) >= 0;
+  }
+
+  @fn _fops_open_read(ctx: *void, p: *u8, off: u32, r: *bufio::BufReader, buf: *u8, cap: u32) -> i32 {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    let idx: i32 = _vfs_find(fs, p);
+    if idx < 0 { return -1; }
+    let f: *MemFile = &fs.files[bitcast(u32, idx)];
+    if off > f.len { return -1; }
+    bufio::reader_init_mem(r, f.data + off, f.len - off);
+    return idx;
+  }
+
+  @fn _fops_close_read(ctx: *void, h: i32) {}
+
+  @fn _fops_file_size(ctx: *void, p: *u8, out_sz: *u32) -> bool {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    let idx: i32 = _vfs_find(fs, p);
+    if idx < 0 { return false; }
+    *out_sz = fs.files[bitcast(u32, idx)].len;
+    return true;
+  }
+
+  @fn _fops_write_cb(ctx: *void, src: *u8, len: u32) -> i32 {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    if fs.out_len + len > fs.out_cap { return -1; }
+    let i: u32 = 0;
+    while i < len { fs.out_buf[fs.out_len + i] = src[i]; i += 1; }
+    fs.out_len += len;
+    return bitcast(i32, len);
+  }
+
+  @fn _fops_open_write(ctx: *void, p: *u8, w: *bufio::BufWriter, buf: *u8, cap: u32) -> i32 {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    fs.out_len = 0;
+    bufio::writer_init(w, _fops_write_cb, ctx, buf, cap);
+    return 0;
+  }
+
+  @fn _fops_patch_write(ctx: *void, h: i32, off: u32, data: *u8, len: u32) -> bool {
+    let fs: *TestVfs = bitcast(*TestVfs, ctx);
+    if off + len > fs.out_len { return false; }
+    let i: u32 = 0;
+    while i < len { fs.out_buf[off + i] = data[i]; i += 1; }
+    return true;
+  }
+
+  @fn _fops_close_write(ctx: *void, h: i32) -> bool { return true; }
+
+  @fn _compile_and_run_cap(src: *u8, fn_cap: u32, out_ret: *i32, out_err: *u32) -> bool {
+    _vfs_reset();
+    _vfs_add("/work/main.mw", src);
+
+    let ar: arena::Arena;
+    let it: intern::InternTable;
+    let err: errs::MwError;
+    let pfops: pout::PlusFileOps = pout::PlusFileOps {
+      ctx:        bitcast(*void, &vfs),
+      is_file:    _fops_is_file,
+      open_read:  _fops_open_read,
+      close_read: _fops_close_read,
+    };
+
+    arena::arena_init(&ar, arena_mem, 81920);
+    intern::intern_init(&it, &ar, 512, 1024);
+    errs::err_clear(&err);
+    if !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 64, 256) {
+      *out_err = 999;
+      return false;
+    }
+    fcg::fn_lower_ctx_init(&lctx, &fn_ar, fn_ar_mem, fn_cap);
+    pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
+
+    let cw: bufio::BufWriter;
+    bufio::writer_init_mem(&cw, core_buf, 16384);
+    if !pout::plus_compile(&pc_inst, "/work/main.mw", &cw) {
+      *out_err = err.code;
+      return false;
+    }
+
+    let core_path: *u8 = "/work/_out.core.mw";
+    let idx: u32 = vfs.count;
+    vfs.files[idx].path = core_path;
+    vfs.files[idx].data = core_buf;
+    vfs.files[idx].len = cw.total;
+    vfs.count = idx + 1;
+
+    let cfops: casm::FileOps = casm::FileOps {
+      ctx:         bitcast(*void, &vfs),
+      is_file:     _fops_is_file,
+      open_read:   _fops_open_read,
+      close_read:  _fops_close_read,
+      file_size:   _fops_file_size,
+      open_write:  _fops_open_write,
+      patch_write: _fops_patch_write,
+      close_write: _fops_close_write,
+    };
+    arena::arena_init(&ar, arena_mem, 81920);
+    intern::intern_init(&it, &ar, 512, 1024);
+    errs::err_clear(&err);
+    if !casm::asm_init(&asm_inst, &ar, &it, &err, &cfops, 64, 512) {
+      *out_err = 998;
+      return false;
+    }
+    if !casm::asm_assemble(&asm_inst, core_path) {
+      *out_err = err.code;
+      return false;
+    }
+
+    *out_err = 0;
+    *out_ret = _exec_bin(bitcast(*void, bin_buf));
+    return true;
+  }
+
+  @fn _compile_and_run(src: *u8, out_ret: *i32, out_err: *u32) -> bool {
+    return _compile_and_run_cap(src, 32768, out_ret, out_err);
+  }
+
+  // --- Test Programs ---
+
+  prog_fib_loops_match:
+    @text "app @at 0 {\n  @fn entry() -> i32 {\n    let f: i32 = fib(10);\n    let s: i32 = 0;\n    for let i: i32 = 1; i <= 5; i += 1 {\n      match i {\n        2 | 4 => { s += i * 10; }\n        _ => { s += i; }\n      }\n    }\n    return f + s;\n  }\n  @fn fib(n: i32) -> i32 {\n    if n <= 1 { return n; }\n    return fib(n - 1) + fib(n - 2);\n  }\n}\n@output \"out.bin\" app\n\0"
+
+  prog_structs_copy_ptrs:
+    @text "@struct Pair { x: i32 = 10, y: i32 = 20 }\napp @at 0 {\n  @fn entry() -> i32 {\n    let a = Pair { x: 7, .. };\n    let b = a;\n    b.x += 5;\n    let p: *Pair = &b;\n    let arr: [Pair; 3];\n    arr[0] = a;\n    arr[2] = b;\n    let diff: i32 = &arr[2] - &arr[0];\n    return a.x + a.y + p.x + arr[2].x + diff;\n  }\n}\n@output \"out.bin\" app\n\0"
+
+  prog_str_static_fnptr:
+    @text "@type OpFn = fn(i32, i32) -> i32\napp @at 0 {\n  @fn entry() -> i32 {\n    let op: OpFn = add2;\n    let s: *u8 = \"ABC\";\n    static acc: i32 = 10;\n    acc += op(zext(i32, s[0]), zext(i32, s[2]));\n    return acc;\n  }\n  @fn add2(a: i32, b: i32) -> i32 {\n    return a + b;\n  }\n}\n@output \"out.bin\" app\n\0"
+
+  prog_err_e803:
+    @text "app @at 0 {\n  @fn bad(x: i32) -> i32 {\n    if x > 0 { return 1; }\n  }\n}\n@output \"out.bin\" app\n\0"
+
+  prog_err_e804:
+    @text "app @at 0 {\n  @fn bad() {\n    break;\n  }\n}\n@output \"out.bin\" app\n\0"
+
+  @align 4
+
+  @fn _test_fib_loops_match() {
+    let ret: i32 = 0; let ec: u32 = 0;
+    let ok: bool = _compile_and_run(bitcast(*u8, prog_fib_loops_match), &ret, &ec);
+    th::assert_eq_u32(ec, 0, "fib_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "fib_ok");
+    // fib(10)=55, s = 1 + 20 + 3 + 40 + 5 = 69 => 124
+    th::assert_eq_u32(bitcast(u32, ret), 124, "fib_ret_124");
+  }
+
+  @fn _test_structs_copy_ptrs() {
+    let ret: i32 = 0; let ec: u32 = 0;
+    let ok: bool = _compile_and_run(bitcast(*u8, prog_structs_copy_ptrs), &ret, &ec);
+    th::assert_eq_u32(ec, 0, "st_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "st_ok");
+    // a.x=7, a.y=20, p.x=12, arr[2].x=12, diff=2 => 53
+    th::assert_eq_u32(bitcast(u32, ret), 53, "st_ret_53");
+  }
+
+  @fn _test_str_static_fnptr() {
+    let ret: i32 = 0; let ec: u32 = 0;
+    let ok: bool = _compile_and_run(bitcast(*u8, prog_str_static_fnptr), &ret, &ec);
+    th::assert_eq_u32(ec, 0, "fp_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "fp_ok");
+    // 10 + 65 ('A') + 67 ('C') = 142
+    th::assert_eq_u32(bitcast(u32, ret), 142, "fp_ret_142");
+  }
+
+  @fn _test_fn_errors() {
+    let ret: i32 = 0; let ec: u32 = 0;
+    th::assert_eq_u32(zext(u32, _compile_and_run(bitcast(*u8, prog_err_e803), &ret, &ec)), 0, "e803_fail");
+    th::assert_eq_u32(ec, errs::ERR_E803, "e803_code");
+
+    th::assert_eq_u32(zext(u32, _compile_and_run(bitcast(*u8, prog_err_e804), &ret, &ec)), 0, "e804_fail");
+    th::assert_eq_u32(ec, errs::ERR_E804, "e804_code");
+  }
+
+  @fn _test_streaming_flat_arena() {
+    // Generate a 40-statement @fn and lower it via `plus_compile` with only
+    // 512 B above FnCg (would OOM whole-function AST buffering, proving
+    // per-statement arena rewind).
+    let w: bufio::BufWriter;
+    bufio::writer_init_mem(&w, gen_src, 2048);
+    bufio::puts(&w, "app @at 0 {\n  @fn entry() -> i32 {\n    let x: i32 = 0;\n");
+    let i: u32 = 0;
+    while i < 40 {
+      bufio::puts(&w, "    x += 1;\n");
+      i += 1;
+    }
+    bufio::puts(&w, "    loop { return x; }\n  }\n}\n@output \"out.bin\" app\n");
+    bufio::putc(&w, 0);
+
+    _vfs_reset();
+    _vfs_add("/work/main.mw", gen_src);
+    let ar: arena::Arena;
+    let it: intern::InternTable;
+    let err: errs::MwError;
+    let pfops: pout::PlusFileOps = pout::PlusFileOps {
+      ctx:        bitcast(*void, &vfs),
+      is_file:    _fops_is_file,
+      open_read:  _fops_open_read,
+      close_read: _fops_close_read,
+    };
+    arena::arena_init(&ar, arena_mem, 81920);
+    intern::intern_init(&it, &ar, 512, 1024);
+    errs::err_clear(&err);
+    th::assert_eq_u32(zext(u32, pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 64, 256)), 1, "stream_init");
+    let tight_cap: u32 = sizeof(fcg::FnCg) + 512;
+    fcg::fn_lower_ctx_init(&lctx, &fn_ar, fn_ar_mem, tight_cap);
+    pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
+    let cw: bufio::BufWriter;
+    bufio::writer_init_mem(&cw, core_buf, 16384);
+    let ok: bool = pout::plus_compile(&pc_inst, "/work/main.mw", &cw);
+    th::assert_eq_u32(err.code, 0, "stream_ec");
+    th::assert_eq_u32(zext(u32, ok), 1, "stream_ok");
+    th::assert_eq_u32(zext(u32, cw.total > 200), 1, "stream_out");
+  }
+
+  @fn test_fn_codegen_unit() {
+    _test_fib_loops_match();
+    _test_structs_copy_ptrs();
+    _test_str_static_fnptr();
+    _test_streaming_flat_arena();
+    _test_fn_errors();
+  }
+}
+
+@use code::test_fn_codegen_unit

@@ -1,0 +1,2 @@
+# Build Oasis32 BIOS (`^/build/bios/bios.bin`)
+mwc ./private/main.mw

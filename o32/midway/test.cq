@@ -1,0 +1,4 @@
+# Build and run native Midway Core conformance tests (`mwtest.oex`)
+cd ^/midway/mwtest
+mwc main.mw
+%/mwtest ^/midway/tests/*.mwtest

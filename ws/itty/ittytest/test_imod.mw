@@ -1,0 +1,135 @@
+/*
+ * ============================================================================
+ * PIC `.imod` Test Fixture (`test_imod.S`)
+ * ============================================================================
+ * Built via `itty_add_imod` to exercise the full PIC `.imod` pipeline:
+ *   - mod_id = 250, fn_count = 2, state_size = 4, init_off = _timod_init
+ *   - fn 0: add_state(x) — adds int x to per-module state (initialized to 10)
+ *           via `vm_api->mod_state` and returns new value.
+ *   - fn 1: hello() — returns GC-allocated string "hi" using PC-relative
+ *           `.rodata` and `vm_api->str_new`.
+ * ============================================================================
+ */
+
+bios     @import "bios/bios.mw"
+dev      @import "bios/devices.mw"
+dos      @import "dos/dos.mw"
+@use dev::*
+hdr_vm   @import "../core/include/itty_vm.mw"
+@use hdr_vm::*
+
+@const TEST_IMOD_ID = 250
+
+imod @at 0 @align 4 {
+
+
+  @align 4
+  _imod_hdr:
+    @u32   IMOD_MAGIC
+    @u16   TEST_IMOD_ID
+    @u16   2                           /* fn_count */
+    @u32   imod::size            /* linker-computed 16B-aligned size */
+    @u32   _timod_init
+    @u32   4                           /* state_size */
+    @u32   _timod_add_state
+    @u32   _timod_hello
+
+  /* ----------------------------------------------------------------------------
+   * init(a0 = vm, a1 = state_ptr)
+   * ---------------------------------------------------------------------------- */
+    @align 4
+  _timod_init:
+    li      t0, 10
+    sw      t0, 0(a1)
+    ret
+
+  /* ----------------------------------------------------------------------------
+   * fn 0: add_state(a0 = vm, a1 = bi_id, a2 = args_ptr, a3 = argc)
+   *   -> (a0 = tagged_sum, a1 = err)
+   * ---------------------------------------------------------------------------- */
+    @align 4
+  _timod_add_state:
+    li      t0, 1
+    bne     a3, t0, Ltas_err_call
+    lw      t1, 0(a2)
+    andi    t2, t1, 1
+    bnez    t2, Ltas_err_type
+
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+    sw      s0,  8(sp)
+
+    srai    s0, t1, 1                   /* raw delta */
+    lw      t0, VM_OFF_API_TABLE(a0)
+    lw      t0, VM_API_OFF_MOD_STATE(t0)
+    li      a1, TEST_IMOD_ID
+    jalr    ra, t0, 0                   /* a0 = state_ptr */
+    beqz    a0, Ltas_err_call_sp
+
+    lw      t1, 0(a0)
+    add     t1, t1, s0
+    sw      t1, 0(a0)
+    slli    a0, t1, 1                   /* tagged fixnum */
+    li      a1, ITTY_ERR_OK
+    j       Ltas_ret
+
+  Ltas_err_call_sp:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+  Ltas_ret:
+    lw      s0,  8(sp)
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+  Ltas_err_call:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+    ret
+  Ltas_err_type:
+    li      a0, 0
+    li      a1, ITTY_ERR_TYPE
+    ret
+
+  /* ----------------------------------------------------------------------------
+   * fn 1: hello(a0 = vm, a1 = bi_id, a2 = args_ptr, a3 = argc)
+   *   -> (a0 = Str("hi"), a1 = err)
+   * ---------------------------------------------------------------------------- */
+    @align 4
+  _timod_hello:
+    bnez    a3, Lth_err_call
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    /* itty_str_new(a0 = vm, a1 = len_raw (2), a2 = fill_byte (0)) */
+    lw      t0, VM_OFF_API_TABLE(a0)
+    lw      t0, VM_API_OFF_STR_NEW(t0)
+    li      a1, 2
+    li      a2, 0
+    jalr    ra, t0, 0                   /* -> (a0 = str_val, a1 = err) */
+    bnez    a1, Lth_ret
+
+    /* Copy "hi" from PC-relative .rodata into Str's RawBuf */
+    lw      t0, ITTY_STR_OFF_BUF(a0)
+    la      t1, _timod_str_hi
+    lbu     t2, 0(t1)
+    sb      t2, ITTY_RAWBUF_OFF_DATA(t0)
+    lbu     t2, 1(t1)
+    sb      t2, (ITTY_RAWBUF_OFF_DATA + 1)(t0)
+
+  Lth_ret:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+  Lth_err_call:
+    li      a0, 0
+    li      a1, ITTY_ERR_CALL
+    ret
+
+  _timod_str_hi:
+    @text "hi"
+  @align 16
+}
+
+@output "%/test_imod.imod" imod

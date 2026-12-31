@@ -1,0 +1,77 @@
+// ============================================================================
+// GolfPaint Tier-1 Pure-Logic Unit Test Runner (`unit_tests.mw`)
+// ============================================================================
+// Standalone DOS executable (`unit_tests.oex`) linking GolfPaint's 3
+// hardware-free Tier-1 test suites via bare system library imports.
+// ============================================================================
+
+dos       @import "dos/dos.mw"
+oaex      @import "dos/oaex.mw"
+draw      @import "draw.mw"
+th        @import "test_harness/test_harness.mw"
+sink      @import "test_harness/test_sink_dos.mw"
+
+gfp_fmt   @import "./gfp_format.mw"
+repul     @import "./sprite_fb_repulsion.mw"
+ball_phys @import "./ball_physics.mw"
+
+t_gfp_fmt @import "./gfp_format_test.mw"
+t_repul   @import "./sprite_fb_repulsion_test.mw"
+t_ball    @import "./ball_physics_test.mw"
+
+main @at ? @align 4 {
+  @fn entry() -> i32 {
+    let p: *u32 = u32_to_ptr(*u32, memmap::bss::start);
+    let end: *u32 = u32_to_ptr(*u32, memmap::bss::end);
+    while p < end {
+      *p = 0;
+      p = p + 1;
+    }
+
+    sink::test_sink_dos_init();
+    let failed: u32 = 0;
+
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_gfp_fmt::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_repul::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_ball::run));
+
+    if failed != 0 {
+      sink::test_sink_puts("=== golfpaint unit_tests: FAILURE ===\n");
+      return 1;
+    }
+    sink::test_sink_puts("=== golfpaint unit_tests: ALL 3 TIER-1 SUITES PASSED ===\n");
+    return 0;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place th::code
+    @place sink::code
+    @place draw::code
+    @place gfp_fmt::code
+    @place repul::code
+    @place ball_phys::code
+    @place t_gfp_fmt::code
+    @place t_repul::code
+    @place t_ball::code
+    @align 4
+  }
+  bss @align 4 {
+    @place th::bss
+    @place sink::bss
+    @place t_gfp_fmt::bss
+    @place t_repul::bss
+    @place t_ball::bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "golfpaint unit_tests: need >= 16 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/unit_tests.oex" exe

@@ -1,0 +1,437 @@
+// ============================================================================
+// Midway Oasis32 Assembler — Tier-1 Unit Tests (`paths.mw` & `core_asm.mw`)
+// ============================================================================
+// Tests 4-way path resolution + ROOT parallel `build/` trees and the full
+// 3-pass streaming Midway Core assembler (`Pass C0/C1/C2`) over an in-memory
+// `VirtualFs` implementing `FileOps`.
+// ============================================================================
+
+bufio  @import "^/lib/bufio.mw"
+path   @import "^/lib/path.mw"
+th     @import "^/lib/test_harness/test_harness.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+paths  @import "../common/paths.mw"
+rv32   @import "../mwa/rv32.mw"
+expr   @import "../mwa/expr.mw"
+casm   @import "../mwa/core_asm.mw"
+
+@struct MemFile {
+  path: *u8,
+  data: *u8,
+  len:  u32,
+}
+
+@struct MemFs {
+  files:    [MemFile; 8],
+  count:    u32,
+  out_path: [u8; 128],
+  out_buf:  *u8,
+  out_cap:  u32,
+  out_len:  u32,
+}
+
+bss @at ? @align 4 {
+  @static arena_mem: [u8; 49152]
+  @static out_mem:   [u8; 512]
+  @static path_buf:  [u8; 256]
+  @static asm_inst:  casm::CoreAsm
+  @static vfs:       MemFs
+}
+
+code @at ? @align 4 {
+  @use bss::*
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @fn _rd32(b: *u8) -> u32 {
+    return zext(u32, b[0]) | (zext(u32, b[1]) << 8) |
+           (zext(u32, b[2]) << 16) | (zext(u32, b[3]) << 24);
+  }
+
+  @fn _vfs_reset() {
+    vfs.count = 0;
+    vfs.out_path[0] = 0;
+    vfs.out_buf = out_mem;
+    vfs.out_cap = 512;
+    vfs.out_len = 0;
+  }
+
+  @fn _vfs_add(p: *u8, data: *u8, len: u32) {
+    let idx: u32 = vfs.count;
+    vfs.files[idx].path = p;
+    vfs.files[idx].data = data;
+    vfs.files[idx].len = len;
+    vfs.count = idx + 1;
+  }
+
+  @fn _vfs_add_str(p: *u8, s: *u8) {
+    _vfs_add(p, s, _cstr_len(s));
+  }
+
+  @fn _vfs_find(fs: *MemFs, p: *u8) -> i32 {
+    let i: u32 = 0;
+    while i < fs.count {
+      if _cstr_eq(fs.files[i].path, p) {
+        return bitcast(i32, i);
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  // --- FileOps callbacks backed by MemFs ---
+
+  @fn _fops_is_file(ctx: *void, p: *u8) -> bool {
+    let fs: *MemFs = bitcast(*MemFs, ctx);
+    return _vfs_find(fs, p) >= 0;
+  }
+
+  @fn _fops_open_read(
+    ctx: *void,
+    p: *u8,
+    off: u32,
+    r: *bufio::BufReader,
+    buf: *u8,
+    cap: u32,
+  ) -> i32 {
+    let fs: *MemFs = bitcast(*MemFs, ctx);
+    let idx: i32 = _vfs_find(fs, p);
+    if idx < 0 { return -1; }
+    let f: *MemFile = &fs.files[bitcast(u32, idx)];
+    if off > f.len { return -1; }
+    bufio::reader_init_mem(r, f.data + off, f.len - off);
+    return idx;
+  }
+
+  @fn _fops_close_read(ctx: *void, h: i32) {
+    // No-op for RAM slices
+  }
+
+  @fn _fops_file_size(ctx: *void, p: *u8, out_sz: *u32) -> bool {
+    let fs: *MemFs = bitcast(*MemFs, ctx);
+    let idx: i32 = _vfs_find(fs, p);
+    if idx < 0 { return false; }
+    *out_sz = fs.files[bitcast(u32, idx)].len;
+    return true;
+  }
+
+  @fn _fops_write_cb(ctx: *void, src: *u8, len: u32) -> i32 {
+    let fs: *MemFs = bitcast(*MemFs, ctx);
+    if fs.out_len + len > fs.out_cap { return -1; }
+    let i: u32 = 0;
+    while i < len {
+      fs.out_buf[fs.out_len + i] = src[i];
+      i += 1;
+    }
+    fs.out_len += len;
+    return bitcast(i32, len);
+  }
+
+  @fn _fops_open_write(
+    ctx: *void,
+    p: *u8,
+    w: *bufio::BufWriter,
+    buf: *u8,
+    cap: u32,
+  ) -> i32 {
+    let fs: *MemFs = bitcast(*MemFs, ctx);
+    let n: u32 = _cstr_len(p);
+    if n >= 128 { n = 127; }
+    let i: u32 = 0;
+    while i < n { fs.out_path[i] = p[i]; i += 1; }
+    fs.out_path[n] = 0;
+    fs.out_len = 0;
+    bufio::writer_init(w, _fops_write_cb, ctx, buf, cap);
+    return 0;
+  }
+
+  @fn _fops_patch_write(ctx: *void, h: i32, off: u32, data: *u8, len: u32) -> bool {
+    let fs: *MemFs = bitcast(*MemFs, ctx);
+    if off + len > fs.out_len { return false; }
+    let i: u32 = 0;
+    while i < len {
+      fs.out_buf[off + i] = data[i];
+      i += 1;
+    }
+    return true;
+  }
+
+  @fn _fops_close_write(ctx: *void, h: i32) -> bool {
+    return true;
+  }
+
+  @fn _run_asm(entry: *u8, out_err: *u32) -> bool {
+    let ar: arena::Arena;
+    let it: intern::InternTable;
+    let e: errs::MwError;
+    let fops: casm::FileOps = casm::FileOps {
+      ctx: bitcast(*void, &vfs),
+      is_file: _fops_is_file,
+      open_read: _fops_open_read,
+      close_read: _fops_close_read,
+      file_size: _fops_file_size,
+      open_write: _fops_open_write,
+      patch_write: _fops_patch_write,
+      close_write: _fops_close_write,
+    };
+
+    arena::arena_init(&ar, arena_mem, 49152);
+    intern::intern_init(&it, &ar, 256, 512);
+    errs::err_clear(&e);
+    let ok_init: bool = casm::asm_init(&asm_inst, &ar, &it, &e, &fops, 64, 128);
+    th::assert_eq_u32(zext(u32, ok_init), 1, "asm_init");
+
+    let ok: bool = casm::asm_assemble(&asm_inst, entry);
+    *out_err = e.code;
+    return ok;
+  }
+
+  // --------------------------------------------------------------------------
+  // 1. 4-Way Path & ROOT Resolution Tests
+  // --------------------------------------------------------------------------
+
+  @fn test_paths() {
+    _vfs_reset();
+    _vfs_add_str("/proj/ROOT", "");
+    _vfs_add_str("/proj/lib/foo.mw", "");
+    _vfs_add_str("/proj/src/local.mw", "");
+    _vfs_add_str("/dos/lib/bufio.mw", "");
+    _vfs_add_str("/lib/custom.mw", "");
+
+    th::assert_eq_u32(paths::mw_classify_path("^/lib/foo.mw"), paths::MW_PATH_ROOT, "cls_root");
+    th::assert_eq_u32(paths::mw_classify_path("%/app.oex"), paths::MW_PATH_ROOT, "cls_build");
+    th::assert_eq_u32(paths::mw_classify_path("$/local.mw"), paths::MW_PATH_ROOT, "cls_src");
+    th::assert_eq_u32(paths::mw_classify_path("/abs/x.mw"), paths::MW_PATH_ABS, "cls_abs");
+    th::assert_eq_u32(paths::mw_classify_path("./local.mw"), paths::MW_PATH_LOCAL, "cls_loc");
+    th::assert_eq_u32(paths::mw_classify_path("../up.mw"), paths::MW_PATH_LOCAL, "cls_up");
+    th::assert_eq_u32(paths::mw_classify_path("bufio.mw"), paths::MW_PATH_BARE, "cls_bare");
+
+    // `^/` resolves against `/proj/ROOT` and rejects escapes
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_input("^/lib/foo.mw", "/proj/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "in_root",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/proj/lib/foo.mw")), 1, "in_root_s");
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_input("^/../etc", "/proj/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      0, "in_root_esc",
+    );
+    // `$/` from build mirror resolves back to source mirror
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_input("$/local.mw", "/proj/build/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "in_src_mirror",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/proj/src/local.mw")), 1, "in_src_mirror_s");
+
+    // `./` relative & bare `/lib` -> `/dos/lib`
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_input("./local.mw", "/proj/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "in_local",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/proj/src/local.mw")), 1, "in_local_s");
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_input("bufio.mw", "/proj/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "in_dos_lib",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/dos/lib/bufio.mw")), 1, "in_dos_lib_s");
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_input("custom.mw", "/proj/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "in_usr_lib",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/lib/custom.mw")), 1, "in_usr_lib_s");
+
+    // `@output` `%/` build-mirror (idempotent) vs bare `entry_dir`
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_output("%/app.oex", "/proj/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "out_pct_src",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/proj/build/src/app.oex")), 1, "out_pct_src_s");
+
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_output("%/app.oex", "/proj/build/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "out_pct_idemp",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/proj/build/src/app.oex")), 1, "out_pct_idemp_s");
+
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_output("%/app.oex", "/other/dir", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      0, "out_pct_noroot",
+    );
+
+    th::assert_eq_u32(
+      zext(u32, paths::mw_resolve_output("app.oex", "/proj/src", _fops_is_file, bitcast(*void, &vfs), path_buf, 256)),
+      1, "out_bare_local",
+    );
+    th::assert_eq_u32(zext(u32, _cstr_eq(path_buf, "/proj/src/app.oex")), 1, "out_bare_local_s");
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. Basic Program: Data, Alignment, Instructions, Forward Labels, @assert
+  // --------------------------------------------------------------------------
+
+  @fn test_basic_program() {
+    _vfs_reset();
+    _vfs_add_str(
+      "/app/main.mw",
+      "@const MAGIC = 0x5845414F\nimg @at 0x1000 {\n  @u32 MAGIC\n  @u8 1, 2\n  @align 4\n  @bits \"#......#\"\n  @bits_msb \"#......#\"\n  @fill 2, 0xAA\n  beq a0, a1, done\n  li a0, done\ndone:\n  ret\n}\n@assert img::size == 28, \"size mismatch\"\n@output \"out.bin\" img\n",
+    );
+
+    let err: u32 = 0;
+    let ok: bool = _run_asm("/app/main.mw", &err);
+    th::assert_eq_u32(err, 0, "basic_err");
+    th::assert_eq_u32(zext(u32, ok), 1, "basic_ok");
+    th::assert_eq_u32(zext(u32, _cstr_eq(vfs.out_path, "/app/out.bin")), 1, "basic_outpath");
+    th::assert_eq_u32(vfs.out_len, 28, "basic_len");
+
+    // 0..3: MAGIC ("OAEX")
+    th::assert_eq_u32(_rd32(out_mem), 0x5845414F, "basic_magic");
+    // 4..7: 01 02 00 00 (align 4)
+    th::assert_eq_u32(_rd32(&out_mem[4]), 0x00000201, "basic_u8_al");
+    // 8..11: 0x81, 0x81, 0xAA, 0xAA
+    th::assert_eq_u32(_rd32(&out_mem[8]), 0xAAAA8181, "basic_bits_fill");
+    // 12..15: beq a0, a1, +12 (done is at 0x1018, pc=0x100C, off=12)
+    // beq x10, x11, +12 -> 0x00B50663
+    th::assert_eq_u32(_rd32(&out_mem[12]), 0x00B50663, "basic_beq");
+    // 16..23: forward `li a0, 0x1018` -> 8B: lui a0, 1 + addi a0, a0, 0x18
+    th::assert_eq_u32(_rd32(&out_mem[16]), 0x00001537, "basic_li_hi");
+    th::assert_eq_u32(_rd32(&out_mem[20]), 0x01850513, "basic_li_lo");
+    // 24..27: ret -> 0x00008067
+    th::assert_eq_u32(_rd32(&out_mem[24]), 0x00008067, "basic_ret");
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. Multi-Module @import/@use, @at ?/@place, @tmpl/@inst, @displace, @crc32
+  // --------------------------------------------------------------------------
+
+  @fn test_full_pipeline() {
+    _vfs_reset();
+    _vfs_add_str("/proj/ROOT", "");
+    _vfs_add_str(
+      "/proj/lib/hdr.mw",
+      "@const VER = 2\n@tmpl pkg(img, entry_pt, tag) {\n  @text tag\n  @u32 img::start\n  @u32 entry_pt\n  @crc32 body\n  body @displace img\n}\n",
+    );
+    let raw_asset: [u8; 4];
+    raw_asset[0] = 0xDE; raw_asset[1] = 0xAD; raw_asset[2] = 0xBE; raw_asset[3] = 0xEF;
+    _vfs_add("/proj/app/asset.bin", raw_asset, 4);
+
+    _vfs_add_str(
+      "/proj/app/entry.mw",
+      "hdr @import \"^/lib/hdr.mw\"\n@use hdr::VER\ncode @at ? @align 4 {\nentry:\n  @if VER == 2 {\n    nop\n  } @else {\n    ebreak\n  }\n  @incbin \"./asset.bin\"\n}\nram @at 0x2001_0000 {\n  @place code\n}\nfile @at 0 {\n  @inst hdr::pkg(ram, code::entry, \"OAEX\")\n}\n@output \"%/demo.oex\" file\n",
+    );
+
+    let err: u32 = 0;
+    let ok: bool = _run_asm("/proj/app/entry.mw", &err);
+    th::assert_eq_u32(err, 0, "pipe_err");
+    th::assert_eq_u32(zext(u32, ok), 1, "pipe_ok");
+    th::assert_eq_u32(zext(u32, _cstr_eq(vfs.out_path, "/proj/build/app/demo.oex")), 1, "pipe_outpath");
+    // 16-byte header + 8-byte body (nop + 4B asset) = 24 bytes
+    th::assert_eq_u32(vfs.out_len, 24, "pipe_len");
+
+    th::assert_eq_u32(_rd32(&out_mem[0]), 0x5845414F, "pipe_magic");
+    th::assert_eq_u32(_rd32(&out_mem[4]), 0x2001_0000, "pipe_start");
+    th::assert_eq_u32(_rd32(&out_mem[8]), 0x2001_0000, "pipe_entry");
+    // Body bytes at 16..23: nop (0x00000013) + DE AD BE EF
+    th::assert_eq_u32(_rd32(&out_mem[16]), 0x00000013, "pipe_nop");
+    th::assert_eq_u32(_rd32(&out_mem[20]), 0xEFBEADDE, "pipe_incbin");
+
+    // Verify @crc32 at 12..15 equals IEEE CRC-32 of bytes 16..23
+    let crc: u32 = 0xFFFF_FFFF;
+    let i: u32 = 16;
+    while i < 24 {
+      crc = casm::_crc32_byte(crc, out_mem[i]);
+      i += 1;
+    }
+    crc = crc ^ 0xFFFF_FFFF;
+    th::assert_eq_u32(_rd32(&out_mem[12]), crc, "pipe_crc32");
+  }
+
+  // --------------------------------------------------------------------------
+  // 4. Error Detection Tests
+  // --------------------------------------------------------------------------
+
+  @fn test_errors() {
+    let err: u32 = 0;
+
+    // E416: missing @output
+    _vfs_reset();
+    _vfs_add_str("/e.mw", "a @at 0 { @u8 1 }\n");
+    th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e416_ok");
+    th::assert_eq_u32(err, errs::ERR_E416, "e416_code");
+
+    // E501: static decl inside @if
+    _vfs_reset();
+    _vfs_add_str("/e.mw", "a @at 0 { @if 1 { @const X = 1 } }\n@output \"o\" a\n");
+    th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e501_ok");
+    th::assert_eq_u32(err, errs::ERR_E501, "e501_code");
+
+    // E410: @place twice
+    _vfs_reset();
+    _vfs_add_str("/e.mw", "p @at ? { @u8 1 }\na @at 0 { @place p\n @place p }\n@output \"o\" a\n");
+    th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e410_ok");
+    th::assert_eq_u32(err, errs::ERR_E410, "e410_code");
+
+    // E614: failed @assert
+    _vfs_reset();
+    _vfs_add_str("/e.mw", "a @at 0 { @u8 1 }\n@assert a::size == 99, \"nope\"\n@output \"o\" a\n");
+    th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e614_ok");
+    th::assert_eq_u32(err, errs::ERR_E614, "e614_code");
+
+    // E305: reference into unplaced @at ? scope
+    _vfs_reset();
+    _vfs_add_str("/e.mw", "u @at ? { lbl: @u8 1 }\na @at 0 { @u32 u::lbl }\n@output \"o\" a\n");
+    th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e305_ok");
+    th::assert_eq_u32(err, errs::ERR_E305, "e305_code");
+
+    // E614 inside a nested namespace (e.g. __mods::m0 emitted by mwc)
+    _vfs_reset();
+    _vfs_add_str("/e.mw", "__mods {\n  m0 {\n    a @at 0 { @u8 1 }\n    @assert a::size == 99, \"ns_assert\"\n  }\n}\n@output \"o\" __mods::m0::a\n");
+    th::assert_eq_u32(zext(u32, _run_asm("/e.mw", &err)), 0, "e614_ns_ok");
+    th::assert_eq_u32(err, errs::ERR_E614, "e614_ns_code");
+  }
+
+  @fn test_displace_li_order() {
+    // Regression: an anchored scope with `li`s laid out before the emitted
+    // scope must not shift `a.li_cursor` during Pass C2 `@displace` emission.
+    _vfs_reset();
+    _vfs_add_str(
+      "/d.mw",
+      "tramp @at 0x1000 {\n  li a0, 0x12345678\n  li a1, 0x23456789\n}\napp @at 0x2000 {\n  li a2, 5\n  @displace tramp\n  li a3, 12\n}\nimg @at 0 {\n  @u32 app::size\n  body @displace app\n}\n@output \"/out.bin\" img\n"
+    );
+    let err: u32 = 0;
+    th::assert_eq_u32(zext(u32, _run_asm("/d.mw", &err)), 1, "disp_li_ok");
+    // app::size = 4 (li a2,5) + 16 (two 8-byte li in tramp) + 4 (li a3,12) = 24
+    // Wait: `li` is RV32I (4 B for 12-bit imm, 8 B for 32-bit imm), so:
+    //   tramp: 8 + 8 = 16 B
+    //   app:   4 (li a2, 5) + 16 (@displace tramp) + 4 (li a3, 12) = 24 B
+    //   img:   4 (@u32 app::size) + 24 (body) = 28 B
+    th::assert_eq_u32(vfs.out_len, 28, "disp_li_len");
+    th::assert_eq_u32(_rd32(out_mem), 24, "disp_li_hdr_sz");
+  }
+
+  @fn test_core_asm_unit() {
+    test_paths();
+    test_basic_program();
+    test_full_pipeline();
+    test_errors();
+    test_displace_li_order();
+    th::test_pass("midway_core_asm");
+  }
+}
+
+@use code::*

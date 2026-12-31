@@ -1,0 +1,61 @@
+# =============================================================================
+# Oasis32 DOS Install Volume Manifest (`dos/dos.manifest`)
+# =============================================================================
+# Declarative manifest shared by host `tools/oasis_cli/mkdos.py` and future
+# native Oasis32 `mkdos.oex` (`SELF_HOST_DOS`). Source, kernel, and output
+# paths follow standard Oasis32 `ROOT` (`^/`) and relative (`./`, `../`) rules.
+# =============================================================================
+
+KERNEL      ^/build/dos/dos_kernel.obt
+OUTPUT      ^/build/dos/dos.obt
+SUPER_LBA   128
+MAX_END_LBA 65536
+LABEL       DOS_INSTALL
+
+# Install volume directory skeleton
+DIR /bin
+DIR /lib
+DIR /tmp
+DIR /dos
+DIR /dos/assets
+DIR /dos/helpfiles
+DIR /dos/bin
+DIR /dos/lib
+DIR /dos/lib/bios
+DIR /dos/lib/dos
+DIR /dos/lib/glob
+DIR /dos/lib/midway
+DIR /dos/lib/test_harness
+DIR /dos/lib/textbuf
+
+# Installed DOS utilities (`/dos/bin/*.oex`)
+FILE /dos/bin/cat.oex        ^/build/dos/tools/cat/cat.oex
+FILE /dos/bin/cls.oex        ^/build/dos/tools/cls/cls.oex
+FILE /dos/bin/cp.oex         ^/build/dos/tools/cp/cp.oex
+FILE /dos/bin/df.oex         ^/build/dos/tools/df/df.oex
+FILE /dos/bin/dl.oex         ^/build/dos/tools/dl/dl.oex
+FILE /dos/bin/ed.oex         ^/build/dos/tools/ed/ed.oex
+FILE /dos/bin/er.oex         ^/build/dos/tools/er/er.oex
+FILE /dos/bin/font.oex       ^/build/dos/tools/font/font.oex
+FILE /dos/bin/fontedit.oex   ^/build/dos/tools/fontedit/fontedit.oex
+FILE /dos/bin/help.oex       ^/build/dos/tools/help/help.oex
+FILE /dos/bin/ls.oex         ^/build/dos/tools/ls/ls.oex
+FILE /dos/bin/mkdir.oex      ^/build/dos/tools/mkdir/mkdir.oex
+FILE /dos/bin/mv.oex         ^/build/dos/tools/mv/mv.oex
+FILE /dos/bin/mwa.oex        ^/build/midway/mwa/mwa.oex
+FILE /dos/bin/mwc.oex        ^/build/midway/mwc/mwc.oex
+FILE /dos/bin/pack.oex       ^/build/dos/tools/pack/pack.oex
+FILE /dos/bin/rm.oex         ^/build/dos/tools/rm/rm.oex
+FILE /dos/bin/rmdir.oex      ^/build/dos/tools/rmdir/rmdir.oex
+FILE /dos/bin/serialstat.oex ^/build/dos/tools/serialstat/serialstat.oex
+FILE /dos/bin/serialterm.oex ^/build/dos/tools/serialterm/serialterm.oex
+FILE /dos/bin/touch.oex      ^/build/dos/tools/touch/touch.oex
+FILE /dos/bin/ul.oex         ^/build/dos/tools/ul/ul.oex
+FILE /dos/bin/unpack.oex     ^/build/dos/tools/unpack/unpack.oex
+
+# Assets, helpfiles, and system Midway libraries (CRLF -> LF normalized)
+TEXTFILE /dos/assets/banner.txt ^/dos/private/banner.txt
+TEXTFILE /dos/lib/midway/errors.txt ^/midway/errors.txt
+TEXTFILE /dos/helpfiles/midway-oasis32.txt ^/midway/helpfiles/midway-oasis32.txt
+TEXTGLOB /dos/helpfiles         ^/helpfiles/*.txt
+TEXTTREE /dos/lib               ^/lib *.mw !*_test.mw !test_harness/test_sink_host.mw

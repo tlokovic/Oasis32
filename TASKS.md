@@ -20,52 +20,58 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
-## REPO_WORKSPACE_REORG: Oasis-First Repo Layout, Parallel `ROOT` Trees & `^<tree>`
+## REPO_WORKSPACE_REORG: Oasis-First Repo Layout & `^`/`%`/`$` Workspace Paths
 
 Invert the repository so "how it looks on Oasis32" is the primary structure
 and host cross-tooling operates *on* the Oasis32 trees rather than living
 inside them (with `host/` growing only with core DOS-native bootstrap/tooling
 surfaces, not with user programs in `ws/`).
 
-### Workspace Disciplines & Parallel `ROOT` Trees
+### Workspace Disciplines & `^`/`%`/`$` Anchored Paths
 - **Two sibling `ROOT`ed workspaces (1-to-1 with Oasis32 SD trees):**
-  - `o32/` (`o32/ROOT`, `o32/src/`, `o32/build/`): Hermetic system bootstrap
-    monorepo (`bios/`, `dos/`, `lib/`, `midway/`, `helpfiles/`, `test_suite/`).
-    Contains *only* Oasis32-native, OAFS-legal (`<= 47`-char) files—zero `.py`,
-    zero `CMakeLists.txt`, zero media/host artifacts. Never uses bare library
-    imports; builds strictly against `//src/lib/...` so it can self-evolve
+  - `o32/` (`o32/ROOT`, `o32/{bios,dos,lib,midway,helpfiles,test_suite}/`,
+    `o32/build/`): Hermetic system bootstrap monorepo. Contains *only*
+    Oasis32-native, OAFS-legal (`<= 47`-char) files—zero `.py`, zero
+    `CMakeLists.txt`, zero media/host artifacts. Never uses bare library
+    imports; builds strictly against `^/lib/...` so it can self-evolve
     independently of whatever is currently installed in `/dos/lib/`.
-  - `ws/` (`ws/ROOT`, `ws/src/`, `ws/build/`): Optional user-workspace demo &
-    starting point (`apps/`, `boot_images/`, `itty/`, future `lagoon/`). Never
-    references `o32/` via `//` or `..`; consumes Oasis32 system libraries
+  - `ws/` (`ws/ROOT`, `ws/{apps,boot_images,itty}/`, `ws/build/`): Optional
+    user-workspace demo & starting point (plus future `lagoon/`). Never
+    references `o32/` via `^` or `..`; consumes Oasis32 system libraries
     strictly via **bare imports** (`/lib` -> `/dos/lib` on Oasis32;
-    `o32/src/lib` via `-I` on host). Installable user tools (e.g. `itty`) build
-    into `ws/build/` and install into `/bin` and `/lib` (shadowing `/dos/`).
+    `o32/lib` via host `builtin_lib_dirs()`). Installable user tools (e.g.
+    `itty`) build into `ws/build/` and install into `/bin` and `/lib`
+    (shadowing `/dos/`).
 - **Universal 3-layer import discipline:**
-  - *Hermetic system repo (`o32/src/`):* `./`, `../`, `//src/...` only (zero
-    bare imports).
-  - *User monorepo (`ws/src/`):* `./`, `../`, `//src/...` for in-workspace
-    code; bare imports strictly for installed libraries in `/lib` -> `/dos/lib`.
-  - *Publishable `.mw` library directories (`o32/src/lib/`, or future
-    `ws/src/<pkg>/lib/` destined for `/lib/<pkg>/`):* `./` and `../` only for
-    intra-library imports (never `//...`, so the exact same files work
+  - *Hermetic system repo (`o32/`):* `./`, `../`, `^/...` only (zero bare
+    imports).
+  - *User monorepo (`ws/`):* `./`, `../`, `^/...` for in-workspace code;
+    bare imports strictly for installed libraries in `/lib` -> `/dos/lib`.
+  - *Publishable `.mw` library directories (`o32/lib/`, or future
+    `ws/<pkg>/lib/` destined for `/lib/<pkg>/`):* `./` and `../` only for
+    intra-library imports (never `^/...`, so the exact same files work
     relocated outside any `ROOT` in `/dos/lib/` or `/lib/`), and bare imports
-    only for lower-layer installed libraries (none in `o32/src/lib/`).
-- **Parallel sibling trees & `^<tree>` mirror path syntax:**
-  - Every `ROOT`ed workspace places sibling trees directly under `ROOT`
-    (`<ROOT>/src/...`, `<ROOT>/build/...`, etc.) so any path inside a tree has
-    the symmetric form `<ROOT>/<cur_tree>/<rel_path>`.
-  - Prefix-only `^<target_tree>[/<rest>]` in `lib/path.mw` (and host
-    `paths.py`) replaces `<cur_tree>` with `<target_tree>` while preserving
-    `<rel_path>` (e.g., from `<ROOT>/src/apps/golfpaint`, `^build` ->
-    `<ROOT>/build/apps/golfpaint` and `^build/golfpaint` runs it; from
-    `<ROOT>/build`, `^src` -> `<ROOT>/src` and `^build` -> `<ROOT>/build`;
-    from `<ROOT>` itself or outside any `ROOT`, `^<tree>` is an error because
-    there is no enclosing tree).
-  - Eliminates magic `"build"` knowledge from `lib/path.mw`, DOS, and Midway:
-    `@output "^build/foo.oex"` removes the bare-`@output` asymmetry (`@output`
-    in standalone non-`ROOT` files uses `"./foo.oex"`), while `//` stays
-    `<ROOT>/` (`//src/...` vs. `//build/...`).
+    only for lower-layer installed libraries (none in `o32/lib/`).
+- **Idempotent `^` / `%` / `$` workspace path anchors (retiring `//`):**
+  - Every `ROOT`ed workspace keeps source directly under `<ROOT>/...` (no
+    extra `src/` directory tax) with one reserved build-mirror subtree
+    `<ROOT>/build/...`.
+  - Three single-glyph, prefix-only anchors (bare glyph or `<glyph>/<rest>`,
+    uniform with `.` and `..`, Shift-4/5/6):
+    - `^` / `^/<rest>`: enclosing `ROOT` directory ("top of tree"), replacing
+      `//` and eliminating `//` vs `/` normalization ambiguity.
+    - `%` / `%/<rest>`: idempotent build-side mirror of CWD (`%` ~ `b`):
+      `<ROOT>/<rel>` -> `<ROOT>/build/<rel>`, `<ROOT>` -> `<ROOT>/build`,
+      `<ROOT>/build/<rel>` -> `<ROOT>/build/<rel>`.
+    - `$` / `$/<rest>`: idempotent source-side mirror of CWD (`$` ~ `s`):
+      `<ROOT>/build/<rel>` -> `<ROOT>/<rel>`, `<ROOT>/build` -> `<ROOT>`,
+      `<ROOT>/<rel>` -> `<ROOT>/<rel>`.
+  - Outside any `ROOT`, or if `..` in `<rest>` would escape above `<ROOT>`,
+    all three error.
+  - `@output "%/foo.oex"` removes the bare-`@output` asymmetry (`@output` in
+    standalone non-`ROOT` files uses `"./foo.oex"`), while generated `.mw`
+    files inside `<ROOT>/build/...` stay safely on the build side with `%`
+    and can address source siblings with `$`.
 - **First-class `.cq` test & install scripts:** Both `o32/` and `ws/` carry
   `.cq` scripts that run natively on Oasis32 DOS and via the host `.cq` runner
   (e.g. `DosSim` / host CLI). Rather than ad-hoc band-aids, these `.cq` scripts
@@ -74,8 +80,8 @@ surfaces, not with user programs in `ws/`).
   `o32`, `/bin` + `/lib` for `ws`).
 
 ### Proposed GitHub Repo Layout
-- `o32/` — Hermetic Oasis32 system monorepo (`ROOT`, `src/{bios,dos,lib,midway,helpfiles,test_suite}/`; shared `midway/tests/*.mwtest` & `midway/helpfiles/` live here as the single source of truth).
-- `ws/` — User workspace demo (`ROOT`, `src/{apps,boot_images,itty}/`; shared `itty` specs/tests live here).
+- `o32/` — Hermetic Oasis32 system monorepo (`ROOT`, `{bios,dos,lib,midway,helpfiles,test_suite}/`; shared `midway/tests/*.mwtest` & `midway/helpfiles/` live here as the single source of truth).
+- `ws/` — User workspace demo (`ROOT`, `{apps,boot_images,itty}/`; shared `itty` specs/tests live here).
 - `host/` — Host-only tooling operating *on* `o32/` and `ws/` (`host/cmake/`, `host/midway/`, `host/itty/`, `host/tools/`, `host/docs/`).
 - Top-level `CMakeLists.txt` (thin entrypoint into `host/cmake/`), `README.md`, `TASKS.md`.
 
@@ -86,14 +92,16 @@ surfaces, not with user programs in `ws/`).
   - Enforce the 3-layer import discipline flaglessly via `tools/test_import_discipline.py` (run by `run_all_tests.py`) rather than adding compiler flags or repo-specific special cases in `midway/python/`.
   - Update `midway/oasis32/tools/run_self_host.py` to mimic the real SD layout: populated `/dos/bin/` and `/dos/lib/`, system targets & Stage 1 -> 2 -> 3 self-hosting mounted under `/o32/` (with `/o32/ROOT`), and `golfpaint` mounted under `/ws/` (with `/ws/ROOT`, resolving bare imports from `/dos/lib/`).
   - Verify all Tier-1, Layer-2 (`mwa`, `mwc`, `dos_tools_sweep`, `run_self_host`), and `run_all_tests.py` suites pass.
-- [ ] **Stage B — `^<tree>` mirror path primitive & `@output` cleanup:**
-  - Spec `^<target_tree>[/<rest>]` in `docs/helpfiles/paths.txt` and `midway/helpfiles/midway-core.txt`.
-  - Implement `^<tree>` in `lib/path.mw`, DOS (`cd ^build`, `^build/<exe>`), `midway/python/midway_core/paths.py`, and `midway/oasis32/common/paths.mw`, with unit tests & `.mwtest` coverage.
-  - *Transition note:* Keep existing bare `@output "foo.oex"` (`<ROOT>/build/<rel_dir>`) working during Stage B while files are not yet under `src/`; drop the bare-`@output` magic `"build"` rule in Stage C once all `@output`s move to `"^build/..."`.
-- [ ] **Stage C — Repo inversion (`o32/`, `ws/`, `host/`):**
+- [x] **Stage B — `^` / `%` / `$` workspace path anchors & `@output` cleanup:**
+  - Spec `^`, `%`, and `$` (retiring `//`) in `docs/helpfiles/paths.txt` and `midway/helpfiles/midway-core.txt`.
+  - Implement `^`, `%`, and `$` in `lib/path.mw`, DOS (`cd ^`, `cd %`, `cd $`, `%/<exe>`), `midway/python/midway_core/paths.py`, `midway/oasis32/common/paths.mw`, and `tools/run_cq.py` / `tools/test_import_discipline.py`, with full unit tests (`lib/path_test.mw`, `dos/tools/tests/07_root_paths.script`, `midway/tests/*.mwtest`, `tools/test_run_cq.py`).
+  - Migrate all `//...` references across `.mw`, `.cq`, and docs to `^/...` and migrate `@output`s to `"%/..."` (retiring the bare-`@output` magic `"build"` rule and `//` in one clean sweep).
+  - Verify `cmake --build build`, `run_all_tests.py`, Layer-2 conformance (`mwa`, `mwc`, `dos_tools_sweep`), and `run_self_host.py`.
+- [x] **Stage C — Repo inversion (`o32/`, `ws/`, `host/`):**
   - *Build-output convention:* Host CMake writes outputs directly into `o32/build/` and `ws/build/` (mirroring Oasis32 exactly so `mwc.py`, `mkdos.py`, `dos.manifest`, and `.cq` scripts need no `--out-dir` translation; CMake's own `build/` holds only Ninja/cache/File-API metadata, `o32/build/` and `ws/build/` are gitignored, and packing skips only `-e build`).
   - Shorten the few `midway/tests/*.mwtest` filenames exceeding OasisFS's 47-char component limit so `o32/` is 100% OAFS-valid with zero exclusions.
-  - `git mv` native trees into `o32/src/` and `ws/src/` with sibling `o32/ROOT` and `ws/ROOT`, pull `CMakeLists.txt` definitions and Python/host tooling into `host/`, update `//` imports to `//src/...` and `@output`s to `^build/...` (dropping the bare-`@output` magic `"build"` rule), and retire `pack_oasis32_src.py`'s exclusion list.
+  - `git mv` native trees into `o32/` and `ws/` with sibling `o32/ROOT` and `ws/ROOT`, pull `CMakeLists.txt` definitions and Python/host tooling into `host/`, update `builtin_lib_dirs()` to `o32/lib`, split `golfpaint` tests out of `o32/test_suite/`, and retire `pack_oasis32_src.py`'s exclusion list.
+  - Rename non-test `@output` entry-point `.mw` files that own their directory to `main.mw` (`bios/private/main.mw`, `dos/private/main.mw`, all 21 `dos/tools/<tool>/main.mw`, `midway/oasis32/{mwa,mwc,mwtest}/main.mw`, `apps/golfpaint/main.mw`, all 6 demo `boot_images/<demo>/main.mw`, `itty/oasis32/{ittyc,vm_stub}/main.mw`); keep distinct names where multiple `@output`s share a directory or are test suites (`itty/oasis32/bindings/itty_mod_*.mw`, `itty/oasis32/ittytest/{ittytest,test_imod}.mw`, `test_suite/{test_suite,unit_tests}.mw`).
   - Retire `mwtest_installer.oex` and `itty_installer.oex` once native `.cq` test/install scripts in `o32/` and `ws/` replace them as the canonical way to test and install from workspaces.
   - Verify full `cmake --build build`, `run_all_tests.py`, `run_self_host.py`, and packing `o32/` & `ws/` directly with `oasis32_pack.py`.
 
@@ -103,6 +111,21 @@ surfaces, not with user programs in `ws/`).
 
 Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
+- [ ] **Raise `mwc.oex` & `mwa.oex` symbol/scope/arena capacities for large multi-module targets (`unit_tests`, `test_suite`, `ittyc`, `ittytest`):**
+  - *Observed on hardware:* Both `ws/itty/test.cq` (`mwc ^/itty/ittytest/ittytest.mw`: `sc=120 sy=1152 us=66 it=1338 ar=171944`) and `o32/test.cq` (`mwc ^/test_suite/unit_tests.mw`: `sc=176 sy=1152 us=31 it=1426 ar=171382`) hit `mwc.oex`'s current `max_syms = 1152` cap (and `unit_tests`/`test_suite` also exceed `max_scopes = 192`).
+  - *Measured unique declared counts (host `PlusCompiler`):*
+    - `o32/midway/mwc/main.mw`: 21 mods, 1,061 syms (baseline; currently fits).
+    - `ws/itty/ittyc/main.mw`: 19 mods, 1,583 syms (764 const, 598 labels, 64 asm_fn, 62 fn).
+    - `o32/test_suite/unit_tests.mw`: 52 mods, 333 scopes, 1,658 syms (494 const, 392 labels, 288 fn, 95 asm_fn).
+    - `o32/test_suite/test_suite.mw`: 58 mods, 366 scopes, 1,941 syms (518 const, 505 labels, 345 fn, 94 asm_fn).
+    - `ws/itty/ittytest/ittytest.mw`: 35 mods, 3,066 syms (823 const, 1,904 labels, 77 asm_fn, 64 fn).
+  - *Current caps & TPA headroom:*
+    - `o32/midway/mwc/main.mw`: `MWC_ARENA_SIZE = 180224` (176 KB), `intern(1792, 2048)`, `plus_init(..., max_scopes=192, max_syms=1152)`; ~31.5 KB TPA stack slack (with `@assert >= 16 KB`). `PlusSym` (`o32/midway/mwc/plus_outer.mw`) is currently **64 B** (`scope_id`/`next_in_scope`/`name_id`/`kind`/`flags` are all `u32`, plus every symbol carries a 12-byte `span2` only used by `@fn`).
+    - `o32/midway/mwa/main.mw`: `MWA_ARENA_SIZE = 212992` (208 KB), `intern(3072, 4096)`, `asm_init(..., max_scopes=192, max_syms=1536)`; **~76 KB** TPA stack slack. `Symbol` (`o32/midway/mwa/core_asm.mw`) is already compact at **24 B**.
+  - *Proposed fix:*
+    - **In `mwc.oex`:** Pack `PlusSym` from 64 B -> ~32–40 B (`u16` for `scope_id`/`next_in_scope`/`name_id` with `0xFFFF` sentinel, `u8` for `kind`/`flags`, and move `@fn`-only `span2` to a small side table or reuse `val_lo`/`val_hi`/`c`), raise `MWC_ARENA_SIZE` to ~192 KB (keeping >= 16 KB stack), and raise `max_scopes` (192 -> ~384), `max_syms` (1152 -> ~3584–4096), and `intern` (1792 -> ~2560) — also check `MAX_MODS = 64` (fine for 58 mods, or bump to 72).
+    - **In `mwa.oex`:** Raise `MWA_ARENA_SIZE` (208 KB -> ~256 KB, leaving ~28 KB stack), `max_scopes` (192 -> ~400), `max_syms` (1536 -> ~4096), and `intern` (3072 -> ~4096).
+    - Add `unit_tests`, `ittyc`, and `ittytest` to `host/midway/tools/run_self_host.py` so `DosSim` gates all large multi-module targets natively.
 - [ ] **Detect & diagnose duplicate-module-path collisions in `mwc`/`mwa`:** When the same logical library is loaded twice via two different canonical paths (e.g. `//lib/bufio.mw` -> `/o32/lib/bufio.mw` and bare `"bufio.mw"` -> `/dos/lib/bufio.mw`), emit a clear diagnostic instead of hitting an opaque `limit exceeded` or risking duplicate-static / nominal-type UB.
 - [ ] **Write `mwc` intermediate `.core.mw` alongside build outputs:** Place the lowered `<name>.core.mw` in the build directory when outputs go there instead of always using `/tmp` (decide between: (a) always writing `.core.mw` next to the output file and keeping it without `rm`, or (b) writing to the parallel `build/` dir and keeping it when `ROOT` / `build/` is in use, else `/tmp/<name>.core.mw` with `rm` cleanup unless `--nocleanup`).
 - [ ] **`er`-compatible error reporting in `mwc.oex` / `mwa.oex`:** On compilation/assembly errors, write the formatted `file:line` diagnostic (and any error context / `@inst` expansion stack) following `er`'s `/tmp/last_error` conventions (`docs/helpfiles/er.txt`) so `er` can jump straight to the offending file and line in `ed`.

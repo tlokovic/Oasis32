@@ -1,0 +1,32 @@
+# Oasis32 Native Midway Stage 1 -> Stage 2 -> Stage 3 Self-Hosting Script
+# Run from anywhere inside `/o32`: `^/midway/selfhost.cq`
+#
+# Stage 1: bundled `/dos/bin/mwc.oex` + `/dos/bin/mwa.oex`
+# Stage 2: Stage 1 compiles `mwa` & `mwc` -> `/tmp/mwa2.oex`, `/tmp/mwc2.oex`
+# Stage 3: Stage 2 (shadowing in `/bin/`) compiles `mwa` & `mwc` ->
+#          `/tmp/mwa3.oex`, `/tmp/mwc3.oex`
+
+# --- Stage 2 (compiled by Stage 1) ---
+cd ^/midway/mwa
+mwc main.mw
+cp %/mwa.oex /tmp/mwa2.oex
+cd ^/midway/mwc
+mwc main.mw
+cp %/mwc.oex /tmp/mwc2.oex
+
+# Activate Stage 2 compilers in `/bin/` (shadowing `/dos/bin/`)
+cp /tmp/mwa2.oex /bin/mwa.oex
+cp /tmp/mwc2.oex /bin/mwc.oex
+
+# --- Stage 3 (compiled by Stage 2) ---
+cd ^/midway/mwa
+mwc main.mw
+cp %/mwa.oex /tmp/mwa3.oex
+cd ^/midway/mwc
+mwc main.mw
+cp %/mwc.oex /tmp/mwc3.oex
+
+# Remove `/bin/` shadows so `/dos/bin/` remains clean
+rm /bin/mwa.oex
+rm /bin/mwc.oex
+ls /tmp

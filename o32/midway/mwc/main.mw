@@ -1,0 +1,489 @@
+// ============================================================================
+// Oasis32 Native Midway Plus Compiler (`mwc.oex`)
+// ============================================================================
+// CLI: `mwc [--nocleanup] <entry.mw>`
+// Streams Midway Plus source files from OAFS via `lib/bufio` (single active
+// read handle with same-file seek caching), lowers one `@fn` body at a time
+// into `/tmp/<name>.core.mw`, and prepends `mwa /tmp/<name>.core.mw` (plus
+// `rm /tmp/<name>.core.mw` unless `--nocleanup` is given) to `/tmp/cmdqueue`.
+//
+// Strictly uses public BIOS + DOS ABIs.
+// Reference: midway/oasis32/helpfiles/midway-oasis32.txt
+// ============================================================================
+
+bios   @import "^/lib/bios/bios.mw"
+dos    @import "^/lib/dos/dos.mw"
+oaex   @import "^/lib/dos/oaex.mw"
+str    @import "^/lib/strings.mw"
+path   @import "^/lib/path.mw"
+oafs   @import "^/lib/oafs.mw"
+bufio  @import "^/lib/bufio.mw"
+du     @import "^/lib/dos/dos_util.mw"
+arena  @import "../common/arena.mw"
+intern @import "../common/intern.mw"
+errs   @import "../common/errors.mw"
+lexer  @import "../common/lexer.mw"
+paths  @import "../common/paths.mw"
+types  @import "./types.mw"
+pout   @import "./plus_outer.mw"
+ast    @import "./fn_ast.mw"
+fparse @import "./fn_parser.mw"
+fcg    @import "./fn_codegen.mw"
+
+@const INSTALL_FS_SUPER_LBA: u32 = 128
+@const MWC_ARENA_SIZE:       u32 = 180224   // 176 KB outer compiler arena
+@const MWC_FN_ARENA_SIZE:    u32 = 12288    // 12 KB rewindable per-fn arena
+@const CORE_WBUF_SIZE:       u32 = 2048
+@const MAX_READ_SLOTS:       u32 = 4
+
+@struct OafsFsCtx {
+  user_disk:   oafs::OafsDisk,
+  dos_disk:    oafs::OafsDisk,
+  has_dos:     bool,
+  read_files:  [oafs::OafsFile; MAX_READ_SLOTS],
+  read_used:   [bool; MAX_READ_SLOTS],
+  cache_valid: bool,
+  cache_path:  [u8; path::PATH_BUF_SIZE],
+  write_file:  oafs::OafsFile,
+  write_open:  bool,
+}
+
+bss @at ? @align 16 {
+  @static fs_ctx:    OafsFsCtx
+  @static pc_inst:   pout::PlusComp
+  @static lctx:      fcg::FnLowerCtx
+  @static fn_ar:     arena::Arena
+  @static arena_mem: [u8; MWC_ARENA_SIZE]
+  @static fn_ar_mem: [u8; MWC_FN_ARENA_SIZE]
+  @static core_wbuf: [u8; CORE_WBUF_SIZE]
+  @static err_buf:   [u8; 128]
+  @static fmt_buf:   [u8; 256]
+  @static err_rbuf:  [u8; 256]
+}
+
+main @at ? @align 4 {
+  @use bss::*
+
+  @fn _cstr_len(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  @fn _cstr_eq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @fn _copy_path(dst: *u8, src: *u8) {
+    let i: u32 = 0;
+    while i < path::PATH_BUF_SIZE - 1 && src[i] != 0 {
+      dst[i] = src[i];
+      i += 1;
+    }
+    dst[i] = 0;
+  }
+
+  @fn _is_dos_prefix(p: *u8) -> bool {
+    if p[0] == '/' && p[1] == 'd' && p[2] == 'o' && p[3] == 's' {
+      return p[4] == '/' || p[4] == 0;
+    }
+    return false;
+  }
+
+  // Open an existing file/dir for reading, checking user volume first and
+  // falling back to read-only install volume for `/dos/...` paths.
+  @fn _open_ro(ctx: *OafsFsCtx, abs_path: *u8, out_f: *oafs::OafsFile, out_info: *oafs::OafsInfo) -> bool {
+    if du::dos_util_open_path(&ctx.user_disk, abs_path, out_f, out_info) == bios::ERR_OK {
+      return true;
+    }
+    if ctx.has_dos && _is_dos_prefix(abs_path) {
+      if du::dos_util_open_path(&ctx.dos_disk, abs_path, out_f, out_info) == bios::ERR_OK {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Ensure all parent directories of `abs_path` exist on `user_disk`, leaving
+  // `out_parent` on the parent directory and `out_leaf` holding the filename.
+  @fn _mkdir_parents(
+    disk: *oafs::OafsDisk,
+    abs_path: *u8,
+    out_parent: *oafs::OafsFile,
+    out_leaf: *u8,
+  ) -> bool {
+    if abs_path[0] != '/' || abs_path[1] == 0 {
+      return false;
+    }
+    if oafs::oafs_file_open_root(disk, out_parent) < 0 {
+      return false;
+    }
+    let cursor: *u8 = abs_path;
+    let tmp: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    loop {
+      let next: *u8 = null;
+      if path::path_next_component(cursor, out_leaf, path::PATH_COMPONENT_BUF_SIZE, &next, null) < 0 {
+        return false;
+      }
+      if next == null {
+        return true;
+      }
+      let rc: i32 = oafs::oafs_dir_open(out_parent, &tmp, out_leaf, &info);
+      if rc == oafs::OAFS_ERR_NOT_FOUND {
+        rc = oafs::oafs_dir_create(out_parent, &tmp, out_leaf, oafs::OAFS_FLAG_DIR, oafs::OAFS_TYPE_NONE);
+        if rc < 0 { return false; }
+      } else if rc < 0 {
+        return false;
+      } else if (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+        return false;
+      }
+      out_parent.disk = tmp.disk;
+      out_parent.cur_lba = tmp.cur_lba;
+      out_parent.cursor = tmp.cursor;
+      out_parent.head_lba = tmp.head_lba;
+      cursor = next;
+    }
+  }
+
+  // --- PlusFileOps Callbacks ---
+
+  @fn _oafs_is_file(raw_ctx: *void, abs_path: *u8) -> bool {
+    let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
+    let f: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    if !_open_ro(ctx, abs_path, &f, &info) {
+      return false;
+    }
+    return (info.flags & oafs::OAFS_FLAG_DIR) == 0;
+  }
+
+  @fn _oafs_read_cb(raw_f: *void, dst: *u8, len: u32) -> i32 {
+    return oafs::oafs_file_read(bitcast(*oafs::OafsFile, raw_f), dst, len);
+  }
+
+  @fn _oafs_write_cb(raw_f: *void, src: *u8, len: u32) -> i32 {
+    return oafs::oafs_file_write(bitcast(*oafs::OafsFile, raw_f), src, len);
+  }
+
+  @fn _oafs_open_read(
+    raw_ctx: *void,
+    abs_path: *u8,
+    byte_off: u32,
+    r: *bufio::BufReader,
+    buf: *u8,
+    cap: u32,
+  ) -> i32 {
+    let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
+    let slot: u32 = 0;
+    while slot < MAX_READ_SLOTS && ctx.read_used[slot] {
+      slot += 1;
+    }
+    if slot >= MAX_READ_SLOTS {
+      return -1;
+    }
+
+    // Fast path: reuse cached slot-0 handle when seeking in the same file
+    if slot == 0 && ctx.cache_valid && _cstr_eq(ctx.cache_path, abs_path) {
+      if oafs::oafs_file_seek(&ctx.read_files[0], bitcast(i32, byte_off), oafs::OAFS_SEEK_SET, null) < 0 {
+        return -1;
+      }
+      ctx.read_used[0] = true;
+      bufio::reader_init(r, _oafs_read_cb, bitcast(*void, &ctx.read_files[0]), buf, cap);
+      return 0;
+    }
+
+    let info: oafs::OafsInfo;
+    if !_open_ro(ctx, abs_path, &ctx.read_files[slot], &info) {
+      return -1;
+    }
+    if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      return -1;
+    }
+    if byte_off > 0 {
+      if oafs::oafs_file_seek(&ctx.read_files[slot], bitcast(i32, byte_off), oafs::OAFS_SEEK_SET, null) < 0 {
+        return -1;
+      }
+    }
+    ctx.read_used[slot] = true;
+    if slot == 0 {
+      ctx.cache_valid = true;
+      _copy_path(ctx.cache_path, abs_path);
+    }
+    bufio::reader_init(r, _oafs_read_cb, bitcast(*void, &ctx.read_files[slot]), buf, cap);
+    return bitcast(i32, slot);
+  }
+
+  @fn _oafs_close_read(raw_ctx: *void, h: i32) {
+    let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
+    if h >= 0 && bitcast(u32, h) < MAX_READ_SLOTS {
+      ctx.read_used[bitcast(u32, h)] = false;
+    }
+  }
+
+  @fn _open_core_write(ctx: *OafsFsCtx, abs_path: *u8, w: *bufio::BufWriter) -> bool {
+    ctx.cache_valid = false;
+
+    let parent: oafs::OafsFile;
+    let leaf: [u8; path::PATH_COMPONENT_BUF_SIZE];
+    if !_mkdir_parents(&ctx.user_disk, abs_path, &parent, leaf) {
+      return false;
+    }
+
+    let info: oafs::OafsInfo;
+    let rc: i32 = oafs::oafs_dir_open(&parent, &ctx.write_file, leaf, &info);
+    if rc == bios::ERR_OK {
+      if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+        return false;
+      }
+      if oafs::oafs_file_seek(&ctx.write_file, 0, oafs::OAFS_SEEK_SET, null) < 0 {
+        return false;
+      }
+      if oafs::oafs_file_truncate(&ctx.write_file) < 0 {
+        return false;
+      }
+    } else if rc == oafs::OAFS_ERR_NOT_FOUND {
+      if oafs::oafs_dir_create(&parent, &ctx.write_file, leaf, 0, oafs::OAFS_TYPE_TEXT) < 0 {
+        return false;
+      }
+    } else {
+      return false;
+    }
+
+    ctx.write_open = true;
+    bufio::writer_init(w, _oafs_write_cb, bitcast(*void, &ctx.write_file), core_wbuf, CORE_WBUF_SIZE);
+    return true;
+  }
+
+  // Derive `/tmp/<stem>.core.mw` from resolved absolute `entry_abs`.
+  @fn _make_core_path(entry_abs: *u8, out: *u8, cap: u32) -> bool {
+    // Find basename after last '/'
+    let base: *u8 = entry_abs;
+    let i: u32 = 0;
+    while entry_abs[i] != 0 {
+      if entry_abs[i] == '/' {
+        base = entry_abs + i + 1;
+      }
+      i += 1;
+    }
+    let blen: u32 = _cstr_len(base);
+    if blen >= 3 && base[blen - 3] == '.' && base[blen - 2] == 'm' && base[blen - 1] == 'w' {
+      blen -= 3;
+    }
+    if blen == 0 {
+      base = "out";
+      blen = 3;
+    }
+    // "/tmp/" (5) + blen + ".core.mw" (8) + NUL (1)
+    if 5 + blen + 8 + 1 > cap {
+      return false;
+    }
+    let w: bufio::BufWriter;
+    bufio::writer_init_mem(&w, out, cap);
+    bufio::puts(&w, "/tmp/");
+    let j: u32 = 0;
+    while j < blen {
+      bufio::putc(&w, base[j]);
+      j += 1;
+    }
+    bufio::puts(&w, ".core.mw");
+    bufio::putc(&w, 0);
+    return w.err == 0;
+  }
+
+  // Look up human-readable error message from `/lib/midway/errors.txt`
+  // (checked first) or `/dos/lib/midway/errors.txt`.
+  @fn _lookup_sidecar_err(ctx: *OafsFsCtx, code: u32, out_msg: *u8, cap: u32) {
+    out_msg[0] = 0;
+    let ef: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    let opened: bool = _open_ro(ctx, "/lib/midway/errors.txt", &ef, &info);
+    if !opened {
+      opened = _open_ro(ctx, "/dos/lib/midway/errors.txt", &ef, &info);
+    }
+    if !opened || (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      return;
+    }
+    let r: bufio::BufReader;
+    bufio::reader_init(&r, _oafs_read_cb, bitcast(*void, &ef), err_rbuf, 256);
+    errs::err_lookup_msg(&r, code, out_msg, cap);
+  }
+
+  @fn entry(argc: u32, argv: **u8) -> i32 {
+    let nocleanup: bool = false;
+    let entry_arg: *u8 = null;
+
+    let ai: u32 = 1;
+    while ai < argc {
+      if _cstr_eq(argv[ai], "--nocleanup") {
+        if nocleanup {
+          dos::console_puts("usage: mwc [--nocleanup] <entry.mw>\n");
+          return 1;
+        }
+        nocleanup = true;
+      } else if entry_arg == null {
+        entry_arg = argv[ai];
+      } else {
+        dos::console_puts("usage: mwc [--nocleanup] <entry.mw>\n");
+        return 1;
+      }
+      ai += 1;
+    }
+
+    if entry_arg == null {
+      dos::console_puts("usage: mwc [--nocleanup] <entry.mw>\n");
+      return 1;
+    }
+
+    let cwd: [u8; path::PATH_BUF_SIZE];
+    if dos::get_cwd(cwd, path::PATH_BUF_SIZE) < 0 {
+      dos::console_puts("mwc: failed to get cwd\n");
+      return 1;
+    }
+
+    if oafs::oafs_disk_open(&fs_ctx.user_disk, dos::USER_FS_SUPER_LBA) < 0 {
+      dos::console_puts("mwc: failed to mount user volume\n");
+      return 1;
+    }
+    fs_ctx.has_dos = (oafs::oafs_disk_open(&fs_ctx.dos_disk, INSTALL_FS_SUPER_LBA) == bios::ERR_OK);
+    let si: u32 = 0;
+    while si < MAX_READ_SLOTS { fs_ctx.read_used[si] = false; si += 1; }
+    fs_ctx.cache_valid = false;
+    fs_ctx.write_open = false;
+
+    let entry_abs: [u8; path::PATH_BUF_SIZE];
+    if du::dos_util_resolve_path(&fs_ctx.user_disk, cwd, entry_arg, entry_abs, path::PATH_BUF_SIZE) < 0 {
+      dos::console_puts("mwc: invalid entry path\n");
+      return 1;
+    }
+
+    let core_path: [u8; path::PATH_BUF_SIZE];
+    if !_make_core_path(entry_abs, core_path, path::PATH_BUF_SIZE) {
+      dos::console_puts("mwc: path too long\n");
+      return 1;
+    }
+
+    let cw: bufio::BufWriter;
+    if !_open_core_write(&fs_ctx, core_path, &cw) {
+      dos::console_puts("mwc: failed to open temp core file\n");
+      return 1;
+    }
+
+    let ar: arena::Arena;
+    let it: intern::InternTable;
+    let err: errs::MwError;
+    let pfops: pout::PlusFileOps = pout::PlusFileOps {
+      ctx:        bitcast(*void, &fs_ctx),
+      is_file:    _oafs_is_file,
+      open_read:  _oafs_open_read,
+      close_read: _oafs_close_read,
+    };
+
+    arena::arena_init(&ar, arena_mem, MWC_ARENA_SIZE);
+    errs::err_clear(&err);
+    if !intern::intern_init(&it, &ar, 1792, 2048) ||
+       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 192, 1152) {
+      dos::console_puts("mwc: out of memory\n");
+      return 1;
+    }
+    fcg::fn_lower_ctx_init(&lctx, &fn_ar, fn_ar_mem, MWC_FN_ARENA_SIZE);
+    pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
+
+    if pout::plus_compile(&pc_inst, entry_abs, &cw) && cw.err == 0 {
+      // Queue `mwa /tmp/<name>.core.mw` (+ `rm` unless `--nocleanup`)
+      let cmd_buf: [u8; 544];
+      let qw: bufio::BufWriter;
+      bufio::writer_init_mem(&qw, cmd_buf, 544);
+      bufio::puts(&qw, "mwa ");
+      bufio::puts(&qw, core_path);
+      bufio::putc(&qw, '\n');
+      if !nocleanup {
+        bufio::puts(&qw, "rm ");
+        bufio::puts(&qw, core_path);
+        bufio::putc(&qw, '\n');
+      }
+      if qw.err != 0 || du::dos_cmdq_prepend(&fs_ctx.user_disk, cmd_buf, qw.total) < 0 {
+        dos::console_puts("mwc: failed to queue mwa\n");
+        return 1;
+      }
+      return 0;
+    }
+
+    // Format normative diagnostic with sidecar error text
+    if cw.err != 0 {
+      dos::console_puts("mwc: I/O error writing temp core file\n");
+      return 1;
+    }
+    if err.code == 0 {
+      let dw: bufio::BufWriter;
+      bufio::writer_init_mem(&dw, fmt_buf, 256);
+      bufio::puts(&dw, "mwc: limit exceeded (sc="); pout::_emit_u32_dec(&dw, pc_inst.scope_count);
+      bufio::puts(&dw, " sy="); pout::_emit_u32_dec(&dw, pc_inst.sym_count);
+      bufio::puts(&dw, " us="); pout::_emit_u32_dec(&dw, pc_inst.use_count);
+      bufio::puts(&dw, " pn="); pout::_emit_u32_dec(&dw, pc_inst.pname_count);
+      bufio::puts(&dw, " ty="); pout::_emit_u32_dec(&dw, pc_inst.tt.count);
+      bufio::puts(&dw, " tf="); pout::_emit_u32_dec(&dw, pc_inst.tt.field_count);
+      bufio::puts(&dw, " tp="); pout::_emit_u32_dec(&dw, pc_inst.tt.param_count);
+      bufio::puts(&dw, " it="); pout::_emit_u32_dec(&dw, it.count);
+      bufio::puts(&dw, " ar="); pout::_emit_u32_dec(&dw, arena::arena_mark(&ar));
+      bufio::puts(&dw, ")\n");
+      bufio::putc(&dw, 0);
+      dos::console_puts(fmt_buf);
+      return 1;
+    }
+    let fname: *u8 = intern::intern_str(&it, err.file_id);
+    if fname == null {
+      fname = entry_arg;
+    }
+    _lookup_sidecar_err(&fs_ctx, err.code, err_buf, 128);
+    let w: bufio::BufWriter;
+    bufio::writer_init_mem(&w, fmt_buf, 256);
+    errs::err_format(&w, fname, err.line, err.code, err_buf);
+    bufio::putc(&w, 0);
+    dos::console_puts(fmt_buf);
+    return 1;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place dos::code
+    @place str::code
+    @place path::code
+    @place oafs::code
+    @place oafs::extra
+    @place bufio::code
+    @place du::core
+    @place du::code
+    @place du::cmdq
+    @place arena::code
+    @place intern::code
+    @place errs::code
+    @place lexer::code
+    @place paths::code
+    @place types::code
+    @place pout::code
+    @place ast::code
+    @place fparse::code
+    @place fcg::code
+    @align 4
+  }
+  uninit_bss @align 4 {
+    @place bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "mwc: need >= 16 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/mwc.oex" exe

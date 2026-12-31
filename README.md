@@ -15,7 +15,7 @@ Oasis32 intentionally combines the simple architecture of a 1980s computer (sing
 
 The goal is *not* to converge on mainstream standards like C, POSIX, UNIX, or FAT32. Instead, Oasis32 is a foundation for exploring a from-scratch homebrew software stack, including custom BIOS, OS, filesystem, tools, languages, and applications. It currently requires cross-assembling from modern hosts, but the long-term aspiration is a self-hosted machine that can be programmed entirely on its own.
 
-Oasis32 comes with a complete [on-system ASCII reference manual](docs/helpfiles/toc.txt) covering everything you need to know to use and program the machine, from the ground up.
+Oasis32 comes with a complete [on-system ASCII reference manual](o32/helpfiles/toc.txt) covering everything you need to know to use and program the machine, from the ground up.
 
 ## Features
 
@@ -23,10 +23,11 @@ Oasis32 comes with a complete [on-system ASCII reference manual](docs/helpfiles/
 * **Zero-Overhead 640×480 @ 60 Hz Monochrome HDMI Video:** Dedicated Core 1 video coprocessor compositing a 1bpp bitmap framebuffer, 80×60 CP437 text overlay, customizable 8×8 font, and 16 masked hardware sprites with no mode switching (see [Video Capabilities](#video-capabilities) below).
 * **Clean `ecall` BIOS ABI:** Flash-resident BIOS isolates RP2350 hardware behind documented syscalls for USB keyboard/mouse, hot-swappable SD card block I/O, 921,600 baud USB-C serial, text console, microsecond timer, VSYNC, status LEDs, piezo audio, and an extensible OS syscall hook.
 * **Classic Removable-Disk Boot Model:** No built-in OS—insert an SD card with a bootable image to launch standalone demos, utilities, games, or an OS directly.
-* **`OasisFS` & `Oasis32 DOS`:** Custom hierarchical filesystem (`lib/oafs`) paired with a split-pane resident DOS shell (`dos/`), file/disk utilities, fullscreen text editor (`ed`), live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
-* **Fullscreen Text Editor (`ed`):** Interactive 80×60 editor (`dos/tools/ed`, [`help ed`](docs/helpfiles/ed.txt)), featuring selection, copy/cut/paste, text search, batched multiple undo/redo, command bar with history, and `--readonly` mode (which also powers `help`).
-* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`tools/oasis_term.py`](docs/OasisTerm.md)) with auto-reconnect, one-click CMake **Build & Send**, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so standalone `tools/oaxf_send.py` invocations coexist seamlessly with an open terminal.
-* **Built-In Automated Testing:** On-device three-tier test suite ([`boot_images/test_suite`](boot_images/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS`/DOS integration tests, plus host-side Python unit tests and RV32 simulator suites (`python3 tools/run_all_tests.py`).
+* **`OasisFS` & `Oasis32 DOS`:** Custom hierarchical filesystem (`o32/lib/oafs.mw`) paired with a split-pane resident DOS shell (`o32/dos/`), file/disk utilities, fullscreen text editor (`ed`), live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
+* **Fullscreen Text Editor (`ed`):** Interactive 80×60 editor (`o32/dos/tools/ed`, [`help ed`](o32/helpfiles/ed.txt)), featuring selection, copy/cut/paste, text search, batched multiple undo/redo, command bar with history, and `--readonly` mode (which also powers `help`).
+* **Self-Hosting Midway Assembler & Compiler:** Flagless `RV32IMAC_Zifencei` assembler (`mwa`) and embedded function language (`mwc`) with both a Python host reference (`host/midway/python/`) and a bit-for-bit self-hosting native Oasis32 implementation (`o32/midway/`).
+* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`host/tools/oasis_term.py`](host/docs/OasisTerm.md)) with auto-reconnect, one-click CMake **Build & Send**, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so standalone `host/tools/oaxf_send.py` invocations coexist seamlessly with an open terminal.
+* **Built-In Automated Testing:** On-device three-tier test suite ([`o32/test_suite`](o32/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS`/DOS integration tests, dual-target `.cq` test scripts (`o32/test.cq`, `ws/test.cq`), plus host-side Python unit tests and RV32 simulator suites (`python3 host/tools/run_all_tests.py`).
 
 ## Video Capabilities
 
@@ -40,62 +41,76 @@ A second Hazard3 core acts as a dedicated video coprocessor driving a 640×480 @
 ## Requirements
 
 ### Hardware
-For components and details on the physical build, see [`docs/internal/Hardware.md`](docs/internal/Hardware.md).
+For components and details on the physical build, see [`host/docs/internal/Hardware.md`](host/docs/internal/Hardware.md).
 
 ### Host-Side Software
-All Oasis32 programs, libraries, DOS, and the BIOS are assembled by the in-repo **Midway** (`midway/`) RISC-V assembler/compiler with zero external compiler or Pico SDK dependencies. You will need:
+All Oasis32 programs, libraries, DOS, and the BIOS are assembled by the in-repo **Midway** RISC-V assembler/compiler with zero external compiler or Pico SDK dependencies. You will need:
 
-* **Python 3** (3.10+, with stdlib `tkinter`; runs the Midway compiler `midway/python/mwc.py`, packaging/UF2 tools, test runners, and desktop serial console `tools/oasis_term.py`)
+* **Python 3** (3.10+, with stdlib `tkinter`; runs the Midway compiler `host/midway/python/mwc.py`, packaging/UF2 tools, test runners, and desktop serial console `host/tools/oasis_term.py`)
 * **CMake** (3.20+) and **Ninja** *(for incremental builds and IDE / `oasis_term.py` **Build & Send** discovery)*
-* **`pyserial`** (required for `tools/oasis_term.py` and `tools/oaxf_*.py`; install with `pip install pyserial`)
-* **`tkinterdnd2`** *(optional)* — enables drag-and-drop file sending in `tools/oasis_term.py` (install with `pip install tkinterdnd2`; right-click **Send file...** works without it)
+* **`pyserial`** (required for `host/tools/oasis_term.py` and `host/tools/oaxf_*.py`; install with `pip install pyserial`)
+* **`tkinterdnd2`** *(optional)* — enables drag-and-drop file sending in `host/tools/oasis_term.py` (install with `pip install tkinterdnd2`; right-click **Send file...** works without it)
 
 ## Project Structure
 
-The repository is organized around subsystem `public/` vs. `private/` boundaries, with `lib/` mirroring Oasis32's on-device `/dos/lib/` library tree 1-to-1:
+The repository is organized Oasis-first around two self-contained, `ROOT`-anchored Oasis32 workspaces (`o32/` and `ws/`, which pack directly onto an Oasis32 SD card as `/o32` and `/ws`) plus `host/` for host-only cross-tooling:
 
 ```text
 Oasis32/
-├── apps/                   # Standalone DOS-hosted applications (golfpaint)
-├── bios/                   # Flash-resident BIOS (`private/` implementation)
-├── boot_images/            # Standalone bootable images (demos, test_suite)
-├── cmake/                  # Host-side CMake Midway helpers & build utilities
-├── docs/                   # Public ASCII helpfiles/, host guides, and internal/ hardware docs
-├── dos/                    # Oasis32 DOS (`private/` kernel, `tools/`, `dos.manifest`)
+├── o32/                    # Hermetic Oasis32 system workspace (packs directly to /o32)
+│   ├── ROOT                # Workspace root tag (`^`, `%`, `$` anchored paths)
+│   ├── bios/               # Flash-resident BIOS (`private/`, `build.cq`)
+│   ├── dos/                # Oasis32 DOS (`private/` kernel, `tools/`, `dos.manifest`, `build.cq`)
+│   ├── helpfiles/          # On-system 7-bit ASCII reference manual (`/dos/helpfiles/`)
+│   ├── lib/                # Reusable Midway libraries, BIOS/DOS ABIs & test harness (`/dos/lib/`)
+│   ├── midway/             # Native Oasis32 Midway (`mwa`, `mwc`, `mwtest`, specs & `.mwtest` suite)
+│   ├── test_suite/         # Unified on-device hardware & Tier-1 system test suites
+│   └── test.cq             # Runs system Tier-1 unit tests on host or Oasis32 DOS
+├── ws/                     # User workspace demo (packs directly to /ws; uses bare `/dos/lib` imports)
+│   ├── ROOT                # Workspace root tag
+│   ├── apps/               # Standalone DOS-hosted applications (`golfpaint/`)
+│   ├── boot_images/        # Standalone bootable demo images
+│   ├── itty/               # Itty scripting language (Oasis32 VM/compiler, bindings, docs & tests)
+│   └── test.cq             # Runs workspace Tier-1 unit tests on host or Oasis32 DOS
+├── host/                   # Host-only cross-tooling operating on `o32/` and `ws/`
+│   ├── assets/             # Host source media (e.g. `boot_menu_background.bmp`)
+│   ├── cmake/              # Unified CMake build definitions (`o32.cmake`, `ws.cmake`, helpers)
+│   ├── docs/               # Host guides (`Building.md`, `OasisTerm.md`), `internal/`, `future/`
+│   ├── itty/               # Itty Python reference interpreter & host Tier-1 test runner
+│   ├── midway/             # Midway Python reference compiler (`mwc.py`/`mwa.py`) & Layer-2 runners
+│   └── tools/              # Serial console (`oasis_term.py`), OAXF/OAFS/CLI tools, `DosSim` & tests
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
-├── itty/                   # Itty scripting language (Python reference + Oasis32 VM/compiler)
-├── lib/                    # Reusable Midway RISC-V libraries, BIOS/DOS ABIs & test harness
-├── midway/                 # In-repo RV32IMAC_Zifencei assembler (Midway Core & Midway Plus)
-└── tools/                  # Host serial console (`oasis_term.py`), OAXF/OAFS/CLI tools & tests
+├── CMakeLists.txt          # Thin CMake entrypoint into `host/cmake/` (outputs to `o32/build/`, `ws/build/`)
+└── TASKS.md                # In-flight engineering tasks, bugs, and upcoming features
 ```
 
 ## Documentation
 * **User & programmer documentation (ASCII reference manual, designed to live on Oasis32)**
-  * [docs/README.md](docs/README.md) — Documentation index
-  * [docs/helpfiles/toc.txt](docs/helpfiles/toc.txt) — Top-level table of contents covering system architecture (`arch.txt`, `memmap.txt`, `boot.txt`, `video.txt`, `cp437.txt`), BIOS `ecall` ABI (`bios.txt` and per-block `bios-*.txt`), Oasis32 DOS (`dos.txt`, `dos-abi.txt`, `commands.txt`, and per-command helpfiles including `ed.txt`), and formats/libraries (`oafs-format.txt`, `oafs-api.txt`, `oaxf-protocol.txt`, `oaxf-api.txt`, `paths.txt`, `paths-api.txt`, `glob-api.txt`, `textbuf-api.txt`, `font-format.txt`). This also includes, by reference:
+  * [host/docs/README.md](host/docs/README.md) — Documentation index
+  * [o32/helpfiles/toc.txt](o32/helpfiles/toc.txt) — Top-level table of contents covering system architecture (`arch.txt`, `memmap.txt`, `boot.txt`, `video.txt`, `cp437.txt`), BIOS `ecall` ABI (`bios.txt` and per-block `bios-*.txt`), Oasis32 DOS (`dos.txt`, `dos-abi.txt`, `commands.txt`, and per-command helpfiles including `ed.txt`), and formats/libraries (`oafs-format.txt`, `oafs-api.txt`, `oaxf-protocol.txt`, `oaxf-api.txt`, `paths.txt`, `paths-api.txt`, `glob-api.txt`, `textbuf-api.txt`, `font-format.txt`). This also includes, by reference:
     * **The RISC-V Instruction Set Manual, Volume I, Unprivileged Architecture:** [PDF](https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf) | [Web](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html)
     * **The RISC-V ELF psABI Specification (ILP32):** [PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
 * **Host tooling & project roadmaps (Markdown)**
-  * [docs/Building.md](docs/Building.md) — Host-side cross-compiling, CMake/CLI workflows, DOS install-bundle packaging, and `tools/oaxf_*.py` serial transfer tools.
-  * [docs/OasisTerm.md](docs/OasisTerm.md) — Host desktop CP437 serial console (`tools/oasis_term.py`), drag-and-drop OAXF send, auto-receive, and CMake TCP proxy usage.
+  * [host/docs/Building.md](host/docs/Building.md) — Host-side cross-compiling, CMake/CLI workflows, DOS install-bundle packaging, and `host/tools/oaxf_*.py` serial transfer tools.
+  * [host/docs/OasisTerm.md](host/docs/OasisTerm.md) — Host desktop CP437 serial console (`host/tools/oasis_term.py`), drag-and-drop OAXF send, auto-receive, and CMake TCP proxy usage.
   * [TASKS.md](TASKS.md) — In-flight engineering tasks, bugs, and upcoming features.
-  * [docs/future/](docs/future/) — Speculative/future design notes ([DigitalAudio.md](docs/future/DigitalAudio.md), [ImageFormats.md](docs/future/ImageFormats.md)).
+  * [host/docs/future/](host/docs/future/) — Speculative/future design notes ([DigitalAudio.md](host/docs/future/DigitalAudio.md), [ImageFormats.md](host/docs/future/ImageFormats.md)).
 * **Internal documentation (for working on the hardware or BIOS)**
-  * [docs/internal/Hardware.md](docs/internal/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
-  * [docs/internal/BootBehavior.md](docs/internal/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
-  * [docs/internal/ExecutionModel.md](docs/internal/ExecutionModel.md) — single-core M-mode model, interrupts, and `ecall` ABI dispatch.
-  * [docs/internal/VideoArchitecture.md](docs/internal/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
-  * [docs/internal/MemoryMap.md](docs/internal/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
+  * [host/docs/internal/Hardware.md](host/docs/internal/Hardware.md) — RP2350 wiring, pinout, and peripheral bring-up details.
+  * [host/docs/internal/BootBehavior.md](host/docs/internal/BootBehavior.md) — splash screen, auto-boot, interactive boot menu, and serial loaders.
+  * [host/docs/internal/ExecutionModel.md](host/docs/internal/ExecutionModel.md) — single-core M-mode model, interrupts, and `ecall` ABI dispatch.
+  * [host/docs/internal/VideoArchitecture.md](host/docs/internal/VideoArchitecture.md) — Core 1 Video Coprocessor, HSTX DVI scanout, and 4-layer compositing.
+  * [host/docs/internal/MemoryMap.md](host/docs/internal/MemoryMap.md) — internal Flash, SRAM, scratchpad, and USB DPRAM layout.
 
 ## Disk Images & Demo Programs
 
-Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (using the **Build & Send** panel in `tools/oasis_term.py` or `tools/oaxf_send.py`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
+Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (using the **Build & Send** panel in `host/tools/oasis_term.py` or `host/tools/oaxf_send.py`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
 
-* **[dos/](dos/):** Oasis32 DOS — resident shell, `OasisFS` file manager, `dl`/`ul` OAXF serial file transfer, `ed` fullscreen text editor, `serialterm` serial terminal, `fontedit` 8×8 font editor, on-system `help` manual, and launcher for both DOS-hosted programs and standalone bootable disk images.
-* **[boot_images/test_suite](boot_images/test_suite):** Unified on-device test suite (Tier 1 hermetic RAM-only unit tests for `strings`, `path`, `glob`, `font`, `textbuf`, and `ed` UI/viewport libraries; Tier 2 disk, filesystem, and hardware integration tests).
-* **[boot_images/hello_world](boot_images/hello_world):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
-* **[boot_images/paint](boot_images/paint):** An interactive paint boot image demonstrating keyboard, mouse, sprites, and bitmap graphics.
-* **[boot_images/hardware_demo](boot_images/hardware_demo):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
-* **[boot_images/video_disable](boot_images/video_disable):** An interactive demonstration of per-layer video disabling.
-* **[boot_images/churn_vram](boot_images/churn_vram):** **⚠️ WARNING — PHOTOSENSITIVITY / RAPID FLICKERING PATTERN ⚠️:** Continually writes pseudorandom values to every byte of Video RAM as a fuzz test to confirm that the video coprocessor is resilient to arbitrary/malformed data. Expected behavior is rapid white noise and intense, unpleasant flickering with no hanging or video signal loss.
-* **[apps/golfpaint](apps/golfpaint):** A DOS-hosted paint/golf application.
+* **[o32/dos/](o32/dos/):** Oasis32 DOS — resident shell, `OasisFS` file manager, `dl`/`ul` OAXF serial file transfer, `ed` fullscreen text editor, `serialterm` serial terminal, `fontedit` 8×8 font editor, on-system `help` manual, and launcher for both DOS-hosted programs and standalone bootable disk images.
+* **[o32/test_suite/](o32/test_suite/):** Unified on-device test suite (Tier 1 hermetic RAM-only unit tests for `strings`, `path`, `glob`, `font`, `textbuf`, and `ed` UI/viewport libraries; Tier 2/3 disk, filesystem, and hardware integration tests).
+* **[ws/boot_images/hello_world/](ws/boot_images/hello_world/):** A minimal starter program that clears the screen and prints `"Hello world!"` via the BIOS text console syscalls.
+* **[ws/boot_images/paint/](ws/boot_images/paint/):** An interactive paint boot image demonstrating keyboard, mouse, sprites, and bitmap graphics.
+* **[ws/boot_images/hardware_demo/](ws/boot_images/hardware_demo/):** A full-system diagnostic, regression, and load test exercising every BIOS subsystem all at once—640×480 grid and bouncing XOR box, text overlay with periodic full-screen reverse-attribute toggling, 16 hardware sprites across blend/flip/layer modes, LED cycling, piezo beeps, serial echo, keyboard/mouse event logging, and SD card block writes and verified reads.
+* **[ws/boot_images/video_disable/](ws/boot_images/video_disable/):** An interactive demonstration of per-layer video disabling.
+* **[ws/boot_images/churn_vram/](ws/boot_images/churn_vram/):** **⚠️ WARNING — PHOTOSENSITIVITY / RAPID FLICKERING PATTERN ⚠️:** Continually writes pseudorandom values to every byte of Video RAM as a fuzz test to confirm that the video coprocessor is resilient to arbitrary/malformed data. Expected behavior is rapid white noise and intense, unpleasant flickering with no hanging or video signal loss.
+* **[ws/apps/golfpaint/](ws/apps/golfpaint/):** A DOS-hosted paint/golf application.
