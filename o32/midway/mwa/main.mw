@@ -42,8 +42,10 @@ casm   @import "./core_asm.mw"
   read_path:  [u8; path::PATH_BUF_SIZE],
   seek_marks: [oafs::OafsFile; MAX_SEEK_MARKS],
   mark_count: u32,
-  write_file: oafs::OafsFile,
-  write_open: bool,
+  write_file:    oafs::OafsFile,
+  write_open:    bool,
+  report_writes: bool,
+  write_path:    [u8; path::PATH_BUF_SIZE],
 }
 
 bss @at ? @align 4 {
@@ -281,6 +283,7 @@ main @at ? @align 4 {
     }
 
     ctx.write_open = true;
+    _copy_path(ctx.write_path, abs_path);
     bufio::writer_init(w, _oafs_write_cb, bitcast(*void, &ctx.write_file), buf, cap);
     return 0;
   }
@@ -296,6 +299,11 @@ main @at ? @align 4 {
 
   @fn _oafs_close_write(raw_ctx: *void, h: i32) -> bool {
     let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
+    if ctx.write_open && ctx.report_writes && !errs::err_has(asm_inst.err) {
+      dos::console_puts("Wrote output ");
+      dos::console_puts(ctx.write_path);
+      dos::console_puts(".\n");
+    }
     ctx.write_open = false;
     return true;
   }
@@ -355,6 +363,7 @@ main @at ? @align 4 {
     fs_ctx.read_open = false;
     fs_ctx.mark_count = 0;
     fs_ctx.write_open = false;
+    fs_ctx.report_writes = false;
 
     let entry_abs: [u8; path::PATH_BUF_SIZE];
     if du::dos_util_resolve_path(&fs_ctx.user_disk, cwd, argv[1], entry_abs, path::PATH_BUF_SIZE) < 0 {
@@ -383,7 +392,10 @@ main @at ? @align 4 {
       return _fail_msg(&fs_ctx, "mwa: out of memory\n");
     }
 
-    if casm::asm_assemble(&asm_inst, entry_abs) {
+    fs_ctx.report_writes = true;
+    let ok: bool = casm::asm_assemble(&asm_inst, entry_abs);
+    fs_ctx.report_writes = false;
+    if ok {
       return 0;
     }
 

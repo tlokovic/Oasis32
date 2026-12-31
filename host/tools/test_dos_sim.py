@@ -159,6 +159,7 @@ exe @at 0 {
         # 1. Workspace with ROOT: .core.mw written to build mirror and kept (no rm)
         res_ws = sim.run_command("mwc /ws/app/main.mw")
         self.assertEqual(res_ws.exit_code, 0, res_ws.stdout)
+        self.assertIn("Wrote output /ws/build/app/app.bin.\n", res_ws.stdout)
         self.assertEqual(disk.read_file("/ws/build/app/app.bin"), b"\x78\x56\x34\x12")
         self.assertIsNotNone(disk.read_file("/ws/build/app/main.core.mw"))
         self.assertIsNone(disk.read_file("/tmp/main.core.mw"))

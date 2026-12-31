@@ -30,6 +30,7 @@ Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 - [x] **Call DOS yield more often in `mwc`, `mwa`, `dl` and `unpack`:** Added `dos::sys_yield()` to `_oafs_read_cb`/`_oafs_write_cb` in `mwc`/`mwa`, to `dl`'s wait-for-start loop and space-check/truncate transitions, and to `unpack`'s pre-flight forward-seek loop (4 KB chunks).
 - [x] **`mkdir` should optionally tolerate existing dirs (`o32/dos/tools/dos_tools_basic.mw`, `o32/helpfiles/mkdir.txt`):** Added `mkdir -p <path>` creating missing parent directories and succeeding when the target already exists as a directory (failing if any component is a regular file).
 - [ ] **Detect & diagnose duplicate-module-path collisions in `mwc`/`mwa`:** When the same logical library is loaded twice via two different canonical paths (e.g. `^/lib/bufio.mw` -> `/o32/lib/bufio.mw` and bare `"bufio.mw"` -> `/dos/lib/bufio.mw`), emit a clear diagnostic instead of hitting an opaque `limit exceeded` or risking duplicate-static / nominal-type UB.
+- [ ] **Simple extension-based build launcher (`b`):** Lightweight precursor to `BUILD_GRAPH_PROCESSING` that accepts one or more buildable files, looks up extension-to-tool mappings in `/lib/build_tools` then `/dos/lib/build_tools` (e.g. `.mw: mwc`, `.ity: ittyc`), and queues the matching build command(s) via `/tmp/cmdqueue`.
 
 ---
 
