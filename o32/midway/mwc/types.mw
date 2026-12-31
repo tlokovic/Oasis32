@@ -33,30 +33,31 @@ errs   @import "../common/errors.mw"
 @const TK_STRUCT: u32 = 4
 
 // Struct layout states
-@const LAYOUT_PENDING: u32 = 0
-@const LAYOUT_ACTIVE:  u32 = 1
-@const LAYOUT_DONE:    u32 = 2
+@const LAYOUT_PENDING: u8 = 0
+@const LAYOUT_ACTIVE:  u8 = 1
+@const LAYOUT_DONE:    u8 = 2
 
 @const MAX_FN_PARAMS: u32 = 8
 
 @struct TypeEntry {
-  kind:   u32,   // TK_*
+  kind:   u8,    // TK_*
+  flags:  u8,    // STRUCT: LAYOUT_*
+  align:  u16,
   size:   u32,
-  align:  u32,
   a:      u32,   // PTR: inner; ARRAY: elem; FN: param_start; STRUCT: name_id
   b:      u32,   // ARRAY: count; FN: param_count; STRUCT: field_start
   c:      u32,   // FN: ret_ty; STRUCT: field_count
-  flags:  u32,   // STRUCT: LAYOUT_*
 }
 
 @struct StructField {
-  name_id:     u32,
+  name_id:     u16,
+  def_file:    u16,
+  def_line:    u16,
+  has_default: bool,
+  _pad:        u8,
   ty:          u32,
   offset:      u32,
-  has_default: bool,
-  def_file:    u32,
   def_off:     u32,
-  def_line:    u32,
 }
 
 @struct TypeTable {
@@ -66,7 +67,7 @@ errs   @import "../common/errors.mw"
   fields:      *StructField,
   field_count: u32,
   field_cap:   u32,
-  fn_params:   *u32,
+  fn_params:   *u16,
   param_count: u32,
   param_cap:   u32,
 }
@@ -100,7 +101,7 @@ code @at ? @align 4 {
     }
     let e_mem: *void = arena::arena_alloc_zero(ar, type_cap * sizeof(TypeEntry), 4);
     let f_mem: *void = arena::arena_alloc_zero(ar, field_cap * sizeof(StructField), 4);
-    let p_mem: *void = arena::arena_alloc_zero(ar, param_cap * 4, 4);
+    let p_mem: *void = arena::arena_alloc_zero(ar, param_cap * 2, 2);
     if e_mem == null || f_mem == null || p_mem == null {
       return false;
     }
@@ -110,19 +111,20 @@ code @at ? @align 4 {
     tt.fields = bitcast(*StructField, f_mem);
     tt.field_count = 0;
     tt.field_cap = field_cap;
-    tt.fn_params = bitcast(*u32, p_mem);
+    tt.fn_params = bitcast(*u16, p_mem);
     tt.param_count = 0;
     tt.param_cap = param_cap;
 
     // Populate fixed primitive entries 0..7
-    tt.entries[TY_VOID].kind = TK_PRIM; tt.entries[TY_VOID].size = 0; tt.entries[TY_VOID].align = 1;
-    tt.entries[TY_BOOL].kind = TK_PRIM; tt.entries[TY_BOOL].size = 1; tt.entries[TY_BOOL].align = 1;
-    tt.entries[TY_U8].kind   = TK_PRIM; tt.entries[TY_U8].size   = 1; tt.entries[TY_U8].align   = 1;
-    tt.entries[TY_I8].kind   = TK_PRIM; tt.entries[TY_I8].size   = 1; tt.entries[TY_I8].align   = 1;
-    tt.entries[TY_U16].kind  = TK_PRIM; tt.entries[TY_U16].size  = 2; tt.entries[TY_U16].align  = 2;
-    tt.entries[TY_I16].kind  = TK_PRIM; tt.entries[TY_I16].size  = 2; tt.entries[TY_I16].align  = 2;
-    tt.entries[TY_U32].kind  = TK_PRIM; tt.entries[TY_U32].size  = 4; tt.entries[TY_U32].align  = 4;
-    tt.entries[TY_I32].kind  = TK_PRIM; tt.entries[TY_I32].size  = 4; tt.entries[TY_I32].align  = 4;
+    let kp: u8 = trunc(u8, TK_PRIM);
+    tt.entries[TY_VOID].kind = kp; tt.entries[TY_VOID].size = 0; tt.entries[TY_VOID].align = 1;
+    tt.entries[TY_BOOL].kind = kp; tt.entries[TY_BOOL].size = 1; tt.entries[TY_BOOL].align = 1;
+    tt.entries[TY_U8].kind   = kp; tt.entries[TY_U8].size   = 1; tt.entries[TY_U8].align   = 1;
+    tt.entries[TY_I8].kind   = kp; tt.entries[TY_I8].size   = 1; tt.entries[TY_I8].align   = 1;
+    tt.entries[TY_U16].kind  = kp; tt.entries[TY_U16].size  = 2; tt.entries[TY_U16].align  = 2;
+    tt.entries[TY_I16].kind  = kp; tt.entries[TY_I16].size  = 2; tt.entries[TY_I16].align  = 2;
+    tt.entries[TY_U32].kind  = kp; tt.entries[TY_U32].size  = 4; tt.entries[TY_U32].align  = 4;
+    tt.entries[TY_I32].kind  = kp; tt.entries[TY_I32].size  = 4; tt.entries[TY_I32].align  = 4;
     return true;
   }
 
@@ -150,7 +152,7 @@ code @at ? @align 4 {
 
   @fn ty_kind(tt: *TypeTable, id: u32) -> u32 {
     if id >= tt.count { return TK_PRIM; }
-    return tt.entries[id].kind;
+    return zext(u32, tt.entries[id].kind);
   }
 
   @fn ty_size(tt: *TypeTable, id: u32) -> u32 {
@@ -160,7 +162,7 @@ code @at ? @align 4 {
 
   @fn ty_align(tt: *TypeTable, id: u32) -> u32 {
     if id >= tt.count { return 1; }
-    return tt.entries[id].align;
+    return zext(u32, tt.entries[id].align);
   }
 
   @fn ty_is_int(id: u32) -> bool {
@@ -176,7 +178,7 @@ code @at ? @align 4 {
   }
 
   @fn ty_is_ptr(tt: *TypeTable, id: u32) -> bool {
-    return id < tt.count && tt.entries[id].kind == TK_PTR;
+    return id < tt.count && zext(u32, tt.entries[id].kind) == TK_PTR;
   }
 
   @fn ty_is_void_ptr(tt: *TypeTable, id: u32) -> bool {
@@ -184,20 +186,20 @@ code @at ? @align 4 {
   }
 
   @fn ty_is_array(tt: *TypeTable, id: u32) -> bool {
-    return id < tt.count && tt.entries[id].kind == TK_ARRAY;
+    return id < tt.count && zext(u32, tt.entries[id].kind) == TK_ARRAY;
   }
 
   @fn ty_is_fn(tt: *TypeTable, id: u32) -> bool {
-    return id < tt.count && tt.entries[id].kind == TK_FN;
+    return id < tt.count && zext(u32, tt.entries[id].kind) == TK_FN;
   }
 
   @fn ty_is_struct(tt: *TypeTable, id: u32) -> bool {
-    return id < tt.count && tt.entries[id].kind == TK_STRUCT;
+    return id < tt.count && zext(u32, tt.entries[id].kind) == TK_STRUCT;
   }
 
   @fn ty_is_scalar(tt: *TypeTable, id: u32) -> bool {
     if id >= tt.count { return false; }
-    let k: u32 = tt.entries[id].kind;
+    let k: u32 = zext(u32, tt.entries[id].kind);
     if k == TK_PRIM { return id != TY_VOID; }
     return k == TK_PTR || k == TK_FN;
   }
@@ -224,7 +226,7 @@ code @at ? @align 4 {
 
   @fn ty_fn_param(tt: *TypeTable, id: u32, idx: u32) -> u32 {
     if !ty_is_fn(tt, id) || idx >= tt.entries[id].b { return TY_NONE; }
-    return tt.fn_params[tt.entries[id].a + idx];
+    return zext(u32, tt.fn_params[tt.entries[id].a + idx]);
   }
 
   @fn ty_fn_ret(tt: *TypeTable, id: u32) -> u32 {
@@ -281,7 +283,7 @@ code @at ? @align 4 {
     if inner >= tt.count { return TY_NONE; }
     let i: u32 = TY_PRIM_COUNT;
     while i < tt.count {
-      if tt.entries[i].kind == TK_PTR && tt.entries[i].a == inner {
+      if zext(u32, tt.entries[i].kind) == TK_PTR && tt.entries[i].a == inner {
         return i;
       }
       i += 1;
@@ -289,7 +291,7 @@ code @at ? @align 4 {
     if tt.count >= tt.cap { return TY_NONE; }
     let id: u32 = tt.count;
     tt.count = id + 1;
-    tt.entries[id].kind = TK_PTR;
+    tt.entries[id].kind = trunc(u8, TK_PTR);
     tt.entries[id].size = 4;
     tt.entries[id].align = 4;
     tt.entries[id].a = inner;
@@ -304,7 +306,7 @@ code @at ? @align 4 {
     if elem >= tt.count || elem == TY_VOID || count == 0 { return TY_NONE; }
     let i: u32 = TY_PRIM_COUNT;
     while i < tt.count {
-      if tt.entries[i].kind == TK_ARRAY &&
+      if zext(u32, tt.entries[i].kind) == TK_ARRAY &&
          tt.entries[i].a == elem &&
          tt.entries[i].b == count {
         return i;
@@ -314,7 +316,7 @@ code @at ? @align 4 {
     if tt.count >= tt.cap { return TY_NONE; }
     let id: u32 = tt.count;
     tt.count = id + 1;
-    tt.entries[id].kind = TK_ARRAY;
+    tt.entries[id].kind = trunc(u8, TK_ARRAY);
     tt.entries[id].size = tt.entries[elem].size * count;
     tt.entries[id].align = tt.entries[elem].align;
     tt.entries[id].a = elem;
@@ -340,14 +342,14 @@ code @at ? @align 4 {
     if pcount > MAX_FN_PARAMS || ret_ty >= tt.count { return TY_NONE; }
     let i: u32 = TY_PRIM_COUNT;
     while i < tt.count {
-      if tt.entries[i].kind == TK_FN &&
+      if zext(u32, tt.entries[i].kind) == TK_FN &&
          tt.entries[i].b == pcount &&
          tt.entries[i].c == ret_ty {
         let base: u32 = tt.entries[i].a;
         let eq: bool = true;
         let k: u32 = 0;
         while k < pcount {
-          if tt.fn_params[base + k] != params[k] {
+          if zext(u32, tt.fn_params[base + k]) != params[k] {
             eq = false;
             break;
           }
@@ -363,14 +365,14 @@ code @at ? @align 4 {
     let pstart: u32 = tt.param_count;
     let k: u32 = 0;
     while k < pcount {
-      tt.fn_params[pstart + k] = params[k];
+      tt.fn_params[pstart + k] = trunc(u16, params[k]);
       k += 1;
     }
     tt.param_count = pstart + pcount;
 
     let id: u32 = tt.count;
     tt.count = id + 1;
-    tt.entries[id].kind = TK_FN;
+    tt.entries[id].kind = trunc(u8, TK_FN);
     tt.entries[id].size = 4;
     tt.entries[id].align = 4;
     tt.entries[id].a = pstart;
@@ -387,7 +389,7 @@ code @at ? @align 4 {
     if tt.count >= tt.cap { return TY_NONE; }
     let id: u32 = tt.count;
     tt.count = id + 1;
-    tt.entries[id].kind = TK_STRUCT;
+    tt.entries[id].kind = trunc(u8, TK_STRUCT);
     tt.entries[id].size = 0;
     tt.entries[id].align = 1;
     tt.entries[id].a = name_id;
@@ -419,7 +421,7 @@ code @at ? @align 4 {
     let fcnt: u32 = tt.entries[struct_ty].c;
     let i: u32 = 0;
     while i < fcnt {
-      if tt.fields[fstart + i].name_id == name_id {
+      if zext(u32, tt.fields[fstart + i].name_id) == name_id {
         errs::err_set(err, errs::ERR_E706, fid, line);
         return -1;
       }
@@ -428,10 +430,11 @@ code @at ? @align 4 {
     if tt.field_count >= tt.field_cap { return -1; }
     let idx: u32 = tt.field_count;
     tt.field_count = idx + 1;
-    tt.fields[idx].name_id = name_id;
+    tt.fields[idx].name_id = trunc(u16, name_id);
     tt.fields[idx].ty = field_ty;
     tt.fields[idx].offset = 0;
     tt.fields[idx].has_default = false;
+    tt.fields[idx]._pad = 0;
     tt.fields[idx].def_file = 0;
     tt.fields[idx].def_off = 0;
     tt.fields[idx].def_line = 0;
@@ -448,9 +451,9 @@ code @at ? @align 4 {
   ) {
     if field_idx >= tt.field_count { return; }
     tt.fields[field_idx].has_default = true;
-    tt.fields[field_idx].def_file = def_file;
+    tt.fields[field_idx].def_file = trunc(u16, def_file);
     tt.fields[field_idx].def_off = def_off;
-    tt.fields[field_idx].def_line = def_line;
+    tt.fields[field_idx].def_line = trunc(u16, def_line);
   }
 
   // Look up field by `name_id` in `struct_ty`. Returns global index in `tt.fields[]` or -1.
@@ -460,7 +463,7 @@ code @at ? @align 4 {
     let fcnt: u32 = tt.entries[struct_ty].c;
     let i: u32 = 0;
     while i < fcnt {
-      if tt.fields[fstart + i].name_id == name_id {
+      if zext(u32, tt.fields[fstart + i].name_id) == name_id {
         return bitcast(i32, fstart + i);
       }
       i += 1;
@@ -479,7 +482,7 @@ code @at ? @align 4 {
     line: u32,
   ) -> bool {
     if !ty_is_struct(tt, struct_ty) { return false; }
-    let st: u32 = tt.entries[struct_ty].flags;
+    let st: u8 = tt.entries[struct_ty].flags;
     if st == LAYOUT_DONE { return true; }
     if st == LAYOUT_ACTIVE {
       errs::err_set(err, errs::ERR_E705, fid, line);
@@ -515,7 +518,7 @@ code @at ? @align 4 {
           ty_refresh_array(tt, fty);
         }
       }
-      let fa: u32 = tt.entries[fty].align;
+      let fa: u32 = zext(u32, tt.entries[fty].align);
       let fs: u32 = tt.entries[fty].size;
       cur_off = ty_align_up(cur_off, fa);
       tt.fields[fstart + i].offset = cur_off;
@@ -527,7 +530,7 @@ code @at ? @align 4 {
     }
 
     tt.entries[struct_ty].size = ty_align_up(cur_off, max_align);
-    tt.entries[struct_ty].align = max_align;
+    tt.entries[struct_ty].align = trunc(u16, max_align);
     tt.entries[struct_ty].flags = LAYOUT_DONE;
     return true;
   }

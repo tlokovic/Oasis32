@@ -23,9 +23,6 @@ vm_mod @import "../core/src/itty_vm.mw"
 @use vm_mod::itty_vm_mod_state
 @use vm_mod::itty_vm_api_table
 @use vm_mod::itty_vm_run
-comp_test @import "./itty_compile_test.mw"
-@use comp_test::comp_test_out
-@use comp_test::comp_test_scratch
 str_lib @import "strings.mw"
 @use str_lib::str_len
 @use str_lib::str_eq
@@ -34,6 +31,12 @@ str_lib @import "strings.mw"
 
 bss @at ? @align 16 {
   @align 16
+  comp_test_out:
+    @fill 8192, 0
+    @fill th::TEST_CANARY_SIZE, 0
+  comp_test_scratch:
+    @fill 98304, 0
+    @fill th::TEST_CANARY_SIZE, 0
   vm_test_out_len:
     @fill 4, 0
   vm_test_err_len:

@@ -22,9 +22,6 @@ hdr_vm    @import "../core/include/itty_vm.mw"
 shim      @import "../core/src/itty_abi_shim.mw"
 m_compile @import "../core/src/itty_compile.mw"
 m_vm      @import "../core/src/itty_vm.mw"
-comp_test @import "./itty_compile_test.mw"
-@use comp_test::comp_test_out
-@use comp_test::comp_test_scratch
 @use path_lib::PATH_BUF_SIZE
 @use oafs_lib::OAFS_FLAG_DIR
 @use oafs_lib::OAFS_TYPE_NONE
@@ -39,6 +36,8 @@ comp_test @import "./itty_compile_test.mw"
 
 bss @at ? @align 16 {
   @align 16
+  comp_test_out:      @fill 8192, 0
+  comp_test_scratch:  @fill 98304, 0
   conf_oafs_disk:     @fill sizeof(oafs_lib::OafsDisk), 0
   conf_oafs_file:     @fill sizeof(oafs_lib::OafsFile), 0
   conf_glob_ctx:      @fill sizeof(glob_w::GlobCtx), 0

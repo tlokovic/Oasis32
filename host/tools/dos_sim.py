@@ -22,6 +22,7 @@ from __future__ import annotations
 import shlex
 import struct
 import sys
+import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -371,6 +372,14 @@ class DosSim:
 
         def _handle_ecall(regs: list[int], mem: bytearray, base: int) -> bool:
             svc = regs[17]
+            if svc == 0x12:  # BIOS SERIAL_WRITE (mirrored by test_sink_dos)
+                regs[10] = ERR_OK
+                return True
+            if svc == 0x50:  # BIOS TIME_US -> (a0=us_lo, a1=us_hi)
+                us = time.monotonic_ns() // 1000
+                regs[10] = us & 0xFFFF_FFFF
+                regs[11] = (us >> 32) & 0xFFFF_FFFF
+                return True
             if svc == DOS_SYS_YIELD:
                 regs[10] = ERR_OK
                 return True

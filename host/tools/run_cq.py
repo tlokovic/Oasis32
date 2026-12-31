@@ -240,6 +240,14 @@ class CqRunner:
             err_txt = self.repo_root / "o32" / "midway" / "errors.txt"
             if err_txt.is_file():
                 init_files["/dos/lib/midway/errors.txt"] = self._read_sim_bytes(err_txt)
+            # Populate installed `/lib/itty/*.imod` when built under `ws/build/itty/bindings/`.
+            imod_dir = self.repo_root / "ws" / "build" / "itty" / "bindings"
+            if imod_dir.is_dir():
+                for hp in sorted(imod_dir.glob("*.imod")):
+                    st = hp.stat()
+                    vpath = f"/lib/itty/{hp.name}"
+                    init_files[vpath] = hp.read_bytes()
+                    self._sim_host_mtimes[vpath] = (st.st_mtime_ns, st.st_size)
             for vpath, (hp, sig) in host_files.items():
                 init_files[vpath] = self._read_sim_bytes(hp)
                 self._sim_host_mtimes[vpath] = sig
@@ -254,6 +262,15 @@ class CqRunner:
         for vpath, (hp, sig) in host_files.items():
             if self._sim_host_mtimes.get(vpath) != sig:
                 dirty[vpath] = hp
+        imod_dir = self.repo_root / "ws" / "build" / "itty" / "bindings"
+        if imod_dir.is_dir():
+            for hp in sorted(imod_dir.glob("*.imod")):
+                st = hp.stat()
+                sig = (st.st_mtime_ns, st.st_size)
+                vpath = f"/lib/itty/{hp.name}"
+                if self._sim_host_mtimes.get(vpath) != sig:
+                    dirty[vpath] = hp
+                    host_files[vpath] = (hp, sig)
         if dirty:
             cur_files, cur_dirs = disk.snapshot_user_volume()  # type: ignore[attr-defined]
             for vpath, hp in dirty.items():

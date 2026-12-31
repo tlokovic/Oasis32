@@ -25,11 +25,14 @@ oasis32_add_midway_executable(itty_vm_stub ws/itty/vm_stub/main.mw)
 oasis32_add_midway_executable(ittyc        ws/itty/ittyc/main.mw)
 
 itty_add_midway_imod(test_imod ws/itty/ittytest/test_imod.mw)
-oasis32_add_midway_executable(ittytest
-    ws/itty/ittytest/ittytest.mw
+oasis32_add_midway_executable(itty_unit_comp ws/itty/ittytest/itty_unit_comp.mw)
+oasis32_add_midway_executable(itty_unit_gc
+    ws/itty/ittytest/itty_unit_gc.mw
     DEPENDS "${WS_ROOT}/build/itty/ittytest/test_imod.imod"
 )
-add_dependencies(ittytest-oex test_imod-imod)
+add_dependencies(itty_unit_gc-oex test_imod-imod)
+oasis32_add_midway_executable(itty_unit_vm ws/itty/ittytest/itty_unit_vm.mw)
+oasis32_add_midway_executable(ittytest ws/itty/ittytest/ittytest.mw)
 
 # --- Direct Workspace Archive (`build/ws.opack`, skipping only `build`) ---
 file(GLOB_RECURSE _WS_SRC_FILES CONFIGURE_DEPENDS

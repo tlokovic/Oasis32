@@ -31,9 +31,9 @@ fparse @import "./fn_parser.mw"
 fcg    @import "./fn_codegen.mw"
 
 @const INSTALL_FS_SUPER_LBA: u32 = 128
-@const MWC_ARENA_SIZE:       u32 = 190464   // 186 KB outer compiler arena
+@const MWC_ARENA_SIZE:       u32 = 194560   // 190 KB outer compiler arena
 @const MWC_FN_ARENA_SIZE:    u32 = 12288    // 12 KB rewindable per-fn arena
-@const CORE_WBUF_SIZE:       u32 = 2048
+@const CORE_WBUF_SIZE:       u32 = 1024
 @const MAX_READ_SLOTS:       u32 = 4
 
 @struct OafsFsCtx {
@@ -386,8 +386,8 @@ main @at ? @align 4 {
 
     arena::arena_init(&ar, arena_mem, MWC_ARENA_SIZE);
     errs::err_clear(&err);
-    if !intern::intern_init(&it, &ar, 2048, 4096) ||
-       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 256, 1920) {
+    if !intern::intern_init(&it, &ar, 2688, 4096) ||
+       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 224, 2560) {
       dos::console_puts("mwc: out of memory\n");
       return 1;
     }

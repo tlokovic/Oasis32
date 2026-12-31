@@ -1,5 +1,13 @@
-# Build and run native Itty conformance tests (`ittytest.oex`)
-mwc ^/itty/ittytest/test_imod.mw
-mwc ^/itty/ittytest/ittytest.mw
+# Build and run native Itty unit & conformance tests (host + Oasis32 DOS)
+mwc ./bindings/itty_mod_time.mw
+mwc ./bindings/itty_mod_file.mw
+mwc ./bindings/itty_mod_rand.mw
+mwc ./ittytest/test_imod.mw
+mwc ./ittytest/itty_unit_comp.mw
+mwc ./ittytest/itty_unit_gc.mw
+mwc ./ittytest/itty_unit_vm.mw
+mwc ./ittytest/ittytest.mw
+^/build/itty/ittytest/itty_unit_comp.oex
+^/build/itty/ittytest/itty_unit_gc.oex
+^/build/itty/ittytest/itty_unit_vm.oex
 ^/build/itty/ittytest/ittytest.oex ^/itty/ittytests/*.ittytest
-^/build/itty/ittytest/ittytest.oex ^/itty/ittytests/hw/*.ittytest

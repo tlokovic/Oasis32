@@ -375,8 +375,8 @@ code @at ? @align 4 {
         if sidx >= 0 {
           let sym: *pout::PlusSym = &p.pc.syms[bitcast(u32, sidx)];
           let sty: u32 = types::TY_NONE;
-          if sym.kind == pout::PSYM_STRUCT { sty = sym.a; }
-          else if sym.kind == pout::PSYM_TYPE && types::ty_is_struct(&p.pc.tt, sym.a) { sty = sym.a; }
+          if sym.kind == pout::PSYM_STRUCT { sty = zext(u32, sym.a); }
+          else if sym.kind == pout::PSYM_TYPE && types::ty_is_struct(&p.pc.tt, zext(u32, sym.a)) { sty = zext(u32, sym.a); }
           if sty != types::TY_NONE {
             return _parse_struct_lit(p, sty, fid, ln);
           }

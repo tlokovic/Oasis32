@@ -1,0 +1,101 @@
+// ============================================================================
+// itty_unit_gc — Itty GC & PIC `.imod` Unit Tests (`itty_unit_gc.mw`)
+// ============================================================================
+// Runs `itty_gc_test` and `itty_imod_test` (VM runtime only; no compiler).
+// ============================================================================
+
+dos        @import "dos/dos.mw"
+oaex       @import "dos/oaex.mw"
+str_lib    @import "strings.mw"
+th         @import "test_harness/test_harness.mw"
+
+m_err      @import "../core/src/itty_err.mw"
+m_arith    @import "../core/src/itty_arith.mw"
+m_gc       @import "../core/src/itty_gc.mw"
+m_map      @import "../core/src/itty_map.mw"
+m_imod     @import "../core/src/itty_imod.mw"
+m_stdlib   @import "../core/src/itty_stdlib.mw"
+m_vm       @import "../core/src/itty_vm.mw"
+
+sink_dos   @import "./test_sink_dos.mw"
+t_gc       @import "./itty_gc_test.mw"
+t_imod     @import "./itty_imod_test.mw"
+
+main @at ? @align 4 {
+  _start:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    la      t0, memmap::bss::start
+    la      t1, memmap::bss::end
+  Lbss_zero:
+    bgeu    t0, t1, Lbss_done
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    j       Lbss_zero
+  Lbss_done:
+
+    call    sink_dos::test_sink_dos_init
+    la      a0, str_banner
+    call    th::test_puts
+
+    la      a0, _run_tests
+    call    sink_dos::test_sink_dos_run
+    bnez    a0, Ldone
+
+    la      a0, str_all_pass
+    call    th::test_puts
+    li      a0, 0
+
+  Ldone:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+  _run_tests:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    call    t_gc::test_itty_gc_unit
+    call    t_imod::test_itty_imod_unit
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+  str_banner:   @text "=== itty_unit_gc ===\n\0"
+  str_all_pass: @text "All GC & imod unit tests passed.\n\0"
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place th::code
+    @place sink_dos::code
+    @place str_lib::code
+    @place m_err::code
+    @place m_arith::code
+    @place m_gc::code
+    @place m_map::code
+    @place m_imod::code
+    @place m_stdlib::code
+    @place m_vm::code
+    @place t_gc::code
+    @place t_imod::code
+    @align 4
+  }
+  bss @align 16 {
+    @place th::bss
+    @place sink_dos::bss
+    @place t_gc::bss
+    @place t_imod::bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "Need >= 16 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::_start)
+}
+@output "%/itty_unit_gc.oex" exe

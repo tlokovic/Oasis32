@@ -425,7 +425,7 @@ code @at ? @align 4 {
     a.tmpl_count = 0;
     a.tmpls = bitcast(*TmplDef, arena::arena_alloc(ar, a.tmpl_cap * sizeof(TmplDef), 4));
 
-    a.use_cap = 192;
+    a.use_cap = 256;
     if max_syms <= 1024 { a.use_cap = 32; }
     a.use_count = 0;
     a.uses = bitcast(*UsePending, arena::arena_alloc(ar, a.use_cap * sizeof(UsePending), 4));
@@ -2783,9 +2783,9 @@ code @at ? @align 4 {
 
     if d == lexer::DIR_TEXT {
       _next_tok(a);
-      let sbuf: [u8; 256];
+      let sbuf: [u8; STR_SCRATCH_CAP];
       let sl: u32 = 0;
-      if !_eval_str_cur(a, env, sbuf, 256, &sl) { return false; }
+      if !_eval_str_cur(a, env, sbuf, STR_SCRATCH_CAP, &sl) { return false; }
       if !_expect_stmt_end(a) { return false; }
       if emit {
         let si: u32 = 0;

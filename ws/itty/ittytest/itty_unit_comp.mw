@@ -1,0 +1,104 @@
+// ============================================================================
+// itty_unit_comp — Itty Compiler Unit Tests (`itty_unit_comp.mw`)
+// ============================================================================
+// Runs `itty_arith_test`, `itty_lex_test`, and `itty_compile_test`.
+// ============================================================================
+
+dos        @import "dos/dos.mw"
+oaex       @import "dos/oaex.mw"
+str_lib    @import "strings.mw"
+path_lib   @import "path.mw"
+th         @import "test_harness/test_harness.mw"
+
+m_err      @import "../core/src/itty_err.mw"
+m_arith    @import "../core/src/itty_arith.mw"
+m_lex      @import "../core/src/itty_lex.mw"
+m_comp_tbl @import "../core/src/itty_comp_tbl.mw"
+m_parse    @import "../core/src/itty_parse.mw"
+m_compile  @import "../core/src/itty_compile.mw"
+
+sink_dos   @import "./test_sink_dos.mw"
+t_arith    @import "./itty_arith_test.mw"
+t_lex      @import "./itty_lex_test.mw"
+t_compile  @import "./itty_compile_test.mw"
+
+main @at ? @align 4 {
+  _start:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    la      t0, memmap::bss::start
+    la      t1, memmap::bss::end
+  Lbss_zero:
+    bgeu    t0, t1, Lbss_done
+    sw      zero, 0(t0)
+    addi    t0, t0, 4
+    j       Lbss_zero
+  Lbss_done:
+
+    call    sink_dos::test_sink_dos_init
+    la      a0, str_banner
+    call    th::test_puts
+
+    la      a0, _run_tests
+    call    sink_dos::test_sink_dos_run
+    bnez    a0, Ldone
+
+    la      a0, str_all_pass
+    call    th::test_puts
+    li      a0, 0
+
+  Ldone:
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+  _run_tests:
+    addi    sp, sp, -16
+    sw      ra, 12(sp)
+
+    call    t_arith::test_itty_arith_unit
+    call    t_lex::test_itty_lex_unit
+    call    t_compile::test_itty_compile_unit
+
+    lw      ra, 12(sp)
+    addi    sp, sp, 16
+    ret
+
+  str_banner:   @text "=== itty_unit_comp ===\n\0"
+  str_all_pass: @text "All compiler unit tests passed.\n\0"
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place th::code
+    @place sink_dos::code
+    @place str_lib::code
+    @place path_lib::code
+    @place m_err::code
+    @place m_arith::code
+    @place m_lex::code
+    @place m_comp_tbl::code
+    @place m_parse::code
+    @place m_compile::code
+    @place t_arith::code
+    @place t_lex::code
+    @place t_compile::code
+    @align 4
+  }
+  bss @align 16 {
+    @place th::bss
+    @place sink_dos::bss
+    @place t_lex::bss
+    @place t_compile::bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 16 * 1024, "Need >= 16 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::_start)
+}
+@output "%/itty_unit_comp.oex" exe

@@ -1,9 +1,9 @@
 // ============================================================================
-// ittytest — Itty Unit & Conformance Test Runner for Oasis32 DOS (`ittytest.mw`)
+// ittytest — Itty Conformance Test Runner for Oasis32 DOS (`ittytest.mw`)
 // ============================================================================
 // Usage:
-//   ittytest                       Run unit tests + /lib/itty/tests/*.ittytest
-//   ittytest <path_or_glob ...>    Run unit tests + matching .ittytest file(s)
+//   ittytest                       Run /lib/itty/tests/*.ittytest
+//   ittytest <path_or_glob ...>    Run matching .ittytest file(s)
 //
 // Returns 0 on all-pass, 1 on any failure.
 // ============================================================================
@@ -31,12 +31,6 @@ m_stdlib   @import "../core/src/itty_stdlib.mw"
 m_vm       @import "../core/src/itty_vm.mw"
 
 sink_dos   @import "./test_sink_dos.mw"
-t_arith    @import "./itty_arith_test.mw"
-t_gc       @import "./itty_gc_test.mw"
-t_lex      @import "./itty_lex_test.mw"
-t_compile  @import "./itty_compile_test.mw"
-t_vm       @import "./itty_vm_test.mw"
-t_imod     @import "./itty_imod_test.mw"
 t_conf     @import "./itty_conformance.mw"
 
 main @at ? @align 4 {
@@ -58,15 +52,10 @@ main @at ? @align 4 {
     j       Lbss_zero
   Lbss_done:
 
-    // Register DOS test sink before first test_puts
     call    sink_dos::test_sink_dos_init
 
     la      a0, str_banner
     call    th::test_puts
-
-    la      a0, _run_all_tests
-    call    sink_dos::test_sink_dos_run
-    bnez    a0, Ldone
 
     // Conformance suite(s): argv[1..argc-1] or default /lib/itty/tests/*.ittytest
     mv      a0, s0
@@ -74,7 +63,6 @@ main @at ? @align 4 {
     call    t_conf::itty_run_conformance_args
     bnez    a0, Ldone
 
-  Lall_pass:
     la      a0, str_all_pass
     call    th::test_puts
     li      a0, 0
@@ -86,28 +74,10 @@ main @at ? @align 4 {
     addi    sp, sp, 16
     ret
 
-  _run_all_tests:
-    addi    sp, sp, -16
-    sw      ra, 12(sp)
-
-    call    t_arith::test_itty_arith_unit
-    call    t_gc::test_itty_gc_unit
-    call    t_lex::test_itty_lex_unit
-    call    t_compile::test_itty_compile_unit
-    call    t_vm::test_itty_vm_unit
-    call    t_imod::test_itty_imod_unit
-
-    lw      ra, 12(sp)
-    addi    sp, sp, 16
-    ret
-
-  str_banner:   @text "=== ittytest ===\n\0"
-  str_all_pass: @text "All tests passed.\n\0"
+  str_banner:   @text "=== ittytest (conformance) ===\n\0"
+  str_all_pass: @text "All conformance tests passed.\n\0"
 }
 
-// ----------------------------------------------------------------------------
-// Canonical Unified `memmap` Layout
-// ----------------------------------------------------------------------------
 memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
@@ -132,23 +102,12 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place m_compile::code
     @place m_stdlib::code
     @place m_vm::code
-    @place t_arith::code
-    @place t_gc::code
-    @place t_lex::code
-    @place t_compile::code
-    @place t_vm::code
-    @place t_imod::code
     @place t_conf::code
     @align 4
   }
   bss @align 16 {
     @place th::bss
     @place sink_dos::bss
-    @place t_gc::bss
-    @place t_lex::bss
-    @place t_compile::bss
-    @place t_vm::bss
-    @place t_imod::bss
     @place t_conf::bss
     @align 4
   }

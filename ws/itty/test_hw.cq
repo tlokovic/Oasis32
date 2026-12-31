@@ -1,0 +1,3 @@
+# Build and run hardware-dependent Itty conformance tests (Oasis32 hardware)
+mwc ./ittytest/ittytest.mw
+^/build/itty/ittytest/ittytest.oex ^/itty/ittytests/hw/*.ittytest

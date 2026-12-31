@@ -584,7 +584,7 @@ code @at ? @align 4 {
       if sidx >= 0 {
         let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
         if sym.kind == pout::PSYM_TYPE || sym.kind == pout::PSYM_STRUCT || sym.kind == pout::PSYM_STATIC {
-          return sym.a;
+          return zext(u32, sym.a);
         }
       }
     }
@@ -721,7 +721,7 @@ code @at ? @align 4 {
         bufio::puts(cg.w, "  la a0, ");
         pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
         bufio::putc(cg.w, '\n');
-        return sym.a;
+        return zext(u32, sym.a);
       }
       if sym.kind == pout::PSYM_LABEL {
         bufio::puts(cg.w, "  la a0, ");
@@ -843,7 +843,7 @@ code @at ? @align 4 {
       let sidx: i32 = pout::plus_lookup_path(cg.pc, cg.scope_id, e.val_hi != 0, e.parts, e.part_count);
       if sidx >= 0 {
         let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
-        if sym.kind == pout::PSYM_STATIC { return sym.a; }
+        if sym.kind == pout::PSYM_STATIC { return zext(u32, sym.a); }
       }
       return types::TY_NONE;
     }
@@ -898,7 +898,7 @@ code @at ? @align 4 {
         if sidx >= 0 {
           let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
           if sym.kind == pout::PSYM_FN || sym.kind == pout::PSYM_ASM_FN {
-            return types::ty_fn_ret(&cg.pc.tt, sym.a);
+            return types::ty_fn_ret(&cg.pc.tt, zext(u32, sym.a));
           }
         }
       }
@@ -1006,9 +1006,9 @@ code @at ? @align 4 {
         // Evaluate default expression from `@struct` definition
         let def_sp: pout::SrcSpan = pout::SrcSpan {
           byte_off:  rf.def_off,
-          line:      rf.def_line,
-          phys_file: trunc(u16, rf.def_file) & pout::SPAN_FILE_MASK,
-          log_file:  trunc(u16, rf.def_file),
+          line:      zext(u32, rf.def_line),
+          phys_file: rf.def_file & pout::SPAN_FILE_MASK,
+          log_file:  rf.def_file,
         };
         let dlo: u32 = 0; let dhi: u32 = 0;
         let dbuf: [u8; 64];
@@ -1132,7 +1132,7 @@ code @at ? @align 4 {
           let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
           if sym.kind == pout::PSYM_FN || sym.kind == pout::PSYM_ASM_FN {
             direct_sym = sidx;
-            fty = sym.a;
+            fty = zext(u32, sym.a);
           }
         }
       }
@@ -1604,7 +1604,7 @@ code @at ? @align 4 {
             bufio::putc(cg.w, '\n');
             return types::TY_U32;
           }
-          let pfx_sc: u32 = cg.pc.syms[bitcast(u32, pfx)].a;
+          let pfx_sc: u32 = zext(u32, cg.pc.syms[bitcast(u32, pfx)].a);
           if (cg.pc.scopes[pfx_sc].flags & pout::SFLAG_HAS_INST) != 0 {
             bufio::puts(cg.w, "  la a0, ");
             pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, pfx), cg.w);
@@ -1623,7 +1623,7 @@ code @at ? @align 4 {
     let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
     if sym.kind == pout::PSYM_CONST {
       pout::_eval_const_sym(cg.pc, bitcast(u32, sidx));
-      let cty: u32 = sym.a;
+      let cty: u32 = zext(u32, sym.a);
       if (sym.flags & pout::CFLAG_HAS_TYPE) == 0 {
         if types::ty_is_int(expected) { cty = expected; } else { cty = types::TY_I32; }
       }
@@ -1640,19 +1640,19 @@ code @at ? @align 4 {
       bufio::puts(cg.w, "  la a0, ");
       pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
       bufio::putc(cg.w, '\n');
-      return sym.a;
+      return zext(u32, sym.a);
     }
     if sym.kind == pout::PSYM_STATIC {
       bufio::puts(cg.w, "  la a0, ");
       pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
       bufio::putc(cg.w, '\n');
-      if types::ty_is_array(&cg.pc.tt, sym.a) {
-        return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, sym.a));
+      if types::ty_is_array(&cg.pc.tt, zext(u32, sym.a)) {
+        return types::ty_make_ptr(&cg.pc.tt, types::ty_array_elem(&cg.pc.tt, zext(u32, sym.a)));
       }
       bufio::puts(cg.w, "  ");
-      bufio::puts(cg.w, _load_op(sym.a));
+      bufio::puts(cg.w, _load_op(zext(u32, sym.a)));
       bufio::puts(cg.w, " a0, 0(a0)\n");
-      return sym.a;
+      return zext(u32, sym.a);
     }
     if sym.kind == pout::PSYM_LABEL {
       bufio::puts(cg.w, "  la a0, ");
@@ -1883,7 +1883,7 @@ code @at ? @align 4 {
         errs::err_set(cg.pc.err, errs::ERR_E301, e.file_id, e.line);
         return types::TY_NONE;
       }
-      let fty: u32 = sym.a;
+      let fty: u32 = zext(u32, sym.a);
       if types::ty_fn_param_count(&cg.pc.tt, fty) != 1 ||
          types::ty_fn_param(&cg.pc.tt, fty, 0) != types::TY_U32 {
         errs::err_set(cg.pc.err, errs::ERR_E802, e.file_id, e.line);
@@ -2848,8 +2848,8 @@ code @at ? @align 4 {
     cg.w = out_w;
     cg.fn_sym_idx = sym_idx;
     cg.scope_id = zext(u32, sym.scope_id);
-    cg.fn_ty = sym.a;
-    cg.ret_ty = types::ty_fn_ret(&pc.tt, sym.a);
+    cg.fn_ty = zext(u32, sym.a);
+    cg.ret_ty = types::ty_fn_ret(&pc.tt, zext(u32, sym.a));
     cg.next_local_off = 0;
     cg.max_frame_used = 8;
 
@@ -2892,8 +2892,8 @@ code @at ? @align 4 {
     let pcnt: u32 = sym.c;
     let pi: u32 = 0;
     while pi < pcnt {
-      let pty: u32 = types::ty_fn_param(&pc.tt, sym.a, pi);
-      let pn: u32 = pc.param_names[sym.b + pi];
+      let pty: u32 = types::ty_fn_param(&pc.tt, zext(u32, sym.a), pi);
+      let pn: u32 = zext(u32, pc.param_names[sym.b + pi]);
       let off: i32 = _alloc_slot(cg, types::ty_size(&pc.tt, pty), types::ty_align(&pc.tt, pty));
       if _bind_local(cg, pn, LK_VAR, pty, off, zext(u32, sym.span.log_file), sym.span.line) < 0 {
         pout::_ts_close(pc, &ts);
