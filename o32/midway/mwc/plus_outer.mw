@@ -22,7 +22,8 @@ lexer  @import "../common/lexer.mw"
 paths  @import "../common/paths.mw"
 types  @import "./types.mw"
 
-@const ID_NONE: u32 = 0xFFFF_FFFF
+@const ID_NONE:    u32 = 0xFFFF_FFFF
+@const ID_NONE_16: u16 = 0xFFFF
 
 // Scope kinds
 @const SC_NAMESPACE: u32 = 0
@@ -30,24 +31,24 @@ types  @import "./types.mw"
 @const SC_PENDING:   u32 = 2
 
 // Symbol kinds
-@const PSYM_SCOPE:     u32 = 1
-@const PSYM_IMPORT:    u32 = 2
-@const PSYM_CONST:     u32 = 3
-@const PSYM_TYPE:      u32 = 4
-@const PSYM_STRUCT:    u32 = 5
-@const PSYM_STATIC:    u32 = 6
-@const PSYM_FN:        u32 = 7
-@const PSYM_ASM_FN:    u32 = 8
-@const PSYM_LABEL:     u32 = 9
-@const PSYM_TMPL:      u32 = 10
-@const PSYM_USE_ALIAS: u32 = 11
+@const PSYM_SCOPE:     u8 = 1
+@const PSYM_IMPORT:    u8 = 2
+@const PSYM_CONST:     u8 = 3
+@const PSYM_TYPE:      u8 = 4
+@const PSYM_STRUCT:    u8 = 5
+@const PSYM_STATIC:    u8 = 6
+@const PSYM_FN:        u8 = 7
+@const PSYM_ASM_FN:    u8 = 8
+@const PSYM_LABEL:     u8 = 9
+@const PSYM_TMPL:      u8 = 10
+@const PSYM_USE_ALIAS: u8 = 11
 
 // Const flags
-@const CFLAG_HAS_TYPE:    u32 = 1 << 0
-@const CFLAG_PURE_DONE:   u32 = 1 << 1
-@const CFLAG_IS_PURE:     u32 = 1 << 2
-@const CFLAG_EVAL_ACTIVE: u32 = 1 << 3
-@const CFLAG_DEP_SIZEOF:  u32 = 1 << 4
+@const CFLAG_HAS_TYPE:    u8 = 1 << 0
+@const CFLAG_PURE_DONE:   u8 = 1 << 1
+@const CFLAG_IS_PURE:     u8 = 1 << 2
+@const CFLAG_EVAL_ACTIVE: u8 = 1 << 3
+@const CFLAG_DEP_SIZEOF:  u8 = 1 << 4
 
 // Capacities
 @const MAX_MODS:        u32 = 64
@@ -55,6 +56,7 @@ types  @import "./types.mw"
 @const MAX_OUTPUTS:     u32 = 16
 @const MAX_PARTS:       u32 = 512
 @const MAX_PARAM_NAMES: u32 = 1280
+@const MAX_SPAN2:       u32 = 768
 @const MAX_TMPL_PARAMS: u32 = 8
 @const READ_BUF_CAP:    u32 = 256
 @const STR_SCRATCH_CAP: u32 = 512
@@ -101,18 +103,17 @@ types  @import "./types.mw"
 }
 
 @struct PlusSym {
-  scope_id:      u32,
-  next_in_scope: u32,
-  name_id:       u32,
-  kind:          u32,
-  flags:         u32,
+  scope_id:      u16,
+  next_in_scope: u16,
+  name_id:       u16,
+  kind:          u8,
+  flags:         u8,
+  span2_idx:     u16,
+  _pad:          u16,
   a:             u32,
-  b:             u32,
-  c:             u32,
-  val_lo:        u32,
-  val_hi:        u32,
+  b:             u32,   // PSYM_CONST: val_lo
+  c:             u32,   // PSYM_CONST: val_hi
   span:          SrcSpan,
-  span2:         SrcSpan,
 }
 
 @struct UseEntry {
@@ -165,6 +166,10 @@ types  @import "./types.mw"
   syms:         *PlusSym,
   sym_count:    u32,
   sym_cap:      u32,
+
+  span2s:       *SrcSpan,
+  span2_count:  u32,
+  span2_cap:    u32,
 
   uses:         *UseEntry,
   use_count:    u32,
@@ -259,9 +264,10 @@ code @at ? @align 4 {
     pc.fn_lower_ctx = null;
 
     let ty_cap: u32 = 384;
-    let ty_f_cap: u32 = 400;
+    let ty_f_cap: u32 = 512;
     let ty_p_cap: u32 = 896;
-    if sym_cap < 512 { ty_cap = 128; ty_f_cap = 256; ty_p_cap = 256; }
+    let s2_cap: u32 = MAX_SPAN2;
+    if sym_cap < 512 { ty_cap = 128; ty_f_cap = 256; ty_p_cap = 256; s2_cap = 256; }
     if !types::ty_init(&pc.tt, ar, ty_cap, ty_f_cap, ty_p_cap) {
       return false;
     }
@@ -269,11 +275,12 @@ code @at ? @align 4 {
     let m_mem: *void = arena::arena_alloc_zero(ar, MAX_MODS * sizeof(PlusMod), 4);
     let sc_mem: *void = arena::arena_alloc_zero(ar, scope_cap * sizeof(PlusScope), 4);
     let sy_mem: *void = arena::arena_alloc_zero(ar, sym_cap * sizeof(PlusSym), 4);
+    let s2_mem: *void = arena::arena_alloc_zero(ar, s2_cap * sizeof(SrcSpan), 4);
     let u_mem: *void = arena::arena_alloc_zero(ar, MAX_USES * sizeof(UseEntry), 4);
     let o_mem: *void = arena::arena_alloc_zero(ar, MAX_OUTPUTS * sizeof(OutputEntry), 4);
     let p_mem: *void = arena::arena_alloc_zero(ar, MAX_PARTS * 4, 4);
     let pn_mem: *void = arena::arena_alloc_zero(ar, MAX_PARAM_NAMES * 4, 4);
-    if m_mem == null || sc_mem == null || sy_mem == null ||
+    if m_mem == null || sc_mem == null || sy_mem == null || s2_mem == null ||
        u_mem == null || o_mem == null || p_mem == null || pn_mem == null {
       return false;
     }
@@ -288,6 +295,9 @@ code @at ? @align 4 {
     pc.syms = bitcast(*PlusSym, sy_mem);
     pc.sym_count = 0;
     pc.sym_cap = sym_cap;
+    pc.span2s = bitcast(*SrcSpan, s2_mem);
+    pc.span2_count = 0;
+    pc.span2_cap = s2_cap;
     pc.uses = bitcast(*UseEntry, u_mem);
     pc.use_count = 0;
     pc.outputs = bitcast(*OutputEntry, o_mem);
@@ -576,13 +586,24 @@ code @at ? @align 4 {
     return id;
   }
 
+  @fn _alloc_span2(pc: *PlusComp) -> u16 {
+    if pc.span2_count >= pc.span2_cap || pc.span2_count >= 65534 {
+      return ID_NONE_16;
+    }
+    let idx: u32 = pc.span2_count;
+    pc.span2_count = idx + 1;
+    return trunc(u16, idx);
+  }
+
   @fn _find_member_direct(pc: *PlusComp, scope_id: u32, name_id: u32) -> i32 {
     let i: u32 = pc.scopes[scope_id].first_sym;
     while i != ID_NONE {
-      if pc.syms[i].name_id == name_id {
+      if zext(u32, pc.syms[i].name_id) == name_id {
         return bitcast(i32, i);
       }
-      i = pc.syms[i].next_in_scope;
+      let nxt: u16 = pc.syms[i].next_in_scope;
+      if nxt == ID_NONE_16 { break; }
+      i = zext(u32, nxt);
     }
     return -1;
   }
@@ -609,7 +630,7 @@ code @at ? @align 4 {
     pc: *PlusComp,
     scope_id: u32,
     name_id: u32,
-    kind: u32,
+    kind: u8,
     fid: u32,
     line: u32,
     is_use: bool,
@@ -633,20 +654,25 @@ code @at ? @align 4 {
       }
       return -1;
     }
-    if pc.sym_count >= pc.sym_cap { return -1; }
+    if pc.sym_count >= pc.sym_cap || pc.sym_count >= 65534 { return -1; }
     let idx: u32 = pc.sym_count;
     pc.sym_count = idx + 1;
-    pc.syms[idx].scope_id = scope_id;
-    pc.syms[idx].next_in_scope = pc.scopes[scope_id].first_sym;
+    pc.syms[idx].scope_id = trunc(u16, scope_id);
+    let prev: u32 = pc.scopes[scope_id].first_sym;
+    if prev == ID_NONE {
+      pc.syms[idx].next_in_scope = ID_NONE_16;
+    } else {
+      pc.syms[idx].next_in_scope = trunc(u16, prev);
+    }
     pc.scopes[scope_id].first_sym = idx;
-    pc.syms[idx].name_id = name_id;
+    pc.syms[idx].name_id = trunc(u16, name_id);
     pc.syms[idx].kind = kind;
     pc.syms[idx].flags = 0;
+    pc.syms[idx].span2_idx = ID_NONE_16;
+    pc.syms[idx]._pad = 0;
     pc.syms[idx].a = 0;
     pc.syms[idx].b = 0;
     pc.syms[idx].c = 0;
-    pc.syms[idx].val_lo = 0;
-    pc.syms[idx].val_hi = 0;
     return bitcast(i32, idx);
   }
 
@@ -754,7 +780,7 @@ code @at ? @align 4 {
       _emit_scope_chain(pc, s.a, w);
       return;
     }
-    let sc_id: u32 = s.scope_id;
+    let sc_id: u32 = zext(u32, s.scope_id);
     if !_has_anon_ancestor(pc, sc_id) {
       let has_prefix: bool = pc.multi || pc.scopes[sc_id].name_id != ID_NONE || pc.scopes[sc_id].parent != ID_NONE;
       if has_prefix {
@@ -762,7 +788,7 @@ code @at ? @align 4 {
         bufio::puts(w, "::");
       }
     }
-    let nm: *u8 = intern::intern_str(pc.it, s.name_id);
+    let nm: *u8 = intern::intern_str(pc.it, zext(u32, s.name_id));
     if nm != null { bufio::puts(w, nm); }
   }
 
@@ -853,7 +879,8 @@ code @at ? @align 4 {
           }
           let isub_buf: [u8; 64];
           let isub_ts: TokStream;
-          if !_ts_open(pc, &isub_ts, &st_sym.span2, isub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+          if st_sym.span2_idx == ID_NONE_16 ||
+             !_ts_open(pc, &isub_ts, &pc.span2s[zext(u32, st_sym.span2_idx)], isub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
             return types::TY_NONE;
           }
           if _ts_peek(&isub_ts) != lexer::TOK_STR {
@@ -1214,8 +1241,8 @@ code @at ? @align 4 {
         }
         pc.saw_sizeof = true;
       }
-      *olo = sym.val_lo;
-      *ohi = sym.val_hi;
+      *olo = sym.b;
+      *ohi = sym.c;
       return true;
     }
     return false;
@@ -1344,7 +1371,7 @@ code @at ? @align 4 {
     let lo: u32 = 0;
     let hi: u32 = 0;
     if _ts_open(pc, &ts, &sym.span, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
-      ok = _eval_expr(pc, &ts, sym.scope_id, &lo, &hi);
+      ok = _eval_expr(pc, &ts, zext(u32, sym.scope_id), &lo, &hi);
       _ts_close(pc, &ts);
     }
 
@@ -1356,8 +1383,8 @@ code @at ? @align 4 {
     sym.flags = (sym.flags & (~CFLAG_EVAL_ACTIVE)) | CFLAG_PURE_DONE;
     if ok {
       sym.flags |= CFLAG_IS_PURE;
-      sym.val_lo = lo;
-      sym.val_hi = hi;
+      sym.b = lo;
+      sym.c = hi;
     }
     return true;
   }
@@ -1386,7 +1413,7 @@ code @at ? @align 4 {
     if !_ts_open(pc, &ts, &sym.span, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
       return types::TY_NONE;
     }
-    let ty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, true, require_complete);
+    let ty: u32 = _parse_type_expr(pc, &ts, zext(u32, sym.scope_id), true, require_complete);
     _ts_close(pc, &ts);
     if ty == types::TY_NONE { return types::TY_NONE; }
     sym.a = ty;
@@ -1428,7 +1455,7 @@ code @at ? @align 4 {
         return false;
       }
       _ts_consume(&ts);
-      let fty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, false);
+      let fty: u32 = _parse_type_expr(pc, &ts, zext(u32, sym.scope_id), false, false);
       if fty == types::TY_NONE {
         _ts_close(pc, &ts);
         return false;
@@ -1474,7 +1501,7 @@ code @at ? @align 4 {
     }
     let prev_st: u32 = pc.cur_static_sym;
     pc.cur_static_sym = sym_idx;
-    let ty: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, true);
+    let ty: u32 = _parse_type_expr(pc, &ts, zext(u32, sym.scope_id), false, true);
     pc.cur_static_sym = prev_st;
     _ts_close(pc, &ts);
     if ty == types::TY_NONE { return types::TY_NONE; }
@@ -1526,7 +1553,7 @@ code @at ? @align 4 {
           return false;
         }
         _ts_consume(&ts);
-        let pt: u32 = _parse_type_expr(pc, &ts, sym.scope_id, false, true);
+        let pt: u32 = _parse_type_expr(pc, &ts, zext(u32, sym.scope_id), false, true);
         if pt == types::TY_NONE { _ts_close(pc, &ts); return false; }
         if !types::ty_is_scalar(&pc.tt, pt) {
           errs::err_set(pc.err, errs::ERR_E707, pfid, pln);
@@ -1557,7 +1584,7 @@ code @at ? @align 4 {
       let afid: u32 = ts.cur.file_id;
       let aln: u32 = ts.cur.line;
       _ts_consume(&ts);
-      rty = _parse_type_expr(pc, &ts, sym.scope_id, true, true);
+      rty = _parse_type_expr(pc, &ts, zext(u32, sym.scope_id), true, true);
       if rty == types::TY_NONE { _ts_close(pc, &ts); return false; }
       if rty != types::TY_VOID && !types::ty_is_scalar(&pc.tt, rty) {
         errs::err_set(pc.err, errs::ERR_E707, afid, aln);
@@ -1614,7 +1641,10 @@ code @at ? @align 4 {
       if _ts_peek(ts) == lexer::TOK_COLON {
         _ts_consume(ts);
         sym.flags |= CFLAG_HAS_TYPE;
-        _ts_cur_span(ts, &sym.span2);
+        let s2: u16 = _alloc_span2(pc);
+        if s2 == ID_NONE_16 { return false; }
+        sym.span2_idx = s2;
+        _ts_cur_span(ts, &pc.span2s[zext(u32, s2)]);
         _ts_skip_expr_until(ts, lexer::TOK_EQ, lexer::TOK_NEWLINE);
       }
       if _ts_peek(ts) != lexer::TOK_EQ {
@@ -1692,7 +1722,10 @@ code @at ? @align 4 {
       if _ts_peek(ts) == lexer::TOK_EQ {
         _ts_consume(ts);
         sym.flags |= 1;
-        _ts_cur_span(ts, &sym.span2);
+        let s2: u16 = _alloc_span2(pc);
+        if s2 == ID_NONE_16 { return false; }
+        sym.span2_idx = s2;
+        _ts_cur_span(ts, &pc.span2s[zext(u32, s2)]);
         _ts_skip_stmt_tail(ts);
       }
       return true;
@@ -1709,7 +1742,7 @@ code @at ? @align 4 {
       }
       let nm: u32 = ts.cur.val_lo;
       _ts_consume(ts);
-      let kind: u32 = PSYM_FN;
+      let kind: u8 = PSYM_FN;
       if did == lexer::DIR_ASM_FN { kind = PSYM_ASM_FN; }
       let sidx: i32 = _add_sym(pc, scope_id, nm, kind, fid, ln, false);
       if sidx < 0 { return false; }
@@ -1725,14 +1758,17 @@ code @at ? @align 4 {
         return false;
       }
       _ts_consume(ts);
-      _ts_after_span(ts, &sym.span2);
       if did == lexer::DIR_ASM_FN {
         let bsc: u32 = _new_scope(pc, scope_id, mod_id, ID_NONE, pc.scopes[scope_id].kind);
         if bsc == ID_NONE { return false; }
-        pc.scopes[bsc].body_span = sym.span2;
+        _ts_after_span(ts, &pc.scopes[bsc].body_span);
         sym.b = bsc;
         return _index_block(pc, ts, bsc, mod_id, false);
       }
+      let s2: u16 = _alloc_span2(pc);
+      if s2 == ID_NONE_16 { return false; }
+      sym.span2_idx = s2;
+      _ts_after_span(ts, &pc.span2s[zext(u32, s2)]);
       return lexer::lex_skip_balanced_braces(&ts.lex);
     }
 
@@ -2144,7 +2180,7 @@ code @at ? @align 4 {
     if ok {
       let si: u32 = sym_before;
       while si < pc.sym_count {
-        let sk: u32 = pc.syms[si].kind;
+        let sk: u8 = pc.syms[si].kind;
         if sk == PSYM_TYPE || sk == PSYM_STRUCT || sk == PSYM_STATIC || sk == PSYM_FN || sk == PSYM_ASM_FN {
           sym.flags = 1;
         }
@@ -2271,7 +2307,7 @@ code @at ? @align 4 {
 
     let i: u32 = 0;
     while i < pc.sym_count {
-      let k: u32 = pc.syms[i].kind;
+      let k: u8 = pc.syms[i].kind;
       if k == PSYM_TYPE {
         if _resolve_type_sym(pc, i, true, false) == types::TY_NONE { return false; }
       } else if k == PSYM_STRUCT {
@@ -2284,10 +2320,12 @@ code @at ? @align 4 {
         if (pc.syms[i].flags & CFLAG_HAS_TYPE) != 0 {
           let sub_buf: [u8; 64];
           let ts: TokStream;
-          if !_ts_open(pc, &ts, &pc.syms[i].span2, sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
+          let s2i: u16 = pc.syms[i].span2_idx;
+          if s2i == ID_NONE_16 ||
+             !_ts_open(pc, &ts, &pc.span2s[zext(u32, s2i)], sub_buf, 64, lexer::LEX_MODE_PLUS_OUTER) {
             return false;
           }
-          let cty: u32 = _parse_type_expr(pc, &ts, pc.syms[i].scope_id, false, true);
+          let cty: u32 = _parse_type_expr(pc, &ts, zext(u32, pc.syms[i].scope_id), false, true);
           _ts_close(pc, &ts);
           if cty == types::TY_NONE { return false; }
           if !types::ty_is_int(cty) && cty != types::TY_BOOL {
@@ -2297,7 +2335,7 @@ code @at ? @align 4 {
           pc.syms[i].a = cty;
           _eval_const_sym(pc, i);
           if (pc.syms[i].flags & CFLAG_IS_PURE) != 0 && types::ty_is_int(cty) {
-            if !types::ty_int_fits(cty, pc.syms[i].val_lo, pc.syms[i].val_hi) {
+            if !types::ty_int_fits(cty, pc.syms[i].b, pc.syms[i].c) {
               errs::err_set(pc.err, errs::ERR_E710, zext(u32, pc.syms[i].span.log_file), pc.syms[i].span.line);
               return false;
             }
@@ -2699,19 +2737,20 @@ code @at ? @align 4 {
       bufio::putc(w, '\n');
     }
     _emit_indent(w, indent);
-    bufio::puts(w, intern::intern_str(pc.it, sym.name_id));
+    bufio::puts(w, intern::intern_str(pc.it, zext(u32, sym.name_id)));
     bufio::puts(w, ":\n");
     if (sym.flags & 1) != 0 {
       let sub_buf: [u8; 128];
       let sub_ts: TokStream;
-      if !_ts_open(pc, &sub_ts, &sym.span2, sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
+      if sym.span2_idx == ID_NONE_16 ||
+         !_ts_open(pc, &sub_ts, &pc.span2s[zext(u32, sym.span2_idx)], sub_buf, 128, lexer::LEX_MODE_PLUS_OUTER) {
         return false;
       }
-      let ok: bool = _emit_typed_data(pc, ty, &sub_ts, sym.scope_id, indent, w, zext(u32, sym.span.log_file), sym.span.line);
+      let ok: bool = _emit_typed_data(pc, ty, &sub_ts, zext(u32, sym.scope_id), indent, w, zext(u32, sym.span.log_file), sym.span.line);
       _ts_close(pc, &sub_ts);
       return ok;
     }
-    return _emit_typed_data(pc, ty, null, sym.scope_id, indent, w, zext(u32, sym.span.log_file), sym.span.line);
+    return _emit_typed_data(pc, ty, null, zext(u32, sym.scope_id), indent, w, zext(u32, sym.span.log_file), sym.span.line);
   }
 
   @fn _emit_core_dir(pc: *PlusComp, ts: *TokStream, did: u32, scope_id: u32, indent: u32, w: *bufio::BufWriter, fid: u32, ln: u32) -> bool {
@@ -2879,7 +2918,7 @@ code @at ? @align 4 {
       if _ts_peek(ts) == lexer::TOK_STAR { _ts_consume(ts); is_wild = true; }
       let tgt: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
       if !is_wild && tgt >= 0 {
-        let tk: u32 = pc.syms[bitcast(u32, tgt)].kind;
+        let tk: u8 = pc.syms[bitcast(u32, tgt)].kind;
         if tk == PSYM_TYPE || tk == PSYM_STRUCT { return true; }
       }
       _emit_line_tag(pc, w, indent, fid, ln, false);
@@ -3080,7 +3119,7 @@ code @at ? @align 4 {
       let pcnt: u32 = _parse_path(ts, &rooted, parts, 8);
       let tgt: i32 = plus_lookup_path(pc, scope_id, rooted, parts, pcnt);
       if tgt >= 0 {
-        let tk: u32 = pc.syms[bitcast(u32, tgt)].kind;
+        let tk: u8 = pc.syms[bitcast(u32, tgt)].kind;
         if tk == PSYM_TYPE || tk == PSYM_STRUCT { return true; }
       }
       _emit_line_tag(pc, w, indent, fid, ln, false);

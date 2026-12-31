@@ -29,7 +29,7 @@ expr   @import "./expr.mw"
 casm   @import "./core_asm.mw"
 
 @const INSTALL_FS_SUPER_LBA: u32 = 128
-@const MWA_ARENA_SIZE:       u32 = 212992   // 208 KB compiler arena (~76 KB stack)
+@const MWA_ARENA_SIZE:       u32 = 219136   // 214 KB compiler arena (>= 48 KB stack on mwa2)
 @const MAX_SEEK_MARKS:       u32 = 192
 @const SEEK_MARK_STEP:       u32 = 16384    // 16 KB (~33 OAFS sectors) per bookmark (3 MB coverage)
 
@@ -359,10 +359,10 @@ main @at ? @align 4 {
     };
 
     arena::arena_init(&ar, arena_mem, MWA_ARENA_SIZE);
-    intern::intern_init(&it, &ar, 3072, 4096);
+    intern::intern_init(&it, &ar, 2560, 4096);
     errs::err_clear(&err);
 
-    if !casm::asm_init(&asm_inst, &ar, &it, &err, &fops, 192, 1536) {
+    if !casm::asm_init(&asm_inst, &ar, &it, &err, &fops, 256, 2560) {
       dos::console_puts("mwa: out of memory\n");
       return 1;
     }

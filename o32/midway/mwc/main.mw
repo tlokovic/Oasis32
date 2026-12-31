@@ -31,7 +31,7 @@ fparse @import "./fn_parser.mw"
 fcg    @import "./fn_codegen.mw"
 
 @const INSTALL_FS_SUPER_LBA: u32 = 128
-@const MWC_ARENA_SIZE:       u32 = 180224   // 176 KB outer compiler arena
+@const MWC_ARENA_SIZE:       u32 = 190464   // 186 KB outer compiler arena
 @const MWC_FN_ARENA_SIZE:    u32 = 12288    // 12 KB rewindable per-fn arena
 @const CORE_WBUF_SIZE:       u32 = 2048
 @const MAX_READ_SLOTS:       u32 = 4
@@ -386,8 +386,8 @@ main @at ? @align 4 {
 
     arena::arena_init(&ar, arena_mem, MWC_ARENA_SIZE);
     errs::err_clear(&err);
-    if !intern::intern_init(&it, &ar, 1792, 2048) ||
-       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 192, 1152) {
+    if !intern::intern_init(&it, &ar, 2048, 4096) ||
+       !pout::plus_init(&pc_inst, &ar, &it, &err, &pfops, 256, 1920) {
       dos::console_puts("mwc: out of memory\n");
       return 1;
     }
@@ -429,6 +429,7 @@ main @at ? @align 4 {
       bufio::puts(&dw, " ty="); pout::_emit_u32_dec(&dw, pc_inst.tt.count);
       bufio::puts(&dw, " tf="); pout::_emit_u32_dec(&dw, pc_inst.tt.field_count);
       bufio::puts(&dw, " tp="); pout::_emit_u32_dec(&dw, pc_inst.tt.param_count);
+      bufio::puts(&dw, " s2="); pout::_emit_u32_dec(&dw, pc_inst.span2_count);
       bufio::puts(&dw, " it="); pout::_emit_u32_dec(&dw, it.count);
       bufio::puts(&dw, " ar="); pout::_emit_u32_dec(&dw, arena::arena_mark(&ar));
       bufio::puts(&dw, ")\n");

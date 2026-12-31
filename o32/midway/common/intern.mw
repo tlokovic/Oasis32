@@ -10,20 +10,21 @@
 arena @import "./arena.mw"
 
 @const INTERN_NONE: u32 = 0xFFFF_FFFF
+@const _BKT_EMPTY:  u16 = 0xFFFF
 
 @const _FNV_OFFSET: u32 = 2166136261
 @const _FNV_PRIME:  u32 = 16777619
 
 @struct InternEntry {
-  ptr:  *u8,
-  len:  u32,
-  hash: u32,
+  ptr:    *u8,
+  len:    u16,
+  hash16: u16,
 }
 
 @struct InternTable {
   arena:       *arena::Arena,
   entries:     *InternEntry,
-  buckets:     *u32,
+  buckets:     *u16,
   max_entries: u32,
   bucket_mask: u32,
   count:       u32,
@@ -66,6 +67,9 @@ code @at ? @align 4 {
     if t == null || a == null || max_entries == 0 || bucket_cap == 0 {
       return false;
     }
+    if max_entries > 65534 || bucket_cap > 65536 {
+      return false;
+    }
     // bucket_cap must be a power of 2 and strictly > max_entries so linear
     // probing always finds an empty slot.
     if (bucket_cap & (bucket_cap - 1)) != 0 || bucket_cap <= max_entries {
@@ -73,16 +77,16 @@ code @at ? @align 4 {
     }
     let mark: u32 = arena::arena_mark(a);
     let ent_bytes: u32 = max_entries * sizeof(InternEntry);
-    let bkt_bytes: u32 = bucket_cap * 4;
+    let bkt_bytes: u32 = bucket_cap * 2;
     let ents: *InternEntry = bitcast(*InternEntry, arena::arena_alloc(a, ent_bytes, 4));
-    let bkts: *u32 = bitcast(*u32, arena::arena_alloc(a, bkt_bytes, 4));
+    let bkts: *u16 = bitcast(*u16, arena::arena_alloc(a, bkt_bytes, 2));
     if ents == null || bkts == null {
       arena::arena_rewind(a, mark);
       return false;
     }
     let i: u32 = 0;
     while i < bucket_cap {
-      bkts[i] = INTERN_NONE;
+      bkts[i] = _BKT_EMPTY;
       i += 1;
     }
     t.arena = a;
@@ -95,18 +99,21 @@ code @at ? @align 4 {
   }
 
   @fn intern_lookup(t: *InternTable, data: *u8, len: u32) -> u32 {
-    if t == null || (len > 0 && data == null) {
+    if t == null || len > 65535 || (len > 0 && data == null) {
       return INTERN_NONE;
     }
     let h: u32 = _fnv1a(data, len);
+    let h16: u16 = trunc(u16, h);
+    let len16: u16 = trunc(u16, len);
     let slot: u32 = h & t.bucket_mask;
     loop {
-      let id: u32 = t.buckets[slot];
-      if id == INTERN_NONE {
+      let raw: u16 = t.buckets[slot];
+      if raw == _BKT_EMPTY {
         return INTERN_NONE;
       }
+      let id: u32 = zext(u32, raw);
       let e: *InternEntry = t.entries + id;
-      if e.hash == h && e.len == len && _bytes_eq(e.ptr, data, len) {
+      if e.hash16 == h16 && e.len == len16 && _bytes_eq(e.ptr, data, len) {
         return id;
       }
       slot = (slot + 1) & t.bucket_mask;
@@ -114,18 +121,21 @@ code @at ? @align 4 {
   }
 
   @fn intern_bytes(t: *InternTable, data: *u8, len: u32) -> u32 {
-    if t == null || (len > 0 && data == null) {
+    if t == null || len > 65535 || (len > 0 && data == null) {
       return INTERN_NONE;
     }
     let h: u32 = _fnv1a(data, len);
+    let h16: u16 = trunc(u16, h);
+    let len16: u16 = trunc(u16, len);
     let slot: u32 = h & t.bucket_mask;
     loop {
-      let id: u32 = t.buckets[slot];
-      if id == INTERN_NONE {
+      let raw: u16 = t.buckets[slot];
+      if raw == _BKT_EMPTY {
         break;
       }
+      let id: u32 = zext(u32, raw);
       let e: *InternEntry = t.entries + id;
-      if e.hash == h && e.len == len && _bytes_eq(e.ptr, data, len) {
+      if e.hash16 == h16 && e.len == len16 && _bytes_eq(e.ptr, data, len) {
         return id;
       }
       slot = (slot + 1) & t.bucket_mask;
@@ -146,9 +156,9 @@ code @at ? @align 4 {
     let new_id: u32 = t.count;
     let ne: *InternEntry = t.entries + new_id;
     ne.ptr = copy;
-    ne.len = len;
-    ne.hash = h;
-    t.buckets[slot] = new_id;
+    ne.len = len16;
+    ne.hash16 = h16;
+    t.buckets[slot] = trunc(u16, new_id);
     t.count = new_id + 1;
     return new_id;
   }
@@ -177,7 +187,7 @@ code @at ? @align 4 {
       return 0;
     }
     let e: *InternEntry = t.entries + id;
-    return e.len;
+    return zext(u32, e.len);
   }
 
   @fn intern_mark(t: *InternTable, out_mark: *InternMark) {
@@ -199,26 +209,28 @@ code @at ? @align 4 {
     let id: u32 = t.count;
     while id > mark.count {
       id -= 1;
-      let slot: u32 = t.entries[id].hash & mask;
-      while t.buckets[slot] != id && t.buckets[slot] != INTERN_NONE {
+      let id16: u16 = trunc(u16, id);
+      let slot: u32 = zext(u32, t.entries[id].hash16) & mask;
+      while t.buckets[slot] != id16 && t.buckets[slot] != _BKT_EMPTY {
         slot = (slot + 1) & mask;
       }
-      if t.buckets[slot] == id {
+      if t.buckets[slot] == id16 {
         let empty: u32 = slot;
         let cur: u32 = (empty + 1) & mask;
         loop {
-          let cid: u32 = t.buckets[cur];
-          if cid == INTERN_NONE {
+          let raw: u16 = t.buckets[cur];
+          if raw == _BKT_EMPTY {
             break;
           }
-          let home: u32 = t.entries[cid].hash & mask;
+          let cid: u32 = zext(u32, raw);
+          let home: u32 = zext(u32, t.entries[cid].hash16) & mask;
           if ((empty - home) & mask) < ((cur - home) & mask) {
-            t.buckets[empty] = cid;
+            t.buckets[empty] = raw;
             empty = cur;
           }
           cur = (cur + 1) & mask;
         }
-        t.buckets[empty] = INTERN_NONE;
+        t.buckets[empty] = _BKT_EMPTY;
       }
     }
     t.count = mark.count;

@@ -612,7 +612,7 @@ code @at ? @align 4 {
         pout::_eval_const_sym(cg.pc, bitcast(u32, sidx));
         let sym: *pout::PlusSym = &cg.pc.syms[bitcast(u32, sidx)];
         if (sym.flags & pout::CFLAG_IS_PURE) != 0 {
-          *olo = sym.val_lo; *ohi = sym.val_hi; return true;
+          *olo = sym.b; *ohi = sym.c; return true;
         }
       }
       return false;
@@ -1608,7 +1608,7 @@ code @at ? @align 4 {
         if types::ty_is_int(expected) { cty = expected; } else { cty = types::TY_I32; }
       }
       if (sym.flags & pout::CFLAG_IS_PURE) != 0 {
-        _em_li(cg, "a0", bitcast(i32, sym.val_lo));
+        _em_li(cg, "a0", bitcast(i32, sym.b));
       } else {
         bufio::puts(cg.w, "  li a0, ");
         pout::plus_emit_sym_core_path(cg.pc, bitcast(u32, sidx), cg.w);
@@ -2812,21 +2812,22 @@ code @at ? @align 4 {
 
     // Open `@fn` body stream in `LEX_MODE_PLUS_FN` for statement-by-statement streaming
     let ts: pout::TokStream;
-    if !pout::_ts_open(pc, &ts, &sym.span2, lctx.rbuf, 256, lexer::LEX_MODE_PLUS_FN) {
+    if sym.span2_idx == pout::ID_NONE_16 ||
+       !pout::_ts_open(pc, &ts, &pc.span2s[zext(u32, sym.span2_idx)], lctx.rbuf, 256, lexer::LEX_MODE_PLUS_FN) {
       return false;
     }
     let parser: fparse::FnParser = fparse::FnParser {
       pc:       pc,
       ts:       &ts,
       fn_ar:    lctx.fn_ar,
-      scope_id: sym.scope_id,
+      scope_id: zext(u32, sym.scope_id),
       allow_sl: true,
     };
     cg.pc = pc;
     cg.p = &parser;
     cg.w = out_w;
     cg.fn_sym_idx = sym_idx;
-    cg.scope_id = sym.scope_id;
+    cg.scope_id = zext(u32, sym.scope_id);
     cg.fn_ty = sym.a;
     cg.ret_ty = types::ty_fn_ret(&pc.tt, sym.a);
     cg.next_local_off = 0;
@@ -2835,7 +2836,7 @@ code @at ? @align 4 {
     // Emit function header & streaming RVC-aware prologue (using `@const __F` at scope end)
     pout::_emit_line_tag(pc, out_w, 1, zext(u32, sym.span.log_file), sym.span.line, true);
     bufio::puts(out_w, "@align 4\n");
-    bufio::puts(out_w, intern::intern_str(pc.it, sym.name_id));
+    bufio::puts(out_w, intern::intern_str(pc.it, zext(u32, sym.name_id)));
     bufio::puts(out_w, ":\n{\n");
 
     if pc.norvc_depth == 0 {

@@ -443,7 +443,7 @@ code @at ? @align 4 {
     a.modules = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
     a.mod_paths = bitcast(*u32, arena::arena_alloc(ar, a.mod_cap * 4, 4));
 
-    a.li_cap = 16384;
+    a.li_cap = 4096;
     if max_syms <= 1024 { a.li_cap = 512; }
     a.li_count = 0;
     a.li_cursor = 0;
