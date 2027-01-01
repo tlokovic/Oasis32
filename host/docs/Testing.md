@@ -65,11 +65,13 @@ Unpack `o32.opack` / `ws.opack` (e.g. under `/o32` and `/ws`) and invoke any `.c
 Or run any individual subsystem script (e.g. `/o32/dos/test.cq`, `/ws/itty/test.cq`).
 
 ### Running from the Host
-`host/tools/run_cq.py` runs `.cq` scripts directly on the host, using host `mwc.py` to compile and a persistent in-memory `DosSim` (`VirtualOafsDisk`) to execute `.oex` binaries across steps:
+`host/tools/run_cq.py` supports two explicit modes:
+- **Host mode (default):** Runs host-compatible commands (`mwc.py`, `mwa.py`, `mkdos.py`, `bin_to_uf2.py`, `pack`, file built-ins) directly against the live host filesystem (used for host builds; rejects `.oex` execution).
+- **Emulated mode (`--emu`):** Seeds an upfront in-memory `VirtualOafsDisk` (`/dos/bin/*.oex`, `/dos/lib/*`, and the workspace source tree) and executes the entire `.cq` script inside `DosSim` with zero host filesystem writes:
 ```powershell
-python host/tools/run_cq.py o32/test.cq
-python host/tools/run_cq.py ws/test.cq
-python host/tools/run_cq.py o32/lib/test.cq
+python host/tools/run_cq.py --emu o32/test.cq
+python host/tools/run_cq.py --emu ws/test.cq
+python host/tools/run_cq.py --emu o32/lib/test.cq
 ```
 
 ---

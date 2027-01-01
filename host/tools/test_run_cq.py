@@ -169,8 +169,31 @@ class TestCqExecution(unittest.TestCase):
             self.assertFalse((base / "created").exists())
             self.assertIn("> mkdir ^/created\n", out.getvalue())
 
-    def test_persistent_dossim_oex_and_incremental_host_sync(self) -> None:
-        """Verify `.oex` runs share one VirtualOafsDisk across steps and see new host files."""
+    def test_host_mode_rejects_oex_and_supports_mkdir_p(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base / "ROOT").write_text("", encoding="ascii")
+            (base / "dummy.oex").write_bytes(b"OAEX")
+            (base / "mk.cq").write_text(
+                "mkdir -p ^/a/b/c\n"
+                "mkdir -p ^/a/b/c\n",
+                encoding="cp437",
+            )
+            out = io.StringIO()
+            err = io.StringIO()
+            runner = run_cq.CqRunner(cwd=base, quiet=True, stdout=out, stderr=err)
+            self.assertEqual(runner.run_file("mk.cq"), 0, msg=err.getvalue())
+            self.assertTrue((base / "a" / "b" / "c").is_dir())
+
+            (base / "run_oex.cq").write_text("./dummy.oex\n", encoding="cp437")
+            out2 = io.StringIO()
+            err2 = io.StringIO()
+            runner2 = run_cq.CqRunner(cwd=base, quiet=True, stdout=out2, stderr=err2)
+            self.assertNotEqual(runner2.run_file("run_oex.cq"), 0)
+            self.assertIn("--emu", err2.getvalue())
+
+    def test_emu_mode_runs_native_oex_without_touching_host_fs(self) -> None:
+        """Verify `--emu` initializes VirtualOafsDisk upfront, persists state, and never writes to host."""
         repo_root = Path(__file__).resolve().parents[2]
         touch_oex = repo_root / "o32" / "build" / "dos" / "tools" / "touch" / "touch.oex"
         cat_oex = repo_root / "o32" / "build" / "dos" / "tools" / "cat" / "cat.oex"
@@ -180,30 +203,34 @@ class TestCqExecution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             proj = base / "proj"
-            bin_dir = proj / "bin"
-            bin_dir.mkdir(parents=True)
+            proj.mkdir(parents=True)
             (proj / "ROOT").write_text("", encoding="ascii")
-            (bin_dir / "touch.oex").write_bytes(touch_oex.read_bytes())
-            (bin_dir / "cat.oex").write_bytes(cat_oex.read_bytes())
+            (proj / "seed.txt").write_text("from_seed", encoding="ascii")
 
-            # Step 1: `.oex` #1 writes `/tmp/persisted.txt` inside VirtualOafsDisk
-            # Step 2: host `touch` creates a new host file inside `^/`
-            # Step 3: `.oex` #2 reads BOTH `/tmp/persisted.txt` (still alive!) and
-            #         `^/host_new.txt` (incrementally synced from host!)
             (proj / "run.cq").write_text(
-                "^/bin/touch.oex /tmp/persisted.txt from_oex1\n"
-                "touch ^/host_new.txt from_host\n"
-                "^/bin/cat.oex /tmp/persisted.txt\n"
-                "^/bin/cat.oex ^/host_new.txt\n",
+                "touch /tmp/persisted.txt from_oex1\n"
+                "touch ^/sandbox_only.txt in_emu\n"
+                "cat /tmp/persisted.txt\n"
+                "cat ^/sandbox_only.txt\n"
+                "cat ^/seed.txt\n",
                 encoding="cp437",
             )
 
             out = io.StringIO()
             err = io.StringIO()
-            runner = run_cq.CqRunner(repo_root=repo_root, cwd=proj, quiet=True, stdout=out, stderr=err)
+            runner = run_cq.CqRunner(
+                repo_root=repo_root,
+                cwd=proj,
+                emu=True,
+                quiet=True,
+                stdout=out,
+                stderr=err,
+            )
             rc = runner.run_file("run.cq")
             self.assertEqual(rc, 0, msg=err.getvalue())
-            self.assertEqual(out.getvalue(), "from_oex1\nfrom_host\n")
+            self.assertEqual(out.getvalue(), "from_oex1\nin_emu\nfrom_seed\n")
+            # Host filesystem must remain untouched
+            self.assertFalse((proj / "sandbox_only.txt").exists())
 
 
 if __name__ == "__main__":

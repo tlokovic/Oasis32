@@ -71,13 +71,13 @@ def build_steps(repo_root: Path, *, fast: bool) -> list[TestStep]:
         ),
         TestStep(
             name="cq-unit-o32",
-            description="Dual-target .cq unit-test runner (o32/test.cq)",
-            argv=(py, str(repo_root / "host" / "tools" / "run_cq.py"), str(repo_root / "o32" / "test.cq")),
+            description="Emulated .cq unit-test runner (o32/test.cq)",
+            argv=(py, str(repo_root / "host" / "tools" / "run_cq.py"), "--emu", str(repo_root / "o32" / "test.cq")),
         ),
         TestStep(
             name="cq-unit-ws",
-            description="Dual-target .cq unit-test runner (ws/test.cq)",
-            argv=(py, str(repo_root / "host" / "tools" / "run_cq.py"), str(repo_root / "ws" / "test.cq")),
+            description="Emulated .cq unit-test runner (ws/test.cq)",
+            argv=(py, str(repo_root / "host" / "tools" / "run_cq.py"), "--emu", str(repo_root / "ws" / "test.cq")),
         ),
         TestStep(
             name="itty-py",

@@ -1,36 +1,37 @@
 #!/usr/bin/env python3
 """Host-side `.cq` command-queue script runner for Oasis32.
 
-Mirrors Oasis32 DOS's `.cq` execution semantics on the host:
-  - Leading `//` paths resolve relative to the nearest enclosing directory
-    containing a regular file named `ROOT` (subdirectories named `ROOT` are
-    ignored; `..` escaping above `ROOT` is an error).
+Supports two explicit, non-overlapping execution modes:
+  1. Host mode (default):
+     Operates strictly against the real host filesystem using host built-ins
+     (`cd`, `pwd`, `echo`, `ls`, `cat`, `mkdir [-p]`, `rmdir`, `touch`,
+     `rm [-r]`, `cp`, `mv`), nested `.cq` scripts, and host Python CLI mirrors
+     (`mwc`, `mwa`, `bin_to_uf2`, `mkdos`, `pack`, `unpack`). Rejects `.oex`
+     executables cleanly (re-run with `--emu`).
+  2. Emulated mode (`--emu`):
+     Initializes a `VirtualOafsDisk` upfront (seeded with `/dos/bin/*.oex`,
+     `/dos/lib/*`, and the target workspace tree) and runs the entire `.cq`
+     script inside `DosSim` with zero host filesystem writes.
+
+Both modes honor Oasis32 `.cq` semantics:
+  - `^`, `%`, `$` paths anchor at the nearest enclosing `ROOT` tag file.
   - Blank/whitespace-only lines and `#` comment lines are skipped.
   - Invoking a `.cq` script (takes no arguments) prepends:
         cd "<script_dir>"
         <script lines>
         cd "<prev_cwd>"
-    ahead of any remaining queued commands, so `./` and `//` paths always
-    resolve relative to the script's directory and nested `.cq` scripts
-    compose as a directory stack.
+    ahead of any remaining queued commands.
   - Any non-zero exit code immediately aborts the remaining queue (fail-fast)
     and leaves `cwd` in the failing script's directory.
 
-Supported command vocabulary:
-  - Built-ins: `cd`, `pwd`, `echo`, `ls`, `cat`, `mkdir`, `rmdir`, `touch`,
-               `rm [-r]`, `cp`, `mv`
-  - Nested `.cq` scripts (any command ending in `.cq`)
-  - Midway compilers: `mwc` (`midway/python/mwc.py`),
-                      `mwa` (`midway/python/mwa.py`)
-
 Usage:
-  python tools/run_cq.py [-q] [-n] <script.cq>
+  python host/tools/run_cq.py [--emu] [-q] [-n] <script.cq>
 """
 
 from __future__ import annotations
 
 import argparse
-import os
+import posixpath
 import shlex
 import shutil
 import subprocess
@@ -41,14 +42,13 @@ from typing import TextIO
 
 MAX_QUEUE_STEPS = 10_000
 OEX_MAX_STEPS = 5_000_000_000
-SIM_USER_SECTORS = 65_536  # 32 MB virtual OAFS volume for workspace + build/
+SIM_USER_SECTORS = 65_536  # 32 MiB virtual OAFS volume for workspace + build/
 SIM_TEXT_EXTS = frozenset({
     ".mw", ".txt", ".mwtest", ".ittytest", ".script", ".cq", ".manifest",
 })
 
 # Authoritative registry of host-side Python mirrors of Oasis32 CLI commands
-# (paths relative to repo root). Midway tools live in `midway/python/`;
-# other Oasis32 CLI mirrors live in `tools/oasis_cli/` (plus existing `pack`/`unpack`).
+# (paths relative to repo root).
 OASIS_CLI_REGISTRY: dict[str, tuple[str, ...]] = {
     "mwc":        ("host", "midway", "python", "mwc.py"),
     "mwa":        ("host", "midway", "python", "mwa.py"),
@@ -118,6 +118,64 @@ def resolve_path(cwd: Path, raw: str) -> Path:
     return (cwd / p).resolve()
 
 
+def _virt_find_root(disk: object, start_dir: str) -> str | None:
+    """Walk upward on `VirtualOafsDisk` for a directory containing a regular `ROOT` file."""
+    cur = posixpath.normpath(start_dir or "/")
+    if not cur.startswith("/"):
+        cur = "/" + cur
+    while True:
+        cand = "/ROOT" if cur == "/" else f"{cur}/ROOT"
+        if disk.read_file(cand) is not None:  # type: ignore[attr-defined]
+            return cur
+        if cur == "/":
+            return None
+        cur = posixpath.dirname(cur) or "/"
+
+
+def _virt_resolve_path(disk: object, virt_cwd: str, raw: str) -> str:
+    """Resolve `raw` (relative, `^`/`%`/`$`, or absolute) on `VirtualOafsDisk`."""
+    if not raw:
+        raise CqError("Invalid path or argument.")
+
+    cwd_norm = posixpath.normpath(virt_cwd or "/")
+    if not cwd_norm.startswith("/"):
+        cwd_norm = "/" + cwd_norm
+
+    if is_root_relative(raw):
+        root = _virt_find_root(disk, cwd_norm)
+        if root is None:
+            raise CqError("No enclosing ROOT found.")
+        anchor = raw[0]
+        if anchor == "^":
+            parts: list[str] = []
+        else:
+            root_parts = [p for p in root.split("/") if p]
+            cwd_parts = [p for p in cwd_norm.split("/") if p]
+            if cwd_parts[: len(root_parts)] != root_parts:
+                raise CqError("No enclosing ROOT found.")
+            rel_parts = cwd_parts[len(root_parts) :]
+            src_parts = rel_parts[1:] if (rel_parts and rel_parts[0] == "build") else rel_parts
+            parts = (["build"] + src_parts) if anchor == "%" else list(src_parts)
+        tail = raw[1:].lstrip("/")
+        if tail and tail != ".":
+            for comp in tail.split("/"):
+                if not comp or comp == ".":
+                    continue
+                if comp == "..":
+                    if not parts:
+                        raise CqError("Path escapes ROOT.")
+                    parts.pop()
+                else:
+                    parts.append(comp)
+        root_prefix = "" if root == "/" else root
+        return (root_prefix + "/" + "/".join(parts)) if parts else (root or "/")
+
+    if raw.startswith("/"):
+        return posixpath.normpath(raw)
+    joined = posixpath.join(cwd_norm, raw)
+    return posixpath.normpath(joined)
+
+
 def _parse_cq_lines(text: str) -> list[str]:
     """Return non-empty, non-comment lines from `.cq` script text."""
     out: list[str] = []
@@ -130,29 +188,20 @@ def _parse_cq_lines(text: str) -> list[str]:
     return out
 
 
-def _find_midway_tool(repo_root: Path, names: tuple[str, ...]) -> Path | None:
-    py_dir = repo_root / "host" / "midway" / "python"
-    for name in names:
-        cand = py_dir / name
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _quote_cd(path: Path) -> str:
-    # Escape backslashes and double quotes for shlex POSIX parsing
+def _quote_cd(path: Path | str) -> str:
     escaped = str(path).replace("\\", "\\\\").replace('"', '\\"')
     return f'cd "{escaped}"'
 
 
 class CqRunner:
-    """Executes `.cq` command queues on the host."""
+    """Executes `.cq` command queues in either host mode (default) or `--emu` mode."""
 
     def __init__(
         self,
         *,
         repo_root: Path | None = None,
         cwd: Path | None = None,
+        emu: bool = False,
         quiet: bool = False,
         dry_run: bool = False,
         stdout: TextIO | None = None,
@@ -161,34 +210,17 @@ class CqRunner:
         self.repo_root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
         self.initial_cwd = (cwd or Path.cwd()).resolve()
         self.cwd = self.initial_cwd
+        self.emu = emu
         self.quiet = quiet
         self.dry_run = dry_run
         self.stdout = stdout or sys.stdout
         self.stderr = stderr or sys.stderr
         self.queue: deque[str] = deque()
-        # Persistent VirtualOafsDisk state (lazy-initialized on first .oex run)
-        self._sim_disk: object | None = None
-        self._sim_mounts: dict[Path, str] = {}
-        self._sim_host_mtimes: dict[str, tuple[int, int]] = {}
 
-    def _collect_host_tree(self, host_root: Path, virt_prefix: str) -> dict[str, tuple[Path, tuple[int, int]]]:
-        """Collect all OAFS-legal host files under `host_root` with `(mtime_ns, size)`."""
-        out: dict[str, tuple[Path, tuple[int, int]]] = {}
-        if not host_root.is_dir():
-            return out
-        for p in host_root.rglob("*"):
-            if not p.is_file():
-                continue
-            rel_parts = p.relative_to(host_root).parts
-            if any(part.startswith(".") or part == "__pycache__" or len(part) > 47 for part in rel_parts):
-                continue
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            vpath = f"{virt_prefix}/{'/'.join(rel_parts)}"
-            out[vpath] = (p, (st.st_mtime_ns, st.st_size))
-        return out
+        # Emulated-mode state (initialized upfront in `run_file` when `emu=True`)
+        self._emu_disk: object | None = None
+        self._emu_cwd: str = "/"
+        self._emu_initial_cwd: str = "/"
 
     @staticmethod
     def _read_sim_bytes(p: Path) -> bytes:
@@ -197,12 +229,34 @@ class CqRunner:
             data = data.replace(b"\r\n", b"\n")
         return data
 
-    def _ensure_sim_disk(self, oex_path: Path) -> tuple[object, str]:
-        """Ensure persistent `VirtualOafsDisk` has up-to-date host workspace files.
+    def _collect_host_tree(
+        self,
+        host_root: Path,
+        virt_prefix: str,
+        *,
+        skip_build: bool = False,
+    ) -> dict[str, bytes]:
+        """Read all OAFS-legal host files under `host_root` into a virtual path map."""
+        out: dict[str, bytes] = {}
+        if not host_root.is_dir():
+            return out
+        for p in sorted(host_root.rglob("*")):
+            if not p.is_file():
+                continue
+            rel_parts = p.relative_to(host_root).parts
+            if skip_build and "build" in rel_parts:
+                continue
+            if any(
+                part.startswith(".") or part == "__pycache__" or len(part) > 47
+                for part in rel_parts
+            ):
+                continue
+            vpath = f"{virt_prefix}/{'/'.join(rel_parts)}"
+            out[vpath] = self._read_sim_bytes(p)
+        return out
 
-        Returns `(disk, virt_cwd)` while preserving `/tmp`, `/bin`, `/lib`, and
-        any files written by earlier `.oex` executions in this `CqRunner`.
-        """
+    def _init_emu_disk(self, entry_script: Path) -> str:
+        """Build `VirtualOafsDisk` upfront for `--emu` mode and return virtual entry path."""
         tools_dir = str(Path(__file__).resolve().parent)
         midway_py = str(self.repo_root / "host" / "midway" / "python")
         for d in (tools_dir, midway_py):
@@ -210,76 +264,71 @@ class CqRunner:
                 sys.path.insert(0, d)
         from dos_sim import VirtualOafsDisk
 
-        ws_root = find_root(self.cwd) or find_root(oex_path.parent)
+        disk = VirtualOafsDisk(user_sectors=SIM_USER_SECTORS)
+        init_files: dict[str, bytes] = {}
+
+        # 1. Seed `/dos/bin/*.oex` from host-built DOS tools & Midway tools
+        tools_build = self.repo_root / "o32" / "build" / "dos" / "tools"
+        if tools_build.is_dir():
+            for oex in sorted(tools_build.glob("*/*.oex")):
+                init_files[f"/dos/bin/{oex.name}"] = oex.read_bytes()
+        for mw_tool in ("mwa", "mwc", "mwtest"):
+            cand = self.repo_root / "o32" / "build" / "midway" / mw_tool / f"{mw_tool}.oex"
+            if cand.is_file():
+                init_files[f"/dos/bin/{cand.name}"] = cand.read_bytes()
+
+        # 2. Seed `/dos/lib/...` and `/dos/lib/midway/errors.txt`
+        o32_lib = self.repo_root / "o32" / "lib"
+        if o32_lib.is_dir():
+            init_files.update(self._collect_host_tree(o32_lib, "/dos/lib"))
+        err_txt = self.repo_root / "o32" / "midway" / "errors.txt"
+        if err_txt.is_file():
+            init_files["/dos/lib/midway/errors.txt"] = self._read_sim_bytes(err_txt)
+
+        # 3. Seed `/lib/itty/*.imod` when built under `ws/build/itty/bindings/`
+        imod_dir = self.repo_root / "ws" / "build" / "itty" / "bindings"
+        if imod_dir.is_dir():
+            for hp in sorted(imod_dir.glob("*.imod")):
+                init_files[f"/lib/itty/{hp.name}"] = hp.read_bytes()
+
+        # 4. Mount enclosing workspace (or script parent dir) onto the virtual disk
+        ws_root = find_root(entry_script.parent) or find_root(self.cwd)
         if ws_root is not None:
-            virt_prefix = self._sim_mounts.get(ws_root)
-            if virt_prefix is None:
-                virt_prefix = f"/{ws_root.name}"
-                self._sim_mounts[ws_root] = virt_prefix
+            virt_prefix = f"/{ws_root.name}"
+            # Exclude host `build/` for repo workspaces (`o32/`, `ws/`) so emulated
+            # runs build cleanly inside the sandbox rather than inheriting host artifacts.
+            skip_build = ws_root in (
+                (self.repo_root / "o32").resolve(),
+                (self.repo_root / "ws").resolve(),
+            )
+            init_files.update(
+                self._collect_host_tree(ws_root, virt_prefix, skip_build=skip_build)
+            )
+            rel_script = entry_script.resolve().relative_to(ws_root).as_posix()
+            virt_script = f"{virt_prefix}/{rel_script}"
             try:
                 rel_cwd = self.cwd.resolve().relative_to(ws_root).as_posix()
                 virt_cwd = virt_prefix if rel_cwd == "." else f"{virt_prefix}/{rel_cwd}"
             except ValueError:
                 virt_cwd = virt_prefix
-            host_files = self._collect_host_tree(ws_root, virt_prefix)
         else:
-            mount_root = oex_path.parent.resolve()
-            virt_prefix = self._sim_mounts.get(mount_root, "/work")
-            self._sim_mounts[mount_root] = virt_prefix
+            mount_root = entry_script.parent.resolve()
+            virt_prefix = "/work"
+            init_files.update(self._collect_host_tree(mount_root, virt_prefix))
+            virt_script = f"{virt_prefix}/{entry_script.name}"
             virt_cwd = virt_prefix
-            host_files = self._collect_host_tree(mount_root, virt_prefix)
 
-        if self._sim_disk is None:
-            disk = VirtualOafsDisk(user_sectors=SIM_USER_SECTORS)
-            init_files: dict[str, bytes] = {}
-            # Populate installed `/dos/lib/...` and `/dos/lib/midway/errors.txt` when present.
-            o32_lib = self.repo_root / "o32" / "lib"
-            if o32_lib.is_dir():
-                for vpath, (hp, _sig) in self._collect_host_tree(o32_lib, "/dos/lib").items():
-                    init_files[vpath] = self._read_sim_bytes(hp)
-            err_txt = self.repo_root / "o32" / "midway" / "errors.txt"
-            if err_txt.is_file():
-                init_files["/dos/lib/midway/errors.txt"] = self._read_sim_bytes(err_txt)
-            # Populate installed `/lib/itty/*.imod` when built under `ws/build/itty/bindings/`.
-            imod_dir = self.repo_root / "ws" / "build" / "itty" / "bindings"
-            if imod_dir.is_dir():
-                for hp in sorted(imod_dir.glob("*.imod")):
-                    st = hp.stat()
-                    vpath = f"/lib/itty/{hp.name}"
-                    init_files[vpath] = hp.read_bytes()
-                    self._sim_host_mtimes[vpath] = (st.st_mtime_ns, st.st_size)
-            for vpath, (hp, sig) in host_files.items():
-                init_files[vpath] = self._read_sim_bytes(hp)
-                self._sim_host_mtimes[vpath] = sig
-            disk.format_user_volume(files=init_files, dirs=["/tmp", "/bin", "/lib"])
-            self._sim_disk = disk
-            return disk, virt_cwd
+        disk.format_user_volume(files=init_files, dirs=["/tmp", "/bin", "/lib"])
+        self._emu_disk = disk
+        self._emu_cwd = virt_cwd
+        self._emu_initial_cwd = virt_cwd
+        return virt_script
 
-        # Incrementally overlay any newly created or modified host files without
-        # wiping `/tmp`, `/bin`, `/lib`, or files written by prior `.oex` runs.
-        disk = self._sim_disk
-        dirty: dict[str, Path] = {}
-        for vpath, (hp, sig) in host_files.items():
-            if self._sim_host_mtimes.get(vpath) != sig:
-                dirty[vpath] = hp
-        imod_dir = self.repo_root / "ws" / "build" / "itty" / "bindings"
-        if imod_dir.is_dir():
-            for hp in sorted(imod_dir.glob("*.imod")):
-                st = hp.stat()
-                sig = (st.st_mtime_ns, st.st_size)
-                vpath = f"/lib/itty/{hp.name}"
-                if self._sim_host_mtimes.get(vpath) != sig:
-                    dirty[vpath] = hp
-                    host_files[vpath] = (hp, sig)
-        if dirty:
-            cur_files, cur_dirs = disk.snapshot_user_volume()  # type: ignore[attr-defined]
-            for vpath, hp in dirty.items():
-                cur_files[vpath] = self._read_sim_bytes(hp)
-                self._sim_host_mtimes[vpath] = host_files[vpath][1]
-            disk.format_user_volume(files=cur_files, dirs=cur_dirs)  # type: ignore[attr-defined]
-        return disk, virt_cwd
+    # ------------------------------------------------------------------
+    # Host-mode helpers
+    # ------------------------------------------------------------------
 
-    def _expand_cq(self, script_path: Path) -> None:
+    def _expand_cq_host(self, script_path: Path) -> None:
         if not script_path.is_file():
             raise CqError(f"Not found: {script_path}")
         try:
@@ -290,7 +339,6 @@ class CqRunner:
         script_dir = script_path.parent.resolve()
         lines = _parse_cq_lines(text)
         block = [_quote_cd(script_dir), *lines, _quote_cd(self.cwd)]
-        # Prepend in reverse so block[0] is popped first
         for item in reversed(block):
             self.queue.appendleft(item)
 
@@ -315,33 +363,7 @@ class CqRunner:
         proc = subprocess.run(cmd, cwd=str(self.cwd))
         return proc.returncode
 
-    def _run_oex(self, oex_path: Path, args: list[str]) -> int:
-        """Execute an OAEX `.oex` binary in the runner's persistent `DosSim`."""
-        if self.dry_run:
-            return 0
-        if not oex_path.is_file():
-            self.stderr.write(f"Not found: {oex_path}\n")
-            return 1
-
-        disk, virt_cwd = self._ensure_sim_disk(oex_path)
-        from dos_sim import DosSim
-        from rv32_sim import SimTrap
-
-        sim = DosSim(disk, cwd=virt_cwd)  # type: ignore[arg-type]
-        try:
-            res = sim.run_oex(oex_path, [oex_path.stem, *args], max_steps=OEX_MAX_STEPS)
-        except ValueError as exc:
-            self.stderr.write(f"Invalid executable ({exc}): {oex_path}\n")
-            return 1
-        except SimTrap as exc:
-            self.stderr.write(f"RV32 trap in {oex_path.name}: {exc}\n")
-            return 1
-
-        if res.stdout:
-            self.stdout.write(res.stdout)
-        return 0 if res.exit_code == 0 else (res.exit_code & 0xFF or 1)
-
-    def _dispatch_line(self, line: str) -> int:
+    def _dispatch_line_host(self, line: str) -> int:
         try:
             tokens = shlex.split(line, posix=True)
         except ValueError as exc:
@@ -358,13 +380,15 @@ class CqRunner:
                 self.stderr.write("Usage: <script.cq> (scripts take no arguments)\n")
                 return 1
             script_path = resolve_path(self.cwd, cmd)
-            self._expand_cq(script_path)
+            self._expand_cq_host(script_path)
             return 0
 
-        # Explicit `.oex` DOS executable (headless Tier-1 RV32 sim)
+        # Host mode never executes `.oex` binaries
         if cmd.endswith(".oex"):
-            oex_path = resolve_path(self.cwd, cmd)
-            return self._run_oex(oex_path, args)
+            self.stderr.write(
+                f"error: cannot run .oex executable in host mode (re-run with --emu): {cmd}\n"
+            )
+            return 1
 
         if cmd == "cd":
             if len(args) > 1:
@@ -422,13 +446,21 @@ class CqRunner:
             return 0
 
         if cmd == "mkdir":
-            if len(args) != 1:
-                self.stderr.write("Usage: mkdir <path>\n")
+            parents = False
+            rest = list(args)
+            if rest and rest[0] == "-p":
+                parents = True
+                rest = rest[1:]
+            if len(rest) != 1 or rest[0].startswith("-"):
+                self.stderr.write("Usage: mkdir [-p] <path>\n")
                 return 1
-            target = resolve_path(self.cwd, args[0])
+            target = resolve_path(self.cwd, rest[0])
             if self.dry_run:
                 return 0
-            target.mkdir(parents=False, exist_ok=False)
+            if parents and target.is_file():
+                self.stderr.write(f"Already exists: {target}\n")
+                return 1
+            target.mkdir(parents=parents, exist_ok=parents)
             return 0
 
         if cmd == "rmdir":
@@ -511,27 +543,162 @@ class CqRunner:
         if cmd in OASIS_CLI_REGISTRY:
             return self._run_oasis_cli(OASIS_CLI_REGISTRY[cmd], args)
 
-        # Basename `.oex` or `.cq` invocation (matches Oasis32 DOS `.oex` -> `.cq` order)
-        if not cmd.endswith(".oex") and not cmd.endswith(".cq"):
-            cand_oex = resolve_path(self.cwd, cmd + ".oex")
-            if cand_oex.is_file():
-                return self._run_oex(cand_oex, args)
-            cand_cq = resolve_path(self.cwd, cmd + ".cq")
-            if cand_cq.is_file():
-                if args:
-                    self.stderr.write("Usage: <script.cq> (scripts take no arguments)\n")
-                    return 1
-                self._expand_cq(cand_cq)
-                return 0
+        # Basename `.cq` invocation (reject `.oex` in host mode)
+        cand_oex = resolve_path(self.cwd, cmd + ".oex")
+        if cand_oex.is_file():
+            self.stderr.write(
+                f"error: cannot run .oex executable in host mode (re-run with --emu): {cmd}\n"
+            )
+            return 1
+        cand_cq = resolve_path(self.cwd, cmd + ".cq")
+        if cand_cq.is_file():
+            if args:
+                self.stderr.write("Usage: <script.cq> (scripts take no arguments)\n")
+                return 1
+            self._expand_cq_host(cand_cq)
+            return 0
 
         self.stderr.write(f"Unknown command: {cmd}\n")
         return 1
+
+    # ------------------------------------------------------------------
+    # Emulated-mode (`--emu`) helpers (strictly inside VirtualOafsDisk)
+    # ------------------------------------------------------------------
+
+    def _expand_cq_emu(self, virt_script: str) -> None:
+        assert self._emu_disk is not None
+        raw = self._emu_disk.read_file(virt_script)  # type: ignore[attr-defined]
+        if raw is None:
+            raise CqError(f"Not found: {virt_script}")
+        text = raw.decode("cp437", errors="replace")
+        script_dir = posixpath.dirname(virt_script) or "/"
+        lines = _parse_cq_lines(text)
+        block = [_quote_cd(script_dir), *lines, _quote_cd(self._emu_cwd)]
+        for item in reversed(block):
+            self.queue.appendleft(item)
+
+    def _run_emu_command(self, virt_cmd: str, args: list[str]) -> int:
+        assert self._emu_disk is not None
+        if self.dry_run:
+            return 0
+        from dos_sim import DosSim
+        from rv32_sim import SimTrap
+
+        sim = DosSim(self._emu_disk, cwd=self._emu_cwd)  # type: ignore[arg-type]
+        cmd_line = " ".join(shlex.quote(tok) for tok in [virt_cmd, *args])
+        try:
+            res = sim.run_command(cmd_line, max_steps=OEX_MAX_STEPS)
+        except FileNotFoundError as exc:
+            self.stderr.write(f"{exc}\n")
+            return 1
+        except ValueError as exc:
+            self.stderr.write(f"Invalid executable ({exc}): {virt_cmd}\n")
+            return 1
+        except SimTrap as exc:
+            self.stderr.write(f"RV32 trap in {virt_cmd}: {exc}\n")
+            return 1
+
+        self._emu_cwd = sim.cwd
+        if res.stdout:
+            self.stdout.write(res.stdout)
+        return 0 if res.exit_code == 0 else (res.exit_code & 0xFF or 1)
+
+    def _dispatch_line_emu(self, line: str) -> int:
+        assert self._emu_disk is not None
+        try:
+            tokens = shlex.split(line, posix=True)
+        except ValueError as exc:
+            self.stderr.write(f"Syntax error: {exc}\n")
+            return 1
+        if not tokens:
+            return 0
+
+        cmd, args = tokens[0], tokens[1:]
+
+        # DOS built-ins
+        if cmd == "cd":
+            if len(args) > 1:
+                self.stderr.write("Usage: cd [path]\n")
+                return 1
+            target = (
+                self._emu_initial_cwd
+                if not args
+                else _virt_resolve_path(self._emu_disk, self._emu_cwd, args[0])
+            )
+            if not self.dry_run and self._emu_disk.list_dir(target) is None:  # type: ignore[attr-defined]
+                self.stderr.write(f"Not a directory: {target}\n")
+                return 1
+            self._emu_cwd = target
+            return 0
+
+        if cmd == "pwd":
+            self.stdout.write(f"{self._emu_cwd}\n")
+            return 0
+
+        if cmd == "echo":
+            self.stdout.write(" ".join(args) + "\n")
+            return 0
+
+        # Explicit `.cq` script on virtual disk
+        if cmd.endswith(".cq"):
+            if args:
+                self.stderr.write("Usage: <script.cq> (scripts take no arguments)\n")
+                return 1
+            virt_script = _virt_resolve_path(self._emu_disk, self._emu_cwd, cmd)
+            self._expand_cq_emu(virt_script)
+            return 0
+
+        # Path-qualified command (`^/...`, `%/...`, `$/...`, `/...`, `./...`, `../...`, `a/b`)
+        if is_root_relative(cmd) or "/" in cmd:
+            virt_path = _virt_resolve_path(self._emu_disk, self._emu_cwd, cmd)
+            if not virt_path.endswith(".oex") and self._emu_disk.read_file(virt_path) is None:  # type: ignore[attr-defined]
+                if self._emu_disk.read_file(virt_path + ".oex") is not None:  # type: ignore[attr-defined]
+                    return self._run_emu_command(virt_path + ".oex", args)
+                if self._emu_disk.read_file(virt_path + ".cq") is not None:  # type: ignore[attr-defined]
+                    if args:
+                        self.stderr.write("Usage: <script.cq> (scripts take no arguments)\n")
+                        return 1
+                    self._expand_cq_emu(virt_path + ".cq")
+                    return 0
+            return self._run_emu_command(virt_path, args)
+
+        # Bare command: check `/bin/<cmd>[.oex]` and `/dos/bin/<cmd>[.oex]` first,
+        # then local `<cwd>/<cmd>.cq` (matching Oasis32 DOS resolution).
+        for cand in (
+            f"/bin/{cmd}.oex",
+            f"/bin/{cmd}",
+            f"/dos/bin/{cmd}.oex",
+            f"/dos/bin/{cmd}",
+        ):
+            if self._emu_disk.read_file(cand) is not None:  # type: ignore[attr-defined]
+                return self._run_emu_command(cmd, args)
+
+        local_cq = _virt_resolve_path(self._emu_disk, self._emu_cwd, cmd + ".cq")
+        if self._emu_disk.read_file(local_cq) is not None:  # type: ignore[attr-defined]
+            if args:
+                self.stderr.write("Usage: <script.cq> (scripts take no arguments)\n")
+                return 1
+            self._expand_cq_emu(local_cq)
+            return 0
+
+        self.stderr.write(f"Unknown command in emulated mode: {cmd}\n")
+        return 1
+
+    # ------------------------------------------------------------------
+    # Unified entry point
+    # ------------------------------------------------------------------
 
     def run_file(self, script_arg: str) -> int:
         """Expand and run `script_arg` (a `.cq` file) until queue empties or fails."""
         try:
             script_path = resolve_path(self.cwd, script_arg)
-            self._expand_cq(script_path)
+            if self.emu:
+                if not script_path.is_file():
+                    raise CqError(f"Not found: {script_path}")
+                virt_script = self._init_emu_disk(script_path)
+                self._expand_cq_emu(virt_script)
+            else:
+                self._expand_cq_host(script_path)
         except CqError as exc:
             self.stderr.write(f"{exc}\n")
             return 1
@@ -548,7 +715,11 @@ class CqRunner:
             if not self.quiet:
                 self.stdout.write(f"> {line}\n")
             try:
-                rc = self._dispatch_line(line)
+                rc = (
+                    self._dispatch_line_emu(line)
+                    if self.emu
+                    else self._dispatch_line_host(line)
+                )
             except (CqError, OSError) as exc:
                 self.stderr.write(f"{exc}\n")
                 self.queue.clear()
@@ -562,9 +733,14 @@ class CqRunner:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run an Oasis32 `.cq` command-queue script on the host."
+        description="Run an Oasis32 `.cq` command-queue script (host mode or `--emu`)."
     )
-    parser.add_argument("script", help="Path to `.cq` script (supports `//` ROOT paths)")
+    parser.add_argument("script", help="Path to `.cq` script (supports `^`/`%%`/`$` ROOT paths)")
+    parser.add_argument(
+        "--emu",
+        action="store_true",
+        help="Run in emulated Oasis32 mode (upfront VirtualOafsDisk + DosSim, zero host writes)",
+    )
     parser.add_argument("-q", "--quiet", action="store_true", help="Do not echo executed commands")
     parser.add_argument(
         "-n",
@@ -574,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    runner = CqRunner(quiet=args.quiet, dry_run=args.dry_run)
+    runner = CqRunner(emu=args.emu, quiet=args.quiet, dry_run=args.dry_run)
     return runner.run_file(args.script)
 
 
