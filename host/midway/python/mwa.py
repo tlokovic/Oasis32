@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from midway_core import Assembler, MidwayError, format_layout_map, format_size_report
+from midway_core.dirty import is_up_to_date
 from midway_core.paths import default_search_dirs
 
 
@@ -75,15 +76,35 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="Write size & bounded-region slack report to FILE (or '-' for stdout)",
     )
+    parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Force rebuild even when all @output files are up to date",
+    )
     args = parser.parse_args(argv)
+
+    entry_path = Path(args.entry)
+    search_dirs = default_search_dirs([Path(d) for d in args.include_dirs])
+    out_dir_override = Path(args.out_dir) if args.out_dir else None
+
+    bypass_dirty = (
+        args.force
+        or args.emit_expanded
+        or args.depfile is not None
+        or args.map is not None
+        or args.size is not None
+    )
+    if not bypass_dirty and is_up_to_date(entry_path, search_dirs, out_dir_override):
+        return 0
 
     try:
         asm = Assembler(
-            search_dirs=default_search_dirs([Path(d) for d in args.include_dirs]),
-            out_dir=Path(args.out_dir) if args.out_dir else None,
+            search_dirs=search_dirs,
+            out_dir=out_dir_override,
         )
         outputs, expanded = asm.assemble(
-            Path(args.entry),
+            entry_path,
             emit_expanded=args.emit_expanded,
         )
     except MidwayError as exc:

@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from midway_core import Assembler, MidwayError, format_layout_map, format_size_report
+from midway_core.dirty import is_up_to_date
 from midway_core.paths import default_search_dirs
 from midway_plus import PlusCompiler
 from mwa import _write_depfile
@@ -77,12 +78,30 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="Write size & bounded-region slack report to FILE (or '-' for stdout)",
     )
+    parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Force rebuild even when all @output files are up to date",
+    )
     args = parser.parse_args(argv)
 
     entry_path = Path(args.entry)
     entry_dir = entry_path.resolve().parent
     search_dirs = default_search_dirs([Path(d) for d in args.include_dirs])
     out_dir_override = Path(args.out_dir) if args.out_dir else None
+
+    bypass_dirty = (
+        args.force
+        or args.opt != "size"
+        or args.emit_core
+        or args.emit_expanded
+        or args.depfile is not None
+        or args.map is not None
+        or args.size is not None
+    )
+    if not bypass_dirty and is_up_to_date(entry_path, search_dirs, out_dir_override):
+        return 0
 
     try:
         compiler = PlusCompiler(
