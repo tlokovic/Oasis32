@@ -1,0 +1,191 @@
+// ============================================================================
+// Oasis32 `bin_to_uf2` (`uf2_core.mw`) — Tier 1 RAM-Only Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`o32/dos/unit_tests.mw`).
+// ============================================================================
+
+th  @import "^/lib/test_harness/test_harness.mw"
+uf2 @import "./uf2_core.mw"
+
+bss @at ? @align 4 {
+  blk_guard {
+    @inst th::guarded_buf(uf2::UF2_BLOCK_SIZE)
+  }
+  @static payload: [u8; uf2::UF2_PAYLOAD_SIZE]
+}
+
+code @at ? @align 4 {
+  @fn _get_u32_le(src: *u8, off: u32) -> u32 {
+    let b0: u32 = zext(u32, src[off]);
+    let b1: u32 = zext(u32, src[off + 1]);
+    let b2: u32 = zext(u32, src[off + 2]);
+    let b3: u32 = zext(u32, src[off + 3]);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+  }
+
+  @fn run() {
+    // --------------------------------------------------------------------
+    // 1. `uf2_calc_num_blocks`: valid & boundary cases
+    // --------------------------------------------------------------------
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(0, uf2::RP2350_FLASH_BASE),
+      0,
+      "uf2: empty rejected",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(1, uf2::RP2350_FLASH_BASE),
+      1,
+      "uf2: 1 B -> 1 blk",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(256, uf2::RP2350_FLASH_BASE),
+      1,
+      "uf2: 256 B -> 1 blk",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(257, uf2::RP2350_FLASH_BASE),
+      2,
+      "uf2: 257 B -> 2 blks",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(0x0200_0000, uf2::RP2350_FLASH_BASE),
+      131072,
+      "uf2: exact 32 MiB",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(0x0200_0001, uf2::RP2350_FLASH_BASE),
+      0,
+      "uf2: 32 MiB + 1 rejected",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(0xFFFF_FFFF, uf2::RP2350_FLASH_BASE),
+      0,
+      "uf2: u32 max rejected",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(256, uf2::RP2350_FLASH_BASE + 1),
+      0,
+      "uf2: unaligned base rejected",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(256, uf2::RP2350_FLASH_BASE - 256),
+      0,
+      "uf2: below flash rejected",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(256, uf2::RP2350_FLASH_END),
+      0,
+      "uf2: at flash end rejected",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(256, uf2::RP2350_FLASH_END - 256),
+      1,
+      "uf2: last flash page valid",
+    );
+    th::assert_eq_u32(
+      uf2::uf2_calc_num_blocks(257, uf2::RP2350_FLASH_END - 256),
+      0,
+      "uf2: past flash end rejected",
+    );
+
+    // --------------------------------------------------------------------
+    // 2. `uf2_make_e10_abs_block`: exact RP2350-E10 layout + canaries
+    // --------------------------------------------------------------------
+    let blk: *u8 = bitcast(*u8, bss::blk_guard::data);
+    th::test_canary_init(blk, uf2::UF2_BLOCK_SIZE);
+    uf2::uf2_make_e10_abs_block(blk);
+    th::test_canary_check(blk, uf2::UF2_BLOCK_SIZE, "uf2: e10 canary");
+
+    th::assert_eq_u32(_get_u32_le(blk, 0), uf2::UF2_MAGIC_START0, "uf2: e10 magic0");
+    th::assert_eq_u32(_get_u32_le(blk, 4), uf2::UF2_MAGIC_START1, "uf2: e10 magic1");
+    th::assert_eq_u32(
+      _get_u32_le(blk, 8),
+      uf2::UF2_FLAG_FAMILY_ID_PRESENT | uf2::UF2_FLAG_EXTENSION_TAGS_PRESENT,
+      "uf2: e10 flags",
+    );
+    th::assert_eq_u32(_get_u32_le(blk, 12), uf2::RP2350_E10_ABS_ADDR, "uf2: e10 addr");
+    th::assert_eq_u32(_get_u32_le(blk, 16), 256, "uf2: e10 paylen");
+    th::assert_eq_u32(_get_u32_le(blk, 20), 0, "uf2: e10 blkno");
+    th::assert_eq_u32(_get_u32_le(blk, 24), 2, "uf2: e10 numblks");
+    th::assert_eq_u32(_get_u32_le(blk, 28), uf2::RP2350_FAMILY_ABSOLUTE, "uf2: e10 fam");
+
+    let ef_bad: u32 = 0;
+    let i: u32 = 32;
+    while i < 288 {
+      if blk[i] != uf2::RP2350_E10_FILL_BYTE {
+        ef_bad += 1;
+      }
+      i += 1;
+    }
+    th::assert_eq_u32(ef_bad, 0, "uf2: e10 0xEF fill");
+    th::assert_eq_u32(
+      _get_u32_le(blk, 288),
+      uf2::UF2_EXTENSION_RP2_IGNORE_BLOCK,
+      "uf2: e10 ext tag",
+    );
+
+    let zero_bad: u32 = 0;
+    i = 292;
+    while i < 508 {
+      if blk[i] != 0 {
+        zero_bad += 1;
+      }
+      i += 1;
+    }
+    th::assert_eq_u32(zero_bad, 0, "uf2: e10 zero tail");
+    th::assert_eq_u32(_get_u32_le(blk, 508), uf2::UF2_MAGIC_END, "uf2: e10 magic_end");
+
+    // --------------------------------------------------------------------
+    // 3. `uf2_make_data_block`: partial trailing block + stale-byte wipe
+    // --------------------------------------------------------------------
+    // Pre-fill `blk` with 0xAA to ensure zero-padding overwrites stale bytes
+    i = 0;
+    while i < uf2::UF2_BLOCK_SIZE {
+      blk[i] = 0xAA;
+      i += 1;
+    }
+    bss::payload[0] = 0x11;
+    bss::payload[1] = 0x22;
+    bss::payload[2] = 0x33;
+    bss::payload[3] = 0x44;
+    bss::payload[4] = 0x55;
+
+    th::test_canary_init(blk, uf2::UF2_BLOCK_SIZE);
+    uf2::uf2_make_data_block(
+      blk,
+      &bss::payload[0],
+      5,
+      uf2::RP2350_FLASH_BASE,
+      3,
+      7,
+    );
+    th::test_canary_check(blk, uf2::UF2_BLOCK_SIZE, "uf2: data canary");
+
+    th::assert_eq_u32(_get_u32_le(blk, 0), uf2::UF2_MAGIC_START0, "uf2: d magic0");
+    th::assert_eq_u32(_get_u32_le(blk, 4), uf2::UF2_MAGIC_START1, "uf2: d magic1");
+    th::assert_eq_u32(_get_u32_le(blk, 8), uf2::UF2_FLAG_FAMILY_ID_PRESENT, "uf2: d flags");
+    th::assert_eq_u32(_get_u32_le(blk, 12), uf2::RP2350_FLASH_BASE + 768, "uf2: d addr");
+    th::assert_eq_u32(_get_u32_le(blk, 16), 256, "uf2: d paylen");
+    th::assert_eq_u32(_get_u32_le(blk, 20), 3, "uf2: d blkno");
+    th::assert_eq_u32(_get_u32_le(blk, 24), 7, "uf2: d numblks");
+    th::assert_eq_u32(_get_u32_le(blk, 28), uf2::RP2350_FAMILY_RISCV, "uf2: d fam");
+    th::assert_eq_u32(zext(u32, blk[32]), 0x11, "uf2: d p0");
+    th::assert_eq_u32(zext(u32, blk[36]), 0x55, "uf2: d p4");
+
+    zero_bad = 0;
+    i = 37;
+    while i < 508 {
+      if blk[i] != 0 {
+        zero_bad += 1;
+      }
+      i += 1;
+    }
+    th::assert_eq_u32(zero_bad, 0, "uf2: d zero pad");
+    th::assert_eq_u32(_get_u32_le(blk, 508), uf2::UF2_MAGIC_END, "uf2: d magic_end");
+    th::test_pass("Tier 1 (bin_to_uf2/uf2_core): range, E10 abs, data blocks");
+  }
+}
+
+@use code::run

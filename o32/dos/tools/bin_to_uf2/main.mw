@@ -1,0 +1,245 @@
+// ============================================================================
+// Oasis32 DOS Utility — `bin_to_uf2` (RP2350 RISC-V `.bin` -> `.uf2`)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/bin_to_uf2.oex`.
+// Strictly uses public BIOS + DOS + library ABIs.
+//
+// Usage:
+//   bin_to_uf2 <in.bin> <out.uf2>
+//
+// Reference: o32/helpfiles/bin_to_uf2.txt, host/tools/oasis_cli/bin_to_uf2.py
+// ============================================================================
+
+bios       @import "^/lib/bios/bios.mw"
+dos        @import "^/lib/dos/dos.mw"
+oaex       @import "^/lib/dos/oaex.mw"
+oafs       @import "^/lib/oafs.mw"
+path       @import "^/lib/path.mw"
+str        @import "^/lib/strings.mw"
+glob_match @import "^/lib/glob/glob_match.mw"
+du         @import "^/lib/dos/dos_util.mw"
+uf2        @import "./uf2_core.mw"
+
+app_bss @at ? @align 4 {
+  @static disk:       oafs::OafsDisk
+  @static in_file:    oafs::OafsFile
+  @static out_parent: oafs::OafsFile
+  @static out_file:   oafs::OafsFile
+  @static cwd_buf:    [u8; path::PATH_BUF_SIZE]
+  @static in_abs:     [u8; path::PATH_BUF_SIZE]
+  @static out_abs:    [u8; path::PATH_BUF_SIZE]
+  @static out_leaf:   [u8; oafs::OAFS_NAME_BUF_SIZE]
+  @static in_buf:     [u8; uf2::UF2_PAYLOAD_SIZE]
+  @static out_buf:    [u8; uf2::UF2_BLOCK_SIZE]
+}
+
+main @at ? @align 4 {
+  @fn entry(argc: u32, argv: **u8) -> i32 {
+    // Zero BSS ([memmap::bss::start, memmap::bss::end))
+    let bss_p: *u32 = bitcast(*u32, memmap::bss::start);
+    let bss_end: *u32 = bitcast(*u32, memmap::bss::end);
+    while bss_p < bss_end {
+      *bss_p = 0;
+      bss_p = bss_p + 1;
+    }
+
+    if argc != 3 {
+      dos::console_puts("Usage: bin_to_uf2 <in.bin> <out.uf2>\n");
+      return 1;
+    }
+
+    let in_arg: *u8 = argv[1];
+    let out_arg: *u8 = argv[2];
+
+    let rc: i32 = dos::get_cwd(&app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    rc = oafs::oafs_disk_open(&app_bss::disk, dos::USER_FS_SUPER_LBA);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    rc = du::dos_util_resolve_path(
+      &app_bss::disk,
+      &app_bss::cwd_buf[0],
+      in_arg,
+      &app_bss::in_abs[0],
+      path::PATH_BUF_SIZE,
+    );
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    rc = du::dos_util_resolve_path(
+      &app_bss::disk,
+      &app_bss::cwd_buf[0],
+      out_arg,
+      &app_bss::out_abs[0],
+      path::PATH_BUF_SIZE,
+    );
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    if str::str_eq(&app_bss::in_abs[0], &app_bss::out_abs[0]) != 0 {
+      dos::console_puts("Error: Input and output paths must differ.\n");
+      return 1;
+    }
+
+    // Open & validate input binary before touching output
+    let in_info: oafs::OafsInfo;
+    rc = du::dos_util_open_path(&app_bss::disk, &app_bss::in_abs[0], &app_bss::in_file, &in_info);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+    if (in_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      dos::console_puts("Error: Input path is a directory.\n");
+      return 1;
+    }
+
+    let in_size: u32 = 0;
+    rc = oafs::oafs_file_stat(&app_bss::in_file, &in_size, null);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    let num_blocks: u32 = uf2::uf2_calc_num_blocks(in_size, uf2::RP2350_FLASH_BASE);
+    if num_blocks == 0 {
+      dos::console_puts("Error: Input binary is empty or exceeds RP2350 Flash.\n");
+      return 1;
+    }
+
+    // Walk to output parent directory & create/truncate output file
+    rc = du::dos_util_walk_to_parent(
+      &app_bss::disk,
+      &app_bss::out_abs[0],
+      &app_bss::out_parent,
+      &app_bss::out_leaf[0],
+    );
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    let out_info: oafs::OafsInfo;
+    rc = oafs::oafs_dir_open(&app_bss::out_parent, &app_bss::out_file, &app_bss::out_leaf[0], &out_info);
+    if rc == oafs::OAFS_ERR_NOT_FOUND {
+      rc = oafs::oafs_dir_create(
+        &app_bss::out_parent,
+        &app_bss::out_file,
+        &app_bss::out_leaf[0],
+        0,
+        oafs::OAFS_TYPE_NONE,
+      );
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+    } else if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    } else {
+      if (out_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+        dos::console_puts("Error: Output path is a directory.\n");
+        return 1;
+      }
+      rc = oafs::oafs_file_truncate(&app_bss::out_file);
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+      rc = oafs::oafs_dir_set_type(&app_bss::out_parent, &app_bss::out_leaf[0], oafs::OAFS_TYPE_NONE);
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+    }
+
+    // 1. Emit RP2350-E10 `--abs-block` prefix
+    uf2::uf2_make_e10_abs_block(&app_bss::out_buf[0]);
+    rc = oafs::oafs_file_write(&app_bss::out_file, &app_bss::out_buf[0], uf2::UF2_BLOCK_SIZE);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    // 2. Stream 256-byte Flash chunks -> 512-byte UF2 data blocks
+    let remaining: u32 = in_size;
+    let bno: u32 = 0;
+    while bno < num_blocks {
+      let want: u32 = remaining;
+      if want > uf2::UF2_PAYLOAD_SIZE {
+        want = uf2::UF2_PAYLOAD_SIZE;
+      }
+
+      let got: i32 = oafs::oafs_file_read(&app_bss::in_file, &app_bss::in_buf[0], want);
+      if got < 0 {
+        du::dos_util_print_err(got, du::dos_util_console_puts);
+        return 1;
+      }
+      if bitcast(u32, got) != want {
+        dos::console_puts("Error: Short read from input binary.\n");
+        return 1;
+      }
+
+      uf2::uf2_make_data_block(
+        &app_bss::out_buf[0],
+        &app_bss::in_buf[0],
+        want,
+        uf2::RP2350_FLASH_BASE,
+        bno,
+        num_blocks,
+      );
+
+      rc = oafs::oafs_file_write(&app_bss::out_file, &app_bss::out_buf[0], uf2::UF2_BLOCK_SIZE);
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+
+      remaining -= want;
+      bno += 1;
+      if (bno & 15) == 0 {
+        dos::sys_yield();
+      }
+    }
+
+    return 0;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place dos::code
+    @place str::code
+    @place path::code
+    @place glob_match::code
+    @place oafs::code
+    @place oafs::extra
+    @place du::core
+    @place du::code
+    @place uf2::code
+    @align 4
+  }
+  bss @align 4 {
+    @place app_bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 32 * 1024, "bin_to_uf2: need >= 32 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/bin_to_uf2.oex" exe

@@ -29,6 +29,7 @@ DIR /dos/lib/test_harness
 DIR /dos/lib/textbuf
 
 # Installed DOS utilities (`/dos/bin/*.oex`)
+FILE /dos/bin/bin_to_uf2.oex ^/build/dos/tools/bin_to_uf2/bin_to_uf2.oex
 FILE /dos/bin/cat.oex        ^/build/dos/tools/cat/cat.oex
 FILE /dos/bin/cls.oex        ^/build/dos/tools/cls/cls.oex
 FILE /dos/bin/cp.oex         ^/build/dos/tools/cp/cp.oex

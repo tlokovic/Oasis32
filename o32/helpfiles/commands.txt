@@ -14,6 +14,7 @@ BUILT-IN COMMANDS (RESIDENT IN DOS KERNEL)
 
 INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
 ---------------------------------------------
+  `help bin_to_uf2` Convert a raw RP2350 Flash .bin image to .uf2
   `help cat`        Concatenate files to the console or a file
   `help cls`        Clear console output and scrollback buffer
   `help cp`         Copy files or directory trees (`cp <src ...> <dst>`)

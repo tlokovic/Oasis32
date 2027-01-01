@@ -21,7 +21,7 @@ from collections import deque
 
 MAX_COLS = 80
 MAX_FILENAME_LEN = 47
-HELP_REF_RE = re.compile(r"`help ([a-z0-9-]+)`")
+HELP_REF_RE = re.compile(r"`help ([a-z0-9_-]+)`")
 
 
 def audit_helpfiles(help_dir: str, root_topic: str = "toc") -> list[str]:

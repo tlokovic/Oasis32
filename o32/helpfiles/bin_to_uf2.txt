@@ -1,0 +1,28 @@
+bin_to_uf2 ("binary to RP2350 UF2 converter", DOS installed tool)
+=================================================================
+
+USAGE
+-----
+  bin_to_uf2 <in.bin> <out.uf2>
+
+DESCRIPTION
+-----------
+Converts a flat RP2350 XIP Flash binary (targeting 0x10000000, such as
+`bios.bin`) into a 512-byte-block UF2 image for the RP2350 RISC-V family
+(0xE48BFF5A) suitable for flashing via BOOTSEL.
+
+Prepends the single RP2350-E10 compatibility block (0xE48BFF57 with the
+RP2 ignore extension tag) and pads the final 256-byte payload block with
+zeroes. Both paths support standard relative and `^`/`%`/`$` ROOT anchors
+(`help paths`).
+
+CONSTRAINTS
+-----------
+- <in.bin> must be a non-empty regular file of at most 32 MiB.
+- <out.uf2> must differ from <in.bin>, and its parent directory must exist.
+
+SEE ALSO
+--------
+  `help commands`
+  `help paths`
+  `help boot`

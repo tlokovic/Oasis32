@@ -1,0 +1,129 @@
+// ============================================================================
+// Oasis32 RP2350 RISC-V UF2 Block Encoder (`o32/dos/tools/bin_to_uf2/uf2_core.mw`)
+// ============================================================================
+// Pure, hardware-free `@at ?` encoder matching `host/tools/oasis_cli/bin_to_uf2.py`
+// byte-for-byte:
+//   - 512-byte UF2 blocks, 256-byte payloads
+//   - RP2350-E10 `--abs-block` compatibility prefix (`0x10FF_FF00`,
+//     `0xE48BFF57`, `0xEF` fill, `UF2_EXTENSION_RP2_IGNORE_BLOCK = 0x9957E304`)
+//   - `RP2350_RISCV` family ID (`0xE48BFF5A`), base `0x1000_0000`
+//
+// References:
+//   - rp2350-datasheet.pdf §5.5.2-§5.5.3, Table 469, pp. 365-366
+//   - rp2350-datasheet.pdf Appendix D.2.1 (RP2350-E10), pp. 1351-1352
+// ============================================================================
+
+@const UF2_BLOCK_SIZE = 512
+@const UF2_PAYLOAD_SIZE = 256
+
+@const UF2_MAGIC_START0 = 0x0A32_4655
+@const UF2_MAGIC_START1 = 0x9E5D_5157
+@const UF2_MAGIC_END = 0x0AB1_6F30
+
+@const UF2_FLAG_FAMILY_ID_PRESENT = 0x0000_2000
+@const UF2_FLAG_EXTENSION_TAGS_PRESENT = 0x0000_8000
+
+@const RP2350_FLASH_BASE = 0x1000_0000
+@const RP2350_FLASH_END = 0x1200_0000
+@const RP2350_FAMILY_RISCV = 0xE48B_FF5A
+@const RP2350_FAMILY_ABSOLUTE = 0xE48B_FF57
+@const RP2350_E10_ABS_ADDR = 0x10FF_FF00
+@const RP2350_E10_FILL_BYTE = 0xEF
+@const UF2_EXTENSION_RP2_IGNORE_BLOCK = 0x9957_E304
+
+code @at ? @align 4 {
+  @fn _put_u32_le(dst: *u8, off: u32, val: u32) {
+    dst[off] = trunc(u8, val);
+    dst[off + 1] = trunc(u8, val >> 8);
+    dst[off + 2] = trunc(u8, val >> 16);
+    dst[off + 3] = trunc(u8, val >> 24);
+  }
+
+  // Validate `in_len` and `base_addr` against the RP2350 32 MiB XIP Flash
+  // window (`[0x1000_0000, 0x1200_0000)`).
+  // Returns the number of 256-byte UF2 data blocks (> 0), or 0 if invalid.
+  @fn uf2_calc_num_blocks(in_len: u32, base_addr: u32) -> u32 {
+    if in_len == 0 {
+      return 0;
+    }
+    if (base_addr & (UF2_PAYLOAD_SIZE - 1)) != 0 {
+      return 0;
+    }
+    if base_addr < RP2350_FLASH_BASE || base_addr >= RP2350_FLASH_END {
+      return 0;
+    }
+    let max_len: u32 = RP2350_FLASH_END - base_addr;
+    if in_len > max_len {
+      return 0;
+    }
+    return (in_len + (UF2_PAYLOAD_SIZE - 1)) >> 8;
+  }
+
+  // Write the 512-byte RP2350-E10 `--abs-block` compatibility block to `out`.
+  @fn uf2_make_e10_abs_block(out: *u8) {
+    let i: u32 = 0;
+    while i < UF2_BLOCK_SIZE {
+      out[i] = 0;
+      i += 1;
+    }
+
+    _put_u32_le(out, 0, UF2_MAGIC_START0);
+    _put_u32_le(out, 4, UF2_MAGIC_START1);
+    _put_u32_le(out, 8, UF2_FLAG_FAMILY_ID_PRESENT | UF2_FLAG_EXTENSION_TAGS_PRESENT);
+    _put_u32_le(out, 12, RP2350_E10_ABS_ADDR);
+    _put_u32_le(out, 16, UF2_PAYLOAD_SIZE);
+    _put_u32_le(out, 20, 0);
+    _put_u32_le(out, 24, 2);
+    _put_u32_le(out, 28, RP2350_FAMILY_ABSOLUTE);
+
+    i = 0;
+    while i < UF2_PAYLOAD_SIZE {
+      out[32 + i] = RP2350_E10_FILL_BYTE;
+      i += 1;
+    }
+
+    _put_u32_le(out, 32 + UF2_PAYLOAD_SIZE, UF2_EXTENSION_RP2_IGNORE_BLOCK);
+    _put_u32_le(out, UF2_BLOCK_SIZE - 4, UF2_MAGIC_END);
+  }
+
+  // Write one 512-byte `RP2350_RISCV` UF2 data block to `out`.
+  // `payload_len` bytes from `payload` (clamped to 256) are copied into
+  // `out[32..]`, and the remainder of `[32..508)` is zero-padded.
+  @fn uf2_make_data_block(
+    out: *u8,
+    payload: *u8,
+    payload_len: u32,
+    base_addr: u32,
+    block_no: u32,
+    num_blocks: u32,
+  ) {
+    let n: u32 = payload_len;
+    if n > UF2_PAYLOAD_SIZE {
+      n = UF2_PAYLOAD_SIZE;
+    }
+
+    _put_u32_le(out, 0, UF2_MAGIC_START0);
+    _put_u32_le(out, 4, UF2_MAGIC_START1);
+    _put_u32_le(out, 8, UF2_FLAG_FAMILY_ID_PRESENT);
+    _put_u32_le(out, 12, base_addr + (block_no << 8));
+    _put_u32_le(out, 16, UF2_PAYLOAD_SIZE);
+    _put_u32_le(out, 20, block_no);
+    _put_u32_le(out, 24, num_blocks);
+    _put_u32_le(out, 28, RP2350_FAMILY_RISCV);
+
+    let i: u32 = 0;
+    while i < n {
+      out[32 + i] = payload[i];
+      i += 1;
+    }
+    let off: u32 = 32 + n;
+    while off < UF2_BLOCK_SIZE - 4 {
+      out[off] = 0;
+      off += 1;
+    }
+
+    _put_u32_le(out, UF2_BLOCK_SIZE - 4, UF2_MAGIC_END);
+  }
+}
+
+@use code::*

@@ -168,6 +168,11 @@ SUITES: tuple[SuiteSpec, ...] = (
         deps=("o32/lib/strings.mw", "o32/dos/tools/ed/ed_ui.mw"),
     ),
     SuiteSpec(
+        name="uf2_core",
+        test_file="o32/dos/tools/bin_to_uf2/uf2_core_test.mw",
+        deps=("o32/dos/tools/bin_to_uf2/uf2_core.mw",),
+    ),
+    SuiteSpec(
         name="gfp_format",
         test_file="ws/apps/golfpaint/gfp_format_test.mw",
         deps=("ws/apps/golfpaint/gfp_format.mw",),

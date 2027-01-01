@@ -30,12 +30,10 @@ Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
 ---
 
-## FULL_SELF_HOSTING: Native BIOS `.uf2`, DOS Bundler & `.obt` Disk Writer
+## FULL_SELF_HOSTING: Native `.obt` Disk Writer
 
-Final 3 native Oasis32 tools needed for 100% end-to-end self-hosting (rebuilding, bundling, and installing BIOS, DOS, and boot images entirely on Oasis32 hardware with zero host build tools):
+Final native Oasis32 tool needed for 100% end-to-end self-hosting (rebuilding, bundling, and installing BIOS, DOS, and boot images entirely on Oasis32 hardware with zero host build tools; `bin_to_uf2` and `mkdos` are tracked in `INCREMENTAL_BUILDS` below):
 
-- [ ] **Native `.uf2` converter for BIOS (`o32/dos/tools/` or `o32/bios/tools/`):** Convert a raw compiled `bios.bin` into an RP2350 RISC-V `.uf2` image on Oasis32 (matching `host/tools/oasis_cli/bin2uf2.py`: 512 B UF2 blocks, 256 B payload per block, base `0x1000_0000`, `RP2350_RISCV` family ID) so a natively built BIOS can be uploaded and flashed directly via `BOOTSEL`, plus unit tests and helpfile.
-- [ ] **Native DOS bundler (`mkdos`):** Parse `o32/dos/dos.manifest` (or a manifest/staging tree) and assemble `dos_kernel.obt` (LBA `0..127`) plus a read-only OAFS install volume (LBA `128+` with `/dos/{bin,lib,helpfiles,assets}`) into a standalone `dos.obt` bundle file on Oasis32 (matching `host/tools/oasis_cli/mkdos.py`), plus unit tests and helpfile.
 - [ ] **Native `.obt` disk writer (current disk or swapped second SD card):** Validate an `.obt` boot image (`"OA32"` magic, payload size, CRC-32) and write it to LBA `0+` of either (a) the current SD card in place (guarding the user OAFS volume at LBA `65536+`, with confirmation and reboot prompt) or (b) a swapped-in second SD card (pausing for card swap, calling `BIOS_DISK_INIT`, writing, and pausing to reinsert the original card), plus tests and helpfile.
 
 ---
@@ -63,6 +61,13 @@ Simple, low-ceremony incremental builds for both host and Oasis32 without a sepa
   - **DOS:** Move the existing kernel-only script to `o32/dos/build_kernel.cq` (staying runnable natively on Oasis32 until native `mkdos.oex` exists); add `o32/dos/tools/build.cq` for the 21 DOS tools; make `o32/dos/build.cq` declare `# @output "%/dos.obt"`, call `./build_kernel.cq`, `./tools/build.cq`, `mwc ^/midway/mwa/main.mw`, `mwc ^/midway/mwc/main.mw`, and `mkdos ./dos.manifest`.
   - **Workspace source archives:** Add `o32/pack_src.cq` (`# @output "%/o32_src.opack"`, `mkdir -p %`, `pack -e build ^ %/o32_src.opack`) and `ws/pack_src.cq` (`# @output "%/ws_src.opack"`, `mkdir -p %`, `pack -e build ^ %/ws_src.opack`), keeping all outputs inside each workspace's `build/` with zero top-level `build/` directory.
   - Verify all four scripts run cleanly in `run_cq.py` host mode so `oasis_term.py` needs zero separate target registry.
+- [x] **Implement native `bin_to_uf2` (`o32/dos/tools/bin_to_uf2/`):**
+  - Pure `@at ?` UF2 encoder/validator (`uf2_core.mw` + `uf2_core_test.mw`) and streaming DOS executable (`main.mw` -> `/dos/bin/bin_to_uf2.oex`), matching `host/tools/oasis_cli/bin_to_uf2.py` byte-for-byte (`RP2350_RISCV` family + RP2350-E10 `--abs-block`) so `o32/bios/build.cq` runs identically on host and Oasis32.
+  - Wire into `o32/dos/tools/build.cq`, `o32/dos/dos.manifest`, `o32/dos/unit_tests.mw`, `host/tools/run_mw_tests.py`, `DosSim` parity test, and `o32/helpfiles/bin_to_uf2.txt` + `commands.txt`.
+- [ ] **Implement native `mkdos` (`o32/dos/tools/mkdos/`):**
+  - Two-pass streaming DOS bundler (`mkdos_core.mw` + `mkdos_core_test.mw` + `main.mw` -> `/dos/bin/mkdos.oex`) matching `host/tools/oasis_cli/mkdos.py` byte-for-byte within the 392 KB TPA so `o32/dos/build.cq` runs identically on host and Oasis32.
+  - Wire into `o32/dos/tools/build.cq`, `o32/dos/dos.manifest`, `o32/dos/unit_tests.mw`, `host/tools/run_mw_tests.py`, `DosSim` parity test, and `o32/helpfiles/mkdos.txt` + `commands.txt`.
+- [ ] **Add `-e <pattern>` exclude flag to native `pack` (`o32/dos/tools/pack/main.mw`, `o32/helpfiles/pack.txt`):** Match `host/tools/oasis32_pack.py -e` (including allowing output inside source tree when excluded) so `o32/pack_src.cq` and `ws/pack_src.cq` run identically on Oasis32.
 - [ ] **Decouple `oasis_term.py` from CMake:**
   - Extract shared target discovery (`host/tools/oasis_targets.py`, shared with `run_self_host.py`) that scans `.mw` files for `@output` (with `%`-`@incbin` precursors) and `.cq` files for leading `# @output "<path>"` headers.
   - Update `host/tools/oasis_term.py`: run discovery on startup, replace **Configure** with **Refresh Targets**, make **Clean** delete `o32/build/` and `ws/build/` directly in Python, and run `mwc.py` / `run_cq.py` directly for **Build** / **Build & Send**.
