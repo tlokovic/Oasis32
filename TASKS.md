@@ -32,6 +32,7 @@ Hardware tests queued from recent host-verified work (batch-run after transferri
   - Verify `help write_obt` renders cleanly.
   - Test in-place update (`write_obt ^/build/dos/dos.obt`), then `reinstall` and `restart` to confirm Oasis32 boots the natively built `dos.obt` with user volume (`LBA 65536+`) intact.
   - Test swapped-card mode (`write_obt -s`) on a spare SD card (both a small `<= 320 KiB` image like `hw_test.obt` and a multi-pass image like `dos.obt`), confirming the removal-latch guardrail catches forgetting to swap cards and the target card boots cleanly.
+- [ ] **Try PATH-based shortcuts in host/bin.**
 
 ---
 
