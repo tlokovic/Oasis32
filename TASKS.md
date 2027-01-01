@@ -51,13 +51,13 @@ Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 Simple, low-ceremony incremental builds without a separate build-graph DSL: `.cq` scripts express precursor order, compilers skip up-to-date outputs by default (`-f` or deleting `build/` forces a clean rebuild), and `b` provides a convenient single-command launcher. The host-first phase (OS `mtime` in `mwc.py`/`mwa.py`, `# @input`/`# @output` in `run_cq.py`, `oasis_targets.py`, and CMake/Ninja retirement) is complete; remaining tasks bring the exact same model to Oasis32.
 
 ### On-Device Design (`OAFS_WRITE_SEQ`)
-- Store `uint32_t write_seq` in the OAFS superblock reserved area (`0x3C`) with RAM lease batching (e.g., `+64` per superblock flush, crash-safe) and stamp each 64-byte directory entry `reserved` field (`0x0C`) with `uint32_t mtime_seq` on create/write/truncate.
-- Because `format` and `reinstall` copy `/dos/*` onto the user partition, `/dos/lib/*` receives the user partition's `write_seq` when copied (`reinstall` automatically invalidates stale builds); stamp read-only LBA 128 fallback entries with `mtime_seq = 0`.
-- Native `mwc.oex`/`mwa.oex` check `min(out.mtime_seq) > max(in.mtime_seq)` after Pass P0a/C0 (opening `.core.mw` lazily before Pass P1) with `-f` to force rebuild.
+- Store `uint32_t write_seq` in the OAFS superblock reserved area (`0x3C`) with RAM lease batching (e.g., `+64` per superblock flush, crash-safe) and stamp each 64-byte directory entry `reserved` field (`0x0C`) with `uint32_t write_seq` on create/write/truncate.
+- Because `format` and `reinstall` copy `/dos/*` onto the user partition, `/dos/lib/*` receives the user partition's `write_seq` when copied (`reinstall` automatically invalidates stale builds); stamp read-only LBA 128 fallback entries with `write_seq = 0`.
+- Native `mwc.oex`/`mwa.oex` check `min(out.write_seq) > max(in.write_seq)` after Pass P0a/C0 (opening `.core.mw` lazily before Pass P1) with `-f` to force rebuild.
 
 ### Tasks (On-Device Phase)
-- [ ] **Implement `OAFS_WRITE_SEQ` (`o32/lib/oafs.mw`, `host/tools/oasis_cli/mkdos.py`, `host/tools/dos_sim.py`, `o32/helpfiles/oafs-*.txt`):** Add superblock `write_seq` with lease batching, directory-entry `mtime_seq` stamping, `mtime_seq = 0` for read-only install volumes, programmatic stat exposure, and unit/SD tests.
-- [ ] **Incremental dirty-checking in native `mwc.oex`/`mwa.oex` (and `ittyc` / optional `.cq` `# @input`/`# @output`):** Check `min(out.mtime_seq) > max(in.mtime_seq)` over `@import`/`@incbin`/`@output` (opening `.core.mw` lazily in `mwc`), add `-f` force flag, evaluate `.cq` `# @input`/`# @output` checking in DOS `launch.mw`, update `o32/midway/helpfiles/midway-oasis32.txt`, and add `DosSim` tests.
+- [ ] **Implement `OAFS_WRITE_SEQ` (`o32/lib/oafs.mw`, `host/tools/oasis_cli/mkdos.py`, `host/tools/dos_sim.py`, `o32/helpfiles/oafs-*.txt`):** Add superblock `write_seq` with lease batching, directory-entry `write_seq` stamping, `write_seq = 0` for read-only install volumes, programmatic stat exposure, and unit/SD tests.
+- [ ] **Incremental dirty-checking in native `mwc.oex`/`mwa.oex` (and `ittyc` / optional `.cq` `# @input`/`# @output`):** Check `min(out.write_seq) > max(in.write_seq)` over `@import`/`@incbin`/`@output` (opening `.core.mw` lazily in `mwc`), add `-f` force flag, evaluate `.cq` `# @input`/`# @output` checking in DOS `launch.mw`, update `o32/midway/helpfiles/midway-oasis32.txt`, and add `DosSim` tests.
 - [ ] **Simple extension-based build launcher (`b`):** Accepts one or more buildable files, looks up extension-to-tool mappings in `/lib/build_tools` then `/dos/lib/build_tools` (e.g. `.mw: mwc`, `.ity: ittyc`), and queues the matching build command(s) via `/tmp/cmdqueue`, plus `o32/helpfiles/b.txt`.
 
 ---
