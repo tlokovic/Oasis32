@@ -1,0 +1,19 @@
+# Enforce LF line endings across the repository so Windows checkouts never
+# inject stray CR ('\r') bytes into Oasis32 files or create mixed-EOL diffs.
+* text=auto eol=lf
+
+# Windows batch scripts prefer CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Explicit binary formats (never touch line endings)
+*.bin   binary
+*.dll   binary
+*.gfp   binary
+*.imod  binary
+*.obt   binary
+*.oex   binary
+*.ofont binary
+*.opack binary
+*.png   binary
+*.uf2   binary
