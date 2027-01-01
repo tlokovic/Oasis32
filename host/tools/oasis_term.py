@@ -22,18 +22,16 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from typing import Callable
 
-from cmake_targets import (
+from oasis_targets import (
     BuildRunner,
-    CmakeRepo,
-    CmakeTarget,
-    CmakeTargetWatcher,
-    build_clean_command,
-    build_configure_command,
-    build_target_command,
-    discover_repos,
-    ensure_file_api_query,
+    OasisTarget,
+    build_target_steps,
+    clean_workspaces,
+    discover_targets,
+    find_oasis_root,
 )
 from oaxf_core import (
     BYTE_TIMEOUT_S,
@@ -64,7 +62,6 @@ from oaxf_detect import (
 
 MAX_SCROLLBACK_LINES = 5000
 GUI_POLL_INTERVAL_MS = 25  # 40 Hz
-CMAKE_POLL_INTERVAL_MS = 2000  # passive File API stat() poll
 DEFAULT_BUILD_PANEL_WIDTH = 290
 RECONNECT_INTERVAL_S = 1.0
 SERIAL_READ_TIMEOUT_S = 0.02
@@ -1154,7 +1151,7 @@ class OasisTermApp:
         baud: int,
         dnd_files_token: str | None = None,
         proxy_port: int = DEFAULT_PROXY_PORT,
-        repos: list[CmakeRepo] | None = None,
+        repo_root: Path | None = None,
     ) -> None:
         import tkinter as tk
         from tkinter import filedialog, ttk
@@ -1172,10 +1169,10 @@ class OasisTermApp:
         self._stats = TermStats(baud=baud)
         self._proxy: OasisProxyServer | None = None
 
-        self._repos: list[CmakeRepo] = discover_repos() if repos is None else list(repos)
-        self._cmake_watcher = CmakeTargetWatcher(self._repos)
-        self._build_panel_visible: bool = bool(self._repos)
-        self._tree_item_targets: dict[str, tuple[CmakeTarget, bool]] = {}
+        self._repo_root: Path | None = find_oasis_root() if repo_root is None else repo_root
+        self._targets_by_key: dict[str, OasisTarget] = {}
+        self._build_panel_visible: bool = self._repo_root is not None
+        self._tree_item_targets: dict[str, tuple[OasisTarget, bool]] = {}
         self._pending_send_output: str | None = None
         self._send_group_open: bool = True
         self._all_group_open: bool = True
@@ -1194,7 +1191,7 @@ class OasisTermApp:
         self._build_context_menu()
         self._bind_events()
         self._setup_dnd()
-        self._poll_cmake_targets(force=True)
+        self._refresh_targets(announce=False)
 
         self._worker = SerialWorker(explicit_port, baud, self._events)
         self._worker.start()
@@ -1220,7 +1217,6 @@ class OasisTermApp:
 
         self._root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._root.after(GUI_POLL_INTERVAL_MS, self._poll_events)
-        self._root.after(CMAKE_POLL_INTERVAL_MS, self._cmake_poll_tick)
 
     def _build_widgets(self) -> None:
         tk = self._tk
@@ -1237,7 +1233,7 @@ class OasisTermApp:
         )
         self._paned.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
-        # Left panel: CMake Build Targets
+        # Left panel: Oasis32 Build Targets
         self._build_panel = tk.Frame(
             self._paned,
             bg=self.BG_PANEL,
@@ -1277,7 +1273,7 @@ class OasisTermApp:
         self._btn_clean = tk.Button(
             panel_hdr,
             text="Clean",
-            command=self._clean_repos,
+            command=self._clean_workspaces,
             bg=self.BG_BTN,
             fg=self.FG_PANEL,
             activebackground=self.BG_BTN_ACTIVE,
@@ -1288,14 +1284,14 @@ class OasisTermApp:
             padx=6,
             pady=1,
             bd=0,
-            state=tk.NORMAL if self._repos else tk.DISABLED,
+            state=tk.NORMAL if self._repo_root is not None else tk.DISABLED,
         )
         self._btn_clean.pack(side=tk.RIGHT, padx=(4, 0))
 
-        self._btn_configure = tk.Button(
+        self._btn_refresh = tk.Button(
             panel_hdr,
-            text="Configure",
-            command=self._configure_repos,
+            text="Refresh Targets",
+            command=self._refresh_targets,
             bg=self.BG_BTN,
             fg=self.FG_PANEL,
             activebackground=self.BG_BTN_ACTIVE,
@@ -1306,9 +1302,9 @@ class OasisTermApp:
             padx=6,
             pady=1,
             bd=0,
-            state=tk.NORMAL if self._repos else tk.DISABLED,
+            state=tk.NORMAL if self._repo_root is not None else tk.DISABLED,
         )
-        self._btn_configure.pack(side=tk.RIGHT)
+        self._btn_refresh.pack(side=tk.RIGHT)
 
         tk.Frame(self._build_panel, bg=self.BORDER_STATUS, height=1).pack(
             side=tk.TOP, fill=tk.X
@@ -1535,19 +1531,29 @@ class OasisTermApp:
                 stretch="never",
             )
             self._build_panel_visible = True
-            self._poll_cmake_targets(force=False)
+            self._refresh_targets(announce=False)
         self._root.after_idle(self._text.focus_set)
 
-    def _cmake_poll_tick(self) -> None:
-        self._poll_cmake_targets(force=False)
-        self._root.after(CMAKE_POLL_INTERVAL_MS, self._cmake_poll_tick)
+    def _refresh_targets(self, *, announce: bool = True) -> None:
+        if announce:
+            self._root.after_idle(self._text.focus_set)
+        if self._repo_root is None:
+            self._targets_by_key.clear()
+            self._populate_target_tree([])
+            return
+        try:
+            targets = discover_targets(self._repo_root, include_cq=True)
+        except (OSError, RuntimeError) as exc:
+            self._events.put(("build_out", (f"[build: target discovery failed: {exc}]", True)))
+            return
+        self._targets_by_key = {t.key: t for t in targets}
+        self._populate_target_tree(targets)
+        if announce:
+            self._events.put(
+                ("build_out", (f"[build: discovered {len(targets)} targets]", False))
+            )
 
-    def _poll_cmake_targets(self, *, force: bool = False) -> None:
-        changed, targets = self._cmake_watcher.poll(force=force)
-        if changed:
-            self._populate_target_tree(targets)
-
-    def _populate_target_tree(self, targets: list[CmakeTarget]) -> None:
+    def _populate_target_tree(self, targets: list[OasisTarget]) -> None:
         tk = self._tk
         # Preserve group open/closed state across refreshes.
         existing_roots = self._target_tree.get_children("")
@@ -1579,8 +1585,8 @@ class OasisTermApp:
         else:
             placeholder = (
                 "(no sendable targets)"
-                if self._repos
-                else "(no CMake repos detected)"
+                if self._repo_root is not None
+                else "(no Oasis32 workspace detected)"
             )
             self._target_tree.insert(
                 send_root, tk.END, text=placeholder, tags=("placeholder",)
@@ -1604,9 +1610,9 @@ class OasisTermApp:
                 self._tree_item_targets[iid] = (target, False)
         else:
             placeholder = (
-                "(not configured — click Configure)"
-                if self._repos
-                else "(no CMake repos detected)"
+                "(no targets found — click Refresh Targets)"
+                if self._repo_root is not None
+                else "(no Oasis32 workspace detected)"
             )
             self._target_tree.insert(
                 all_root, tk.END, text=placeholder, tags=("placeholder",)
@@ -1619,8 +1625,8 @@ class OasisTermApp:
 
     def _set_build_buttons_running(self, running: bool) -> None:
         tk = self._tk
-        idle_state = tk.DISABLED if (running or not self._repos) else tk.NORMAL
-        self._btn_configure.configure(state=idle_state)
+        idle_state = tk.DISABLED if (running or self._repo_root is None) else tk.NORMAL
+        self._btn_refresh.configure(state=idle_state)
         self._btn_clean.configure(state=idle_state)
         self._btn_cancel_build.configure(state=tk.NORMAL if running else tk.DISABLED)
 
@@ -1640,83 +1646,44 @@ class OasisTermApp:
 
     def _run_target_build(
         self,
-        target: CmakeTarget,
+        target: OasisTarget,
         *,
         send_after_build: bool = False,
     ) -> None:
         if self._build_runner.is_running():
-            self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
+            self._events.put(("notice", "[oasis_term: a build is already running]"))
+            return
+        if self._repo_root is None:
             return
 
-        argv, err = build_target_command(target)
-        if err is not None or argv is None:
-            self._events.put(("build_out", (f"[cmake: {err}]", True)))
-            return
-
-        label = f"[{target.repo.name}] {target.name}"
+        steps = build_target_steps(self._repo_root, target, self._targets_by_key)
         if self._build_runner.start(
-            [(label, argv, target.repo.source_dir)],
+            steps,
             env_overrides=self._build_env_overrides(),
         ):
             self._pending_send_output = target.send_output if send_after_build else None
             self._set_build_buttons_running(True)
 
-    def _configure_repos(self) -> None:
+    def _clean_workspaces(self) -> None:
         self._root.after_idle(self._text.focus_set)
         if self._build_runner.is_running():
-            self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
+            self._events.put(("notice", "[oasis_term: a build is already running]"))
             return
-        if not self._repos:
-            self._events.put(("notice", "[oasis_term: no CMake repositories detected]"))
-            return
-
-        steps: list[tuple[str, list[str], str]] = []
-        for repo in self._repos:
-            try:
-                ensure_file_api_query(repo.build_dir)
-            except OSError as exc:
-                self._events.put(
-                    (
-                        "build_out",
-                        (f"[cmake: failed to write File API query for {repo.name}: {exc}]", True),
-                    )
-                )
-                return
-            argv, err = build_configure_command(repo)
-            if err is not None or argv is None:
-                self._events.put(("build_out", (f"[cmake: {repo.name}: {err}]", True)))
-                return
-            steps.append((f"configure {repo.name}", argv, repo.source_dir))
-
-        if self._build_runner.start(steps, env_overrides=self._build_env_overrides()):
-            self._set_build_buttons_running(True)
-
-    def _clean_repos(self) -> None:
-        self._root.after_idle(self._text.focus_set)
-        if self._build_runner.is_running():
-            self._events.put(("notice", "[oasis_term: a CMake operation is already running]"))
-            return
-        if not self._repos:
-            self._events.put(("notice", "[oasis_term: no CMake repositories detected]"))
+        if self._repo_root is None:
+            self._events.put(("notice", "[oasis_term: no Oasis32 workspace detected]"))
             return
 
-        steps: list[tuple[str, list[str], str]] = []
-        skipped: list[str] = []
-        for repo in self._repos:
-            argv, err = build_clean_command(repo)
-            if err is not None or argv is None:
-                skipped.append(f"{repo.name}: {err}")
-                continue
-            steps.append((f"clean {repo.name}", argv, repo.source_dir))
-
-        for msg in skipped:
-            self._events.put(("build_out", (f"[cmake: skipping clean — {msg}]", False)))
-
-        if not steps:
+        try:
+            removed = clean_workspaces(self._repo_root)
+        except OSError as exc:
+            self._events.put(("build_out", (f"[build: clean failed: {exc}]", True)))
             return
 
-        if self._build_runner.start(steps, env_overrides=self._build_env_overrides()):
-            self._set_build_buttons_running(True)
+        if not removed:
+            self._events.put(("build_out", ("[build: already clean]", False)))
+        else:
+            rels = ", ".join(p.relative_to(self._repo_root).as_posix() for p in removed)
+            self._events.put(("build_out", (f"[build: cleaned {rels}]", False)))
 
     def _cancel_build(self) -> None:
         self._build_runner.cancel()
@@ -1726,7 +1693,6 @@ class OasisTermApp:
         pending_send = self._pending_send_output
         self._pending_send_output = None
         self._set_build_buttons_running(False)
-        self._poll_cmake_targets(force=False)
         if pending_send and ok and not cancelled:
             if not os.path.isfile(pending_send):
                 self._events.put(

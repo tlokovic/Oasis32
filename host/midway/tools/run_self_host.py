@@ -47,6 +47,10 @@ for _p in (str(MIDWAY_PY), str(TOOLS_DIR)):
         sys.path.insert(0, _p)
 
 from dos_sim import DosSim, VirtualOafsDisk  # noqa: E402
+from oasis_targets import (  # noqa: E402
+    OasisTarget as Target,
+    discover_targets as _shared_discover_targets,
+)
 from rv32_sim import SimTrap  # noqa: E402
 
 MWC_OEX = O32_ROOT / "build" / "midway" / "mwc" / "mwc.oex"
@@ -56,25 +60,9 @@ ERRORS_TXT = O32_ROOT / "midway" / "errors.txt"
 
 TEXT_EXTS = frozenset({".mw", ".txt", ".script", ".cq", ".mwtest", ".ittytest", ".manifest"})
 
-_RE_OUTPUT = re.compile(r'^\s*@output\s+"([^"]+)"', re.MULTILINE)
-_RE_IMPORT = re.compile(r'@import\s+"([^"]+)"')
-_RE_INCBIN = re.compile(r'^\s*@incbin\s+"([^"]+)"', re.MULTILINE)
-
 IMOD_MAGIC = 0x444F4D49  # "IMOD" little-endian
 OA32_MAGIC = 0x3233414F  # "OA32" little-endian
 OAEX_MAGIC = 0x5845414F  # "OAEX" little-endian
-
-
-@dataclass(frozen=True)
-class Target:
-    workspace: str          # "o32" or "ws"
-    entry_rel: str          # e.g. "dos/tools/ed/main.mw"
-    out_rel: str            # relative to <workspace>/build/, e.g. "dos/tools/ed/ed.oex"
-    precursors: tuple[str, ...]  # precursor target keys ("<ws>/<out_rel>")
-
-    @property
-    def key(self) -> str:
-        return f"{self.workspace}/{self.out_rel}"
 
 
 @dataclass(frozen=True)
@@ -93,97 +81,9 @@ class BuildResult:
     out_bytes: bytes | None = None
 
 
-def _resolve_build_rel(entry_rel: str, raw_path: str) -> str | None:
-    """Resolve a `%`-anchored Midway path relative to `entry_rel`'s directory."""
-    if raw_path.startswith("%/"):
-        sub = raw_path[2:]
-    elif raw_path == "%":
-        sub = ""
-    else:
-        return None
-    entry_dir = posixpath.dirname(entry_rel)
-    joined = posixpath.join(entry_dir, sub) if entry_dir else sub
-    norm = posixpath.normpath(joined)
-    if norm.startswith("..") or norm.startswith("/"):
-        return None
-    return norm
-
-
-def _resolve_source_rel(entry_rel: str, raw_path: str) -> str | None:
-    """Resolve an in-workspace `@import` path (`./`, `../`, `^/`)."""
-    if raw_path.startswith("^/"):
-        norm = posixpath.normpath(raw_path[2:])
-        return None if norm.startswith("..") else norm
-    if raw_path.startswith(("./", "../")):
-        entry_dir = posixpath.dirname(entry_rel)
-        joined = posixpath.join(entry_dir, raw_path) if entry_dir else raw_path
-        norm = posixpath.normpath(joined)
-        return None if norm.startswith("..") else norm
-    # Bare import (e.g. "bios/bios.mw") -> /dos/lib/ (outside ws source tree)
-    return None
-
-
-def _collect_build_incbins(ws_root: Path, entry_rel: str) -> set[str]:
-    """DFS workspace `@import`s from `entry_rel` and collect `%`-anchored `@incbin`s."""
-    visited: set[str] = set()
-    stack: list[str] = [entry_rel]
-    build_incbins: set[str] = set()
-    while stack:
-        rel = stack.pop()
-        if rel in visited:
-            continue
-        visited.add(rel)
-        p = ws_root / rel
-        if not p.is_file():
-            continue
-        txt = p.read_text(encoding="utf-8", errors="replace")
-        for raw_ib in _RE_INCBIN.findall(txt):
-            ib_rel = _resolve_build_rel(rel, raw_ib)
-            if ib_rel is not None:
-                build_incbins.add(ib_rel)
-        for raw_imp in _RE_IMPORT.findall(txt):
-            imp_rel = _resolve_source_rel(rel, raw_imp)
-            if imp_rel is not None and imp_rel not in visited:
-                stack.append(imp_rel)
-    return build_incbins
-
-
 def discover_targets() -> list[Target]:
     """Auto-discover every `@output` `.mw` target under `o32/` and `ws/`."""
-    raw_targets: list[tuple[str, str, str]] = []
-    out_index: dict[tuple[str, str], str] = {}
-
-    for ws_name, ws_root in (("o32", O32_ROOT), ("ws", WS_ROOT)):
-        if not ws_root.is_dir():
-            continue
-        for p in sorted(ws_root.rglob("*.mw")):
-            rel_parts = p.relative_to(ws_root).parts
-            if "build" in rel_parts:
-                continue
-            txt = p.read_text(encoding="utf-8", errors="replace")
-            outs = _RE_OUTPUT.findall(txt)
-            if not outs:
-                continue
-            entry_rel = p.relative_to(ws_root).as_posix()
-            out_rel = _resolve_build_rel(entry_rel, outs[0])
-            if out_rel is None:
-                raise RuntimeError(f"Unsupported @output path {outs[0]!r} in {ws_name}/{entry_rel}")
-            raw_targets.append((ws_name, entry_rel, out_rel))
-            out_index[(ws_name, out_rel)] = f"{ws_name}/{out_rel}"
-
-    targets: list[Target] = []
-    for ws_name, entry_rel, out_rel in raw_targets:
-        ws_root = O32_ROOT if ws_name == "o32" else WS_ROOT
-        incbins = _collect_build_incbins(ws_root, entry_rel)
-        precursors = tuple(
-            sorted(
-                out_index[(ws_name, ib)]
-                for ib in incbins
-                if (ws_name, ib) in out_index and out_index[(ws_name, ib)] != f"{ws_name}/{out_rel}"
-            )
-        )
-        targets.append(Target(ws_name, entry_rel, out_rel, precursors))
-    return targets
+    return _shared_discover_targets(REPO_ROOT, include_cq=False)
 
 
 def _topo_waves(targets: list[Target]) -> list[list[Target]]:
