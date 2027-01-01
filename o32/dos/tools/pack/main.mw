@@ -5,12 +5,13 @@
 // Coexists with `pack.S`. Strictly uses public BIOS + DOS + library ABIs.
 //
 // Usage:
-//   pack [-r] [-x] <dir> <archive.opack>
+//   pack [-r] [-x] [-e <pattern> ...] <dir> <archive.opack>
 //
 //   -r  Set `PACK_FLAG_UNPACK_AT_ROOT` hint (default unpack target "/").
 //   -x  Prepend `/dos/bin/unpack` to emit a self-extracting executable.
+//   -e  Exclude files/directories matching glob <pattern> (repeatable).
 //
-// Reference: docs/helpfiles/pack.txt, docs/helpfiles/pack-format.txt
+// Reference: o32/helpfiles/pack.txt, o32/helpfiles/pack-format.txt
 // ============================================================================
 
 bios       @import "^/lib/bios/bios.mw"
@@ -25,6 +26,7 @@ glob_match @import "^/lib/glob/glob_match.mw"
 du         @import "^/lib/dos/dos_util.mw"
 
 @const PACK_MAX_DEPTH = 16
+@const PACK_MAX_EXCL = 16
 
 app_bss @at ? @align 4 {
   @static disk:        oafs::OafsDisk
@@ -48,9 +50,78 @@ app_bss @at ? @align 4 {
   @static entry_count: u32
   @static flags:       u32
   @static is_sfx:      u32
+  @static excl_pats:   [*u8; PACK_MAX_EXCL]
+  @static excl_count:  u32
+  @static excl_buf:    [u8; 512]
+  @static excl_used:   u32
 }
 
 main @at ? @align 4 {
+  // Returns 1 if `name` or `rel` matches any `-e` exclude pattern.
+  @fn _is_excluded(name: *u8, rel: *u8) -> u32 {
+    let i: u32 = 0;
+    while i < app_bss::excl_count {
+      let pat: *u8 = app_bss::excl_pats[i];
+      if glob_match::glob_match(pat, name) != 0 ||
+         glob_match::glob_match(pat, rel) != 0 {
+        return 1;
+      }
+      i += 1;
+    }
+    return 0;
+  }
+
+  // Returns 1 if `out_abs` (strictly inside `src_abs`) has any path prefix
+  // matched by `-e` exclude patterns.
+  @fn _is_out_excluded(src_abs: *u8, out_abs: *u8) -> u32 {
+    if app_bss::excl_count == 0 {
+      return 0;
+    }
+    let src_len: u32 = str::str_len(src_abs);
+    let rel_off: u32 = src_len + 1;
+    if src_len == 1 && src_abs[0] == '/' {
+      rel_off = 1;
+    }
+    let rel: *u8 = out_abs + rel_off;
+    if rel[0] == 0 {
+      return 0;
+    }
+
+    let sub_rel: [u8; path::PATH_BUF_SIZE];
+    let comp: [u8; oafs::OAFS_NAME_BUF_SIZE];
+    let pos: u32 = 0;
+    let sr_len: u32 = 0;
+    loop {
+      if rel[pos] == 0 {
+        return 0;
+      }
+      let clen: u32 = 0;
+      while rel[pos] != 0 && rel[pos] != '/' {
+        if clen + 1 < oafs::OAFS_NAME_BUF_SIZE {
+          comp[clen] = rel[pos];
+          clen += 1;
+        }
+        if sr_len + 1 < path::PATH_BUF_SIZE {
+          sub_rel[sr_len] = rel[pos];
+          sr_len += 1;
+        }
+        pos += 1;
+      }
+      comp[clen] = 0;
+      sub_rel[sr_len] = 0;
+      if _is_excluded(&comp[0], &sub_rel[0]) != 0 {
+        return 1;
+      }
+      if rel[pos] == '/' {
+        if sr_len + 1 < path::PATH_BUF_SIZE {
+          sub_rel[sr_len] = '/';
+          sr_len += 1;
+        }
+        pos += 1;
+      }
+    }
+  }
+
   // Writes `len` bytes to `app_bss::out_file`, updating `payload_crc` and
   // `stored_size`.
   @fn _pack_emit_bytes(buf: *u8, len: u32) -> i32 {
@@ -107,6 +178,11 @@ main @at ? @align 4 {
       }
       for let i: u32 = 0; i < name_len; i += 1 {
         app_bss::rel_buf[dst_idx + i] = app_bss::name_buf[i];
+      }
+      app_bss::rel_buf[new_rel_len] = 0;
+
+      if _is_excluded(&app_bss::name_buf[0], &app_bss::rel_buf[0]) != 0 {
+        continue;
       }
 
       if pack::pack_validate_rel_path(&app_bss::rel_buf[0], new_rel_len) != 0 {
@@ -204,7 +280,7 @@ main @at ? @align 4 {
       bss_p = bss_p + 1;
     }
 
-    // 1. Parse leading options (-r, -x)
+    // 1. Parse leading options (-r, -x, -e <pattern>)
     let arg_idx: u32 = 1;
     while arg_idx < argc {
       let arg: *u8 = argv[arg_idx];
@@ -217,14 +293,47 @@ main @at ? @align 4 {
       } else if str::str_eq(arg, "-x") != 0 {
         app_bss::is_sfx = 1;
         arg_idx += 1;
+      } else if str::str_eq(arg, "-e") != 0 {
+        if arg_idx + 1 >= argc {
+          dos::console_puts("Usage: pack [-r] [-x] [-e <pattern> ...] <dir> <archive.opack>\n");
+          return 1;
+        }
+        let raw_pat: *u8 = argv[arg_idx + 1];
+        // Strip leading and trailing '/' to match host `oasis32_pack.py`
+        let start: u32 = 0;
+        while raw_pat[start] == '/' {
+          start += 1;
+        }
+        let end: u32 = str::str_len(raw_pat);
+        while end > start && raw_pat[end - 1] == '/' {
+          end -= 1;
+        }
+        let plen: u32 = end - start;
+        if plen > 0 {
+          if app_bss::excl_count >= PACK_MAX_EXCL || app_bss::excl_used + plen + 1 > 512 {
+            dos::console_puts("Error: Too many -e exclude patterns.\n");
+            return 1;
+          }
+          let dst_off: u32 = app_bss::excl_used;
+          let pi: u32 = 0;
+          while pi < plen {
+            app_bss::excl_buf[dst_off + pi] = raw_pat[start + pi];
+            pi += 1;
+          }
+          app_bss::excl_buf[dst_off + plen] = 0;
+          app_bss::excl_pats[app_bss::excl_count] = &app_bss::excl_buf[dst_off];
+          app_bss::excl_count += 1;
+          app_bss::excl_used = dst_off + plen + 1;
+        }
+        arg_idx += 2;
       } else {
-        dos::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
+        dos::console_puts("Usage: pack [-r] [-x] [-e <pattern> ...] <dir> <archive.opack>\n");
         return 1;
       }
     }
 
     if argc - arg_idx != 2 {
-      dos::console_puts("Usage: pack [-r] [-x] <dir> <archive.opack>\n");
+      dos::console_puts("Usage: pack [-r] [-x] [-e <pattern> ...] <dir> <archive.opack>\n");
       return 1;
     }
     let src_arg: *u8 = argv[arg_idx];
@@ -254,10 +363,13 @@ main @at ? @align 4 {
       return 1;
     }
 
-    // Reject <archive> inside <dir>'s tree (also rejects packing "/")
+    // Reject <archive> inside <dir>'s tree unless excluded by `-e`
     if du::dos_util_path_is_same_or_ancestor(&app_bss::src_abs[0], &app_bss::out_abs[0]) != 0 {
-      dos::console_puts("Error: Archive cannot be inside source directory.\n");
-      return 1;
+      if str::str_eq(&app_bss::src_abs[0], &app_bss::out_abs[0]) != 0 ||
+         _is_out_excluded(&app_bss::src_abs[0], &app_bss::out_abs[0]) == 0 {
+        dos::console_puts("Error: Archive cannot be inside source directory.\n");
+        return 1;
+      }
     }
 
     // Verify <dir> exists and is a directory

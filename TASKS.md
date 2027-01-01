@@ -67,7 +67,7 @@ Simple, low-ceremony incremental builds for both host and Oasis32 without a sepa
 - [x] **Implement native `mkdos` (`o32/dos/tools/mkdos/`):**
   - Two-pass streaming DOS bundler (`mkdos_core.mw` + `mkdos_core_test.mw` + `main.mw` -> `/dos/bin/mkdos.oex`) matching `host/tools/oasis_cli/mkdos.py` byte-for-byte within the 392 KB TPA so `o32/dos/build.cq` runs identically on host and Oasis32.
   - Wire into `o32/dos/tools/build.cq`, `o32/dos/dos.manifest`, `o32/dos/unit_tests.mw`, `host/tools/run_mw_tests.py`, `DosSim` parity test, and `o32/helpfiles/mkdos.txt` + `commands.txt`.
-- [ ] **Add `-e <pattern>` exclude flag to native `pack` (`o32/dos/tools/pack/main.mw`, `o32/helpfiles/pack.txt`):** Match `host/tools/oasis32_pack.py -e` (including allowing output inside source tree when excluded) so `o32/pack_src.cq` and `ws/pack_src.cq` run identically on Oasis32.
+- [x] **Add `-e <pattern>` exclude flag to native `pack` (`o32/dos/tools/pack/main.mw`, `o32/helpfiles/pack.txt`):** Match `host/tools/oasis32_pack.py -e` (including allowing output inside source tree when excluded) so `o32/pack_src.cq` and `ws/pack_src.cq` run identically on Oasis32.
 - [ ] **Decouple `oasis_term.py` from CMake:**
   - Extract shared target discovery (`host/tools/oasis_targets.py`, shared with `run_self_host.py`) that scans `.mw` files for `@output` (with `%`-`@incbin` precursors) and `.cq` files for leading `# @output "<path>"` headers.
   - Update `host/tools/oasis_term.py`: run discovery on startup, replace **Configure** with **Refresh Targets**, make **Clean** delete `o32/build/` and `ws/build/` directly in Python, and run `mwc.py` / `run_cq.py` directly for **Build** / **Build & Send**.

@@ -3,15 +3,18 @@ pack ("pack directory archive", DOS installed tool)
 
 USAGE
 -----
-  pack [-r] [-x] <dir> <archive.opack>
+  pack [-r] [-x] [-e <pattern> ...] <dir> <archive.opack>
 
 OPTIONS
 -------
-  -r    Set the unpack_at_root hint flag in the archive header so `unpack`
-        defaults to extracting into "/" when no destination directory is
-        given. Always overridable at unpack time.
-  -x    Prepend /dos/bin/unpack to emit a standalone self-extracting DOS
-        executable in one step.
+  -r            Set the unpack_at_root hint flag in the archive header so
+                `unpack` defaults to extracting into "/" when no destination
+                directory is given. Always overridable at unpack time.
+  -x            Prepend /dos/bin/unpack to emit a standalone self-extracting
+                DOS executable in one step.
+  -e <pattern>  Exclude files or directories whose name or relative path
+                matches glob <pattern> (`*` wildcard, repeatable, up to 16).
+                Excluded directories are not descended into.
 
 DESCRIPTION
 -----------
@@ -27,9 +30,9 @@ CONSTRAINTS
 -----------
 - <dir> must be an existing directory (relative forms like "." and ".." are
   permitted).
-- <archive.opack> must not resolve anywhere inside <dir>'s tree (for example,
-  `pack . foo.opack` is an error). As a consequence, "/" (or "." when PWD is
-  "/") cannot be packed directly.
+- <archive.opack> must not resolve anywhere inside <dir>'s tree unless
+  matched by an `-e` exclude pattern (for example, `pack -e build ^
+  %/o32_src.opack` is allowed, whereas `pack . foo.opack` is an error).
 - Packing an empty directory is allowed and produces a valid 32-byte archive.
 
 SEE ALSO
