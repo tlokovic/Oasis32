@@ -40,23 +40,29 @@ Final 3 native Oasis32 tools needed for 100% end-to-end self-hosting (rebuilding
 
 ---
 
-## INCREMENTAL_BUILDS: `OAFS_WRITE_SEQ`, Incremental Compilers & `b` Launcher
+## INCREMENTAL_BUILDS: Host-First Incremental Builds, CMake/Ninja Retirement & `OAFS_WRITE_SEQ`
 
-Simple, low-ceremony incremental builds for Oasis32 without a separate build-graph DSL: `.cq` scripts express precursor order, OAFS stamps every file write with a monotonic sequence number, compilers skip up-to-date outputs by default (with `-f` or deleting `build/` to force clean rebuilds), and `b` provides a convenient single-command launcher.
+Simple, low-ceremony incremental builds for both host and Oasis32 without a separate build-graph DSL: `.cq` scripts express precursor order, compilers skip up-to-date outputs by default (`-f` or deleting `build/` forces a clean rebuild), and `b` provides a convenient single-command launcher. Prove the model on host first (using OS `mtime`) to retire CMake/Ninja, then bring the exact same model to Oasis32 via `OAFS_WRITE_SEQ`.
 
 ### Design
-- **Monotonic write-sequencing in OAFS (`OAFS_WRITE_SEQ`):**
-  - Store a `uint32_t write_seq` in the superblock's reserved area (`0x3C`) and stamp each 64-byte directory entry's `reserved` field (`0x0C`) with `uint32_t mtime_seq` on file creation/modification.
-  - **Lease batching:** On mount / first write, advance and flush `super.write_seq` by a batch (e.g., `+64`) and dispense sequence numbers from RAM until exhausted (64× fewer superblock writes, crash-safe across power loss).
-  - **User volume vs. install volume:** Because `format` and `reinstall` copy `/dos/*` onto the user volume, `/dos/lib/*` receives the user volume's `write_seq` when copied — so `reinstall` automatically invalidates stale builds importing `/dos/lib/*`. Stamp read-only LBA 128 install-volume entries with `mtime_seq = 0` as a safe fallback for any direct read-only fallback reads.
-  - **Programmatic API only:** Expose `mtime_seq` via `lib/oafs` stat/info APIs (`ls -l` does not need to display raw sequence numbers).
-- **In-compiler dirty-checking (`mwc`, `mwa`, `ittyc`, future Lagoon):**
-  - Because Midway's `@import`, `@incbin`, and `@output` are strictly static, `mwc` and `mwa` can check `all(exists(OUT))` and `min(out.mtime_seq) > max(in.mtime_seq)` (strict `>`, zero tie ambiguity) right after Pass P0a / C0 — skipping Pass P0b/P1, `.core.mw` writes (opened lazily before Pass P1), and `mwa` chaining when outputs are up to date.
-  - Accept `-f` to force a rebuild; otherwise `rm -r build` forces a clean build.
+- **Host-first validation (OS `mtime`):**
+  - `mwc.py` / `mwa.py` check `all(exists(OUT))` and `min(out.mtime) > max(in.mtime)` across entry + transitive `@import` + `@incbin` inputs (bypassed on `-f`/`--force`, `--emit-core`, `--emit-expanded`, `--map`, `--size`).
+  - **Self-describing `.cq` headers (`# @OUTPUT:` / optional `# @INPUT:`):** Leading `# @OUTPUT: <path>` comment lines in `.cq` scripts let `oasis_term.py` auto-discover non-Midway buildable artifacts (e.g., `bios.uf2`, `dos.obt`, `.opack` archives) alongside `.mw` `@output` files — eliminating any separate target registry. When a `.cq` script also declares `# @INPUT:` lines, the `.cq` runner (`run_cq.py` on host, and optionally Oasis32 DOS once `OAFS_WRITE_SEQ` lands) can treat `@INPUT`/`@OUTPUT` as authoritative and skip the entire `.cq` script when up to date — giving dirty-checking to arbitrary tools without needing a per-tool `--depfile` protocol.
+  - Host builds run `.cq` scripts (`o32/build.cq`, `ws/build.cq`) via `run_cq.py` + `host/tools/oasis_cli/` mirrors (`mkdos.py`, `bin_to_uf2.py`, `oasis32_pack.py`), retiring `CMakeLists.txt` and `host/cmake/` completely once `oasis_term.py` no longer depends on CMake and `audit_helpfiles.py` lives in `host/tools/test_*.py`.
+- **On-device parity (`OAFS_WRITE_SEQ`):**
+  - Store `uint32_t write_seq` in the OAFS superblock reserved area (`0x3C`) with RAM lease batching (e.g., `+64` per superblock flush, crash-safe) and stamp each 64-byte directory entry `reserved` field (`0x0C`) with `uint32_t mtime_seq` on create/write/truncate.
+  - Because `format` and `reinstall` copy `/dos/*` onto the user partition, `/dos/lib/*` receives the user partition's `write_seq` when copied (`reinstall` automatically invalidates stale builds); stamp read-only LBA 128 fallback entries with `mtime_seq = 0`.
+  - Native `mwc.oex`/`mwa.oex` check `min(out.mtime_seq) > max(in.mtime_seq)` after Pass P0a/C0 (opening `.core.mw` lazily before Pass P1) with `-f` to force rebuild.
 
-### Tasks
-- [ ] **Implement `OAFS_WRITE_SEQ` (`o32/lib/oafs.mw`, `host/tools/oasis_cli/mkdos.py`, `host/tools/dos_sim.py`, `o32/helpfiles/oafs-*.txt`):** Add superblock `write_seq` with lease batching, directory-entry `mtime_seq` stamping on create/write/truncate, `mtime_seq = 0` for read-only install volumes, programmatic stat exposure, and unit/SD tests.
-- [ ] **Incremental dirty-checking in `mwc`/`mwa` (and `ittyc`) with `-f`:** Check `min(out.mtime_seq) > max(in.mtime_seq)` over all `@import`/`@incbin`/`@output` files before emitting/chaining (opening `.core.mw` lazily in `mwc`), add `-f` force flag, update `o32/midway/helpfiles/midway-oasis32.txt`, and add `DosSim` tests.
+### Tasks (Host-First Sequence)
+- [ ] **Decouple `oasis_term.py` from CMake:**
+  - Extract shared target discovery (`host/tools/oasis_targets.py`, shared with `run_self_host.py`) that scans `.mw` files for `@output` (with `%`-`@incbin` precursors) and `.cq` files for leading `# @OUTPUT:` headers (plus minimal host-only pack entries if any live outside `o32/`/`ws/`).
+  - Update `host/tools/oasis_term.py`: run discovery on startup, replace **Configure** with **Refresh Targets**, make **Clean** delete `o32/build/`, `ws/build/`, and `build/*.opack` directly in Python, and run `mwc.py` / `run_cq.py` directly for **Build** / **Build & Send**.
+- [ ] **Default `mtime` dirty-checking in `mwc.py` & `mwa.py` (with `-f`):** Skip lowering/assembly when all `@output`s exist and are newer than all static inputs (`@import`/`@incbin`, optionally compiler `.py` sources); bypass on `-f`/`--force` or inspection flags.
+- [ ] **Replace CMake/Ninja with `.cq` scripts & host tooling:** Add/complete `o32/build.cq` and `ws/build.cq` (with `# @OUTPUT:` / optional `# @INPUT:` headers and host-side dirty-checking in `run_cq.py`), move `audit_helpfiles.py` into `host/tools/test_*.py` (`run_all_tests.py tools`), retire `CMakeLists.txt` and `host/cmake/`, and update `host/docs/Building.md`.
+- [ ] **Validate host incremental workflow:** Road-test full, incremental, clean, and `oasis_term.py` build-and-send workflows to confirm the model handles all cases cleanly before porting to Oasis32.
+- [ ] **Implement `OAFS_WRITE_SEQ` (`o32/lib/oafs.mw`, `host/tools/oasis_cli/mkdos.py`, `host/tools/dos_sim.py`, `o32/helpfiles/oafs-*.txt`):** Add superblock `write_seq` with lease batching, directory-entry `mtime_seq` stamping, `mtime_seq = 0` for read-only install volumes, programmatic stat exposure, and unit/SD tests.
+- [ ] **Incremental dirty-checking in native `mwc.oex`/`mwa.oex` (and `ittyc` / optional `.cq` `# @INPUT:`/`# @OUTPUT:`):** Check `min(out.mtime_seq) > max(in.mtime_seq)` over `@import`/`@incbin`/`@output` (opening `.core.mw` lazily in `mwc`), add `-f` force flag, evaluate `.cq` `# @INPUT:`/`# @OUTPUT:` checking in DOS `launch.mw`, update `o32/midway/helpfiles/midway-oasis32.txt`, and add `DosSim` tests.
 - [ ] **Simple extension-based build launcher (`b`):** Accepts one or more buildable files, looks up extension-to-tool mappings in `/lib/build_tools` then `/dos/lib/build_tools` (e.g. `.mw: mwc`, `.ity: ittyc`), and queues the matching build command(s) via `/tmp/cmdqueue`, plus `o32/helpfiles/b.txt`.
 
 ---
