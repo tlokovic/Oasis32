@@ -48,6 +48,11 @@ def build_steps(repo_root: Path, *, fast: bool) -> list[TestStep]:
             argv=(py, str(repo_root / "host" / "tools" / "run_cq.py"), "-q", str(repo_root / "o32" / "build.cq")),
         ),
         TestStep(
+            name="build-ws",
+            description="Incremental host build of ws/ artifacts (ws/build.cq)",
+            argv=(py, str(repo_root / "host" / "tools" / "run_cq.py"), "-q", str(repo_root / "ws" / "build.cq")),
+        ),
+        TestStep(
             name="tools",
             description="Host Python tool unit tests (host/tools/test_*.py)",
             argv=(py, "-m", "unittest", "discover", "-b", "-s", str(repo_root / "host" / "tools"), "-p", "test_*.py"),
@@ -155,6 +160,11 @@ def main(argv: list[str] | None = None) -> int:
         mwc_oex = repo_root / "o32" / "build" / "midway" / "mwc" / "mwc.oex"
         if needs_o32_bins and "build-o32" not in args.suites and not mwc_oex.is_file():
             selected.insert(0, by_name["build-o32"])
+        needs_ws_imods = any(s.name == "cq-unit-ws" for s in selected)
+        file_imod = repo_root / "ws" / "build" / "itty" / "bindings" / "file.imod"
+        if needs_ws_imods and "build-ws" not in args.suites and not file_imod.is_file():
+            insert_idx = 1 if (selected and selected[0].name == "build-o32") else 0
+            selected.insert(insert_idx, by_name["build-ws"])
     else:
         selected = all_steps
 
