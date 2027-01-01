@@ -232,6 +232,61 @@ class TestCqExecution(unittest.TestCase):
             # Host filesystem must remain untouched
             self.assertFalse((proj / "sandbox_only.txt").exists())
 
+    def test_host_cq_input_output_dirty_checking(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            proj = base / "proj"
+            proj.mkdir(parents=True)
+            (proj / "ROOT").write_text("", encoding="ascii")
+            src = proj / "in.txt"
+            src.write_text("v1", encoding="ascii")
+            cq = proj / "gen.cq"
+            cq.write_text(
+                '# @input "./in.txt"\n'
+                '# @output "%/out.txt"\n'
+                "mkdir -p %\n"
+                "cp ./in.txt %/out.txt\n"
+                "echo built\n",
+                encoding="cp437",
+            )
+            out_file = proj / "build" / "out.txt"
+
+            # 1. Clean run executes
+            out1 = io.StringIO()
+            err1 = io.StringIO()
+            r1 = run_cq.CqRunner(cwd=proj, quiet=True, stdout=out1, stderr=err1)
+            self.assertEqual(r1.run_file("gen.cq"), 0, msg=err1.getvalue())
+            self.assertEqual(out1.getvalue(), "built\n")
+            self.assertEqual(out_file.read_text(encoding="ascii"), "v1")
+
+            # Make output strictly newer than input and script
+            st = out_file.stat()
+            os.utime(out_file, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+
+            # 2. Up-to-date run skips
+            out2 = io.StringIO()
+            r2 = run_cq.CqRunner(cwd=proj, quiet=True, stdout=out2, stderr=io.StringIO())
+            self.assertEqual(r2.run_file("gen.cq"), 0)
+            self.assertEqual(out2.getvalue(), "")
+
+            # 3. `-f` forces execution even when up to date
+            out3 = io.StringIO()
+            r3 = run_cq.CqRunner(cwd=proj, quiet=True, force=True, stdout=out3, stderr=io.StringIO())
+            self.assertEqual(r3.run_file("gen.cq"), 0)
+            self.assertEqual(out3.getvalue(), "built\n")
+
+            # 4. Newer input invalidates and rebuilds
+            src.write_text("v2", encoding="ascii")
+            st2 = src.stat()
+            os.utime(src, ns=(st2.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
+            out4 = io.StringIO()
+            r4 = run_cq.CqRunner(cwd=proj, quiet=True, stdout=out4, stderr=io.StringIO())
+            self.assertEqual(r4.run_file("gen.cq"), 0)
+            self.assertEqual(out4.getvalue(), "built\n")
+            self.assertEqual(out_file.read_text(encoding="ascii"), "v2")
+
 
 if __name__ == "__main__":
     unittest.main()

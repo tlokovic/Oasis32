@@ -30,7 +30,7 @@ Oasis32 comes with a complete [on-system ASCII reference manual](o32/helpfiles/t
 * **`OasisFS` & `Oasis32 DOS`:** Custom hierarchical filesystem (`o32/lib/oafs.mw`) paired with a split-pane resident DOS shell (`o32/dos/`), file/disk utilities, fullscreen text editor (`ed`), live 8×8 font editor (`fontedit`), fullscreen serial terminal (`serialterm`), on-system ASCII manual (`help`), and an embedded install volume for non-destructive OS upgrades.
 * **Fullscreen Text Editor (`ed`):** Interactive 80×60 editor (`o32/dos/tools/ed`, [`help ed`](o32/helpfiles/ed.txt)), featuring selection, copy/cut/paste, text search, batched multiple undo/redo, command bar with history, and `--readonly` mode (which also powers `help`).
 * **Self-Hosting Midway Assembler & Compiler:** Flagless `RV32IMAC_Zifencei` assembler (`mwa`) and embedded function language (`mwc`) with both a Python host reference (`host/midway/python/`) and a bit-for-bit self-hosting native Oasis32 implementation (`o32/midway/`).
-* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`host/tools/oasis_term.py`](host/docs/OasisTerm.md)) with auto-reconnect, one-click CMake **Build & Send**, drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so standalone `host/tools/oaxf_send.py` invocations coexist seamlessly with an open terminal.
+* **Integrated Host Serial Workflow (`OAXF` v1):** Boot from serial or stream-flash SD cards, transfer files in either direction with `dl`/`ul`, and use the desktop CP437 serial console ([`host/tools/oasis_term.py`](host/docs/OasisTerm.md)) with auto-reconnect, one-click **Build & Send** (auto-discovered directly from `.mw` and `.cq` files), drag-and-drop send, auto-detected receive (Save As), and a localhost TCP proxy so standalone `host/tools/oaxf_send.py` invocations coexist seamlessly with an open terminal.
 * **Built-In Automated Testing:** On-device three-tier test suite ([`o32/test_suite`](o32/test_suite)) for hermetic RAM unit tests and safety-gated SD/`OasisFS`/DOS integration tests, dual-target `.cq` test scripts (`o32/test.cq`, `ws/test.cq`), plus host-side Python unit tests and RV32 simulator suites (`python3 host/tools/run_all_tests.py`).
 
 ## Video Capabilities
@@ -48,10 +48,9 @@ A second Hazard3 core acts as a dedicated video coprocessor driving a 640×480 @
 For components and details on the physical build, see [`host/docs/internal/Hardware.md`](host/docs/internal/Hardware.md).
 
 ### Host-Side Software
-All Oasis32 programs, libraries, DOS, and the BIOS are assembled by the in-repo **Midway** RISC-V assembler/compiler with zero external compiler or Pico SDK dependencies. You will need:
+All Oasis32 programs, libraries, DOS, and the BIOS are assembled by the in-repo **Midway** RISC-V assembler/compiler with zero external compiler, SDK, or build-system dependencies. You will need:
 
-* **Python 3** (3.10+, with stdlib `tkinter`; runs the Midway compiler `host/midway/python/mwc.py`, packaging/UF2 tools, test runners, and desktop serial console `host/tools/oasis_term.py`)
-* **CMake** (3.20+) and **Ninja** *(for incremental builds and IDE / `oasis_term.py` **Build & Send** discovery)*
+* **Python 3** (3.10+, with stdlib `tkinter`; runs the Midway compiler `host/midway/python/mwc.py`, `.cq` build runner `host/tools/run_cq.py`, packaging/UF2 tools, test runners, and desktop serial console `host/tools/oasis_term.py`)
 * **`pyserial`** (required for `host/tools/oasis_term.py` and `host/tools/oaxf_*.py`; install with `pip install pyserial`)
 * **`tkinterdnd2`** *(optional)* — enables drag-and-drop file sending in `host/tools/oasis_term.py` (install with `pip install tkinterdnd2`; right-click **Send file...** works without it)
 
@@ -68,23 +67,24 @@ Oasis32/
 │   ├── helpfiles/          # On-system 7-bit ASCII reference manual (`/dos/helpfiles/`)
 │   ├── lib/                # Reusable Midway libraries, BIOS/DOS ABIs & test harness (`/dos/lib/`)
 │   ├── midway/             # Native Oasis32 Midway (`mwa`, `mwc`, `mwtest`, specs & `.mwtest` suite)
-│   ├── test_suite/         # Unified on-device hardware & Tier-1 system test suites
-│   └── test.cq             # Runs system Tier-1 unit tests on host or Oasis32 DOS
+│   ├── hw_test/            # Unified bare-metal hardware & SD/OAFS test suite (`hw_test.obt`)
+│   ├── build.cq            # Builds all system images, DOS tools, tests, and `o32_src.opack`
+│   └── test.cq             # Runs system Tier-1 unit tests on host (`--emu`) or Oasis32 DOS
 ├── ws/                     # User workspace demo (packs directly to /ws; uses bare `/dos/lib` imports)
 │   ├── ROOT                # Workspace root tag
 │   ├── apps/               # Standalone DOS-hosted applications (`golfpaint/`)
 │   ├── boot_images/        # Standalone bootable demo images
 │   ├── itty/               # Itty scripting language (Oasis32 VM/compiler, bindings, docs & tests)
-│   └── test.cq             # Runs workspace Tier-1 unit tests on host or Oasis32 DOS
+│   ├── build.cq            # Builds all demo boot images, apps, Itty, and `ws_src.opack`
+│   └── test.cq             # Runs workspace Tier-1 unit tests on host (`--emu`) or Oasis32 DOS
 ├── host/                   # Host-only cross-tooling operating on `o32/` and `ws/`
 │   ├── assets/             # Host source media (e.g. `boot_menu_background.bmp`)
-│   ├── cmake/              # Unified CMake build definitions (`o32.cmake`, `ws.cmake`, helpers)
-│   ├── docs/               # Host guides (`Building.md`, `OasisTerm.md`), `internal/`, `future/`
+│   ├── bin/                # Optional 1-line Windows `.cmd` shims (`mwc`, `cq`, `oasis_term`, ...)
+│   ├── docs/               # Host guides (`Building.md`, `OasisTerm.md`, `Testing.md`), `internal/`, `future/`
 │   ├── itty/               # Itty Python reference interpreter & host Tier-1 test runner
 │   ├── midway/             # Midway Python reference compiler (`mwc.py`/`mwa.py`) & Layer-2 runners
-│   └── tools/              # Serial console (`oasis_term.py`), OAXF/OAFS/CLI tools, `DosSim` & tests
+│   └── tools/              # Serial console (`oasis_term.py`), `.cq` runner, OAXF/OAFS/CLI tools, `DosSim` & tests
 ├── images/                 # Documentation photos, screenshots, and hardware diagrams
-├── CMakeLists.txt          # Thin CMake entrypoint into `host/cmake/` (outputs to `o32/build/`, `ws/build/`)
 └── TASKS.md                # In-flight engineering tasks, bugs, and upcoming features
 ```
 
@@ -95,8 +95,8 @@ Oasis32/
     * **The RISC-V Instruction Set Manual, Volume I, Unprivileged Architecture:** [PDF](https://docs.riscv.org/reference/isa/_attachments/riscv-unprivileged.pdf) | [Web](https://docs.riscv.org/reference/isa/unpriv/unpriv-index.html)
     * **The RISC-V ELF psABI Specification (ILP32):** [PDF](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/releases/download/v1.0/riscv-abi.pdf) | [Web (Calling Convention)](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
 * **Host tooling & project roadmaps (Markdown)**
-  * [host/docs/Building.md](host/docs/Building.md) — Host-side cross-compiling, CMake/CLI workflows, DOS install-bundle packaging, and `host/tools/oaxf_*.py` serial transfer tools.
-  * [host/docs/OasisTerm.md](host/docs/OasisTerm.md) — Host desktop CP437 serial console (`host/tools/oasis_term.py`), drag-and-drop OAXF send, auto-receive, and CMake TCP proxy usage.
+  * [host/docs/Building.md](host/docs/Building.md) — Host-side cross-compiling, `.cq` / CLI build workflows, DOS install-bundle packaging, and `host/tools/oaxf_*.py` serial transfer tools.
+  * [host/docs/OasisTerm.md](host/docs/OasisTerm.md) — Host desktop CP437 serial console (`host/tools/oasis_term.py`), drag-and-drop OAXF send, auto-receive, and **Build & Send** / TCP proxy usage.
   * [TASKS.md](TASKS.md) — In-flight engineering tasks, bugs, and upcoming features.
   * [host/docs/future/](host/docs/future/) — Speculative/future design notes ([DigitalAudio.md](host/docs/future/DigitalAudio.md), [ImageFormats.md](host/docs/future/ImageFormats.md)).
 * **Internal documentation (for working on the hardware or BIOS)**
@@ -108,7 +108,7 @@ Oasis32/
 
 ## Disk Images & Demo Programs
 
-Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host with CMake or VSCode, then send the disk image to Oasis32 via USB serial (using the **Build & Send** panel in `host/tools/oasis_term.py` or `host/tools/oaxf_send.py`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
+Oasis32 comes with `Oasis32 DOS` and a collection of standalone disk images that demonstrate the system's features. You can build these on a modern host via `host/tools/run_cq.py`, `host/midway/python/mwc.py`, or the **Build & Send** panel in `host/tools/oasis_term.py`, then send the disk image to Oasis32 via USB serial (using `oasis_term.py` or `host/tools/oaxf_send.py`). In the Oasis32 BIOS, choose `Boot from serial` to boot directly to the sent image, or `Write disk from serial` to write it to an SD card.
 
 * **[o32/dos/](o32/dos/):** Oasis32 DOS — resident shell, `OasisFS` file manager, `dl`/`ul` OAXF serial file transfer, `ed` fullscreen text editor, `serialterm` serial terminal, `fontedit` 8×8 font editor, on-system `help` manual, and launcher for both DOS-hosted programs and standalone bootable disk images.
 * **[o32/test_suite/](o32/test_suite/):** Unified on-device test suite (Tier 1 hermetic RAM-only unit tests for `strings`, `path`, `glob`, `font`, `textbuf`, and `ed` UI/viewport libraries; Tier 2/3 disk, filesystem, and hardware integration tests).

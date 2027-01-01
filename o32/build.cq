@@ -1,0 +1,9 @@
+# Build all Oasis32 system images, tools, tests, and source archive
+./bios/build.cq
+./dos/build.cq
+mwc ./midway/mwtest/main.mw
+mwc ./bios/unit_tests.mw
+mwc ./lib/unit_tests.mw
+mwc ./dos/unit_tests.mw
+mwc ./hw_test/main.mw
+./pack_src.cq

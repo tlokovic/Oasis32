@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""Audit Oasis32 on-system ASCII helpfiles (`docs/helpfiles/*.txt`).
+"""Audit Oasis32 on-system ASCII helpfiles (`o32/helpfiles/*.txt`).
 
-Verifies all helpfile hygiene invariants before packaging into `/dos/helpfiles/`:
+Verifies all helpfile hygiene invariants (run automatically by `run_all_tests.py tools`):
   1. Pure 7-bit printable ASCII (plus LF/CR; no tabs or non-ASCII bytes).
   2. Line width <= 80 columns (for 80x60 text console and `page`).
   3. Filename length <= 47 bytes (`OAFS_NAME_MAX_LEN`) and lowercase topic stem.
   4. Zero dangling `` `help <topic>` `` cross-references.
   5. Full reachability from `toc.txt` (zero orphan helpfiles).
-
-Exits 0 on success (touching `--stamp` if provided) or 1 with diagnostics.
 """
 
 from __future__ import annotations
 
-import argparse
 import os
 import re
-import sys
+import unittest
 from collections import deque
+from pathlib import Path
 
 MAX_COLS = 80
 MAX_FILENAME_LEN = 47
 HELP_REF_RE = re.compile(r"`help ([a-z0-9_-]+)`")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def audit_helpfiles(help_dir: str, root_topic: str = "toc") -> list[str]:
+def audit_helpfiles(help_dir: str | Path, root_topic: str = "toc") -> list[str]:
+    help_dir = str(help_dir)
     errors: list[str] = []
 
     if not os.path.isdir(help_dir):
@@ -50,12 +50,13 @@ def audit_helpfiles(help_dir: str, root_topic: str = "toc") -> list[str]:
                 f"{fname}: filename length {len(fname)} exceeds OAFS limit ({MAX_FILENAME_LEN})"
             )
         if topic != topic.lower():
-            errors.append(f"{fname}: topic stem must be lowercase for case-insensitive lookup")
+            errors.append(
+                f"{fname}: topic stem must be lowercase for case-insensitive lookup"
+            )
 
         with open(path, "rb") as f:
             raw = f.read()
 
-        # Check pure 7-bit ASCII (allow printable 0x20..0x7E plus LF/CR)
         bad_bytes = [
             (idx, b)
             for idx, b in enumerate(raw)
@@ -80,63 +81,39 @@ def audit_helpfiles(help_dir: str, root_topic: str = "toc") -> list[str]:
 
         refs[topic] = set(HELP_REF_RE.findall(text))
 
-    # Check for dangling `help <topic>` cross-references
-    for topic in sorted(refs):
-        for target in sorted(refs[topic]):
+    for topic, targets in sorted(refs.items()):
+        for target in sorted(targets):
             if target not in topics:
                 errors.append(
-                    f"{topic}.txt: dangling reference `help {target}` (no {target}.txt)"
+                    f"{topic}.txt: dangling reference `help {target}` "
+                    f"(missing {target}.txt)"
                 )
 
-    # Check reachability from root_topic (`toc.txt`)
     if root_topic not in topics:
-        errors.append(f"Missing root topic {root_topic}.txt")
+        errors.append(f"Root topic `{root_topic}.txt` is missing")
     else:
-        seen: set[str] = {root_topic}
+        visited: set[str] = {root_topic}
         queue: deque[str] = deque([root_topic])
         while queue:
             cur = queue.popleft()
             for nxt in refs.get(cur, ()):
-                if nxt in topics and nxt not in seen:
-                    seen.add(nxt)
+                if nxt in topics and nxt not in visited:
+                    visited.add(nxt)
                     queue.append(nxt)
-
-        for orphan in sorted(set(topics) - seen):
-            errors.append(
-                f"{orphan}.txt: orphan helpfile (not reachable from {root_topic}.txt)"
-            )
+        for topic in sorted(topics):
+            if topic not in visited:
+                errors.append(
+                    f"{topic}.txt: orphan helpfile (not reachable from {root_topic}.txt)"
+                )
 
     return errors
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit Oasis32 ASCII helpfiles.")
-    parser.add_argument("help_dir", help="Path to docs/helpfiles directory")
-    parser.add_argument(
-        "--root", default="toc", help="Root topic stem for reachability check (default: toc)"
-    )
-    parser.add_argument(
-        "--stamp", help="Optional stamp file to write on success (for CMake/Ninja)"
-    )
-    args = parser.parse_args()
-
-    errors = audit_helpfiles(args.help_dir, root_topic=args.root)
-    if errors:
-        print(f"audit_helpfiles: FAILED ({len(errors)} error(s)):", file=sys.stderr)
-        for err in errors:
-            print(f"  - {err}", file=sys.stderr)
-        return 1
-
-    count = sum(1 for n in os.listdir(args.help_dir) if n.endswith(".txt"))
-    print(f"audit_helpfiles: OK ({count} helpfiles verified)")
-
-    if args.stamp:
-        os.makedirs(os.path.dirname(os.path.abspath(args.stamp)), exist_ok=True)
-        with open(args.stamp, "w", encoding="ascii") as f:
-            f.write(f"OK ({count} helpfiles)\n")
-
-    return 0
+class TestO32Helpfiles(unittest.TestCase):
+    def test_o32_helpfiles_audit(self) -> None:
+        errs = audit_helpfiles(REPO_ROOT / "o32" / "helpfiles")
+        self.assertEqual(errs, [], msg="\n".join(errs))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main()

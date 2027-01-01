@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import posixpath
+import re
 import shlex
 import shutil
 import subprocess
@@ -39,6 +40,9 @@ import sys
 from collections import deque
 from pathlib import Path
 from typing import TextIO
+
+_RE_CQ_OUTPUT = re.compile(r'^\s*#\s*@output\s+"([^"]+)"\s*$')
+_RE_CQ_INPUT = re.compile(r'^\s*#\s*@input\s+"([^"]+)"\s*$')
 
 MAX_QUEUE_STEPS = 10_000
 OEX_MAX_STEPS = 5_000_000_000
@@ -176,6 +180,55 @@ def _virt_resolve_path(disk: object, virt_cwd: str, raw: str) -> str:
     return posixpath.normpath(joined)
 
 
+def _parse_cq_io_headers(text: str) -> tuple[list[str], list[str]]:
+    """Return `(outputs, inputs)` from leading `# @output` / `# @input` headers."""
+    outputs: list[str] = []
+    inputs: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("#"):
+            break
+        mo = _RE_CQ_OUTPUT.match(raw_line)
+        if mo:
+            outputs.append(mo.group(1))
+            continue
+        mi = _RE_CQ_INPUT.match(raw_line)
+        if mi:
+            inputs.append(mi.group(1))
+    return outputs, inputs
+
+
+def _cq_is_up_to_date(script_path: Path, text: str) -> bool:
+    """Return True iff `.cq` declares both `# @output` and `# @input` and all outputs are newer."""
+    raw_outs, raw_ins = _parse_cq_io_headers(text)
+    if not raw_outs or not raw_ins:
+        return False
+    script_dir = script_path.parent.resolve()
+    try:
+        min_out_ns: int | None = None
+        for ro in raw_outs:
+            p = resolve_path(script_dir, ro)
+            ns = p.stat().st_mtime_ns
+            if min_out_ns is None or ns < min_out_ns:
+                min_out_ns = ns
+        assert min_out_ns is not None
+        max_in_ns = script_path.stat().st_mtime_ns
+        if max_in_ns >= min_out_ns:
+            return False
+        for ri in raw_ins:
+            p = resolve_path(script_dir, ri)
+            ns = p.stat().st_mtime_ns
+            if ns >= min_out_ns:
+                return False
+            if ns > max_in_ns:
+                max_in_ns = ns
+        return min_out_ns > max_in_ns
+    except (CqError, OSError):
+        return False
+
+
 def _parse_cq_lines(text: str) -> list[str]:
     """Return non-empty, non-comment lines from `.cq` script text."""
     out: list[str] = []
@@ -204,6 +257,7 @@ class CqRunner:
         emu: bool = False,
         quiet: bool = False,
         dry_run: bool = False,
+        force: bool = False,
         stdout: TextIO | None = None,
         stderr: TextIO | None = None,
     ) -> None:
@@ -213,6 +267,7 @@ class CqRunner:
         self.emu = emu
         self.quiet = quiet
         self.dry_run = dry_run
+        self.force = force
         self.stdout = stdout or sys.stdout
         self.stderr = stderr or sys.stderr
         self.queue: deque[str] = deque()
@@ -335,6 +390,9 @@ class CqRunner:
             text = script_path.read_text(encoding="cp437")
         except OSError as exc:
             raise CqError(f"Failed to read {script_path}: {exc}") from exc
+
+        if not self.force and not self.dry_run and _cq_is_up_to_date(script_path, text):
+            return
 
         script_dir = script_path.parent.resolve()
         lines = _parse_cq_lines(text)
@@ -748,9 +806,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Expand `.cq` scripts and print commands without executing side effects",
     )
+    parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Force execution even when `# @input`/`# @output` headers are up to date",
+    )
     args = parser.parse_args(argv)
 
-    runner = CqRunner(emu=args.emu, quiet=args.quiet, dry_run=args.dry_run)
+    runner = CqRunner(
+        emu=args.emu,
+        quiet=args.quiet,
+        dry_run=args.dry_run,
+        force=args.force,
+    )
     return runner.run_file(args.script)
 
 

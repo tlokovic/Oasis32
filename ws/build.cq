@@ -1,0 +1,23 @@
+# Build all ws/ demo boot images, apps, Itty, and source archive
+mwc ./boot_images/drawrand/main.mw
+mwc ./boot_images/hello_world/main.mw
+mwc ./boot_images/paint/main.mw
+mwc ./boot_images/video_disable/main.mw
+mwc ./apps/golfpaint/main.mw
+mwc ./apps/golfpaint/unit_tests.mw
+mwc ./itty/bindings/itty_mod_time.mw
+mwc ./itty/bindings/itty_mod_file.mw
+mwc ./itty/bindings/itty_mod_dos.mw
+mwc ./itty/bindings/itty_mod_video.mw
+mwc ./itty/bindings/itty_mod_input.mw
+mwc ./itty/bindings/itty_mod_misc.mw
+mwc ./itty/bindings/itty_mod_draw.mw
+mwc ./itty/bindings/itty_mod_rand.mw
+mwc ./itty/vm_stub/main.mw
+mwc ./itty/ittyc/main.mw
+mwc ./itty/ittytest/test_imod.mw
+mwc ./itty/ittytest/itty_unit_comp.mw
+mwc ./itty/ittytest/itty_unit_gc.mw
+mwc ./itty/ittytest/itty_unit_vm.mw
+mwc ./itty/ittytest/ittytest.mw
+./pack_src.cq
