@@ -46,7 +46,7 @@ Every subsystem keeps its pure-logic / conformance tests alongside its source co
 | `o32/test.cq` | **All `o32/`** | Rolls up `bios`, `lib`, `dos`, and `midway` below |
 | `o32/bios/test.cq` | BIOS pure logic | `o32/bios/unit_tests.mw` (`sd_csd`) |
 | `o32/lib/test.cq` | System libraries | `o32/lib/unit_tests.mw` (14 suites: `rand`, `strings`, `path`, `font`, `pack`, `draw`, `gapbuf`, `opring`, `tbuf`, `glob`, `oafs_unit`, `stack`, `heap`, `bufio`) |
-| `o32/dos/test.cq` | DOS & tools | `o32/dos/unit_tests.mw` (6 suites: `dos_util`, `dos_kernel_util`, `er_parse`, `ed_state`, `ed_view`, `ed_ui`) |
+| `o32/dos/test.cq` | DOS & tools | `o32/dos/unit_tests.mw` (9 suites: `dos_util`, `dos_kernel_util`, `er_parse`, `ed_state`, `ed_view`, `ed_ui`, `uf2_core`, `mkdos_core`, `write_obt_core`) |
 | `o32/midway/test.cq` | Native Midway | `o32/midway/mwtest/main.mw` against `o32/midway/tests/*.mwtest` |
 | `o32/midway/selfhost.cq` | Native self-hosting | Stage 1 → Stage 2 → Stage 3 self-hosting of `mwa` & `mwc` on Oasis32 DOS |
 | `ws/test.cq` | **All `ws/`** | Rolls up `apps/golfpaint` and `itty` below |
@@ -55,7 +55,7 @@ Every subsystem keeps its pure-logic / conformance tests alongside its source co
 | `ws/itty/test_hw.cq` | Itty hardware | `ittytest.oex` against `ws/itty/ittytests/hw/*.ittytest` (Oasis32 hardware only) |
 
 ### Running from Oasis32 DOS
-Unpack `o32.opack` / `ws.opack` (e.g. under `/o32` and `/ws`) and invoke any `.cq` script directly:
+Unpack `o32_src.opack` / `ws_src.opack` (e.g. under `/o32` and `/ws`) and invoke any `.cq` script directly:
 ```text
 /o32/test.cq
 /ws/test.cq
@@ -79,26 +79,27 @@ python host/tools/run_cq.py --emu o32/lib/test.cq
 ## 3. Host-Side Automated Gates
 
 ### Unified Host Test Runner (`host/tools/run_all_tests.py`)
-Runs all 10 host-side test layers in sequence:
+Runs all 12 host-side build & test layers in sequence (working cleanly from a fresh checkout):
 ```powershell
-python host/tools/run_all_tests.py          # full (size+basic RV32 sim + full self-host & 51 targets)
-python host/tools/run_all_tests.py --fast   # --opt size + --only selfhost (~140s)
+python host/tools/run_all_tests.py          # full (size+basic RV32 sim + full self-host & 54 targets)
+python host/tools/run_all_tests.py --fast   # --opt size + --only selfhost
 python host/tools/run_all_tests.py --list   # list selectable suite names
 ```
 Suites included:
-1. `tools` — Host Python tool unit tests (`host/tools/test_*.py`, including 3-layer import discipline and `run_cq` persistence tests).
-2. `midway` / `midway-self` — Python Midway Core/Plus conformance suite (`o32/midway/tests/*.mwtest`, 238 cases) and harness self-test.
-3. `midway-mw` — Native Midway component Tier-1 RV32 sim suites (`host/midway/tools/run_mw_tests.py`).
-4. `oasis32-mw` — Oasis32 library & app Tier-1 RV32 sim suites (`host/tools/run_mw_tests.py`, 24 suites).
-5. `cq-unit-o32` / `cq-unit-ws` — Hierarchical `.cq` execution of `o32/test.cq` and `ws/test.cq` via `run_cq.py` + `DosSim`.
-6. `itty-py` — Python Itty reference conformance suite (`ws/itty/ittytests/*.ittytest`, 317 cases).
-7. `itty-mw` — Itty Tier-1 RV32 sim suites (`host/itty/tools/run_mw_tests.py`, 6 suites).
-8. `self-host` — Native Midway Stage 1→2→3 self-hosting + 51-target build-all gate (`host/midway/tools/run_self_host.py`; `--only selfhost` under `--fast`).
+1. `build-o32` / `build-ws` — Incremental host builds of `o32/build.cq` and `ws/build.cq` (ensuring `/dos/bin/*.oex` and `/lib/itty/*.imod` exist from a clean checkout).
+2. `tools` — Host Python tool unit tests (`host/tools/test_*.py`, including helpfile audit, 3-layer import discipline, `run_cq`, `oasis_targets`, `mwc`/`mwa` dirty-checking, and `DosSim` parity tests for `bin_to_uf2`, `mkdos`, `pack -e`, and `write_obt`).
+3. `midway` / `midway-self` — Python Midway Core/Plus conformance suite (`o32/midway/tests/*.mwtest`, 238 cases) and harness self-test.
+4. `midway-mw` — Native Midway component Tier-1 RV32 sim suites (`host/midway/tools/run_mw_tests.py`).
+5. `oasis32-mw` — Oasis32 library & app Tier-1 RV32 sim suites (`host/tools/run_mw_tests.py`, 27 suites).
+6. `cq-unit-o32` / `cq-unit-ws` — Hierarchical `.cq` execution of `o32/test.cq` and `ws/test.cq` via `run_cq.py --emu` + `DosSim`.
+7. `itty-py` — Python Itty reference conformance suite (`ws/itty/ittytests/*.ittytest`, 317 cases).
+8. `itty-mw` — Itty Tier-1 RV32 sim suites (`host/itty/tools/run_mw_tests.py`, 6 suites).
+9. `self-host` — Native Midway Stage 1→2→3 self-hosting + 54-target build-all gate (`host/midway/tools/run_self_host.py`; `--only selfhost` under `--fast`).
 
 ### Steady-State Native Self-Hosting & Full-Repo Build-All Gate (`host/midway/tools/run_self_host.py`)
 Also runnable standalone (~70s) to verify native `mwc.oex`/`mwa.oex` in `DosSim` directly:
 ```powershell
-python host/midway/tools/run_self_host.py                      # Stage 1->2->3 + all 51 targets via mwc2/mwa2
+python host/midway/tools/run_self_host.py                      # Stage 1->2->3 + all 54 targets via mwc2/mwa2
 python host/midway/tools/run_self_host.py --only selfhost      # Stage 1->2->3 bit-for-bit check only
 python host/midway/tools/run_self_host.py --only targets --filter itty  # fast Stage-1 filtered sweep
 ```
