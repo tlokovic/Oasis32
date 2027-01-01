@@ -27,6 +27,7 @@ INSTALLED COMMANDS (INSTALLED IN `/dos/bin/`)
   `help help`       Display on-system help topics
   `help ls`         List directory entries (`ls [-l] [path]`)
   `help mkdir`      Create a subdirectory
+  `help mkdos`      Build a DOS boot and install bundle (.obt) from manifest
   `help mv`         Move or rename files or directories (`mv <src ...> <dst>`)
   `help pack`       Pack a directory tree into a .opack or self-extracting file
   `help page`       Interactive fullscreen text file pager (Esc to quit)

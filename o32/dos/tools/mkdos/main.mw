@@ -1,0 +1,1087 @@
+// ============================================================================
+// Oasis32 DOS Utility — `mkdos` (DOS Boot & Install Bundle Builder)
+// ============================================================================
+// Packaged in the DOS install volume as `/dos/bin/mkdos.oex`.
+// Two-pass streaming builder matching `host/tools/oasis_cli/mkdos.py`
+// byte-for-byte within the 392 KB TPA:
+//   Pass 1: Parse declarative manifest, measure file lengths (with CRLF->LF
+//           normalization for `TEXT*`), build sorted metadata tree, assign LBAs.
+//   Pass 2: Stream `dos_kernel.obt` + zero padding + read-only OAFS v1
+//           superblock + DFS directory/file chained blocks into `dos.obt`.
+//
+// Usage:
+//   mkdos <manifest> [--kernel <path>] [--output <path>]
+//
+// Reference: o32/helpfiles/mkdos.txt, host/tools/oasis_cli/mkdos.py
+// ============================================================================
+
+bios       @import "^/lib/bios/bios.mw"
+dos        @import "^/lib/dos/dos.mw"
+oaex       @import "^/lib/dos/oaex.mw"
+oafs       @import "^/lib/oafs.mw"
+path       @import "^/lib/path.mw"
+str        @import "^/lib/strings.mw"
+glob_match @import "^/lib/glob/glob_match.mw"
+du         @import "^/lib/dos/dos_util.mw"
+mk         @import "./mkdos_core.mw"
+
+@const MK_MAX_TOKS = 16
+@const MK_MAX_EXCL = 12
+@const MK_MAX_DEPTH = 16
+@const MK_LINE_CAP = 512
+
+app_bss @at ? @align 4 {
+  @static disk:         oafs::OafsDisk
+  @static tree:         mk::MkTree
+  @static man_file:     oafs::OafsFile
+  @static src_file:     oafs::OafsFile
+  @static out_parent:   oafs::OafsFile
+  @static out_file:     oafs::OafsFile
+  @static cwd_buf:      [u8; path::PATH_BUF_SIZE]
+  @static man_abs:      [u8; path::PATH_BUF_SIZE]
+  @static man_dir:      [u8; path::PATH_BUF_SIZE]
+  @static kernel_abs:   [u8; path::PATH_BUF_SIZE]
+  @static output_abs:   [u8; path::PATH_BUF_SIZE]
+  @static tmp_path:     [u8; path::PATH_BUF_SIZE]
+  @static tmp_dest:     [u8; path::PATH_BUF_SIZE]
+  @static out_leaf:     [u8; oafs::OAFS_NAME_BUF_SIZE]
+  @static label_buf:    [u8; 32]
+  @static super_lba:    u32
+  @static max_end_lba:  u32
+  @static has_kernel:   u32
+  @static has_output:   u32
+  @static line_buf:     [u8; MK_LINE_CAP]
+  @static tok_buf:      [u8; MK_LINE_CAP]
+  @static tok_ptrs:     [*u8; MK_MAX_TOKS]
+  @static man_io_buf:   [u8; 512]
+  @static man_io_pos:   u32
+  @static man_io_len:   u32
+  @static io_buf:       [u8; 512]
+  @static sec_buf:      [u8; 512]
+  @static walk_src:     [u8; path::PATH_BUF_SIZE]
+  @static walk_rel:     [u8; path::PATH_BUF_SIZE]
+  @static walk_dest:    [u8; path::PATH_BUF_SIZE]
+  @static walk_excl:    [*u8; MK_MAX_EXCL]
+  @static walk_excl_n:  u32
+  @static walk_inc:     *u8
+  @static walk_is_text: u32
+  @static walk_dest_len: u32
+  @static yield_cnt:    u32
+}
+
+main @at ? @align 4 {
+  @fn _copy_str(dst: *u8, cap: u32, src: *u8) -> i32 {
+    let i: u32 = 0;
+    while src[i] != 0 {
+      if i + 1 >= cap {
+        return mk::MK_ERR_LIMIT;
+      }
+      dst[i] = src[i];
+      i += 1;
+    }
+    dst[i] = 0;
+    return mk::MK_OK;
+  }
+
+  // Extract parent directory of normalized `abs_path` into `out_dir`.
+  @fn _dirname(abs_path: *u8, out_dir: *u8, cap: u32) -> i32 {
+    let last_slash: u32 = 0;
+    let i: u32 = 0;
+    while abs_path[i] != 0 {
+      if abs_path[i] == '/' {
+        last_slash = i;
+      }
+      i += 1;
+    }
+    if last_slash == 0 {
+      if cap < 2 {
+        return mk::MK_ERR_LIMIT;
+      }
+      out_dir[0] = '/';
+      out_dir[1] = 0;
+      return mk::MK_OK;
+    }
+    if last_slash + 1 > cap {
+      return mk::MK_ERR_LIMIT;
+    }
+    i = 0;
+    while i < last_slash {
+      out_dir[i] = abs_path[i];
+      i += 1;
+    }
+    out_dir[last_slash] = 0;
+    return mk::MK_OK;
+  }
+
+  // Join `dir_path` (normalized, stripped of trailing '/') + '/' + `tail` into `out`.
+  @fn _join_path(dir_path: *u8, tail: *u8, out: *u8, cap: u32) -> i32 {
+    let dlen: u32 = str::str_len(dir_path);
+    while dlen > 1 && dir_path[dlen - 1] == '/' {
+      dlen -= 1;
+    }
+    let tlen: u32 = str::str_len(tail);
+    let need: u32 = dlen + tlen + 2;
+    if dlen == 1 && dir_path[0] == '/' {
+      need = 1 + tlen + 1;
+    }
+    if need > cap {
+      return mk::MK_ERR_LIMIT;
+    }
+    let p: u32 = 0;
+    let i: u32 = 0;
+    while i < dlen {
+      out[p] = dir_path[i];
+      p += 1;
+      i += 1;
+    }
+    if !(dlen == 1 && dir_path[0] == '/') {
+      out[p] = '/';
+      p += 1;
+    }
+    i = 0;
+    while i < tlen {
+      out[p] = tail[i];
+      p += 1;
+      i += 1;
+    }
+    out[p] = 0;
+    return mk::MK_OK;
+  }
+
+  @fn _maybe_yield() {
+    app_bss::yield_cnt += 1;
+    if (app_bss::yield_cnt & 15) == 0 {
+      dos::sys_yield();
+    }
+  }
+
+  // Read next line from `app_bss::man_file` into `app_bss::line_buf`.
+  // Returns 1 if a line was read, 0 at EOF, or < 0 on error.
+  @fn _read_manifest_line() -> i32 {
+    let out: u32 = 0;
+    let any: u32 = 0;
+    loop {
+      if app_bss::man_io_pos >= app_bss::man_io_len {
+        let got: i32 = oafs::oafs_file_read(&app_bss::man_file, &app_bss::man_io_buf[0], 512);
+        if got < 0 {
+          return got;
+        }
+        if got == 0 {
+          app_bss::line_buf[out] = 0;
+          if any != 0 {
+            return 1;
+          }
+          return 0;
+        }
+        app_bss::man_io_pos = 0;
+        app_bss::man_io_len = bitcast(u32, got);
+      }
+      let c: u8 = app_bss::man_io_buf[app_bss::man_io_pos];
+      app_bss::man_io_pos += 1;
+      any = 1;
+      if c == '\n' {
+        app_bss::line_buf[out] = 0;
+        return 1;
+      }
+      if out + 1 >= MK_LINE_CAP {
+        return mk::MK_ERR_LIMIT;
+      }
+      app_bss::line_buf[out] = c;
+      out += 1;
+    }
+  }
+
+  // Measure a source regular file's byte length (with `\r\n` -> `\n` when `is_text != 0`).
+  @fn _measure_file(src_abs: *u8, is_text: u32, out_len: *u32) -> i32 {
+    let info: oafs::OafsInfo;
+    let rc: i32 = du::dos_util_open_path(&app_bss::disk, src_abs, &app_bss::src_file, &info);
+    if rc < 0 {
+      return rc;
+    }
+    if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      return bios::ERR_INVALID_ARG;
+    }
+    if is_text == 0 {
+      return oafs::oafs_file_stat(&app_bss::src_file, out_len, null);
+    }
+
+    let total: u32 = 0;
+    let prev_cr: u32 = 0;
+    loop {
+      let got: i32 = oafs::oafs_file_read(&app_bss::src_file, &app_bss::io_buf[0], 512);
+      if got < 0 {
+        return got;
+      }
+      if got == 0 {
+        break;
+      }
+      let n: u32 = bitcast(u32, got);
+      let i: u32 = 0;
+      while i < n {
+        let c: u8 = app_bss::io_buf[i];
+        if prev_cr != 0 && c == '\n' {
+          // Collapse previous `\r` + this `\n` into single `\n`
+          prev_cr = 0;
+        } else {
+          if prev_cr != 0 {
+            total += 1;
+            prev_cr = 0;
+          }
+          if c == '\r' {
+            prev_cr = 1;
+          } else {
+            total += 1;
+          }
+        }
+        i += 1;
+      }
+      _maybe_yield();
+    }
+    if prev_cr != 0 {
+      total += 1;
+    }
+    *out_len = total;
+    return bios::ERR_OK;
+  }
+
+  @fn _add_file_entry(dest_abs: *u8, src_abs: *u8, is_text: u32) -> i32 {
+    let flen: u32 = 0;
+    let rc: i32 = _measure_file(src_abs, is_text, &flen);
+    if rc < 0 {
+      dos::console_puts("mkdos: source file error: ");
+      dos::console_puts(src_abs);
+      dos::console_puts("\n");
+      return rc;
+    }
+    rc = mk::mk_tree_add_file(&app_bss::tree, dest_abs, src_abs, is_text, flen);
+    if rc < 0 {
+      dos::console_puts("mkdos: failed to add ");
+      dos::console_puts(dest_abs);
+      dos::console_puts("\n");
+      return rc;
+    }
+    return bios::ERR_OK;
+  }
+
+  // Handle `GLOB`/`TEXTGLOB <dest_dir> <pat_path>`.
+  @fn _handle_glob(dest_dir: *u8, raw_pat: *u8, is_text: u32) -> i32 {
+    let rc: i32 = du::dos_util_resolve_path(
+      &app_bss::disk,
+      &app_bss::man_dir[0],
+      raw_pat,
+      &app_bss::tmp_path[0],
+      path::PATH_BUF_SIZE,
+    );
+    if rc < 0 {
+      return rc;
+    }
+    let dir_file: oafs::OafsFile;
+    let leaf_pat: [u8; oafs::OAFS_NAME_BUF_SIZE];
+    rc = du::dos_util_walk_to_parent(
+      &app_bss::disk,
+      &app_bss::tmp_path[0],
+      &dir_file,
+      &leaf_pat[0],
+    );
+    if rc < 0 {
+      return rc;
+    }
+    let parent_abs: [u8; path::PATH_BUF_SIZE];
+    rc = _dirname(&app_bss::tmp_path[0], &parent_abs[0], path::PATH_BUF_SIZE);
+    if rc < 0 {
+      return rc;
+    }
+
+    let matched: u32 = 0;
+    let name: [u8; oafs::OAFS_NAME_BUF_SIZE];
+    let info: oafs::OafsInfo;
+    loop {
+      rc = oafs::oafs_dir_read(&dir_file, &name[0], &info);
+      if rc == oafs::OAFS_ERR_NOT_FOUND {
+        break;
+      }
+      if rc < 0 {
+        return rc;
+      }
+      if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+        continue;
+      }
+      if glob_match::glob_match(&leaf_pat[0], &name[0]) == 0 {
+        continue;
+      }
+      rc = _join_path(&parent_abs[0], &name[0], &app_bss::walk_src[0], path::PATH_BUF_SIZE);
+      if rc < 0 {
+        return rc;
+      }
+      rc = _join_path(dest_dir, &name[0], &app_bss::tmp_dest[0], path::PATH_BUF_SIZE);
+      if rc < 0 {
+        return rc;
+      }
+      rc = _add_file_entry(&app_bss::tmp_dest[0], &app_bss::walk_src[0], is_text);
+      if rc < 0 {
+        return rc;
+      }
+      matched += 1;
+    }
+    if matched == 0 {
+      dos::console_puts("mkdos: glob matched no files: ");
+      dos::console_puts(raw_pat);
+      dos::console_puts("\n");
+      return oafs::OAFS_ERR_NOT_FOUND;
+    }
+    return bios::ERR_OK;
+  }
+
+  // Recursive DFS walker for `TREE` / `TEXTTREE`.
+  @fn _walk_tree_rec(dir_lba: u32, src_len: u32, rel_len: u32, depth: u32) -> i32 {
+    if depth >= MK_MAX_DEPTH {
+      return mk::MK_ERR_LIMIT;
+    }
+    let dir_file: oafs::OafsFile;
+    let rc: i32 = oafs::oafs_file_open_lba(&app_bss::disk, &dir_file, dir_lba);
+    if rc < 0 {
+      return rc;
+    }
+
+    let name: [u8; oafs::OAFS_NAME_BUF_SIZE];
+    let info: oafs::OafsInfo;
+    loop {
+      rc = oafs::oafs_dir_read(&dir_file, &name[0], &info);
+      if rc == oafs::OAFS_ERR_NOT_FOUND {
+        return bios::ERR_OK;
+      }
+      if rc < 0 {
+        return rc;
+      }
+
+      let nlen: u32 = str::str_len(&name[0]);
+      // Append `/<name>` to `walk_src`
+      let new_src_len: u32 = src_len + 1 + nlen;
+      if src_len == 1 && app_bss::walk_src[0] == '/' {
+        new_src_len = 1 + nlen;
+      }
+      if new_src_len + 1 > path::PATH_BUF_SIZE {
+        return mk::MK_ERR_LIMIT;
+      }
+      let sp: u32 = src_len;
+      if !(src_len == 1 && app_bss::walk_src[0] == '/') {
+        app_bss::walk_src[sp] = '/';
+        sp += 1;
+      }
+      let i: u32 = 0;
+      while i <= nlen {
+        app_bss::walk_src[sp + i] = name[i];
+        i += 1;
+      }
+
+      // Append `<name>` (or `/<name>`) to `walk_rel`
+      let new_rel_len: u32 = rel_len + nlen;
+      let rp: u32 = rel_len;
+      if rel_len != 0 {
+        new_rel_len += 1;
+      }
+      if new_rel_len + 1 > path::PATH_BUF_SIZE {
+        return mk::MK_ERR_LIMIT;
+      }
+      if rel_len != 0 {
+        app_bss::walk_rel[rp] = '/';
+        rp += 1;
+      }
+      i = 0;
+      while i <= nlen {
+        app_bss::walk_rel[rp + i] = name[i];
+        i += 1;
+      }
+
+      if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+        rc = _walk_tree_rec(info.head_lba, new_src_len, new_rel_len, depth + 1);
+        if rc < 0 {
+          return rc;
+        }
+      } else {
+        if glob_match::glob_match(app_bss::walk_inc, &name[0]) != 0 {
+          let excluded: u32 = 0;
+          let ex_i: u32 = 0;
+          while ex_i < app_bss::walk_excl_n {
+            let pat: *u8 = app_bss::walk_excl[ex_i];
+            if glob_match::glob_match(pat, &app_bss::walk_rel[0]) != 0 ||
+               glob_match::glob_match(pat, &name[0]) != 0 {
+              excluded = 1;
+              break;
+            }
+            ex_i += 1;
+          }
+          if excluded == 0 {
+            rc = _join_path(
+              &app_bss::walk_dest[0],
+              &app_bss::walk_rel[0],
+              &app_bss::tmp_dest[0],
+              path::PATH_BUF_SIZE,
+            );
+            if rc < 0 {
+              return rc;
+            }
+            rc = _add_file_entry(
+              &app_bss::tmp_dest[0],
+              &app_bss::walk_src[0],
+              app_bss::walk_is_text,
+            );
+            if rc < 0 {
+              return rc;
+            }
+          }
+        }
+      }
+
+      // Restore `walk_src` and `walk_rel`
+      app_bss::walk_src[src_len] = 0;
+      app_bss::walk_rel[rel_len] = 0;
+    }
+  }
+
+  @fn _handle_tree(ntoks: u32, is_text: u32) -> i32 {
+    let dest_dir: *u8 = app_bss::tok_ptrs[1];
+    let raw_src: *u8 = app_bss::tok_ptrs[2];
+    let rc: i32 = du::dos_util_resolve_path(
+      &app_bss::disk,
+      &app_bss::man_dir[0],
+      raw_src,
+      &app_bss::walk_src[0],
+      path::PATH_BUF_SIZE,
+    );
+    if rc < 0 {
+      return rc;
+    }
+    let root_dir: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    rc = du::dos_util_open_path(&app_bss::disk, &app_bss::walk_src[0], &root_dir, &info);
+    if rc < 0 || (info.flags & oafs::OAFS_FLAG_DIR) == 0 {
+      dos::console_puts("mkdos: source dir not found: ");
+      dos::console_puts(&app_bss::walk_src[0]);
+      dos::console_puts("\n");
+      return oafs::OAFS_ERR_NOT_FOUND;
+    }
+
+    rc = _copy_str(&app_bss::walk_dest[0], path::PATH_BUF_SIZE, dest_dir);
+    if rc < 0 {
+      return rc;
+    }
+    app_bss::walk_inc = app_bss::tok_ptrs[3];
+    app_bss::walk_is_text = is_text;
+    app_bss::walk_excl_n = 0;
+    let ti: u32 = 4;
+    while ti < ntoks {
+      let t: *u8 = app_bss::tok_ptrs[ti];
+      if t[0] == '!' {
+        if app_bss::walk_excl_n >= MK_MAX_EXCL {
+          return mk::MK_ERR_LIMIT;
+        }
+        app_bss::walk_excl[app_bss::walk_excl_n] = t + 1;
+        app_bss::walk_excl_n += 1;
+      }
+      ti += 1;
+    }
+
+    let src_len: u32 = str::str_len(&app_bss::walk_src[0]);
+    while src_len > 1 && app_bss::walk_src[src_len - 1] == '/' {
+      src_len -= 1;
+      app_bss::walk_src[src_len] = 0;
+    }
+    app_bss::walk_rel[0] = 0;
+    return _walk_tree_rec(info.head_lba, src_len, 0, 0);
+  }
+
+  // Emit one 512-byte OAFS chained block from `app_bss::sec_buf[16..16+used]`.
+  @fn _emit_chain_block(
+    head_lba: u32,
+    cnt: u32,
+    blk_idx: u32,
+    used: u32,
+  ) -> i32 {
+    let tail_lba: u32 = head_lba + cnt - 1;
+    let prev_lba: u32 = head_lba + blk_idx - 1;
+    if blk_idx == 0 {
+      prev_lba = tail_lba;
+    }
+    let next_lba: u32 = head_lba + blk_idx + 1;
+    if blk_idx + 1 == cnt {
+      next_lba = 0;
+    }
+    let file_off: u32 = blk_idx * mk::MK_BLK_DATA_SIZE;
+    mk::mk_encode_blk_hdr(&app_bss::sec_buf[0], prev_lba, next_lba, file_off, used);
+    let z: u32 = 16 + used;
+    while z < mk::MK_SECTOR_SIZE {
+      app_bss::sec_buf[z] = 0;
+      z += 1;
+    }
+    let rc: i32 = oafs::oafs_file_write(&app_bss::out_file, &app_bss::sec_buf[0], mk::MK_SECTOR_SIZE);
+    if rc < 0 {
+      return rc;
+    }
+    _maybe_yield();
+    return bios::ERR_OK;
+  }
+
+  // Emit all chained sectors for a directory node, then recurse on children.
+  @fn _emit_node_rec(idx: u32) -> i32 {
+    let nd: *mk::MkNode = &app_bss::tree.nodes[idx];
+    if nd.kind == mk::MK_NODE_DIR {
+      let blk_idx: u32 = 0;
+      let used: u32 = 0;
+      let ch: u32 = nd.first_child;
+      let ent: [u8; mk::MK_ENTRY_SIZE];
+      while ch != mk::MK_NODE_NONE {
+        let cnd: *mk::MkNode = &app_bss::tree.nodes[ch];
+        let flags: u32 = mk::MK_OAFS_FLAG_USED;
+        if cnd.kind == mk::MK_NODE_DIR {
+          flags |= mk::MK_OAFS_FLAG_DIR;
+        }
+        mk::mk_encode_dirent(
+          &ent[0],
+          flags,
+          cnd.head_lba,
+          &app_bss::tree.str_pool[cnd.name_off],
+        );
+        let ei: u32 = 0;
+        while ei < mk::MK_ENTRY_SIZE {
+          app_bss::sec_buf[16 + used] = ent[ei];
+          used += 1;
+          ei += 1;
+          if used == mk::MK_BLK_DATA_SIZE {
+            let rc: i32 = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);
+            if rc < 0 {
+              return rc;
+            }
+            blk_idx += 1;
+            used = 0;
+          }
+        }
+        ch = cnd.next_sib;
+      }
+      if blk_idx < nd.block_count {
+        let rc: i32 = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);
+        if rc < 0 {
+          return rc;
+        }
+      }
+
+      ch = nd.first_child;
+      while ch != mk::MK_NODE_NONE {
+        let rc: i32 = _emit_node_rec(ch);
+        if rc < 0 {
+          return rc;
+        }
+        ch = app_bss::tree.nodes[ch].next_sib;
+      }
+      return bios::ERR_OK;
+    }
+
+    // Regular file: stream source bytes (with CRLF -> LF if `is_text != 0`)
+    let src_path: *u8 = &app_bss::tree.str_pool[nd.src_off];
+    let rc: i32 = du::dos_util_open_path(&app_bss::disk, src_path, &app_bss::src_file, null);
+    if rc < 0 {
+      return rc;
+    }
+
+    let blk_idx: u32 = 0;
+    let used: u32 = 0;
+    let prev_cr: u32 = 0;
+    loop {
+      let got: i32 = oafs::oafs_file_read(&app_bss::src_file, &app_bss::io_buf[0], 512);
+      if got < 0 {
+        return got;
+      }
+      if got == 0 {
+        break;
+      }
+      let n: u32 = bitcast(u32, got);
+      let i: u32 = 0;
+      while i < n {
+        let c: u8 = app_bss::io_buf[i];
+        if nd.is_text != 0 {
+          if prev_cr != 0 && c == '\n' {
+            prev_cr = 0;
+            // emit '\n' below
+          } else {
+            if prev_cr != 0 {
+              app_bss::sec_buf[16 + used] = '\r';
+              used += 1;
+              prev_cr = 0;
+              if used == mk::MK_BLK_DATA_SIZE {
+                rc = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);
+                if rc < 0 {
+                  return rc;
+                }
+                blk_idx += 1;
+                used = 0;
+              }
+            }
+            if c == '\r' {
+              prev_cr = 1;
+              i += 1;
+              continue;
+            }
+          }
+        }
+        app_bss::sec_buf[16 + used] = c;
+        used += 1;
+        if used == mk::MK_BLK_DATA_SIZE {
+          rc = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);
+          if rc < 0 {
+            return rc;
+          }
+          blk_idx += 1;
+          used = 0;
+        }
+        i += 1;
+      }
+    }
+    if prev_cr != 0 {
+      app_bss::sec_buf[16 + used] = '\r';
+      used += 1;
+      if used == mk::MK_BLK_DATA_SIZE {
+        rc = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);
+        if rc < 0 {
+          return rc;
+        }
+        blk_idx += 1;
+        used = 0;
+      }
+    }
+    if blk_idx < nd.block_count {
+      rc = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);
+      if rc < 0 {
+        return rc;
+      }
+    }
+    return bios::ERR_OK;
+  }
+
+  @fn entry(argc: u32, argv: **u8) -> i32 {
+    // Zero BSS ([memmap::bss::start, memmap::bss::end))
+    let bss_p: *u32 = bitcast(*u32, memmap::bss::start);
+    let bss_end: *u32 = bitcast(*u32, memmap::bss::end);
+    while bss_p < bss_end {
+      *bss_p = 0;
+      bss_p = bss_p + 1;
+    }
+
+    // 1. Parse CLI: mkdos <manifest> [--kernel <path>] [--output <path>]
+    let man_arg: *u8 = null;
+    let kern_override: *u8 = null;
+    let out_override: *u8 = null;
+    let ai: u32 = 1;
+    while ai < argc {
+      let arg: *u8 = argv[ai];
+      if str::str_eq(arg, "--kernel") != 0 {
+        if ai + 1 >= argc {
+          dos::console_puts("Usage: mkdos <manifest> [--kernel <path>] [--output <path>]\n");
+          return 1;
+        }
+        kern_override = argv[ai + 1];
+        ai += 2;
+      } else if str::str_eq(arg, "--output") != 0 {
+        if ai + 1 >= argc {
+          dos::console_puts("Usage: mkdos <manifest> [--kernel <path>] [--output <path>]\n");
+          return 1;
+        }
+        out_override = argv[ai + 1];
+        ai += 2;
+      } else if arg[0] == '-' || man_arg != null {
+        dos::console_puts("Usage: mkdos <manifest> [--kernel <path>] [--output <path>]\n");
+        return 1;
+      } else {
+        man_arg = arg;
+        ai += 1;
+      }
+    }
+    if man_arg == null {
+      dos::console_puts("Usage: mkdos <manifest> [--kernel <path>] [--output <path>]\n");
+      return 1;
+    }
+
+    // 2. Open user OAFS volume and resolve manifest path + base dir
+    let rc: i32 = dos::get_cwd(&app_bss::cwd_buf[0], path::PATH_BUF_SIZE);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+    rc = oafs::oafs_disk_open(&app_bss::disk, dos::USER_FS_SUPER_LBA);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    rc = du::dos_util_resolve_path(
+      &app_bss::disk,
+      &app_bss::cwd_buf[0],
+      man_arg,
+      &app_bss::man_abs[0],
+      path::PATH_BUF_SIZE,
+    );
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+    rc = _dirname(&app_bss::man_abs[0], &app_bss::man_dir[0], path::PATH_BUF_SIZE);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    let man_info: oafs::OafsInfo;
+    rc = du::dos_util_open_path(&app_bss::disk, &app_bss::man_abs[0], &app_bss::man_file, &man_info);
+    if rc < 0 || (man_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      dos::console_puts("mkdos: cannot open manifest: ");
+      dos::console_puts(&app_bss::man_abs[0]);
+      dos::console_puts("\n");
+      return 1;
+    }
+
+    // 3. Pass 1: Initialize defaults & parse manifest lines
+    mk::mk_tree_init(&app_bss::tree);
+    app_bss::super_lba = 128;
+    app_bss::max_end_lba = 65536;
+    _copy_str(&app_bss::label_buf[0], 32, "DOS_INSTALL");
+
+    let lineno: u32 = 0;
+    loop {
+      let lr: i32 = _read_manifest_line();
+      if lr < 0 {
+        dos::console_puts("mkdos: manifest read error.\n");
+        return 1;
+      }
+      if lr == 0 {
+        break;
+      }
+      lineno += 1;
+
+      let ntoks_i: i32 = mk::mk_tokenize_line(
+        &app_bss::line_buf[0],
+        &app_bss::tok_buf[0],
+        MK_LINE_CAP,
+        &app_bss::tok_ptrs[0],
+        MK_MAX_TOKS,
+      );
+      if ntoks_i < 0 {
+        dos::console_puts("mkdos: syntax error on manifest line ");
+        du::dos_util_print_u32(lineno, du::dos_util_console_puts);
+        dos::console_puts("\n");
+        return 1;
+      }
+      if ntoks_i == 0 {
+        continue;
+      }
+      let ntoks: u32 = bitcast(u32, ntoks_i);
+      let op: *u8 = app_bss::tok_ptrs[0];
+
+      if str::str_eq(op, "KERNEL") != 0 && ntoks == 2 {
+        rc = du::dos_util_resolve_path(
+          &app_bss::disk,
+          &app_bss::man_dir[0],
+          app_bss::tok_ptrs[1],
+          &app_bss::kernel_abs[0],
+          path::PATH_BUF_SIZE,
+        );
+        if rc < 0 {
+          du::dos_util_print_err(rc, du::dos_util_console_puts);
+          return 1;
+        }
+        app_bss::has_kernel = 1;
+      } else if str::str_eq(op, "OUTPUT") != 0 && ntoks == 2 {
+        rc = du::dos_util_resolve_path(
+          &app_bss::disk,
+          &app_bss::man_dir[0],
+          app_bss::tok_ptrs[1],
+          &app_bss::output_abs[0],
+          path::PATH_BUF_SIZE,
+        );
+        if rc < 0 {
+          du::dos_util_print_err(rc, du::dos_util_console_puts);
+          return 1;
+        }
+        app_bss::has_output = 1;
+      } else if str::str_eq(op, "SUPER_LBA") != 0 && ntoks == 2 {
+        if mk::mk_parse_u32(app_bss::tok_ptrs[1], &app_bss::super_lba) < 0 {
+          dos::console_puts("mkdos: invalid SUPER_LBA.\n");
+          return 1;
+        }
+      } else if str::str_eq(op, "MAX_END_LBA") != 0 && ntoks == 2 {
+        if mk::mk_parse_u32(app_bss::tok_ptrs[1], &app_bss::max_end_lba) < 0 {
+          dos::console_puts("mkdos: invalid MAX_END_LBA.\n");
+          return 1;
+        }
+      } else if str::str_eq(op, "LABEL") != 0 && ntoks == 2 {
+        if _copy_str(&app_bss::label_buf[0], 32, app_bss::tok_ptrs[1]) < 0 {
+          dos::console_puts("mkdos: LABEL too long.\n");
+          return 1;
+        }
+      } else if str::str_eq(op, "DIR") != 0 && ntoks == 2 {
+        if mk::mk_tree_ensure_dir(&app_bss::tree, app_bss::tok_ptrs[1]) < 0 {
+          dos::console_puts("mkdos: invalid DIR path.\n");
+          return 1;
+        }
+      } else if (str::str_eq(op, "FILE") != 0 || str::str_eq(op, "TEXTFILE") != 0) && ntoks == 3 {
+        let is_text: u32 = str::str_eq(op, "TEXTFILE");
+        rc = du::dos_util_resolve_path(
+          &app_bss::disk,
+          &app_bss::man_dir[0],
+          app_bss::tok_ptrs[2],
+          &app_bss::tmp_path[0],
+          path::PATH_BUF_SIZE,
+        );
+        if rc < 0 {
+          du::dos_util_print_err(rc, du::dos_util_console_puts);
+          return 1;
+        }
+        if _add_file_entry(app_bss::tok_ptrs[1], &app_bss::tmp_path[0], is_text) < 0 {
+          return 1;
+        }
+      } else if (str::str_eq(op, "GLOB") != 0 || str::str_eq(op, "TEXTGLOB") != 0) && ntoks == 3 {
+        let is_text: u32 = str::str_eq(op, "TEXTGLOB");
+        if _handle_glob(app_bss::tok_ptrs[1], app_bss::tok_ptrs[2], is_text) < 0 {
+          return 1;
+        }
+      } else if (str::str_eq(op, "TREE") != 0 || str::str_eq(op, "TEXTTREE") != 0) && ntoks >= 4 {
+        let is_text: u32 = str::str_eq(op, "TEXTTREE");
+        if _handle_tree(ntoks, is_text) < 0 {
+          return 1;
+        }
+      } else {
+        dos::console_puts("mkdos: invalid directive on line ");
+        du::dos_util_print_u32(lineno, du::dos_util_console_puts);
+        dos::console_puts("\n");
+        return 1;
+      }
+    }
+
+    // Apply CLI overrides (resolved against `cwd`)
+    if kern_override != null {
+      rc = du::dos_util_resolve_path(
+        &app_bss::disk,
+        &app_bss::cwd_buf[0],
+        kern_override,
+        &app_bss::kernel_abs[0],
+        path::PATH_BUF_SIZE,
+      );
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+      app_bss::has_kernel = 1;
+    }
+    if out_override != null {
+      rc = du::dos_util_resolve_path(
+        &app_bss::disk,
+        &app_bss::cwd_buf[0],
+        out_override,
+        &app_bss::output_abs[0],
+        path::PATH_BUF_SIZE,
+      );
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+      app_bss::has_output = 1;
+    }
+
+    if app_bss::has_kernel == 0 || app_bss::has_output == 0 {
+      dos::console_puts("mkdos: manifest must specify KERNEL and OUTPUT.\n");
+      return 1;
+    }
+    if app_bss::super_lba < 1 || app_bss::max_end_lba <= app_bss::super_lba + 1 {
+      dos::console_puts("mkdos: invalid SUPER_LBA / MAX_END_LBA bounds.\n");
+      return 1;
+    }
+    if str::str_eq(&app_bss::kernel_abs[0], &app_bss::output_abs[0]) != 0 {
+      dos::console_puts("mkdos: KERNEL and OUTPUT paths must differ.\n");
+      return 1;
+    }
+
+    // 4. Validate kernel image & assign LBAs before creating/truncating output
+    let kinfo: oafs::OafsInfo;
+    rc = du::dos_util_open_path(&app_bss::disk, &app_bss::kernel_abs[0], &app_bss::src_file, &kinfo);
+    if rc < 0 || (kinfo.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      dos::console_puts("mkdos: cannot open kernel: ");
+      dos::console_puts(&app_bss::kernel_abs[0]);
+      dos::console_puts("\n");
+      return 1;
+    }
+    let kernel_size: u32 = 0;
+    rc = oafs::oafs_file_stat(&app_bss::src_file, &kernel_size, null);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+    let khdr: [u8; mk::MK_BOOT_HDR_SIZE];
+    let kgot: i32 = oafs::oafs_file_read(&app_bss::src_file, &khdr[0], mk::MK_BOOT_HDR_SIZE);
+    if kgot != bitcast(i32, mk::MK_BOOT_HDR_SIZE) ||
+       mk::mk_validate_kernel_hdr(&khdr[0], kernel_size, app_bss::super_lba) < 0 {
+      dos::console_puts("mkdos: invalid kernel boot image header or size.\n");
+      return 1;
+    }
+
+    let data_lba: u32 = app_bss::super_lba + 1;
+    let first_unchained_lba: u32 = mk::mk_tree_assign_lbas(&app_bss::tree, data_lba);
+    if first_unchained_lba > app_bss::max_end_lba {
+      dos::console_puts("mkdos: install volume exceeds MAX_END_LBA.\n");
+      return 1;
+    }
+
+    let sector_count: u32 = first_unchained_lba - app_bss::super_lba;
+    if mk::mk_build_superblock(
+      &app_bss::sec_buf[0],
+      sector_count,
+      data_lba,
+      first_unchained_lba,
+      &app_bss::label_buf[0],
+    ) < 0 {
+      dos::console_puts("mkdos: invalid volume LABEL.\n");
+      return 1;
+    }
+
+    // 5. Pass 2: Open/create output bundle & stream kernel + padding + OAFS
+    rc = du::dos_util_walk_to_parent(
+      &app_bss::disk,
+      &app_bss::output_abs[0],
+      &app_bss::out_parent,
+      &app_bss::out_leaf[0],
+    );
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    let out_info: oafs::OafsInfo;
+    rc = oafs::oafs_dir_open(&app_bss::out_parent, &app_bss::out_file, &app_bss::out_leaf[0], &out_info);
+    if rc == oafs::OAFS_ERR_NOT_FOUND {
+      rc = oafs::oafs_dir_create(
+        &app_bss::out_parent,
+        &app_bss::out_file,
+        &app_bss::out_leaf[0],
+        0,
+        oafs::OAFS_TYPE_NONE,
+      );
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+    } else if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    } else {
+      if (out_info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+        dos::console_puts("mkdos: output path is a directory.\n");
+        return 1;
+      }
+      rc = oafs::oafs_file_truncate(&app_bss::out_file);
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+      rc = oafs::oafs_dir_set_type(&app_bss::out_parent, &app_bss::out_leaf[0], oafs::OAFS_TYPE_NONE);
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+    }
+
+    // 5a. Write kernel image (we already read the first 32 B into `khdr`)
+    rc = oafs::oafs_file_write(&app_bss::out_file, &khdr[0], mk::MK_BOOT_HDR_SIZE);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+    loop {
+      let got: i32 = oafs::oafs_file_read(&app_bss::src_file, &app_bss::io_buf[0], 512);
+      if got < 0 {
+        du::dos_util_print_err(got, du::dos_util_console_puts);
+        return 1;
+      }
+      if got == 0 {
+        break;
+      }
+      rc = oafs::oafs_file_write(&app_bss::out_file, &app_bss::io_buf[0], bitcast(u32, got));
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+      _maybe_yield();
+    }
+
+    // 5b. Zero-pad kernel window up to `super_lba * 512`
+    let zi: u32 = 0;
+    while zi < 512 {
+      app_bss::io_buf[zi] = 0;
+      zi += 1;
+    }
+    let pad_rem: u32 = app_bss::super_lba * mk::MK_SECTOR_SIZE - kernel_size;
+    while pad_rem > 0 {
+      let chunk: u32 = pad_rem;
+      if chunk > 512 {
+        chunk = 512;
+      }
+      rc = oafs::oafs_file_write(&app_bss::out_file, &app_bss::io_buf[0], chunk);
+      if rc < 0 {
+        du::dos_util_print_err(rc, du::dos_util_console_puts);
+        return 1;
+      }
+      pad_rem -= chunk;
+      _maybe_yield();
+    }
+
+    // 5c. Write read-only OAFS v1 superblock (already built in `sec_buf`)
+    rc = oafs::oafs_file_write(&app_bss::out_file, &app_bss::sec_buf[0], mk::MK_SECTOR_SIZE);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    // 5d. Emit all directory & file chained blocks in deterministic DFS order
+    rc = _emit_node_rec(0);
+    if rc < 0 {
+      du::dos_util_print_err(rc, du::dos_util_console_puts);
+      return 1;
+    }
+
+    let total_bytes: u32 = (app_bss::super_lba + sector_count) * mk::MK_SECTOR_SIZE;
+    dos::console_puts("mkdos: kernel=");
+    du::dos_util_print_u32(kernel_size, du::dos_util_console_puts);
+    dos::console_puts(" B, install OAFS=");
+    du::dos_util_print_u32(sector_count, du::dos_util_console_puts);
+    dos::console_puts(" sectors, total=");
+    du::dos_util_print_u32(total_bytes, du::dos_util_console_puts);
+    dos::console_puts(" B -> ");
+    dos::console_puts(&app_bss::output_abs[0]);
+    dos::console_puts("\n");
+    return 0;
+  }
+}
+
+memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
+  app {
+    @place main
+    @place dos::code
+    @place str::code
+    @place path::code
+    @place glob_match::code
+    @place oafs::code
+    @place oafs::extra
+    @place du::core
+    @place du::code
+    @place mk::code
+    @align 4
+  }
+  bss @align 4 {
+    @place app_bss
+    @align 4
+  }
+  stack @at ..dos::memmap::tpa::end {}
+}
+@assert memmap::stack::size >= 32 * 1024, "mkdos: need >= 32 KB stack"
+
+exe @at 0 {
+  @inst oaex::exe_file(memmap::app, main::entry)
+}
+
+@output "%/mkdos.oex" exe

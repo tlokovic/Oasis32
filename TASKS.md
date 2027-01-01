@@ -64,7 +64,7 @@ Simple, low-ceremony incremental builds for both host and Oasis32 without a sepa
 - [x] **Implement native `bin_to_uf2` (`o32/dos/tools/bin_to_uf2/`):**
   - Pure `@at ?` UF2 encoder/validator (`uf2_core.mw` + `uf2_core_test.mw`) and streaming DOS executable (`main.mw` -> `/dos/bin/bin_to_uf2.oex`), matching `host/tools/oasis_cli/bin_to_uf2.py` byte-for-byte (`RP2350_RISCV` family + RP2350-E10 `--abs-block`) so `o32/bios/build.cq` runs identically on host and Oasis32.
   - Wire into `o32/dos/tools/build.cq`, `o32/dos/dos.manifest`, `o32/dos/unit_tests.mw`, `host/tools/run_mw_tests.py`, `DosSim` parity test, and `o32/helpfiles/bin_to_uf2.txt` + `commands.txt`.
-- [ ] **Implement native `mkdos` (`o32/dos/tools/mkdos/`):**
+- [x] **Implement native `mkdos` (`o32/dos/tools/mkdos/`):**
   - Two-pass streaming DOS bundler (`mkdos_core.mw` + `mkdos_core_test.mw` + `main.mw` -> `/dos/bin/mkdos.oex`) matching `host/tools/oasis_cli/mkdos.py` byte-for-byte within the 392 KB TPA so `o32/dos/build.cq` runs identically on host and Oasis32.
   - Wire into `o32/dos/tools/build.cq`, `o32/dos/dos.manifest`, `o32/dos/unit_tests.mw`, `host/tools/run_mw_tests.py`, `DosSim` parity test, and `o32/helpfiles/mkdos.txt` + `commands.txt`.
 - [ ] **Add `-e <pattern>` exclude flag to native `pack` (`o32/dos/tools/pack/main.mw`, `o32/helpfiles/pack.txt`):** Match `host/tools/oasis32_pack.py -e` (including allowing output inside source tree when excluded) so `o32/pack_src.cq` and `ws/pack_src.cq` run identically on Oasis32.

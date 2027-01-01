@@ -1,0 +1,631 @@
+// ============================================================================
+// Oasis32 DOS Install-Bundle Builder Core (`o32/dos/tools/mkdos/mkdos_core.mw`)
+// ============================================================================
+// Pure, hardware-free `@at ?` module implementing:
+//   - Sorted in-memory virtual OAFS directory/file metadata tree (`MkTree`)
+//   - Deterministic DFS LBA assignment (`mk_tree_assign_lbas`)
+//   - OAFS v1 read-only superblock, block-header, and dirent encoders
+//   - Boot-kernel `"OA32"` header validator
+//   - Manifest line tokenizer & decimal/hex `u32` parser
+//
+// Matches `host/tools/oasis_cli/mkdos.py` byte-for-byte.
+// Reference: o32/helpfiles/dos.txt, o32/helpfiles/oafs-format.txt
+// ============================================================================
+
+@const MK_SECTOR_SIZE = 512
+@const MK_BLK_DATA_SIZE = 496
+@const MK_ENTRY_SIZE = 64
+@const MK_NAME_MAX_LEN = 47
+@const MK_LABEL_MAX_LEN = 31
+
+@const MK_BOOT_MAGIC = 0x3233_414F        // "OA32" (little-endian)
+@const MK_BOOT_HDR_SIZE = 32
+
+@const MK_OAFS_MAGIC = 0x5346_414F        // "OAFS" (little-endian)
+@const MK_OAFS_VERSION = 1
+@const MK_OAFS_SUPER_READONLY = 1
+@const MK_OAFS_FLAG_USED = 1
+@const MK_OAFS_FLAG_DIR = 2
+
+@const MK_NODE_DIR = 0
+@const MK_NODE_FILE = 1
+@const MK_NODE_NONE = 0xFFFF_FFFF
+
+@const MK_MAX_NODES = 512
+@const MK_STR_POOL_CAP = 32768
+
+@const MK_OK = 0
+@const MK_ERR_INVALID = -1
+@const MK_ERR_CONFLICT = -2
+@const MK_ERR_DUPLICATE = -3
+@const MK_ERR_LIMIT = -4
+
+@struct MkNode {
+  kind:        u32,   // MK_NODE_DIR or MK_NODE_FILE
+  name_off:    u32,   // offset in `str_pool` (NUL-terminated leaf name)
+  src_off:     u32,   // offset in `str_pool` (NUL-terminated source abs path)
+  is_text:     u32,   // 1 if CRLF -> LF normalized, 0 if binary
+  byte_len:    u32,   // normalized byte length (files only)
+  head_lba:    u32,   // assigned head LBA
+  block_count: u32,   // assigned block count
+  first_child: u32,   // head of lexicographically sorted child list or MK_NODE_NONE
+  next_sib:    u32,   // next sibling index or MK_NODE_NONE
+  child_count: u32,   // number of direct children (dirs only)
+}
+
+@struct MkTree {
+  node_count: u32,
+  str_used:   u32,
+  nodes:      [MkNode; MK_MAX_NODES],
+  str_pool:   [u8; MK_STR_POOL_CAP],
+}
+
+code @at ? @align 4 {
+  @fn _put_u32_le(dst: *u8, off: u32, val: u32) {
+    dst[off] = trunc(u8, val);
+    dst[off + 1] = trunc(u8, val >> 8);
+    dst[off + 2] = trunc(u8, val >> 16);
+    dst[off + 3] = trunc(u8, val >> 24);
+  }
+
+  @fn _get_u32_le(src: *u8, off: u32) -> u32 {
+    let b0: u32 = zext(u32, src[off]);
+    let b1: u32 = zext(u32, src[off + 1]);
+    let b2: u32 = zext(u32, src[off + 2]);
+    let b3: u32 = zext(u32, src[off + 3]);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+  }
+
+  @fn _str_cmp(a: *u8, b: *u8) -> i32 {
+    let i: u32 = 0;
+    loop {
+      let ca: u8 = a[i];
+      let cb: u8 = b[i];
+      if ca != cb {
+        return zext(i32, ca) - zext(i32, cb);
+      }
+      if ca == 0 {
+        return 0;
+      }
+      i += 1;
+    }
+  }
+
+  @fn mk_blocks_needed(byte_len: u32) -> u32 {
+    if byte_len == 0 {
+      return 1;
+    }
+    return (byte_len + (MK_BLK_DATA_SIZE - 1)) / MK_BLK_DATA_SIZE;
+  }
+
+  // Validate a single OAFS filename component (1..47 printable ASCII, no '/').
+  @fn mk_validate_name(name: *u8) -> i32 {
+    if name == null {
+      return MK_ERR_INVALID;
+    }
+    let n: u32 = 0;
+    while name[n] != 0 {
+      let c: u8 = name[n];
+      if c < 0x20 || c > 0x7E || c == '/' {
+        return MK_ERR_INVALID;
+      }
+      n += 1;
+      if n > MK_NAME_MAX_LEN {
+        return MK_ERR_INVALID;
+      }
+    }
+    if n == 0 {
+      return MK_ERR_INVALID;
+    }
+    return MK_OK;
+  }
+
+  @fn _pool_add(tree: *MkTree, s: *u8, out_off: *u32) -> i32 {
+    let len: u32 = 0;
+    while s[len] != 0 {
+      len += 1;
+    }
+    if tree.str_used + len + 1 > MK_STR_POOL_CAP {
+      return MK_ERR_LIMIT;
+    }
+    let off: u32 = tree.str_used;
+    let i: u32 = 0;
+    while i <= len {
+      tree.str_pool[off + i] = s[i];
+      i += 1;
+    }
+    tree.str_used = off + len + 1;
+    *out_off = off;
+    return MK_OK;
+  }
+
+  @fn _alloc_node(tree: *MkTree, kind: u32, name: *u8, out_idx: *u32) -> i32 {
+    if tree.node_count >= MK_MAX_NODES {
+      return MK_ERR_LIMIT;
+    }
+    let name_off: u32 = 0;
+    let rc: i32 = _pool_add(tree, name, &name_off);
+    if rc < 0 {
+      return rc;
+    }
+    let idx: u32 = tree.node_count;
+    tree.node_count = idx + 1;
+    let nd: *MkNode = &tree.nodes[idx];
+    nd.kind = kind;
+    nd.name_off = name_off;
+    nd.src_off = 0;
+    nd.is_text = 0;
+    nd.byte_len = 0;
+    nd.head_lba = 0;
+    nd.block_count = 0;
+    nd.first_child = MK_NODE_NONE;
+    nd.next_sib = MK_NODE_NONE;
+    nd.child_count = 0;
+    *out_idx = idx;
+    return MK_OK;
+  }
+
+  // Initialize `tree` with root directory at node index 0.
+  @fn mk_tree_init(tree: *MkTree) {
+    tree.node_count = 1;
+    tree.str_used = 1;
+    tree.str_pool[0] = 0;
+    let root: *MkNode = &tree.nodes[0];
+    root.kind = MK_NODE_DIR;
+    root.name_off = 0;
+    root.src_off = 0;
+    root.is_text = 0;
+    root.byte_len = 0;
+    root.head_lba = 0;
+    root.block_count = 0;
+    root.first_child = MK_NODE_NONE;
+    root.next_sib = MK_NODE_NONE;
+    root.child_count = 0;
+  }
+
+  // Find or insert a direct child of `dir_idx` in lexicographical order.
+  // If `allow_existing_dir != 0` and an existing DIR matches `name`, returns
+  // its index; otherwise returns MK_ERR_CONFLICT / MK_ERR_DUPLICATE.
+  @fn _dir_insert_child(
+    tree: *MkTree,
+    dir_idx: u32,
+    name: *u8,
+    kind: u32,
+    allow_existing_dir: u32,
+  ) -> i32 {
+    if mk_validate_name(name) < 0 {
+      return MK_ERR_INVALID;
+    }
+    let dir: *MkNode = &tree.nodes[dir_idx];
+    let prev: u32 = MK_NODE_NONE;
+    let cur: u32 = dir.first_child;
+    while cur != MK_NODE_NONE {
+      let cur_name: *u8 = &tree.str_pool[tree.nodes[cur].name_off];
+      let cmp: i32 = _str_cmp(name, cur_name);
+      if cmp == 0 {
+        if allow_existing_dir != 0 && tree.nodes[cur].kind == MK_NODE_DIR {
+          return bitcast(i32, cur);
+        }
+        if kind == MK_NODE_DIR && tree.nodes[cur].kind == MK_NODE_FILE {
+          return MK_ERR_CONFLICT;
+        }
+        return MK_ERR_DUPLICATE;
+      }
+      if cmp < 0 {
+        break;
+      }
+      prev = cur;
+      cur = tree.nodes[cur].next_sib;
+    }
+
+    let new_idx: u32 = 0;
+    let rc: i32 = _alloc_node(tree, kind, name, &new_idx);
+    if rc < 0 {
+      return rc;
+    }
+    tree.nodes[new_idx].next_sib = cur;
+    if prev == MK_NODE_NONE {
+      dir.first_child = new_idx;
+    } else {
+      tree.nodes[prev].next_sib = new_idx;
+    }
+    dir.child_count += 1;
+    return bitcast(i32, new_idx);
+  }
+
+  // Extract next path component from `*p_pos` (skipping leading '/').
+  // Rejects `.` and `..`. Returns component length (> 0), 0 at end, or < 0.
+  @fn _next_manifest_comp(path: *u8, p_pos: *u32, comp_out: *u8) -> i32 {
+    let pos: u32 = *p_pos;
+    while path[pos] == '/' {
+      pos += 1;
+    }
+    if path[pos] == 0 {
+      *p_pos = pos;
+      return 0;
+    }
+    let len: u32 = 0;
+    while path[pos] != 0 && path[pos] != '/' {
+      if len >= MK_NAME_MAX_LEN {
+        return MK_ERR_INVALID;
+      }
+      comp_out[len] = path[pos];
+      len += 1;
+      pos += 1;
+    }
+    comp_out[len] = 0;
+    *p_pos = pos;
+    if len == 1 && comp_out[0] == '.' {
+      return MK_ERR_INVALID;
+    }
+    if len == 2 && comp_out[0] == '.' && comp_out[1] == '.' {
+      return MK_ERR_INVALID;
+    }
+    return bitcast(i32, len);
+  }
+
+  // Pre-validate all components of `abs_path` before mutating `tree` so
+  // invalid paths (e.g. `/a/../b`) never leave partial directory nodes behind.
+  @fn _validate_abs_path(abs_path: *u8, allow_root: u32) -> i32 {
+    if abs_path == null || abs_path[0] != '/' {
+      return MK_ERR_INVALID;
+    }
+    let pos: u32 = 0;
+    let count: u32 = 0;
+    let comp: [u8; 48];
+    loop {
+      let clen: i32 = _next_manifest_comp(abs_path, &pos, &comp[0]);
+      if clen < 0 {
+        return clen;
+      }
+      if clen == 0 {
+        break;
+      }
+      if mk_validate_name(&comp[0]) < 0 {
+        return MK_ERR_INVALID;
+      }
+      count += 1;
+    }
+    if count == 0 && allow_root == 0 {
+      return MK_ERR_INVALID;
+    }
+    return MK_OK;
+  }
+
+  // Ensure every directory component in `abs_path` (must start with '/')
+  // exists in `tree`. Returns final directory node index (>= 0) or < 0.
+  @fn mk_tree_ensure_dir(tree: *MkTree, abs_path: *u8) -> i32 {
+    if _validate_abs_path(abs_path, 1) < 0 {
+      return MK_ERR_INVALID;
+    }
+    let cur_dir: u32 = 0;
+    let pos: u32 = 0;
+    let comp: [u8; 48];
+    loop {
+      let clen: i32 = _next_manifest_comp(abs_path, &pos, &comp[0]);
+      if clen < 0 {
+        return clen;
+      }
+      if clen == 0 {
+        return bitcast(i32, cur_dir);
+      }
+      let next: i32 = _dir_insert_child(tree, cur_dir, &comp[0], MK_NODE_DIR, 1);
+      if next < 0 {
+        return next;
+      }
+      cur_dir = bitcast(u32, next);
+    }
+  }
+
+  // Add a file node at `abs_path` (creating any missing parent directories).
+  // Rejects `'/'`, `.`/`..`, file/dir conflicts, and duplicate entries.
+  // Returns new file node index (>= 0) or < 0.
+  @fn mk_tree_add_file(
+    tree: *MkTree,
+    abs_path: *u8,
+    src_path: *u8,
+    is_text: u32,
+    byte_len: u32,
+  ) -> i32 {
+    if src_path == null || _validate_abs_path(abs_path, 0) < 0 {
+      return MK_ERR_INVALID;
+    }
+    let cur_dir: u32 = 0;
+    let pos: u32 = 0;
+    let comp: [u8; 48];
+    let have_leaf: u32 = 0;
+    let leaf: [u8; 48];
+
+    loop {
+      let clen: i32 = _next_manifest_comp(abs_path, &pos, &comp[0]);
+      if clen < 0 {
+        return clen;
+      }
+      if clen == 0 {
+        break;
+      }
+      if have_leaf != 0 {
+        let next: i32 = _dir_insert_child(tree, cur_dir, &leaf[0], MK_NODE_DIR, 1);
+        if next < 0 {
+          return next;
+        }
+        cur_dir = bitcast(u32, next);
+      }
+      let i: u32 = 0;
+      while comp[i] != 0 {
+        leaf[i] = comp[i];
+        i += 1;
+      }
+      leaf[i] = 0;
+      have_leaf = 1;
+    }
+
+    if have_leaf == 0 {
+      return MK_ERR_INVALID;
+    }
+
+    let fidx: i32 = _dir_insert_child(tree, cur_dir, &leaf[0], MK_NODE_FILE, 0);
+    if fidx < 0 {
+      return fidx;
+    }
+    let src_off: u32 = 0;
+    let rc: i32 = _pool_add(tree, src_path, &src_off);
+    if rc < 0 {
+      return rc;
+    }
+    let nd: *MkNode = &tree.nodes[bitcast(u32, fidx)];
+    nd.src_off = src_off;
+    nd.is_text = is_text;
+    nd.byte_len = byte_len;
+    return fidx;
+  }
+
+  @fn _assign_lbas_rec(tree: *MkTree, idx: u32, next_lba: u32) -> u32 {
+    let nd: *MkNode = &tree.nodes[idx];
+    if nd.kind == MK_NODE_DIR {
+      let stream_len: u32 = nd.child_count * MK_ENTRY_SIZE;
+      let cnt: u32 = mk_blocks_needed(stream_len);
+      nd.head_lba = next_lba;
+      nd.block_count = cnt;
+      let cur_lba: u32 = next_lba + cnt;
+      let ch: u32 = nd.first_child;
+      while ch != MK_NODE_NONE {
+        cur_lba = _assign_lbas_rec(tree, ch, cur_lba);
+        ch = tree.nodes[ch].next_sib;
+      }
+      return cur_lba;
+    }
+    let cnt: u32 = mk_blocks_needed(nd.byte_len);
+    nd.head_lba = next_lba;
+    nd.block_count = cnt;
+    return next_lba + cnt;
+  }
+
+  // Assign deterministic DFS LBAs starting at `data_lba` and return `first_unchained_lba`.
+  @fn mk_tree_assign_lbas(tree: *MkTree, data_lba: u32) -> u32 {
+    return _assign_lbas_rec(tree, 0, data_lba);
+  }
+
+  // Build 512-byte read-only OAFS v1 superblock into `out_512`.
+  @fn mk_build_superblock(
+    out_512: *u8,
+    sector_count: u32,
+    root_dir_lba: u32,
+    first_unchained_lba: u32,
+    label: *u8,
+  ) -> i32 {
+    if label == null {
+      return MK_ERR_INVALID;
+    }
+    let llen: u32 = 0;
+    while label[llen] != 0 {
+      let c: u8 = label[llen];
+      if c < 0x20 || c > 0x7E {
+        return MK_ERR_INVALID;
+      }
+      llen += 1;
+      if llen > MK_LABEL_MAX_LEN {
+        return MK_ERR_INVALID;
+      }
+    }
+
+    let i: u32 = 0;
+    while i < MK_SECTOR_SIZE {
+      out_512[i] = 0;
+      i += 1;
+    }
+
+    _put_u32_le(out_512, 0, MK_OAFS_MAGIC);
+    _put_u32_le(out_512, 4, MK_OAFS_VERSION);
+    _put_u32_le(out_512, 8, MK_OAFS_SUPER_READONLY);
+    _put_u32_le(out_512, 12, sector_count);
+    _put_u32_le(out_512, 16, root_dir_lba);
+    _put_u32_le(out_512, 20, 0);
+    _put_u32_le(out_512, 24, first_unchained_lba);
+
+    i = 0;
+    while i < llen {
+      out_512[28 + i] = label[i];
+      i += 1;
+    }
+    return MK_OK;
+  }
+
+  // Encode 16-byte OAFS chained block header into `out_16`.
+  @fn mk_encode_blk_hdr(
+    out_16: *u8,
+    prev_lba: u32,
+    next_lba: u32,
+    file_offset: u32,
+    bytes_used: u32,
+  ) {
+    _put_u32_le(out_16, 0, prev_lba);
+    _put_u32_le(out_16, 4, next_lba);
+    _put_u32_le(out_16, 8, file_offset);
+    _put_u32_le(out_16, 12, bytes_used);
+  }
+
+  // Encode 64-byte OAFS directory entry into `out_64`.
+  @fn mk_encode_dirent(out_64: *u8, flags: u32, head_lba: u32, name: *u8) {
+    let i: u32 = 0;
+    while i < MK_ENTRY_SIZE {
+      out_64[i] = 0;
+      i += 1;
+    }
+    _put_u32_le(out_64, 0, flags);
+    _put_u32_le(out_64, 4, head_lba);
+    _put_u32_le(out_64, 8, 0);
+    _put_u32_le(out_64, 12, 0);
+    i = 0;
+    while i < MK_NAME_MAX_LEN && name[i] != 0 {
+      out_64[16 + i] = name[i];
+      i += 1;
+    }
+  }
+
+  // Validate 32-byte `"OA32"` kernel boot header against `file_size` and
+  // `super_lba * 512`.
+  @fn mk_validate_kernel_hdr(hdr_32: *u8, file_size: u32, super_lba: u32) -> i32 {
+    if file_size < MK_BOOT_HDR_SIZE {
+      return MK_ERR_INVALID;
+    }
+    let magic: u32 = _get_u32_le(hdr_32, 0);
+    if magic != MK_BOOT_MAGIC {
+      return MK_ERR_INVALID;
+    }
+    let payload_size: u32 = _get_u32_le(hdr_32, 12);
+    if payload_size > 0xFFFF_FFFF - MK_BOOT_HDR_SIZE {
+      return MK_ERR_INVALID;
+    }
+    if file_size != MK_BOOT_HDR_SIZE + payload_size {
+      return MK_ERR_INVALID;
+    }
+    if super_lba == 0 || super_lba > 0x007F_FFFF {
+      return MK_ERR_INVALID;
+    }
+    let limit: u32 = super_lba * MK_SECTOR_SIZE;
+    if file_size > limit {
+      return MK_ERR_LIMIT;
+    }
+    return MK_OK;
+  }
+
+  // Tokenize a single manifest line into `tok_buf` / `tok_ptrs`.
+  // Skips leading whitespace; returns 0 on blank or `#` comment line;
+  // handles `"..."` and `'...'` quoting; returns token count (>= 0) or < 0.
+  @fn mk_tokenize_line(
+    line: *u8,
+    tok_buf: *u8,
+    tok_cap: u32,
+    tok_ptrs: **u8,
+    max_toks: u32,
+  ) -> i32 {
+    let i: u32 = 0;
+    while line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n' {
+      i += 1;
+    }
+    if line[i] == 0 || line[i] == '#' {
+      return 0;
+    }
+
+    let ntoks: u32 = 0;
+    let out: u32 = 0;
+    loop {
+      while line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n' {
+        i += 1;
+      }
+      if line[i] == 0 {
+        return bitcast(i32, ntoks);
+      }
+      if ntoks >= max_toks {
+        return MK_ERR_LIMIT;
+      }
+      tok_ptrs[ntoks] = &tok_buf[out];
+      let quote: u8 = 0;
+      loop {
+        let c: u8 = line[i];
+        if c == 0 || c == '\r' || c == '\n' {
+          if quote != 0 {
+            return MK_ERR_INVALID;
+          }
+          break;
+        }
+        if quote == 0 {
+          if c == ' ' || c == '\t' {
+            break;
+          }
+          if c == '"' || c == '\'' {
+            quote = c;
+            i += 1;
+            continue;
+          }
+          if c == '\\' && line[i + 1] != 0 {
+            i += 1;
+            c = line[i];
+          }
+        } else {
+          if c == quote {
+            quote = 0;
+            i += 1;
+            continue;
+          }
+          if quote == '"' && c == '\\' && line[i + 1] != 0 {
+            i += 1;
+            c = line[i];
+          }
+        }
+        if out + 1 >= tok_cap {
+          return MK_ERR_LIMIT;
+        }
+        tok_buf[out] = c;
+        out += 1;
+        i += 1;
+      }
+      if out >= tok_cap {
+        return MK_ERR_LIMIT;
+      }
+      tok_buf[out] = 0;
+      out += 1;
+      ntoks += 1;
+    }
+  }
+
+  // Parse an unsigned decimal or `0x`/`0X` hex integer into `*out_val`.
+  @fn mk_parse_u32(s: *u8, out_val: *u32) -> i32 {
+    if s == null || s[0] == 0 {
+      return MK_ERR_INVALID;
+    }
+    let base: u32 = 10;
+    let i: u32 = 0;
+    if s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
+      base = 16;
+      i = 2;
+      if s[i] == 0 {
+        return MK_ERR_INVALID;
+      }
+    }
+    let val: u32 = 0;
+    while s[i] != 0 {
+      let c: u8 = s[i];
+      let d: u32 = 0;
+      if c >= '0' && c <= '9' {
+        d = zext(u32, c - '0');
+      } else if base == 16 && c >= 'a' && c <= 'f' {
+        d = zext(u32, c - 'a') + 10;
+      } else if base == 16 && c >= 'A' && c <= 'F' {
+        d = zext(u32, c - 'A') + 10;
+      } else {
+        return MK_ERR_INVALID;
+      }
+      if val > (0xFFFF_FFFF - d) / base {
+        return MK_ERR_INVALID;
+      }
+      val = val * base + d;
+      i += 1;
+    }
+    *out_val = val;
+    return MK_OK;
+  }
+}
+
+@use code::*

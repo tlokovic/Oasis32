@@ -42,6 +42,7 @@ FILE /dos/bin/fontedit.oex   ^/build/dos/tools/fontedit/fontedit.oex
 FILE /dos/bin/help.oex       ^/build/dos/tools/help/help.oex
 FILE /dos/bin/ls.oex         ^/build/dos/tools/ls/ls.oex
 FILE /dos/bin/mkdir.oex      ^/build/dos/tools/mkdir/mkdir.oex
+FILE /dos/bin/mkdos.oex      ^/build/dos/tools/mkdos/mkdos.oex
 FILE /dos/bin/mv.oex         ^/build/dos/tools/mv/mv.oex
 FILE /dos/bin/mwa.oex        ^/build/midway/mwa/mwa.oex
 FILE /dos/bin/mwc.oex        ^/build/midway/mwc/mwc.oex

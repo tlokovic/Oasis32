@@ -1,0 +1,42 @@
+mkdos ("make DOS boot bundle", DOS installed tool)
+==================================================
+
+USAGE
+-----
+  mkdos <manifest> [--kernel <path>] [--output <path>]
+
+OPTIONS
+-------
+  --kernel <path>   Override the KERNEL boot image path from <manifest>.
+  --output <path>   Override the OUTPUT bundle path from <manifest>.
+
+DESCRIPTION
+-----------
+Reads a declarative DOS install manifest (such as `o32/dos/dos.manifest`),
+validates the resident DOS kernel boot image (magic "OA32"), builds a
+deterministic read-only OasisFS v1 install volume starting at SUPER_LBA
+(default 128), and streams the combined boot bundle (`dos.obt`) to OUTPUT.
+
+Manifest paths resolve relative to <manifest>'s directory and support
+`^`/`%`/`$` ROOT anchors (`help paths`). CLI paths resolve against CWD.
+
+MANIFEST DIRECTIVES
+-------------------
+  KERNEL <path>                         Resident DOS kernel `.obt` image
+  OUTPUT <path>                         Destination `.obt` bundle path
+  SUPER_LBA <n>                         Install volume superblock LBA (128)
+  MAX_END_LBA <n>                       Exclusive end LBA ceiling (65536)
+  LABEL <text>                          Volume label (<= 31 ASCII chars)
+  DIR <abs_dest>                        Ensure directory in install volume
+  FILE / TEXTFILE <abs_dest> <src>      Add binary or LF-normalized file
+  GLOB / TEXTGLOB <abs_dir> <pat>       Add files matching wildcard pattern
+  TREE / TEXTTREE <abs_dir> <root> <inc> [!excl ...]
+                                        Recursively add matching files
+
+SEE ALSO
+--------
+  `help commands`
+  `help dos`
+  `help oafs-format`
+  `help boot-format`
+  `help paths`

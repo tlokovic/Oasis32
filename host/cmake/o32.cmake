@@ -14,7 +14,7 @@ oasis32_add_midway_executable(mwtest o32/midway/mwtest/main.mw)
 
 # --- DOS Tools (`o32/dos/tools/<tool>/main.mw`) ---
 set(_DOS_TOOLS
-    bin_to_uf2 cat cls cp df dl ed er font fontedit help ls mkdir mv
+    bin_to_uf2 cat cls cp df dl ed er font fontedit help ls mkdir mkdos mv
     pack rm rmdir serialstat serialterm touch ul unpack
 )
 set(_DOS_TOOL_TARGETS "")

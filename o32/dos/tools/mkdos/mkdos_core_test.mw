@@ -1,0 +1,165 @@
+// ============================================================================
+// Oasis32 `mkdos` (`mkdos_core.mw`) — Tier 1 RAM-Only Unit Tests
+// ============================================================================
+// Hardware-free `@at ?` suite runnable both on host (`run_mw_tests.py` +
+// `rv32_sim.py` under `--opt size` and `--opt basic`) and on Oasis32 hardware
+// (`o32/dos/unit_tests.mw`).
+// ============================================================================
+
+th  @import "^/lib/test_harness/test_harness.mw"
+str @import "^/lib/strings.mw"
+mk  @import "./mkdos_core.mw"
+
+bss @at ? @align 4 {
+  @static tree: mk::MkTree
+  sb_guard {
+    @inst th::guarded_buf(mk::MK_SECTOR_SIZE)
+  }
+  @static hdr32: [u8; 32]
+  @static ent64: [u8; 64]
+  @static tok_buf: [u8; 128]
+  @static tok_ptrs: [*u8; 8]
+}
+
+code @at ? @align 4 {
+  @fn _get_u32_le(src: *u8, off: u32) -> u32 {
+    let b0: u32 = zext(u32, src[off]);
+    let b1: u32 = zext(u32, src[off + 1]);
+    let b2: u32 = zext(u32, src[off + 2]);
+    let b3: u32 = zext(u32, src[off + 3]);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+  }
+
+  @fn _put_u32_le(dst: *u8, off: u32, val: u32) {
+    dst[off] = trunc(u8, val);
+    dst[off + 1] = trunc(u8, val >> 8);
+    dst[off + 2] = trunc(u8, val >> 16);
+    dst[off + 3] = trunc(u8, val >> 24);
+  }
+
+  @fn run() {
+    // --------------------------------------------------------------------
+    // 1. `mk_blocks_needed` & `mk_validate_name`
+    // --------------------------------------------------------------------
+    th::assert_eq_u32(mk::mk_blocks_needed(0), 1, "mk: blks 0");
+    th::assert_eq_u32(mk::mk_blocks_needed(1), 1, "mk: blks 1");
+    th::assert_eq_u32(mk::mk_blocks_needed(496), 1, "mk: blks 496");
+    th::assert_eq_u32(mk::mk_blocks_needed(497), 2, "mk: blks 497");
+    th::assert_eq_u32(mk::mk_blocks_needed(992), 2, "mk: blks 992");
+
+    th::assert_eq_i32(mk::mk_validate_name("cat.oex"), mk::MK_OK, "mk: name ok");
+    th::assert_eq_i32(mk::mk_validate_name(""), mk::MK_ERR_INVALID, "mk: name empty");
+    th::assert_eq_i32(mk::mk_validate_name("a/b"), mk::MK_ERR_INVALID, "mk: name slash");
+    th::assert_eq_i32(
+      mk::mk_validate_name("123456789012345678901234567890123456789012345678"),
+      mk::MK_ERR_INVALID,
+      "mk: name 48 rejected",
+    );
+
+    // --------------------------------------------------------------------
+    // 2. `MkTree`: sorted insertion, conflict/dup rejection, LBA layout
+    // --------------------------------------------------------------------
+    mk::mk_tree_init(&bss::tree);
+    th::assert_eq_i32(mk::mk_tree_ensure_dir(&bss::tree, "rel/path"), mk::MK_ERR_INVALID, "mk: rel rejected");
+    th::assert_eq_i32(mk::mk_tree_ensure_dir(&bss::tree, "/a/../b"), mk::MK_ERR_INVALID, "mk: dotdot rejected");
+    let r: i32 = mk::mk_tree_ensure_dir(&bss::tree, "/dos/bin");
+    if r < 0 { th::assert_eq_i32(r, 0, "mk: ensure /dos/bin"); }
+    r = mk::mk_tree_ensure_dir(&bss::tree, "/bin");
+    if r < 0 { th::assert_eq_i32(r, 0, "mk: ensure /bin"); }
+
+    // Add files out of alphabetical order
+    r = mk::mk_tree_add_file(&bss::tree, "/dos/bin/ul.oex", "/src/ul.oex", 0, 1000);
+    if r < 0 { th::assert_eq_i32(r, 0, "mk: add ul"); }
+    r = mk::mk_tree_add_file(&bss::tree, "/dos/bin/cat.oex", "/src/cat.oex", 0, 0);
+    if r < 0 { th::assert_eq_i32(r, 0, "mk: add cat"); }
+    th::assert_eq_i32(
+      mk::mk_tree_add_file(&bss::tree, "/dos/bin/cat.oex", "/src/cat.oex", 0, 0),
+      mk::MK_ERR_DUPLICATE,
+      "mk: dup file rejected",
+    );
+    th::assert_eq_i32(
+      mk::mk_tree_ensure_dir(&bss::tree, "/dos/bin/cat.oex"),
+      mk::MK_ERR_CONFLICT,
+      "mk: file/dir conflict",
+    );
+
+    // Root children must be sorted: "bin" then "dos"
+    let c0: u32 = bss::tree.nodes[0].first_child;
+    let c1: u32 = bss::tree.nodes[c0].next_sib;
+    th::assert_eq_u32(str::str_eq(&bss::tree.str_pool[bss::tree.nodes[c0].name_off], "bin"), 1, "mk: sort root[0]=bin");
+    th::assert_eq_u32(str::str_eq(&bss::tree.str_pool[bss::tree.nodes[c1].name_off], "dos"), 1, "mk: sort root[1]=dos");
+
+    // Assign LBAs starting at 129:
+    //   129: "/" (1 blk)
+    //   130: "/bin" (1 blk)
+    //   131: "/dos" (1 blk)
+    //   132: "/dos/bin" (1 blk)
+    //   133: "/dos/bin/cat.oex" (0 B -> 1 blk)
+    //   134..136: "/dos/bin/ul.oex" (1000 B -> 3 blks)
+    //   first_unchained_lba = 137
+    let end_lba: u32 = mk::mk_tree_assign_lbas(&bss::tree, 129);
+    th::assert_eq_u32(end_lba, 137, "mk: assign_lbas end=137");
+    th::assert_eq_u32(bss::tree.nodes[0].head_lba, 129, "mk: root lba=129");
+    th::assert_eq_u32(bss::tree.nodes[c0].head_lba, 130, "mk: /bin lba=130");
+    th::assert_eq_u32(bss::tree.nodes[c1].head_lba, 131, "mk: /dos lba=131");
+
+    // --------------------------------------------------------------------
+    // 3. Superblock, block header, dirent & kernel header validators
+    // --------------------------------------------------------------------
+    let sb: *u8 = bitcast(*u8, bss::sb_guard::data);
+    th::test_canary_init(sb, mk::MK_SECTOR_SIZE);
+    th::assert_eq_i32(
+      mk::mk_build_superblock(sb, 9, 129, 137, "DOS_INSTALL"),
+      mk::MK_OK,
+      "mk: sb ok",
+    );
+    th::test_canary_check(sb, mk::MK_SECTOR_SIZE, "mk: sb canary");
+    th::assert_eq_u32(_get_u32_le(sb, 0), mk::MK_OAFS_MAGIC, "mk: sb magic");
+    th::assert_eq_u32(_get_u32_le(sb, 4), mk::MK_OAFS_VERSION, "mk: sb ver");
+    th::assert_eq_u32(_get_u32_le(sb, 8), mk::MK_OAFS_SUPER_READONLY, "mk: sb ro");
+    th::assert_eq_u32(_get_u32_le(sb, 12), 9, "mk: sb sectors");
+    th::assert_eq_u32(_get_u32_le(sb, 16), 129, "mk: sb root");
+    th::assert_eq_u32(_get_u32_le(sb, 20), 0, "mk: sb free");
+    th::assert_eq_u32(_get_u32_le(sb, 24), 137, "mk: sb unchained");
+    th::assert_eq_u32(str::str_eq(&sb[28], "DOS_INSTALL"), 1, "mk: sb label");
+
+    mk::mk_encode_dirent(&bss::ent64[0], mk::MK_OAFS_FLAG_USED, 133, "cat.oex");
+    th::assert_eq_u32(_get_u32_le(&bss::ent64[0], 0), mk::MK_OAFS_FLAG_USED, "mk: ent flags");
+    th::assert_eq_u32(_get_u32_le(&bss::ent64[0], 4), 133, "mk: ent lba");
+    th::assert_eq_u32(str::str_eq(&bss::ent64[16], "cat.oex"), 1, "mk: ent name");
+
+    _put_u32_le(&bss::hdr32[0], 0, mk::MK_BOOT_MAGIC);
+    _put_u32_le(&bss::hdr32[0], 12, 100);
+    th::assert_eq_i32(mk::mk_validate_kernel_hdr(&bss::hdr32[0], 132, 128), mk::MK_OK, "mk: khdr ok");
+    th::assert_eq_i32(mk::mk_validate_kernel_hdr(&bss::hdr32[0], 133, 128), mk::MK_ERR_INVALID, "mk: khdr sz mismatch");
+    _put_u32_le(&bss::hdr32[0], 0, 0x1234_5678);
+    th::assert_eq_i32(mk::mk_validate_kernel_hdr(&bss::hdr32[0], 132, 128), mk::MK_ERR_INVALID, "mk: khdr bad magic");
+
+    // --------------------------------------------------------------------
+    // 4. Manifest tokenizer & `mk_parse_u32`
+    // --------------------------------------------------------------------
+    th::assert_eq_i32(
+      mk::mk_tokenize_line("  # comment\n", &bss::tok_buf[0], 128, &bss::tok_ptrs[0], 8),
+      0,
+      "mk: tok comment",
+    );
+    th::assert_eq_i32(
+      mk::mk_tokenize_line("TEXTTREE /dos/lib ^/lib *.mw !*_test.mw\r\n", &bss::tok_buf[0], 128, &bss::tok_ptrs[0], 8),
+      5,
+      "mk: tok 5",
+    );
+    th::assert_eq_u32(str::str_eq(bss::tok_ptrs[0], "TEXTTREE"), 1, "mk: tok[0]");
+    th::assert_eq_u32(str::str_eq(bss::tok_ptrs[4], "!*_test.mw"), 1, "mk: tok[4]");
+
+    let parsed: u32 = 0;
+    th::assert_eq_i32(mk::mk_parse_u32("128", &parsed), mk::MK_OK, "mk: dec ok");
+    th::assert_eq_u32(parsed, 128, "mk: dec 128");
+    th::assert_eq_i32(mk::mk_parse_u32("0x10000", &parsed), mk::MK_OK, "mk: hex ok");
+    th::assert_eq_u32(parsed, 65536, "mk: hex 65536");
+    th::assert_eq_i32(mk::mk_parse_u32("abc", &parsed), mk::MK_ERR_INVALID, "mk: bad u32");
+
+    th::test_pass("Tier 1 (mkdos/mkdos_core): tree, sort, lbas, sb, khdr, tok");
+  }
+}
+
+@use code::run
