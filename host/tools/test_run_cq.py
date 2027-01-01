@@ -287,6 +287,27 @@ class TestCqExecution(unittest.TestCase):
             self.assertEqual(out4.getvalue(), "built\n")
             self.assertEqual(out_file.read_text(encoding="ascii"), "v2")
 
+    def test_emu_mode_prints_build_hint_when_dos_bin_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp).resolve()
+            proj = fake_repo / "proj"
+            proj.mkdir(parents=True)
+            (proj / "ROOT").write_text("", encoding="ascii")
+            (proj / "run.cq").write_text("mwc ./main.mw\n", encoding="cp437")
+
+            err = io.StringIO()
+            runner = run_cq.CqRunner(
+                repo_root=fake_repo,
+                cwd=proj,
+                emu=True,
+                quiet=True,
+                stdout=io.StringIO(),
+                stderr=err,
+            )
+            rc = runner.run_file("run.cq")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("o32/build.cq", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

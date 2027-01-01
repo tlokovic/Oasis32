@@ -739,7 +739,18 @@ class CqRunner:
             self._expand_cq_emu(local_cq)
             return 0
 
-        self.stderr.write(f"Unknown command in emulated mode: {cmd}\n")
+        is_known_o32_tool = (
+            cmd in OASIS_CLI_REGISTRY
+            or (self.repo_root / "o32" / "dos" / "tools" / cmd / "main.mw").is_file()
+            or (self.repo_root / "o32" / "midway" / cmd / "main.mw").is_file()
+        )
+        if is_known_o32_tool:
+            self.stderr.write(
+                f"Unknown command in emulated mode: {cmd} "
+                f"(hint: run 'python host/tools/run_cq.py o32/build.cq' to build /dos/bin/*.oex first)\n"
+            )
+        else:
+            self.stderr.write(f"Unknown command in emulated mode: {cmd}\n")
         return 1
 
     # ------------------------------------------------------------------

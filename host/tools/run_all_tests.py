@@ -43,6 +43,11 @@ def build_steps(repo_root: Path, *, fast: bool) -> list[TestStep]:
     py = sys.executable
     steps = [
         TestStep(
+            name="build-o32",
+            description="Incremental host build of o32/ artifacts (o32/build.cq)",
+            argv=(py, str(repo_root / "host" / "tools" / "run_cq.py"), "-q", str(repo_root / "o32" / "build.cq")),
+        ),
+        TestStep(
             name="tools",
             description="Host Python tool unit tests (host/tools/test_*.py)",
             argv=(py, "-m", "unittest", "discover", "-b", "-s", str(repo_root / "host" / "tools"), "-p", "test_*.py"),
@@ -144,6 +149,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 2
             selected.append(by_name[name])
+        needs_o32_bins = any(
+            s.name in ("cq-unit-o32", "cq-unit-ws", "self-host") for s in selected
+        )
+        mwc_oex = repo_root / "o32" / "build" / "midway" / "mwc" / "mwc.oex"
+        if needs_o32_bins and "build-o32" not in args.suites and not mwc_oex.is_file():
+            selected.insert(0, by_name["build-o32"])
     else:
         selected = all_steps
 
