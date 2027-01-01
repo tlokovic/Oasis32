@@ -1,0 +1,39 @@
+write_obt ("write .obt boot image to disk", DOS installed tool)
+===============================================================
+
+USAGE
+-----
+  write_obt [-s|--swap] <file.obt>
+
+OPTIONS
+-------
+  -s, --swap    Write to a swapped-in second SD card (TARGET) instead of the
+                currently mounted card (SOURCE). Uses a 320 KiB RAM buffer
+                (1 pass for images <= 320 KiB; multiple passes for larger
+                images such as `dos.obt`) and enforces the hardware card
+                removal latch before writing.
+
+DESCRIPTION
+-----------
+Validates an Oasis32 boot image (`help boot-format`: magic "OA32", load and
+entry address bounds, streaming CRC-32, and <= 65536 sectors) before prompting
+for confirmation, then writes the image starting at LBA 0 (zero-padding the
+tail of the final 512-byte sector).
+
+In default (in-place) mode, the image is streamed directly to LBA 0..N-1 on
+the current SD card without touching the user OasisFS volume at LBA 65536+.
+When updating DOS in place (`write_obt ^/build/dos/dos.obt`), run `reinstall`
+and `restart` afterward.
+
+CONSTRAINTS
+-----------
+- <file.obt> must be a valid `.obt` image of at most 32 MiB (65536 sectors).
+- Both in-place and `-s` modes require explicit "yes" confirmation.
+
+SEE ALSO
+--------
+  `help commands`
+  `help boot-format`
+  `help reinstall`
+  `help restart`
+  `help bios-disk`

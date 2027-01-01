@@ -1,0 +1,127 @@
+// ============================================================================
+// Oasis32 `.obt` Boot-Image Disk Writer Core (`write_obt_core.mw`)
+// ============================================================================
+// Pure, hardware-free `@at ?` module implementing:
+//   - IEEE 802.3 CRC-32 streaming update (`obt_crc32_update`)
+//   - `"OA32"` boot header & bounds validation (`obt_validate_header`)
+//   - Swap-mode pass-count calculation (`obt_calc_swap_passes`)
+//
+// Reference: o32/helpfiles/boot-format.txt, o32/helpfiles/write_obt.txt
+// ============================================================================
+
+@const OBT_MAGIC = 0x3233_414F              // "OA32" (little-endian)
+@const OBT_HDR_SIZE = 32
+@const OBT_SECTOR_SIZE = 512
+@const OBT_MAX_SECTORS = 65536              // LBA 0..65535 (32 MiB boot+install zone)
+@const OBT_MAX_BYTES = 33_554_432           // 65536 * 512
+
+@const OBT_USER_RAM_START = 0x2000_0000
+@const OBT_USER_RAM_END = 0x2007_2000
+
+@const OBT_SWAP_BUF_SECTORS = 640           // 320 KiB chunked swap buffer
+@const OBT_SWAP_BUF_BYTES = 327_680
+
+@const OBT_OK = 0
+@const OBT_ERR_TOO_SMALL = -1
+@const OBT_ERR_BAD_MAGIC = -2
+@const OBT_ERR_BAD_BOUNDS = -3
+@const OBT_ERR_TOO_LARGE = -4
+
+code @at ? @align 4 {
+  @fn _get_u32_le(src: *u8, off: u32) -> u32 {
+    let b0: u32 = zext(u32, src[off]);
+    let b1: u32 = zext(u32, src[off + 1]);
+    let b2: u32 = zext(u32, src[off + 2]);
+    let b3: u32 = zext(u32, src[off + 3]);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+  }
+
+  // Standard IEEE 802.3 CRC-32 streaming update (init with 0xFFFF_FFFF,
+  // finalize with ~crc).
+  @fn obt_crc32_update(crc_in: u32, buf: *u8, len: u32) -> u32 {
+    let crc: u32 = crc_in;
+    let i: u32 = 0;
+    while i < len {
+      crc ^= zext(u32, buf[i]);
+      let bit: u32 = 0;
+      while bit < 8 {
+        if (crc & 1) != 0 {
+          crc = (crc >> 1) ^ 0xEDB8_8320;
+        } else {
+          crc = crc >> 1;
+        }
+        bit += 1;
+      }
+      i += 1;
+    }
+    return crc;
+  }
+
+  // Validate a 32-byte `"OA32"` boot image header against `file_size`.
+  // Supports both standalone `.obt` images (`file_size == 32 + payload_size`)
+  // and bundled images like `dos.obt` (`file_size > 32 + payload_size`).
+  // Guards `total_sectors <= OBT_MAX_SECTORS` (65536) so LBA 65536+ is never touched.
+  @fn obt_validate_header(
+    hdr_32: *u8,
+    file_size: u32,
+    out_payload_size: *u32,
+    out_crc32: *u32,
+    out_sectors: *u32,
+  ) -> i32 {
+    if file_size < OBT_HDR_SIZE {
+      return OBT_ERR_TOO_SMALL;
+    }
+    if file_size > OBT_MAX_BYTES {
+      return OBT_ERR_TOO_LARGE;
+    }
+
+    let magic: u32 = _get_u32_le(hdr_32, 0);
+    if magic != OBT_MAGIC {
+      return OBT_ERR_BAD_MAGIC;
+    }
+
+    let load_addr: u32 = _get_u32_le(hdr_32, 4);
+    let entry_point: u32 = _get_u32_le(hdr_32, 8);
+    let payload_size: u32 = _get_u32_le(hdr_32, 12);
+    let expected_crc: u32 = _get_u32_le(hdr_32, 16);
+
+    if payload_size == 0 || payload_size > file_size - OBT_HDR_SIZE {
+      return OBT_ERR_BAD_BOUNDS;
+    }
+    if (load_addr & 3) != 0 ||
+       load_addr < OBT_USER_RAM_START ||
+       load_addr >= OBT_USER_RAM_END {
+      return OBT_ERR_BAD_BOUNDS;
+    }
+    if payload_size > OBT_USER_RAM_END - load_addr {
+      return OBT_ERR_BAD_BOUNDS;
+    }
+    if (entry_point & 1) != 0 ||
+       entry_point < load_addr ||
+       entry_point >= load_addr + payload_size {
+      return OBT_ERR_BAD_BOUNDS;
+    }
+
+    let sectors: u32 = (file_size + (OBT_SECTOR_SIZE - 1)) >> 9;
+    if out_payload_size != null {
+      *out_payload_size = payload_size;
+    }
+    if out_crc32 != null {
+      *out_crc32 = expected_crc;
+    }
+    if out_sectors != null {
+      *out_sectors = sectors;
+    }
+    return OBT_OK;
+  }
+
+  // Number of 320 KiB swap passes required to copy `total_sectors`.
+  @fn obt_calc_swap_passes(total_sectors: u32) -> u32 {
+    if total_sectors == 0 {
+      return 0;
+    }
+    return (total_sectors + (OBT_SWAP_BUF_SECTORS - 1)) / OBT_SWAP_BUF_SECTORS;
+  }
+}
+
+@use code::*

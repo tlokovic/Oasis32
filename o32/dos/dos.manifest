@@ -54,6 +54,7 @@ FILE /dos/bin/serialterm.oex ^/build/dos/tools/serialterm/serialterm.oex
 FILE /dos/bin/touch.oex      ^/build/dos/tools/touch/touch.oex
 FILE /dos/bin/ul.oex         ^/build/dos/tools/ul/ul.oex
 FILE /dos/bin/unpack.oex     ^/build/dos/tools/unpack/unpack.oex
+FILE /dos/bin/write_obt.oex  ^/build/dos/tools/write_obt/write_obt.oex
 
 # Assets, helpfiles, and system Midway libraries (CRLF -> LF normalized)
 TEXTFILE /dos/assets/banner.txt ^/dos/private/banner.txt

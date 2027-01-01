@@ -81,6 +81,8 @@ DOS_SYS_VERSION = 0x0101
 DOS_CONSOLE_PUTS = 0x0110
 DOS_CONSOLE_CLEAR = 0x0112
 DOS_UI_SET_BUSY_PROMPT = 0x0113
+DOS_RESPONSE_SET_ENABLED = 0x0120
+DOS_RESPONSE_READ = 0x0121
 DOS_GET_CWD = 0x0130
 DOS_SET_CWD = 0x0131
 
@@ -330,10 +332,16 @@ class DosSim:
         *,
         cwd: str = "/",
         host_bins: dict[str, Path] | None = None,
+        responses: list[str] | None = None,
+        on_response: object = None,
     ) -> None:
         self.disk = disk if disk is not None else VirtualOafsDisk()
         self.cwd = cwd
         self.host_bins: dict[str, Path] = dict(host_bins or {})
+        self.disk_status: int = DISK_STATUS_PRESENT_READY
+        self._responses: list[str] = list(responses or [])
+        self._on_response = on_response
+        self._response_prompt: str = ""
 
     def run_oex(
         self,
@@ -396,6 +404,35 @@ class DosSim:
             if svc == DOS_UI_SET_BUSY_PROMPT:
                 regs[10] = ERR_OK
                 return True
+            if svc == DOS_RESPONSE_SET_ENABLED:
+                enabled = regs[10]
+                prompt_ptr = regs[11]
+                self._response_prompt = (
+                    _read_cstr(mem, base, prompt_ptr)
+                    if (enabled and prompt_ptr)
+                    else ""
+                )
+                regs[10] = ERR_OK
+                return True
+            if svc == DOS_RESPONSE_READ:
+                dst = regs[10]
+                size = regs[11]
+                if callable(self._on_response):
+                    reply = self._on_response(self._response_prompt, self)
+                elif self._responses:
+                    reply = self._responses.pop(0)
+                else:
+                    regs[10] = ERR_IO & 0xFFFFFFFF
+                    return True
+                raw = str(reply).encode("cp437", errors="replace")
+                if dst < base or dst + size > base + len(mem) or size < len(raw) + 1:
+                    regs[10] = ERR_INVALID_ARG & 0xFFFFFFFF
+                    return True
+                off = dst - base
+                mem[off : off + len(raw)] = raw
+                mem[off + len(raw)] = 0
+                regs[10] = len(raw)
+                return True
             if svc == DOS_GET_CWD:
                 dst = regs[10]
                 size = regs[11]
@@ -418,9 +455,13 @@ class DosSim:
                 regs[10] = ERR_OK
                 return True
             if svc == BIOS_DISK_STATUS:
-                regs[10] = DISK_STATUS_PRESENT_READY
+                regs[10] = self.disk_status
                 return True
             if svc == BIOS_DISK_INIT:
+                if (self.disk_status & 1) == 0:
+                    regs[10] = ERR_IO & 0xFFFFFFFF
+                    return True
+                self.disk_status = DISK_STATUS_PRESENT_READY
                 regs[10] = ERR_OK
                 return True
             if svc == BIOS_DISK_CAPACITY:

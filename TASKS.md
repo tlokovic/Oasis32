@@ -20,6 +20,21 @@ Concrete defects, overflow/wrap-around hazards, and correctness issues:
 
 ---
 
+## REMAINING_USER_TESTING: Batched On-Device Hardware Verification
+
+Hardware tests queued from recent host-verified work (batch-run after transferring updated `dos.obt` + `o32_src.opack` / `ws_src.opack` and running `reinstall`):
+
+- [ ] **DOS Tier-1 unit tests (`o32/dos/test.cq`):** Verify all 9 Tier-1 suites pass on hardware (including new `uf2_core`, `mkdos_core`, and `write_obt_core`).
+- [ ] **Native `bin_to_uf2` & `o32/bios/build.cq`:** Verify `help bin_to_uf2` renders cleanly and `^/bios/build.cq` builds `^/build/bios/bios.bin` and `^/build/bios/bios.uf2` end-to-end on Oasis32 (plus `^/bios/build_image.cq` standalone).
+- [ ] **Native `mkdos` & `o32/dos/build.cq`:** Verify `help mkdos` renders cleanly, `^/dos/build_kernel.cq` works standalone, and `^/dos/build.cq` builds all 24 DOS tools, `mwa`/`mwc`, kernel, and `^/build/dos/dos.obt` end-to-end on Oasis32.
+- [ ] **Native `pack -e` & workspace archives:** Verify `help pack` shows `-e <pattern>` and `^/pack_src.cq` builds `%/o32_src.opack` and `%/ws_src.opack` cleanly on Oasis32.
+- [ ] **Native `write_obt` (in-place & `-s` swapped card):**
+  - Verify `help write_obt` renders cleanly.
+  - Test in-place update (`write_obt ^/build/dos/dos.obt`), then `reinstall` and `restart` to confirm Oasis32 boots the natively built `dos.obt` with user volume (`LBA 65536+`) intact.
+  - Test swapped-card mode (`write_obt -s`) on a spare SD card (both a small `<= 320 KiB` image like `hw_test.obt` and a multi-pass image like `dos.obt`), confirming the removal-latch guardrail catches forgetting to swap cards and the target card boots cleanly.
+
+---
+
 ## SELF_HOSTING_REFINEMENTS: Self-Hosting Ergonomics & Polish
 
 Follow-ups surfaced during real-hardware self-hosting on Oasis32:
@@ -34,7 +49,7 @@ Follow-ups surfaced during real-hardware self-hosting on Oasis32:
 
 Final native Oasis32 tool needed for 100% end-to-end self-hosting (rebuilding, bundling, and installing BIOS, DOS, and boot images entirely on Oasis32 hardware with zero host build tools; `bin_to_uf2` and `mkdos` are tracked in `INCREMENTAL_BUILDS` below):
 
-- [ ] **Native `.obt` disk writer (current disk or swapped second SD card):** Validate an `.obt` boot image (`"OA32"` magic, payload size, CRC-32) and write it to LBA `0+` of either (a) the current SD card in place (guarding the user OAFS volume at LBA `65536+`, with confirmation and reboot prompt) or (b) a swapped-in second SD card (pausing for card swap, calling `BIOS_DISK_INIT`, writing, and pausing to reinsert the original card), plus tests and helpfile.
+- [x] **Native `.obt` disk writer (`write_obt`, `o32/dos/tools/write_obt/`):** Validate an `.obt` boot image (`"OA32"` magic, load/entry bounds, payload size, streaming CRC-32, `<= 65536` sectors) and write it to LBA `0+` of either (a) the current SD card in place (default, streaming, guarding user OAFS at LBA `65536+` with `"yes"` confirmation) or (b) a swapped-in second SD card (`-s` / `--swap`, 320 KiB chunked multi-pass buffer with hardware removal-latch verification, `BIOS_DISK_INIT`, and reinsert-source prompt), plus Tier-1 unit tests, `DosSim` tests, and `o32/helpfiles/write_obt.txt`.
 
 ---
 

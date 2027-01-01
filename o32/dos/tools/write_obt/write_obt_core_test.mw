@@ -1,0 +1,129 @@
+// ============================================================================
+// Oasis32 `write_obt` (`write_obt_core.mw`) — Tier 1 RAM-Only Unit Tests
+// ============================================================================
+
+th  @import "^/lib/test_harness/test_harness.mw"
+obt @import "./write_obt_core.mw"
+
+bss @at ? @align 4 {
+  @static hdr: [u8; 32]
+}
+
+code @at ? @align 4 {
+  @fn _put_u32_le(dst: *u8, off: u32, val: u32) {
+    dst[off] = trunc(u8, val);
+    dst[off + 1] = trunc(u8, val >> 8);
+    dst[off + 2] = trunc(u8, val >> 16);
+    dst[off + 3] = trunc(u8, val >> 24);
+  }
+
+  @fn _fill_valid_hdr(load_addr: u32, entry_pt: u32, payload_sz: u32, crc: u32) {
+    let i: u32 = 0;
+    while i < 32 {
+      bss::hdr[i] = 0;
+      i += 1;
+    }
+    _put_u32_le(&bss::hdr[0], 0, obt::OBT_MAGIC);
+    _put_u32_le(&bss::hdr[0], 4, load_addr);
+    _put_u32_le(&bss::hdr[0], 8, entry_pt);
+    _put_u32_le(&bss::hdr[0], 12, payload_sz);
+    _put_u32_le(&bss::hdr[0], 16, crc);
+  }
+
+  @fn run() {
+    // 1. Standard IEEE 802.3 CRC-32 check vector: "123456789" -> 0xCBF43926
+    let crc: u32 = 0xFFFF_FFFF;
+    crc = obt::obt_crc32_update(crc, "1234", 4);
+    crc = obt::obt_crc32_update(crc, "56789", 5);
+    th::assert_eq_u32(~crc, 0xCBF4_3926, "obt: crc32 123456789");
+
+    // 2. Valid standalone & bundled (dos.obt-style) headers
+    let psz: u32 = 0;
+    let ecrc: u32 = 0;
+    let secs: u32 = 0;
+    _fill_valid_hdr(0x2000_0000, 0x2000_0002, 500, 0x1122_3344);
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 532, &psz, &ecrc, &secs),
+      obt::OBT_OK,
+      "obt: standalone valid",
+    );
+    th::assert_eq_u32(psz, 500, "obt: standalone psz");
+    th::assert_eq_u32(ecrc, 0x1122_3344, "obt: standalone crc");
+    th::assert_eq_u32(secs, 2, "obt: 532 B -> 2 sectors");
+
+    // Bundled image (file_size > 32 + payload_size, like dos.obt)
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 1_613_312, &psz, &ecrc, &secs),
+      obt::OBT_OK,
+      "obt: bundled valid",
+    );
+    th::assert_eq_u32(secs, 3151, "obt: bundled 3151 sectors");
+
+    // Exact 32 MiB boundary allowed; 32 MiB + 1 rejected
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], obt::OBT_MAX_BYTES, null, null, &secs),
+      obt::OBT_OK,
+      "obt: exact 32 MiB ok",
+    );
+    th::assert_eq_u32(secs, 65536, "obt: exact 65536 sectors");
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], obt::OBT_MAX_BYTES + 1, null, null, null),
+      obt::OBT_ERR_TOO_LARGE,
+      "obt: >32 MiB rejected",
+    );
+
+    // 3. Invalid header cases
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 31, null, null, null),
+      obt::OBT_ERR_TOO_SMALL,
+      "obt: <32 B rejected",
+    );
+    _put_u32_le(&bss::hdr[0], 0, 0xDEAD_BEEF);
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 532, null, null, null),
+      obt::OBT_ERR_BAD_MAGIC,
+      "obt: bad magic rejected",
+    );
+    _fill_valid_hdr(0x2000_0000, 0x2000_0000, 0, 0);
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 512, null, null, null),
+      obt::OBT_ERR_BAD_BOUNDS,
+      "obt: 0 payload rejected",
+    );
+    _fill_valid_hdr(0x2000_0000, 0x2000_0000, 600, 0);
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 532, null, null, null),
+      obt::OBT_ERR_BAD_BOUNDS,
+      "obt: payload > file rejected",
+    );
+    _fill_valid_hdr(0x2000_0002, 0x2000_0002, 64, 0);
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 128, null, null, null),
+      obt::OBT_ERR_BAD_BOUNDS,
+      "obt: unaligned load rejected",
+    );
+    _fill_valid_hdr(0x2000_0000, 0x2000_0001, 64, 0);
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 128, null, null, null),
+      obt::OBT_ERR_BAD_BOUNDS,
+      "obt: odd entry rejected",
+    );
+    _fill_valid_hdr(0x2000_0000, 0x2000_0040, 64, 0);
+    th::assert_eq_i32(
+      obt::obt_validate_header(&bss::hdr[0], 128, null, null, null),
+      obt::OBT_ERR_BAD_BOUNDS,
+      "obt: entry >= end rejected",
+    );
+
+    // 4. Swap pass count
+    th::assert_eq_u32(obt::obt_calc_swap_passes(0), 0, "obt: passes 0");
+    th::assert_eq_u32(obt::obt_calc_swap_passes(1), 1, "obt: passes 1");
+    th::assert_eq_u32(obt::obt_calc_swap_passes(640), 1, "obt: passes 640");
+    th::assert_eq_u32(obt::obt_calc_swap_passes(641), 2, "obt: passes 641");
+    th::assert_eq_u32(obt::obt_calc_swap_passes(3151), 5, "obt: passes 3151 -> 5");
+
+    th::test_pass("Tier 1 (write_obt/write_obt_core): crc32, hdr, bounds, passes");
+  }
+}
+
+@use code::run

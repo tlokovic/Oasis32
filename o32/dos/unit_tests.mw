@@ -23,6 +23,7 @@ ed_view    @import "./tools/ed/ed_view.mw"
 ed_ui      @import "./tools/ed/ed_ui.mw"
 uf2_core   @import "./tools/bin_to_uf2/uf2_core.mw"
 mkdos_core @import "./tools/mkdos/mkdos_core.mw"
+wobt_core  @import "./tools/write_obt/write_obt_core.mw"
 
 // Tier-1 unit test suites
 t_du       @import "^/lib/dos/dos_util_test.mw"
@@ -33,6 +34,7 @@ t_ed_view  @import "./tools/ed/ed_view_test.mw"
 t_ed_ui    @import "./tools/ed/ed_ui_test.mw"
 t_uf2_core @import "./tools/bin_to_uf2/uf2_core_test.mw"
 t_mkdos    @import "./tools/mkdos/mkdos_core_test.mw"
+t_wobt     @import "./tools/write_obt/write_obt_core_test.mw"
 
 main @at ? @align 4 {
   @fn entry() -> i32 {
@@ -54,12 +56,13 @@ main @at ? @align 4 {
     failed |= sink::test_sink_dos_run(bitcast(*void, t_ed_ui::run));
     failed |= sink::test_sink_dos_run(bitcast(*void, t_uf2_core::run));
     failed |= sink::test_sink_dos_run(bitcast(*void, t_mkdos::run));
+    failed |= sink::test_sink_dos_run(bitcast(*void, t_wobt::run));
 
     if failed != 0 {
       sink::test_sink_puts("=== dos unit_tests: FAILURE ===\n");
       return 1;
     }
-    sink::test_sink_puts("=== dos unit_tests: ALL 8 TIER-1 SUITES PASSED ===\n");
+    sink::test_sink_puts("=== dos unit_tests: ALL 9 TIER-1 SUITES PASSED ===\n");
     return 0;
   }
 }
@@ -86,6 +89,7 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place ed_ui::code
     @place uf2_core::code
     @place mkdos_core::code
+    @place wobt_core::code
     @place t_du::code
     @place t_dku::code
     @place t_er_parse::code
@@ -94,6 +98,7 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place t_ed_ui::code
     @place t_uf2_core::code
     @place t_mkdos::code
+    @place t_wobt::code
     @align 4
   }
   bss @align 4 {
@@ -107,6 +112,7 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place t_ed_ui::bss
     @place t_uf2_core::bss
     @place t_mkdos::bss
+    @place t_wobt::bss
     @align 4
   }
   stack @at ..dos::memmap::tpa::end {}

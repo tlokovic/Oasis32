@@ -1,4 +1,4 @@
-# Build all 23 Oasis32 DOS tools (`^/build/dos/tools/<tool>/<tool>.oex`)
+# Build all 24 Oasis32 DOS tools (`^/build/dos/tools/<tool>/<tool>.oex`)
 mwc ./bin_to_uf2/main.mw
 mwc ./cat/main.mw
 mwc ./cls/main.mw
@@ -22,3 +22,4 @@ mwc ./serialterm/main.mw
 mwc ./touch/main.mw
 mwc ./ul/main.mw
 mwc ./unpack/main.mw
+mwc ./write_obt/main.mw
