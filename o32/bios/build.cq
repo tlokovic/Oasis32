@@ -1,2 +1,4 @@
-# Build Oasis32 BIOS (`^/build/bios/bios.bin`)
-mwc ./private/main.mw
+# @output "%/bios.uf2"
+# Build Oasis32 BIOS (`^/build/bios/bios.bin` and `^/build/bios/bios.uf2`)
+./build_image.cq
+bin_to_uf2 %/bios.bin %/bios.uf2

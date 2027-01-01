@@ -1,0 +1,4 @@
+# @output "%/o32_src.opack"
+# Pack `o32/` workspace sources into `^/build/o32_src.opack`
+mkdir -p %
+pack -e build ^ %/o32_src.opack

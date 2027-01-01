@@ -1,2 +1,7 @@
-# Build Oasis32 DOS kernel (`^/build/dos/dos_kernel.obt`)
-mwc ./private/main.mw
+# @output "%/dos.obt"
+# Build Oasis32 DOS kernel, tools, Midway compilers, and `^/build/dos/dos.obt`
+./build_kernel.cq
+./tools/build.cq
+mwc ^/midway/mwa/main.mw
+mwc ^/midway/mwc/main.mw
+mkdos ./dos.manifest

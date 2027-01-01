@@ -1,0 +1,2 @@
+# Build Oasis32 DOS resident kernel (`^/build/dos/dos_kernel.obt`)
+mwc ./private/main.mw

@@ -1,0 +1,22 @@
+# Build all 21 Oasis32 DOS tools (`^/build/dos/tools/<tool>/<tool>.oex`)
+mwc ./cat/main.mw
+mwc ./cls/main.mw
+mwc ./cp/main.mw
+mwc ./df/main.mw
+mwc ./dl/main.mw
+mwc ./ed/main.mw
+mwc ./er/main.mw
+mwc ./font/main.mw
+mwc ./fontedit/main.mw
+mwc ./help/main.mw
+mwc ./ls/main.mw
+mwc ./mkdir/main.mw
+mwc ./mv/main.mw
+mwc ./pack/main.mw
+mwc ./rm/main.mw
+mwc ./rmdir/main.mw
+mwc ./serialstat/main.mw
+mwc ./serialterm/main.mw
+mwc ./touch/main.mw
+mwc ./ul/main.mw
+mwc ./unpack/main.mw

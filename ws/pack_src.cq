@@ -1,0 +1,4 @@
+# @output "%/ws_src.opack"
+# Pack `ws/` workspace sources into `^/build/ws_src.opack`
+mkdir -p %
+pack -e build ^ %/ws_src.opack
