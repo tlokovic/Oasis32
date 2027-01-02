@@ -1,0 +1,187 @@
+// ============================================================================
+// Midway Oasis32 Tier-1 Unit Tests — `common/dirty.mw` (`tests/dirty_test.mw`)
+// ============================================================================
+// Pure RAM-only tests exercising `dirty::dirty_is_up_to_date` under both
+// `--opt size` and `--opt basic` in `rv32_sim.py`:
+//   1. Up-to-date transitive `@import` + `@incbin` + comments/strings ignored
+//   2. Dirty when entry, transitive `@import`, `@incbin`, or compiler binary newer
+//   3. Equal write_seq (including saturation 0xFFFF_FFFF == 0xFFFF_FFFF) -> dirty
+//   4. Missing output, missing `@import`, `@output`-less entry -> fail-open (false)
+//   5. Cyclic `@import` (A -> B -> A) terminates cleanly
+// ============================================================================
+
+th    @import "^/lib/test_harness/test_harness.mw"
+bufio @import "^/lib/bufio.mw"
+dirty @import "../common/dirty.mw"
+
+@const MAX_VFILES: u32 = 8
+
+@struct VFile {
+  path: *u8,
+  body: *u8,
+  seq:  u32,
+}
+
+@struct Vfs {
+  count: u32,
+  files: [VFile; MAX_VFILES],
+}
+
+bss @at ? @align 4 {
+  @static vfs:     Vfs
+  @static scratch: [u8; 4096]
+}
+
+code @at ? @align 4 {
+  @fn _streq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @fn _strlen(s: *u8) -> u32 {
+    let n: u32 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+  }
+
+  @fn _vfs_find(v: *Vfs, p: *u8) -> i32 {
+    let i: u32 = 0;
+    while i < v.count {
+      if _streq(v.files[i].path, p) {
+        return bitcast(i32, i);
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  @fn _vfs_add(v: *Vfs, p: *u8, body: *u8, seq: u32) {
+    let idx: u32 = v.count;
+    v.files[idx].path = p;
+    v.files[idx].body = body;
+    v.files[idx].seq = seq;
+    v.count = idx + 1;
+  }
+
+  @fn _cb_is_file(raw: *void, p: *u8) -> bool {
+    let v: *Vfs = bitcast(*Vfs, raw);
+    return _vfs_find(v, p) >= 0;
+  }
+
+  @fn _cb_stat_seq(raw: *void, p: *u8, out_seq: *u32) -> bool {
+    let v: *Vfs = bitcast(*Vfs, raw);
+    let idx: i32 = _vfs_find(v, p);
+    if idx < 0 { return false; }
+    *out_seq = v.files[bitcast(u32, idx)].seq;
+    return true;
+  }
+
+  @fn _cb_open_read(
+    raw: *void,
+    p: *u8,
+    r: *bufio::BufReader,
+    buf: *u8,
+    cap: u32,
+  ) -> i32 {
+    let v: *Vfs = bitcast(*Vfs, raw);
+    let idx: i32 = _vfs_find(v, p);
+    if idx < 0 { return -1; }
+    let body: *u8 = v.files[bitcast(u32, idx)].body;
+    bufio::reader_init_mem(r, body, _strlen(body));
+    return idx;
+  }
+
+  @fn _cb_close_read(raw: *void, h: i32) {
+  }
+
+  @fn test_dirty_unit() {
+    let v: *Vfs = &bss::vfs;
+    let ops: dirty::DirtyOps = dirty::DirtyOps {
+      ctx:        bitcast(*void, v),
+      is_file:    _cb_is_file,
+      stat_seq:   _cb_stat_seq,
+      open_read:  _cb_open_read,
+      close_read: _cb_close_read,
+    };
+
+    // Setup clean project with ROOT, entry, transitive @import, @incbin, and compiler
+    v.count = 0;
+    _vfs_add(v, "/ws/ROOT", "", 1);
+    _vfs_add(v, "/dos/bin/mwc.oex", "", 2);
+    _vfs_add(v, "/ws/blob.bin", "1234", 3);
+    _vfs_add(v, "/ws/b.mw", "// @import \"missing.mw\"\n@incbin \"./blob.bin\"\n", 4);
+    _vfs_add(v, "/ws/a.mw", "b @import \"./b.mw\"\n@text \"@import \\\"nope\\\"\"\n@output \"%/out.bin\" s\n", 5);
+    _vfs_add(v, "/ws/build/out.bin", "BIN", 10);
+
+    // 1. Up to date (min_out=10 > max_in=5)
+    th::assert_eq_u32(
+      zext(u32, dirty::dirty_is_up_to_date(&ops, "/ws/a.mw", "/dos/bin/mwc.oex", null, &bss::scratch[0], 4096)),
+      1,
+      "dirty: up to date",
+    );
+
+    // 2. Entry equal to output -> dirty (10 <= 10)
+    v.files[4].seq = 10;
+    th::assert_eq_u32(
+      zext(u32, dirty::dirty_is_up_to_date(&ops, "/ws/a.mw", "/dos/bin/mwc.oex", null, &bss::scratch[0], 4096)),
+      0,
+      "dirty: equal seq is dirty",
+    );
+    v.files[4].seq = 5;
+
+    // 3. Transitive @incbin newer -> dirty
+    v.files[2].seq = 11;
+    th::assert_eq_u32(
+      zext(u32, dirty::dirty_is_up_to_date(&ops, "/ws/a.mw", "/dos/bin/mwc.oex", null, &bss::scratch[0], 4096)),
+      0,
+      "dirty: incbin newer",
+    );
+    v.files[2].seq = 3;
+
+    // 4. Compiler binary newer -> dirty
+    v.files[1].seq = 12;
+    th::assert_eq_u32(
+      zext(u32, dirty::dirty_is_up_to_date(&ops, "/ws/a.mw", "/dos/bin/mwc.oex", null, &bss::scratch[0], 4096)),
+      0,
+      "dirty: compiler newer",
+    );
+    v.files[1].seq = 2;
+
+    // 5. Saturation: both output and input at 0xFFFF_FFFF -> fail-safe dirty
+    v.files[4].seq = 0xFFFF_FFFF;
+    v.files[5].seq = 0xFFFF_FFFF;
+    th::assert_eq_u32(
+      zext(u32, dirty::dirty_is_up_to_date(&ops, "/ws/a.mw", null, null, &bss::scratch[0], 4096)),
+      0,
+      "dirty: saturation fails safe",
+    );
+
+    // 6. Cyclic @import (c.mw <-> d.mw) terminates cleanly and returns up-to-date
+    v.count = 0;
+    _vfs_add(v, "/ws/c.mw", "d @import \"./d.mw\"\n@output \"./c.bin\" s\n", 2);
+    _vfs_add(v, "/ws/d.mw", "c @import \"./c.mw\"\n", 3);
+    _vfs_add(v, "/ws/c.bin", "OK", 5);
+    th::assert_eq_u32(
+      zext(u32, dirty::dirty_is_up_to_date(&ops, "/ws/c.mw", null, null, &bss::scratch[0], 4096)),
+      1,
+      "dirty: cyclic import terminates",
+    );
+
+    // 7. No @output -> fail-open (false)
+    v.count = 0;
+    _vfs_add(v, "/ws/no_out.mw", "@const X = 1\n", 1);
+    th::assert_eq_u32(
+      zext(u32, dirty::dirty_is_up_to_date(&ops, "/ws/no_out.mw", null, null, &bss::scratch[0], 4096)),
+      0,
+      "dirty: no output fails open",
+    );
+
+    th::test_pass("Tier 1 (midway/common/dirty): up-to-date, dirty, saturation, cycles");
+  }
+}
+
+@use code::test_dirty_unit

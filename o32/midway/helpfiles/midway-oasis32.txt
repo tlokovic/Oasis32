@@ -6,13 +6,20 @@ and Midway Plus compiler (`mwc`).
 
 TOOLS
 -----
-  mwa <entry.mw>   Assemble a Midway Core entry file and emit its @output
-                   binaries. Flagless by design: all paths, layout, and
-                   output targets are declared inside the .mw source.
+  mwa [-f] <entry.mw>
+                   Assemble a Midway Core entry file and emit its @output
+                   binaries. Skips assembly silently (exit 0) when all
+                   @output files exist and have write_seq strictly greater
+                   than all inputs (@import, @incbin, and mwa.oex); pass -f
+                   to force a rebuild.
 
-  mwc [--nocleanup] <entry.mw>
+  mwc [-f] [--nocleanup] <entry.mw>
                    Compile a Midway Plus entry file into a lowered `.core.mw`
-                   file and chain to `mwa` via `/tmp/cmdqueue`. When an
+                   file and chain to `mwa` via `/tmp/cmdqueue`. Skips
+                   compilation silently (exit 0, without writing `.core.mw`
+                   or queueing `mwa`) when all @output files exist and are
+                   strictly newer (OAFS write_seq) than all inputs and the
+                   compiler binaries; pass -f to force a rebuild. When an
                    enclosing `ROOT` tag file exists, writes to the parallel
                    build mirror `<ROOT>/build/<rel_dir>/<stem>.core.mw` and
                    keeps it (no `rm` queued). Otherwise, writes to

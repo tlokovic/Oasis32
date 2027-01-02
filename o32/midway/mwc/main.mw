@@ -1,7 +1,7 @@
 // ============================================================================
 // Oasis32 Native Midway Plus Compiler (`mwc.oex`)
 // ============================================================================
-// CLI: `mwc [--nocleanup] <entry.mw>`
+// CLI: `mwc [-f] [--nocleanup] <entry.mw>`
 // Streams Midway Plus source files from OAFS via `lib/bufio` (single active
 // read handle with same-file seek caching), lowers one `@fn` body at a time
 // into `<ROOT>/build/<rel_dir>/<stem>.core.mw` (kept without `rm`) when an
@@ -25,6 +25,7 @@ intern @import "../common/intern.mw"
 errs   @import "../common/errors.mw"
 lexer  @import "../common/lexer.mw"
 paths  @import "../common/paths.mw"
+dirty  @import "../common/dirty.mw"
 types  @import "./types.mw"
 pout   @import "./plus_outer.mw"
 ast    @import "./fn_ast.mw"
@@ -32,7 +33,7 @@ fparse @import "./fn_parser.mw"
 fcg    @import "./fn_codegen.mw"
 
 @const INSTALL_FS_SUPER_LBA: u32 = 128
-@const MWC_ARENA_SIZE:       u32 = 194560   // 190 KB outer compiler arena
+@const MWC_ARENA_SIZE:       u32 = 196608   // 192 KB outer compiler arena
 @const MWC_FN_ARENA_SIZE:    u32 = 12288    // 12 KB rewindable per-fn arena
 @const CORE_WBUF_SIZE:       u32 = 512      // 1 full OAFS sector
 @const MAX_READ_SLOTS:       u32 = 4
@@ -93,14 +94,55 @@ main @at ? @align 4 {
     return false;
   }
 
+  // Open any normalized absolute path (including "/") on `disk`.
+  @fn _open_abs_path(
+    disk: *oafs::OafsDisk,
+    abs_path: *u8,
+    out_f: *oafs::OafsFile,
+    out_info: *oafs::OafsInfo,
+  ) -> bool {
+    if abs_path[0] != '/' { return false; }
+    if abs_path[1] == 0 {
+      if oafs::oafs_file_open_root(disk, out_f) < 0 { return false; }
+      if out_info != null {
+        let hdr: *oafs::OafsBlkHdr = bitcast(*oafs::OafsBlkHdr, &disk.sector_buf[0]);
+        out_info.flags = oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR;
+        out_info.head_lba = out_f.head_lba;
+        out_info.file_type = oafs::OAFS_TYPE_NONE;
+        out_info.size = 0;
+        out_info.write_seq = hdr.write_seq;
+      }
+      return true;
+    }
+    let dir: oafs::OafsFile;
+    if oafs::oafs_file_open_root(disk, &dir) < 0 { return false; }
+    let cur: *u8 = abs_path;
+    let comp: [u8; path::PATH_COMPONENT_BUF_SIZE];
+    let tmp: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    loop {
+      let next: *u8 = null;
+      if path::path_next_component(cur, comp, path::PATH_COMPONENT_BUF_SIZE, &next, null) < 0 {
+        return false;
+      }
+      if next == null {
+        return oafs::oafs_dir_open(&dir, out_f, comp, out_info) == bios::ERR_OK;
+      }
+      if oafs::oafs_dir_open(&dir, &tmp, comp, &info) < 0 { return false; }
+      if (info.flags & oafs::OAFS_FLAG_DIR) == 0 { return false; }
+      dir = tmp;
+      cur = next;
+    }
+  }
+
   // Open an existing file/dir for reading, checking user volume first and
   // falling back to read-only install volume for `/dos/...` paths.
   @fn _open_ro(ctx: *OafsFsCtx, abs_path: *u8, out_f: *oafs::OafsFile, out_info: *oafs::OafsInfo) -> bool {
-    if du::dos_util_open_path(&ctx.user_disk, abs_path, out_f, out_info) == bios::ERR_OK {
+    if _open_abs_path(&ctx.user_disk, abs_path, out_f, out_info) {
       return true;
     }
     if ctx.has_dos && _is_dos_prefix(abs_path) {
-      if du::dos_util_open_path(&ctx.dos_disk, abs_path, out_f, out_info) == bios::ERR_OK {
+      if _open_abs_path(&ctx.dos_disk, abs_path, out_f, out_info) {
         return true;
       }
     }
@@ -366,29 +408,56 @@ main @at ? @align 4 {
     return 1;
   }
 
+  @fn _oafs_stat_seq(raw_ctx: *void, abs_path: *u8, out_seq: *u32) -> bool {
+    let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
+    let f: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    if !_open_ro(ctx, abs_path, &f, &info) {
+      return false;
+    }
+    if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      return false;
+    }
+    *out_seq = info.write_seq;
+    return true;
+  }
+
+  @fn _dirty_open_read(
+    raw_ctx: *void,
+    abs_path: *u8,
+    r: *bufio::BufReader,
+    buf: *u8,
+    cap: u32,
+  ) -> i32 {
+    return _oafs_open_read(raw_ctx, abs_path, 0, r, buf, cap);
+  }
+
   @fn entry(argc: u32, argv: **u8) -> i32 {
     let nocleanup: bool = false;
+    let force: bool = false;
     let entry_arg: *u8 = null;
 
     let ai: u32 = 1;
     while ai < argc {
       if _cstr_eq(argv[ai], "--nocleanup") {
         if nocleanup {
-          dos::console_puts("usage: mwc [--nocleanup] <entry.mw>\n");
+          dos::console_puts("usage: mwc [-f] [--nocleanup] <entry.mw>\n");
           return 1;
         }
         nocleanup = true;
+      } else if _cstr_eq(argv[ai], "-f") {
+        force = true;
       } else if entry_arg == null {
         entry_arg = argv[ai];
       } else {
-        dos::console_puts("usage: mwc [--nocleanup] <entry.mw>\n");
+        dos::console_puts("usage: mwc [-f] [--nocleanup] <entry.mw>\n");
         return 1;
       }
       ai += 1;
     }
 
     if entry_arg == null {
-      dos::console_puts("usage: mwc [--nocleanup] <entry.mw>\n");
+      dos::console_puts("usage: mwc [-f] [--nocleanup] <entry.mw>\n");
       return 1;
     }
 
@@ -409,8 +478,34 @@ main @at ? @align 4 {
     fs_ctx.write_open = false;
 
     let entry_abs: [u8; path::PATH_BUF_SIZE];
-    if du::dos_util_resolve_path(&fs_ctx.user_disk, cwd, entry_arg, entry_abs, path::PATH_BUF_SIZE) < 0 {
+    let resolved_ok: bool = false;
+    if path::path_is_root_relative(entry_arg) != 0 {
+      let root_buf: [u8; path::PATH_BUF_SIZE];
+      if paths::mw_find_root(cwd, _oafs_is_file, bitcast(*void, &fs_ctx), root_buf, path::PATH_BUF_SIZE) {
+        resolved_ok = (path::path_resolve_root(cwd, root_buf, entry_arg, entry_abs, path::PATH_BUF_SIZE) >= 0);
+      }
+    } else {
+      resolved_ok = (path::path_resolve(cwd, entry_arg, entry_abs, path::PATH_BUF_SIZE) >= 0);
+    }
+    if !resolved_ok {
       return _fail_msg(&fs_ctx, "mwc: invalid entry path\n");
+    }
+
+    if !force && !nocleanup {
+      let dops: dirty::DirtyOps = dirty::DirtyOps {
+        ctx:        bitcast(*void, &fs_ctx),
+        is_file:    _oafs_is_file,
+        stat_seq:   _oafs_stat_seq,
+        open_read:  _dirty_open_read,
+        close_read: _oafs_close_read,
+      };
+      let mwa_bin: *u8 = "/dos/bin/mwa.oex";
+      if _oafs_is_file(bitcast(*void, &fs_ctx), "/bin/mwa.oex") {
+        mwa_bin = "/bin/mwa.oex";
+      }
+      if dirty::dirty_is_up_to_date(&dops, entry_abs, argv[0], mwa_bin, arena_mem, MWC_ARENA_SIZE) {
+        return 0;
+      }
     }
 
     let core_path: [u8; path::PATH_BUF_SIZE];
@@ -444,11 +539,15 @@ main @at ? @align 4 {
     pout::plus_set_fn_lower(&pc_inst, fcg::fn_lower_cb, bitcast(*void, &lctx));
 
     if pout::plus_compile(&pc_inst, entry_abs, &cw) && cw.err == 0 {
-      // Queue `mwa <core_path>` (+ `rm` when using `/tmp` unless `--nocleanup`)
+      // Queue `mwa [-f] <core_path>` (+ `rm` when using `/tmp` unless `--nocleanup`)
       let cmd_buf: [u8; 544];
       let qw: bufio::BufWriter;
       bufio::writer_init_mem(&qw, cmd_buf, 544);
-      bufio::puts(&qw, "mwa ");
+      if force {
+        bufio::puts(&qw, "mwa -f ");
+      } else {
+        bufio::puts(&qw, "mwa ");
+      }
       bufio::puts(&qw, core_path);
       bufio::putc(&qw, '\n');
       if !keep_core && !nocleanup {
@@ -508,18 +607,16 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
     @place dos::code
-    @place str::code
     @place path::code
     @place oafs::code
     @place bufio::code
-    @place du::core
-    @place du::code
     @place du::cmdq
     @place arena::code
     @place intern::code
     @place errs::code
     @place lexer::code
     @place paths::code
+    @place dirty::code
     @place types::code
     @place pout::code
     @place ast::code

@@ -36,6 +36,9 @@ Hardware tests queued from recent host-verified work (batch-run after transferri
   - Boot updated `dos.obt` with an existing OAFS v1 SD card and confirm DOS reports `<unformatted>` cleanly (version check rejects v1).
   - Run `format` (creates OAFS v2 user volume + installs `/dos`), verify `help oafs-format`, `help oafs-api`, `help touch`, and `help oaxf-protocol`.
   - Verify `dl`/`ul` serial transfer works cleanly with 492-byte chunks (`oaxf_send.py` / `oasis_term.py`), and run `hw_test.obt` SD tests (`oafs_sd_test.mw` 492-byte boundaries).
+- [ ] **Native `mwc.oex`/`mwa.oex` incremental builds (`-f` & `touch`):**
+  - Run `o32/dos/build.cq` (or `mwc` on a target) twice on Oasis32: confirm the second run skips up-to-date targets silently and fast (no `Wrote output ...` lines, no `.core.mw` rewrite).
+  - Run `touch` on an imported `.mw` or `@incbin` file and verify `mwc`/`mwa` rebuilds; verify `mwc -f` / `mwa -f` forces a rebuild; verify `reinstall` invalidates stale builds; verify `help midway-oasis32` renders cleanly.
 - [ ] **Try PATH-based shortcuts in host/bin.**
 
 ---
@@ -60,12 +63,14 @@ Simple, low-ceremony incremental builds without a separate build-graph DSL: `.cq
 - Keep `OafsFile` as a pure 16 B block-chain handle (tracking `last_stamped_head_lba` on `OafsDisk` for O(1) streaming-write amortization); stamp `head_lba.write_seq` on `oafs_dir_create`, `oafs_file_write` (`len > 0`), non-no-op `oafs_file_truncate`, and `oafs_file_touch` (used by 1-arg `touch <existing_file>`), while internal directory mutations use `_oafs_file_write_impl(..., false)`.
 - Expose `write_seq` via `OafsInfo` (`oafs_dir_open` / `dos_util_open_path`), `OafsDiskInfo` (`oafs_disk_get_info`), and `oafs_file_stat` (nullable `out_write_seq: *u32`). Keep `ls -l` unchanged.
 - Because `format` and `reinstall` copy `/dos/*` onto the user partition, `/dos/lib/*` receives the user partition's `write_seq` when copied (`reinstall` automatically invalidates stale builds); read-only LBA 128 install volumes have `write_seq = 0`, and `DosSim`'s `format_user_volume()` seeds initial user files/superblock with `write_seq = 1`.
-- Native `mwc.oex`/`mwa.oex` check `min(out.write_seq) > max(in.write_seq)` after Pass P0a/C0 (opening `.core.mw` lazily before Pass P1) with `-f` to force rebuild.
+- Native `mwc.oex`/`mwa.oex` run a shared, fail-open pre-scan (`o32/midway/common/dirty.mw`) over `@import`/`@incbin`/`@output` (plus `argv[0]` and `mwa.oex` for `mwc`) checking `min(out.write_seq) > max(in.write_seq)` before allocating compiler tables or opening `.core.mw`/`@output`, exiting `0` silently when up to date, with `-f` to force rebuild.
 
 ### Tasks (On-Device Phase)
 - [x] **Implement `OAFS_WRITE_SEQ` (OAFS v2) (`o32/lib/oafs.mw`, `o32/dos/tools/dos_tools_basic.mw`, `host/tools/oasis_cli/mkdos.py`, `o32/dos/tools/mkdos/mkdos_core.mw`, `host/tools/dos_sim.py`, `o32/lib/oaxf.mw`, `o32/bios/private/oaxf_rx.mw`, `host/tools/oaxf_core.py`, `o32/helpfiles/{oafs-format,oafs-api,touch,oaxf-protocol}.txt`):** Bump to OAFS v2 (20 B `OafsBlkHdr` with `write_seq` at `0x10`, 492 B payload, `OAXF_MAX_CHUNK = 492`), add superblock `write_seq` with `+64` saturating lease batching, head-block stamping + streaming amortization + `oafs_file_touch` / `touch`, programmatic stat exposure (`OafsInfo`, `OafsDiskInfo`, `oafs_file_get_write_seq`), `DosSim` `write_seq = 1` seeding, and unit/`DosSim` tests. *(Host 12/12 green; hardware sign-off queued under `REMAINING_USER_TESTING`.)*
-- [ ] **Incremental dirty-checking in native `mwc.oex`/`mwa.oex` (and `ittyc` / optional `.cq` `# @input`/`# @output`):** Check `min(out.write_seq) > max(in.write_seq)` over `@import`/`@incbin`/`@output` (opening `.core.mw` lazily in `mwc`), add `-f` force flag, evaluate `.cq` `# @input`/`# @output` checking in DOS `launch.mw`, update `o32/midway/helpfiles/midway-oasis32.txt`, and add `DosSim` tests.
+- [x] **Incremental dirty-checking in native `mwc.oex`/`mwa.oex` (`o32/midway/common/dirty.mw`, `o32/midway/mwc/main.mw`, `o32/midway/mwa/main.mw`, `o32/midway/helpfiles/midway-oasis32.txt`):** Add shared fail-open `dirty.mw` pre-scanner (`min(out.write_seq) > max(in.write_seq)` over entry, transitive `@import`, `@incbin`, `argv[0]`, and `mwa.oex` for `mwc`), wire into `mwc`/`mwa` before opening `.core.mw`/`@output` (silent exit `0` when up to date), add `-f` force flag (forwarded by `mwc -f` to `mwa -f`), update `midway-oasis32.txt`, and add Tier-1 + `DosSim` tests. *(Host 12/12 green; hardware sign-off queued under `REMAINING_USER_TESTING`.)*
 - [ ] **Simple extension-based build launcher (`b`):** Accepts one or more buildable files, looks up extension-to-tool mappings in `/lib/build_tools` then `/dos/lib/build_tools` (e.g. `.mw: mwc`, `.ity: ittyc`), and queues the matching build command(s) via `/tmp/cmdqueue`, plus `o32/helpfiles/b.txt`.
+- [ ] **Incremental dirty-checking in native `ittyc` (`ws/itty/ittyc/`):** Skip up-to-date `.oex` outputs using `OAFS_WRITE_SEQ` with `-f` to force rebuild.
+- [ ] **(Optional / Deferred) `.cq` `# @input` / `# @output` dirty-checking on Oasis32:** Deferred until resident DOS RAM headroom is expanded (e.g. after `format`/`reinstall` move out of resident DOS).
 
 ---
 

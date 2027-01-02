@@ -49,6 +49,16 @@ SUITES: tuple[SuiteSpec, ...] = (
         ),
     ),
     SuiteSpec(
+        name="mw_dirty",
+        test_file="tests/dirty_test.mw",
+        entry="test_dirty_unit",
+        oasis_deps=("path.mw", "bufio.mw"),
+        mw_deps=(
+            "common/paths.mw",
+            "common/dirty.mw",
+        ),
+    ),
+    SuiteSpec(
         name="mw_lexer",
         test_file="tests/lexer_test.mw",
         entry="test_lexer_unit",

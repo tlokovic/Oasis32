@@ -1,7 +1,7 @@
 // ============================================================================
 // Oasis32 Native Midway Core Assembler (`mwa.oex`)
 // ============================================================================
-// Flagless CLI: `mwa <entry.mw>`
+// CLI: `mwa [-f] <entry.mw>`
 // Streams source files from OAFS via `lib/bufio` (single active read handle
 // with same-file seek caching), emits `@output` binaries to OAFS (auto-
 // creating parent directories), and formats diagnostics using sidecar
@@ -24,6 +24,7 @@ intern @import "../common/intern.mw"
 errs   @import "../common/errors.mw"
 lexer  @import "../common/lexer.mw"
 paths  @import "../common/paths.mw"
+dirty  @import "../common/dirty.mw"
 rv32   @import "./rv32.mw"
 expr   @import "./expr.mw"
 casm   @import "./core_asm.mw"
@@ -84,14 +85,55 @@ main @at ? @align 4 {
     return false;
   }
 
+  // Open any normalized absolute path (including "/") on `disk`.
+  @fn _open_abs_path(
+    disk: *oafs::OafsDisk,
+    abs_path: *u8,
+    out_f: *oafs::OafsFile,
+    out_info: *oafs::OafsInfo,
+  ) -> bool {
+    if abs_path[0] != '/' { return false; }
+    if abs_path[1] == 0 {
+      if oafs::oafs_file_open_root(disk, out_f) < 0 { return false; }
+      if out_info != null {
+        let hdr: *oafs::OafsBlkHdr = bitcast(*oafs::OafsBlkHdr, &disk.sector_buf[0]);
+        out_info.flags = oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR;
+        out_info.head_lba = out_f.head_lba;
+        out_info.file_type = oafs::OAFS_TYPE_NONE;
+        out_info.size = 0;
+        out_info.write_seq = hdr.write_seq;
+      }
+      return true;
+    }
+    let dir: oafs::OafsFile;
+    if oafs::oafs_file_open_root(disk, &dir) < 0 { return false; }
+    let cur: *u8 = abs_path;
+    let comp: [u8; path::PATH_COMPONENT_BUF_SIZE];
+    let tmp: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    loop {
+      let next: *u8 = null;
+      if path::path_next_component(cur, comp, path::PATH_COMPONENT_BUF_SIZE, &next, null) < 0 {
+        return false;
+      }
+      if next == null {
+        return oafs::oafs_dir_open(&dir, out_f, comp, out_info) == bios::ERR_OK;
+      }
+      if oafs::oafs_dir_open(&dir, &tmp, comp, &info) < 0 { return false; }
+      if (info.flags & oafs::OAFS_FLAG_DIR) == 0 { return false; }
+      dir = tmp;
+      cur = next;
+    }
+  }
+
   // Open an existing file/dir for reading, checking user volume first and
   // falling back to read-only install volume for `/dos/...` paths.
   @fn _open_ro(ctx: *OafsFsCtx, abs_path: *u8, out_f: *oafs::OafsFile, out_info: *oafs::OafsInfo) -> bool {
-    if du::dos_util_open_path(&ctx.user_disk, abs_path, out_f, out_info) == bios::ERR_OK {
+    if _open_abs_path(&ctx.user_disk, abs_path, out_f, out_info) {
       return true;
     }
     if ctx.has_dos && _is_dos_prefix(abs_path) {
-      if du::dos_util_open_path(&ctx.dos_disk, abs_path, out_f, out_info) == bios::ERR_OK {
+      if _open_abs_path(&ctx.dos_disk, abs_path, out_f, out_info) {
         return true;
       }
     }
@@ -343,9 +385,49 @@ main @at ? @align 4 {
     return 1;
   }
 
+  @fn _oafs_stat_seq(raw_ctx: *void, abs_path: *u8, out_seq: *u32) -> bool {
+    let ctx: *OafsFsCtx = bitcast(*OafsFsCtx, raw_ctx);
+    let f: oafs::OafsFile;
+    let info: oafs::OafsInfo;
+    if !_open_ro(ctx, abs_path, &f, &info) {
+      return false;
+    }
+    if (info.flags & oafs::OAFS_FLAG_DIR) != 0 {
+      return false;
+    }
+    *out_seq = info.write_seq;
+    return true;
+  }
+
+  @fn _dirty_open_read(
+    raw_ctx: *void,
+    abs_path: *u8,
+    r: *bufio::BufReader,
+    buf: *u8,
+    cap: u32,
+  ) -> i32 {
+    return _oafs_open_read(raw_ctx, abs_path, 0, r, buf, cap);
+  }
+
   @fn entry(argc: u32, argv: **u8) -> i32 {
-    if argc != 2 {
-      dos::console_puts("usage: mwa <entry.mw>\n");
+    let force: bool = false;
+    let entry_arg: *u8 = null;
+
+    let ai: u32 = 1;
+    while ai < argc {
+      if _cstr_eq(argv[ai], "-f") {
+        force = true;
+      } else if entry_arg == null {
+        entry_arg = argv[ai];
+      } else {
+        dos::console_puts("usage: mwa [-f] <entry.mw>\n");
+        return 1;
+      }
+      ai += 1;
+    }
+
+    if entry_arg == null {
+      dos::console_puts("usage: mwa [-f] <entry.mw>\n");
       return 1;
     }
 
@@ -366,8 +448,30 @@ main @at ? @align 4 {
     fs_ctx.report_writes = false;
 
     let entry_abs: [u8; path::PATH_BUF_SIZE];
-    if du::dos_util_resolve_path(&fs_ctx.user_disk, cwd, argv[1], entry_abs, path::PATH_BUF_SIZE) < 0 {
+    let resolved_ok: bool = false;
+    if path::path_is_root_relative(entry_arg) != 0 {
+      let root_buf: [u8; path::PATH_BUF_SIZE];
+      if paths::mw_find_root(cwd, _oafs_is_file, bitcast(*void, &fs_ctx), root_buf, path::PATH_BUF_SIZE) {
+        resolved_ok = (path::path_resolve_root(cwd, root_buf, entry_arg, entry_abs, path::PATH_BUF_SIZE) >= 0);
+      }
+    } else {
+      resolved_ok = (path::path_resolve(cwd, entry_arg, entry_abs, path::PATH_BUF_SIZE) >= 0);
+    }
+    if !resolved_ok {
       return _fail_msg(&fs_ctx, "mwa: invalid entry path\n");
+    }
+
+    if !force {
+      let dops: dirty::DirtyOps = dirty::DirtyOps {
+        ctx:        bitcast(*void, &fs_ctx),
+        is_file:    _oafs_is_file,
+        stat_seq:   _oafs_stat_seq,
+        open_read:  _dirty_open_read,
+        close_read: _oafs_close_read,
+      };
+      if dirty::dirty_is_up_to_date(&dops, entry_abs, argv[0], null, arena_mem, MWA_ARENA_SIZE) {
+        return 0;
+      }
     }
 
     let ar: arena::Arena;
@@ -402,7 +506,7 @@ main @at ? @align 4 {
     // Format normative diagnostic with sidecar error text
     let fname: *u8 = intern::intern_str(&it, err.file_id);
     if fname == null {
-      fname = argv[1];
+      fname = entry_arg;
     }
     _lookup_sidecar_err(&fs_ctx, err.code, err_buf, 128);
     let log_buf: [u8; 768];
@@ -437,18 +541,15 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
   app {
     @place main
     @place dos::code
-    @place str::code
     @place path::code
     @place oafs::code
-    @place oafs::extra
     @place bufio::code
-    @place du::core
-    @place du::code
     @place arena::code
     @place intern::code
     @place errs::code
     @place lexer::code
     @place paths::code
+    @place dirty::code
     @place rv32::code
     @place expr::code
     @place casm::code

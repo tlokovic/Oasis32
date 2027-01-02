@@ -1,0 +1,381 @@
+// ============================================================================
+// Midway Oasis32 Common — Incremental Build Dirty-Checker (`common/dirty.mw`)
+// ============================================================================
+// Pure, zero-BSS `@at ?` module mirroring `host/midway/python/midway_core/dirty.py`.
+//
+// Conservatively checks whether all `@output` files declared by `entry_abs`
+// exist and have `min(out.write_seq) > max(in.write_seq)` across:
+//   - `extra_in_0`, `extra_in_1` (optional compiler binaries, e.g. `argv[0]`, `mwa.oex`)
+//   - `entry_abs`
+//   - all transitive `@import` source files
+//   - all `@incbin` binary inputs
+//
+// Fail-open invariant: any missing file, unresolved path, `@output`-less entry,
+// malformed string, or table/buffer overflow returns `false` so the full
+// compiler/assembler runs and emits authoritative diagnostics.
+// ============================================================================
+
+path  @import "^/lib/path.mw"
+bufio @import "^/lib/bufio.mw"
+paths @import "./paths.mw"
+
+@const DIRTY_MAX_FILES: u32 = 128
+@const DIRTY_RBUF_SIZE: u32 = 512
+
+@const DIRTY_DIR_NONE:   u32 = 0
+@const DIRTY_DIR_IMPORT: u32 = 1
+@const DIRTY_DIR_INCBIN: u32 = 2
+@const DIRTY_DIR_OUTPUT: u32 = 3
+
+@type StatSeqFn   = fn(*void, *u8, *u32) -> bool
+@type OpenReadFn  = fn(*void, *u8, *bufio::BufReader, *u8, u32) -> i32
+@type CloseReadFn = fn(*void, i32)
+
+@struct DirtyOps {
+  ctx:        *void,
+  is_file:    paths::IsFileFn,
+  stat_seq:   StatSeqFn,
+  open_read:  OpenReadFn,
+  close_read: CloseReadFn,
+}
+
+@struct _DirtyState {
+  ops:          *DirtyOps,
+  offsets:      *u32,         // DIRTY_MAX_FILES u32 offsets into `pool`
+  pool:         *u8,          // packed NUL-terminated visited/queued paths
+  pool_cap:     u32,
+  pool_used:    u32,
+  q_count:      u32,
+  min_out_seq:  u32,
+  max_in_seq:   u32,
+  output_count: u32,
+}
+
+code @at ? @align 4 {
+
+  @fn _streq(a: *u8, b: *u8) -> bool {
+    let i: u32 = 0;
+    loop {
+      if a[i] != b[i] { return false; }
+      if a[i] == 0 { return true; }
+      i += 1;
+    }
+  }
+
+  @fn _parent_dir(abs_path: *u8, out_dir: *u8) {
+    if path::path_parent(abs_path, out_dir, path::PATH_BUF_SIZE) < 0 {
+      out_dir[0] = '/';
+      out_dir[1] = 0;
+    }
+  }
+
+  // Enqueue `abs_path` if not already visited. Returns false on overflow.
+  @fn _enqueue(st: *_DirtyState, abs_path: *u8) -> bool {
+    let i: u32 = 0;
+    while i < st.q_count {
+      if _streq(st.pool + st.offsets[i], abs_path) {
+        return true;
+      }
+      i += 1;
+    }
+    if st.q_count >= DIRTY_MAX_FILES {
+      return false;
+    }
+    let len: u32 = 0;
+    while abs_path[len] != 0 { len += 1; }
+    if st.pool_used + len + 1 > st.pool_cap {
+      return false;
+    }
+    let off: u32 = st.pool_used;
+    let j: u32 = 0;
+    while j <= len {
+      st.pool[off + j] = abs_path[j];
+      j += 1;
+    }
+    st.offsets[st.q_count] = off;
+    st.q_count += 1;
+    st.pool_used = off + len + 1;
+    return true;
+  }
+
+  // Skip a string or char literal after its opening quote `q` has been consumed.
+  @fn _skip_quoted(r: *bufio::BufReader, q: i32) {
+    loop {
+      let c: i32 = bufio::getc(r);
+      if c < 0 { return; }
+      if c == '\\' {
+        bufio::getc(r);
+      } else if c == q || c == '\n' {
+        return;
+      }
+    }
+  }
+
+  // Read a `"..."` string literal (opening `"` already consumed) into `dst`.
+  // Returns false on unterminated string, unknown escape, or overflow.
+  @fn _read_quoted_str(r: *bufio::BufReader, dst: *u8, cap: u32) -> bool {
+    let n: u32 = 0;
+    loop {
+      let c: i32 = bufio::getc(r);
+      if c < 0 || c == '\n' {
+        return false;
+      }
+      if c == '"' {
+        dst[n] = 0;
+        return n > 0;
+      }
+      if c == '\\' {
+        let e: i32 = bufio::getc(r);
+        if e < 0 { return false; }
+        if e != '\\' && e != '"' {
+          return false;
+        }
+        c = e;
+      }
+      if n + 1 >= cap {
+        return false;
+      }
+      dst[n] = trunc(u8, bitcast(u32, c));
+      n += 1;
+    }
+  }
+
+  // Scan one source file for `@import`, `@incbin`, and (when `is_entry`)
+  // `@output` directives. Returns false immediately if dirty or fail-open.
+  @fn _scan_file(st: *_DirtyState, file_path: *u8, is_entry: bool) -> bool {
+    let ops: *DirtyOps = st.ops;
+    let stat_fn: StatSeqFn = ops.stat_seq;
+    let open_fn: OpenReadFn = ops.open_read;
+    let close_fn: CloseReadFn = ops.close_read;
+
+    let r: bufio::BufReader;
+    let rbuf: [u8; DIRTY_RBUF_SIZE];
+    let h: i32 = open_fn(ops.ctx, file_path, &r, rbuf, DIRTY_RBUF_SIZE);
+    if h < 0 {
+      return false;
+    }
+
+    let cur_dir: [u8; path::PATH_BUF_SIZE];
+    _parent_dir(file_path, cur_dir);
+
+    let ok: bool = true;
+    let dir_name: [u8; 16];
+    let raw_str: [u8; path::PATH_BUF_SIZE];
+    let resolved: [u8; path::PATH_BUF_SIZE];
+
+    loop {
+      let c: i32 = bufio::getc(&r);
+      if c < 0 {
+        if r.err < 0 { ok = false; }
+        break;
+      }
+
+      if c == '/' {
+        let nx: i32 = bufio::peek(&r);
+        if nx == '/' {
+          bufio::getc(&r);
+          loop {
+            let cc: i32 = bufio::getc(&r);
+            if cc < 0 || cc == '\n' { break; }
+          }
+          continue;
+        }
+        if nx == '*' {
+          bufio::getc(&r);
+          let prev: i32 = 0;
+          loop {
+            let cc: i32 = bufio::getc(&r);
+            if cc < 0 { break; }
+            if prev == '*' && cc == '/' { break; }
+            prev = cc;
+          }
+          continue;
+        }
+        continue;
+      }
+
+      if c == '"' || c == '\'' {
+        _skip_quoted(&r, c);
+        continue;
+      }
+
+      if c != '@' {
+        continue;
+      }
+
+      // Read directive name `[a-z_]+`
+      let dn: u32 = 0;
+      loop {
+        let p: i32 = bufio::peek(&r);
+        if (p >= 'a' && p <= 'z') || p == '_' {
+          bufio::getc(&r);
+          if dn < 15 {
+            dir_name[dn] = trunc(u8, bitcast(u32, p));
+            dn += 1;
+          } else {
+            dn = 15;
+          }
+        } else {
+          break;
+        }
+      }
+      dir_name[dn] = 0;
+
+      let kind: u32 = DIRTY_DIR_NONE;
+      if _streq(dir_name, "import") {
+        kind = DIRTY_DIR_IMPORT;
+      } else if _streq(dir_name, "incbin") {
+        kind = DIRTY_DIR_INCBIN;
+      } else if is_entry && _streq(dir_name, "output") {
+        kind = DIRTY_DIR_OUTPUT;
+      } else {
+        continue;
+      }
+
+      // Skip horizontal whitespace before string literal
+      loop {
+        let p: i32 = bufio::peek(&r);
+        if p == ' ' || p == '\t' || p == '\r' {
+          bufio::getc(&r);
+        } else {
+          break;
+        }
+      }
+
+      if bufio::peek(&r) != '"' {
+        ok = false;
+        break;
+      }
+      bufio::getc(&r);
+      if !_read_quoted_str(&r, raw_str, path::PATH_BUF_SIZE) {
+        ok = false;
+        break;
+      }
+
+      if kind == DIRTY_DIR_OUTPUT {
+        if !paths::mw_resolve_output(raw_str, cur_dir, ops.is_file, ops.ctx, resolved, path::PATH_BUF_SIZE) {
+          ok = false;
+          break;
+        }
+        let oseq: u32 = 0;
+        if !stat_fn(ops.ctx, resolved, &oseq) {
+          ok = false;
+          break;
+        }
+        if oseq < st.min_out_seq {
+          st.min_out_seq = oseq;
+        }
+        st.output_count += 1;
+      } else if kind == DIRTY_DIR_INCBIN {
+        if !paths::mw_resolve_input(raw_str, cur_dir, ops.is_file, ops.ctx, resolved, path::PATH_BUF_SIZE) {
+          ok = false;
+          break;
+        }
+        let iseq: u32 = 0;
+        if !stat_fn(ops.ctx, resolved, &iseq) {
+          ok = false;
+          break;
+        }
+        if iseq > st.max_in_seq {
+          st.max_in_seq = iseq;
+        }
+        if !is_entry && iseq >= st.min_out_seq {
+          ok = false;
+          break;
+        }
+      } else {
+        // DIRTY_DIR_IMPORT
+        if !paths::mw_resolve_input(raw_str, cur_dir, ops.is_file, ops.ctx, resolved, path::PATH_BUF_SIZE) {
+          ok = false;
+          break;
+        }
+        if !_enqueue(st, resolved) {
+          ok = false;
+          break;
+        }
+      }
+    }
+
+    close_fn(ops.ctx, h);
+    return ok;
+  }
+
+  // Return true iff `entry_abs` declares >= 1 `@output`, all outputs exist,
+  // and `min(out.write_seq) > max(in.write_seq)` across `extra_in_0`,
+  // `extra_in_1`, `entry_abs`, all transitive `@import`s, and all `@incbin`s.
+  @fn dirty_is_up_to_date(
+    ops:          *DirtyOps,
+    entry_abs:    *u8,
+    extra_in_0:   *u8,
+    extra_in_1:   *u8,
+    scratch_mem:  *u8,
+    scratch_size: u32,
+  ) -> bool {
+    let hdr_bytes: u32 = DIRTY_MAX_FILES * 4;
+    if ops == null || entry_abs == null || scratch_mem == null || scratch_size < hdr_bytes + 1024 {
+      return false;
+    }
+
+    let st: _DirtyState;
+    st.ops = ops;
+    st.offsets = bitcast(*u32, scratch_mem);
+    st.pool = scratch_mem + hdr_bytes;
+    st.pool_cap = scratch_size - hdr_bytes;
+    st.pool_used = 0;
+    st.q_count = 0;
+    st.min_out_seq = 0xFFFF_FFFF;
+    st.max_in_seq = 0;
+    st.output_count = 0;
+
+    let stat_fn: StatSeqFn = ops.stat_seq;
+
+    // Optional compiler binaries: include write_seq if present on disk
+    let seq: u32 = 0;
+    if extra_in_0 != null && stat_fn(ops.ctx, extra_in_0, &seq) {
+      if seq > st.max_in_seq { st.max_in_seq = seq; }
+    }
+    if extra_in_1 != null && stat_fn(ops.ctx, extra_in_1, &seq) {
+      if seq > st.max_in_seq { st.max_in_seq = seq; }
+    }
+
+    // Entry file must exist
+    if !stat_fn(ops.ctx, entry_abs, &seq) {
+      return false;
+    }
+    if seq > st.max_in_seq { st.max_in_seq = seq; }
+    if !_enqueue(&st, entry_abs) {
+      return false;
+    }
+
+    // Scan entry file first to discover all `@output` files and initial imports
+    if !_scan_file(&st, st.pool + st.offsets[0], true) {
+      return false;
+    }
+    if st.output_count == 0 || st.min_out_seq <= st.max_in_seq {
+      return false;
+    }
+
+    // BFS over transitive `@import`s
+    let idx: u32 = 1;
+    while idx < st.q_count {
+      let fpath: *u8 = st.pool + st.offsets[idx];
+      if !stat_fn(ops.ctx, fpath, &seq) {
+        return false;
+      }
+      if seq >= st.min_out_seq {
+        return false;
+      }
+      if seq > st.max_in_seq {
+        st.max_in_seq = seq;
+      }
+      if !_scan_file(&st, fpath, false) {
+        return false;
+      }
+      idx += 1;
+    }
+
+    return st.min_out_seq > st.max_in_seq;
+  }
+}
+
+@use code::*

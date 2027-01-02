@@ -263,7 +263,7 @@ code @at ? @align 4 {
     pc.fn_lower = null;
     pc.fn_lower_ctx = null;
 
-    let ty_cap: u32 = 384;
+    let ty_cap: u32 = 448;
     let ty_f_cap: u32 = 448;
     let ty_p_cap: u32 = 768;
     let s2_cap: u32 = MAX_SPAN2;
