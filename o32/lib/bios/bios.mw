@@ -253,7 +253,8 @@ memmap {
   dwheel: i32,
 }
 
-syscalls @at ? @align 4 {
+// Core BIOS syscalls (used by resident DOS kernel and most apps)
+sc_core @at ? @align 4 {
   // --- 0x00-0x0F: System Control ---
   @asm_fn sys_version() -> u32 {
     li      a7, SYS_VERSION
@@ -273,6 +274,152 @@ syscalls @at ? @align 4 {
     ret
   }
 
+  // --- 0x20-0x2F: Video / VSYNC ---
+  @asm_fn video_frame_count() -> u32 {
+    li      a7, VIDEO_FRAME_COUNT
+    ecall
+    ret
+  }
+
+  @asm_fn video_wait_vsync() -> u32 {
+    li      a7, VIDEO_WAIT_VSYNC
+    ecall
+    ret
+  }
+
+  @asm_fn video_reset_font() -> i32 {
+    li      a7, VIDEO_RESET_FONT
+    ecall
+    ret
+  }
+
+  // --- 0x30-0x37: Input (Keyboard) ---
+  @asm_fn keyboard_read() -> u32 {
+    li      a7, KEYBOARD_READ
+    ecall
+    ret
+  }
+
+  @asm_fn keyboard_try_read() -> i32 {
+    li      a7, KEYBOARD_TRY_READ
+    ecall
+    ret
+  }
+
+  @asm_fn keyboard_flush() -> i32 {
+    li      a7, KEYBOARD_FLUSH
+    ecall
+    ret
+  }
+
+  @asm_fn keyboard_state(buf: *u8) -> i32 {
+    li      a7, KEYBOARD_STATE
+    ecall
+    ret
+  }
+
+  @asm_fn keyboard_keycode_to_ascii(keycode: u32, mods: u32) -> i32 {
+    li      a7, KEYBOARD_KEYCODE_TO_ASCII
+    ecall
+    ret
+  }
+
+  @asm_fn keyboard_set_repeat(delay_ms: u32, rate_ms: u32) -> i32 {
+    li      a7, KEYBOARD_SET_REPEAT
+    ecall
+    ret
+  }
+
+  // --- 0x40-0x4F: Storage (SD Disk Block I/O) ---
+  @asm_fn disk_status() -> u32 {
+    li      a7, DISK_STATUS
+    ecall
+    ret
+  }
+
+  @asm_fn disk_init() -> i32 {
+    li      a7, DISK_INIT
+    ecall
+    ret
+  }
+
+  @asm_fn disk_read(lba: u32, dst: *u8) -> i32 {
+    li      a7, DISK_READ
+    ecall
+    ret
+  }
+
+  @asm_fn disk_write(lba: u32, src: *u8) -> i32 {
+    li      a7, DISK_WRITE
+    ecall
+    ret
+  }
+
+  // --- 0x50-0x5F: Timer (1 MHz, low 32 bits) ---
+  @asm_fn time_us() -> u32 {
+    li      a7, TIME_US
+    ecall
+    ret
+  }
+
+  // --- 0x80-0x8F: Text Console (80x60) ---
+  @asm_fn text_clear() -> i32 {
+    li      a7, TEXT_CLEAR
+    ecall
+    ret
+  }
+
+  @asm_fn text_putc(ch: u32) -> i32 {
+    li      a7, TEXT_PUTC
+    ecall
+    ret
+  }
+
+  @asm_fn text_puts(s: *u8) -> i32 {
+    li      a7, TEXT_PUTS
+    ecall
+    ret
+  }
+
+  @asm_fn text_set_cursor_pos(col: u32, row: u32) -> i32 {
+    li      a7, TEXT_SET_CURSOR_POS
+    ecall
+    ret
+  }
+
+  @asm_fn text_set_cursor_state(visible: u32, glyph: u32) -> i32 {
+    li      a7, TEXT_SET_CURSOR_STATE
+    ecall
+    ret
+  }
+
+  @asm_fn text_scroll_up(lines: u32) -> i32 {
+    li      a7, TEXT_SCROLL_UP
+    ecall
+    ret
+  }
+
+  @asm_fn text_scroll_down(lines: u32) -> i32 {
+    li      a7, TEXT_SCROLL_DOWN
+    ecall
+    ret
+  }
+
+  @asm_fn text_set_attr(attr: u32) -> i32 {
+    li      a7, TEXT_SET_ATTR
+    ecall
+    ret
+  }
+
+  @asm_fn text_get_attr() -> u32 {
+    li      a7, TEXT_GET_ATTR
+    ecall
+    ret
+  }
+}
+
+// Extended BIOS syscalls (serial, mouse, disk_capacity, audio, led, cursor get)
+sc_extra @at ? @align 4 {
   // --- 0x10-0x1F: Serial Console ---
   @asm_fn serial_read() -> i32 {
     li      a7, SERIAL_READ
@@ -310,62 +457,7 @@ syscalls @at ? @align 4 {
     ret
   }
 
-  // --- 0x20-0x2F: Video / VSYNC ---
-  @asm_fn video_frame_count() -> u32 {
-    li      a7, VIDEO_FRAME_COUNT
-    ecall
-    ret
-  }
-
-  @asm_fn video_wait_vsync() -> u32 {
-    li      a7, VIDEO_WAIT_VSYNC
-    ecall
-    ret
-  }
-
-  @asm_fn video_reset_font() -> i32 {
-    li      a7, VIDEO_RESET_FONT
-    ecall
-    ret
-  }
-
-  // --- 0x30-0x3F: Input (Keyboard & Mouse) ---
-  @asm_fn keyboard_read() -> u32 {
-    li      a7, KEYBOARD_READ
-    ecall
-    ret
-  }
-
-  @asm_fn keyboard_try_read() -> i32 {
-    li      a7, KEYBOARD_TRY_READ
-    ecall
-    ret
-  }
-
-  @asm_fn keyboard_flush() -> i32 {
-    li      a7, KEYBOARD_FLUSH
-    ecall
-    ret
-  }
-
-  @asm_fn keyboard_state(buf: *u8) -> i32 {
-    li      a7, KEYBOARD_STATE
-    ecall
-    ret
-  }
-
-  @asm_fn keyboard_keycode_to_ascii(keycode: u32, mods: u32) -> i32 {
-    li      a7, KEYBOARD_KEYCODE_TO_ASCII
-    ecall
-    ret
-  }
-
-  @asm_fn keyboard_set_repeat(delay_ms: u32, rate_ms: u32) -> i32 {
-    li      a7, KEYBOARD_SET_REPEAT
-    ecall
-    ret
-  }
-
+  // --- 0x38-0x3F: Input (Mouse) ---
   // MOUSE_POS_TRY_READ returns a0=0 (or ERR_EMPTY), a1=x, a2=y, a3=dx, a4=dy, a5=dwheel
   @asm_fn mouse_pos_try_read(out: *MousePos) -> i32 {
     addi    sp, sp, -16
@@ -465,31 +557,6 @@ syscalls @at ? @align 4 {
     ret
   }
 
-  // --- 0x40-0x4F: Storage (SD Disk Block I/O) ---
-  @asm_fn disk_status() -> u32 {
-    li      a7, DISK_STATUS
-    ecall
-    ret
-  }
-
-  @asm_fn disk_init() -> i32 {
-    li      a7, DISK_INIT
-    ecall
-    ret
-  }
-
-  @asm_fn disk_read(lba: u32, dst: *u8) -> i32 {
-    li      a7, DISK_READ
-    ecall
-    ret
-  }
-
-  @asm_fn disk_write(lba: u32, src: *u8) -> i32 {
-    li      a7, DISK_WRITE
-    ecall
-    ret
-  }
-
   // DISK_CAPACITY returns a0=status, a1=sectors
   @asm_fn disk_capacity(out_sectors: *u32) -> i32 {
     addi    sp, sp, -16
@@ -504,13 +571,6 @@ syscalls @at ? @align 4 {
     lw      s0, 8(sp)
     lw      ra, 12(sp)
     addi    sp, sp, 16
-    ret
-  }
-
-  // --- 0x50-0x5F: Timer (1 MHz, low 32 bits) ---
-  @asm_fn time_us() -> u32 {
-    li      a7, TIME_US
-    ecall
     ret
   }
 
@@ -530,31 +590,6 @@ syscalls @at ? @align 4 {
 
   @asm_fn led_read(led_id: u32) -> i32 {
     li      a7, LED_READ
-    ecall
-    ret
-  }
-
-  // --- 0x80-0x8F: Text Console (80x60) ---
-  @asm_fn text_clear() -> i32 {
-    li      a7, TEXT_CLEAR
-    ecall
-    ret
-  }
-
-  @asm_fn text_putc(ch: u32) -> i32 {
-    li      a7, TEXT_PUTC
-    ecall
-    ret
-  }
-
-  @asm_fn text_puts(s: *u8) -> i32 {
-    li      a7, TEXT_PUTS
-    ecall
-    ret
-  }
-
-  @asm_fn text_set_cursor_pos(col: u32, row: u32) -> i32 {
-    li      a7, TEXT_SET_CURSOR_POS
     ecall
     ret
   }
@@ -581,36 +616,12 @@ syscalls @at ? @align 4 {
     addi    sp, sp, 16
     ret
   }
-
-  @asm_fn text_set_cursor_state(visible: u32, glyph: u32) -> i32 {
-    li      a7, TEXT_SET_CURSOR_STATE
-    ecall
-    ret
-  }
-
-  @asm_fn text_scroll_up(lines: u32) -> i32 {
-    li      a7, TEXT_SCROLL_UP
-    ecall
-    ret
-  }
-
-  @asm_fn text_scroll_down(lines: u32) -> i32 {
-    li      a7, TEXT_SCROLL_DOWN
-    ecall
-    ret
-  }
-
-  @asm_fn text_set_attr(attr: u32) -> i32 {
-    li      a7, TEXT_SET_ATTR
-    ecall
-    ret
-  }
-
-  @asm_fn text_get_attr() -> u32 {
-    li      a7, TEXT_GET_ATTR
-    ecall
-    ret
-  }
 }
 
-@use syscalls::*
+syscalls @at ? @align 4 {
+  @place sc_core
+  @place sc_extra
+}
+
+@use sc_core::*
+@use sc_extra::*

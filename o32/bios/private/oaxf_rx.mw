@@ -25,7 +25,7 @@ ram  @import "./bios_ram.mw"
 @const OAXF_MAGIC               = 0x4658_414F   // "OAXF" (little-endian)
 @const OAXF_START_SIZE          = 12
 @const OAXF_DATA_HDR_SIZE       = 4
-@const OAXF_MAX_CHUNK           = 496
+@const OAXF_MAX_CHUNK           = 492
 @const OAXF_MAX_RETRIES         = 5
 
 @const OAXF_CTRL_READY          = 0x06

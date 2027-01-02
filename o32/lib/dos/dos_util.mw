@@ -231,6 +231,7 @@ code @at ? @align 4 {
         out_info.head_lba  = 0;
         out_info.file_type = 0;
         out_info.size      = 0;
+        out_info.write_seq = 0;
       }
       return bios::ERR_INVALID_ARG;
     }
@@ -242,10 +243,12 @@ code @at ? @align 4 {
         return rc;
       }
       if out_info != null {
+        let hdr: *oafs::OafsBlkHdr = bitcast(*oafs::OafsBlkHdr, &disk.sector_buf[0]);
         out_info.flags     = oafs::OAFS_FLAG_USED | oafs::OAFS_FLAG_DIR;
         out_info.head_lba  = out_file.head_lba;
         out_info.file_type = oafs::OAFS_TYPE_NONE;
         out_info.size      = 0;
+        out_info.write_seq = hdr.write_seq;
       }
       return bios::ERR_OK;
     }

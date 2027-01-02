@@ -131,7 +131,7 @@ memmap @at bios::memmap::user_ram::start..dos::memmap::tpa::start {
   // Emitted resident payload (code + rodata + relocated VRAM trampoline)
   app {
     @place main
-    @place bios::syscalls
+    @place bios::sc_core
     @place str::code
     @place path::code
     @place oafs::code

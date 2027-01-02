@@ -40,10 +40,10 @@ bios @import "./bios/bios.mw"
 
 // ----------------------------------------------------------------------------
 // Protocol Limits
-//   496 B max payload + 4 B header + 2 B CRC-16 = 502 B max wire packet
+//   492 B max payload + 4 B header + 2 B CRC-16 = 498 B max wire packet
 //   (fits within a 512 B USB-serial RX buffer and matches OAFS_BLOCK_DATA_SIZE).
 // ----------------------------------------------------------------------------
-@const OAXF_MAX_CHUNK            = 496
+@const OAXF_MAX_CHUNK            = 492
 
 // ----------------------------------------------------------------------------
 // OAXF-Specific Error Codes (BIOS ERR_* occupies -1..-6; -7..-15 reserved)
@@ -408,7 +408,7 @@ code @at ? {
   //     times), updates `remaining`, `seq`, and `retries`, keeps `sess` in
   //     `OAXF_STATE_AWAIT_READY`, and returns `chunk_len` (`1..OAXF_MAX_CHUNK`).
   //
-  // Returns `chunk_len` (`1..496`, or `0` on completion),
+  // Returns `chunk_len` (`1..492`, or `0` on completion),
   // `bios::ERR_INVALID_ARG` (-2), `OAXF_ERR_RETRIES` (-18), or
   // `OAXF_ERR_PROTOCOL` (-19).
   // ------------------------------------------------------------------------

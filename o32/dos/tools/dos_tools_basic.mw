@@ -889,8 +889,13 @@ code @at ? @align 4 {
         puts_fn("Is a directory.\n");
         return 1;
       }
-      // Leave existing regular file untouched when [content] is omitted
+      // Bump write_seq of existing regular file when [content] is omitted
       if argc == 2 {
+        rc = oafs::oafs_file_touch(&file_ctx);
+        if rc < 0 {
+          dos_util::dos_util_print_err(rc, puts_fn);
+          return 1;
+        }
         return 0;
       }
       // Truncate existing regular file to 0 before writing [content]

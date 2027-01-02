@@ -13,7 +13,8 @@
 // ============================================================================
 
 @const MK_SECTOR_SIZE = 512
-@const MK_BLK_DATA_SIZE = 496
+@const MK_BLK_HDR_SIZE = 20
+@const MK_BLK_DATA_SIZE = 492
 @const MK_ENTRY_SIZE = 64
 @const MK_NAME_MAX_LEN = 47
 @const MK_LABEL_MAX_LEN = 31
@@ -22,7 +23,7 @@
 @const MK_BOOT_HDR_SIZE = 32
 
 @const MK_OAFS_MAGIC = 0x5346_414F        // "OAFS" (little-endian)
-@const MK_OAFS_VERSION = 1
+@const MK_OAFS_VERSION = 2
 @const MK_OAFS_SUPER_READONLY = 1
 @const MK_OAFS_FLAG_USED = 1
 @const MK_OAFS_FLAG_DIR = 2
@@ -451,18 +452,19 @@ code @at ? @align 4 {
     return MK_OK;
   }
 
-  // Encode 16-byte OAFS chained block header into `out_16`.
+  // Encode 20-byte OAFS v2 chained block header into `out_20` (write_seq = 0).
   @fn mk_encode_blk_hdr(
-    out_16: *u8,
+    out_20: *u8,
     prev_lba: u32,
     next_lba: u32,
     file_offset: u32,
     bytes_used: u32,
   ) {
-    _put_u32_le(out_16, 0, prev_lba);
-    _put_u32_le(out_16, 4, next_lba);
-    _put_u32_le(out_16, 8, file_offset);
-    _put_u32_le(out_16, 12, bytes_used);
+    _put_u32_le(out_20, 0, prev_lba);
+    _put_u32_le(out_20, 4, next_lba);
+    _put_u32_le(out_20, 8, file_offset);
+    _put_u32_le(out_20, 12, bytes_used);
+    _put_u32_le(out_20, 16, 0);
   }
 
   // Encode 64-byte OAFS directory entry into `out_64`.

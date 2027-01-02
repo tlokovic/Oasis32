@@ -50,21 +50,11 @@ code @at ? @align 4 {
 
   // ========================================================================
   // Internal: dos_strcpy_len(dst, src) -> length copied (<= 127)
-  //   Copies a NUL-terminated string (clamped to DOS_CMD_MAX_LEN) and writes
-  //   the trailing NUL.
+  //   Tail-delegates to `str::str_copy(dst, src, DOS_CMD_BUF_SIZE)`.
   // ========================================================================
-  @fn dos_strcpy_len(dst: *u8, src: *u8) -> u32 {
-    let i: u32 = 0;
-    while i < defs::DOS_CMD_MAX_LEN {
-      let c: u8 = src[i];
-      if c == 0 {
-        break;
-      }
-      dst[i] = c;
-      i += 1;
-    }
-    dst[i] = 0;
-    return i;
+  @asm_fn dos_strcpy_len(dst: *u8, src: *u8) -> u32 {
+    li      a2, defs::DOS_CMD_BUF_SIZE
+    j       str::str_copy
   }
 
   // ========================================================================

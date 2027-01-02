@@ -9,7 +9,7 @@ Calling convention: RISC-V ILP32 (a0-a5 inputs, a0 primary status/count,
 secondary outputs in a1-a5 where noted; s0-s11/sp/gp/tp preserved; stack
 frames <= 128 B).
 
-See `help oafs-format` for the on-disk OAFS v1 layout and invariants.
+See `help oafs-format` for the on-disk OAFS v2 layout and invariants.
 
 
 1. OPAQUE CONTEXT STRUCTURES
@@ -17,22 +17,24 @@ See `help oafs-format` for the on-disk OAFS v1 layout and invariants.
 
 Callers allocate two 4-byte-aligned contexts in Public RAM (stack or .bss):
 
-oafs_disk (OAFS_DISK_SIZE = 1,040 B = 0x410):
-  0x000  512 B  superblock  Resident write-through copy of super_lba
-  0x200  512 B  sector_buf  Single-sector write-through cache for data_lba+
-  0x400    4 B  cached_lba  Cached LBA, or 0xFFFF_FFFF (OAFS_NO_CACHED_LBA)
-  0x404    4 B  super_lba   Absolute LBA of volume superblock (>= 1)
-  0x408    4 B  data_lba    super_lba + 1
-  0x40C    4 B  reserved    0 (pads size to 16-byte multiple)
+OafsDisk (1,048 B = 0x418):
+  0x000  512 B  super            Resident write-through copy of super_lba
+  0x200  512 B  sector_buf       Single-sector write-through cache (data_lba+)
+  0x400    4 B  cached_lba       Cached LBA, or 0xFFFF_FFFF (OAFS_NO_CACHED_LBA)
+  0x404    4 B  super_lba        Absolute LBA of volume superblock (>= 1)
+  0x408    4 B  data_lba         super_lba + 1
+  0x40C    4 B  write_seq_cur    RAM monotonic write_seq counter
+  0x410    4 B  write_seq_limit  Leased write_seq ceiling flushed to super
+  0x414    4 B  last_stamped_lba Head LBA last stamped with write_seq_cur
 
-Calling oafs_disk_open or oafs_disk_format on an existing oafs_disk switches
-it cleanly to another volume, invalidating all oafs_file handles on it.
+Calling oafs_disk_open or oafs_disk_format on an existing OafsDisk switches
+it cleanly to another volume, invalidating all OafsFile handles on it.
 
-oafs_file (OAFS_FILE_SIZE = 16 B):
-  0x00     4 B  disk        Pointer to owning oafs_disk (must outlive handle)
+OafsFile (16 B):
+  0x00     4 B  disk        Pointer to owning OafsDisk (must outlive handle)
   0x04     4 B  cur_lba     LBA of block containing current cursor
   0x08     4 B  cursor      Current logical byte offset in file
-  0x0C     4 B  head_lba    Head block LBA of file/dir (for O(1) tail access)
+  0x0C     4 B  head_lba    Head block LBA of file/dir (for O(1) tail/seq)
 
 Aliasing rules (multiple readers OR single writer):
 - Multiple read-only handles may read the same file or directory concurrently.
@@ -79,10 +81,11 @@ oafs_disk_format
             super_lba; initializes disk.
 
 oafs_disk_get_info
-  Inputs:   a0 = disk, a1 = label_buf (32 B, or 0 to skip)
-  Outputs:  a0 = ERR_OK or < 0, a1 = sector_count, a2 = root_dir_lba,
-            a3 = free_list_lba, a4 = first_unchained_lba, a5 = flags
-  Notes:    Zero-I/O accessor reading disk->superblock.
+  Inputs:   a0 = disk, a1 = label_buf (32 B, or 0 to skip),
+            a2 = out_info (*OafsDiskInfo, or 0)
+  Outputs:  a0 = ERR_OK or < 0 (writes sector_count, root_dir_lba,
+            free_list_lba, first_unchained_lba, flags, write_seq)
+  Notes:    Zero-I/O accessor reading disk->super.
 
 oafs_disk_set_label
   Inputs:   a0 = disk, a1 = label_cstr (0 = clear, <= 31 printable ASCII)
@@ -139,14 +142,25 @@ oafs_file_tell
   Outputs:  a0 = ERR_OK, a1 = cursor, a2 = cur_lba (zero-I/O)
 
 oafs_file_stat
-  Inputs:   a0 = file
-  Outputs:  a0 = ERR_OK or < 0, a1 = size_bytes, a2 = block_count
+  Inputs:   a0 = file, a1 = out_size (*u32, or 0), a2 = out_blocks (*u32, or 0)
+  Outputs:  a0 = ERR_OK or < 0
   Notes:    Preserves file->cursor and file->cur_lba.
+
+oafs_file_get_write_seq
+  Inputs:   a0 = file, a1 = out_write_seq (*u32, or 0)
+  Outputs:  a0 = ERR_OK or < 0
+  Notes:    Reads head_lba in O(1) and returns its monotonic write_seq.
+
+oafs_file_touch
+  Inputs:   a0 = file
+  Outputs:  a0 = ERR_OK or < 0 (OAFS_ERR_READ_ONLY if read-only)
+  Notes:    Advances file's head_lba.write_seq without modifying file contents.
 
 oafs_file_truncate
   Inputs:   a0 = file
   Outputs:  a0 = ERR_OK or < 0
-  Notes:    Truncates file at file->cursor and frees any trailing blocks.
+  Notes:    Truncates file at file->cursor, stamps write_seq if modified, and
+            frees any trailing blocks.
 
 
 5. DIRECTORY FUNCTIONS (lib/oafs.mw)
@@ -166,8 +180,10 @@ oafs_dir_read
 Entry manipulation (each rewinds dir_file to 0 before and after):
 
 oafs_dir_open
-  Inputs:   a0 = dir_file, a1 = out_file (out), a2 = name_cstr
-  Outputs:  a0 = ERR_OK or < 0, a1 = flags, a2 = file_type
+  Inputs:   a0 = dir_file, a1 = out_file (out), a2 = name_cstr,
+            a3 = out_info (*OafsInfo, or 0)
+  Outputs:  a0 = ERR_OK or < 0 (populates flags, head_lba, file_type,
+            write_seq in out_info)
 
 oafs_dir_create
   Inputs:   a0 = dir_file, a1 = out_file (out, or 0), a2 = name_cstr,

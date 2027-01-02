@@ -43,9 +43,9 @@ code @at ? @align 4 {
     // --------------------------------------------------------------------
     th::assert_eq_u32(mk::mk_blocks_needed(0), 1, "mk: blks 0");
     th::assert_eq_u32(mk::mk_blocks_needed(1), 1, "mk: blks 1");
-    th::assert_eq_u32(mk::mk_blocks_needed(496), 1, "mk: blks 496");
-    th::assert_eq_u32(mk::mk_blocks_needed(497), 2, "mk: blks 497");
-    th::assert_eq_u32(mk::mk_blocks_needed(992), 2, "mk: blks 992");
+    th::assert_eq_u32(mk::mk_blocks_needed(492), 1, "mk: blks 492");
+    th::assert_eq_u32(mk::mk_blocks_needed(493), 2, "mk: blks 493");
+    th::assert_eq_u32(mk::mk_blocks_needed(984), 2, "mk: blks 984");
 
     th::assert_eq_i32(mk::mk_validate_name("cat.oex"), mk::MK_OK, "mk: name ok");
     th::assert_eq_i32(mk::mk_validate_name(""), mk::MK_ERR_INVALID, "mk: name empty");

@@ -255,7 +255,7 @@ code @at ? @align 4 {
   }
 
   // ========================================================================
-  // Phase 2 — File Stream I/O, Exact 496-Byte Boundaries, `seek` & `truncate`
+  // Phase 2 — File Stream I/O, Exact 492-Byte Boundaries, `seek` & `truncate`
   // ========================================================================
   @fn test_phase2_file_io() {
     let disk_a: *oafs::OafsDisk    = bitcast(*oafs::OafsDisk, bss::disk_a::data);
@@ -291,28 +291,28 @@ code @at ? @align 4 {
     th::assert_eq_u32(blks, 1, "P2.1 stat blocks 1");
     th::assert_eq_i32(oafs::oafs_file_read(file_a, io_buf, 16), 0, "P2.1 read empty EOF");
 
-    // 2.2 Exact 496-byte block boundary progression
+    // 2.2 Exact 492-byte block boundary progression
     fill_pattern(io_buf, 0, 1500, 0x00);
 
-    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 495), 495, "P2.2 write 495");
-    th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(495) rc");
-    th::assert_eq_u32(sz, 495, "P2.2 stat(495) size");
-    th::assert_eq_u32(blks, 1, "P2.2 stat(495) blocks");
-    th::assert_eq_i32(oafs::oafs_file_tell(file_a, &cur, null), bios::ERR_OK, "P2.2 tell(495) rc");
-    th::assert_eq_u32(cur, 495, "P2.2 tell(495) cursor");
+    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf, 491), 491, "P2.2 write 491");
+    th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(491) rc");
+    th::assert_eq_u32(sz, 491, "P2.2 stat(491) size");
+    th::assert_eq_u32(blks, 1, "P2.2 stat(491) blocks");
+    th::assert_eq_i32(oafs::oafs_file_tell(file_a, &cur, null), bios::ERR_OK, "P2.2 tell(491) rc");
+    th::assert_eq_u32(cur, 491, "P2.2 tell(491) cursor");
 
-    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 495, 1), 1, "P2.2 write +1 (496)");
-    th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(496) rc");
-    th::assert_eq_u32(sz, 496, "P2.2 stat(496) size");
-    th::assert_eq_u32(blks, 1, "P2.2 stat(496) blocks");
+    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 491, 1), 1, "P2.2 write +1 (492)");
+    th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(492) rc");
+    th::assert_eq_u32(sz, 492, "P2.2 stat(492) size");
+    th::assert_eq_u32(blks, 1, "P2.2 stat(492) blocks");
 
-    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 496, 1), 1, "P2.2 write +1 (497)");
-    th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(497) rc");
-    th::assert_eq_u32(sz, 497, "P2.2 stat(497) size");
-    th::assert_eq_u32(blks, 2, "P2.2 stat(497) blocks");
+    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 492, 1), 1, "P2.2 write +1 (493)");
+    th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.2 stat(493) rc");
+    th::assert_eq_u32(sz, 493, "P2.2 stat(493) size");
+    th::assert_eq_u32(blks, 2, "P2.2 stat(493) blocks");
 
     // 2.3 Multi-block write (up to 1500 B -> 4 blocks) & odd-stride reads
-    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 497, 1003), 1003, "P2.3 write 1003 (1500)");
+    th::assert_eq_i32(oafs::oafs_file_write(file_a, io_buf + 493, 1007), 1007, "P2.3 write 1007 (1500)");
     th::assert_eq_i32(oafs::oafs_file_stat(file_a, &sz, &blks), bios::ERR_OK, "P2.3 stat(1500) rc");
     th::assert_eq_u32(sz, 1500, "P2.3 stat(1500) size");
     th::assert_eq_u32(blks, 4, "P2.3 stat(1500) blocks");
@@ -324,13 +324,13 @@ code @at ? @align 4 {
     let dst: *u8 = io_buf;
     th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 1),   1,   "P2.3 odd-stride read len"); dst += 1;
     th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 17),  17,  "P2.3 odd-stride read len"); dst += 17;
-    th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 496), 496, "P2.3 odd-stride read len"); dst += 496;
+    th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 492), 492, "P2.3 odd-stride read len"); dst += 492;
     th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 513), 513, "P2.3 odd-stride read len"); dst += 513;
-    th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 473), 473, "P2.3 odd-stride read len"); dst += 473;
+    th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 477), 477, "P2.3 odd-stride read len"); dst += 477;
     th::assert_eq_i32(oafs::oafs_file_read(file_a, dst, 16),  0,   "P2.3 trailing read EOF");
     verify_pattern(io_buf, 0, 1500, "P2.3 data verify p(i)", 0x00);
 
-    // 2.4 Mid-file overwrite straddling 496-byte boundary
+    // 2.4 Mid-file overwrite straddling 492-byte boundary
     th::assert_eq_i32(oafs::oafs_file_seek(file_a, 490, oafs::OAFS_SEEK_SET, &cur), bios::ERR_OK, "P2.4 seek(490) rc");
     th::assert_eq_u32(cur, 490, "P2.4 seek(490) cursor");
     fill_pattern(io_buf, 490, 20, 0xFF);
@@ -348,10 +348,10 @@ code @at ? @align 4 {
     verify_pattern(io_buf + 30, 510, 10, "P2.4 verify [510..520)", 0x00);
 
     // 2.5 Bidirectional seek & soft-fail clamping
-    th::assert_eq_i32(oafs::oafs_file_seek(file_a, 496, oafs::OAFS_SEEK_SET, &cur), bios::ERR_OK, "P2.5 SEEK_SET(496) rc");
-    th::assert_eq_u32(cur, 496, "P2.5 SEEK_SET(496) cur");
+    th::assert_eq_i32(oafs::oafs_file_seek(file_a, 492, oafs::OAFS_SEEK_SET, &cur), bios::ERR_OK, "P2.5 SEEK_SET(492) rc");
+    th::assert_eq_u32(cur, 492, "P2.5 SEEK_SET(492) cur");
     th::assert_eq_i32(oafs::oafs_file_seek(file_a, -1, oafs::OAFS_SEEK_CUR, &cur), bios::ERR_OK, "P2.5 SEEK_CUR(-1) rc");
-    th::assert_eq_u32(cur, 495, "P2.5 SEEK_CUR(-1) cur");
+    th::assert_eq_u32(cur, 491, "P2.5 SEEK_CUR(-1) cur");
     th::assert_eq_i32(oafs::oafs_file_seek(file_a, -10, oafs::OAFS_SEEK_END, &cur), bios::ERR_OK, "P2.5 SEEK_END(-10) rc");
     th::assert_eq_u32(cur, 1490, "P2.5 SEEK_END(-10) cur");
     th::assert_eq_i32(oafs::oafs_file_seek(file_a, 0, oafs::OAFS_SEEK_END, &cur), bios::ERR_OK, "P2.5 SEEK_END(0) rc");

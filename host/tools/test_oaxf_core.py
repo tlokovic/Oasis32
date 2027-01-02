@@ -285,7 +285,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(rx_prog, [(0, 0)])
 
     def test_multi_chunk_exact_and_non_multiple(self) -> None:
-        for size, chunk in ((1, 496), (496, 496), (992, 496), (1500, 200)):
+        for size, chunk in ((1, 492), (492, 492), (984, 492), (1500, 200)):
             payload = bytes((i * 37) & 0xFF for i in range(size))
             got, tx_stats, rx_stats, tx_prog, rx_prog = self._run_pair(
                 payload, chunk_size=chunk

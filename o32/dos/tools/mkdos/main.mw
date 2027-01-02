@@ -491,7 +491,7 @@ main @at ? @align 4 {
     return _walk_tree_rec(info.head_lba, src_len, 0, 0);
   }
 
-  // Emit one 512-byte OAFS chained block from `app_bss::sec_buf[16..16+used]`.
+  // Emit one 512-byte OAFS v2 chained block from `app_bss::sec_buf[20..20+used]`.
   @fn _emit_chain_block(
     head_lba: u32,
     cnt: u32,
@@ -509,7 +509,7 @@ main @at ? @align 4 {
     }
     let file_off: u32 = blk_idx * mk::MK_BLK_DATA_SIZE;
     mk::mk_encode_blk_hdr(&app_bss::sec_buf[0], prev_lba, next_lba, file_off, used);
-    let z: u32 = 16 + used;
+    let z: u32 = mk::MK_BLK_HDR_SIZE + used;
     while z < mk::MK_SECTOR_SIZE {
       app_bss::sec_buf[z] = 0;
       z += 1;
@@ -544,7 +544,7 @@ main @at ? @align 4 {
         );
         let ei: u32 = 0;
         while ei < mk::MK_ENTRY_SIZE {
-          app_bss::sec_buf[16 + used] = ent[ei];
+          app_bss::sec_buf[mk::MK_BLK_HDR_SIZE + used] = ent[ei];
           used += 1;
           ei += 1;
           if used == mk::MK_BLK_DATA_SIZE {
@@ -604,7 +604,7 @@ main @at ? @align 4 {
             // emit '\n' below
           } else {
             if prev_cr != 0 {
-              app_bss::sec_buf[16 + used] = '\r';
+              app_bss::sec_buf[mk::MK_BLK_HDR_SIZE + used] = '\r';
               used += 1;
               prev_cr = 0;
               if used == mk::MK_BLK_DATA_SIZE {
@@ -623,7 +623,7 @@ main @at ? @align 4 {
             }
           }
         }
-        app_bss::sec_buf[16 + used] = c;
+        app_bss::sec_buf[mk::MK_BLK_HDR_SIZE + used] = c;
         used += 1;
         if used == mk::MK_BLK_DATA_SIZE {
           rc = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);
@@ -637,7 +637,7 @@ main @at ? @align 4 {
       }
     }
     if prev_cr != 0 {
-      app_bss::sec_buf[16 + used] = '\r';
+      app_bss::sec_buf[mk::MK_BLK_HDR_SIZE + used] = '\r';
       used += 1;
       if used == mk::MK_BLK_DATA_SIZE {
         rc = _emit_chain_block(nd.head_lba, nd.block_count, blk_idx, used);

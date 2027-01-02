@@ -14,7 +14,7 @@ exist.
 When [content] is omitted:
   - If <path> does not exist, creates a new empty regular file (0 bytes).
   - If <path> already exists as a regular file, leaves its contents
-    unchanged.
+    unchanged and advances its write_seq (triggering incremental rebuilds).
 
 When [content] is provided:
   - Creates <path> if absent, or truncates an existing regular file to 0

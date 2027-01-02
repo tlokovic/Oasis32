@@ -36,6 +36,7 @@ for _p in (_MIDWAY_PY, _OASIS_CLI):
 
 from mkdos import (  # noqa: E402
     OAFS_BLOCK_DATA_SIZE,
+    OAFS_BLOCK_HDR_SIZE,
     OAFS_ENTRY_SIZE,
     OAFS_FLAG_DIR,
     OAFS_FLAG_USED,
@@ -94,6 +95,7 @@ def _build_rw_superblock(
     root_dir_lba: int,
     first_unchained_lba: int,
     label: str,
+    write_seq: int = 1,
 ) -> bytes:
     lbl_bytes = label.encode("ascii")
     if len(lbl_bytes) > OAFS_LABEL_MAX_LEN:
@@ -108,7 +110,13 @@ def _build_rw_superblock(
         0,  # free_list_lba
         first_unchained_lba,
     )
-    sb = hdr + lbl_bytes + bytes(32 - len(lbl_bytes)) + bytes(452)
+    sb = (
+        hdr
+        + lbl_bytes
+        + bytes(32 - len(lbl_bytes))
+        + struct.pack("<I", write_seq)
+        + bytes(448)
+    )
     assert len(sb) == SECTOR_SIZE
     return sb
 
@@ -169,12 +177,12 @@ class VirtualOafsDisk:
             raise ValueError("initial files exceed virtual user volume capacity")
 
         sb = _build_rw_superblock(
-            self.user_sectors, data_lba, first_unchained, label
+            self.user_sectors, data_lba, first_unchained, label, write_seq=1
         )
         self.sectors[self.user_super_lba] = bytearray(sb)
 
         data_sectors: list[bytes] = []
-        emit_node_sectors(tree, data_sectors)
+        emit_node_sectors(tree, data_sectors, write_seq=1)
         for i, sec in enumerate(data_sectors):
             self.sectors[data_lba + i] = bytearray(sec)
 
@@ -189,10 +197,10 @@ class VirtualOafsDisk:
                 raise ValueError(f"OAFS chain cycle at LBA {cur}")
             seen.add(cur)
             sec = self.read_sector(cur)
-            _prev, nxt, _off, dlen = struct.unpack_from("<IIII", sec, 0)
+            _prev, nxt, _off, dlen, _wseq = struct.unpack_from("<IIIII", sec, 0)
             if dlen > OAFS_BLOCK_DATA_SIZE:
                 raise ValueError(f"corrupt OAFS block data_len={dlen} at LBA {cur}")
-            out.extend(sec[16 : 16 + dlen])
+            out.extend(sec[OAFS_BLOCK_HDR_SIZE : OAFS_BLOCK_HDR_SIZE + dlen])
             cur = nxt
         return bytes(out)
 
@@ -244,6 +252,23 @@ class VirtualOafsDisk:
         if res is None or res[0]:
             return None
         return self._read_chain(res[1])
+
+    def get_write_seq(self, abs_path: str) -> int | None:
+        """Return the head-block `write_seq` for `abs_path`, or None if absent."""
+        res = self._resolve_path(abs_path)
+        if res is None:
+            return None
+        sec = self.read_sector(res[1])
+        return struct.unpack_from("<I", sec, 16)[0]
+
+    def get_super_write_seq(self, super_lba: int | None = None) -> int | None:
+        """Return the superblock `write_seq` ceiling, or None if not OAFS."""
+        lba = self.user_super_lba if super_lba is None else super_lba
+        sb = self.read_sector(lba)
+        magic, ver = struct.unpack_from("<II", sb, 0)
+        if magic != OAFS_MAGIC or ver != OAFS_VERSION:
+            return None
+        return struct.unpack_from("<I", sb, 0x3C)[0]
 
     def list_dir(self, abs_path: str) -> list[tuple[str, bool]] | None:
         res = self._resolve_path(abs_path)
@@ -562,9 +587,10 @@ class DosSim:
             )
             if res is not None and not res[0] and len(tail) <= OAFS_BLOCK_DATA_SIZE:
                 hlba = res[1]
+                old_seq = struct.unpack_from("<I", self.disk.read_sector(hlba), 16)[0]
                 sec = bytearray(SECTOR_SIZE)
-                struct.pack_into("<IIII", sec, 0, hlba, 0, 0, len(tail))
-                sec[16 : 16 + len(tail)] = tail
+                struct.pack_into("<IIIII", sec, 0, hlba, 0, 0, len(tail), old_seq)
+                sec[OAFS_BLOCK_HDR_SIZE : OAFS_BLOCK_HDR_SIZE + len(tail)] = tail
                 self.disk.write_sector(hlba, sec)
         return head
 

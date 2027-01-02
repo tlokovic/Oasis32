@@ -511,7 +511,6 @@ memmap @at dos::memmap::tpa::start..dos::memmap::tpa::end {
     @place str::code
     @place path::code
     @place oafs::code
-    @place oafs::extra
     @place bufio::code
     @place du::core
     @place du::code

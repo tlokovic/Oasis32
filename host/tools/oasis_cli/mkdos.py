@@ -28,9 +28,10 @@ BOOT_HEADER_MAGIC = 0x3233414F  # "OA32" (little-endian)
 BOOT_HEADER_SIZE = 32
 
 OAFS_MAGIC = 0x5346414F  # "OAFS" (little-endian)
-OAFS_VERSION = 1
+OAFS_VERSION = 2
 OAFS_SUPER_FLAG_READONLY = 1 << 0
-OAFS_BLOCK_DATA_SIZE = 496
+OAFS_BLOCK_HDR_SIZE = 20
+OAFS_BLOCK_DATA_SIZE = 492
 OAFS_ENTRY_SIZE = 64
 OAFS_NAME_MAX_LEN = 47
 OAFS_LABEL_MAX_LEN = 31
@@ -122,7 +123,7 @@ def assign_lbas(node: DirNode | FileNode, next_lba: int) -> int:
     return next_lba + cnt
 
 
-def pack_chain(head_lba: int, payload: bytes) -> list[bytes]:
+def pack_chain(head_lba: int, payload: bytes, write_seq: int = 0) -> list[bytes]:
     cnt = blocks_needed(len(payload))
     tail_lba = head_lba + cnt - 1
     sectors: list[bytes] = []
@@ -131,14 +132,17 @@ def pack_chain(head_lba: int, payload: bytes) -> list[bytes]:
         next_lba = 0 if i == cnt - 1 else (head_lba + i + 1)
         file_offset = i * OAFS_BLOCK_DATA_SIZE
         chunk = payload[file_offset : file_offset + OAFS_BLOCK_DATA_SIZE]
-        hdr = struct.pack("<IIII", prev_lba, next_lba, file_offset, len(chunk))
+        blk_seq = write_seq if i == 0 else 0
+        hdr = struct.pack("<IIIII", prev_lba, next_lba, file_offset, len(chunk), blk_seq)
         sec = hdr + chunk + bytes(OAFS_BLOCK_DATA_SIZE - len(chunk))
         assert len(sec) == SECTOR_SIZE
         sectors.append(sec)
     return sectors
 
 
-def emit_node_sectors(node: DirNode | FileNode, out_sectors: list[bytes]) -> None:
+def emit_node_sectors(
+    node: DirNode | FileNode, out_sectors: list[bytes], write_seq: int = 0
+) -> None:
     if isinstance(node, DirNode):
         entries = bytearray()
         for name in sorted(node.children.keys()):
@@ -152,11 +156,11 @@ def emit_node_sectors(node: DirNode | FileNode, out_sectors: list[bytes]) -> Non
             )
             assert len(entry) == OAFS_ENTRY_SIZE
             entries.extend(entry)
-        out_sectors.extend(pack_chain(node.head_lba, bytes(entries)))
+        out_sectors.extend(pack_chain(node.head_lba, bytes(entries), write_seq=write_seq))
         for name in sorted(node.children.keys()):
-            emit_node_sectors(node.children[name], out_sectors)
+            emit_node_sectors(node.children[name], out_sectors, write_seq=write_seq)
     else:
-        out_sectors.extend(pack_chain(node.head_lba, node.data))
+        out_sectors.extend(pack_chain(node.head_lba, node.data, write_seq=write_seq))
 
 
 def build_superblock(
