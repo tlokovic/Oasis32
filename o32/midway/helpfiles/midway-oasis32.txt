@@ -8,19 +8,19 @@ TOOLS
 -----
   mwa [-f] <entry.mw>
                    Assemble a Midway Core entry file and emit its @output
-                   binaries. Skips assembly silently (exit 0) when all
-                   @output files exist and have write_seq strictly greater
-                   than all inputs (@import, @incbin, and mwa.oex); pass -f
-                   to force a rebuild.
+                   binaries. Skips assembly (printing "Confirmed up-to-date
+                   output <path>.") when all @output files exist and have
+                   write_seq strictly greater than all inputs (@import,
+                   @incbin, and mwa.oex); pass -f to force a rebuild.
 
   mwc [-f] [--nocleanup] <entry.mw>
                    Compile a Midway Plus entry file into a lowered `.core.mw`
                    file and chain to `mwa` via `/tmp/cmdqueue`. Skips
-                   compilation silently (exit 0, without writing `.core.mw`
-                   or queueing `mwa`) when all @output files exist and are
-                   strictly newer (OAFS write_seq) than all inputs and the
-                   compiler binaries; pass -f to force a rebuild. When an
-                   enclosing `ROOT` tag file exists, writes to the parallel
+                   compilation (printing "Confirmed up-to-date output
+                   <path>.", without writing `.core.mw` or queueing `mwa`)
+                   when all @output files exist and are strictly newer
+                   (OAFS write_seq) than all inputs and the compiler
+                   binaries; pass -f to force a rebuild. When an enclosing `ROOT` tag file exists, writes to the parallel
                    build mirror `<ROOT>/build/<rel_dir>/<stem>.core.mw` and
                    keeps it (no `rm` queued). Otherwise, writes to
                    `/tmp/<stem>.core.mw` and queues `rm` after `mwa` succeeds

@@ -101,11 +101,12 @@ code @at ? @align 4 {
   @fn test_dirty_unit() {
     let v: *Vfs = &bss::vfs;
     let ops: dirty::DirtyOps = dirty::DirtyOps {
-      ctx:        bitcast(*void, v),
-      is_file:    _cb_is_file,
-      stat_seq:   _cb_stat_seq,
-      open_read:  _cb_open_read,
-      close_read: _cb_close_read,
+      ctx:           bitcast(*void, v),
+      is_file:       _cb_is_file,
+      stat_seq:      _cb_stat_seq,
+      open_read:     _cb_open_read,
+      close_read:    _cb_close_read,
+      on_up_to_date: null,
     };
 
     // Setup clean project with ROOT, entry, transitive @import, @incbin, and compiler

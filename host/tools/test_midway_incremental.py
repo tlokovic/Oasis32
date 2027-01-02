@@ -85,10 +85,12 @@ class MidwayIncrementalTests(unittest.TestCase):
         seq1 = disk.get_write_seq("/ws/build/prog.bin")
         assert seq1 is not None
 
-        # 2. Second run skips silently (no rewrite, far fewer steps)
+        # 2. Second run reports up-to-date output (no rewrite, far fewer steps)
         r2 = sim.run_command("mwa /ws/prog.mw")
         self.assertEqual(r2.exit_code, 0, r2.stdout)
-        self.assertEqual(r2.stdout, "")
+        self.assertEqual(
+            r2.stdout, "Confirmed up-to-date output /ws/build/prog.bin.\n"
+        )
         self.assertEqual(disk.get_write_seq("/ws/build/prog.bin"), seq1)
         self.assertLess(r2.steps, r1.steps)
 
@@ -143,10 +145,12 @@ class MidwayIncrementalTests(unittest.TestCase):
         out_seq1 = disk.get_write_seq("/ws/build/app.bin")
         assert core_seq1 is not None and out_seq1 is not None
 
-        # 2. Second run skips silently WITHOUT touching .core.mw or queueing mwa
+        # 2. Second run reports up-to-date output WITHOUT touching .core.mw or queueing mwa
         r2 = sim.run_command("mwc /ws/main.mw")
         self.assertEqual(r2.exit_code, 0, r2.stdout)
-        self.assertEqual(r2.stdout, "")
+        self.assertEqual(
+            r2.stdout, "Confirmed up-to-date output /ws/build/app.bin.\n"
+        )
         self.assertEqual(disk.get_write_seq("/ws/build/main.core.mw"), core_seq1)
         self.assertEqual(disk.get_write_seq("/ws/build/app.bin"), out_seq1)
         self.assertLess(r2.steps, r1.steps // 2)

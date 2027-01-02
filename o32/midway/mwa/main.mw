@@ -399,6 +399,12 @@ main @at ? @align 4 {
     return true;
   }
 
+  @fn _report_up_to_date(raw_ctx: *void, abs_path: *u8) {
+    dos::console_puts("Confirmed up-to-date output ");
+    dos::console_puts(abs_path);
+    dos::console_puts(".\n");
+  }
+
   @fn _dirty_open_read(
     raw_ctx: *void,
     abs_path: *u8,
@@ -463,11 +469,12 @@ main @at ? @align 4 {
 
     if !force {
       let dops: dirty::DirtyOps = dirty::DirtyOps {
-        ctx:        bitcast(*void, &fs_ctx),
-        is_file:    _oafs_is_file,
-        stat_seq:   _oafs_stat_seq,
-        open_read:  _dirty_open_read,
-        close_read: _oafs_close_read,
+        ctx:           bitcast(*void, &fs_ctx),
+        is_file:       _oafs_is_file,
+        stat_seq:      _oafs_stat_seq,
+        open_read:     _dirty_open_read,
+        close_read:    _oafs_close_read,
+        on_up_to_date: _report_up_to_date,
       };
       if dirty::dirty_is_up_to_date(&dops, entry_abs, argv[0], null, arena_mem, MWA_ARENA_SIZE) {
         return 0;
