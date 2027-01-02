@@ -67,7 +67,7 @@ main @at ? @align 4 {
     loop {
       let prompt: *u8 = "Press Enter when ready: ";
       if allow_abort != 0 {
-        prompt = "Press Enter when ready (or 'q' to abort): ";
+        prompt = "Ready? [Enter / q=abort]: ";
       }
       let n: i32 = _prompt_line(prompt);
       if n < 0 {
